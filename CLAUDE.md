@@ -35,7 +35,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 1. **Modules reference `Contracts` only.** A module never references another module. Modules talk through contracts and the outbox event bus.
 2. **Every feature ships with a test.**
-3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it.
+3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module does not exist yet; it is named when the agent work starts. Until then, add no model calls anywhere.
 4. **Event handlers are idempotent.** Handling the same event twice has no extra effect.
 
 ## Design decisions
