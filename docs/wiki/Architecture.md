@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-05, after JAM-7._
+_Last updated: 2026-12-05, after JAM-8._
 
 ## Shape: a modular monolith
 
@@ -56,7 +56,7 @@ Each step is idempotent, and Done is always last. If any step fails, the ticket 
 
 1. **Modules reference `Contracts` only.** A module never references another module. `ModuleBoundaryTests` enforces this: it reads every module's `.csproj` and fails if it finds a `ProjectReference` to anything but `Crossdock.Contracts`.
 2. **Every feature ships with a test.**
-3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it.
+3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module is named when the agent work starts; until then, no code calls a model.
 4. **Event handlers are idempotent.**
 
 ## Built so far
@@ -65,6 +65,7 @@ Each step is idempotent, and Done is always last. If any step fails, the ticket 
 - PR gate on `main` (JAM-45)
 - Post-merge automation and Linear status flow (JAM-46)
 - CI on every push and PR, required on `main`; warnings are errors (JAM-7)
+- Rules file for coding agents (`CLAUDE.md`), tested on a fresh agent (JAM-8)
 
 ## Planned (not built yet)
 
