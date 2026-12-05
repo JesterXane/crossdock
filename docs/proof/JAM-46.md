@@ -31,9 +31,9 @@ Every step is idempotent, and Done is always last. The wiki source now lives in 
 | CLAUDE.md: status flow (push → In Progress, PR → In Review, merge → wrap-up → Done) | Done |
 | Wiki source moved into `docs/wiki/` | Done: Home, Architecture, Domain-Guide, Setup-and-Run. Progress-Log is generated. |
 | Front matter on every `docs/proof/*.md` | Done: JAM-5, JAM-6, JAM-45, JAM-46 |
-| `tools/Crossdock.PostMerge` with xUnit tests | Done: 29 tests |
+| `tools/Crossdock.PostMerge` with xUnit tests | Done: 34 tests (29 in PR #2, 5 `LinearApiTests` in the fix) |
 | `.github/workflows/post-merge.yml` | Done |
-| User: `LINEAR_API_KEY` secret and Linear GitHub automations | **Waiting for the user** |
+| User: `LINEAR_API_KEY` secret and Linear GitHub automations | Done: secret set 2026-12-05 18:52 UTC; merge automation is No action (JAM-46 stayed In Review after merge) |
 
 ## Done-when evidence
 
@@ -72,9 +72,38 @@ What the tests cover:
 
 The other pages differed from the live wiki only in line endings (`git diff --ignore-cr-at-eol` showed no changes).
 
+### First live run (PR #2) and fix
+
+Merging PR #2 (squash `f89ea28`, 2026-12-05 19:02 UTC) ran the workflow (run `47557269876`):
+
+```
+✓ Check Linear access        JAM-46: found in Linear; 'Done' state available.
+✓ Publish the wiki           46f0964..c429cfa  master -> master   (GITHUB_TOKEN can push to the wiki)
+✓ Linear proof document      JAM-46: updated the Merged section of 'Proof of done: JAM-46'.
+✗ Re-upload proof file       ##[error]The node must be of type 'JsonObject'.
+- Comment, Done              skipped; JAM-46 stayed in In Review
+```
+
+Linear's merge automation was set to "No action": JAM-46 was still In Review after the merge, and the failure left it there as designed.
+
+**Cause:** `LinearApi.Nodes` indexed `["nodes"]` before checking for a plain array. `fileUpload` returns `headers` as a plain array, and indexing a `JsonArray` by name throws. The unit tests replaced the whole Linear API with a fake, so this code path never ran in tests.
+
+**Fix** (branch `jamesgodowns21/jam-46-fix-upload-headers`): `Nodes` now switches on the node type. New `LinearApiTests` (5 tests) run the real `LinearApi` through a fake `HttpMessageHandler` that returns Linear's response shapes. Run against the old helper, the upload test fails with the same production error:
+
+```
+Failed LinearApiTests.UploadAttachment_puts_bytes_with_the_signed_headers_then_creates_the_attachment
+  System.InvalidOperationException : The node must be of type 'JsonObject'.
+Failed!  - Failed:     1, Passed:    33, Skipped:     0, Total:    34
+```
+
+With the fix, all 34 tool tests pass. Merging the fix PR re-runs JAM-46's wrap-up. Every step is idempotent: the Merged section is replaced, not duplicated.
+
 ## Commits and branch
 
-The branch is squash-merged into `main` by the user. The squash commit is recorded in the Linear Merged section by the workflow.
+| PR | Squash commit | Content |
+| -- | -- | -- |
+| #2 | `f89ea28` | The automation, rules, wiki move and front matter |
+| Fix PR | Recorded in the Linear Merged section | Upload-header fix, `LinearApiTests`, status-flow correction |
 
 ## Files changed
 
@@ -101,7 +130,8 @@ The branch is squash-merged into `main` by the user. The squash commit is record
 | Progress Log generated from the proof docs | Generated; appended by the workflow | User |
 | Wrap-up steps: publish the wiki and Progress Log, finalize the Linear proof document, re-upload the proof file, comment on the ticket | — | User |
 | The tool is a C# console project with tests | C# project; C# file-based app; Bash | User |
-| Status flow: push → In Progress, PR open → In Review | — | User |
+| Status flow: PR open → In Review (Linear), merge → No action in Linear | — | User |
+| In Progress set by the agent at branch creation (Linear has no branch-push trigger) | Agent sets it; draft PR right after branching; a workflow job on first push | User |
 | Rebase from main at branch creation only | At creation; before the PR; before each push; when main moves | User |
 | One ticket for the rules and the automation | One; two | User |
 | Merge PR #1 before branching | — | User (merged PR #1) |
@@ -118,6 +148,6 @@ The branch is squash-merged into `main` by the user. The squash commit is record
 
 ## Open items
 
-- **User, before merging:** add the `LINEAR_API_KEY` secret and set the Linear GitHub automations (see the PR description).
-- First live run: confirm that `GITHUB_TOKEN` can push to the wiki and that the Linear GraphQL calls succeed.
+- **User:** rotate the Linear API key. The first one was pasted into the chat transcript. Run `gh secret set LINEAR_API_KEY --repo JesterXane/crossdock` with the new key.
+- Workflow annotation: `actions/checkout@v4` and `actions/setup-dotnet@v4` target Node 20, which GitHub is deprecating. Upgrading them is a separate decision.
 - JAM-7: make CI a required status check on `main`.

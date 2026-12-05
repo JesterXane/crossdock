@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 1 app test and 29 post-merge tool tests.
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 1 app test and 34 post-merge tool tests.
 
 ## Run
 

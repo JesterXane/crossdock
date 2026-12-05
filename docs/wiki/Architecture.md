@@ -35,7 +35,7 @@ All module projects are empty so far. They hold structure only.
 Every change reaches `main` through a pull request that the owner merges. `main` is protected, admins included, and merges are squash only. Linear ticket status follows the PR:
 
 ```
-branch pushed ──► In Progress        (Linear GitHub automation)
+branch created ─► In Progress       (set by the agent; Linear has no push trigger)
 PR opened     ──► In Review          (Linear GitHub automation)
 PR merged     ──► post-merge.yml ──► publish wiki ──► finalize Linear proof doc
                                  ──► re-upload proof file ──► comment ──► Done

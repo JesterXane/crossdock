@@ -53,21 +53,22 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 Work is tracked in Linear, in the Crossdock project (team key `JAM`). Issue titles start with a step number. Work them in order.
 
 - Work that isn't covered by a ticket gets a Linear ticket first.
-- **Every changeset gets its own branch for its ticket, created from the latest `main`:** run `git fetch origin`, then `git checkout -b <issue git branch name> origin/main`. Never start from a stale local `main` or from another ticket's branch.
+- **Every changeset gets its own branch for its ticket, created from the latest `main`:** run `git fetch origin`, then `git checkout -b <issue git branch name> origin/main`. Never start from a stale local `main` or from another ticket's branch. Move the ticket to In Progress at the same time.
+- A follow-up fix to a ticket that is already merged but not yet Done gets a new branch containing the same key, for example `jamesgodowns21/jam-46-fix-...`. Its merge re-runs that ticket's wrap-up.
 - Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. The ticket key in the branch name is how automation finds the ticket. Commit messages start with the issue key.
 - Tick each step in the issue description as it is done.
 
 ### Status flow
 
-The PR drives the ticket status. Linear's GitHub integration and the post-merge workflow move it; do not set these states by hand.
+The PR drives the ticket status after the branch exists. Set only In Progress by hand. Never set In Review or Done by hand.
 
 | Event | Status | Moved by |
 | -- | -- | -- |
-| Branch pushed | In Progress | Linear GitHub automation |
-| PR opened | In Review | Linear GitHub automation |
+| Ticket branch created from `origin/main` | In Progress | The agent, through Linear, at branch creation |
+| PR opened / review requested | In Review | Linear GitHub automation (Team settings > Issues > Rules > Pull request and commit automations) |
 | PR merged by the user | Wrap-up runs, then **Done** | `.github/workflows/post-merge.yml` |
 
-Linear's own "on merge" automation is set to **No action**, so a ticket never reaches Done before its wrap-up has finished. If the workflow fails, the ticket stays in In Review. Fix the cause and re-run the workflow; every step is safe to repeat.
+Linear has no "branch pushed" trigger, so In Progress is set by the agent. Linear's own "on merge" automation is set to **No action**, so a ticket never reaches Done before its wrap-up has finished. If the workflow fails, the ticket stays in In Review. Fix the cause and re-run the workflow; every step is safe to repeat.
 
 ### Pull requests (required for every merge to `main`)
 

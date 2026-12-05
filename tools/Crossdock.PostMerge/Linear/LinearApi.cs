@@ -7,7 +7,7 @@ namespace Crossdock.PostMerge.Linear;
 /// <summary>ILinearApi over Linear's GraphQL endpoint, authenticated with a personal API key.</summary>
 public sealed class LinearApi(HttpClient http, string apiKey) : ILinearApi
 {
-    private static readonly Uri Endpoint = new("https://api.linear.app/graphql");
+    public static readonly Uri Endpoint = new("https://api.linear.app/graphql");
 
     public async Task<LinearIssue> GetIssueAsync(string identifier, CancellationToken ct)
     {
@@ -111,8 +111,13 @@ public sealed class LinearApi(HttpClient http, string apiKey) : ILinearApi
         return json?["data"] ?? throw new InvalidOperationException($"Linear API returned no data: {body}");
     }
 
-    private static IEnumerable<JsonNode> Nodes(JsonNode? connection) =>
-        (connection?["nodes"] as JsonArray ?? connection as JsonArray ?? []).OfType<JsonNode>();
+    // Accepts a GraphQL connection ({ nodes: [...] }) or a plain list such as fileUpload's headers.
+    private static IEnumerable<JsonNode> Nodes(JsonNode? node) => node switch
+    {
+        JsonArray list => list.OfType<JsonNode>(),
+        JsonObject connection => (connection["nodes"] as JsonArray ?? []).OfType<JsonNode>(),
+        _ => [],
+    };
 
     private static string Str(JsonNode node, string name) =>
         node[name]?.GetValue<string>() ?? throw new InvalidOperationException($"Linear response is missing '{name}'.");
