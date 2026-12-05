@@ -61,6 +61,17 @@ Work is tracked in Linear, in the Crossdock project (team key `JAM`). Issue titl
 - Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. The ticket key in the branch name is how automation finds the ticket. Commit messages start with the issue key.
 - Tick each step in the issue description as it is done.
 
+### Tickets with no repo changes
+
+Some tickets change nothing in the repo, for example the LinkedIn ticket JAM-9. They follow a Linear-only path:
+
+- No branch, no PR, no commit. The agent moves the ticket to In Progress when work starts.
+- The proof of done goes in Linear only: the Linear document `Proof of done: JAM-N` and the same file uploaded as `Proof of done: JAM-N.md (file)`. Its "Commits and branch" and "Files changed" sections say "None", and "Files changed" lists the changes made outside the repo instead.
+- **The user moves the ticket to Done.** The agent never does.
+- The ticket does not appear in the wiki Progress Log, which is built from `docs/proof/` and the squash commits on `main`.
+
+If a ticket turns out to need any repo change, it takes the normal path below instead.
+
 ### Status flow
 
 The PR drives the ticket status after the branch exists. Set only In Progress by hand. Never set In Review or Done by hand.
@@ -70,6 +81,8 @@ The PR drives the ticket status after the branch exists. Set only In Progress by
 | Ticket branch created from `origin/main` | In Progress | The agent, through Linear, at branch creation |
 | PR opened / review requested | In Review | Linear GitHub automation (Team settings > Issues > Rules > Pull request and commit automations) |
 | PR merged by the user | Wrap-up runs, then **Done** | `.github/workflows/post-merge.yml` |
+
+Tickets with no repo changes skip this table: the agent sets In Progress and the user sets Done (see above).
 
 Linear has no "branch pushed" trigger, so In Progress is set by the agent. Linear's own "on merge" automation is set to **No action**, so a ticket never reaches Done before its wrap-up has finished. If the workflow fails, the ticket stays in In Review. Fix the cause and re-run the workflow; every step is safe to repeat.
 
@@ -87,7 +100,7 @@ Linear has no "branch pushed" trigger, so In Progress is set by the agent. Linea
 
 ### Proof of done (required at the end of every ticket)
 
-Write `docs/proof/JAM-N.md` and deliver it in all three places:
+For a ticket with repo changes, write `docs/proof/JAM-N.md` and deliver it in all three places. (A ticket with no repo changes uses places 2 and 3 only; see [Tickets with no repo changes](#tickets-with-no-repo-changes).)
 
 1. Commit it to the repo and attach its GitHub link to the issue.
 2. Upload the same file as an attachment on the issue. The post-merge workflow re-uploads the merged version under the title `Proof of done: JAM-N.md (file)`.
@@ -113,7 +126,7 @@ Every proof-of-done document contains:
 - **Decisions:** each design decision, the options weighed and who approved it.
 - **Open items:** anything left, such as the Study notes.
 
-### Wiki (update in every ticket's PR)
+### Wiki (update in every ticket's PR; tickets with no PR leave it unchanged)
 
 The GitHub wiki (https://github.com/JesterXane/crossdock/wiki) must match the latest state of the code. **Its source is `docs/wiki/` in this repo.** Edit the pages there, in the ticket's branch, so they are reviewed in the PR. Never edit the wiki on GitHub. On merge, the post-merge workflow publishes `docs/wiki/` to the wiki. It adds and updates pages and never deletes them.
 
