@@ -52,6 +52,19 @@ Work is tracked in Linear, in the Crossdock project (team key `JAM`). Issue titl
 - Tick each step in the issue description as it is done.
 - When "Done when" is verified, leave a short comment saying what was done and how it was checked, then move the issue to Done.
 - Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. Commit messages reference the issue key.
+- Work that isn't covered by a ticket gets a Linear ticket first.
+
+### Pull requests (required for every merge to `main`)
+
+- Never commit or push to `main` directly. Branch protection rejects it, admins included.
+- Every ticket reaches `main` through a pull request. Its title starts with the issue key, and its body links the Linear issue and the proof-of-done document.
+- **The agent never merges a PR.** The user reviews it and merges it on GitHub. That merge is the approval. GitHub does not let you approve your own PR, so required approvals are 0.
+- Merge method: **squash merge only**.
+- Order at the end of a ticket:
+  1. Commit the proof-of-done document on the branch.
+  2. Push and open the PR.
+  3. Move the issue to In Review.
+  4. After the user merges, update the wiki, add the squash commit to the Linear proof document, and move the issue to Done.
 
 ### Proof of done (required at the end of every ticket)
 
