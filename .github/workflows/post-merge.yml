@@ -1,0 +1,82 @@
+# Post-merge wrap-up. Runs when a PR is merged into main:
+#   1. Publish docs/wiki/ and the generated Progress Log to the GitHub wiki (add/update only).
+#   2. Finalize the ticket in Linear: Merged section on the proof document, re-uploaded proof file, wrap-up comment.
+#   3. Move the ticket to Done. This happens last, and only if every earlier step succeeded.
+# Linear's own GitHub automation must be set to "No action" on merge, so this workflow decides when a ticket is Done.
+
+name: Post-merge wrap-up
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: post-merge
+  cancel-in-progress: false
+
+jobs:
+  wrap-up:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+      LINEAR_ISSUE_BASE_URL: https://linear.app/jgodowns/issue
+      TOOL: tools/Crossdock.PostMerge
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Build the post-merge tool
+        run: dotnet build "$TOOL" -c Release
+
+      # Fails fast, before anything is published, if the API key or ticket is wrong.
+      - name: Check Linear access
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: dotnet run --project "$TOOL" -c Release --no-build -- check --repo-root .
+
+      - name: Publish the wiki
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+          dotnet run --project "$TOOL" -c Release --no-build -- publish-wiki --repo-root . --wiki-dir "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki already up to date."
+          else
+            git commit -m "Publish wiki after PR #${PR_NUMBER}"
+            git push
+          fi
+
+      - name: Wrap up the Linear ticket and move it to Done
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGED_BY: ${{ github.event.pull_request.merged_by.login }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
+        run: dotnet run --project "$TOOL" -c Release --no-build -- wrap-up --repo-root .

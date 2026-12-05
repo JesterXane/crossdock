@@ -23,7 +23,11 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `src/Crossdock.App`: the host. It wires the modules together.
 - `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation}`: one class library per module
 - `src/Crossdock.Contracts`: shared commands, events and DTOs
-- `tests/Crossdock.Tests`: one xUnit project. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts`.
+- `tests/Crossdock.Tests`: xUnit tests for the app. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts`.
+- `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
+- `docs/proof/`: one proof-of-done document per ticket.
+- `docs/wiki/`: source of the GitHub wiki pages.
+- `.github/workflows/`: GitHub Actions workflows.
 
 ## Rules
 
@@ -48,31 +52,51 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 Work is tracked in Linear, in the Crossdock project (team key `JAM`). Issue titles start with a step number. Work them in order.
 
-- Move the issue to In Progress when work starts.
-- Tick each step in the issue description as it is done.
-- When "Done when" is verified, leave a short comment saying what was done and how it was checked, then move the issue to Done.
-- Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. Commit messages reference the issue key.
 - Work that isn't covered by a ticket gets a Linear ticket first.
+- **Every changeset gets its own branch for its ticket, created from the latest `main`:** run `git fetch origin`, then `git checkout -b <issue git branch name> origin/main`. Never start from a stale local `main` or from another ticket's branch.
+- Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. The ticket key in the branch name is how automation finds the ticket. Commit messages start with the issue key.
+- Tick each step in the issue description as it is done.
+
+### Status flow
+
+The PR drives the ticket status. Linear's GitHub integration and the post-merge workflow move it; do not set these states by hand.
+
+| Event | Status | Moved by |
+| -- | -- | -- |
+| Branch pushed | In Progress | Linear GitHub automation |
+| PR opened | In Review | Linear GitHub automation |
+| PR merged by the user | Wrap-up runs, then **Done** | `.github/workflows/post-merge.yml` |
+
+Linear's own "on merge" automation is set to **No action**, so a ticket never reaches Done before its wrap-up has finished. If the workflow fails, the ticket stays in In Review. Fix the cause and re-run the workflow; every step is safe to repeat.
 
 ### Pull requests (required for every merge to `main`)
 
 - Never commit or push to `main` directly. Branch protection rejects it, admins included.
-- Every ticket reaches `main` through a pull request. Its title starts with the issue key, and its body links the Linear issue and the proof-of-done document.
+- Every ticket reaches `main` through a pull request. Its title starts with `JAM-N:`, and its body links the Linear issue and the proof-of-done document. The squash commit takes the PR title, and the Progress Log finds each ticket's commit by that prefix.
 - **The agent never merges a PR.** The user reviews it and merges it on GitHub. That merge is the approval. GitHub does not let you approve your own PR, so required approvals are 0.
 - Merge method: **squash merge only**.
 - Order at the end of a ticket:
-  1. Commit the proof-of-done document on the branch.
-  2. Push and open the PR.
-  3. Move the issue to In Review.
-  4. After the user merges, update the wiki, add the squash commit to the Linear proof document, and move the issue to Done.
+  1. On the branch, commit the proof-of-done document and any changes to the `docs/wiki/` pages.
+  2. Push and open the PR. Attach the proof's GitHub link to the issue, and create the Linear proof document.
+  3. The user merges. The post-merge workflow then publishes the wiki, adds the Merged section to the Linear proof document, re-uploads the proof file, comments on the ticket, and moves it to Done.
 
 ### Proof of done (required at the end of every ticket)
 
 Write `docs/proof/JAM-N.md` and deliver it in all three places:
 
 1. Commit it to the repo and attach its GitHub link to the issue.
-2. Upload the same file as an attachment on the issue.
-3. Create a Linear document on the issue with the same content.
+2. Upload the same file as an attachment on the issue. The post-merge workflow re-uploads the merged version under the title `Proof of done: JAM-N.md (file)`.
+3. Create a Linear document on the issue titled exactly `Proof of done: JAM-N`, with the same content minus the front matter. The workflow adds its Merged section.
+
+Every proof-of-done document starts with front matter. The Progress Log is generated from it:
+
+```
+---
+ticket: JAM-N
+title: <issue title>
+summary: <one line for the Progress Log>
+---
+```
 
 Every proof-of-done document contains:
 
@@ -84,17 +108,23 @@ Every proof-of-done document contains:
 - **Decisions:** each design decision, the options weighed and who approved it.
 - **Open items:** anything left, such as the Study notes.
 
-### Wiki (update at the end of every ticket)
+### Wiki (update in every ticket's PR)
 
-The GitHub wiki (https://github.com/JesterXane/crossdock/wiki) must match the latest state of the code. It is a separate git repo: `https://github.com/JesterXane/crossdock.wiki.git`. At the end of every ticket, update these pages:
+The GitHub wiki (https://github.com/JesterXane/crossdock/wiki) must match the latest state of the code. **Its source is `docs/wiki/` in this repo.** Edit the pages there, in the ticket's branch, so they are reviewed in the PR. Never edit the wiki on GitHub. On merge, the post-merge workflow publishes `docs/wiki/` to the wiki. It adds and updates pages and never deletes them.
 
 - **Home:** what the project is and links to the other pages.
 - **Architecture:** modules, the Contracts rule, the event bus and data flow, as built.
 - **Domain-Guide:** order to cash, warehouse and EDI terms (850, 856, 810, 820), as the simulator implements them.
-- **Progress-Log:** one entry per finished ticket, linking to its proof-of-done document.
 - **Setup-and-Run:** prerequisites, build, test, run and deploy.
+- **Progress-Log:** generated by the workflow from `docs/proof/*.md` and the squash commits on `main`. Do not create `docs/wiki/Progress-Log.md`.
 
 Describe only what exists. Mark planned work as planned.
+
+### Post-merge automation
+
+- Code: `tools/Crossdock.PostMerge`, a C# console app with the commands `publish-wiki` and `wrap-up`. Tests: `tests/Crossdock.PostMerge.Tests`.
+- Workflow: `.github/workflows/post-merge.yml`, triggered by a merged PR into `main`.
+- Secret: `LINEAR_API_KEY`, a Linear personal API key, stored as a repo secret.
 
 ## Commands
 
