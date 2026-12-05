@@ -1,3 +1,9 @@
+---
+ticket: JAM-6
+title: 02. Create the .NET 10 solution with five modules
+summary: Modular monolith layout: App host, Contracts, 5 modules, boundary test
+---
+
 # Proof of done: JAM-6, 02. Create the .NET 10 solution with five modules
 
 - **Issue:** https://linear.app/jgodowns/issue/JAM-6/02-create-the-net-10-solution-with-five-modules

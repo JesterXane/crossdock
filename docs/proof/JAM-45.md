@@ -1,3 +1,9 @@
+---
+ticket: JAM-45
+title: Guard main behind approved PRs and link the wiki from the README
+summary: Branch protection on main, squash-only merges, PR workflow in CLAUDE.md, wiki link in README
+---
+
 # Proof of done: JAM-45, Guard main behind approved PRs and link the wiki from the README
 
 - **Issue:** https://linear.app/jgodowns/issue/JAM-45/guard-main-behind-approved-prs-and-link-the-wiki-from-the-readme

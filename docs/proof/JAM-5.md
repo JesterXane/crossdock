@@ -1,3 +1,9 @@
+---
+ticket: JAM-5
+title: 01. Create the public GitHub repo
+summary: Public repo, MIT license, .NET .gitignore, README, CLAUDE.md
+---
+
 # Proof of done: JAM-5, 01. Create the public GitHub repo
 
 - **Issue:** https://linear.app/jgodowns/issue/JAM-5/01-create-the-public-github-repo

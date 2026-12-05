@@ -1,0 +1,17 @@
+# Crossdock
+
+Crossdock is a small simulated distributor that runs order to cash. Orders come in from trading partners, the warehouse picks and ships them, invoices go out and payments come back. AI agents investigate exceptions and propose fixes. A human approves each fix. A scorecard shows how often the agent is right.
+
+**Status:** in progress. Milestone 0 (Setup) is under way.
+
+## Pages
+
+- [Architecture](Architecture): how the code is laid out and the rules it follows
+- [Domain Guide](Domain-Guide): the supply chain concepts the simulator models
+- [Setup and Run](Setup-and-Run): how to build, test and run it
+- [Progress Log](Progress-Log): every finished ticket, with its proof of done
+
+## Links
+
+- Repo: https://github.com/JesterXane/crossdock
+- Author: [James Godowns](https://www.linkedin.com/in/james-godowns-3121602b/)

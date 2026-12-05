@@ -11,6 +11,10 @@
     <Project Path="src/Modules/Crossdock.Warehouse/Crossdock.Warehouse.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Crossdock.PostMerge/Crossdock.PostMerge.csproj" />
   </Folder>
 </Solution>
