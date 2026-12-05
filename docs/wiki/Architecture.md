@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-05, after JAM-8._
+_Last updated: 2026-12-05, after JAM-48._
 
 ## Shape: a modular monolith
 
@@ -41,6 +41,8 @@ PR opened     ──► In Review          (Linear GitHub automation)
 PR merged     ──► post-merge.yml ──► publish wiki ──► finalize Linear proof doc
                                  ──► re-upload proof file ──► comment ──► Done
 ```
+
+Tickets that change nothing in the repo, such as LinkedIn work, skip the branch and the PR. Their proof of done lives in Linear only, the owner moves them to Done, and they don't appear in the Progress Log.
 
 `tools/Crossdock.PostMerge` does the wrap-up. Its parts:
 
