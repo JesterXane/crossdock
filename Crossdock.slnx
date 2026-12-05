@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
+    <Project Path="src/Crossdock.Contracts/Crossdock.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/">
+    <Project Path="src/Modules/Crossdock.Billing/Crossdock.Billing.csproj" />
+    <Project Path="src/Modules/Crossdock.Orders/Crossdock.Orders.csproj" />
+    <Project Path="src/Modules/Crossdock.Partners/Crossdock.Partners.csproj" />
+    <Project Path="src/Modules/Crossdock.Simulation/Crossdock.Simulation.csproj" />
+    <Project Path="src/Modules/Crossdock.Warehouse/Crossdock.Warehouse.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Modules\Crossdock.Orders\Crossdock.Orders.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Warehouse\Crossdock.Warehouse.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Billing\Crossdock.Billing.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Partners\Crossdock.Partners.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Simulation\Crossdock.Simulation.csproj" />
+    <ProjectReference Include="..\Crossdock.Contracts\Crossdock.Contracts.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

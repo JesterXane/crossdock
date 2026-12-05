@@ -18,10 +18,12 @@ It is a public portfolio project. Use no client code, data or names.
 
 ## Layout
 
-- `Crossdock.App`: the host. It wires the modules together.
-- Modules (class libraries): `Orders`, `Warehouse`, `Billing`, `Partners`, `Simulation`
-- `Contracts`: shared commands, events and DTOs
-- One xUnit test project
+Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
+
+- `src/Crossdock.App`: the host. It wires the modules together.
+- `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation}`: one class library per module
+- `src/Crossdock.Contracts`: shared commands, events and DTOs
+- `tests/Crossdock.Tests`: one xUnit project. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts`.
 
 ## Rules
 
