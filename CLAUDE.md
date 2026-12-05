@@ -32,6 +32,12 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it.
 4. **Event handlers are idempotent.** Handling the same event twice has no extra effect.
 
+## Design decisions
+
+- **Never make a design choice alone.** Ask follow-up questions before every design decision. Make no assumptions and do not guess in any area: naming, layout, libraries, patterns, data model, formats, wording or process. If something is unclear, ask.
+- **Ignore effort when designing.** Choose for quality, scalability and modularity, however complex the solution is. Never pick an option because it is less work.
+- Record each decision, and who approved it, in the ticket's proof-of-done document.
+
 ## Definition of done
 
 - `dotnet build` passes.
@@ -46,6 +52,36 @@ Work is tracked in Linear, in the Crossdock project (team key `JAM`). Issue titl
 - Tick each step in the issue description as it is done.
 - When "Done when" is verified, leave a short comment saying what was done and how it was checked, then move the issue to Done.
 - Branch names use the issue's git branch name, for example `jamesgodowns21/jam-6-...`. Commit messages reference the issue key.
+
+### Proof of done (required at the end of every ticket)
+
+Write `docs/proof/JAM-N.md` and deliver it in all three places:
+
+1. Commit it to the repo and attach its GitHub link to the issue.
+2. Upload the same file as an attachment on the issue.
+3. Create a Linear document on the issue with the same content.
+
+Every proof-of-done document contains:
+
+- **Summary:** what was built and why.
+- **Steps:** each step from the issue and its status.
+- **Done-when evidence:** the exact commands run and their output.
+- **Commits and branch:** hashes, messages, branch and merge status.
+- **Files changed:** every file added, changed or removed.
+- **Decisions:** each design decision, the options weighed and who approved it.
+- **Open items:** anything left, such as the Study notes.
+
+### Wiki (update at the end of every ticket)
+
+The GitHub wiki (https://github.com/JesterXane/crossdock/wiki) must match the latest state of the code. It is a separate git repo: `https://github.com/JesterXane/crossdock.wiki.git`. At the end of every ticket, update these pages:
+
+- **Home:** what the project is and links to the other pages.
+- **Architecture:** modules, the Contracts rule, the event bus and data flow, as built.
+- **Domain-Guide:** order to cash, warehouse and EDI terms (850, 856, 810, 820), as the simulator implements them.
+- **Progress-Log:** one entry per finished ticket, linking to its proof-of-done document.
+- **Setup-and-Run:** prerequisites, build, test, run and deploy.
+
+Describe only what exists. Mark planned work as planned.
 
 ## Commands
 
