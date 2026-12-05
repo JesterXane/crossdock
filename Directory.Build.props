@@ -1,0 +1,8 @@
+<Project>
+
+  <!-- Applies to every project in the repo, so local builds and CI fail the same way. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>
