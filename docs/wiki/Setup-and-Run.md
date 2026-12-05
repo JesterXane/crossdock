@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-05, after JAM-7._
+_Last updated: 2026-12-05, after JAM-10._
 
 ## Prerequisites
 
@@ -39,6 +39,7 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 
 `.github/workflows/ci.yml` runs on every push to any branch and on every PR into `main`, on Ubuntu:
 
+1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check.
 1. Restore, with NuGet packages cached between runs.
 2. Build in Release. Warnings are errors.
 3. Test. Results appear in the run summary through `GitHubActionsTestLogger`, and coverage is collected with coverlet.
@@ -46,6 +47,18 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 5. Upload the TRX results and the coverage report as the `test-results` artifact.
 
 **Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
+
+## Secrets
+
+The Claude API key lives in .NET user secrets on your machine, never in the repo. `Crossdock.App` has a `UserSecretsId`, and the app reads the key as `Anthropic:ApiKey`. Set it from a terminal outside any AI chat, so the key doesn't end up in a transcript:
+
+```
+dotnet user-secrets set "Anthropic:ApiKey" "<your key>" --project src/Crossdock.App
+```
+
+The key is not used yet. Model calls arrive with the agent work (planned).
+
+Two guards keep keys out of the repo. GitHub secret scanning with push protection rejects a push that contains a known key format, and the CI secret scan fails the build if one ever reaches a commit.
 
 ## Run
 

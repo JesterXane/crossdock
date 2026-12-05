@@ -27,7 +27,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
 - `docs/proof/`: one proof-of-done document per ticket.
 - `docs/wiki/`: source of the GitHub wiki pages.
-- `.github/workflows/`: GitHub Actions workflows. `ci.yml` builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
+- `.github/workflows/`: GitHub Actions workflows. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage).
 
