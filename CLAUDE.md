@@ -27,7 +27,9 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
 - `docs/proof/`: one proof-of-done document per ticket.
 - `docs/wiki/`: source of the GitHub wiki pages.
-- `.github/workflows/`: GitHub Actions workflows.
+- `.github/workflows/`: GitHub Actions workflows. `ci.yml` builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
+- `Directory.Build.props`: repo-wide build settings (warnings as errors).
+- `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage).
 
 ## Rules
 
@@ -44,8 +46,9 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 ## Definition of done
 
-- `dotnet build` passes.
+- `dotnet build` passes with no warnings. `Directory.Build.props` treats warnings as errors in every project.
 - `dotnet test` passes.
+- The required CI check **Build and test** is green on the PR. CI runs on Linux, so code and tests must work there and not only on Windows.
 - The Linear issue's "Done when" is met.
 
 ## Work tracking
@@ -74,6 +77,7 @@ Linear has no "branch pushed" trigger, so In Progress is set by the agent. Linea
 
 - Never commit or push to `main` directly. Branch protection rejects it, admins included.
 - Every ticket reaches `main` through a pull request. Its title starts with `JAM-N:`, and its body links the Linear issue and the proof-of-done document. The squash commit takes the PR title, and the Progress Log finds each ticket's commit by that prefix.
+- A PR can merge only when the required check **Build and test** (`.github/workflows/ci.yml`) is green **and** the branch is up to date with `main`. If `main` moves while a PR is open, GitHub blocks the merge until the branch is updated; ask the user how to update it.
 - **The agent never merges a PR.** The user reviews it and merges it on GitHub. That merge is the approval. GitHub does not let you approve your own PR, so required approvals are 0.
 - Merge method: **squash merge only**.
 - Order at the end of a ticket:

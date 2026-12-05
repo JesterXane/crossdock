@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-05, after JAM-46._
+_Last updated: 2026-12-05, after JAM-7._
 
 ## Shape: a modular monolith
 
@@ -36,6 +36,7 @@ Every change reaches `main` through a pull request that the owner merges. `main`
 
 ```
 branch created ─► In Progress       (set by the agent; Linear has no push trigger)
+every push    ──► CI: Build and test (required on main; branch must be up to date)
 PR opened     ──► In Review          (Linear GitHub automation)
 PR merged     ──► post-merge.yml ──► publish wiki ──► finalize Linear proof doc
                                  ──► re-upload proof file ──► comment ──► Done
@@ -63,6 +64,7 @@ Each step is idempotent, and Done is always last. If any step fails, the ticket 
 - Solution layout and module boundaries (JAM-6)
 - PR gate on `main` (JAM-45)
 - Post-merge automation and Linear status flow (JAM-46)
+- CI on every push and PR, required on `main`; warnings are errors (JAM-7)
 
 ## Planned (not built yet)
 
