@@ -15,3 +15,4 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 
 - Repo: https://github.com/JesterXane/crossdock
 - Author: [James Godowns](https://www.linkedin.com/in/james-godowns-3121602b/)
+- License: [all rights reserved](https://github.com/JesterXane/crossdock/blob/main/LICENSE). The code is public for viewing only.
