@@ -145,6 +145,8 @@ Every proof-of-done document contains:
 - **Files changed:** every file added, changed or removed.
 - **Decisions:** each design decision, the options weighed and who approved it.
 - **Visual demo:** what the demo shows, how it was made and how to reproduce it, or the approved reason there is none.
+- **How to read the proof:** a guide to each attachment (see [How to read the proof](#how-to-read-the-proof)).
+- **LinkedIn demo:** the hook and key result, the media to post and a draft post (see [LinkedIn demo](#linkedin-demo)).
 - **Open items:** anything left, such as the Study notes.
 
 #### Visual demo
@@ -155,6 +157,20 @@ Documented proof is always required. Now that the project is in its implementati
 - Files go in `docs/proof/media/JAM-N/`, tracked with Git LFS (`.gitattributes`). The proof embeds or links them, and they are uploaded to the Linear issue and the Linear proof document, so the demo is in all three places.
 - The agent proposes the demo with the ticket's design questions, or says why none is possible (for example a docs-only or Linear-only ticket). The user approves either way.
 - The proof's "Visual demo" section says what the demo shows, how it was made and how to reproduce it, or gives the approved reason there is none.
+
+#### How to read the proof
+
+Every proof of done has a "How to read the proof" section. It walks a reader through each attachment and evidence block: what it shows, what to look for, and where the key moment is (a step, a line or a time in a recording). A reader who has never seen the code can tell from it that the "Done when" is met.
+
+#### LinkedIn demo
+
+Every proof of done has a "LinkedIn demo" section, written for a public LinkedIn post:
+
+- **Hook and key result:** a one-line hook, plus the single most impressive result that a reader can check in the proof.
+- **Media to post:** which attachment to post, which frame or time range shows the key moment, and a format LinkedIn shows (images or video; LinkedIn does not show SVG).
+- **Draft post:** a ready-to-edit post in plain language that links to the repo and the proof. It contains no client code, data or names.
+
+A ticket with nothing worth posting says so, with the reason.
 
 ### Wiki (update in every ticket's PR; tickets with no PR leave it unchanged)
 
