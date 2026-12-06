@@ -21,9 +21,12 @@ It is a public portfolio project. Use no client code, data or names.
 Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 - `src/Crossdock.App`: the host. It wires the modules together.
-- `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation}`: one class library per module
-- `src/Crossdock.Contracts`: shared commands, events and DTOs
-- `tests/Crossdock.Tests`: xUnit tests for the app. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts`.
+- `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim}`: one class library per module. `Crossdock.Pim` is the product information management module.
+- `src/Crossdock.Contracts`: shared commands, events, DTOs and the `Result<T, TError>` type
+- `src/Crossdock.Infrastructure`: cross-cutting technical code shared by modules
+- `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts` and `Infrastructure`. The normalization and query-plan tests scan every module's DbContext.
+- `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests`.
+- `benchmarks/`: BenchmarkDotNet projects, run by hand, not in CI.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
 - `docs/proof/`: one proof-of-done document per ticket.
 - `docs/wiki/`: source of the GitHub wiki pages.
@@ -33,10 +36,22 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 ## Rules
 
-1. **Modules reference `Contracts` only.** A module never references another module. Modules talk through contracts and the outbox event bus.
+1. **Modules reference `Contracts` and `Infrastructure` only.** A module never references another module. Modules talk through contracts and the outbox event bus. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations); it never references a module and holds no business logic.
 2. **Every feature ships with a test.**
 3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module does not exist yet; it is named when the agent work starts. Until then, add no model calls anywhere.
 4. **Event handlers are idempotent.** Handling the same event twice has no extra effect.
+5. **Every relational table is normalized.** This applies to every module and to event payloads (no serialized blobs, no JSON columns):
+   - Every table is in **BCNF** at least: every determinant is a candidate key. That covers 1NF, 2NF and 3NF.
+   - A table with multi-valued or join dependencies is also in **4NF and 5NF**.
+   - Optional facts go in their own subtype tables, not nullable columns. A nullable column needs a written reason.
+   - Every foreign key, business key and declared query path has an index, and no API query does a full table scan.
+   - How it's checked:
+     - an automated EF model test (keys, 1NF structure, declared functional dependencies, nullables, indexes)
+     - a query-plan test
+     - functional-dependency notes in the ticket's proof
+     - the wiki Data Model page
+6. **No database code, under any circumstances.** That means no stored procedures, triggers, views or user-defined functions. The database holds tables, keys, constraints and indexes only. Business logic lives in C#.
+7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables by an EF Core `SaveChanges` interceptor. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. It runs in application code because triggers are banned (rule 6). Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on.
 
 ## Design decisions
 

@@ -1,16 +1,22 @@
 <Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Crossdock.Pim.Benchmarks/Crossdock.Pim.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
     <Project Path="src/Crossdock.Contracts/Crossdock.Contracts.csproj" />
+    <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/src/Modules/">
     <Project Path="src/Modules/Crossdock.Billing/Crossdock.Billing.csproj" />
     <Project Path="src/Modules/Crossdock.Orders/Crossdock.Orders.csproj" />
     <Project Path="src/Modules/Crossdock.Partners/Crossdock.Partners.csproj" />
+    <Project Path="src/Modules/Crossdock.Pim/Crossdock.Pim.csproj" />
     <Project Path="src/Modules/Crossdock.Simulation/Crossdock.Simulation.csproj" />
     <Project Path="src/Modules/Crossdock.Warehouse/Crossdock.Warehouse.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />
   </Folder>

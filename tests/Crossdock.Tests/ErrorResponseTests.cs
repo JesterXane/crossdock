@@ -1,0 +1,91 @@
+using System.Net;
+using System.Text.Json;
+using Crossdock.Contracts;
+using Crossdock.Contracts.Pim;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Crossdock.Tests;
+
+/// <summary>
+/// The app on a temporary database, with a test-only item catalog that throws, so an unhandled exception can be forced
+/// from inside a real module endpoint. Nothing here is registered in production code.
+/// </summary>
+public sealed class ErrorResponseFactory : WebApplicationFactory<Program>
+{
+    public const string SecretMessage = "secret-detail-that-must-not-leak";
+
+    private readonly string _databasePath = ModuleDbContexts.TempDatabasePath();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseSetting("ConnectionStrings:Crossdock", $"Data Source={_databasePath};Pooling=False");
+        builder.ConfigureTestServices(services => services.AddScoped<IItemCatalog, ThrowingCatalog>());
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        ModuleDbContexts.DeleteDatabase(_databasePath);
+    }
+
+    private sealed class ThrowingCatalog : IItemCatalog
+    {
+        public Task<Result<ItemDto, CatalogError>> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw Boom();
+
+        public Task<Result<ItemDto, CatalogError>> GetBySkuAsync(string sku, CancellationToken cancellationToken = default) => throw Boom();
+
+        public Task<Result<ItemPageDto, CatalogError>> ListAsync(string? cursor, int limit, CancellationToken cancellationToken = default) => throw Boom();
+
+        public Task<Result<ConversionResult, ConversionError>> ConvertAsync(
+            Guid itemId, decimal quantity, string from, string to, CancellationToken cancellationToken = default) => throw Boom();
+
+        public Task<Result<ConversionResult, ConversionError>> ConvertBySkuAsync(
+            string sku, decimal quantity, string from, string to, CancellationToken cancellationToken = default) => throw Boom();
+
+        private static InvalidOperationException Boom() => new(SecretMessage);
+    }
+}
+
+/// <summary>Every error from the app is Problem Details with a code and a trace ID, and never exposes internals.</summary>
+public class ErrorResponseTests(ErrorResponseFactory factory) : IClassFixture<ErrorResponseFactory>
+{
+    private readonly HttpClient _client = factory.CreateClient();
+
+    [Fact]
+    public async Task An_unknown_route_is_Problem_Details_with_code_RouteNotFound()
+    {
+        var problem = await ProblemAsync("/no/such/route", HttpStatusCode.NotFound);
+
+        Assert.Equal("RouteNotFound", problem.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task An_unhandled_exception_is_a_500_InternalError_without_internals()
+    {
+        var (problem, body) = await ProblemWithBodyAsync("/api/pim/v1/items/by-sku/HK-1001", HttpStatusCode.InternalServerError);
+
+        Assert.Equal("InternalError", problem.GetProperty("code").GetString());
+        Assert.DoesNotContain(ErrorResponseFactory.SecretMessage, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("InvalidOperationException", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(" at ", body, StringComparison.Ordinal);
+        Assert.False(problem.TryGetProperty("exception", out _));
+    }
+
+    private async Task<JsonElement> ProblemAsync(string url, HttpStatusCode status) => (await ProblemWithBodyAsync(url, status)).Problem;
+
+    private async Task<(JsonElement Problem, string Body)> ProblemWithBodyAsync(string url, HttpStatusCode status)
+    {
+        var response = await _client.GetAsync(url);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = JsonDocument.Parse(body).RootElement.Clone();
+        Assert.Equal((int)status, problem.GetProperty("status").GetInt32());
+        Assert.False(string.IsNullOrWhiteSpace(problem.GetProperty("traceId").GetString()));
+        return (problem, body);
+    }
+}

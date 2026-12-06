@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-05, after JAM-10._
+_Last updated: 2026-12-05, after JAM-11._
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 1 app test and 34 post-merge tool tests. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 22 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`) and 34 post-merge tool tests. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -66,7 +66,48 @@ Two guards keep keys out of the repo. GitHub secret scanning with push protectio
 dotnet run --project src/Crossdock.App
 ```
 
-The app is still the ASP.NET Core template. It answers `GET /` with `Hello World!`.
+On startup the app applies the database migrations. The database is a SQLite file, `crossdock.db`, next to the app's content root (`src/Crossdock.App` with `dotnet run`); set `ConnectionStrings:Crossdock` to use another file. The first start creates it with the reference data and the 20 demo items. `crossdock.db*` files are git-ignored.
+
+`GET /` still answers `Hello World!`. The OpenAPI document is at `/openapi/v1.json`.
+
+### PIM API (`/api/pim/v1`)
+
+| Request | Returns |
+| -- | -- |
+| `GET /api/pim/v1/items?limit=100&cursor=…` | A page of items in Id order and `nextCursor` (null on the last page). `limit` defaults to 100, maximum 1000. Pass `nextCursor` back as `cursor` for the next page. |
+| `GET /api/pim/v1/items/{id}` | One item with its descriptions and pack levels |
+| `GET /api/pim/v1/items/by-sku/{sku}` | The same, by SKU |
+| `GET /api/pim/v1/items/{id}/conversions?qty=3&from=CASE&to=EA` | The quantity converted between two of the item's levels |
+| `GET /api/pim/v1/items/by-sku/{sku}/conversions?qty=3&from=CASE&to=EA` | The same, by SKU |
+
+Every failure is a Problem Details response (RFC 9457) with a `code` and a `traceId`: `ItemNotFound` (404), `InvalidLimit`, `InvalidCursor`, `InvalidItemId`, `InvalidQuantity` and `UnknownUnit` (400), `UnitNotSupportedByItem` and `QuantityOutOfRange` (422). Anywhere in the app, an unmatched route is `RouteNotFound` (404) and an unhandled exception is `InternalError` (500), with no exception details.
+
+Example:
+
+```
+curl "http://localhost:5000/api/pim/v1/items/by-sku/HK-1001/conversions?qty=3&from=CASE&to=EA"
+```
+
+The port depends on your launch profile; `dotnet run` prints it.
+
+### Database migrations
+
+Migrations live in each module (`src/Modules/Crossdock.Pim/Data/Migrations`). `dotnet-ef` is a local tool. To add a PIM migration:
+
+```
+dotnet tool restore
+dotnet ef migrations add <Name> --project src/Modules/Crossdock.Pim --startup-project src/Modules/Crossdock.Pim --output-dir Data/Migrations
+```
+
+### Benchmarks
+
+`benchmarks/Crossdock.Pim.Benchmarks` times the PIM catalog queries (get by id, get by SKU, a keyset page of 100, a conversion) against 1,000,000 items in a temporary SQLite file. CI builds it but never runs it. Run it by hand, in Release:
+
+```
+dotnet run -c Release --project benchmarks/Crossdock.Pim.Benchmarks -- --filter '*'
+```
+
+Seeding takes about 40 seconds and the short run about a minute. Set `CROSSDOCK_BENCH_ITEMS` to use another number of items. Results are written to `BenchmarkDotNet.Artifacts/` (git-ignored).
 
 ## Repository automation
 

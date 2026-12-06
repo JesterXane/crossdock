@@ -1,0 +1,179 @@
+# Data Model
+
+_Last updated: 2026-12-05, after JAM-11._
+
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. So far only the PIM module (`Crossdock.Pim`, prefix `pim_`) has a database. It is SQLite, accessed through EF Core, and its schema comes from the committed migration `PimFoundation`.
+
+## Rules every table follows
+
+From rule 5 in `CLAUDE.md`, checked automatically:
+
+- **BCNF at least.** Every determinant is a candidate key. Each table declares its functional dependencies in the EF model (`HasFunctionalDependency`), and `NormalizationTests` fails if a determinant is not the primary key or a unique index, or if a non-key column is not covered by a dependency from a candidate key.
+- **1NF structure.** Every table has a primary key. No JSON columns, no primitive collections, no delimited lists.
+- **No nullable columns** without a written reason (`IsNullableBecause`). The PIM tables have none: optional facts live in their own subtype tables.
+- **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API issues and fails on a table scan.
+- **No database code** (rule 6): no triggers, views, stored procedures or user-defined functions. Check constraints are allowed.
+- **Change log** (rule 7): every insert, update and delete is logged in the module's change-log tables, in the same transaction.
+
+Keys: entities use UUIDv7 primary keys (time-ordered). Weak entities use composite natural keys. Reference tables use their code as the key.
+
+## Diagram
+
+```mermaid
+erDiagram
+    pim_measure_dimensions ||--o{ pim_units_of_measure : "measures"
+    pim_units_of_measure ||--o{ pim_items : "base unit"
+    pim_items ||--o{ pim_item_descriptions : "described by"
+    pim_locales ||--o{ pim_item_descriptions : "locale"
+    pim_channels ||--o{ pim_item_descriptions : "channel"
+    pim_items ||--|{ pim_pack_levels : "packed as"
+    pim_pack_level_roles ||--o{ pim_pack_levels : "role"
+    pim_pack_level_roles ||--o| pim_contents_roles : "holds a quantity"
+    pim_pack_level_roles ||--o| pim_pallet_config_roles : "holds Ti x Hi"
+    pim_contents_roles ||--|{ pim_contents_rules : "may contain"
+    pim_pallet_config_roles ||--|{ pim_pallet_config_rules : "may be built from"
+    pim_pack_level_roles ||--o{ pim_contents_rules : "contained role"
+    pim_pack_level_roles ||--o{ pim_pallet_config_rules : "contained role"
+    pim_contents_rules ||--o{ pim_pack_level_contents : "allows"
+    pim_pallet_config_rules ||--o{ pim_pallet_configs : "allows"
+    pim_units_of_measure ||--o{ pim_pack_levels : "length / weight unit"
+    pim_pack_levels ||--o| pim_pack_level_package_types : "package type"
+    pim_package_types ||--o{ pim_pack_level_package_types : "type"
+    pim_pack_levels ||--o| pim_pack_level_contents : "contains"
+    pim_pack_levels ||--o| pim_pallet_configs : "pallet of"
+    pim_pack_levels ||--o| pim_pack_level_gtins : "identified by"
+    pim_code_schemes ||--o{ pim_external_unit_codes : "scheme"
+    pim_units_of_measure ||--o{ pim_external_unit_codes : "inbound"
+    pim_external_unit_codes ||--o| pim_external_unit_outbound : "preferred"
+    pim_package_types ||--o{ pim_external_package_type_codes : "inbound"
+    pim_external_package_type_codes ||--o| pim_external_package_type_outbound : "preferred"
+    pim_pack_level_roles ||--o{ pim_external_level_role_codes : "inbound"
+    pim_external_level_role_codes ||--o| pim_external_level_role_outbound : "preferred"
+    pim_change_sets ||--|{ pim_changes : "contains"
+    pim_changes ||--|{ pim_change_keys : "row key"
+    pim_changes ||--|{ pim_change_columns : "columns"
+    pim_change_columns ||--o| pim_change_old_values : "old"
+    pim_change_columns ||--o| pim_change_new_values : "new"
+
+    pim_items {
+        TEXT Id PK "UUIDv7"
+        TEXT Sku UK
+        TEXT BaseUnitCode FK
+    }
+    pim_pack_levels {
+        TEXT ItemId PK
+        TEXT LevelRoleCode PK
+        TEXT Length
+        TEXT Width
+        TEXT Height
+        TEXT LengthUnitCode FK
+        TEXT GrossWeight
+        TEXT NetWeight
+        TEXT WeightUnitCode FK
+    }
+    pim_pack_level_contents {
+        TEXT ItemId PK
+        TEXT LevelRoleCode PK
+        TEXT ContainedLevelRoleCode FK
+        TEXT Quantity
+    }
+    pim_pallet_configs {
+        TEXT ItemId PK
+        TEXT LevelRoleCode PK
+        TEXT ContainedLevelRoleCode FK
+        INTEGER Ti
+        INTEGER Hi
+    }
+    pim_pack_level_gtins {
+        TEXT ItemId PK
+        TEXT LevelRoleCode PK
+        TEXT Gtin UK "14 digits"
+    }
+```
+
+SQLite stores EF decimals as TEXT. Quantities, dimensions and weights are `decimal` in C#.
+
+## Tables
+
+For each table: its key, its functional dependencies (FDs), and the normal form it reaches. "→" means "determines".
+
+### Reference data (seeded by the migration)
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `pim_measure_dimensions` | `Code` | Code → Name | BCNF: the only determinant is the key. Seed: COUNT, MASS, LENGTH. |
+| `pim_units_of_measure` | `Code` (UN/CEFACT Rec 20) | Code → Name, DimensionCode | BCNF: the only determinant is the key. A unit's dimension is a fact about the unit, so it lives here, not on the rows that use the unit. |
+| `pim_package_types` | `Code` (UN/CEFACT Rec 21) | Code → Name | BCNF. Seed: XPK Package, XCS Case, XPX Pallet. |
+| `pim_pack_level_roles` | `Code` | Code → Name | BCNF. Seed: BASE, INNER, CASE, PALLET, DISPLAY_SHIPPER, DISPLAY_READY_PALLET, TRANSPORT_LOAD. |
+| `pim_contents_roles` | `LevelRoleCode` | none (all-key) | BCNF, 5NF. A subtype of the role: roles whose levels hold a quantity of one contained level. Seed: INNER, CASE, DISPLAY_SHIPPER, TRANSPORT_LOAD. |
+| `pim_pallet_config_roles` | `LevelRoleCode` | none (all-key) | BCNF, 5NF. A subtype of the role: roles whose levels hold Ti × Hi of one contained level. Seed: PALLET, DISPLAY_READY_PALLET. |
+| `pim_contents_rules` | (LevelRoleCode, ContainedLevelRoleCode) | none (all-key) | BCNF, 4NF and 5NF: one row per allowed pair. The FK to `pim_contents_roles` means only a contents role can have contents rules. |
+| `pim_pallet_config_rules` | (LevelRoleCode, ContainedLevelRoleCode) | none (all-key) | BCNF, 4NF and 5NF: one row per allowed pair. The FK to `pim_pallet_config_roles` means only a pallet-config role can have these rules. |
+| `pim_code_schemes` | `Code` | Code → Name | BCNF. Seed: X12, GS1_GDSN_TIUD. |
+| `pim_locales` | `Code` | Code → Name | BCNF. Seed: en-US. |
+| `pim_channels` | `Code` | Code → Name | BCNF. Seed: DEFAULT, EDI. |
+
+Seeded containment rules (from the GS1 trade item unit descriptor definitions):
+
+| Role | Roles table | May contain |
+| -- | -- | -- |
+| INNER | `pim_contents_roles` | BASE |
+| CASE | `pim_contents_roles` | BASE, INNER |
+| PALLET | `pim_pallet_config_roles` | BASE, INNER, CASE |
+| DISPLAY_SHIPPER | `pim_contents_roles` | BASE, CASE |
+| DISPLAY_READY_PALLET | `pim_pallet_config_roles` | CASE |
+| TRANSPORT_LOAD | `pim_contents_roles` | PALLET, DISPLAY_READY_PALLET |
+
+A new rule is a new row, not new code. The kind of containment is not a column anywhere: it is which roles table a role is in, so every table stays in BCNF with no constant columns.
+
+The database enforces the rules itself, with foreign keys only (no triggers):
+- `pim_pack_level_contents` (LevelRoleCode, ContainedLevelRoleCode) → `pim_contents_rules`, covered by `IX_pim_pack_level_contents_LevelRoleCode_ContainedLevelRoleCode`.
+- `pim_pallet_configs` (LevelRoleCode, ContainedLevelRoleCode) → `pim_pallet_config_rules`, covered by `IX_pim_pallet_configs_LevelRoleCode_ContainedLevelRoleCode`.
+
+So a contents row is accepted only for a contents role and an allowed pair, and a pallet configuration only for a pallet-config role and an allowed pair. These keys sit beside the existing ones from each row to its own level (ItemId, LevelRoleCode) and to the contained level of the same item (ItemId, ContainedLevelRoleCode). One rule the schema cannot express: a role must not be in both roles tables. The rules are reference data changed only by migrations, so a test checks the migrated data.
+
+### External code mapping
+
+One pair of tables per internal kind (unit, package type, level role), so each mapping has a real foreign key to the table it maps to.
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `pim_external_<kind>_codes` (inbound) | (SchemeCode, SchemeVersion, ExternalCode) | (SchemeCode, SchemeVersion, ExternalCode) → InternalCode | BCNF: the only determinant is the key. Many external codes may map to one internal code, so InternalCode determines nothing. |
+| `pim_external_<kind>_outbound` | (SchemeCode, SchemeVersion, InternalCode); unique (SchemeCode, SchemeVersion, ExternalCode) | key → ExternalCode; (SchemeCode, SchemeVersion, ExternalCode) → InternalCode | BCNF: both determinants are candidate keys. The outbound choice is one to one, so it is its own table instead of a nullable "preferred" flag on the inbound table. A foreign key to the inbound table makes every outbound code a valid inbound code too. |
+
+Seeded mappings (X12 version 005010, element 355): EA→EA, KG→KGM, GR→GRM, LB→LBR, OZ→ONZ, MM→MMT, CM→CMT, MR→MTR, IN→INH, FT→FOT; packages CA→XCS, IG→XPK, PL→XPX. GS1 GDSN TradeItemUnitDescriptorCode (version 3.1.39, both directions): BASE_UNIT_OR_EACH↔BASE, PACK_OR_INNER_PACK↔INNER, CASE↔CASE, PALLET↔PALLET, DISPLAY_SHIPPER↔DISPLAY_SHIPPER, MIXED_MODULE↔DISPLAY_READY_PALLET, TRANSPORT_LOAD↔TRANSPORT_LOAD.
+
+### Items and pack levels
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `pim_items` | `Id` (UUIDv7); unique `Sku` | Id → Sku, BaseUnitCode; Sku → Id, BaseUnitCode | BCNF: both determinants are candidate keys. |
+| `pim_item_descriptions` | (ItemId, LocaleCode, ChannelCode) | key → Text | BCNF: the whole key determines the text; no part of the key does on its own, so it is in 2NF. |
+| `pim_pack_levels` | (ItemId, LevelRoleCode) | key → Length, Width, Height, LengthUnitCode, GrossWeight, NetWeight, WeightUnitCode | BCNF: every column depends on the whole key. Every level, including the each (BASE), is one row. |
+| `pim_pack_level_package_types` | (ItemId, LevelRoleCode) | key → PackageTypeCode | BCNF. A subtype of the level: only non-BASE levels have a package type, so it is a separate table, not a nullable column. |
+| `pim_pack_level_contents` | (ItemId, LevelRoleCode) | key → ContainedLevelRoleCode, Quantity | BCNF. Subtype for levels whose role is a contents role (INNER, CASE, DISPLAY_SHIPPER, TRANSPORT_LOAD): what the level directly contains. (LevelRoleCode, ContainedLevelRoleCode) must be a row of `pim_contents_rules` (foreign key); that is a constraint, not a dependency, so the FDs are unchanged. |
+| `pim_pallet_configs` | (ItemId, LevelRoleCode) | key → ContainedLevelRoleCode, Ti, Hi | BCNF. Subtype for levels whose role is a pallet-config role (PALLET, DISPLAY_READY_PALLET); (LevelRoleCode, ContainedLevelRoleCode) must be a row of `pim_pallet_config_rules` (foreign key). Quantity = Ti × Hi is derived, so it is not stored (storing it would be a dependency Ti, Hi → Quantity). |
+| `pim_pack_level_gtins` | (ItemId, LevelRoleCode); unique `Gtin` | key → Gtin; Gtin → ItemId, LevelRoleCode | BCNF: both determinants are candidate keys. One table for every level's GTIN. |
+
+The number of eaches in a level is computed by walking `pim_pack_level_contents` and `pim_pallet_configs` down to BASE. It is never stored, so it cannot disagree with the hierarchy.
+
+Rules the database cannot express are checked in C# (`PackHierarchy.Validate`, against the containment rules loaded from the tables above) and by the seed tests: every item has exactly one BASE level; each non-BASE level has exactly one of contents or a pallet configuration (the database also enforces the kind and the allowed pair); the hierarchy has no cycles and reaches BASE; the base unit is a COUNT unit, dimensions use a LENGTH unit and weights a MASS unit.
+
+### Change log (rule 7)
+
+The same six tables exist in every module, with the module's prefix. They are defined once in `Crossdock.Infrastructure` (`ApplyChangeLog`).
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `pim_change_sets` | `Id` (UUIDv7) | Id → Actor, OccurredAtUtc, CorrelationId | BCNF. One row per `SaveChanges`. |
+| `pim_changes` | (ChangeSetId, Seq) | key → TableName, Operation | BCNF. One row per inserted (I), updated (U) or deleted (D) row. |
+| `pim_change_keys` | (ChangeSetId, Seq, KeyColumn) | key → KeyValue | BCNF. A composite row key gets one row per key column, not a delimited string. |
+| `pim_change_columns` | (ChangeSetId, Seq, Column) | none (all-key) | BCNF, and 4NF/5NF trivially: the columns a change touched. |
+| `pim_change_old_values` | (ChangeSetId, Seq, Column) | key → OldValue | BCNF. Present for U and D. A null old value is an absent row, not a nullable column. |
+| `pim_change_new_values` | (ChangeSetId, Seq, Column) | key → NewValue | BCNF. Present for I and U. A null new value is an absent row. |
+
+Values are stored as invariant-culture text. The migration's seed rows are inserted by the migration, not by `SaveChanges`, so they are not in the change log: the committed migration is their record. The change log covers every change the running app makes, from startup on.
+
+### Multi-valued and join dependencies (4NF, 5NF)
+
+No PIM table holds two independent multi-valued facts about the same key, so there are no non-trivial multi-valued or join dependencies. For example, an item's descriptions and its pack levels are separate tables, not one table that would pair every description with every level.
