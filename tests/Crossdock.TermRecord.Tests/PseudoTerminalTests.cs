@@ -132,52 +132,60 @@ public class PseudoTerminalTests
     }
 
     /// <summary>
-    /// A pty master as Linux CI showed it: the command wrote "/dev/pts/1", then CR LF, and exited; poll reported the
-    /// hang-up while the CR LF was still on its way, without input.
+    /// A pty master modelled on what Linux CI showed. The command wrote "/dev/pts/1", then the CR LF its "\n" became, and
+    /// exited at once. The CR LF reaches the master's read buffer only some polls later (the kernel pushes it from a
+    /// worker). Once no one holds the terminal side, a read with nothing in the buffer is EIO, and output still on its way
+    /// is lost.
     /// </summary>
-    private sealed class HangUpBeforeLastOutput : IPtyMaster
+    private sealed class LateLastOutput(int arrivesAfterPolls) : IPtyMaster
     {
-        private readonly Queue<(int Ready, PtyEvents Events, string? Data)> _script = new(
-        [
-            (1, PtyEvents.Input, "/dev/pts/1"),
-            (PtyReader.Interrupted, PtyEvents.None, null),
-            (1, PtyEvents.HangUp, "\r\n"),
-            (1, PtyEvents.HangUp, null),
-        ]);
+        private readonly Queue<string> _readable = new(["/dev/pts/1"]);
+        private string? _inFlight = "\r\n";
+        private int _polls;
 
-        private string? _pending;
+        public bool Released { get; private set; }
 
-        public int Reads { get; private set; }
+        public int ReadableWhenReleased { get; private set; } = -1;
+
+        public void Release()
+        {
+            Released = true;
+            ReadableWhenReleased = _readable.Count + (_inFlight is null ? 0 : 1);
+        }
 
         public int Poll(int timeoutMs, out PtyEvents events)
         {
-            var (ready, polled, data) = _script.Dequeue();
-            events = polled;
-            _pending = data;
-            return ready;
+            if (++_polls > arrivesAfterPolls && _inFlight is not null && !Released)
+            {
+                _readable.Enqueue(_inFlight);
+                _inFlight = null;
+            }
+
+            events = _readable.Count > 0 ? PtyEvents.Input : Released ? PtyEvents.HangUp : PtyEvents.None;
+            return events == PtyEvents.None ? 0 : 1;
         }
 
         public int Read(Span<byte> buffer)
         {
-            Reads++;
-            if (_pending is null)
-                return 0; // EIO: everything has been read and no one holds the terminal side.
-            var count = System.Text.Encoding.UTF8.GetBytes(_pending, buffer);
-            _pending = null;
-            return count;
+            if (_readable.Count == 0)
+                return 0; // EIO
+            return System.Text.Encoding.UTF8.GetBytes(_readable.Dequeue(), buffer);
         }
     }
 
-    [Fact]
-    public void A_hang_up_reported_before_the_last_output_does_not_lose_that_output()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void Output_still_on_its_way_when_the_command_exits_is_read_before_the_terminal_side_is_released(int arrivesAfterPolls)
     {
-        var master = new HangUpBeforeLastOutput();
+        var master = new LateLastOutput(arrivesAfterPolls);
         var output = new System.Text.StringBuilder();
 
-        PtyReader.ReadAll(master, exited: () => true, text => output.Append(text));
+        PtyReader.ReadAll(master, exited: () => true, master.Release, text => output.Append(text));
 
         Assert.Equal("/dev/pts/1\r\n", output.ToString());
-        Assert.Equal(3, master.Reads);
+        Assert.True(master.Released);
+        Assert.Equal(0, master.ReadableWhenReleased);
     }
 
     [Fact]
