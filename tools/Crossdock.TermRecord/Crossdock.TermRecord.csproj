@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- The pseudo-terminal capture calls the operating system (LibraryImport). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.TermRecord.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The PNG font (public domain; see Fonts/NOTICE.txt). -->
+    <EmbeddedResource Include="Fonts\9x18.bdf" LogicalName="Crossdock.TermRecord.Fonts.9x18.bdf" />
+  </ItemGroup>
+
+</Project>

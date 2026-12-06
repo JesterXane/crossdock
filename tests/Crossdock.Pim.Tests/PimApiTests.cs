@@ -12,13 +12,21 @@ public sealed class PimApiFactory : WebApplicationFactory<Program>
 {
     public string DatabasePath { get; } = TempDatabase.NewPath();
 
-    protected override void ConfigureWebHost(IWebHostBuilder builder) =>
+    // The app also starts the Messaging module; keep its log directory out of the source tree.
+    private string MessagingDirectory { get; } = Path.Combine(Path.GetTempPath(), $"crossdock-pim-test-messaging-{Guid.NewGuid():N}");
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
         builder.UseSetting($"ConnectionStrings:{PimModule.ConnectionStringName}", $"Data Source={DatabasePath};Pooling=False");
+        builder.UseSetting("Messaging:DataDirectory", MessagingDirectory);
+    }
 
     public override async ValueTask DisposeAsync()
     {
         await base.DisposeAsync();
         TempDatabase.Delete(DatabasePath);
+        if (Directory.Exists(MessagingDirectory))
+            Directory.Delete(MessagingDirectory, recursive: true);
     }
 }
 

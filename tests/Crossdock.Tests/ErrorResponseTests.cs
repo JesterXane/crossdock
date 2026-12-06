@@ -18,10 +18,12 @@ public sealed class ErrorResponseFactory : WebApplicationFactory<Program>
     public const string SecretMessage = "secret-detail-that-must-not-leak";
 
     private readonly string _databasePath = ModuleDbContexts.TempDatabasePath();
+    private readonly string _messagingDirectory = Path.Combine(Path.GetTempPath(), $"crossdock-rules-messaging-{Guid.NewGuid():N}");
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ConnectionStrings:Crossdock", $"Data Source={_databasePath};Pooling=False");
+        builder.UseSetting("Messaging:DataDirectory", _messagingDirectory);
         builder.ConfigureTestServices(services => services.AddScoped<IItemCatalog, ThrowingCatalog>());
     }
 
@@ -29,6 +31,8 @@ public sealed class ErrorResponseFactory : WebApplicationFactory<Program>
     {
         await base.DisposeAsync();
         ModuleDbContexts.DeleteDatabase(_databasePath);
+        if (Directory.Exists(_messagingDirectory))
+            Directory.Delete(_messagingDirectory, recursive: true);
     }
 
     private sealed class ThrowingCatalog : IItemCatalog

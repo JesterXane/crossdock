@@ -1,0 +1,66 @@
+using Microsoft.Data.Sqlite;
+
+namespace Crossdock.Messaging.Tests;
+
+public class MessagingModuleTests
+{
+    [Fact]
+    public void The_data_directory_defaults_to_data_messaging_under_the_content_root()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "content-root");
+
+        Assert.Equal(Path.GetFullPath(Path.Combine(root, "data", "messaging")), MessagingModule.ResolveDataDirectory(null, root));
+        Assert.Equal(Path.GetFullPath(Path.Combine(root, "logs")), MessagingModule.ResolveDataDirectory("logs", root));
+
+        var absolute = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "absolute-logs"));
+        Assert.Equal(absolute, MessagingModule.ResolveDataDirectory(absolute, root));
+    }
+
+    [Theory]
+    [InlineData(null, 128L * 1024 * 1024)]
+    [InlineData("", 128L * 1024 * 1024)]
+    [InlineData("1048576", 1048576L)]
+    public void The_cleaner_offset_map_budget_defaults_to_128_MiB(string? configured, long expected) =>
+        Assert.Equal(expected, MessagingModule.ResolveCleanerOffsetMapBytes(configured));
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("10")]
+    [InlineData("lots")]
+    [InlineData("1.5")]
+    [InlineData("99999999999999")]
+    public void An_invalid_cleaner_offset_map_budget_is_refused(string configured)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => MessagingModule.ResolveCleanerOffsetMapBytes(configured));
+        Assert.Contains(MessagingModule.CleanerOffsetMapBytesKey, error.Message);
+    }
+
+    [Fact]
+    public async Task Startup_migrates_the_messaging_tables_and_creates_the_data_directory()
+    {
+        await using var host = await MessagingTestHost.StartAsync(dataDirectory: "broker-data");
+
+        Assert.Equal(Path.Combine(host.ContentRoot, "broker-data"), host.DataDirectory);
+        Assert.True(Directory.Exists(host.DataDirectory));
+        Assert.Equal(128L * 1024 * 1024, host.CleanerOffsetMapBytes);
+
+        await using var connection = new SqliteConnection(host.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'messaging_%' ORDER BY name";
+        var tables = new List<string>();
+        await using (var reader = await command.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+                tables.Add(reader.GetString(0));
+        }
+
+        Assert.Equal(
+        [
+            "messaging___EFMigrationsHistory", "messaging_change_columns", "messaging_change_keys", "messaging_change_new_values",
+            "messaging_change_old_values", "messaging_change_sets", "messaging_changes", "messaging_cleanup_policies",
+            "messaging_fsync_policies", "messaging_topic_configs", "messaging_topic_flush_intervals", "messaging_topic_flush_messages",
+            "messaging_topic_retention_bytes", "messaging_topics",
+        ], tables);
+    }
+}

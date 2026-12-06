@@ -1,11 +1,11 @@
 # Setup and Run
 
-_Last updated: 2026-12-05, after JAM-11._
+_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
 
 ## Prerequisites
 
 - .NET SDK 10.0.100 or later in the 10.0 band. `global.json` pins it with `rollForward: latestFeature`.
-- Git
+- Git, with Git LFS for the proof-of-done media in `docs/proof/media/` (only needed to see those files locally; the build and tests never read them)
 
 On Windows:
 
@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 22 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`) and 34 post-merge tool tests. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 119 messaging tests (`Crossdock.Messaging.Tests`), 4 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times; the whole project runs in about 10 seconds. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -68,6 +68,8 @@ dotnet run --project src/Crossdock.App
 
 On startup the app applies the database migrations. The database is a SQLite file, `crossdock.db`, next to the app's content root (`src/Crossdock.App` with `dotnet run`); set `ConnectionStrings:Crossdock` to use another file. The first start creates it with the reference data and the 20 demo items. `crossdock.db*` files are git-ignored.
 
+The message broker keeps its partition logs as files in `Messaging:DataDirectory` (default `data/messaging`, resolved against the content root, so `src/Crossdock.App/data/messaging` with `dotnet run`). The app creates the directory at startup; `data/messaging/` is git-ignored. Each segment file is created at its full size (1 GiB by default), sparse where the file system allows. Compaction memory is capped by `Messaging:Cleaner:OffsetMapBytes` (default 134217728, 128 MiB, in `appsettings.json`): the log cleaner allocates one key map of that size for the whole broker, and compacts in several passes when a log has more keys than fit (about 3.3 million keys per pass at 128 MiB). Allowed values are 640 bytes up to about 2 GiB; the app refuses to start with anything else. No topics are created yet: that comes with the next MSG tickets (planned).
+
 `GET /` still answers `Hello World!`. The OpenAPI document is at `/openapi/v1.json`.
 
 ### PIM API (`/api/pim/v1`)
@@ -92,7 +94,7 @@ The port depends on your launch profile; `dotnet run` prints it.
 
 ### Database migrations
 
-Migrations live in each module (`src/Modules/Crossdock.Pim/Data/Migrations`). `dotnet-ef` is a local tool. To add a PIM migration:
+Migrations live in each module (`src/Modules/Crossdock.Pim/Data/Migrations`, `src/Modules/Crossdock.Messaging/Data/Migrations`). `dotnet-ef` is a local tool. To add a PIM migration (for Messaging, use `src/Modules/Crossdock.Messaging` for both projects):
 
 ```
 dotnet tool restore
@@ -108,6 +110,61 @@ dotnet run -c Release --project benchmarks/Crossdock.Pim.Benchmarks -- --filter 
 ```
 
 Seeding takes about 40 seconds and the short run about a minute. Set `CROSSDOCK_BENCH_ITEMS` to use another number of items. Results are written to `BenchmarkDotNet.Artifacts/` (git-ignored).
+
+`benchmarks/Crossdock.Messaging.Benchmarks` times the storage engine: append throughput (100,000 records of an 8-byte key and a 100-byte value, in batches of 1, 10 and 100, into a fresh log), sequential read throughput (100,000 records in 1 MiB fetches, CRC32C checked) a read at a random offset in a log of 1,000,000 records, and cleaning throughput (one compaction run over 100,000 records, 10 versions of 10,000 keys, with the default 128 MiB key map and with a 256 KiB one that needs many passes). A second mode times every single append and prints p50, p99, p99.9 and max latency, with fsync left to the OS and with fsync before acknowledgement; it also writes them as a report in BenchmarkDotNet's GitHub Markdown layout, `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md`. Logs go to temporary directories with 256 MiB segments and are deleted afterwards.
+
+```
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*"
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- latency
+```
+
+The throughput run takes under a minute, the latency run about 20 seconds. Results from one run on the author's laptop (Intel Core Ultra 9 185H, Windows 11, .NET 10.0.15; laptop runs are noisy, append throughput varied by up to 2x between runs):
+
+| Operation | Batch size 1 | Batch size 10 | Batch size 100 |
+| -- | --: | --: | --: |
+| Append, records/s (fsync left to the OS) | 4.5 million | 4.8 million | 5.9 million |
+| Append, payload MB/s | 488 | 523 | 635 |
+| Sequential read, records/s | 17.0 million | 5.7 million | 6.9 million |
+| Read at a random offset (one batch) | 0.65 µs | 0.91 µs | 3.9 µs |
+| Append latency p50 / p99, fsync left to the OS | 0.1 / 1.1 µs | 0.7 / 2.2 µs | 7.6 / 136 µs |
+| Append latency p50 / p99, fsync before acknowledgement | 1.4 / 1.6 ms | | 1.6 / 2.3 ms |
+
+| Compaction of 100,000 records (batches of 10, 4 MiB segments) | Time | Records/s |
+| -- | --: | --: |
+| 128 MiB key map, one pass | 99 ms | 1,014,000 |
+| 256 KiB key map, 17 passes | 914 ms (noisy: median 640 ms) | 109,000 |
+
+### Messaging demo
+
+`demos/Crossdock.Messaging.Demo` shows the storage engine at work, narrated step by step in color:
+
+- **crash-recovery:** a writer process appends to a log and is killed mid-stream; the tail of the active segment is then torn by hand, as a power loss during a write would leave it. The writer starts again: recovery truncates the torn bytes and resumes after the last whole batch, and every acknowledged record is read back.
+- **compaction:** a compacted log with several versions of each key and one tombstone, shown segment by segment before compaction, after it (one record per key) and after `delete.retention.ms` (the tombstone gone).
+
+```
+dotnet run --project demos/Crossdock.Messaging.Demo -- all
+dotnet run --project demos/Crossdock.Messaging.Demo -- crash-recovery --pace 0.5
+dotnet run --project demos/Crossdock.Messaging.Demo -- compaction --no-color
+```
+
+`--pace` scales the pauses between steps (0 for none). Logs go to temporary folders and are deleted afterwards. The demo takes about a minute at the default pace.
+
+### Visual demos (terminal recordings)
+
+`tools/Crossdock.TermRecord` records terminal sessions for the proof of done. `record` runs each `--command` in turn (directly, no shell), shows it typed after a prompt, and captures its output with timing and colors. It writes an animated SVG (text stays text; plays as an image on GitHub) and a PNG of the last frame (for Linear). `render` draws files as one still picture: `--in` takes text with escape sequences, `--markdown` takes a benchmark report in GitHub Markdown (BenchmarkDotNet's `*-report-github.md`, or the append latency report) and draws its tables aligned, with the shared environment lines shown once.
+
+Each command runs in a pseudo-terminal of the recording's size, so it sees a real terminal and keeps its colors and layout: on Windows a pseudoconsole (ConPTY, Windows 10 1809 or later), on Linux a pty (glibc). Elsewhere output is read from pipes, and the recorder sets the variables that ask programs to keep their colors (`DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION`, `FORCE_COLOR`, `CLICOLOR_FORCE`, `TERM`); through pipes, a program that colors only a real terminal (the `dotnet test` console logger is one) is recorded without colors. The recorder prints which it used. It also shortens pauses longer than 2 seconds (`--max-idle`) and shows the home directory as `~`.
+
+The PNG is drawn with the X11 misc-fixed 9x18 bitmap font (public domain, from Markus Kuhn's ucs-fonts), embedded in the tool; see `tools/Crossdock.TermRecord/Fonts/NOTICE.txt`.
+
+The JAM-156 media were made with these commands, from the repo root, after `dotnet build` and the two benchmark runs above (`render --markdown` reads their reports from `BenchmarkDotNet.Artifacts/results/`):
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-156/crash-recovery --title "Crossdock MSG 1: crash recovery" --cols 116 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- crash-recovery"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-156/compaction --title "Crossdock MSG 1: compaction" --cols 116 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- compaction"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-156/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-156/benchmarks --title "Crossdock MSG 1: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.ReadBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.CompactionBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md
+```
 
 ## Repository automation
 

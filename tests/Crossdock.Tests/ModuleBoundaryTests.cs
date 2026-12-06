@@ -12,7 +12,7 @@ public class ModuleBoundaryTests
     {
         var projects = Directory.GetFiles(Path.Combine(RepoRoot.Find(), "src", "Modules"), "*.csproj", SearchOption.AllDirectories);
 
-        Assert.Equal(6, projects.Length);
+        Assert.Equal(7, projects.Length);
 
         foreach (var project in projects)
             Assert.All(ProjectReferences(project), r => Assert.Contains(r, AllowedModuleReferences));

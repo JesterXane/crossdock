@@ -1,0 +1,21 @@
+using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Running;
+using BenchmarkDotNet.Toolchains.InProcess.Emit;
+using Crossdock.Messaging.Benchmarks;
+
+// Run by hand, not in CI:
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*"   (throughput)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- latency        (append p50/p99; also
+//       writes BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md)
+// Logs are written to temporary directories and deleted afterwards.
+if (args is ["latency"])
+{
+    AppendLatency.Run();
+    return;
+}
+
+var config = ManualConfig.Create(DefaultConfig.Instance)
+    .AddJob(Job.ShortRun.WithToolchain(InProcessEmitToolchain.Instance));
+
+BenchmarkSwitcher.FromAssembly(typeof(AppendBenchmarks).Assembly).Run(args, config);
