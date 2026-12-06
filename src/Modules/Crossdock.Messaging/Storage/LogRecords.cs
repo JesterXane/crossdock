@@ -28,6 +28,9 @@ internal enum AppendErrorCode
 
     /// <summary>The log is compacted, and compaction needs a key on every record.</summary>
     KeyRequired,
+
+    /// <summary>The log was sealed (its partition was split or merged): it takes no more appends.</summary>
+    Sealed,
 }
 
 /// <summary>An expected failure of an append.</summary>

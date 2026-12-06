@@ -82,12 +82,60 @@ internal sealed class Narrator(TextWriter output, bool color, double pace)
         output.Flush();
     }
 
+    /// <summary>Removes the progress line without keeping it, so other output can take its place.</summary>
+    public void ClearProgress()
+    {
+        if (color && _progress is not null)
+            output.Write("\r\e[K");
+        _progress = null;
+    }
+
     public void EndProgress()
     {
         if (!color && _progress is not null)
             output.Write($"  {_progress}");
         _progress = null;
         output.WriteLine();
+    }
+
+    private int _panelLines;
+    private IReadOnlyList<string>? _pendingPanel;
+
+    /// <summary>
+    /// Draws a block of lines that later calls redraw in place (cursor up, then each line again), for a live view. Without
+    /// color the block is written once, at <see cref="EndPanel"/>, so plain output stays a clean log.
+    /// </summary>
+    public void Panel(IReadOnlyList<string> lines)
+    {
+        if (!color)
+        {
+            _pendingPanel = lines;
+            return;
+        }
+
+        var text = new System.Text.StringBuilder();
+        if (_panelLines > 0)
+            text.Append($"\e[{_panelLines}A");
+        foreach (var line in lines)
+            text.Append($"\r    {line}\e[K\n");
+        for (var i = lines.Count; i < _panelLines; i++)
+            text.Append("\r\e[K\n"); // a shorter panel clears the lines the longer one used
+        output.Write(text.ToString());
+        _panelLines = Math.Max(lines.Count, _panelLines);
+        output.Flush();
+    }
+
+    /// <summary>Ends the live view: the next panel starts below it.</summary>
+    public void EndPanel()
+    {
+        if (!color && _pendingPanel is not null)
+        {
+            foreach (var line in _pendingPanel)
+                output.WriteLine($"    {line}");
+        }
+
+        _pendingPanel = null;
+        _panelLines = 0;
     }
 
     public string Paint(string sgr, string text) => color ? $"\e[{sgr}m{text}{Reset}" : text;

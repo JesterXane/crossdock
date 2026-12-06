@@ -1,0 +1,69 @@
+using Crossdock.Infrastructure.ChangeLog;
+using Crossdock.Messaging.Broker;
+using Crossdock.Messaging.Storage;
+using Crossdock.Messaging.Topics;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Crossdock.Messaging.Benchmarks;
+
+/// <summary>
+/// The Messaging module wired as the app wires it, on a temporary SQLite file and data directory, for the topic
+/// benchmarks. The cleaner and auto-scaler timers run as in the app, but auto-scaling is off on every benchmark topic.
+/// </summary>
+internal sealed class BenchmarkBroker : IAsyncDisposable
+{
+    private readonly IHost _host;
+    private readonly string _directory;
+
+    private BenchmarkBroker(IHost host, string directory)
+    {
+        _host = host;
+        _directory = directory;
+    }
+
+    public MessageBroker Broker => _host.Services.GetRequiredService<MessageBroker>();
+
+    public static async Task<BenchmarkBroker> StartAsync()
+    {
+        var directory = BenchmarkLogs.NewDirectory();
+        Directory.CreateDirectory(directory);
+        var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = directory });
+        builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [$"ConnectionStrings:{MessagingModule.ConnectionStringName}"] = "Data Source=bench.db;Pooling=False",
+        });
+        builder.Services.AddMessagingModule(builder.Configuration);
+        var host = builder.Build();
+        await host.StartAsync();
+        return new BenchmarkBroker(host, directory);
+    }
+
+    public async Task<T> CommandAsync<T>(Func<TopicCommands, Task<T>> command)
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
+        return await command(scope.ServiceProvider.GetRequiredService<TopicCommands>());
+    }
+
+    public async Task<TopicLog> CreateTopicAsync(string name, int partitions, int segmentBytes = 32 * 1024 * 1024)
+    {
+        var created = await CommandAsync(c => c.HandleAsync(new CreateTopic(
+            name, new LogConfig { SegmentBytes = segmentBytes }, partitions, new PartitionBounds(1, 4096))));
+        if (created.IsFailure)
+            throw new InvalidOperationException(created.Error.Message);
+        return (await Broker.GetTopicAsync(name))!;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _host.StopAsync();
+        _host.Dispose();
+        SqliteConnection.ClearAllPools();
+        BenchmarkLogs.Delete(_directory);
+    }
+}

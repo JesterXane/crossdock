@@ -18,12 +18,18 @@ internal sealed class MessagingTestHost : IAsyncDisposable
 {
     private readonly IHost _host;
     private readonly TempDirectory _dir;
+    private readonly bool _ownsDirectory;
 
-    private MessagingTestHost(IHost host, TempDirectory dir)
+    private MessagingTestHost(IHost host, TempDirectory dir, bool ownsDirectory)
     {
         _host = host;
         _dir = dir;
+        _ownsDirectory = ownsDirectory;
     }
+
+    public IServiceProvider Services => _host.Services;
+
+    public T Get<T>() where T : notnull => _host.Services.GetRequiredService<T>();
 
     public string DatabasePath => Path.Combine(_dir.Path, "messaging-test.db");
 
@@ -35,11 +41,22 @@ internal sealed class MessagingTestHost : IAsyncDisposable
 
     public string ConnectionString => new SqliteConnectionStringBuilder { DataSource = DatabasePath, Pooling = false }.ToString();
 
-    public static async Task<MessagingTestHost> StartAsync(string? dataDirectory = null, params IInterceptor[] extraInterceptors)
+    public static Task<MessagingTestHost> StartAsync(string? dataDirectory = null, params IInterceptor[] extraInterceptors) =>
+        StartAsync(new MessagingTestHostOptions { DataDirectory = dataDirectory, ExtraInterceptors = extraInterceptors });
+
+    /// <summary>
+    /// Starts a host. With <see cref="MessagingTestHostOptions.Reuse"/> it starts on another host's directory (database and
+    /// logs), as a restart would; that host must be disposed first, and the directory belongs to the first host.
+    /// </summary>
+    public static async Task<MessagingTestHost> StartAsync(MessagingTestHostOptions options)
     {
-        var dir = new TempDirectory();
+        var dir = options.Reuse?._dir ?? new TempDirectory();
+        var dataDirectory = options.DataDirectory;
+        var extraInterceptors = options.ExtraInterceptors;
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = dir.Path });
         builder.Logging.ClearProviders();
+        if (options.Logger is not null)
+            builder.Logging.AddProvider(options.Logger);
         var settings = new Dictionary<string, string?>
         {
             [$"ConnectionStrings:{MessagingModule.ConnectionStringName}"] = "Data Source=messaging-test.db;Pooling=False",
@@ -47,13 +64,23 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         if (dataDirectory is not null)
             settings[MessagingModule.DataDirectoryKey] = dataDirectory;
         builder.Configuration.AddInMemoryCollection(settings);
+        if (options.Time is not null)
+            builder.Services.AddSingleton(options.Time);
         builder.Services.AddMessagingModule(builder.Configuration);
+        if (!options.BackgroundServices)
+        {
+            // Tests that drive the cleaner and the auto-scaler by hand remove their timers, so nothing runs behind their back.
+            foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService)
+                         && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationFactory is not null)).ToList())
+                builder.Services.Remove(descriptor);
+        }
+
         if (extraInterceptors.Length > 0)
             builder.Services.ConfigureDbContext<MessagingDbContext>(options => options.AddInterceptors(extraInterceptors));
 
         var host = builder.Build();
         await host.StartAsync(); // runs the startup migration
-        return new MessagingTestHost(host, dir);
+        return new MessagingTestHost(host, dir, options.Reuse is null);
     }
 
     /// <summary>A DI scope, like one request. Pass an actor to allow saving changes.</summary>
@@ -65,13 +92,44 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         return scope;
     }
 
-    public async ValueTask DisposeAsync()
+    private bool _stopped;
+
+    /// <summary>Stops the host (closing every log cleanly) but keeps its files, for a restart with <see cref="MessagingTestHostOptions.Reuse"/>.</summary>
+    public async Task StopAsync()
     {
+        if (_stopped)
+            return;
+        _stopped = true;
         await _host.StopAsync();
         _host.Dispose();
         SqliteConnection.ClearAllPools();
-        _dir.Dispose();
     }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync();
+        if (_ownsDirectory)
+            _dir.Dispose();
+    }
+}
+
+internal sealed class MessagingTestHostOptions
+{
+    public string? DataDirectory { get; init; }
+
+    public IInterceptor[] ExtraInterceptors { get; init; } = [];
+
+    /// <summary>The app clock, for example a FakeTimeProvider.</summary>
+    public TimeProvider? Time { get; init; }
+
+    /// <summary>False to remove the cleaner's and auto-scaler's timers (the migration still runs).</summary>
+    public bool BackgroundServices { get; init; } = true;
+
+    /// <summary>A logger provider to capture the host's log entries; none by default.</summary>
+    public ILoggerProvider? Logger { get; init; }
+
+    /// <summary>Start on this (disposed) host's database and data directory.</summary>
+    public MessagingTestHost? Reuse { get; init; }
 }
 
 internal static class ServiceScopeExtensions

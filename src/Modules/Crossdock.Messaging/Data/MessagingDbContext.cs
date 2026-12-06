@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Crossdock.Messaging.Data;
 
 /// <summary>
-/// The Messaging module's database: broker metadata (topics and their log configuration). Every table is prefixed
+/// The Messaging module's database: broker metadata (topics, their log configuration, partitions and lineage). Every table is prefixed
 /// messaging_, every table is in BCNF (functional dependencies declared below, checked by the global normalization test),
 /// and no column is nullable. The segment logs are files, not tables, and are not change-logged; these tables are.
 /// </summary>
@@ -27,6 +27,11 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<TopicRetentionBytes> TopicRetentionBytes => Set<TopicRetentionBytes>();
     public DbSet<TopicFlushMessages> TopicFlushMessages => Set<TopicFlushMessages>();
     public DbSet<TopicFlushInterval> TopicFlushIntervals => Set<TopicFlushInterval>();
+    public DbSet<TopicPartitionBounds> TopicPartitionBounds => Set<TopicPartitionBounds>();
+    public DbSet<TopicAutoscale> TopicAutoscales => Set<TopicAutoscale>();
+    public DbSet<Partition> Partitions => Set<Partition>();
+    public DbSet<PartitionSeal> PartitionSeals => Set<PartitionSeal>();
+    public DbSet<PartitionLineage> PartitionLineage => Set<PartitionLineage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -122,6 +127,86 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasOne<TopicConfig>().WithOne().HasForeignKey<TopicFlushInterval>(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
             b.HasFunctionalDependency(e => e.TopicId, e => e.IntervalMs);
             b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<TopicPartitionBounds>(b =>
+        {
+            b.ToTable(Prefix + "topic_partition_bounds", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_topic_partition_bounds_MinActive", "\"MinActive\" >= 1");
+                t.HasCheckConstraint("CK_messaging_topic_partition_bounds_MaxActive", "\"MaxActive\" >= \"MinActive\"");
+            });
+            b.HasKey(e => e.TopicId);
+            b.HasOne<Topic>().WithOne().HasForeignKey<TopicPartitionBounds>(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.TopicId, e => new { e.MinActive, e.MaxActive });
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<TopicAutoscale>(b =>
+        {
+            b.ToTable(Prefix + "topic_autoscale", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_WindowMs", $"\"WindowMs\" >= 1000 AND \"WindowMs\" <= {AutoscaleSettings.MaxWindowMs}");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitBytesPerSecond", "\"SplitBytesPerSecond\" > 0");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitMessagesPerSecond", "\"SplitMessagesPerSecond\" > 0");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitSustainMs", "\"SplitSustainMs\" >= 0");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_MergeLoadRatio", "\"MergeLoadRatio\" > 0 AND \"MergeLoadRatio\" < 1");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_MergeSustainMs", "\"MergeSustainMs\" >= 0");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_CooldownMs", "\"CooldownMs\" >= 0");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_HotKeyRatio", "\"HotKeyRatio\" > 0 AND \"HotKeyRatio\" <= 1");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_MinSideRatio", "\"MinSideRatio\" >= 0 AND \"MinSideRatio\" <= 0.5");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_MultiWayLoadFactor", "\"MultiWayLoadFactor\" >= 1");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_MaxSplitWays", $"\"MaxSplitWays\" >= 2 AND \"MaxSplitWays\" <= {TopicCommands.MaxSplitWays}");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_KeySampleSize", "\"KeySampleSize\" >= 1");
+            });
+            b.HasKey(e => e.TopicId);
+            b.HasOne<Topic>().WithOne().HasForeignKey<TopicAutoscale>(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(
+                e => e.TopicId,
+                e => new
+                {
+                    e.WindowMs, e.SplitBytesPerSecond, e.SplitMessagesPerSecond, e.SplitSustainMs, e.MergeLoadRatio, e.MergeSustainMs,
+                    e.CooldownMs, e.HotKeyRatio, e.MinSideRatio, e.MultiWayLoadFactor, e.MaxSplitWays, e.KeySampleSize,
+                });
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<Partition>(b =>
+        {
+            // Stored with the sign bit flipped, so the stored longs order like the unsigned hashes and the check holds.
+            b.ToTable(Prefix + "partitions", t =>
+                t.HasCheckConstraint("CK_messaging_partitions_HashRange", "\"HashStart\" <= \"HashEnd\""));
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.HashStart).HasConversion(v => OrderedHash.ToStored(v), v => OrderedHash.FromStored(v));
+            b.Property(e => e.HashEnd).HasConversion(v => OrderedHash.ToStored(v), v => OrderedHash.FromStored(v));
+            b.HasOne<Topic>().WithMany().HasForeignKey(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.TopicId);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.TopicId, e.HashStart, e.HashEnd, e.CreatedAt });
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<PartitionSeal>(b =>
+        {
+            b.ToTable(Prefix + "partition_seals", t =>
+                t.HasCheckConstraint("CK_messaging_partition_seals_EndOffset", "\"EndOffset\" >= 0"));
+            b.HasKey(e => e.PartitionId);
+            b.HasOne<Partition>().WithOne().HasForeignKey<PartitionSeal>(e => e.PartitionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.PartitionId, e => new { e.SealedAt, e.EndOffset });
+            b.HasQueryPath("by-partition", e => e.PartitionId);
+        });
+
+        modelBuilder.Entity<PartitionLineage>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "partition_lineage");
+            b.HasKey(e => new { e.ChildId, e.ParentId });
+            b.HasOne<Partition>().WithMany().HasForeignKey(e => e.ChildId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<Partition>().WithMany().HasForeignKey(e => e.ParentId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.ParentId);
+            b.HasQueryPath("by-child", e => e.ChildId);
+            b.HasQueryPath("by-parent", e => e.ParentId);
         });
     }
 }

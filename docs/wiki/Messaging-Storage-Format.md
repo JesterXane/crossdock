@@ -1,8 +1,25 @@
 # Messaging Storage Format
 
-_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
+_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores one partition's log on disk, as built in MSG 1. The engine is internal to the module; topics and partitions on top of it come in later MSG tickets (planned). All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2. The engine is internal to the module. All integers are big-endian unless noted.
+
+## Directory layout
+
+```
+data/messaging/                              Messaging:DataDirectory (relative to the content root)
+  <topic name>/                              one directory per topic
+    <partition id>/                          one directory per partition: its UUIDv7, lowercase, with hyphens
+      00000000000000000000.log               the partition's log, laid out as below
+      ...
+```
+
+- The topic directory is named by the topic name (Kafka's rules: a-z, A-Z, 0-9, `.`, `_`, `-`). The partition directory is named by the partition id (`Guid` "D" format), which is never reused, so a split or merge never touches an existing directory: the children get new ones.
+- Which partitions exist, their hash ranges, seals and lineage are in the `messaging_` tables (see [Data Model](Data-Model)), not on disk. A partition log does not know its topic, range or seal.
+- A sealed partition's directory stays while it holds data. Once retention has deleted all of it (the log start reached the seal's end offset), the hosted cleaner closes the log and deletes the directory; the partition's rows stay. When a topic opens, a sealed partition with no directory counts as retired.
+- Deleting a topic deletes its partitions' directories and then the topic directory if it is empty.
+- **Orphan directories.** A split or merge opens its children's logs (creating their directories) before it commits their rows. A crash in between leaves directories no row points to; ids are never reused, so nothing would ever read them. When the broker opens a topic it deletes every directory under it that is named as a partition id and has no `messaging_partitions` row in any topic, and logs a warning for each. Directories with other names are left alone. If another open topic shares the directory (names that differ only in case, on a file system that ignores case), nothing is deleted, since that topic may be preparing a split at that moment.
+- MSG 1 had no topics with logs, so there was nothing to move from an older layout.
 
 ## Files in a partition directory
 

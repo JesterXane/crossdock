@@ -8,10 +8,18 @@ using Crossdock.Messaging.Benchmarks;
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*"   (throughput)
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- latency        (append p50/p99; also
 //       writes BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- split-latency  (split command to children
+//       active, p50/p99; also writes ...SplitLatency-report-github.md)
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
 {
     AppendLatency.Run();
+    return;
+}
+
+if (args is ["split-latency"])
+{
+    await SplitLatency.RunAsync();
     return;
 }
 

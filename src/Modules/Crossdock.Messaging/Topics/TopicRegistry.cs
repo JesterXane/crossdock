@@ -6,20 +6,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Crossdock.Messaging.Topics;
 
-/// <summary>A topic and the configuration of its logs.</summary>
-internal sealed record TopicDefinition(Guid Id, string Name, LogConfig Config);
-
-internal enum TopicErrorCode
-{
-    InvalidName,
-    InvalidConfig,
-    AlreadyExists,
-    NotFound,
-}
-
-/// <summary>An expected failure of a topic operation.</summary>
-internal sealed record TopicError(TopicErrorCode Code, string Message);
-
 /// <summary>Topic names follow Kafka's rules: 1 to 249 characters from [a-zA-Z0-9._-], and not "." or "..".</summary>
 internal static class TopicNames
 {
@@ -33,64 +19,107 @@ internal static class TopicNames
 }
 
 /// <summary>
-/// Creates topics and reads their configuration from the messaging tables. Every lookup is a primary key or unique index
-/// search (checked by the query-plan test). Saves go through the change log, so the caller's scope needs an actor.
+/// Reads topics, their configuration and their partitions from the messaging tables. Every lookup is a primary key or
+/// index search (checked by the query-plan test). Changes go through <see cref="TopicCommands"/>.
 /// </summary>
 internal sealed class TopicRegistry(MessagingDbContext db)
 {
-    /// <summary>Creates a topic with <paramref name="config"/> (Kafka's defaults when null).</summary>
-    public async Task<Result<TopicDefinition, TopicError>> CreateAsync(string name, LogConfig? config = null, CancellationToken cancellationToken = default)
-    {
-        config ??= LogConfig.Default;
-        if (!TopicNames.IsValid(name))
-            return Fail(TopicErrorCode.InvalidName, $"'{name}' is not a valid topic name: use 1 to {TopicNames.MaxLength} characters from a-z, A-Z, 0-9, '.', '_' and '-'.");
-
-        var problems = config.Validate();
-        if (problems.Count > 0)
-            return Fail(TopicErrorCode.InvalidConfig, string.Join(" ", problems));
-
-        if (await db.Topics.AsNoTracking().AnyAsync(t => t.Name == name, cancellationToken))
-            return Fail(TopicErrorCode.AlreadyExists, $"Topic '{name}' already exists.");
-
-        var topic = new Topic { Id = Guid.CreateVersion7(), Name = name };
-        db.Topics.Add(topic);
-        foreach (var row in TopicConfigRows.From(topic.Id, config))
-            db.Add(row);
-
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            // Another writer created the same name between the check and the save: the unique index refused this one.
-            db.ChangeTracker.Clear();
-            if (await db.Topics.AsNoTracking().AnyAsync(t => t.Name == name, cancellationToken))
-                return Fail(TopicErrorCode.AlreadyExists, $"Topic '{name}' already exists.");
-            throw;
-        }
-
-        return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(topic.Id, name, config));
-    }
-
-    /// <summary>The topic named <paramref name="name"/> and its configuration.</summary>
+    /// <summary>The topic named <paramref name="name"/>, with its configuration, bounds and auto-scaler settings.</summary>
     public async Task<Result<TopicDefinition, TopicError>> FindAsync(string name, CancellationToken cancellationToken = default)
     {
         var topic = await db.Topics.AsNoTracking().Where(t => t.Name == name).SingleOrDefaultAsync(cancellationToken);
         if (topic is null)
-            return Fail(TopicErrorCode.NotFound, $"No topic is named '{name}'.");
+            return Result<TopicDefinition, TopicError>.Failure(new TopicError(TopicErrorCode.TopicNotFound, $"No topic is named '{name}'."));
 
         var config = await db.TopicConfigs.AsNoTracking().Where(c => c.TopicId == topic.Id).SingleAsync(cancellationToken);
         var retention = await db.TopicRetentionBytes.AsNoTracking().Where(r => r.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
         var flushMessages = await db.TopicFlushMessages.AsNoTracking().Where(f => f.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
         var flushInterval = await db.TopicFlushIntervals.AsNoTracking().Where(f => f.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
+        var logConfig = TopicConfigRows.ToLogConfig(config, retention, flushMessages, flushInterval);
+        var bounds = await db.TopicPartitionBounds.AsNoTracking().Where(b => b.TopicId == topic.Id).SingleAsync(cancellationToken);
+        var autoscale = await db.TopicAutoscales.AsNoTracking().Where(a => a.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
 
-        return Result<TopicDefinition, TopicError>.Success(
-            new TopicDefinition(topic.Id, topic.Name, TopicConfigRows.ToLogConfig(config, retention, flushMessages, flushInterval)));
+        return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(
+            topic.Id,
+            topic.Name,
+            logConfig,
+            new PartitionBounds(bounds.MinActive, bounds.MaxActive),
+            autoscale is null ? null : AutoscaleRows.ToSettings(autoscale)));
     }
 
-    private static Result<TopicDefinition, TopicError> Fail(TopicErrorCode code, string message) =>
-        Result<TopicDefinition, TopicError>.Failure(new TopicError(code, message));
+    /// <summary>Whether a partition with this id exists in any topic (has a messaging_partitions row).</summary>
+    public Task<bool> PartitionExistsAsync(Guid partitionId, CancellationToken cancellationToken = default) =>
+        db.Partitions.AsNoTracking().AnyAsync(p => p.Id == partitionId, cancellationToken);
+
+    /// <summary>Every partition of the topic, sealed ones included, with seals and lineage.</summary>
+    public async Task<TopicLayout> LoadLayoutAsync(Guid topicId, CancellationToken cancellationToken = default)
+    {
+        var partitions = await db.Partitions.AsNoTracking().Where(p => p.TopicId == topicId).ToListAsync(cancellationToken);
+        var seals = await (
+                from seal in db.PartitionSeals.AsNoTracking()
+                join partition in db.Partitions on seal.PartitionId equals partition.Id
+                where partition.TopicId == topicId
+                select seal)
+            .ToDictionaryAsync(s => s.PartitionId, cancellationToken);
+        var lineage = await (
+                from link in db.PartitionLineage.AsNoTracking()
+                join partition in db.Partitions on link.ChildId equals partition.Id
+                where partition.TopicId == topicId
+                select link)
+            .ToListAsync(cancellationToken);
+        var parents = lineage.ToLookup(l => l.ChildId, l => l.ParentId);
+
+        return new TopicLayout(partitions.Select(p => new PartitionInfo(
+            p.Id,
+            new HashRange(p.HashStart, p.HashEnd),
+            DateTime.SpecifyKind(p.CreatedAt, DateTimeKind.Utc),
+            seals.TryGetValue(p.Id, out var s) ? new PartitionSealInfo(DateTime.SpecifyKind(s.SealedAt, DateTimeKind.Utc), s.EndOffset) : null,
+            parents[p.Id].Order().ToList())));
+    }
+}
+
+/// <summary>Maps <see cref="AutoscaleSettings"/> to a messaging_topic_autoscale row and back.</summary>
+internal static class AutoscaleRows
+{
+    public static TopicAutoscale From(Guid topicId, AutoscaleSettings settings)
+    {
+        var row = new TopicAutoscale { TopicId = topicId };
+        Apply(row, settings);
+        return row;
+    }
+
+    /// <summary>Copies the settings onto a row (a tracked row is updated in place).</summary>
+    public static void Apply(TopicAutoscale row, AutoscaleSettings settings)
+    {
+        row.WindowMs = settings.WindowMs;
+        row.SplitBytesPerSecond = settings.SplitBytesPerSecond;
+        row.SplitMessagesPerSecond = settings.SplitMessagesPerSecond;
+        row.SplitSustainMs = settings.SplitSustainMs;
+        row.MergeLoadRatio = settings.MergeLoadRatio;
+        row.MergeSustainMs = settings.MergeSustainMs;
+        row.CooldownMs = settings.CooldownMs;
+        row.HotKeyRatio = settings.HotKeyRatio;
+        row.MinSideRatio = settings.MinSideRatio;
+        row.MultiWayLoadFactor = settings.MultiWayLoadFactor;
+        row.MaxSplitWays = settings.MaxSplitWays;
+        row.KeySampleSize = settings.KeySampleSize;
+    }
+
+    public static AutoscaleSettings ToSettings(TopicAutoscale row) => new()
+    {
+        WindowMs = row.WindowMs,
+        SplitBytesPerSecond = row.SplitBytesPerSecond,
+        SplitMessagesPerSecond = row.SplitMessagesPerSecond,
+        SplitSustainMs = row.SplitSustainMs,
+        MergeLoadRatio = row.MergeLoadRatio,
+        MergeSustainMs = row.MergeSustainMs,
+        CooldownMs = row.CooldownMs,
+        HotKeyRatio = row.HotKeyRatio,
+        MinSideRatio = row.MinSideRatio,
+        MultiWayLoadFactor = row.MultiWayLoadFactor,
+        MaxSplitWays = row.MaxSplitWays,
+        KeySampleSize = row.KeySampleSize,
+    };
 }
 
 /// <summary>Maps a <see cref="LogConfig"/> to the configuration rows of a topic and back.</summary>

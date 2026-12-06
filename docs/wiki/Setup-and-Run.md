@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
+_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 119 messaging tests (`Crossdock.Messaging.Tests`), 4 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times; the whole project runs in about 10 seconds. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 188 messaging tests (`Crossdock.Messaging.Tests`), 10 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The auto-scaler tests run on a fake clock. The whole project runs in about 15 seconds. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -68,7 +68,7 @@ dotnet run --project src/Crossdock.App
 
 On startup the app applies the database migrations. The database is a SQLite file, `crossdock.db`, next to the app's content root (`src/Crossdock.App` with `dotnet run`); set `ConnectionStrings:Crossdock` to use another file. The first start creates it with the reference data and the 20 demo items. `crossdock.db*` files are git-ignored.
 
-The message broker keeps its partition logs as files in `Messaging:DataDirectory` (default `data/messaging`, resolved against the content root, so `src/Crossdock.App/data/messaging` with `dotnet run`). The app creates the directory at startup; `data/messaging/` is git-ignored. Each segment file is created at its full size (1 GiB by default), sparse where the file system allows. Compaction memory is capped by `Messaging:Cleaner:OffsetMapBytes` (default 134217728, 128 MiB, in `appsettings.json`): the log cleaner allocates one key map of that size for the whole broker, and compacts in several passes when a log has more keys than fit (about 3.3 million keys per pass at 128 MiB). Allowed values are 640 bytes up to about 2 GiB; the app refuses to start with anything else. No topics are created yet: that comes with the next MSG tickets (planned).
+The message broker keeps its partition logs as files in `Messaging:DataDirectory` (default `data/messaging`, resolved against the content root, so `src/Crossdock.App/data/messaging` with `dotnet run`). The app creates the directory at startup; `data/messaging/` is git-ignored. Each segment file is created at its full size (1 GiB by default), sparse where the file system allows. Compaction memory is capped by `Messaging:Cleaner:OffsetMapBytes` (default 134217728, 128 MiB, in `appsettings.json`): the log cleaner allocates one key map of that size for the whole broker, and compacts in several passes when a log has more keys than fit (about 3.3 million keys per pass at 128 MiB). Allowed values are 640 bytes up to about 2 GiB; the app refuses to start with anything else. Each topic has a directory there, with one directory per partition (see [Messaging Storage Format](Messaging-Storage-Format)). Topics are created through internal commands only: the app has no HTTP endpoint for them yet, so a plain `dotnet run` creates none. Two background services run with the app: the log cleaner (retention and compaction every 5 minutes) and the partition auto-scaler (once a second; it only acts on topics that have auto-scaling turned on, and none do by default).
 
 `GET /` still answers `Hello World!`. The OpenAPI document is at `/openapi/v1.json`.
 
@@ -116,7 +116,11 @@ Seeding takes about 40 seconds and the short run about a minute. Set `CROSSDOCK_
 ```
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*"
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- latency
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*PublishBenchmarks*"
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- split-latency
 ```
+
+Since MSG 2 the project also times the broker: publish throughput (100,000 records of an 8-byte key and a 100-byte value, published 100 at a time into a fresh topic of 1, 8 or 16 partitions, keyed and keyless; the module runs as the app runs it, with a temporary SQLite file) and split latency (300 two-way splits timed from the `SplitPartition` command to its return, when the children are active, with no traffic and with a producer publishing the whole time). The split latency mode writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md`. The publish run takes about 20 seconds, the split latency run about 30.
 
 The throughput run takes under a minute, the latency run about 20 seconds. Results from one run on the author's laptop (Intel Core Ultra 9 185H, Windows 11, .NET 10.0.15; laptop runs are noisy, append throughput varied by up to 2x between runs):
 
@@ -134,20 +138,41 @@ The throughput run takes under a minute, the latency run about 20 seconds. Resul
 | 128 MiB key map, one pass | 99 ms | 1,014,000 |
 | 256 KiB key map, 17 passes | 914 ms (noisy: median 640 ms) | 109,000 |
 
+MSG 2, one run on the same laptop (2026-12-06; short runs of 3 iterations, so the error bars are wide):
+
+| Publish 100,000 records | 1 partition | 8 partitions | 16 partitions |
+| -- | --: | --: | --: |
+| Keyed, records/s | 1.38 million | 2.59 million | 2.45 million |
+| Keyless (sticky partitioner), records/s | 3.49 million | 4.64 million | 4.12 million |
+
+| Split latency (2-way, command to children active) | p50 | p99 | max |
+| -- | --: | --: | --: |
+| No traffic | 17.0 ms | 24.6 ms | 221 ms |
+| Producer publishing throughout (59,000 records during the 300 splits) | 55.3 ms | 486 ms | 571 ms |
+
 ### Messaging demo
 
 `demos/Crossdock.Messaging.Demo` shows the storage engine at work, narrated step by step in color:
 
 - **crash-recovery:** a writer process appends to a log and is killed mid-stream; the tail of the active segment is then torn by hand, as a power loss during a write would leave it. The writer starts again: recovery truncates the torn bytes and resumes after the last whole batch, and every acknowledged record is read back.
 - **compaction:** a compacted log with several versions of each key and one tombstone, shown segment by segment before compaction, after it (one record per key) and after `delete.retention.ms` (the tombstone gone).
+- **hash-ranges** (MSG 2): a topic of 8 partitions drawn as a strip over the hash space and one bar per partition, with message counts growing as 20 rounds of 1,000 keys flow in, then where some keys went (`xxHash64` and the partition whose range holds it).
+- **live-split:** a producer and a consumer run the whole time while each of the 8 partitions is split in two: the parents sealed at their final end offsets, the 16 children appearing, then the lineage as a tree and the check: 0 out of order, 0 lost, 0 duplicated.
+- **merge:** the same, from 16 partitions back to 8 by merging adjacent pairs.
+- **per-key-order:** 100,000 messages over 1,000 keys and 8 partitions, read back with the topic reader and checked per key.
+- **autoscale:** the partition auto-scaler with its default settings, on a simulated clock (each step publishes one second of traffic, moves the clock 1 s and runs one evaluation; about 20 simulated minutes in under a minute). Every decision is printed from the decision log with the measured rates, the limits and the reason: a split at the load-weighted median after 60 s over 1,000 msg/s (against the middle of the range), a re-split blocked by the 5-minute cooldown and done once it ends, a split declined for a hot key at 25% or more of the samples, a 4-way split at 4x the limit next to a topic with auto-scaling off under the same load (no decisions, no change), and quiet neighbours merged after 10 minutes under 25%.
+
+`partitions` runs the five MSG 2 scenarios; `all` (the default) runs all seven.
 
 ```
 dotnet run --project demos/Crossdock.Messaging.Demo -- all
 dotnet run --project demos/Crossdock.Messaging.Demo -- crash-recovery --pace 0.5
 dotnet run --project demos/Crossdock.Messaging.Demo -- compaction --no-color
+dotnet run --project demos/Crossdock.Messaging.Demo -- partitions
+dotnet run --project demos/Crossdock.Messaging.Demo -- live-split --pace 0
 ```
 
-`--pace` scales the pauses between steps (0 for none). Logs go to temporary folders and are deleted afterwards. The demo takes about a minute at the default pace.
+`--pace` scales the pauses between steps (0 for none). Logs and the demo's SQLite file go to temporary folders and are deleted afterwards. The demo takes about three minutes at the default pace. In color, the partition view is redrawn in place; with `--no-color` each view is printed once, when it is final. The hash-range and per-key-order scenarios print the same numbers on every run, and the autoscale scenario the same times and rates (its split points and sampled shares vary a little, since the key samples are random); the live ones depend on timing (how many messages flow), but their checks do not.
 
 ### Visual demos (terminal recordings)
 
@@ -164,6 +189,18 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-156/compaction --title "Crossdock MSG 1: compaction" --cols 116 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- compaction"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-156/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-156/benchmarks --title "Crossdock MSG 1: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.ReadBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.CompactionBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md
+```
+
+The JAM-157 media were made the same way, after `dotnet build` and the two MSG 2 benchmark runs above:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/hash-ranges --title "Crossdock MSG 2: hash-range partitions" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- hash-ranges"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/live-split --title "Crossdock MSG 2: live split 8 to 16" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- live-split"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/merge --title "Crossdock MSG 2: live merge 16 to 8" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- merge"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/autoscale --title "Crossdock MSG 2: partition auto-scaler" --cols 150 --rows 48 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- autoscale"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/per-key-order --title "Crossdock MSG 2: per-key order" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- per-key-order"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-157/benchmarks --title "Crossdock MSG 2: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.PublishBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md
 ```
 
 ## Repository automation
