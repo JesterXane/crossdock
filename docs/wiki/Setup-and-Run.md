@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 118 messaging tests (`Crossdock.Messaging.Tests`), 3 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 68 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times; the whole project runs in about 10 seconds. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 119 messaging tests (`Crossdock.Messaging.Tests`), 4 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 69 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times; the whole project runs in about 10 seconds. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 

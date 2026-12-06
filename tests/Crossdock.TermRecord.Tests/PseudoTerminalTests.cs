@@ -119,6 +119,55 @@ public class PseudoTerminalTests
         await Assert.ThrowsAsync<Win32Exception>(() => Record(capture, "crossdock-no-such-program-1f2e"));
     }
 
+    /// <summary>
+    /// A pty master as Linux CI showed it: the command wrote "/dev/pts/1", then CR LF, and exited; poll reported the
+    /// hang-up while the CR LF was still on its way, without input.
+    /// </summary>
+    private sealed class HangUpBeforeLastOutput : IPtyMaster
+    {
+        private readonly Queue<(int Ready, PtyEvents Events, string? Data)> _script = new(
+        [
+            (1, PtyEvents.Input, "/dev/pts/1"),
+            (PtyReader.Interrupted, PtyEvents.None, null),
+            (1, PtyEvents.HangUp, "\r\n"),
+            (1, PtyEvents.HangUp, null),
+        ]);
+
+        private string? _pending;
+
+        public int Reads { get; private set; }
+
+        public int Poll(int timeoutMs, out PtyEvents events)
+        {
+            var (ready, polled, data) = _script.Dequeue();
+            events = polled;
+            _pending = data;
+            return ready;
+        }
+
+        public int Read(Span<byte> buffer)
+        {
+            Reads++;
+            if (_pending is null)
+                return 0; // EIO: everything has been read and no one holds the terminal side.
+            var count = System.Text.Encoding.UTF8.GetBytes(_pending, buffer);
+            _pending = null;
+            return count;
+        }
+    }
+
+    [Fact]
+    public void A_hang_up_reported_before_the_last_output_does_not_lose_that_output()
+    {
+        var master = new HangUpBeforeLastOutput();
+        var output = new System.Text.StringBuilder();
+
+        PtyReader.ReadAll(master, exited: () => true, text => output.Append(text));
+
+        Assert.Equal("/dev/pts/1\r\n", output.ToString());
+        Assert.Equal(3, master.Reads);
+    }
+
     [Fact]
     public void The_screen_answers_cursor_position_status_and_device_attribute_queries()
     {

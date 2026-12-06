@@ -13,7 +13,8 @@ internal sealed record CrashRecoveryOutcome(
     long TruncatedBytes,
     long RecoveredLogEnd,
     long RecordsReadBack,
-    bool EveryRecordMatches);
+    bool EveryRecordMatches,
+    long FinalLogEnd);
 
 /// <summary>
 /// A writer process appends to a log and is killed mid-stream. The tail of the active segment is then torn by hand, as a
@@ -42,7 +43,7 @@ internal sealed class CrashRecoveryScenario(Narrator narrator, string directory)
         n.Say($"It appends records order-000000, order-000001, ... in batches of 1 to 64, and reports each acknowledged offset.");
 
         long lastAck;
-        using (var writer = ChildWriter.Start(directory, SegmentBytes, TotalRecords, BatchDelayMs))
+        using (var writer = ChildWriter.Start(directory, SegmentBytes, TotalRecords, BatchDelayMs, holdAfterRecords: KillAfterRecords))
         {
             var start = ReadStart(writer);
             n.Say($"Writer started (process {writer.Id}); the log is empty, so it begins at offset {N(start.LogEnd)}.");
@@ -76,7 +77,7 @@ internal sealed class CrashRecoveryScenario(Narrator narrator, string directory)
         n.Step("Start the writer again: opening the log runs recovery");
         Start restarted;
         long finalAck;
-        using (var writer = ChildWriter.Start(directory, SegmentBytes, TotalRecords, BatchDelayMs))
+        using (var writer = ChildWriter.Start(directory, SegmentBytes, TotalRecords, BatchDelayMs, holdAfterRecords: 0))
         {
             restarted = ReadStart(writer);
             n.Say($"Clean shutdown marker: {(restarted.CleanShutdown ? n.Green("found") : n.Yellow("missing"))}, so every batch of the active segment is validated from position {N(restarted.ScannedFrom)}.");
@@ -100,7 +101,10 @@ internal sealed class CrashRecoveryScenario(Narrator narrator, string directory)
             n.Bad($"Read back {N(count)} records of {N(TotalRecords)}; contents match: {matches}.");
         n.Pause(1500);
 
-        return new CrashRecoveryOutcome(lastAck, torn.Bytes, restarted.CleanShutdown, restarted.TruncatedBytes, restarted.LogEnd, count, matches && finalAck == TotalRecords - 1);
+        // The log end the restarted writer reached: its last acknowledgement, or where recovery left the log when there was
+        // nothing left to append.
+        var finalLogEnd = Math.Max(finalAck + 1, restarted.LogEnd);
+        return new CrashRecoveryOutcome(lastAck, torn.Bytes, restarted.CleanShutdown, restarted.TruncatedBytes, restarted.LogEnd, count, matches, finalLogEnd);
     }
 
     private sealed record Start(long LogEnd, bool CleanShutdown, long TruncatedBytes, int ScannedFrom, string StopReason);
@@ -126,7 +130,7 @@ internal sealed class CrashRecoveryScenario(Narrator narrator, string directory)
         var shown = Stopwatch.StartNew();
         while (writer.StandardOutput.ReadLine() is { } line)
         {
-            if (line == "done")
+            if (line is "done" or "hold")
                 break;
             if (!line.StartsWith("ack ", StringComparison.Ordinal))
                 continue;

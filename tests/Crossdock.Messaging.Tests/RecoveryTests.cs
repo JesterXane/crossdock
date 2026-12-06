@@ -57,6 +57,33 @@ public sealed class RecoveryTests : IDisposable
     }
 
     [Fact]
+    public void After_a_clean_close_a_torn_batch_written_past_the_end_is_truncated_and_every_record_reads_back()
+    {
+        // The path the demo's crash scenario took on Linux CI when its writer finished before the kill: the log was closed
+        // cleanly (marker written, indexes sealed), then half a batch was written after its end.
+        var log = PartitionLog.Open(_dir.Path, Config);
+        AppendNumbered(log, 50, batchSize: 5);
+        var end = log.ActiveSegment.Size;
+        var path = log.ActiveSegment.LogPath;
+        log.Dispose();
+        var firstBatch = ReadFile(path, 0, 200);
+        WriteFile(path, end, firstBatch.AsSpan(0, 100));
+
+        using (var reopened = PartitionLog.Open(_dir.Path, Config))
+        {
+            Assert.True(reopened.Recovery.CleanShutdown);
+            Assert.NotNull(reopened.Recovery.ActiveStop);
+            Assert.Equal(100, reopened.Recovery.TruncatedBytes);
+            Assert.Equal(50, reopened.LogEndOffset);
+            AssertNumbered(ReadAll(reopened), 0, 50);
+            AppendNumbered(reopened, 10, batchSize: 5);
+        }
+
+        using var again = PartitionLog.Open(_dir.Path, Config);
+        AssertNumbered(ReadAll(again), 0, 60);
+    }
+
+    [Fact]
     public void A_corrupt_batch_in_the_active_segment_and_everything_after_it_are_truncated()
     {
         var log = PartitionLog.Open(_dir.Path, Config);

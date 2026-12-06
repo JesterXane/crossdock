@@ -23,7 +23,8 @@ internal static class DemoRunner
         !outcome.CleanShutdownAfterKill
         && outcome.TruncatedBytes >= outcome.TornBatchBytes
         && outcome.RecoveredLogEnd > outcome.LastAcknowledgedBeforeKill
-        && outcome.EveryRecordMatches;
+        && outcome.EveryRecordMatches
+        && outcome.RecordsReadBack == outcome.FinalLogEnd;
 
     /// <summary>The compaction scenario showed one record per key, then the tombstone gone.</summary>
     public static bool Succeeded(CompactionOutcome outcome) =>

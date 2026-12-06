@@ -18,7 +18,8 @@ namespace Crossdock.TermRecord.Recording;
 /// .NET runtime's settings. The master is close-on-exec, so the command does not hold it.
 /// </para>
 /// <para>
-/// Output ends when every holder of the terminal side has closed it (the master then reads EIO or hangs up). A command
+/// Output ends when every holder of the terminal side has closed it and the master has read everything (a read then
+/// returns EIO; a hang-up reported by poll alone does not end it, as output may still be on its way). A command
 /// may leave a background process holding it (a build server, for example), so once the command has exited, reading
 /// also stops after <see cref="DrainIdleMs"/> without output.
 /// </para>
@@ -34,8 +35,6 @@ internal sealed partial class UnixPseudoTerminal : CapturedProcess
     private const short PosixSpawnSetSigMask = 0x08;
     private const short PosixSpawnSetSid = 0x80;
     private const short PollIn = 0x1;
-    private const short PollErr = 0x8;
-    private const short PollHup = 0x10;
     private const int EIntr = 4;
     private const int SigKill = 9;
 
@@ -230,44 +229,28 @@ internal sealed partial class UnixPseudoTerminal : CapturedProcess
         return (status & 0x7F) == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F);
     }
 
-    private unsafe void Pump(Action<string> output)
+    private void Pump(Action<string> output) => PtyReader.ReadAll(new Master(this), () => _exited, output);
+
+    /// <summary>The master side of this terminal, as <see cref="PtyReader"/> reads it.</summary>
+    private sealed class Master(UnixPseudoTerminal terminal) : IPtyMaster
     {
-        var sink = new Utf8Sink(output);
-        var buffer = new byte[8192];
-        var idleSinceExitMs = 0;
-        while (true)
+        public int Poll(int timeoutMs, out PtyEvents events)
         {
-            var descriptor = new PollFd { Descriptor = _master, Events = PollIn };
-            var ready = poll(ref descriptor, 1, 50);
-            if (ready < 0)
-            {
-                if (Marshal.GetLastPInvokeError() == EIntr)
-                    continue;
-                break;
-            }
-
-            if (ready == 0)
-            {
-                if (_exited && (idleSinceExitMs += 50) >= DrainIdleMs)
-                    break;
-                continue;
-            }
-
-            if ((descriptor.Returned & PollIn) == 0 && (descriptor.Returned & (PollHup | PollErr)) != 0)
-                break;
-
-            nint read;
-            fixed (byte* pointer = buffer)
-                read = ReadNative(_master, pointer, buffer.Length);
-            if (read < 0 && Marshal.GetLastPInvokeError() == EIntr)
-                continue;
-            if (read <= 0)
-                break; // EIO: no one holds the terminal side any more.
-            idleSinceExitMs = 0;
-            sink.Write(buffer.AsSpan(0, (int)read));
+            var descriptor = new PollFd { Descriptor = terminal._master, Events = PollIn };
+            var ready = poll(ref descriptor, 1, timeoutMs);
+            events = (PtyEvents)descriptor.Returned;
+            return ready < 0 && Marshal.GetLastPInvokeError() == EIntr ? PtyReader.Interrupted : ready;
         }
 
-        sink.Flush();
+        public unsafe int Read(Span<byte> buffer)
+        {
+            nint read;
+            fixed (byte* pointer = buffer)
+                read = ReadNative(terminal._master, pointer, buffer.Length);
+            if (read < 0)
+                return Marshal.GetLastPInvokeError() == EIntr ? PtyReader.Interrupted : 0;
+            return (int)read;
+        }
     }
 
     public override void WriteInput(string text)

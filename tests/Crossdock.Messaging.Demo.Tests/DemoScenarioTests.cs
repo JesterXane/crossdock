@@ -46,6 +46,8 @@ public sealed class DemoScenarioTests : IDisposable
         Assert.True(outcome.TruncatedBytes >= outcome.TornBatchBytes && outcome.TornBatchBytes > 0, outcome.ToString());
         Assert.True(outcome.RecoveredLogEnd > outcome.LastAcknowledgedBeforeKill, outcome.ToString());
         Assert.Equal(6_000, outcome.RecordsReadBack);
+        Assert.Equal(6_000, outcome.FinalLogEnd);
+        Assert.True(outcome.EveryRecordMatches, outcome.ToString());
 
         var text = _output.ToString();
         Assert.Contains(" KILL ", text);
@@ -54,6 +56,30 @@ public sealed class DemoScenarioTests : IDisposable
         Assert.Contains("OK  Read back 6,000 records", text);
         Assert.DoesNotContain("FAIL", text);
         Assert.DoesNotContain("\e[", text);
+    }
+
+    [Fact]
+    public void The_kill_lands_before_the_writer_can_close_its_log_even_at_the_last_record()
+    {
+        // On a fast machine (Linux CI) the writer used to finish every record and close the log cleanly before the kill
+        // arrived. Killing at the very last record makes that race certain without the writer's hold.
+        var scenario = new CrashRecoveryScenario(Narrator(), _directory)
+        {
+            TotalRecords = 3_000,
+            KillAfterRecords = 3_000,
+            SegmentBytes = 32 * 1024,
+            BatchDelayMs = 0,
+        };
+
+        var outcome = scenario.Run();
+
+        Assert.False(outcome.CleanShutdownAfterKill, outcome.ToString());
+        Assert.Equal(2_999, outcome.LastAcknowledgedBeforeKill);
+        Assert.Equal(3_000, outcome.RecoveredLogEnd);
+        Assert.Equal(3_000, outcome.FinalLogEnd);
+        Assert.Equal(3_000, outcome.RecordsReadBack);
+        Assert.True(outcome.EveryRecordMatches, outcome.ToString());
+        Assert.True(DemoRunner.Succeeded(outcome), outcome.ToString());
     }
 
     [Fact]

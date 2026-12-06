@@ -8,10 +8,15 @@ namespace Crossdock.Messaging.Demo;
 
 /// <summary>
 /// The writer process of the crash-recovery scenario: <c>child-writer &lt;directory&gt; &lt;segmentBytes&gt;
-/// &lt;totalRecords&gt; &lt;batchDelayMs&gt;</c>. It opens the log (running recovery) and prints
+/// &lt;totalRecords&gt; &lt;batchDelayMs&gt; &lt;holdAfterRecords&gt;</c>. It opens the log (running recovery) and prints
 /// "start &lt;logEnd&gt; &lt;cleanShutdown&gt; &lt;truncatedBytes&gt; &lt;scannedFrom&gt; &lt;stopReason&gt;", then appends
 /// numbered records from the log end up to the total in batches of 1 to 64, printing "ack &lt;lastOffset&gt;" after each
 /// append returns. At the total it closes the log cleanly and prints "done".
+/// <para>
+/// With holdAfterRecords above 0, once that many records are acknowledged it prints "hold" and waits, the log still
+/// open, until it is killed: the scenario's kill then always lands on a writer that has not closed its log. Without the
+/// hold, a fast machine can finish all the records and close the log cleanly before the kill arrives.
+/// </para>
 /// </summary>
 internal static class ChildWriter
 {
@@ -27,9 +32,9 @@ internal static class ChildWriter
 
     public static int Run(string[] args)
     {
-        if (args.Length != 5)
+        if (args.Length != 6)
         {
-            Console.Error.WriteLine($"usage: {Command} <directory> <segmentBytes> <totalRecords> <batchDelayMs>");
+            Console.Error.WriteLine($"usage: {Command} <directory> <segmentBytes> <totalRecords> <batchDelayMs> <holdAfterRecords>");
             return 2;
         }
 
@@ -37,6 +42,7 @@ internal static class ChildWriter
         var segmentBytes = int.Parse(args[2], CultureInfo.InvariantCulture);
         var total = long.Parse(args[3], CultureInfo.InvariantCulture);
         var delayMs = int.Parse(args[4], CultureInfo.InvariantCulture);
+        var holdAfter = long.Parse(args[5], CultureInfo.InvariantCulture);
         var output = Console.Out;
         var random = new Random(156);
 
@@ -63,6 +69,13 @@ internal static class ChildWriter
             next = result.Value.LastOffset + 1;
             output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"ack {result.Value.LastOffset}"));
             output.Flush();
+            if (holdAfter > 0 && next >= holdAfter)
+            {
+                output.WriteLine("hold");
+                output.Flush();
+                Thread.Sleep(Timeout.Infinite);
+            }
+
             if (delayMs > 0)
                 Thread.Sleep(delayMs);
         }
@@ -74,7 +87,7 @@ internal static class ChildWriter
     }
 
     /// <summary>Starts this program as a writer process, with its output redirected.</summary>
-    public static Process Start(string directory, int segmentBytes, long totalRecords, int batchDelayMs)
+    public static Process Start(string directory, int segmentBytes, long totalRecords, int batchDelayMs, long holdAfterRecords)
     {
         var (fileName, prefix) = SelfCommand();
         var start = new ProcessStartInfo(fileName)
@@ -90,6 +103,7 @@ internal static class ChildWriter
         start.ArgumentList.Add(segmentBytes.ToString(CultureInfo.InvariantCulture));
         start.ArgumentList.Add(totalRecords.ToString(CultureInfo.InvariantCulture));
         start.ArgumentList.Add(batchDelayMs.ToString(CultureInfo.InvariantCulture));
+        start.ArgumentList.Add(holdAfterRecords.ToString(CultureInfo.InvariantCulture));
         return Process.Start(start) ?? throw new InvalidOperationException("The writer process did not start.");
     }
 
