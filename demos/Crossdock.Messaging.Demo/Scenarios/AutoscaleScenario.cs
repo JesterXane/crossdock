@@ -116,7 +116,7 @@ internal sealed class AutoscaleScenario(Narrator narrator, string directory)
         await using var demo = _demo = await DemoBroker.StartAsync(directory, _clock);
         _autoscaler = demo.Get<PartitionAutoscaler>();
         n.Say($"Defaults: split at {N(_settings.SplitMessagesPerSecond)} msg/s or {N(_settings.SplitBytesPerSecond)} B/s, as a {_settings.WindowMs / 1000} s moving average, held for {_settings.SplitSustainMs / 1000} s;");
-        n.Say($"hot-key guard {_settings.HotKeyRatio:P0}, balance check {_settings.MinSideRatio:P0} a side, N-way at {_settings.MultiWayLoadFactor}x, merge under {_settings.MergeLoadRatio:P0} for {_settings.MergeSustainMs / 60_000} min, cooldown {_settings.CooldownMs / 60_000} min.");
+        n.Say($"hot-key guard {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.HotKeyRatio, 0)}, balance check {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.MinSideRatio, 0)} a side, N-way at {_settings.MultiWayLoadFactor}x, merge under {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.MergeLoadRatio, 0)} for {_settings.MergeSustainMs / 60_000} min, cooldown {_settings.CooldownMs / 60_000} min.");
         n.Say($"The clock is simulated: each step publishes one second of traffic, moves the clock 1 s and runs one evaluation.");
 
         // (a) Sustained load: split at the load-weighted median.
@@ -143,7 +143,7 @@ internal sealed class AutoscaleScenario(Narrator narrator, string directory)
         var hot = new KeyedTraffic(_ => 1, hotShare: 0.30, seed: 7);
         var hotKey = await DriveUntilAsync([(events, () => hot.Next(1500))], d => d is { Topic: "events", Reason: AutoscaleReason.HotKey }, 300);
         await DriveUntilAsync([(events, () => hot.Next(1500))], _ => false, 30);
-        n.Good($"No split: one key is {hotKey.HotKeyShare:P1} of the samples (guard {_settings.HotKeyRatio:P0}); a split cannot spread one key. 30 s later: still {events.Layout.Active.Count} partition, no repeat entry.");
+        n.Good($"No split: one key is {Crossdock.Messaging.Autoscaling.Percent.Format(hotKey.HotKeyShare, 1)} of the samples (guard {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.HotKeyRatio, 0)}); a split cannot spread one key. 30 s later: still {events.Layout.Active.Count} partition, no repeat entry.");
         await TurnOffAsync("events");
 
         // (c) N-way split, and (f) the same load with auto-scaling off.
@@ -168,7 +168,7 @@ internal sealed class AutoscaleScenario(Narrator narrator, string directory)
         var quiet = new KeyedTraffic(_ => 1, seed: 17);
         await DriveUntilAsync([(returns, () => quiet.Next(40))], _ => returns.Layout.Active.Count <= 2, 700, pace: 0.25);
         var merges = _autoscaler.Decisions.Where(d => d is { Topic: "returns", Action: AutoscaleAction.Merge }).ToList();
-        n.Good($"After {_settings.MergeSustainMs / 60_000} minutes under {_settings.MergeLoadRatio:P0}, adjacent pairs merged: {returns.Layout.Active.Count} active partitions.");
+        n.Good($"After {_settings.MergeSustainMs / 60_000} minutes under {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.MergeLoadRatio, 0)}, adjacent pairs merged: {returns.Layout.Active.Count} active partitions.");
 
         n.Step("The decision log");
         n.Say("Every decision is written through ILogger with these numbers, kept in memory (the last 1,000) and counted by the");
@@ -363,7 +363,7 @@ internal sealed class AutoscaleScenario(Narrator narrator, string directory)
         {
             var since = _belowSince.GetValueOrDefault((d.Partitions[0], d.Partitions[1]), NowMs);
             n.Output.WriteLine($"{indent}combined {d.MessagesPerSecond:N1} msg/s (ratio {messagesRatio:F3}), {d.BytesPerSecond:N0} B/s (ratio {bytesRatio:F4})");
-            n.Output.WriteLine($"{indent}under {_settings.MergeLoadRatio:P0} of the limit ({_settings.MergeLoadRatio * _settings.SplitMessagesPerSecond:N0} msg/s, {_settings.MergeLoadRatio * _settings.SplitBytesPerSecond:N0} B/s) since {StampMs(since)}: {(NowMs - since) / 1000} s >= {_settings.MergeSustainMs / 1000} s");
+            n.Output.WriteLine($"{indent}under {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.MergeLoadRatio, 0)} of the limit ({_settings.MergeLoadRatio * _settings.SplitMessagesPerSecond:N0} msg/s, {_settings.MergeLoadRatio * _settings.SplitBytesPerSecond:N0} B/s) since {StampMs(since)}: {(NowMs - since) / 1000} s >= {_settings.MergeSustainMs / 1000} s");
         }
         else
         {
@@ -380,12 +380,12 @@ internal sealed class AutoscaleScenario(Narrator narrator, string directory)
                     var shares = string.Join(" / ", d.Shares.Select(s => (s * 100).ToString("F1", CultureInfo.InvariantCulture) + "%"));
                     var ways = d.SplitPoints.Count + 1;
                     n.Output.WriteLine(ways == 2
-                        ? $"{indent}split point {n.Bold(points)} = load-weighted median of the sampled keys; range middle {PartitionView.Hex(middle)}; load shares {shares} (each >= {_settings.MinSideRatio:P0})"
+                        ? $"{indent}split point {n.Bold(points)} = load-weighted median of the sampled keys; range middle {PartitionView.Hex(middle)}; load shares {shares} (each >= {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.MinSideRatio, 0)})"
                         : $"{indent}{n.Bold($"{ways}-way")}: ratio {d.MaxLoadRatio:F2} >= {_settings.MultiWayLoadFactor:F1}x; split points {n.Bold(points)} at weighted quantiles; load shares {shares}");
                     n.Output.WriteLine($"{indent}{n.Dim(d.Detail)}");
                     break;
                 case AutoscaleReason.HotKey:
-                    n.Output.WriteLine($"{indent}{n.Yellow($"hot key: {d.Detail}")}, guard {_settings.HotKeyRatio:P0}: a split cannot spread one key (hot_keys metric + warning)");
+                    n.Output.WriteLine($"{indent}{n.Yellow($"hot key: {d.Detail}")}, guard {Crossdock.Messaging.Autoscaling.Percent.Format(_settings.HotKeyRatio, 0)}: a split cannot spread one key (hot_keys metric + warning)");
                     break;
                 case AutoscaleReason.Cooldown:
                     var made = new DateTimeOffset(topic.Layout.Find(d.Partitions[0])!.CreatedAt, TimeSpan.Zero);

@@ -49,7 +49,7 @@ internal static class SplitPlanner
         var hottest = inRange.GroupBy(s => s.Hash).Max(g => g.Count());
         var hotKeyShare = (double)hottest / inRange.Count;
         if (hotKeyShare >= settings.HotKeyRatio)
-            return new SplitPlanResult(null, SplitDecline.HotKey, hotKeyShare, ways, $"one key is {hotKeyShare:P1} of {inRange.Count} samples");
+            return new SplitPlanResult(null, SplitDecline.HotKey, hotKeyShare, ways, $"one key is {Crossdock.Messaging.Autoscaling.Percent.Format(hotKeyShare, 1)} of {inRange.Count} samples");
 
         var weights = inRange.Select(s => weightByBytes ? Math.Max(s.Bytes, 1) : 1.0).ToArray();
         var total = weights.Sum();
@@ -69,7 +69,7 @@ internal static class SplitPlanner
                 return new SplitPlanResult(new SplitPlan(points, shares), null, hotKeyShare, w, $"{w}-way split at weighted quantiles of {inRange.Count} samples");
             last = new SplitPlanResult(
                 null, SplitDecline.Unbalanced, hotKeyShare, w,
-                $"a {w}-way split gives shares {string.Join(", ", shares.Select(s => s.ToString("P1", System.Globalization.CultureInfo.InvariantCulture)))}; each needs {minimum:P1}");
+                $"a {w}-way split gives shares {string.Join(", ", shares.Select(s => Percent.Format(s, 1)))}; each needs {Crossdock.Messaging.Autoscaling.Percent.Format(minimum, 1)}");
         }
 
         return last!;
