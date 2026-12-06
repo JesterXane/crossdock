@@ -21,6 +21,17 @@ public class PseudoTerminalTests
 
     private static async Task<(IReadOnlyList<CommandResult> Results, ScreenSnapshot Screen)> Record(CaptureMode capture, params string[] commands)
     {
+        var (results, screen, _) = await RecordWithEvents(capture, commands);
+        return (results, screen);
+    }
+
+    /// <summary>The screen text, then every recorded event with its time and its text escaped: a failure shows both.</summary>
+    private static string Describe(ScreenSnapshot screen, IReadOnlyList<OutputEvent> events) =>
+        screen.PlainText + "\n--- events ---\n" + string.Join("\n", events.Select(e =>
+            $"{e.TimeMs,6} {string.Concat(e.Text.Select(c => c < ' ' || c == '\\' ? $"\\x{(int)c:x2}" : c.ToString()))}"));
+
+    private static async Task<(IReadOnlyList<CommandResult> Results, ScreenSnapshot Screen, IReadOnlyList<OutputEvent> Events)> RecordWithEvents(CaptureMode capture, params string[] commands)
+    {
         var recorder = new CommandRecorder(new RecorderOptions
         {
             Columns = Columns,
@@ -30,7 +41,7 @@ public class PseudoTerminalTests
             Capture = capture,
         });
         var results = await recorder.RunAsync(commands);
-        return (results, TerminalRecording.FromEvents("t", Columns, Rows, recorder.Events).LastScreen);
+        return (results, TerminalRecording.FromEvents("t", Columns, Rows, recorder.Events).LastScreen, recorder.Events);
     }
 
     [Fact]
@@ -69,7 +80,8 @@ public class PseudoTerminalTests
             return; // Only Windows and Linux have one (see the test above); CI runs on Linux.
 
         var probe = TerminalProbe();
-        var (_, screen) = await Record(CaptureMode.PseudoTerminal, [probe[0], probe[0]]);
+        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal, [probe[0], probe[0]]);
+        var description = Describe(screen, events);
 
         // Two runs: both command lines and both outputs are on the screen, in order (a pseudoconsole that cleared the
         // screen, or started at the top, would have overwritten the first).
@@ -79,9 +91,9 @@ public class PseudoTerminalTests
             .Where(l => l.line.StartsWith(prefix, StringComparison.Ordinal)).Select(l => l.index).ToArray();
         var commands = Where("$ " + probe[0][..3]);
         var outputs = Where(output);
-        Assert.True(commands.Length == 2 && outputs.Length == 2, screen.PlainText);
+        Assert.True(commands.Length == 2 && outputs.Length == 2, description);
         Assert.Equal(0, commands[0]);
-        Assert.True(commands[0] < outputs[0] && outputs[0] < commands[1] && commands[1] < outputs[1], screen.PlainText);
+        Assert.True(commands[0] < outputs[0] && outputs[0] < commands[1] && commands[1] < outputs[1], description);
     }
 
     [Fact]
