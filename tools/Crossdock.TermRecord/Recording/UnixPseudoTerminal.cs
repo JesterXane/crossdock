@@ -6,25 +6,22 @@ using System.Text;
 namespace Crossdock.TermRecord.Recording;
 
 /// <summary>
-/// Captures through a Linux pseudo-terminal (glibc). The command runs in its own session with the pty as its standard
-/// input, output and error; this tool reads the master side.
+/// Captures through a Linux pseudo-terminal (glibc). The command runs in its own session with the pty as its controlling
+/// terminal, standard input, output and error; this tool reads the master side.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The pty comes from posix_openpt, grantpt and unlockpt, and gets the recording's size (TIOCSWINSZ). The command starts
-/// with posix_spawnp: POSIX_SPAWN_SETSID puts it in a session of its own, and its first file action opens the pty's
-/// terminal side as descriptor 0 (O_NOCTTY); descriptors 1 and 2 are copies. The pty is deliberately not the session's
-/// controlling terminal: when a session leader with a controlling terminal exits, the kernel hangs up or signals that
-/// terminal, and on Linux CI the command's last output was lost at that moment. Without one, the command's exit is
-/// only a close of its descriptors. (A program that opens /dev/tty gets ENXIO.)
+/// with posix_spawnp: POSIX_SPAWN_SETSID makes it a session leader, and its first file action opens the pty's terminal
+/// side as descriptor 0, which makes that terminal the session's controlling terminal; descriptors 1 and 2 are copies.
 /// Signal dispositions are reset to their defaults and the signal mask is cleared, so the command does not inherit the
 /// .NET runtime's settings. The master is close-on-exec, so the command does not hold it.
 /// </para>
 /// <para>
-/// This tool holds its own descriptor of the terminal side until the command has exited and the master has been quiet
-/// for a moment, so output still on its way through the kernel is not lost; see <see cref="PtyReader"/>. Output then
-/// ends at EIO, when no one holds the terminal side. A command may leave a background process holding it (a build
-/// server, for example), so reading also stops after <see cref="DrainIdleMs"/> without output.
+/// Output ends when every holder of the terminal side has closed it and the master has read everything (a read then
+/// returns EIO; a hang-up reported by poll alone does not end it, as output may still be on its way). A command
+/// may leave a background process holding it (a build server, for example), so once the command has exited, reading
+/// also stops after <see cref="DrainIdleMs"/> without output.
 /// </para>
 /// </remarks>
 internal sealed partial class UnixPseudoTerminal : CapturedProcess
@@ -150,7 +147,7 @@ internal sealed partial class UnixPseudoTerminal : CapturedProcess
             Check(posix_spawnattr_init(attributes), "posix_spawnattr_init");
             try
             {
-                Check(posix_spawn_file_actions_addopen(actions, 0, terminalPath, ORdWr | ONoCtty, 0), "posix_spawn_file_actions_addopen");
+                Check(posix_spawn_file_actions_addopen(actions, 0, terminalPath, ORdWr, 0), "posix_spawn_file_actions_addopen");
                 Check(posix_spawn_file_actions_adddup2(actions, 0, 1), "posix_spawn_file_actions_adddup2");
                 Check(posix_spawn_file_actions_adddup2(actions, 0, 2), "posix_spawn_file_actions_adddup2");
                 Check(posix_spawn_file_actions_addchdir_np(actions, launch.WorkingDirectory), "posix_spawn_file_actions_addchdir_np");
@@ -220,23 +217,19 @@ internal sealed partial class UnixPseudoTerminal : CapturedProcess
                 throw new Win32Exception(error, "waitpid failed.");
         }
 
-        _exited = true;
-        // Exited normally: the exit status; killed by a signal: 128 + the signal, as shells report it.
-        return (status & 0x7F) == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F);
-    }
-
-    private void Pump(Action<string> output) => PtyReader.ReadAll(new Master(this), () => _exited, ReleaseTerminalSide, output);
-
-    /// <summary>Closes this tool's own descriptor of the terminal side, so the master reads EIO once the command's are closed.</summary>
-    private void ReleaseTerminalSide()
-    {
         lock (_lock)
         {
             if (_terminal >= 0)
                 _ = close(_terminal);
             _terminal = -1;
         }
+
+        _exited = true;
+        // Exited normally: the exit status; killed by a signal: 128 + the signal, as shells report it.
+        return (status & 0x7F) == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F);
     }
+
+    private void Pump(Action<string> output) => PtyReader.ReadAll(new Master(this), () => _exited, output);
 
     /// <summary>The master side of this terminal, as <see cref="PtyReader"/> reads it.</summary>
     private sealed class Master(UnixPseudoTerminal terminal) : IPtyMaster

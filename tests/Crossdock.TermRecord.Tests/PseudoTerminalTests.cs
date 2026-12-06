@@ -13,11 +13,12 @@ public class PseudoTerminalTests
     private const int Columns = 90;
     private const int Rows = 25;
 
-    // Linux: tty prints the terminal's device ("not a tty" through pipes); stty size prints "rows columns".
+    // Linux: tty's answer, printed by echo ("tty=/dev/pts/N", or "tty=not a tty" through pipes; echo adds the line end,
+    // because the uutils tty on Ubuntu 26.04 prints none), and stty size ("rows columns").
     // Windows: PowerShell reports whether its output is redirected and the console's size.
     private static string[] TerminalProbe() => OperatingSystem.IsWindows()
         ? ["powershell.exe -NoProfile -NonInteractive -Command \"'redirected=' + [Console]::IsOutputRedirected; 'size=' + [Console]::WindowHeight + 'x' + [Console]::WindowWidth\""]
-        : ["tty", "stty size"];
+        : ["sh -c \"echo tty=$(tty)\"", "stty size"];
 
     private static async Task<(IReadOnlyList<CommandResult> Results, ScreenSnapshot Screen)> Record(CaptureMode capture, params string[] commands)
     {
@@ -68,7 +69,7 @@ public class PseudoTerminalTests
         }
         else
         {
-            Assert.Matches(@"\n/dev/pts/\d+", text);
+            Assert.Matches(@"\ntty=/dev/pts/\d+\n", text);
             Assert.Contains($"\n{Rows} {Columns}", text);
         }
     }
@@ -86,7 +87,7 @@ public class PseudoTerminalTests
         // Two runs: both command lines and both outputs are on the screen, in order (a pseudoconsole that cleared the
         // screen, or started at the top, would have overwritten the first).
         var lines = screen.PlainText.Split('\n');
-        var output = OperatingSystem.IsWindows() ? "redirected=False" : "/dev/pts/";
+        var output = OperatingSystem.IsWindows() ? "redirected=False" : "tty=/dev/pts/";
         int[] Where(string prefix) => lines.Select((line, index) => (line, index))
             .Where(l => l.line.StartsWith(prefix, StringComparison.Ordinal)).Select(l => l.index).ToArray();
         var commands = Where("$ " + probe[0][..3]);
@@ -96,15 +97,6 @@ public class PseudoTerminalTests
         Assert.True(commands[0] < outputs[0] && outputs[0] < commands[1] && commands[1] < outputs[1], description);
     }
 
-    /// <summary>What tty writes, byte by byte, through a pipe and through the pty: shown when the Linux test fails.</summary>
-    private static async Task<string> LinuxDiagnostics()
-    {
-        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal,
-            "sh -c \"tty | od -c\"", "sh -c \"tty; echo after\"", "sh -c \"readlink -f $(command -v tty); tty --version | head -1\"",
-            "sh -c \"echo one; exec tty\"", "uname -r");
-        return "\n--- diagnostics ---\n" + Describe(screen, events);
-    }
-
     [Fact]
     public async Task On_linux_every_byte_a_command_writes_just_before_it_exits_is_recorded()
     {
@@ -112,13 +104,12 @@ public class PseudoTerminalTests
             return; // The pty path; Windows' pseudoconsole is covered by the tests above.
 
         // printf writes "one\ntwo\n" at once; the terminal's output processing turns each "\n" into its own CR LF write,
-        // and the command exits right after the last one (the case Linux CI lost).
-        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal, "printf \"one\\ntwo\\n\"", "tty");
+        // and the command exits right after the last one.
+        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal, "printf \"one\\ntwo\\n\"");
         var output = string.Concat(events.Select(e => e.Text));
-        var description = Describe(screen, events) + await LinuxDiagnostics();
+        var description = Describe(screen, events);
 
         Assert.True(output.Contains("one\r\ntwo\r\n", StringComparison.Ordinal), description);
-        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(output, @"/dev/pts/\d+\r\n"), description);
         Assert.True(screen.PlainText.Split('\n').Last(l => l.Length > 0) == "$", description);
     }
 
@@ -158,60 +149,51 @@ public class PseudoTerminalTests
     }
 
     /// <summary>
-    /// A pty master modelled on what Linux CI showed. The command wrote "/dev/pts/1", then the CR LF its "\n" became, and
-    /// exited at once. The CR LF reaches the master's read buffer only some polls later (the kernel pushes it from a
-    /// worker). Once no one holds the terminal side, a read with nothing in the buffer is EIO, and output still on its way
-    /// is lost.
+    /// A pty master whose poll reports a hang-up, without input, while a last piece of output is still to be read.
     /// </summary>
-    private sealed class LateLastOutput(int arrivesAfterPolls) : IPtyMaster
+    private sealed class HangUpBeforeLastOutput : IPtyMaster
     {
-        private readonly Queue<string> _readable = new(["/dev/pts/1"]);
-        private string? _inFlight = "\r\n";
-        private int _polls;
+        private readonly Queue<(int Ready, PtyEvents Events, string? Data)> _script = new(
+        [
+            (1, PtyEvents.Input, "/dev/pts/1"),
+            (PtyReader.Interrupted, PtyEvents.None, null),
+            (1, PtyEvents.HangUp, "\r\n"),
+            (1, PtyEvents.HangUp, null),
+        ]);
 
-        public bool Released { get; private set; }
+        private string? _pending;
 
-        public int ReadableWhenReleased { get; private set; } = -1;
-
-        public void Release()
-        {
-            Released = true;
-            ReadableWhenReleased = _readable.Count + (_inFlight is null ? 0 : 1);
-        }
+        public int Reads { get; private set; }
 
         public int Poll(int timeoutMs, out PtyEvents events)
         {
-            if (++_polls > arrivesAfterPolls && _inFlight is not null && !Released)
-            {
-                _readable.Enqueue(_inFlight);
-                _inFlight = null;
-            }
-
-            events = _readable.Count > 0 ? PtyEvents.Input : Released ? PtyEvents.HangUp : PtyEvents.None;
-            return events == PtyEvents.None ? 0 : 1;
+            var (ready, polled, data) = _script.Dequeue();
+            events = polled;
+            _pending = data;
+            return ready;
         }
 
         public int Read(Span<byte> buffer)
         {
-            if (_readable.Count == 0)
-                return 0; // EIO
-            return System.Text.Encoding.UTF8.GetBytes(_readable.Dequeue(), buffer);
+            Reads++;
+            if (_pending is null)
+                return 0; // EIO: everything has been read and no one holds the terminal side.
+            var count = System.Text.Encoding.UTF8.GetBytes(_pending, buffer);
+            _pending = null;
+            return count;
         }
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public void Output_still_on_its_way_when_the_command_exits_is_read_before_the_terminal_side_is_released(int arrivesAfterPolls)
+    [Fact]
+    public void A_hang_up_reported_before_the_last_output_does_not_lose_that_output()
     {
-        var master = new LateLastOutput(arrivesAfterPolls);
+        var master = new HangUpBeforeLastOutput();
         var output = new System.Text.StringBuilder();
 
-        PtyReader.ReadAll(master, exited: () => true, master.Release, text => output.Append(text));
+        PtyReader.ReadAll(master, exited: () => true, text => output.Append(text));
 
         Assert.Equal("/dev/pts/1\r\n", output.ToString());
-        Assert.True(master.Released);
-        Assert.Equal(0, master.ReadableWhenReleased);
+        Assert.Equal(3, master.Reads);
     }
 
     [Fact]
