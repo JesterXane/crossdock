@@ -96,6 +96,15 @@ public class PseudoTerminalTests
         Assert.True(commands[0] < outputs[0] && outputs[0] < commands[1] && commands[1] < outputs[1], description);
     }
 
+    /// <summary>What tty writes, byte by byte, through a pipe and through the pty: shown when the Linux test fails.</summary>
+    private static async Task<string> LinuxDiagnostics()
+    {
+        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal,
+            "sh -c \"tty | od -c\"", "sh -c \"tty; echo after\"", "sh -c \"readlink -f $(command -v tty); tty --version | head -1\"",
+            "sh -c \"echo one; exec tty\"", "uname -r");
+        return "\n--- diagnostics ---\n" + Describe(screen, events);
+    }
+
     [Fact]
     public async Task On_linux_every_byte_a_command_writes_just_before_it_exits_is_recorded()
     {
@@ -106,7 +115,7 @@ public class PseudoTerminalTests
         // and the command exits right after the last one (the case Linux CI lost).
         var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal, "printf \"one\\ntwo\\n\"", "tty");
         var output = string.Concat(events.Select(e => e.Text));
-        var description = Describe(screen, events);
+        var description = Describe(screen, events) + await LinuxDiagnostics();
 
         Assert.True(output.Contains("one\r\ntwo\r\n", StringComparison.Ordinal), description);
         Assert.True(System.Text.RegularExpressions.Regex.IsMatch(output, @"/dev/pts/\d+\r\n"), description);
