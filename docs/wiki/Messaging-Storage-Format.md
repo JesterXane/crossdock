@@ -1,0 +1,130 @@
+# Messaging Storage Format
+
+_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
+
+This page describes how the Messaging module (`Crossdock.Messaging`) stores one partition's log on disk, as built in MSG 1. The engine is internal to the module; topics and partitions on top of it come in later MSG tickets (planned). All integers are big-endian unless noted.
+
+## Files in a partition directory
+
+Kafka style: each segment is named by its base offset (the offset of its first record), zero-padded to 20 digits.
+
+| File | What it holds |
+| -- | -- |
+| `00000000000000000000.log` | Record batches, back to back. No file header. |
+| `00000000000000000000.index` | Sparse offset index of that segment |
+| `00000000000000000000.timeindex` | Time index of that segment |
+| `.clean-shutdown` | Exists only after a clean close. Deleted as soon as the log opens. |
+| `.lock` | Held open (no sharing) while a process has the log open, so two processes cannot open it. |
+| `cleaner-offset-checkpoint` | Where the next compaction's dirty section starts: 8-byte offset + CRC32C of it. |
+| `*.cleaned`, `*.swap`, `*.deleted` | Compaction or deletion in progress. Finished or undone when the log opens. |
+
+The last segment is the **active** one: it receives appends. All others are **closed** and never change, except when compaction replaces them or retention deletes them.
+
+## Record batch (Kafka RecordBatch v2)
+
+The batch layout is Kafka's RecordBatch v2, byte for byte, so a later Kafka-protocol endpoint (MSG 19, planned) can send stored batches as they are. Fields Crossdock does not use yet hold Kafka's "none" values.
+
+| Offset | Size | Field | Value in Crossdock |
+| --: | --: | -- | -- |
+| 0 | 8 | baseOffset | offset of the first record |
+| 8 | 4 | batchLength | bytes after this field (total size − 12) |
+| 12 | 4 | partitionLeaderEpoch | −1 (no replication yet) |
+| 16 | 1 | magic | 2 |
+| 17 | 4 | crc | CRC32C (Castagnoli) of bytes 21 to the end of the batch |
+| 21 | 2 | attributes | 0: no compression, create time, not transactional, not a control batch |
+| 23 | 4 | lastOffsetDelta | last record's offset − baseOffset |
+| 27 | 8 | baseTimestamp | first record's timestamp (Unix ms) |
+| 35 | 8 | maxTimestamp | largest record timestamp |
+| 43 | 8 | producerId | −1 |
+| 51 | 2 | producerEpoch | −1 |
+| 53 | 4 | baseSequence | −1 |
+| 57 | 4 | recordCount | number of records |
+| 61 | … | records | see below |
+
+Each record (varints are zigzag-encoded, 7 bits per byte, as in Kafka and Protocol Buffers):
+
+| Field | Type |
+| -- | -- |
+| length | varint: bytes of the rest of the record |
+| attributes | int8, 0 |
+| timestampDelta | varlong: timestamp − baseTimestamp (may be negative) |
+| offsetDelta | varint: offset − baseOffset |
+| keyLength, key | varint (−1 = null key), bytes |
+| valueLength, value | varint (−1 = null value: a **tombstone**), bytes |
+| headerCount | varint |
+| per header: keyLength, key, valueLength, value | varint, UTF-8 bytes, varint (−1 = null), bytes |
+
+CRC32C uses the CPU's CRC32C instruction (SSE4.2 or ARMv8) through `BitOperations.Crc32C`, with a software fallback, and is tested against the RFC 3720 vectors.
+
+After compaction a batch can have gaps between record offsets; `lastOffsetDelta` is then the delta of the last record that is left.
+
+## Index files
+
+Both index kinds share a 32-byte header, then fixed-size entries.
+
+| Offset | Size | Field |
+| --: | --: | -- |
+| 0 | 4 | magic: `CXOI` (offset index) or `CXTI` (time index) |
+| 4 | 1 | version: 1 |
+| 5 | 1 | flags: bit 0 = sealed |
+| 6 | 2 | entry size: 8 or 12 |
+| 8 | 8 | base offset of the segment |
+| 16 | 4 | entry count |
+| 20 | 4 | segment length the index covers (when sealed) |
+| 24 | 4 | CRC32C of bytes 0–23 and all entries (when sealed) |
+| 28 | 4 | reserved, 0 |
+
+- **Offset index entry (8 bytes):** relative offset (int32, offset − base) and file position (int32) of a batch.
+- **Time index entry (12 bytes):** timestamp (int64) and relative offset (int32): the largest timestamp seen so far in the segment, and the batch that has it.
+
+**Indexing rule** (the same for appends, recovery, rebuilds and compaction, so a rebuilt index is byte-identical): a batch gets an offset index entry when more than `index.interval.bytes` of batches were written since the previous entry. At the same moment, if the segment's largest timestamp has grown since the last time index entry, a time index entry is added. When a segment closes, a final time index entry records its largest timestamp.
+
+**Lookup:** binary search for the last entry at or before the target offset, then a short scan of batch headers (at most about one index interval). A read at a random offset in a 4 MB segment scans about one index interval (4 KiB) plus the batch it returns; a test checks this with the read's diagnostics (index lookups, bytes scanned, start position). A time lookup searches the time index for the last entry before the timestamp, then scans forward.
+
+An index that is missing, has the wrong magic, base offset or entry size, has a bad checksum, or does not cover exactly the segment's length is rebuilt from the segment.
+
+## I/O: memory-mapped, with safeguards
+
+1. **Preallocate.** A new segment file is created at its full size (`segment.bytes`), sparse where the file system allows (on NTFS the sparse flag is set first; on Linux `ftruncate` leaves a hole), and mapped once, read-write. Its index files are preallocated the same way. An active segment is never resized while mapped.
+2. **Publish point.** The writer encodes a batch straight into the map, adds its index entries, then publishes a new log end with a volatile write. Readers read the log end with a volatile read and never look past it, so they never see a half-written batch. Index entries are written before the entry count is advanced.
+3. **Checksums.** Every batch has a length and a CRC32C. Reads check the CRC32C of every batch they return; a mismatch in a closed segment throws `LogCorruptionException` rather than being skipped.
+4. **Roll.** When the next batch does not fit, the index is full, or the segment's first append is older than `segment.ms`: write the final time index entry, flush the view and the file (`FlushViewOfFile` + `FlushFileBuffers` on Windows, `msync` + `fsync` on Linux), then, with the segment's gate held so no reader is using the map, unmap, truncate the file to its data, and map it again read-only. The indexes are sealed (count, segment length, CRC32C), truncated and remapped the same way. A mapped file is never truncated. Then a new active segment is created at the next offset.
+5. **Clean shutdown.** Closing the log flushes the active segment, seals its indexes in place, and writes `.clean-shutdown`.
+
+## Recovery when a log opens
+
+1. Finish interrupted work: delete `*.cleaned` and `*.deleted` files; for each `*.swap` segment, delete the original segments whose base offset falls inside its offset range and give the swap files their final names.
+2. Closed segments: map read-only; rebuild any index that fails its checks.
+3. Active (last) segment, extended back to `segment.bytes` if a crash happened between a roll's truncation and the new segment:
+   - **After a clean shutdown** (marker present, indexes sealed and checksums correct): resume at the last offset index entry and validate from there to the end.
+   - **Otherwise: full recovery.** With fsync left to the OS, pages may reach the disk out of order, so nothing in the active segment is trusted: every batch from the start is validated and the indexes are regenerated.
+   - Validation stops at the first all-zero region, bad length, bad magic, bad CRC32C, or a base offset that is not exactly the next expected offset. Everything after that point is zeroed, so no stale bytes can later be read as data.
+
+The kill test appends 1,000,000 records from a child process, kills it six times at random moments (with 512 KiB segments, so kills also land in rolls), restarts it each time, and then reads back every acknowledged record in order.
+
+## Retention
+
+For `delete` and `delete+compact` logs, closed segments are deleted oldest first while the oldest one's newest record is older than `retention.ms`, or while the log without it is still at least `retention.bytes` (when set). The active segment is never deleted. The log start offset becomes the first remaining segment's base offset. A deleted segment is retired (readers drain), renamed to `*.deleted`, then deleted.
+
+## Compaction
+
+For `compact` and `delete+compact` logs. A background cleaner (`LogCleaner`) runs retention and a compaction pass on each registered log on a timer.
+
+- Only closed segments are compacted; the active segment is never touched.
+- A run starts when the dirty ratio (bytes of the closed segments from the cleaner checkpoint on ÷ all closed bytes) reaches `min.cleanable.dirty.ratio` (default 0.5), or when a kept tombstone's retention has run out.
+- The cleaner maps each key in the dirty section to its latest offset. Every older record of that key is dropped. A tombstone is kept until `delete.retention.ms` (default 24 h) after its batch's largest timestamp, then dropped too.
+- **Bounded memory.** The key map (`OffsetMap`, after Kafka's SkimpyOffsetMap) is one preallocated buffer per broker, `Messaging:Cleaner:OffsetMapBytes` (default 128 MiB), reused for every log. Each slot is 40 bytes: the SHA-256 hash of the key (32 bytes) and its latest offset (8 bytes). Keys themselves are not stored. The map takes at most 90% of its slots (open addressing with double hashing over a prime number of slots).
+- **Hash collisions.** Two keys with the same SHA-256 hash would be treated as one key, as in Kafka. SHA-256 is collision resistant: finding two keys with the same hash takes about 2^128 work, so neither chance nor a producer choosing its keys can make compaction drop another key's records. (Kafka's default, MD5, is not collision resistant; fast non-cryptographic 128-bit hashes are not either.)
+- **Several passes when the map fills.** A pass maps the dirty records from the checkpoint on until the map is full, cleans every closed segment up to the first record not mapped, moves the checkpoint there (it can fall inside a segment) and persists it, then the next pass continues from it. Records past the mapped range are always kept in that pass, and an expired tombstone is dropped only inside the mapped range, where every older record of its key is already gone. The result is the same log one pass with an unlimited map would leave.
+- Survivors keep their original offsets and timestamps (gaps are allowed). Consecutive segments are grouped while their total size fits one segment; each group is written as a new segment to `*.cleaned` files, synced, renamed to `*.swap`, and swapped in: originals are retired and renamed to `*.deleted`, the swap files get their final names, the new segment list is published, and the originals are deleted. A group with no survivors is simply deleted.
+- Appends to a compacted log need a key on every record.
+
+## Fsync policies
+
+| Policy | Behavior |
+| -- | -- |
+| OS (default) | Never forced. An append is acknowledged once it is in the page cache: it survives a process crash, but a power loss can lose it (until replication, MSG 12, planned). |
+| ACK | Every append is flushed to disk before it is acknowledged. |
+| PERIODIC | A message limit n, a time limit t, or both: flushed once n records are unflushed or t ms have passed since the last flush, whichever comes first. The time limit is checked on append and on a timer. |
+
+A roll always flushes the segment it closes.

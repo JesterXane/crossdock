@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-05, after JAM-11._
+_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. So far only the PIM module (`Crossdock.Pim`, prefix `pim_`) has a database. It is SQLite, accessed through EF Core, and its schema comes from the committed migration `PimFoundation`.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migration `MessagingFoundation`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -11,7 +11,7 @@ From rule 5 in `CLAUDE.md`, checked automatically:
 - **BCNF at least.** Every determinant is a candidate key. Each table declares its functional dependencies in the EF model (`HasFunctionalDependency`), and `NormalizationTests` fails if a determinant is not the primary key or a unique index, or if a non-key column is not covered by a dependency from a candidate key.
 - **1NF structure.** Every table has a primary key. No JSON columns, no primitive collections, no delimited lists.
 - **No nullable columns** without a written reason (`IsNullableBecause`). The PIM tables have none: optional facts live in their own subtype tables.
-- **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API issues and fails on a table scan.
+- **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API and the Messaging topic registry issue and fails on a table scan.
 - **No database code** (rule 6): no triggers, views, stored procedures or user-defined functions. Check constraints are allowed.
 - **Change log** (rule 7): every insert, update and delete is logged in the module's change-log tables, in the same transaction.
 
@@ -161,7 +161,7 @@ Rules the database cannot express are checked in C# (`PackHierarchy.Validate`, a
 
 ### Change log (rule 7)
 
-The same six tables exist in every module, with the module's prefix. They are defined once in `Crossdock.Infrastructure` (`ApplyChangeLog`).
+The same six tables exist in every module, with the module's prefix (`pim_change_sets`, `messaging_change_sets`, and so on). They are defined once in `Crossdock.Infrastructure` (`ApplyChangeLog`).
 
 | Table | Key | FDs | Normal form and why |
 | -- | -- | -- | -- |
@@ -177,3 +177,59 @@ Values are stored as invariant-culture text. The migration's seed rows are inser
 ### Multi-valued and join dependencies (4NF, 5NF)
 
 No PIM table holds two independent multi-valued facts about the same key, so there are no non-trivial multi-valued or join dependencies. For example, an item's descriptions and its pack levels are separate tables, not one table that would pair every description with every level.
+
+## Messaging module (`messaging_`)
+
+The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migration `MessagingFoundation`.
+
+```mermaid
+erDiagram
+    messaging_topics ||--|| messaging_topic_configs : "configured by"
+    messaging_cleanup_policies ||--o{ messaging_topic_configs : "cleanup.policy"
+    messaging_fsync_policies ||--o{ messaging_topic_configs : "fsync policy"
+    messaging_topic_configs ||--o| messaging_topic_retention_bytes : "size limit"
+    messaging_topic_configs ||--o| messaging_topic_flush_messages : "PERIODIC message limit"
+    messaging_topic_configs ||--o| messaging_topic_flush_intervals : "PERIODIC time limit"
+
+    messaging_topics {
+        TEXT Id PK "UUIDv7"
+        TEXT Name UK "max 249"
+    }
+    messaging_topic_configs {
+        TEXT TopicId PK
+        INTEGER SegmentBytes
+        INTEGER SegmentMs
+        INTEGER IndexIntervalBytes
+        INTEGER RetentionMs
+        TEXT CleanupPolicyCode FK
+        INTEGER DeleteRetentionMs
+        REAL MinCleanableDirtyRatio
+        TEXT FsyncPolicyCode FK
+    }
+    messaging_topic_retention_bytes {
+        TEXT TopicId PK
+        INTEGER RetentionBytes
+    }
+    messaging_topic_flush_messages {
+        TEXT TopicId PK
+        INTEGER Messages
+    }
+    messaging_topic_flush_intervals {
+        TEXT TopicId PK
+        INTEGER IntervalMs
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_cleanup_policies` | `Code` | Code → Name | BCNF. Reference data. Seed: DELETE, COMPACT, DELETE_COMPACT. |
+| `messaging_fsync_policies` | `Code` | Code → Name | BCNF. Reference data. Seed: OS (left to the operating system, the default), ACK (fsync before acknowledgement), PERIODIC (every n messages or n ms, whichever comes first). |
+| `messaging_topics` | `Id` (UUIDv7); unique `Name` | Id → Name; Name → Id | BCNF: both determinants are candidate keys. Names follow Kafka's rules (1 to 249 characters from a-z, A-Z, 0-9, `.`, `_`, `-`). |
+| `messaging_topic_configs` | `TopicId` (FK to the topic) | TopicId → SegmentBytes, SegmentMs, IndexIntervalBytes, RetentionMs, CleanupPolicyCode, DeleteRetentionMs, MinCleanableDirtyRatio, FsyncPolicyCode | BCNF: one row per topic, every setting a typed, required column that depends only on the topic. Defaults are Kafka's (1 GiB segments, 7-day segment.ms and retention, 4096-byte index interval, 24 h tombstone retention, dirty ratio 0.5, DELETE, OS). Check constraints keep each value in range. |
+| `messaging_topic_retention_bytes` | `TopicId` (FK to the config) | TopicId → RetentionBytes | BCNF. Subtype: only a topic with a size limit has a row. No row means unlimited, so there is no nullable column and no sentinel value. |
+| `messaging_topic_flush_messages` | `TopicId` (FK to the config) | TopicId → Messages | BCNF. Subtype: the message limit of the PERIODIC fsync policy (flush once this many records are unflushed). No row: no message limit. |
+| `messaging_topic_flush_intervals` | `TopicId` (FK to the config) | TopicId → IntervalMs | BCNF. Subtype: the time limit of the PERIODIC fsync policy (flush once this many ms have passed since the last flush). No row: no time limit. |
+
+A PERIODIC topic has a message limit, a time limit or both, and flushes at whichever is reached first. The code checks one rule the schema cannot express without a constant discriminator column: a PERIODIC topic has at least one of the two flush rows, and an OS or ACK topic has neither. The topic registry writes the config and its subtype rows together in one `SaveChanges`, and refuses to read a topic whose rows break the rule.
+
+No messaging table has multi-valued or join dependencies, so each is also in 4NF and 5NF. The module's change-log tables (`messaging_change_sets` and the rest) are the shared ones described below. The registry's queries are checked by the module's query-plan test: each is a primary key or unique index search.

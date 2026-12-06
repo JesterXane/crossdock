@@ -21,13 +21,16 @@ It is a public portfolio project. Use no client code, data or names.
 Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 - `src/Crossdock.App`: the host. It wires the modules together.
-- `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim}`: one class library per module. `Crossdock.Pim` is the product information management module.
+- `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim,Messaging}`: one class library per module. `Crossdock.Pim` is the product information management module. `Crossdock.Messaging` is the message broker: its segmented log storage engine (files on disk) and its topic metadata tables.
 - `src/Crossdock.Contracts`: shared commands, events, DTOs and the `Result<T, TError>` type
 - `src/Crossdock.Infrastructure`: cross-cutting technical code shared by modules
 - `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. `ModuleBoundaryTests` fails the build if a module references anything but `Contracts` and `Infrastructure`. The normalization and query-plan tests scan every module's DbContext.
-- `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests`.
-- `benchmarks/`: BenchmarkDotNet projects, run by hand, not in CI.
+- `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests` and `tests/Crossdock.Messaging.Tests`.
+- `benchmarks/`: BenchmarkDotNet projects (`Crossdock.Pim.Benchmarks`, `Crossdock.Messaging.Benchmarks`), run by hand, not in CI.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
+- `tools/Crossdock.TermRecord`: terminal recorder for visual demos (not part of the app). It runs commands and writes an animated SVG and a PNG of the last frame. Tests: `tests/Crossdock.TermRecord.Tests`.
+- `demos/`: console apps that demonstrate a ticket's work, step by step, for its visual demo (not part of the app), for example `demos/Crossdock.Messaging.Demo`. Tests: `tests/Crossdock.Messaging.Demo.Tests`.
+- `docs/proof/media/JAM-N/`: a ticket's visual demo files, stored in Git LFS (`.gitattributes`).
 - `docs/proof/`: one proof-of-done document per ticket.
 - `docs/wiki/`: source of the GitHub wiki pages.
 - `.github/workflows/`: GitHub Actions workflows. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
@@ -45,13 +48,14 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
    - A table with multi-valued or join dependencies is also in **4NF and 5NF**.
    - Optional facts go in their own subtype tables, not nullable columns. A nullable column needs a written reason.
    - Every foreign key, business key and declared query path has an index, and no API query does a full table scan.
+   - The broker's file-based segment logs (Crossdock.Messaging) are not relational tables, so the table rules don't apply to them; broker metadata tables still follow rule 5.
    - How it's checked:
      - an automated EF model test (keys, 1NF structure, declared functional dependencies, nullables, indexes)
      - a query-plan test
      - functional-dependency notes in the ticket's proof
      - the wiki Data Model page
 6. **No database code, under any circumstances.** That means no stored procedures, triggers, views or user-defined functions. The database holds tables, keys, constraints and indexes only. Business logic lives in C#.
-7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables by an EF Core `SaveChanges` interceptor. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. It runs in application code because triggers are banned (rule 6). Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on.
+7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables by an EF Core `SaveChanges` interceptor. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. It runs in application code because triggers are banned (rule 6). Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on. The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
 
 ## Design decisions
 
@@ -65,6 +69,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `dotnet test` passes.
 - The required CI check **Build and test** is green on the PR. CI runs on Linux, so code and tests must work there and not only on Windows.
 - The Linear issue's "Done when" is met.
+- The proof of done is complete: documented proof always, plus a visual demo where applicable (see [Visual demo](#visual-demo)).
 
 ## Work tracking
 
@@ -139,7 +144,17 @@ Every proof-of-done document contains:
 - **Commits and branch:** hashes, messages, branch and merge status.
 - **Files changed:** every file added, changed or removed.
 - **Decisions:** each design decision, the options weighed and who approved it.
+- **Visual demo:** what the demo shows, how it was made and how to reproduce it, or the approved reason there is none.
 - **Open items:** anything left, such as the Study notes.
+
+#### Visual demo
+
+Documented proof is always required. Now that the project is in its implementation phases, every ticket also gets a visual demo of the work where one can be made:
+
+- Forms: a screen recording (GIF or MP4), a terminal recording, screenshots, or a live demo link.
+- Files go in `docs/proof/media/JAM-N/`, tracked with Git LFS (`.gitattributes`). The proof embeds or links them, and they are uploaded to the Linear issue and the Linear proof document, so the demo is in all three places.
+- The agent proposes the demo with the ticket's design questions, or says why none is possible (for example a docs-only or Linear-only ticket). The user approves either way.
+- The proof's "Visual demo" section says what the demo shows, how it was made and how to reproduce it, or gives the approved reason there is none.
 
 ### Wiki (update in every ticket's PR; tickets with no PR leave it unchanged)
 

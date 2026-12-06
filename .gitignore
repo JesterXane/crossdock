@@ -433,3 +433,6 @@ crossdock.db
 crossdock.db-*
 design-time.db
 design-time.db-*
+
+# Messaging partition logs (Messaging:DataDirectory), resolved against the app's content root
+data/messaging/

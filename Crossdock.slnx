@@ -1,6 +1,10 @@
 <Solution>
   <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Crossdock.Messaging.Benchmarks/Crossdock.Messaging.Benchmarks.csproj" />
     <Project Path="benchmarks/Crossdock.Pim.Benchmarks/Crossdock.Pim.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/demos/">
+    <Project Path="demos/Crossdock.Messaging.Demo/Crossdock.Messaging.Demo.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
@@ -9,6 +13,7 @@
   </Folder>
   <Folder Name="/src/Modules/">
     <Project Path="src/Modules/Crossdock.Billing/Crossdock.Billing.csproj" />
+    <Project Path="src/Modules/Crossdock.Messaging/Crossdock.Messaging.csproj" />
     <Project Path="src/Modules/Crossdock.Orders/Crossdock.Orders.csproj" />
     <Project Path="src/Modules/Crossdock.Partners/Crossdock.Partners.csproj" />
     <Project Path="src/Modules/Crossdock.Pim/Crossdock.Pim.csproj" />
@@ -16,11 +21,15 @@
     <Project Path="src/Modules/Crossdock.Warehouse/Crossdock.Warehouse.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
+    <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
+    <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />
     <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Crossdock.PostMerge/Crossdock.PostMerge.csproj" />
+    <Project Path="tools/Crossdock.TermRecord/Crossdock.TermRecord.csproj" />
   </Folder>
 </Solution>

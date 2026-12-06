@@ -7,6 +7,7 @@
     <ProjectReference Include="..\Modules\Crossdock.Partners\Crossdock.Partners.csproj" />
     <ProjectReference Include="..\Modules\Crossdock.Simulation\Crossdock.Simulation.csproj" />
     <ProjectReference Include="..\Modules\Crossdock.Pim\Crossdock.Pim.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Messaging\Crossdock.Messaging.csproj" />
     <ProjectReference Include="..\Crossdock.Contracts\Crossdock.Contracts.csproj" />
   </ItemGroup>
 

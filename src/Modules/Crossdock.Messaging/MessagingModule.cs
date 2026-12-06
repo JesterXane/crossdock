@@ -1,0 +1,93 @@
+using System.Globalization;
+using Crossdock.Infrastructure.ChangeLog;
+using Crossdock.Messaging.Data;
+using Crossdock.Messaging.Startup;
+using Crossdock.Messaging.Storage;
+using Crossdock.Messaging.Topics;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+namespace Crossdock.Messaging;
+
+/// <summary>The Messaging module's entry point. The host calls only this method; the module has no HTTP endpoints yet.</summary>
+public static class MessagingModule
+{
+    public const string ConnectionStringName = "Crossdock";
+
+    /// <summary>Where partition logs are stored. A relative path is resolved against the content root.</summary>
+    public const string DataDirectoryKey = "Messaging:DataDirectory";
+
+    public const string DefaultDataDirectory = "data/messaging";
+
+    /// <summary>The compaction memory budget of the broker, in bytes: the size of the log cleaner's offset map.</summary>
+    public const string CleanerOffsetMapBytesKey = "Messaging:Cleaner:OffsetMapBytes";
+
+    /// <summary>Registers the messaging database (topic metadata), the topic registry, the log storage location and the startup migration.</summary>
+    public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddChangeLog();
+
+        services.AddDbContext<MessagingDbContext>((sp, options) =>
+        {
+            // Read when the first context is created, so test hosts can override the setting.
+            var connectionString = configuration.GetConnectionString(ConnectionStringName)
+                ?? throw new InvalidOperationException($"ConnectionStrings:{ConnectionStringName} is not set.");
+            var contentRoot = sp.GetRequiredService<IHostEnvironment>().ContentRootPath;
+
+            options
+                .UseSqlite(ResolveDataSource(connectionString, contentRoot), sqlite => sqlite.MigrationsHistoryTable(MessagingDbContext.MigrationsHistoryTable))
+                .AddInterceptors(sp.GetRequiredService<ChangeLogInterceptor>());
+        });
+
+        services.AddSingleton(sp => new MessagingStorage(
+            ResolveDataDirectory(configuration[DataDirectoryKey], sp.GetRequiredService<IHostEnvironment>().ContentRootPath),
+            ResolveCleanerOffsetMapBytes(configuration[CleanerOffsetMapBytesKey])));
+        services.AddScoped<TopicRegistry>();
+        services.AddHostedService<MessagingDatabaseMigrator>();
+        return services;
+    }
+
+    /// <summary>The data directory as an absolute path: the configured one (or the default) resolved against the content root.</summary>
+    internal static string ResolveDataDirectory(string? configured, string contentRoot)
+    {
+        var path = string.IsNullOrWhiteSpace(configured) ? DefaultDataDirectory : configured;
+        return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(contentRoot, path));
+    }
+
+    /// <summary>The configured compaction memory budget, or 128 MiB when it is not set.</summary>
+    internal static long ResolveCleanerOffsetMapBytes(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+            return LogCleaner.DefaultOffsetMapBytes;
+        if (!long.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes)
+            || bytes < OffsetMap.MinBytes || bytes > OffsetMap.MaxBytes)
+        {
+            throw new InvalidOperationException(
+                $"{CleanerOffsetMapBytesKey} must be a whole number of bytes from {OffsetMap.MinBytes} to {OffsetMap.MaxBytes}; it is '{configured}'.");
+        }
+
+        return bytes;
+    }
+
+    /// <summary>A relative SQLite file path is resolved against the content root, not the working directory.</summary>
+    internal static string ResolveDataSource(string connectionString, string contentRoot)
+    {
+        var builder = new SqliteConnectionStringBuilder(connectionString);
+        var dataSource = builder.DataSource;
+        if (!string.IsNullOrEmpty(dataSource)
+            && dataSource != ":memory:"
+            && builder.Mode != SqliteOpenMode.Memory
+            && !Path.IsPathRooted(dataSource))
+        {
+            builder.DataSource = Path.GetFullPath(Path.Combine(contentRoot, dataSource));
+        }
+
+        return builder.ToString();
+    }
+}
+
+/// <summary>Where the module keeps its partition logs on disk, and how much memory the log cleaner may use for compaction.</summary>
+internal sealed record MessagingStorage(string DataDirectory, long CleanerOffsetMapBytes);
