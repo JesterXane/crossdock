@@ -103,7 +103,7 @@ Tickets that change nothing in the repo, such as LinkedIn work, skip the branch 
 
 Each step is idempotent, and Done is always last. If any step fails, the ticket stays in In Review.
 
-Each ticket's proof of done also carries a visual demo where one can be made. Terminal demos are recorded with `tools/Crossdock.TermRecord`, which runs the commands and writes an animated SVG and a last-frame PNG; ticket demos that need code of their own live in `demos/` and reach module internals the way tests do (`InternalsVisibleTo`). The media go in `docs/proof/media/JAM-N/`, stored in Git LFS.
+Each ticket's proof of done also carries a visual demo where one can be made. Terminal demos are recorded with `tools/Crossdock.TermRecord`, which runs the commands and writes an animated SVG and a last-frame PNG; ticket demos that need code of their own live in `demos/` and reach module internals the way tests do (`InternalsVisibleTo`). The media go in `docs/proof/media/JAM-N/`, stored in Git LFS. Every proof also has a "How to read the proof" section, a guide to each attachment and where its key moment is. It also has a "LinkedIn demo" section with a hook, the key result, the media to post and a draft post.
 
 ## Rules
 
