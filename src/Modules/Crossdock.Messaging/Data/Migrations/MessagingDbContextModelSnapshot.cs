@@ -149,6 +149,150 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.HasAnnotation("Crossdock:FunctionalDependency:Id", "Actor,OccurredAtUtc,CorrelationId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Binding", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ExchangeId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExchangeId");
+
+                    b.ToTable("messaging_bindings", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "ExchangeId,CreatedAt")
+                        .HasAnnotation("Crossdock:QueryPath:by-exchange", "ExchangeId")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingExchangeTarget", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DestinationExchangeId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BindingId");
+
+                    b.HasIndex("DestinationExchangeId");
+
+                    b.ToTable("messaging_binding_exchange_targets", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId", "DestinationExchangeId")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId")
+                        .HasAnnotation("Crossdock:QueryPath:by-destination", "DestinationExchangeId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingHeaderArg", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BindingId", "Name");
+
+                    b.ToTable("messaging_binding_header_args", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId,Name", "Value")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingHeaderMode", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModeCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BindingId");
+
+                    b.HasIndex("ModeCode");
+
+                    b.ToTable("messaging_binding_header_modes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId", "ModeCode")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingQueueTarget", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("QueueId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BindingId");
+
+                    b.HasIndex("QueueId");
+
+                    b.ToTable("messaging_binding_queue_targets", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId", "QueueId")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId")
+                        .HasAnnotation("Crossdock:QueryPath:by-queue", "QueueId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingRoutingKey", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Pattern")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("BindingId");
+
+                    b.ToTable("messaging_binding_routing_keys", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId", "Pattern")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingWeight", b =>
+                {
+                    b.Property<Guid>("BindingId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Weight")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("BindingId");
+
+                    b.ToTable("messaging_binding_weights", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_binding_weights_Weight", "\"Weight\" >= 1 AND \"Weight\" <= 1000");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:BindingId", "Weight")
+                        .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.CleanupPolicyDefinition", b =>
                 {
                     b.Property<string>("Code")
@@ -182,6 +326,104 @@ namespace Crossdock.Messaging.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ExchangeTopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(238)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TypeCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExchangeTopicId")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.HasIndex("TypeCode");
+
+                    b.ToTable("messaging_exchanges", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:Name", "Name")
+                        .HasAnnotation("Crossdock:FunctionalDependency:ExchangeTopicId", "Id")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "Name,TypeCode,CreatedAt,ExchangeTopicId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Name", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-name", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "ExchangeTopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ExchangeAlternate", b =>
+                {
+                    b.Property<Guid>("ExchangeId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("AlternateExchangeId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ExchangeId");
+
+                    b.HasIndex("AlternateExchangeId");
+
+                    b.ToTable("messaging_exchange_alternates", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ExchangeId", "AlternateExchangeId")
+                        .HasAnnotation("Crossdock:QueryPath:by-alternate", "AlternateExchangeId")
+                        .HasAnnotation("Crossdock:QueryPath:by-exchange", "ExchangeId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ExchangeTypeDefinition", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_exchange_types", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "direct"
+                        },
+                        new
+                        {
+                            Code = "topic"
+                        },
+                        new
+                        {
+                            Code = "headers"
+                        },
+                        new
+                        {
+                            Code = "fanout"
+                        },
+                        new
+                        {
+                            Code = "consistent-hash"
+                        });
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.FsyncPolicyDefinition", b =>
                 {
                     b.Property<string>("Code")
@@ -212,6 +454,37 @@ namespace Crossdock.Messaging.Data.Migrations
                         {
                             Code = "PERIODIC",
                             Name = "Fsync every N messages or N milliseconds, whichever comes first"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.HeaderMatchModeDefinition", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_header_match_modes", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "all"
+                        },
+                        new
+                        {
+                            Code = "any"
+                        },
+                        new
+                        {
+                            Code = "all-with-x"
+                        },
+                        new
+                        {
+                            Code = "any-with-x"
                         });
                 });
 
@@ -288,6 +561,40 @@ namespace Crossdock.Messaging.Data.Migrations
                     b
                         .HasAnnotation("Crossdock:FunctionalDependency:PartitionId", "SealedAt,EndOffset")
                         .HasAnnotation("Crossdock:QueryPath:by-partition", "PartitionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Queue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(241)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.HasIndex("TopicId")
+                        .IsUnique();
+
+                    b.ToTable("messaging_queues", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:Name", "Name")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "Name,TopicId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Name", "Id")
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-name", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Topic", b =>
@@ -578,6 +885,117 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Binding", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Exchange", null)
+                        .WithMany()
+                        .HasForeignKey("ExchangeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingExchangeTarget", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Binding", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.BindingExchangeTarget", "BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Exchange", null)
+                        .WithMany()
+                        .HasForeignKey("DestinationExchangeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingHeaderArg", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.BindingHeaderMode", null)
+                        .WithMany()
+                        .HasForeignKey("BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingHeaderMode", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Binding", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.BindingHeaderMode", "BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.HeaderMatchModeDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("ModeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingQueueTarget", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Binding", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.BindingQueueTarget", "BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Queue", null)
+                        .WithMany()
+                        .HasForeignKey("QueueId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingRoutingKey", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Binding", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.BindingRoutingKey", "BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.BindingWeight", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Binding", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.BindingWeight", "BindingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.Exchange", "ExchangeTopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ExchangeTypeDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("TypeCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ExchangeAlternate", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Exchange", null)
+                        .WithMany()
+                        .HasForeignKey("AlternateExchangeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Exchange", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ExchangeAlternate", "ExchangeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Partition", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
@@ -608,6 +1026,15 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.PartitionSeal", "PartitionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Queue", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.Queue", "TopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

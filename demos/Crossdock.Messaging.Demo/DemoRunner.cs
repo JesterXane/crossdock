@@ -22,6 +22,18 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new PerKeyOrderScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "autoscale" or "partitions" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new AutoscaleScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "exchange-types" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ExchangeTypesScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "runtime-binding" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RuntimeBindingScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "store-once" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new StoreOnceScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "replay" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ReplayScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "unroutable" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new UnroutableScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "exchange-tree" or "exchanges" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ExchangeTreeScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -71,6 +83,30 @@ internal static class DemoRunner
         && o.NWays == 4 && o.NWayLoadRatio >= 4
         && o.AuditDecisions == 0 && o.AuditActive == 1 && o.AuditLoadRatio >= 4
         && o.Merges == 2 && o.MergeAtSecond > 0 && o.ReturnsActive == 2;
+
+    /// <summary>Every message reached exactly its expected queues, the hash split follows the weights, and keys are sticky.</summary>
+    public static bool Succeeded(ExchangeTypesOutcome o) =>
+        o.Mismatches == 0 && o.SameKeySameQueue && o.HashShares.Count == 3
+        && o.HashShares[0] is > 0.15 and < 0.35 && o.HashShares[1] is > 0.15 and < 0.35 && o.HashShares[2] is > 0.4 and < 0.6;
+
+    /// <summary>A binding made mid-stream reached every message published after it returned, and the first queue got all.</summary>
+    public static bool Succeeded(RuntimeBindingOutcome o) =>
+        o.AuditMissing == 0 && o.PublishedAfterBind > 0 && o.BillingCount == o.Published && o.AuditCount >= o.PublishedAfterBind;
+
+    /// <summary>Each queue holds 25-byte pointers that resolve to every message, in less space than copies.</summary>
+    public static bool Succeeded(StoreOnceOutcome o) =>
+        o.EveryQueueResolves && o.PointerValueBytes == 25 && o.ExchangeLogBytes + o.PointerBytes < o.CopyBytes;
+
+    /// <summary>Three reads (first, replay, after a restart) are the same.</summary>
+    public static bool Succeeded(ReplayOutcome o) =>
+        o.FirstRead.Count == 8 && o.FirstRead.SequenceEqual(o.Replay) && o.Replay.SequenceEqual(o.AfterRestart);
+
+    /// <summary>The three unroutable cases behaved as specified.</summary>
+    public static bool Succeeded(UnroutableOutcome o) =>
+        o is { NoMatchRefused: true, NothingStored: true, AlternateCaught: true, DefaultExchangeRefused: true, DefaultExchangeDelivered: true };
+
+    /// <summary>The tree routed every message, a queue reached twice got it once, and the cycle was refused.</summary>
+    public static bool Succeeded(ExchangeTreeOutcome o) => o is { Mismatches: 0, CycleRefused: true, OrderEntryCopies: 1 };
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

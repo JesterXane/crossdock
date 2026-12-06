@@ -139,9 +139,11 @@ internal sealed class TopicLog : IDisposable
 
     /// <summary>
     /// Publishes the records: keyed ones to the partition that owns their key's hash, keyless ones through the sticky
-    /// partitioner. Records with the same key keep their order. Returns where each record went.
+    /// partitioner. Records with the same key keep their order. Returns where each record went. <paramref name="batchAttributes"/>
+    /// are written on every batch (0, or <see cref="RecordBatch.PointerBatch"/> for the pointers of a queue).
     /// </summary>
-    public async ValueTask<Result<PublishResult, PublishError>> PublishAsync(IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default)
+    public async ValueTask<Result<PublishResult, PublishError>> PublishAsync(
+        IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default, short batchAttributes = 0)
     {
         if (records.Count == 0)
             return Fail(PublishErrorCode.Empty, "A publish needs at least one record.");
@@ -189,7 +191,7 @@ internal sealed class TopicLog : IDisposable
             {
                 try
                 {
-                    if (!AppendGroup(handle, groups[handle], records, hashes, sizes, positions, config.SegmentBytes, retry))
+                    if (!AppendGroup(handle, groups[handle], records, hashes, sizes, positions, config.SegmentBytes, retry, batchAttributes))
                         continue;
                 }
                 catch (ObjectDisposedException) when (_closed)
@@ -212,7 +214,7 @@ internal sealed class TopicLog : IDisposable
     /// <summary>Appends one partition's records in batches that fit a segment. False (and the rest queued for retry) when the partition is sealed.</summary>
     private bool AppendGroup(
         PartitionHandle handle, List<int> group, IReadOnlyList<AppendRecord> records, ulong?[] hashes, int[] sizes,
-        RecordPosition[] positions, int segmentBytes, List<int> retry)
+        RecordPosition[] positions, int segmentBytes, List<int> retry, short batchAttributes)
     {
         var log = handle.Log ?? throw new InvalidOperationException($"Active partition {handle.Id} has no open log.");
         var start = 0;
@@ -227,7 +229,7 @@ internal sealed class TopicLog : IDisposable
             for (var i = start; i < end; i++)
                 chunk[i - start] = records[group[i]];
 
-            var result = log.Append(chunk);
+            var result = log.Append(chunk, batchAttributes);
             if (result.IsFailure)
             {
                 if (result.Error.Code != AppendErrorCode.Sealed)
@@ -251,6 +253,65 @@ internal sealed class TopicLog : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Appends <paramref name="records"/> as one batch to the active partition that owns <paramref name="hash"/>, holding that
+    /// partition's delivery lock (<see cref="PartitionHandle.Delivery"/>). On success the lock is still held and the caller
+    /// releases it once its delivery is done; on failure it is released. A partition sealed by a split or merge is skipped:
+    /// the batch goes to the partition of the next map.
+    /// </summary>
+    public async ValueTask<Result<(PartitionHandle Handle, AppendResult Append), PublishError>> AppendLockedAsync(
+        ulong hash, IReadOnlyList<AppendRecord> records, Func<PartitionHandle, Task>? beforeAppend = null, CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            if (_closed)
+                return Result<(PartitionHandle, AppendResult), PublishError>.Failure(new PublishError(PublishErrorCode.TopicNotFound, $"Topic '{Name}' was deleted."));
+
+            var map = _map;
+            var handle = map.Route(hash);
+            await handle.Delivery.WaitAsync(cancellationToken);
+            Result<AppendResult, AppendError> result;
+            try
+            {
+                if (beforeAppend is not null)
+                    await beforeAppend(handle);
+                var log = handle.Log ?? throw new InvalidOperationException($"Active partition {handle.Id} has no open log.");
+                result = log.Append(records);
+            }
+            catch (ObjectDisposedException) when (_closed)
+            {
+                handle.Delivery.Release();
+                return Result<(PartitionHandle, AppendResult), PublishError>.Failure(new PublishError(PublishErrorCode.TopicNotFound, $"Topic '{Name}' was deleted."));
+            }
+            catch
+            {
+                handle.Delivery.Release();
+                throw;
+            }
+
+            if (result.IsSuccess)
+            {
+                var bytes = records.Sum(r => (r.Key?.Length ?? 0) + (r.Value?.Length ?? 0));
+                var settings = _definition.Autoscale ?? AutoscaleSettings.Default;
+                handle.Load.Record(NowMs(), result.Value.BatchBytes, [(hash, bytes)], settings.WindowMs, settings.KeySampleSize);
+                return Result<(PartitionHandle, AppendResult), PublishError>.Success((handle, result.Value));
+            }
+
+            handle.Delivery.Release();
+            switch (result.Error.Code)
+            {
+                case AppendErrorCode.Sealed:
+                    Interlocked.Increment(ref _sealRetries);
+                    await map.Superseded.WaitAsync(cancellationToken);
+                    continue;
+                case AppendErrorCode.BatchTooLarge:
+                    return Result<(PartitionHandle, AppendResult), PublishError>.Failure(new PublishError(PublishErrorCode.RecordTooLarge, result.Error.Message));
+                default:
+                    throw new InvalidOperationException($"Append to partition {handle.Id} failed: {result.Error.Message}");
+            }
+        }
     }
 
     private static Result<PublishResult, PublishError> Fail(PublishErrorCode code, string message) =>
@@ -278,7 +339,8 @@ internal sealed class TopicLog : IDisposable
             foreach (var partition in created)
             {
                 var directory = PartitionDirectory(Directory, partition.Id);
-                handles.Add(new PartitionHandle(partition, directory, PartitionLog.Open(directory, _definition.Config, _time), NewLoad(partition.Id)));
+                // A new partition is empty: as an exchange log partition, every delivery from it (none) is complete.
+                handles.Add(new PartitionHandle(partition, directory, PartitionLog.Open(directory, _definition.Config, _time), NewLoad(partition.Id)) { DeliveredEnd = 0 });
             }
 
             return handles;

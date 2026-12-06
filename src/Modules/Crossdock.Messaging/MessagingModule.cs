@@ -3,6 +3,7 @@ using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Autoscaling;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
+using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
@@ -29,9 +30,10 @@ public static class MessagingModule
     public const string CleanerOffsetMapBytesKey = "Messaging:Cleaner:OffsetMapBytes";
 
     /// <summary>
-    /// Registers the messaging database (topic metadata), the topic registry and commands, the broker (topics, partitions,
-    /// producers and readers), the log storage location, the startup migration, and two hosted services: the log cleaner and
-    /// the partition auto-scaler.
+    /// Registers the messaging database (topic and exchange metadata), the topic registry and commands, the broker (topics,
+    /// partitions, producers and readers), the exchange broker and commands (routing, store-once delivery, queues), the log
+    /// storage location, the startup migration, the exchange startup recovery, and two hosted services: the log cleaner (with
+    /// the exchange logs' retention hold) and the partition auto-scaler.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
     {
@@ -61,6 +63,9 @@ public static class MessagingModule
         services.AddSingleton<MessageBroker>();
         services.AddScoped<TopicRegistry>();
         services.AddScoped<TopicCommands>();
+        services.AddSingleton<ExchangeBroker>();
+        services.AddScoped<ExchangeRegistry>();
+        services.AddScoped<ExchangeCommands>();
         services.AddSingleton<IAutoscaleSignal, WriteBytesSignal>();
         services.AddSingleton<IAutoscaleSignal, WriteMessagesSignal>();
         services.AddSingleton<PartitionAutoscaler>();
@@ -69,6 +74,7 @@ public static class MessagingModule
 
         // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();
+        services.AddHostedService<ExchangeStartupService>();
         services.AddHostedService(sp => sp.GetRequiredService<LogCleanerService>());
         services.AddHostedService<AutoscalerService>();
         return services;

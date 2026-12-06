@@ -57,10 +57,13 @@ public class MessagingModuleTests
 
         Assert.Equal(
         [
-            "messaging___EFMigrationsHistory", "messaging_change_columns", "messaging_change_keys", "messaging_change_new_values",
+            "messaging___EFMigrationsHistory", "messaging_binding_exchange_targets", "messaging_binding_header_args",
+            "messaging_binding_header_modes", "messaging_binding_queue_targets", "messaging_binding_routing_keys",
+            "messaging_binding_weights", "messaging_bindings", "messaging_change_columns", "messaging_change_keys", "messaging_change_new_values",
             "messaging_change_old_values", "messaging_change_sets", "messaging_changes", "messaging_cleanup_policies",
-            "messaging_fsync_policies", "messaging_partition_lineage", "messaging_partition_seals", "messaging_partitions",
-            "messaging_topic_autoscale", "messaging_topic_configs", "messaging_topic_flush_intervals", "messaging_topic_flush_messages",
+            "messaging_exchange_alternates", "messaging_exchange_types", "messaging_exchanges",
+            "messaging_fsync_policies", "messaging_header_match_modes", "messaging_partition_lineage", "messaging_partition_seals", "messaging_partitions",
+            "messaging_queues", "messaging_topic_autoscale", "messaging_topic_configs", "messaging_topic_flush_intervals", "messaging_topic_flush_messages",
             "messaging_topic_partition_bounds", "messaging_topic_retention_bytes", "messaging_topics",
         ], tables);
     }

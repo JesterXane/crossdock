@@ -1,6 +1,7 @@
 using Crossdock.Contracts;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
+using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -59,6 +60,25 @@ internal sealed class DemoBroker : IAsyncDisposable
         await using var scope = _host.Services.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ActorContext>().Set("demo:operator");
         return await command(scope.ServiceProvider.GetRequiredService<TopicCommands>());
+    }
+
+    public ExchangeBroker Exchanges => _host.Services.GetRequiredService<ExchangeBroker>();
+
+    /// <summary>Runs an exchange, queue or binding command as the demo operator.</summary>
+    public async Task<Result<T, ExchangeError>> ExchangeAsync<T>(Func<ExchangeCommands, Task<Result<T, ExchangeError>>> command)
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("demo:operator");
+        return await command(scope.ServiceProvider.GetRequiredService<ExchangeCommands>());
+    }
+
+    /// <summary>Runs an exchange command that must succeed.</summary>
+    public async Task<T> ExchangeOkAsync<T>(Func<ExchangeCommands, Task<Result<T, ExchangeError>>> command)
+        where T : notnull
+    {
+        var result = await ExchangeAsync(command);
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
     }
 
     public async Task<TopicLog> CreateTopicAsync(string name, int partitions, int segmentBytes = 256 * 1024, AutoscaleSettings? autoscale = null)

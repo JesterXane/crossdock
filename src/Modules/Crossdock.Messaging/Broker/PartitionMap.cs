@@ -30,6 +30,31 @@ internal sealed class PartitionHandle(PartitionInfo info, string directory, Part
     }
 
     public PartitionLoad Load => load;
+
+    /// <summary>
+    /// Serializes store-once deliveries from this partition when it is an exchange log: the message batch and every pointer
+    /// it needs are written before the next delivery's batch, so at most the last batch of the partition can be in doubt after
+    /// a crash, and each queue holds this partition's pointers in offset order.
+    /// </summary>
+    public SemaphoreSlim Delivery { get; } = new(1, 1);
+
+    private long _deliveredEnd = -1;
+
+    /// <summary>
+    /// For an exchange log partition: every delivery below this offset has all its pointers. -1 until recovery has checked
+    /// the partition (the retention hold then keeps everything). Changed only under <see cref="Delivery"/>.
+    /// </summary>
+    public long DeliveredEnd
+    {
+        get => Interlocked.Read(ref _deliveredEnd);
+        set => Interlocked.Exchange(ref _deliveredEnd, value);
+    }
+
+    /// <summary>
+    /// True when a delivery from this exchange log partition failed after its batch was stored: the next delivery runs
+    /// recovery first, so the missing pointers are written before anything else.
+    /// </summary>
+    public volatile bool DeliveryInDoubt;
 }
 
 /// <summary>

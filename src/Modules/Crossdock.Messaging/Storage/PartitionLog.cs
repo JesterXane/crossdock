@@ -146,9 +146,9 @@ internal sealed partial class PartitionLog : IDisposable
     /// <summary>
     /// Appends the records as one batch and returns their offsets. With the default fsync policy the append is acknowledged
     /// once it is in the page cache (it survives a process crash); <see cref="FsyncPolicy.BeforeAcknowledgement"/> forces it
-    /// to disk first.
+    /// to disk first. <paramref name="attributes"/> are the batch attributes (0, or <see cref="RecordBatch.PointerBatch"/>).
     /// </summary>
-    public Result<AppendResult, AppendError> Append(IReadOnlyList<AppendRecord> records)
+    public Result<AppendResult, AppendError> Append(IReadOnlyList<AppendRecord> records, short attributes = 0)
     {
         if (records.Count == 0)
             return Fail(AppendErrorCode.Empty, "A batch needs at least one record.");
@@ -166,7 +166,7 @@ internal sealed partial class PartitionLog : IDisposable
             for (var i = 0; i < records.Count; i++)
             {
                 var r = records[i];
-                batch[i] = new LogRecord(baseOffset + i, r.Timestamp ?? now, r.Key, r.Value, r.Headers ?? []);
+                batch[i] = new LogRecord(baseOffset + i, r.Timestamp ?? now, r.Key, r.Value, r.Headers ?? [], r.Attributes, attributes);
             }
 
             var size = RecordBatch.SizeOf(batch);
@@ -177,7 +177,7 @@ internal sealed partial class PartitionLog : IDisposable
             if (!active.IsEmpty && (active.NeedsRoll(size) || now - active.RollBaseMs >= Config.SegmentMs))
                 active = RollLocked();
 
-            var header = RecordBatch.Write(active.WritableTail, batch);
+            var header = RecordBatch.Write(active.WritableTail, batch, attributes);
             active.CommitBatch(header, now);
             MaybeFlushLocked(records.Count, now, header.NextOffset);
 

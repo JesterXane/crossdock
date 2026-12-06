@@ -1,5 +1,6 @@
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
+using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -27,6 +28,8 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
 
     public MessageBroker Broker => _host.Services.GetRequiredService<MessageBroker>();
 
+    public ExchangeBroker Exchanges => _host.Services.GetRequiredService<ExchangeBroker>();
+
     public static async Task<BenchmarkBroker> StartAsync()
     {
         var directory = BenchmarkLogs.NewDirectory();
@@ -48,6 +51,16 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
         await using var scope = _host.Services.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
         return await command(scope.ServiceProvider.GetRequiredService<TopicCommands>());
+    }
+
+    /// <summary>Runs an exchange command in its own scope; throws when it fails.</summary>
+    public async Task<T> ExchangeAsync<T>(Func<ExchangeCommands, Task<Crossdock.Contracts.Result<T, ExchangeError>>> command)
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
+        var result = await command(scope.ServiceProvider.GetRequiredService<ExchangeCommands>());
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
     }
 
     public async Task<TopicLog> CreateTopicAsync(string name, int partitions, int segmentBytes = 32 * 1024 * 1024)

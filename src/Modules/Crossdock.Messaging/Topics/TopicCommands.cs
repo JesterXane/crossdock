@@ -56,32 +56,14 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
 
     public async Task<Result<TopicDefinition, TopicError>> HandleAsync(CreateTopic command, CancellationToken cancellationToken = default)
     {
-        var config = command.Config ?? LogConfig.Default;
-        var bounds = command.Bounds ?? PartitionBounds.Default;
-        if (!TopicNames.IsValid(command.Name))
-            return Fail<TopicDefinition>(TopicErrorCode.InvalidName, $"'{command.Name}' is not a valid topic name: use 1 to {TopicNames.MaxLength} characters from a-z, A-Z, 0-9, '.', '_' and '-'.");
-        if (Problems(config.Validate()) is { } configProblems)
-            return Fail<TopicDefinition>(TopicErrorCode.InvalidConfig, configProblems);
-        if (Problems(bounds.Validate()) is { } boundsProblems)
-            return Fail<TopicDefinition>(TopicErrorCode.InvalidBounds, boundsProblems);
-        if (command.Autoscale is not null && Problems(command.Autoscale.Validate()) is { } autoscaleProblems)
-            return Fail<TopicDefinition>(TopicErrorCode.InvalidAutoscale, autoscaleProblems);
-        if (!bounds.Allows(command.Partitions))
-            return Fail<TopicDefinition>(TopicErrorCode.OutOfBounds, $"{command.Partitions} partitions is outside the topic's bounds ({bounds.MinActive} to {bounds.MaxActive}).");
-
+        if (TopicNames.IsReserved(command.Name))
+            return Reserved<TopicDefinition>(command.Name);
         if (await db.Topics.AsNoTracking().AnyAsync(t => t.Name == command.Name, cancellationToken))
             return Fail<TopicDefinition>(TopicErrorCode.TopicExists, $"Topic '{command.Name}' already exists.");
 
-        var topic = new Topic { Id = Guid.CreateVersion7(), Name = command.Name };
-        var now = time.GetUtcNow().UtcDateTime;
-        db.Topics.Add(topic);
-        foreach (var row in TopicConfigRows.From(topic.Id, config))
-            db.Add(row);
-        db.TopicPartitionBounds.Add(new TopicPartitionBounds { TopicId = topic.Id, MinActive = bounds.MinActive, MaxActive = bounds.MaxActive });
-        if (command.Autoscale is not null)
-            db.TopicAutoscales.Add(AutoscaleRows.From(topic.Id, command.Autoscale));
-        foreach (var range in HashRange.Full.Divide(command.Partitions))
-            db.Partitions.Add(new Partition { Id = Guid.CreateVersion7(), TopicId = topic.Id, HashStart = range.Start, HashEnd = range.End, CreatedAt = now });
+        var staged = Stage(command);
+        if (staged.IsFailure)
+            return staged;
 
         try
         {
@@ -96,11 +78,47 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
             throw;
         }
 
+        return staged;
+    }
+
+    /// <summary>
+    /// Validates a new topic and adds its rows to the context without saving, so an internal caller (an exchange or a queue)
+    /// saves them in the same transaction as its own rows. Reserved names are allowed here; the caller checks that the name
+    /// is free.
+    /// </summary>
+    internal Result<TopicDefinition, TopicError> Stage(CreateTopic command)
+    {
+        var config = command.Config ?? LogConfig.Default;
+        var bounds = command.Bounds ?? PartitionBounds.Default;
+        if (!TopicNames.IsValid(command.Name))
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidName, $"'{command.Name}' is not a valid topic name: use 1 to {TopicNames.MaxLength} characters from a-z, A-Z, 0-9, '.', '_' and '-'.");
+        if (Problems(config.Validate()) is { } configProblems)
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidConfig, configProblems);
+        if (Problems(bounds.Validate()) is { } boundsProblems)
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidBounds, boundsProblems);
+        if (command.Autoscale is not null && Problems(command.Autoscale.Validate()) is { } autoscaleProblems)
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidAutoscale, autoscaleProblems);
+        if (!bounds.Allows(command.Partitions))
+            return Fail<TopicDefinition>(TopicErrorCode.OutOfBounds, $"{command.Partitions} partitions is outside the topic's bounds ({bounds.MinActive} to {bounds.MaxActive}).");
+
+        var topic = new Topic { Id = Guid.CreateVersion7(), Name = command.Name };
+        var now = time.GetUtcNow().UtcDateTime;
+        db.Topics.Add(topic);
+        foreach (var row in TopicConfigRows.From(topic.Id, config))
+            db.Add(row);
+        db.TopicPartitionBounds.Add(new TopicPartitionBounds { TopicId = topic.Id, MinActive = bounds.MinActive, MaxActive = bounds.MaxActive });
+        if (command.Autoscale is not null)
+            db.TopicAutoscales.Add(AutoscaleRows.From(topic.Id, command.Autoscale));
+        foreach (var range in HashRange.Full.Divide(command.Partitions))
+            db.Partitions.Add(new Partition { Id = Guid.CreateVersion7(), TopicId = topic.Id, HashStart = range.Start, HashEnd = range.End, CreatedAt = now });
+
         return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(topic.Id, topic.Name, config, bounds, command.Autoscale));
     }
 
     public async Task<Result<TopicDefinition, TopicError>> HandleAsync(ChangeTopic command, CancellationToken cancellationToken = default)
     {
+        if (TopicNames.IsReserved(command.Name))
+            return Reserved<TopicDefinition>(command.Name);
         if (command.Config is not null && Problems(command.Config.Validate()) is { } configProblems)
             return Fail<TopicDefinition>(TopicErrorCode.InvalidConfig, configProblems);
         if (command.Bounds is not null && Problems(command.Bounds.Validate()) is { } boundsProblems)
@@ -186,35 +204,51 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
 
     public async Task<Result<TopicDeleted, TopicError>> HandleAsync(DeleteTopic command, CancellationToken cancellationToken = default)
     {
-        var topic = await broker.GetTopicAsync(command.Name, cancellationToken);
+        if (TopicNames.IsReserved(command.Name))
+            return Reserved<TopicDeleted>(command.Name);
+        return await DeleteAsync(command.Name, cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes a topic, reserved names included: its rows (through EF, so the change log records each one) and its files.
+    /// For internal callers, which check their own rules first.
+    /// </summary>
+    internal async Task<Result<TopicDeleted, TopicError>> DeleteAsync(string name, CancellationToken cancellationToken = default)
+    {
+        var topic = await broker.GetTopicAsync(name, cancellationToken);
         if (topic is null)
-            return NotFound<TopicDeleted>(command.Name);
+            return NotFound<TopicDeleted>(name);
 
         using (await topic.LockStructureAsync(cancellationToken))
         {
             if (topic.IsClosed)
-                return NotFound<TopicDeleted>(command.Name);
+                return NotFound<TopicDeleted>(name);
             var id = topic.Id;
-
-            // Every row is deleted through EF, not by a database cascade, so the change log records each one (rule 7).
-            var partitions = await db.Partitions.Where(p => p.TopicId == id).ToListAsync(cancellationToken);
-            var seals = await (from s in db.PartitionSeals join p in db.Partitions on s.PartitionId equals p.Id where p.TopicId == id select s).ToListAsync(cancellationToken);
-            var lineage = await (from l in db.PartitionLineage join p in db.Partitions on l.ChildId equals p.Id where p.TopicId == id select l).ToListAsync(cancellationToken);
-            db.PartitionLineage.RemoveRange(lineage);
-            db.PartitionSeals.RemoveRange(seals);
-            db.Partitions.RemoveRange(partitions);
-            db.TopicAutoscales.RemoveRange(await db.TopicAutoscales.Where(a => a.TopicId == id).ToListAsync(cancellationToken));
-            db.TopicPartitionBounds.RemoveRange(await db.TopicPartitionBounds.Where(b => b.TopicId == id).ToListAsync(cancellationToken));
-            db.TopicRetentionBytes.RemoveRange(await db.TopicRetentionBytes.Where(r => r.TopicId == id).ToListAsync(cancellationToken));
-            db.TopicFlushMessages.RemoveRange(await db.TopicFlushMessages.Where(f => f.TopicId == id).ToListAsync(cancellationToken));
-            db.TopicFlushIntervals.RemoveRange(await db.TopicFlushIntervals.Where(f => f.TopicId == id).ToListAsync(cancellationToken));
-            db.TopicConfigs.RemoveRange(await db.TopicConfigs.Where(c => c.TopicId == id).ToListAsync(cancellationToken));
-            db.Topics.RemoveRange(await db.Topics.Where(t => t.Id == id).ToListAsync(cancellationToken));
+            await StageDeleteAsync(id, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
 
             broker.Remove(topic);
-            return Result<TopicDeleted, TopicError>.Success(new TopicDeleted(id, command.Name));
+            return Result<TopicDeleted, TopicError>.Success(new TopicDeleted(id, name));
         }
+    }
+
+    /// <summary>Marks every row of the topic for deletion, without saving.</summary>
+    internal async Task StageDeleteAsync(Guid id, CancellationToken cancellationToken)
+    {
+        // Every row is deleted through EF, not by a database cascade, so the change log records each one (rule 7).
+        var partitions = await db.Partitions.Where(p => p.TopicId == id).ToListAsync(cancellationToken);
+        var seals = await (from s in db.PartitionSeals join p in db.Partitions on s.PartitionId equals p.Id where p.TopicId == id select s).ToListAsync(cancellationToken);
+        var lineage = await (from l in db.PartitionLineage join p in db.Partitions on l.ChildId equals p.Id where p.TopicId == id select l).ToListAsync(cancellationToken);
+        db.PartitionLineage.RemoveRange(lineage);
+        db.PartitionSeals.RemoveRange(seals);
+        db.Partitions.RemoveRange(partitions);
+        db.TopicAutoscales.RemoveRange(await db.TopicAutoscales.Where(a => a.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicPartitionBounds.RemoveRange(await db.TopicPartitionBounds.Where(b => b.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicRetentionBytes.RemoveRange(await db.TopicRetentionBytes.Where(r => r.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicFlushMessages.RemoveRange(await db.TopicFlushMessages.Where(f => f.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicFlushIntervals.RemoveRange(await db.TopicFlushIntervals.Where(f => f.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicConfigs.RemoveRange(await db.TopicConfigs.Where(c => c.TopicId == id).ToListAsync(cancellationToken));
+        db.Topics.RemoveRange(await db.Topics.Where(t => t.Id == id).ToListAsync(cancellationToken));
     }
 
     public async Task<Result<Repartitioned, TopicError>> HandleAsync(SplitPartition command, CancellationToken cancellationToken = default)
@@ -318,6 +352,9 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
     }
 
     private static string? Problems(IReadOnlyList<string> problems) => problems.Count == 0 ? null : string.Join(" ", problems);
+
+    private static Result<T, TopicError> Reserved<T>(string name) where T : notnull =>
+        Fail<T>(TopicErrorCode.InvalidName, $"'{name}' starts with '{TopicNames.ReservedPrefix}', which is reserved for the broker's internal topics (exchange logs and queues).");
 
     private static Result<T, TopicError> NotFound<T>(string name) where T : notnull => Fail<T>(TopicErrorCode.TopicNotFound, $"No topic is named '{name}'.");
 

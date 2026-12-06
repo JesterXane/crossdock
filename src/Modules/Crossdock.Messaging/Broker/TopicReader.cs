@@ -105,6 +105,8 @@ internal sealed class TopicReader(TopicLog topic, HashRange range)
                 {
                     if (record.Offset >= end)
                         break;
+                    if (record.IsReserved)
+                        continue; // a store-once manifest or routing key in an exchange log: not a message
                     if (whole || (record.Key is { } key ? range.Contains(KeyHash.Of(key)) : ownsKeyless))
                         output.Add(new TopicRecord(partition.Id, record));
                 }

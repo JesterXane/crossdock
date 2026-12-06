@@ -56,6 +56,38 @@ internal sealed partial class PartitionLog
     }
 
     /// <summary>
+    /// The retention hold of an exchange log: deletes the closed segments, oldest first, whose every record is below
+    /// <paramref name="holdOffset"/> (no live pointer references them and every delivery from them has finished). The active
+    /// segment is never deleted. Returns the number deleted.
+    /// </summary>
+    public int ApplyHold(long holdOffset)
+    {
+        _maintenance.Wait();
+        try
+        {
+            if (_disposed)
+                return 0;
+
+            var segments = _segments;
+            var doomed = new List<LogSegment>();
+            foreach (var segment in segments.Take(segments.Length - 1))
+            {
+                if (segment.NextOffset > holdOffset)
+                    break;
+                doomed.Add(segment);
+            }
+
+            if (doomed.Count > 0)
+                Remove(doomed);
+            return doomed.Count;
+        }
+        finally
+        {
+            _maintenance.Release();
+        }
+    }
+
+    /// <summary>
     /// Compacts the closed segments, when the dirty ratio reaches min.cleanable.dirty.ratio or a tombstone's retention has run
     /// out. Keeps the latest record of each key (and unexpired tombstones), writes the survivors into new segments with their
     /// original offsets, and swaps them in atomically.
@@ -197,7 +229,7 @@ internal sealed partial class PartitionLog
                     }
 
                     if (survivors.Count > 0)
-                        writer.Append(survivors);
+                        writer.Append(survivors, header.Attributes);
                 }
             }
 
@@ -322,12 +354,13 @@ internal sealed class SegmentWriter : IDisposable
 
     public bool IsEmpty => _position == 0;
 
-    public void Append(IReadOnlyList<LogRecord> records)
+    /// <summary>Writes the records as one batch with the batch attributes of the batch they came from.</summary>
+    public void Append(IReadOnlyList<LogRecord> records, short attributes = 0)
     {
         var size = RecordBatch.SizeOf(records);
         if (_buffer.Length < size)
             _buffer = new byte[Math.Max(size, _buffer.Length * 2)];
-        var header = RecordBatch.Write(_buffer, records);
+        var header = RecordBatch.Write(_buffer, records, attributes);
         _indexer.OnBatch(header, _position);
         _log.Write(_buffer, 0, size);
         _position += size;

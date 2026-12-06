@@ -23,6 +23,8 @@ internal static class CrashWriterProgram
 
     public static int Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == Exchanges.ExchangeWriterProgram.Command)
+            return Exchanges.ExchangeWriterProgram.RunAsync(args[1], int.Parse(args[2], CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
         if (args.Length != 5 || args[0] != Command)
         {
             Console.Error.WriteLine($"usage: {Command} <directory> <segmentBytes> <totalRecords> <seed>");

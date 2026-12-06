@@ -50,7 +50,7 @@ internal sealed class MessagingTestHost : IAsyncDisposable
     /// </summary>
     public static async Task<MessagingTestHost> StartAsync(MessagingTestHostOptions options)
     {
-        var dir = options.Reuse?._dir ?? new TempDirectory();
+        var dir = options.Reuse?._dir ?? (options.ContentRoot is { } root ? new TempDirectory(root) : new TempDirectory());
         var dataDirectory = options.DataDirectory;
         var extraInterceptors = options.ExtraInterceptors;
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = dir.Path });
@@ -80,7 +80,7 @@ internal sealed class MessagingTestHost : IAsyncDisposable
 
         var host = builder.Build();
         await host.StartAsync(); // runs the startup migration
-        return new MessagingTestHost(host, dir, options.Reuse is null);
+        return new MessagingTestHost(host, dir, options.Reuse is null && options.ContentRoot is null);
     }
 
     /// <summary>A DI scope, like one request. Pass an actor to allow saving changes.</summary>
@@ -130,6 +130,9 @@ internal sealed class MessagingTestHostOptions
 
     /// <summary>Start on this (disposed) host's database and data directory.</summary>
     public MessagingTestHost? Reuse { get; init; }
+
+    /// <summary>Start on the database and data directory in this content root, which the host does not own (a child process uses it).</summary>
+    public string? ContentRoot { get; init; }
 }
 
 internal static class ServiceScopeExtensions
