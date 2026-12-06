@@ -215,6 +215,81 @@ namespace Crossdock.Messaging.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Partition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("HashEnd")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("HashStart")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TopicId");
+
+                    b.ToTable("messaging_partitions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_partitions_HashRange", "\"HashStart\" <= \"HashEnd\"");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "TopicId,HashStart,HashEnd,CreatedAt")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.PartitionLineage", b =>
+                {
+                    b.Property<Guid>("ChildId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ParentId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ChildId", "ParentId");
+
+                    b.HasIndex("ParentId");
+
+                    b.ToTable("messaging_partition_lineage", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:QueryPath:by-child", "ChildId")
+                        .HasAnnotation("Crossdock:QueryPath:by-parent", "ParentId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.PartitionSeal", b =>
+                {
+                    b.Property<Guid>("PartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("EndOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("SealedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("PartitionId");
+
+                    b.ToTable("messaging_partition_seals", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_partition_seals_EndOffset", "\"EndOffset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:PartitionId", "SealedAt,EndOffset")
+                        .HasAnnotation("Crossdock:QueryPath:by-partition", "PartitionId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Topic", b =>
                 {
                     b.Property<Guid>("Id")
@@ -239,6 +314,81 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:FunctionalDependency:Name", "Id")
                         .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
                         .HasAnnotation("Crossdock:QueryPath:by-name", "Name");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicAutoscale", b =>
+                {
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("CooldownMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("HotKeyRatio")
+                        .HasColumnType("REAL");
+
+                    b.Property<int>("KeySampleSize")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MaxSplitWays")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("MergeLoadRatio")
+                        .HasColumnType("REAL");
+
+                    b.Property<long>("MergeSustainMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("MinSideRatio")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("MultiWayLoadFactor")
+                        .HasColumnType("REAL");
+
+                    b.Property<long>("SplitBytesPerSecond")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("SplitMessagesPerSecond")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("SplitSustainMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("WindowMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("TopicId");
+
+                    b.ToTable("messaging_topic_autoscale", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_CooldownMs", "\"CooldownMs\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_HotKeyRatio", "\"HotKeyRatio\" > 0 AND \"HotKeyRatio\" <= 1");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_KeySampleSize", "\"KeySampleSize\" >= 1");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_MaxSplitWays", "\"MaxSplitWays\" >= 2 AND \"MaxSplitWays\" <= 4");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_MergeLoadRatio", "\"MergeLoadRatio\" > 0 AND \"MergeLoadRatio\" < 1");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_MergeSustainMs", "\"MergeSustainMs\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_MinSideRatio", "\"MinSideRatio\" >= 0 AND \"MinSideRatio\" <= 0.5");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_MultiWayLoadFactor", "\"MultiWayLoadFactor\" >= 1");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitBytesPerSecond", "\"SplitBytesPerSecond\" > 0");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitMessagesPerSecond", "\"SplitMessagesPerSecond\" > 0");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitSustainMs", "\"SplitSustainMs\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_WindowMs", "\"WindowMs\" >= 1000 AND \"WindowMs\" <= 900000");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "WindowMs,SplitBytesPerSecond,SplitMessagesPerSecond,SplitSustainMs,MergeLoadRatio,MergeSustainMs,CooldownMs,HotKeyRatio,MinSideRatio,MultiWayLoadFactor,MaxSplitWays,KeySampleSize")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicConfig", b =>
@@ -338,6 +488,31 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicPartitionBounds", b =>
+                {
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MaxActive")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MinActive")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("TopicId");
+
+                    b.ToTable("messaging_topic_partition_bounds", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_topic_partition_bounds_MaxActive", "\"MaxActive\" >= \"MinActive\"");
+
+                            t.HasCheckConstraint("CK_messaging_topic_partition_bounds_MinActive", "\"MinActive\" >= 1");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "MinActive,MaxActive")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicRetentionBytes", b =>
                 {
                     b.Property<Guid>("TopicId")
@@ -403,6 +578,48 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Partition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithMany()
+                        .HasForeignKey("TopicId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.PartitionLineage", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Partition", null)
+                        .WithMany()
+                        .HasForeignKey("ChildId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Partition", null)
+                        .WithMany()
+                        .HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.PartitionSeal", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Partition", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.PartitionSeal", "PartitionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicAutoscale", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicAutoscale", "TopicId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicConfig", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.CleanupPolicyDefinition", null)
@@ -438,6 +655,15 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.HasOne("Crossdock.Messaging.Data.Entities.TopicConfig", null)
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicFlushMessages", "TopicId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicPartitionBounds", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicPartitionBounds", "TopicId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -85,7 +85,7 @@ public sealed class DemoScenarioTests : IDisposable
     [Fact]
     public void Compaction_keeps_the_latest_record_per_key_then_drops_the_tombstone_after_its_retention()
     {
-        var outcome = new CompactionScenario(Narrator(), _directory) { DeleteRetentionMs = 200 }.Run();
+        var outcome = new CompactionScenario(Narrator(), _directory) { DeleteRetentionMs = 1_500 }.Run(); // counted from the write: room for a slow, loaded machine
 
         Assert.True(DemoRunner.Succeeded(outcome));
         Assert.Equal(12, outcome.Before.Records.Count);

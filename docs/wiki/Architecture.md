@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
+_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
 
 ## Shape: a modular monolith
 
@@ -23,7 +23,7 @@ Crossdock.App  (ASP.NET Core host)
 | `Crossdock.Contracts` | `src/Crossdock.Contracts` | Shared commands, events, DTOs and the `Result<T, TError>` type |
 | `Crossdock.Infrastructure` | `src/Crossdock.Infrastructure` | Cross-cutting technical code: change log, UUIDv7 keys, normalization annotations. No business logic. |
 | `Crossdock.Pim` | `src/Modules/Crossdock.Pim` | Product information management: items, units of measure, pack levels, GTINs, conversions |
-| `Crossdock.Messaging` | `src/Modules/Crossdock.Messaging` | Message broker. So far: the segmented log storage engine for one partition (files on disk) and the topic metadata tables. See [Messaging Storage Format](Messaging-Storage-Format). |
+| `Crossdock.Messaging` | `src/Modules/Crossdock.Messaging` | Message broker. So far: the segmented log storage engine (files on disk), topics split into hash-range partitions with live split and merge, a lineage-aware reader, a partition auto-scaler, a hosted log cleaner, and the topic and partition metadata tables. See [Messaging Storage Format](Messaging-Storage-Format). |
 | `Crossdock.Orders` | `src/Modules/Crossdock.Orders` | Orders module (empty) |
 | `Crossdock.Warehouse` | `src/Modules/Crossdock.Warehouse` | Warehouse module (empty) |
 | `Crossdock.Billing` | `src/Modules/Crossdock.Billing` | Billing module (empty) |
@@ -31,15 +31,15 @@ Crossdock.App  (ASP.NET Core host)
 | `Crossdock.Simulation` | `src/Modules/Crossdock.Simulation` | Simulation module (empty) |
 | `Crossdock.Tests` | `tests/Crossdock.Tests` | Tests for the app and the global rules (module boundaries, normalization, query paths, no database code, change log) |
 | `Crossdock.Pim.Tests` | `tests/Crossdock.Pim.Tests` | PIM unit and integration tests, including the API query-plan test |
-| `Crossdock.Messaging.Tests` | `tests/Crossdock.Messaging.Tests` | Storage engine tests (CRC32C vectors, batch format, append and read, index use, recovery, the 1,000,000-record kill test, retention, compaction, including multi-pass compaction with a bounded key map) and the topic metadata tests |
+| `Crossdock.Messaging.Tests` | `tests/Crossdock.Messaging.Tests` | Storage engine tests (CRC32C vectors, batch format, append and read, index use, recovery, the 1,000,000-record kill test, retention, compaction, including multi-pass compaction with a bounded key map) the topic metadata tests, and the topic tests (per-key order over 100,000 messages, live split 8 to 16 and merge back to 8 under traffic, seal races, reader lineage order, every command error, bounds, the auto-scaler on a fake clock, the hosted cleaner, orphan partition directories after a crash) |
 | `Crossdock.Pim.Benchmarks` | `benchmarks/Crossdock.Pim.Benchmarks` | BenchmarkDotNet: the PIM queries against 1,000,000 items. Run by hand, not in CI. |
-| `Crossdock.Messaging.Benchmarks` | `benchmarks/Crossdock.Messaging.Benchmarks` | BenchmarkDotNet: append and read throughput, plus an append latency harness. Run by hand, not in CI. |
+| `Crossdock.Messaging.Benchmarks` | `benchmarks/Crossdock.Messaging.Benchmarks` | BenchmarkDotNet: append, read and publish throughput, plus append latency and split latency harnesses. Run by hand, not in CI. |
 | `Crossdock.PostMerge` | `tools/Crossdock.PostMerge` | Delivery tooling, not part of the app. See below. |
 | `Crossdock.PostMerge.Tests` | `tests/Crossdock.PostMerge.Tests` | xUnit tests for the tooling |
 | `Crossdock.TermRecord` | `tools/Crossdock.TermRecord` | Terminal recorder for visual demos: runs commands in a pseudo-terminal (ConPTY on Windows, a pty on Linux, pipes elsewhere) and writes an animated SVG and a last-frame PNG (drawn with an embedded public-domain bitmap font); also draws benchmark reports. Not part of the app. |
 | `Crossdock.TermRecord.Tests` | `tests/Crossdock.TermRecord.Tests` | Escape-sequence parsing, the screen model, timing, SVG and PNG output, the BDF font reader, pseudo-terminal capture (on the OS the tests run on) and benchmark report rendering |
-| `Crossdock.Messaging.Demo` | `demos/Crossdock.Messaging.Demo` | Narrated demo of the storage engine: crash recovery and compaction. Not part of the app. |
-| `Crossdock.Messaging.Demo.Tests` | `tests/Crossdock.Messaging.Demo.Tests` | Runs both demo scenarios and checks what they show |
+| `Crossdock.Messaging.Demo` | `demos/Crossdock.Messaging.Demo` | Narrated demo of the storage engine (crash recovery, compaction) and of topics and partitions (hash-range map, live split, merge, per-key order, the auto-scaler on a simulated clock). Not part of the app. |
+| `Crossdock.Messaging.Demo.Tests` | `tests/Crossdock.Messaging.Demo.Tests` | Runs every demo scenario and checks what it shows |
 
 ## How a module plugs in
 
@@ -48,7 +48,7 @@ A module exposes two extension methods and nothing else. For PIM, `Program.cs` c
 - `builder.Services.AddPimModule(builder.Configuration)`: registers the PIM `DbContext`, the change-log interceptor, `IItemCatalog` and a hosted service that applies the migrations at startup.
 - `app.MapPimEndpoints()`: maps the HTTP API under `/api/pim/v1`.
 
-The Messaging module has one entry point, `builder.Services.AddMessagingModule(builder.Configuration)`. It registers the messaging `DbContext`, the internal topic registry, the log data directory (`Messaging:DataDirectory`, default `data/messaging` under the content root), the compaction memory budget (`Messaging:Cleaner:OffsetMapBytes`, default 128 MiB; the cleaner itself is not started yet because no logs are opened) and a hosted service that applies its migrations and creates the data directory at startup. It has no HTTP endpoints yet and nothing in `Crossdock.Contracts`.
+The Messaging module has one entry point, `builder.Services.AddMessagingModule(builder.Configuration)`. It registers the messaging `DbContext`, the internal topic registry and topic commands, the broker, the log data directory (`Messaging:DataDirectory`, default `data/messaging` under the content root), the compaction memory budget (`Messaging:Cleaner:OffsetMapBytes`, default 128 MiB), a `TimeProvider` (the system clock unless one is already registered) and three hosted services, started in this order: the migrator (applies the migrations and creates the data directory), the log cleaner and the partition auto-scaler. It has no HTTP endpoints yet and nothing in `Crossdock.Contracts`: topics are created and changed through internal commands only.
 
 Other modules use PIM through `IItemCatalog` in `Crossdock.Contracts`, never through its database. Expected failures come back as `Result<T, TError>` with a typed error, not as exceptions.
 
@@ -74,6 +74,33 @@ The broker's messages are not in SQLite. Each partition is a log of segment file
 - **Cleanup.** Retention deletes whole closed segments by age or total size. Compaction (a background cleaner) rewrites closed segments to keep the latest record per key, keeps tombstones for `delete.retention.ms`, and swaps the new segments in atomically. Offsets never change. Its memory is bounded: one fixed-size key map per broker (SHA-256 key hashes and offsets, `Messaging:Cleaner:OffsetMapBytes`, default 128 MiB), and a log with more keys than fit is compacted in several passes.
 
 The topic metadata lives in the `messaging_` tables (see [Data Model](Data-Model)). The byte layouts, recovery steps and policies are on the [Messaging Storage Format](Messaging-Storage-Format) page.
+
+### Messaging topics and partitions
+
+A topic is a set of partitions, each one a `PartitionLog` in its own directory (`data/messaging/<topic>/<partition-id>/`). All of it is internal to `Crossdock.Messaging`.
+
+- **Hash ranges.** Each partition owns a contiguous, inclusive range `[HashStart, HashEnd]` of the unsigned 64-bit hash space. A keyed record goes to the partition whose range holds `xxHash64(key)` (seed 0, `System.IO.Hashing`), so a key always lands in one partition and its records stay in order. The active partitions of a topic always tile the whole space exactly: no gap, no overlap (checked when a range map is built, and by the tests). A topic is created with N partitions over equal ranges (default 1). Partition ids are UUIDv7 and never reused.
+- **Keyless records** use the sticky partitioner (Kafka KIP-480): records go to one active partition until about 16 KiB have been sent there, then to another one picked at random (never the one just filled), so the spread evens out over time.
+- **Producers.** `MessageBroker.PublishAsync` routes each record by the current range map, appends each partition's records as one batch and returns every record's partition and offset. A batch that meets a sealed partition is refused by the log (`Sealed`), and the producer waits for the new map and routes those records again, so a race with a split never writes to a sealed partition and never loses or duplicates a record.
+- **Split and merge (seal and lineage).** `SplitPartition` turns one active partition into 2 to 4 children (at given split points, or equal widths); `MergePartitions` turns 2 adjacent active partitions into 1 child. The parent is sealed at an exact end offset and takes no more appends; the children start empty and record their parents in the lineage table. The order is: seal the parents in memory, open the children's logs, commit the seal, partition and lineage rows in one `SaveChanges`, then publish the new range map. If the commit fails, the parents are unsealed and the children's directories deleted. If the process dies between opening the children's logs and the commit, their directories are left with no row pointing to them; the broker deletes such orphan partition directories (and logs a warning) the next time it opens the topic. A sealed partition stays readable until retention has deleted all its data; the hosted cleaner then closes its log and deletes its directory (its rows stay, for the lineage).
+- **Reader.** `TopicReader` reads one hash range across a topic and follows the lineage: it reads a partition only once every parent that overlaps its range is finished (read up to its seal end offset), so after a split it finishes the parent before any child, and after a merge both parents (those in its range) before the child. Offsets are per partition; consumer groups and stored offsets come in MSG 4 (planned).
+- **Commands.** `TopicCommands` handles `CreateTopic`, `ChangeTopic` (config, bounds, auto-scaling on or off; config changes apply to the open logs at once), `DeleteTopic`, `SplitPartition` and `MergePartitions`. Each returns `Result<T, TopicError>`; the error codes are `InvalidName`, `InvalidConfig`, `InvalidBounds`, `InvalidAutoscale`, `TopicExists`, `TopicNotFound`, `PartitionNotFound`, `PartitionNotActive`, `NotAdjacent`, `OutOfBounds` and `InvalidSplitPoint`. Every change is written through EF, so the change log records it.
+- **Bounds.** Each topic has a minimum and maximum active partition count (default 1 and 1,024). A split or merge that would leave the topic outside them is refused with `OutOfBounds`; the auto-scaler never asks for one.
+
+### Partition auto-scaler
+
+Off by default, turned on per topic (`ChangeTopic` with an autoscale setting; every setting is a column of `messaging_topic_autoscale`). A hosted service evaluates every open topic once a second on the injected `TimeProvider` (tests use `FakeTimeProvider`).
+
+- **Signals.** Each partition keeps per-second write counters for 15 minutes and a bounded reservoir sample of key hashes and sizes. Signals implement `IAutoscaleSignal` and return a load ratio (1 = at the limit); built in: write bytes/s and messages/s, as moving averages over a 60-second window. Consumer-lag growth plugs in later (MSG 4).
+- **Split.** A partition whose load stays at or above the limit (1 MiB/s or 1,000 messages/s) for 60 seconds is split at the load-weighted median of its sampled key hashes, not the middle of its range. At 4x the limit or more it is split up to 4 ways at weighted quantiles. The split is declined if one key is 25% or more of the samples (hot-key guard: a metric and a log entry instead), or if a side would get less than 30% of the sampled load (an N-way split falls back to fewer ways first).
+- **Merge.** Two adjacent active partitions whose combined load stays under 25% of the limit for 10 minutes are merged.
+- **Cooldown.** A partition made by a split or merge is not split or merged again for 5 minutes.
+- **Decision log.** Every decision (split, merge or declined, with the reason and its numbers) is logged through `ILogger`, kept in memory (the last 1,000) and counted by the `Crossdock.Messaging` meter (`crossdock.messaging.autoscale.decisions`, `crossdock.messaging.autoscale.hot_keys`). A declined split is logged once until something changes.
+- **Pre-split hook.** `IPartitionPreSplitter` lets later code (predictive pre-splitting, planned) ask for a split ahead of time and read each partition's load history.
+
+### Hosted log cleaner
+
+`LogCleanerService` (a `BackgroundService`) runs every 5 minutes over every open partition: retention and compaction as described above, then it retires drained sealed partitions.
 
 ### Error responses
 
@@ -125,10 +152,11 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 - User secrets for the Claude API key and a CI secret scan (JAM-10)
 - PIM foundation: EF Core on SQLite, 20 seeded items with units of measure, pack levels and GTINs, unit conversion, the `/api/pim/v1` API, the change log and the normalization, query-plan and no-database-code checks (JAM-11)
 - Messaging MSG 1: the segmented log storage engine for one partition (memory-mapped segments, Kafka v2 record batches with CRC32C, sparse offset and time indexes, crash recovery, retention, compaction with a bounded key map and a background cleaner, fsync policies OS, ACK and PERIODIC) and the topic metadata tables (JAM-156)
+- Messaging MSG 2: topics and hash-range partitions (xxHash64), the sticky partitioner, live split and merge by seal and lineage, the lineage-aware topic reader, topic commands with bounds, the partition auto-scaler and the hosted log cleaner (JAM-157)
 
 ## Planned (not built yet)
 
-- Messaging: topics and partitions on top of the storage engine (MSG 2), consumer groups and the offsets topic (MSG 4, MSG 16), replication (MSG 12), a Kafka-protocol endpoint (MSG 19)
+- Messaging: consumer groups and the offsets topic (MSG 4, MSG 16), replication (MSG 12), a Kafka-protocol endpoint (MSG 19)
 - Outbox event bus connecting the modules (JAM-20)
 - MCP server exposing read tools and proposal-creating action tools (milestone 2)
 - Agent loop, exception desk and scorecard (milestone 3)

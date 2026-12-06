@@ -20,7 +20,9 @@ internal sealed partial class PartitionLog : IDisposable
     private readonly SemaphoreSlim _maintenance = new(1, 1);
     private readonly TimeProvider _time;
     private readonly FileStream _lockFile;
-    private readonly Timer? _flushTimer;
+    private Timer? _flushTimer;
+    private volatile LogConfig _config;
+    private long _sealedEndOffset = -1;
     private volatile LogSegment[] _segments;
     private volatile LogEnd _end;
     private long _flushedOffset;
@@ -35,7 +37,7 @@ internal sealed partial class PartitionLog : IDisposable
     private PartitionLog(string directory, LogConfig config, TimeProvider time, FileStream lockFile, LogSegment[] segments, RecoveryReport report)
     {
         Directory = directory;
-        Config = config;
+        _config = config;
         _time = time;
         _lockFile = lockFile;
         _segments = segments;
@@ -45,13 +47,26 @@ internal sealed partial class PartitionLog : IDisposable
         _lastFlushMs = NowMs();
         Recovery = report;
         _cleanerCheckpoint = ReadCleanerCheckpoint();
-        if (config.FsyncPolicy is FsyncPolicy.Periodic { IntervalMs: { } intervalMs })
-            _flushTimer = new Timer(_ => FlushIfDue(), null, TimeSpan.FromMilliseconds(intervalMs), TimeSpan.FromMilliseconds(intervalMs));
+        _flushTimer = CreateFlushTimer(config);
     }
 
     public string Directory { get; }
 
-    public LogConfig Config { get; }
+    /// <summary>The configuration in force. <see cref="Reconfigure"/> replaces it while the log is open.</summary>
+    public LogConfig Config => _config;
+
+    /// <summary>
+    /// The end offset the log was sealed at, or null while it takes appends. A sealed log refuses every append with
+    /// <see cref="AppendErrorCode.Sealed"/>; its records stay readable.
+    /// </summary>
+    public long? SealedEndOffset
+    {
+        get
+        {
+            var end = Interlocked.Read(ref _sealedEndOffset);
+            return end < 0 ? null : end;
+        }
+    }
 
     /// <summary>What opening the log found and repaired.</summary>
     public RecoveryReport Recovery { get; }
@@ -143,6 +158,8 @@ internal sealed partial class PartitionLog : IDisposable
         lock (_appendLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Interlocked.Read(ref _sealedEndOffset) >= 0)
+                return Fail(AppendErrorCode.Sealed, $"The log was sealed at offset {_sealedEndOffset}; it takes no more appends.");
             var now = NowMs();
             var baseOffset = _end.NextOffset;
             var batch = new LogRecord[records.Count];
@@ -195,6 +212,69 @@ internal sealed partial class PartitionLog : IDisposable
             FlushLocked(_end.NextOffset);
         }
     }
+
+    /// <summary>
+    /// Seals the log: from now on every append is refused, so the returned end offset is final. A non-empty active segment
+    /// is rolled first, so all records sit in closed segments that retention can delete. Sealing a sealed log returns its
+    /// end offset again.
+    /// </summary>
+    public long Seal()
+    {
+        lock (_appendLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Interlocked.Read(ref _sealedEndOffset) is >= 0 and var sealedAt)
+                return sealedAt;
+            if (!_end.Active.IsEmpty)
+                RollLocked();
+            var end = _end.NextOffset;
+            Interlocked.Exchange(ref _sealedEndOffset, end);
+            return end;
+        }
+    }
+
+    /// <summary>Undoes <see cref="Seal"/> when the seal could not be recorded. Nothing was appended while it was sealed.</summary>
+    public void Unseal()
+    {
+        lock (_appendLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Interlocked.Exchange(ref _sealedEndOffset, -1);
+        }
+    }
+
+    /// <summary>
+    /// Replaces the configuration of the open log. Segments already created keep their size and index capacity; new
+    /// segments, retention, compaction and the fsync policy use the new configuration from now on.
+    /// </summary>
+    public void Reconfigure(LogConfig config)
+    {
+        var problems = config.Validate();
+        if (problems.Count > 0)
+            throw new ArgumentException(string.Join(" ", problems), nameof(config));
+
+        _maintenance.Wait();
+        try
+        {
+            lock (_appendLock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                FlushLocked(_end.NextOffset); // what was appended under the old fsync policy is on disk before the new one applies
+                _config = config;
+                _flushTimer?.Dispose();
+                _flushTimer = CreateFlushTimer(config);
+            }
+        }
+        finally
+        {
+            _maintenance.Release();
+        }
+    }
+
+    private Timer? CreateFlushTimer(LogConfig config) =>
+        config.FsyncPolicy is FsyncPolicy.Periodic { IntervalMs: { } intervalMs }
+            ? new Timer(_ => FlushIfDue(), null, TimeSpan.FromMilliseconds(intervalMs), TimeSpan.FromMilliseconds(intervalMs))
+            : null;
 
     private LogSegment RollLocked()
     {
@@ -267,6 +347,7 @@ internal sealed partial class PartitionLog : IDisposable
             var accumulator = new ReadAccumulator(maxBytes);
             if (offset < end.NextOffset && !TryReadSegments(segments, end, offset, accumulator))
             {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this); // closed: its segments will never come back
                 spin.SpinOnce(); // a segment was replaced by compaction or deleted while we read: look again
                 continue;
             }

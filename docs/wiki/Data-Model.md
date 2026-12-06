@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-05, after JAM-156 (MSG 1)._
+_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migration `MessagingFoundation`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` and `MessagingPartitions`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -180,7 +180,7 @@ No PIM table holds two independent multi-valued facts about the same key, so the
 
 ## Messaging module (`messaging_`)
 
-The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migration `MessagingFoundation`.
+The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config) and `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157).
 
 ```mermaid
 erDiagram
@@ -190,6 +190,12 @@ erDiagram
     messaging_topic_configs ||--o| messaging_topic_retention_bytes : "size limit"
     messaging_topic_configs ||--o| messaging_topic_flush_messages : "PERIODIC message limit"
     messaging_topic_configs ||--o| messaging_topic_flush_intervals : "PERIODIC time limit"
+    messaging_topics ||--|| messaging_topic_partition_bounds : "bounded by"
+    messaging_topics ||--o| messaging_topic_autoscale : "auto-scaling on"
+    messaging_topics ||--|{ messaging_partitions : "split into"
+    messaging_partitions ||--o| messaging_partition_seals : "sealed"
+    messaging_partitions ||--o{ messaging_partition_lineage : "child of"
+    messaging_partitions ||--o{ messaging_partition_lineage : "parent of"
 
     messaging_topics {
         TEXT Id PK "UUIDv7"
@@ -218,6 +224,42 @@ erDiagram
         TEXT TopicId PK
         INTEGER IntervalMs
     }
+    messaging_topic_partition_bounds {
+        TEXT TopicId PK
+        INTEGER MinActive
+        INTEGER MaxActive
+    }
+    messaging_topic_autoscale {
+        TEXT TopicId PK
+        INTEGER WindowMs
+        INTEGER SplitBytesPerSecond
+        INTEGER SplitMessagesPerSecond
+        INTEGER SplitSustainMs
+        REAL MergeLoadRatio
+        INTEGER MergeSustainMs
+        INTEGER CooldownMs
+        REAL HotKeyRatio
+        REAL MinSideRatio
+        REAL MultiWayLoadFactor
+        INTEGER MaxSplitWays
+        INTEGER KeySampleSize
+    }
+    messaging_partitions {
+        TEXT Id PK "UUIDv7"
+        TEXT TopicId FK
+        INTEGER HashStart "sign bit flipped"
+        INTEGER HashEnd "sign bit flipped"
+        TEXT CreatedAt
+    }
+    messaging_partition_seals {
+        TEXT PartitionId PK
+        TEXT SealedAt
+        INTEGER EndOffset
+    }
+    messaging_partition_lineage {
+        TEXT ChildId PK
+        TEXT ParentId PK
+    }
 ```
 
 | Table | Key | FDs | Normal form and why |
@@ -229,7 +271,14 @@ erDiagram
 | `messaging_topic_retention_bytes` | `TopicId` (FK to the config) | TopicId → RetentionBytes | BCNF. Subtype: only a topic with a size limit has a row. No row means unlimited, so there is no nullable column and no sentinel value. |
 | `messaging_topic_flush_messages` | `TopicId` (FK to the config) | TopicId → Messages | BCNF. Subtype: the message limit of the PERIODIC fsync policy (flush once this many records are unflushed). No row: no message limit. |
 | `messaging_topic_flush_intervals` | `TopicId` (FK to the config) | TopicId → IntervalMs | BCNF. Subtype: the time limit of the PERIODIC fsync policy (flush once this many ms have passed since the last flush). No row: no time limit. |
+| `messaging_topic_partition_bounds` | `TopicId` (FK to the topic) | TopicId → MinActive, MaxActive | BCNF. Every topic has a row (default 1 and 1,024). Checks: MinActive ≥ 1, MaxActive ≥ MinActive. |
+| `messaging_topic_autoscale` | `TopicId` (FK to the topic) | TopicId → WindowMs, SplitBytesPerSecond, SplitMessagesPerSecond, SplitSustainMs, MergeLoadRatio, MergeSustainMs, CooldownMs, HotKeyRatio, MinSideRatio, MultiWayLoadFactor, MaxSplitWays, KeySampleSize | BCNF. Subtype: a row means auto-scaling is on for the topic; no row means off (the default). Every setting is a typed, required column. Defaults: 60,000 ms window, 1,048,576 B/s, 1,000 messages/s, 60,000 ms sustain, merge under 0.25 of the limit for 600,000 ms, 300,000 ms cooldown, hot key at 0.25, each side at least 0.30, N-way at 4x, at most 4 ways, 1,024 sampled keys. Check constraints keep each value in range (window 1 s to 15 min, ways 2 to 4, side ratio at most 0.5). |
+| `messaging_partitions` | `Id` (UUIDv7) | Id → TopicId, HashStart, HashEnd, CreatedAt | BCNF: the only determinant is the key. HashStart and HashEnd are the inclusive bounds of the partition's range of the unsigned 64-bit hash space, stored as signed integers with the sign bit flipped so they order like the unsigned values (converted in C#); check HashStart ≤ HashEnd. (TopicId, HashStart) is not a key: a sealed parent and its first child share a start. Indexed on TopicId. |
+| `messaging_partition_seals` | `PartitionId` (FK to the partition) | PartitionId → SealedAt, EndOffset | BCNF. Subtype: a partition is active exactly when it has no seal row; the active count is derived, never stored. EndOffset is the exact offset after the last record the partition took (check ≥ 0). |
+| `messaging_partition_lineage` | (`ChildId`, `ParentId`), both FKs to partitions | none beyond the key | All-key table: BCNF, and 4NF and 5NF (see below). A split adds one row per child (one parent each); a merge adds two rows for its child. Indexed on ParentId too, for the "children of" path. |
 
 A PERIODIC topic has a message limit, a time limit or both, and flushes at whichever is reached first. The code checks one rule the schema cannot express without a constant discriminator column: a PERIODIC topic has at least one of the two flush rows, and an OS or ACK topic has neither. The topic registry writes the config and its subtype rows together in one `SaveChanges`, and refuses to read a topic whose rows break the rule.
 
-No messaging table has multi-valued or join dependencies, so each is also in 4NF and 5NF. The module's change-log tables (`messaging_change_sets` and the rest) are the shared ones described below. The registry's queries are checked by the module's query-plan test: each is a primary key or unique index search.
+The schema does not enforce that a topic's active ranges tile the hash space (that would need a database-side check across rows, which rule 6 rules out). The topic commands keep it: every split and merge writes the seals, the new partitions and the lineage in one `SaveChanges`, and the broker refuses to build a range map whose active ranges leave a gap or overlap.
+
+`messaging_partition_lineage` is the one table that relates two multi-valued facts, a child's parents and a parent's children, but they are the same binary relation read both ways, not two independent facts about one key; with only two columns it has no non-trivial multi-valued or join dependency. No other messaging table has multi-valued or join dependencies, so every one is also in 4NF and 5NF. The module's change-log tables (`messaging_change_sets` and the rest) are the shared ones described below. The queries of the registry and of every topic command are checked by the module's query-plan test: each is a primary key or index search.

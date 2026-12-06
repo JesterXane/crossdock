@@ -1,5 +1,7 @@
 using System.Globalization;
 using Crossdock.Infrastructure.ChangeLog;
+using Crossdock.Messaging.Autoscaling;
+using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
@@ -8,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
 namespace Crossdock.Messaging;
@@ -25,7 +28,11 @@ public static class MessagingModule
     /// <summary>The compaction memory budget of the broker, in bytes: the size of the log cleaner's offset map.</summary>
     public const string CleanerOffsetMapBytesKey = "Messaging:Cleaner:OffsetMapBytes";
 
-    /// <summary>Registers the messaging database (topic metadata), the topic registry, the log storage location and the startup migration.</summary>
+    /// <summary>
+    /// Registers the messaging database (topic metadata), the topic registry and commands, the broker (topics, partitions,
+    /// producers and readers), the log storage location, the startup migration, and two hosted services: the log cleaner and
+    /// the partition auto-scaler.
+    /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddChangeLog();
@@ -45,8 +52,25 @@ public static class MessagingModule
         services.AddSingleton(sp => new MessagingStorage(
             ResolveDataDirectory(configuration[DataDirectoryKey], sp.GetRequiredService<IHostEnvironment>().ContentRootPath),
             ResolveCleanerOffsetMapBytes(configuration[CleanerOffsetMapBytesKey])));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(sp =>
+        {
+            var storage = sp.GetRequiredService<MessagingStorage>();
+            return new LogCleaner(LogCleanerService.Interval, storage.CleanerOffsetMapBytes, sp.GetRequiredService<TimeProvider>());
+        });
+        services.AddSingleton<MessageBroker>();
         services.AddScoped<TopicRegistry>();
+        services.AddScoped<TopicCommands>();
+        services.AddSingleton<IAutoscaleSignal, WriteBytesSignal>();
+        services.AddSingleton<IAutoscaleSignal, WriteMessagesSignal>();
+        services.AddSingleton<PartitionAutoscaler>();
+        services.AddSingleton<IPartitionPreSplitter>(sp => sp.GetRequiredService<PartitionAutoscaler>());
+        services.AddSingleton<LogCleanerService>();
+
+        // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();
+        services.AddHostedService(sp => sp.GetRequiredService<LogCleanerService>());
+        services.AddHostedService<AutoscalerService>();
         return services;
     }
 

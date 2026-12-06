@@ -124,3 +124,11 @@ internal static class TestConfigs
         IndexIntervalBytes = indexIntervalBytes,
     };
 }
+
+internal static class TopicCommandExtensions
+{
+    /// <summary>CreateTopic, for tests that only need a name and a configuration.</summary>
+    public static Task<Crossdock.Contracts.Result<Topics.TopicDefinition, Topics.TopicError>> CreateAsync(
+        this Topics.TopicCommands commands, string name, LogConfig? config = null, int partitions = 1) =>
+        commands.HandleAsync(new Topics.CreateTopic(name, config, partitions));
+}

@@ -2,8 +2,10 @@ using System.Globalization;
 using Crossdock.Messaging.Demo;
 using Crossdock.Messaging.Demo.Scenarios;
 
-// The Messaging storage engine demo (MSG 1), narrated step by step:
-//   dotnet run --project demos/Crossdock.Messaging.Demo -- [crash-recovery | compaction | all] [--pace <factor>] [--no-color]
+// The Messaging demo, narrated step by step: the storage engine (MSG 1) and topics and partitions (MSG 2).
+//   dotnet run --project demos/Crossdock.Messaging.Demo -- [scenario] [--pace <factor>] [--no-color]
+// Scenarios: crash-recovery, compaction (MSG 1); hash-ranges, live-split, merge, per-key-order, autoscale, or partitions for
+// all five (MSG 2); all (the default) runs every one.
 // --pace scales the pauses between steps (1 by default, 0 for none). Logs are written to a temporary directory and deleted
 // afterwards. "child-writer" is the writer process the crash-recovery scenario starts; it is not meant to be run by hand.
 if (args is [ChildWriter.Command, ..])
@@ -16,7 +18,7 @@ for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
-        case "crash-recovery" or "compaction" or "all":
+        case "crash-recovery" or "compaction" or "hash-ranges" or "live-split" or "merge" or "per-key-order" or "autoscale" or "partitions" or "all":
             scenario = args[i];
             break;
         case "--pace" when i + 1 < args.Length && double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var p) && p >= 0:
@@ -27,7 +29,7 @@ for (var i = 0; i < args.Length; i++)
             color = false;
             break;
         default:
-            Console.Error.WriteLine("usage: [crash-recovery | compaction | all] [--pace <factor>] [--no-color]");
+            Console.Error.WriteLine("usage: [crash-recovery | compaction | hash-ranges | live-split | merge | per-key-order | autoscale | partitions | all] [--pace <factor>] [--no-color]");
             return 2;
     }
 }

@@ -10,13 +10,13 @@ using Xunit.Abstractions;
 namespace Crossdock.Messaging.Tests;
 
 /// <summary>
-/// Rule 5: no query does a full table scan. Every SELECT the topic registry issues is recorded and run through SQLite's
+/// Rule 5: no query does a full table scan. Every SELECT the topic registry, the topic commands and the broker issue is recorded and run through SQLite's
 /// EXPLAIN QUERY PLAN against the migrated database; a SCAN of a table fails the test.
 /// </summary>
 public partial class QueryPlanTests(ITestOutputHelper output)
 {
     [Fact]
-    public async Task Every_topic_registry_query_searches_an_index_and_never_scans_a_table()
+    public async Task Every_topic_registry_and_topic_command_query_searches_an_index_and_never_scans_a_table()
     {
         var recorder = new SqlRecorder();
         await using var host = await MessagingTestHost.StartAsync(extraInterceptors: recorder);
@@ -24,11 +24,26 @@ public partial class QueryPlanTests(ITestOutputHelper output)
 
         await using (var scope = host.Scope("test:user"))
         {
+            var commands = scope.Get<TopicCommands>();
             var registry = scope.Get<TopicRegistry>();
-            await registry.CreateAsync("plans", LogConfig.Default with { RetentionBytes = 1000, FsyncPolicy = new FsyncPolicy.Periodic(5, 100) });
-            await registry.CreateAsync("plans");
+            await commands.CreateAsync("plans", LogConfig.Default with { RetentionBytes = 1000, FsyncPolicy = new FsyncPolicy.Periodic(5, 100) });
+            await commands.CreateAsync("plans");
             await registry.FindAsync("plans");
             await registry.FindAsync("missing");
+
+            // Partitions, seals, lineage, bounds and auto-scaling: every command and the layout load.
+            await commands.HandleAsync(new CreateTopic("parted", LogConfig.Default with { SegmentBytes = 64 * 1024 }, 2, Autoscale: AutoscaleSettings.Default));
+            var topic = (await registry.FindAsync("parted")).Value;
+            var layout = await registry.LoadLayoutAsync(topic.Id);
+            var split = await commands.HandleAsync(new SplitPartition("parted", layout.Active[0].Id));
+            await commands.HandleAsync(new MergePartitions("parted", split.Value.Created[0].Id, split.Value.Created[1].Id));
+            await registry.LoadLayoutAsync(topic.Id);
+            await registry.PartitionExistsAsync(split.Value.Created[0].Id);
+            await commands.HandleAsync(new ChangeTopic(
+                "parted", LogConfig.Default with { SegmentBytes = 64 * 1024, RetentionBytes = 5000, FsyncPolicy = new FsyncPolicy.Periodic(5, null) },
+                new PartitionBounds(1, 10), new AutoscaleChange.TurnOff()));
+            await commands.HandleAsync(new ChangeTopic("parted", Autoscale: new AutoscaleChange.TurnOn(AutoscaleSettings.Default)));
+            await commands.HandleAsync(new DeleteTopic("parted"));
         }
 
         var statements = recorder.Statements.ToList();

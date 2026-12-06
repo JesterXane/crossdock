@@ -27,7 +27,7 @@ public sealed class TopicRegistryTests : IAsyncLifetime
     public async Task A_topic_created_without_a_config_gets_Kafkas_defaults_and_unlimited_retention_bytes_has_no_row()
     {
         await using (var scope = _host.Scope(Actor))
-            Assert.True((await scope.Get<TopicRegistry>().CreateAsync("orders.events")).IsSuccess);
+            Assert.True((await scope.Get<TopicCommands>().CreateAsync("orders.events")).IsSuccess);
 
         await using (var scope = _host.Scope())
         {
@@ -75,7 +75,7 @@ public sealed class TopicRegistryTests : IAsyncLifetime
         };
 
         await using (var scope = _host.Scope(Actor))
-            Assert.True((await scope.Get<TopicRegistry>().CreateAsync(name, config)).IsSuccess);
+            Assert.True((await scope.Get<TopicCommands>().CreateAsync(name, config)).IsSuccess);
 
         await using (var scope = _host.Scope())
             Assert.Equal(config, (await scope.Get<TopicRegistry>().FindAsync(name)).Value.Config);
@@ -90,14 +90,14 @@ public sealed class TopicRegistryTests : IAsyncLifetime
     public async Task Invalid_names_are_refused(string name)
     {
         await using var scope = _host.Scope(Actor);
-        Assert.Equal(TopicErrorCode.InvalidName, (await scope.Get<TopicRegistry>().CreateAsync(name)).Error.Code);
+        Assert.Equal(TopicErrorCode.InvalidName, (await scope.Get<TopicCommands>().CreateAsync(name)).Error.Code);
     }
 
     [Fact]
     public async Task A_name_of_249_characters_is_the_longest_allowed()
     {
         await using var scope = _host.Scope(Actor);
-        var registry = scope.Get<TopicRegistry>();
+        var registry = scope.Get<TopicCommands>();
         Assert.True((await registry.CreateAsync(new string('a', 249))).IsSuccess);
         Assert.Equal(TopicErrorCode.InvalidName, (await registry.CreateAsync(new string('a', 250))).Error.Code);
     }
@@ -106,17 +106,17 @@ public sealed class TopicRegistryTests : IAsyncLifetime
     public async Task Duplicate_names_invalid_configs_and_unknown_topics_are_expected_errors()
     {
         await using var scope = _host.Scope(Actor);
-        var registry = scope.Get<TopicRegistry>();
+        var registry = scope.Get<TopicCommands>();
         Assert.True((await registry.CreateAsync("dup")).IsSuccess);
 
-        Assert.Equal(TopicErrorCode.AlreadyExists, (await registry.CreateAsync("dup")).Error.Code);
+        Assert.Equal(TopicErrorCode.TopicExists, (await registry.CreateAsync("dup")).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { SegmentBytes = 10 })).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { MinCleanableDirtyRatio = 2 })).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { RetentionBytes = 0 })).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { FsyncPolicy = new FsyncPolicy.Periodic(null, null) })).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { FsyncPolicy = new FsyncPolicy.Periodic(0, 100) })).Error.Code);
         Assert.Equal(TopicErrorCode.InvalidConfig, (await registry.CreateAsync("bad", LogConfig.Default with { FsyncPolicy = new FsyncPolicy.Periodic(100, 0) })).Error.Code);
-        Assert.Equal(TopicErrorCode.NotFound, (await registry.FindAsync("nope")).Error.Code);
+        Assert.Equal(TopicErrorCode.TopicNotFound, (await scope.Get<TopicRegistry>().FindAsync("nope")).Error.Code);
     }
 
     [Fact]
@@ -172,13 +172,13 @@ public sealed class TopicRegistryTests : IAsyncLifetime
     public async Task Creating_a_topic_is_change_logged_with_the_actor()
     {
         await using (var scope = _host.Scope(Actor))
-            await scope.Get<TopicRegistry>().CreateAsync("logged", LogConfig.Default with { RetentionBytes = 1_000_000 });
+            await scope.Get<TopicCommands>().CreateAsync("logged", LogConfig.Default with { RetentionBytes = 1_000_000 });
 
         await using var read = _host.Scope();
         var set = Assert.Single(await read.Db().Set<ChangeSet>().ToListAsync());
         Assert.Equal(Actor, set.Actor);
         Assert.Equal(
-            ["messaging_topic_configs", "messaging_topic_retention_bytes", "messaging_topics"],
+            ["messaging_partitions", "messaging_topic_configs", "messaging_topic_partition_bounds", "messaging_topic_retention_bytes", "messaging_topics"],
             (await read.Db().Set<Change>().Select(c => c.TableName).ToListAsync()).Order(StringComparer.Ordinal));
     }
 }
