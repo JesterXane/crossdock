@@ -1,6 +1,7 @@
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -29,6 +30,8 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
     public MessageBroker Broker => _host.Services.GetRequiredService<MessageBroker>();
 
     public ExchangeBroker Exchanges => _host.Services.GetRequiredService<ExchangeBroker>();
+
+    public GroupCoordinator Coordinator => _host.Services.GetRequiredService<GroupCoordinator>();
 
     public static async Task<BenchmarkBroker> StartAsync()
     {
@@ -61,6 +64,23 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
         scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
         var result = await command(scope.ServiceProvider.GetRequiredService<ExchangeCommands>());
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Runs a consumer group command in its own scope; throws when it fails.</summary>
+    public async Task<T> GroupAsync<T>(Func<GroupCommands, Task<Crossdock.Contracts.Result<T, GroupError>>> command)
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
+        var result = await command(scope.ServiceProvider.GetRequiredService<GroupCommands>());
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Joins a consumer group as a new dynamic member; throws when it fails.</summary>
+    public async Task<GroupMember> JoinAsync(string group)
+    {
+        var joined = await Coordinator.JoinAsync(group);
+        return joined.IsSuccess ? joined.Value : throw new InvalidOperationException(joined.Error.Message);
     }
 
     public async Task<TopicLog> CreateTopicAsync(string name, int partitions, int segmentBytes = 32 * 1024 * 1024)

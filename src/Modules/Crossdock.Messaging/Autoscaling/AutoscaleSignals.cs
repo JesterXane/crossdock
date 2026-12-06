@@ -4,8 +4,8 @@ using Crossdock.Messaging.Topics;
 namespace Crossdock.Messaging.Autoscaling;
 
 /// <summary>
-/// A load signal the auto-scaler weighs. The built-in signals are write bytes per second and messages per second; more can
-/// be registered in DI (consumer-lag growth arrives with consumer groups in MSG 4).
+/// A load signal the auto-scaler weighs. The built-in signals are write bytes per second, messages per second and consumer-lag
+/// growth (<see cref="Groups.ConsumerLagSignal"/>, MSG 4); more can be registered in DI.
 /// </summary>
 /// <remarks>
 /// A signal reports a partition's load as a ratio of its split limit: 1 means at the limit. The auto-scaler splits a partition

@@ -5,9 +5,10 @@ namespace Crossdock.PostMerge;
 
 /// <summary>
 /// The Linear side of the post-merge wrap-up. Every step is idempotent, so a failed run can be re-run.
-/// The ticket moves to Done last, and only if every earlier step succeeded.
+/// The ticket moves to Done last, and only if every earlier step succeeded. <paramref name="repoFileExists"/> answers
+/// whether a repo-relative path exists in the merged commit (see <see cref="ProofLinks"/>); without it, none does.
 /// </summary>
-public sealed class WrapUp(ILinearApi linear, TextWriter log)
+public sealed class WrapUp(ILinearApi linear, TextWriter log, Func<string, bool>? repoFileExists = null)
 {
     public const string DoneStateName = "Done";
 
@@ -45,14 +46,17 @@ public sealed class WrapUp(ILinearApi linear, TextWriter log)
         var title = DocumentTitle(merge.Ticket);
         var existing = issue.Documents.FirstOrDefault(d => d.Title == title);
 
+        // The proof's media links are relative to docs/proof/; in Linear they must be absolute or they return 404.
+        string Prepare(string content) => MergedSection.Upsert(ProofLinks.Absolutize(content, merge, repoFileExists ?? (_ => false)), merge);
+
         if (existing is null)
         {
-            await linear.CreateDocumentAsync(issue.Id, title, MergedSection.Upsert(proof.Body, merge), ct);
+            await linear.CreateDocumentAsync(issue.Id, title, Prepare(proof.Body), ct);
             log.WriteLine($"{merge.Ticket}: created Linear document '{title}' with a Merged section.");
         }
         else
         {
-            await linear.UpdateDocumentAsync(existing.Id, MergedSection.Upsert(existing.Content, merge), ct);
+            await linear.UpdateDocumentAsync(existing.Id, Prepare(existing.Content), ct);
             log.WriteLine($"{merge.Ticket}: updated the Merged section of '{title}'.");
         }
     }

@@ -44,6 +44,31 @@ public class WrapUpTests
     }
 
     [Fact]
+    public async Task The_Linear_document_embeds_media_by_absolute_url_when_created_or_updated()
+    {
+        var proof = ProofDocument.Parse(
+            "---\nticket: JAM-46\ntitle: T\nsummary: S\n---\n\n# Proof of done: JAM-46\n\n## Visual demo\n\n![Demo](media/JAM-46/demo.svg)\n");
+        var expected = "![Demo](https://github.com/JesterXane/crossdock/raw/0123456789abcdef/docs/proof/media/JAM-46/demo.png)";
+        bool Exists(string path) => path == "docs/proof/media/JAM-46/demo.png";
+
+        var created = new FakeLinear(new LinearIssue("i1", "JAM-46", States, [], [], []));
+        await new WrapUp(created, TextWriter.Null, Exists).RunAsync(Merge, proof, CancellationToken.None);
+
+        Assert.Equal("create Proof of done: JAM-46", created.Calls[0]);
+        Assert.Contains(expected, created.LastDocumentContent);
+        Assert.DoesNotContain("](media/", created.LastDocumentContent);
+
+        // The agent's copy of the proof in Linear has the same relative links: they are fixed on update too.
+        var updated = new FakeLinear(new LinearIssue("i1", "JAM-46", States,
+            [new("d1", "Proof of done: JAM-46", "# Proof of done: JAM-46\n\n## Visual demo\n\n![Demo](media/JAM-46/demo.svg)\n")], [], []));
+        await new WrapUp(updated, TextWriter.Null, Exists).RunAsync(Merge, proof, CancellationToken.None);
+
+        Assert.Equal("update d1", updated.Calls[0]);
+        Assert.Contains(expected, updated.LastDocumentContent);
+        Assert.Contains("## Merged", updated.LastDocumentContent);
+    }
+
+    [Fact]
     public async Task Rerun_does_not_post_a_second_comment()
     {
         var linear = new FakeLinear(new LinearIssue("i1", "JAM-46", States, [], [],

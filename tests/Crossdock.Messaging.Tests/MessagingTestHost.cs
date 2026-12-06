@@ -69,9 +69,10 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         builder.Services.AddMessagingModule(builder.Configuration);
         if (!options.BackgroundServices)
         {
-            // Tests that drive the cleaner and the auto-scaler by hand remove their timers, so nothing runs behind their back.
+            // Tests that drive the cleaner, the auto-scaler and the group coordinator by hand remove their timers, so nothing runs behind their back.
             foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService)
-                         && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationFactory is not null)).ToList())
+                         && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationType == typeof(Crossdock.Messaging.Groups.GroupCoordinatorService)
+                             || d.ImplementationFactory is not null)).ToList())
                 builder.Services.Remove(descriptor);
         }
 

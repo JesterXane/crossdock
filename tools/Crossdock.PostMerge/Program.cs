@@ -57,7 +57,8 @@ try
 
             using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) })
             {
-                var wrapUp = new WrapUp(new LinearApi(http, Env("LINEAR_API_KEY")), Console.Out);
+                var wrapUp = new WrapUp(
+                    new LinearApi(http, Env("LINEAR_API_KEY")), Console.Out, path => File.Exists(Path.Combine(repoRoot, path)));
                 await wrapUp.RunAsync(merge, ProofDocument.Parse(File.ReadAllText(proofPath)), CancellationToken.None);
             }
             return 0;

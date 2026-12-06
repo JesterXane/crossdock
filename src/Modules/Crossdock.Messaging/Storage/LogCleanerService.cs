@@ -1,5 +1,6 @@
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -7,13 +8,14 @@ namespace Crossdock.Messaging.Storage;
 
 /// <summary>
 /// Runs the log cleaner as a hosted service: every <see cref="Interval"/> (by the app's <see cref="TimeProvider"/>) it
-/// applies retention and compaction to every open partition log, then the exchange logs' retention hold (after the queues'
-/// own retention, so expired pointers no longer hold anything), then retires sealed partitions whose data retention has
+/// applies consumed retention to the queues that groups read, retention and compaction to every open partition log, then the
+/// exchange logs' retention hold (after the queues' own retention, so expired or consumed pointers no longer hold anything), then retires sealed partitions whose data retention has
 /// deleted entirely (their directories are removed; their metadata rows and lineage stay), and finally deletes the logs of
 /// deleted exchanges that nothing references any more.
 /// </summary>
 internal sealed partial class LogCleanerService(
-    LogCleaner cleaner, MessageBroker broker, ExchangeBroker exchanges, TimeProvider time, ILogger<LogCleanerService> logger) : BackgroundService
+    LogCleaner cleaner, MessageBroker broker, ExchangeBroker exchanges, GroupCoordinator groups, TimeProvider time, ILogger<LogCleanerService> logger)
+    : BackgroundService
 {
     /// <summary>How often the cleaner runs: 5 minutes, Kafka's log.retention.check.interval.ms.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
@@ -37,6 +39,7 @@ internal sealed partial class LogCleanerService(
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
+                await ApplyConsumedRetentionAsync(stoppingToken);
                 RunOnce();
                 await DeleteDrainedExchangeLogsAsync(stoppingToken);
             }
@@ -59,6 +62,22 @@ internal sealed partial class LogCleanerService(
             broker.RetireDrainedPartitions();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            LogPassFailed(logger, e);
+        }
+    }
+
+    /// <summary>
+    /// Consumed retention (MSG 4): deletes the queue segments every group reading the queue has committed past, before the
+    /// retention hold runs, so the hold releases what their pointers held.
+    /// </summary>
+    public async Task ApplyConsumedRetentionAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await groups.ApplyConsumedRetentionAsync(cancellationToken);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException or InvalidOperationException)
         {
             LogPassFailed(logger, e);
         }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Text.RegularExpressions;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -93,6 +94,44 @@ public partial class QueryPlanTests(ITestOutputHelper output)
         }
 
         await host.Get<ExchangeBroker>().DeleteDrainedExchangeLogsAsync();
+        await AssertNoTableScansAsync(host, recorder);
+    }
+
+    [Fact]
+    public async Task Every_consumer_group_command_and_registry_query_searches_an_index_and_never_scans_a_table()
+    {
+        var recorder = new SqlRecorder();
+        await using var host = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder] });
+        await using (var setup = host.Scope("test:user"))
+        {
+            await setup.Get<TopicCommands>().CreateAsync("orders");
+            await setup.Get<ExchangeCommands>().HandleAsync(new DeclareQueue("picks"));
+        }
+
+        recorder.Clear(); // ignore the migration's and the setup's statements
+
+        await using (var scope = host.Scope("test:user"))
+        {
+            var commands = scope.Get<GroupCommands>();
+            var registry = scope.Get<GroupRegistry>();
+            var group = (await commands.HandleAsync(new CreateGroup("g"))).Value;
+            await commands.HandleAsync(new CreateGroup("g"));
+            await commands.HandleAsync(new ChangeGroupSettings("g", ConsumerGroupSettings.Default with { MaxKeysInFlight = 5 }));
+            var topic = (await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")))).Value;
+            await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Queue("picks")));
+            await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")));
+            await commands.RegisterStaticMemberAsync(group.Id, "m-1");
+            await commands.RegisterStaticMemberAsync(group.Id, "m-1");
+            await registry.FindAsync("g");
+            await registry.FindAsync(group.Id);
+            await registry.GroupsReadingAsync(topic.TopicId);
+            await commands.HandleAsync(new RemoveStaticMember("g", "m-1"));
+            await commands.HandleAsync(new Unsubscribe("g", new SubscriptionTarget.Topic("orders")));
+            await scope.Get<TopicCommands>().HandleAsync(new DeleteTopic("orders"));
+            await scope.Get<GroupCoordinator>().JoinAsync("g", "m-2");
+            await commands.HandleAsync(new DeleteGroup("g"));
+        }
+
         await AssertNoTableScansAsync(host, recorder);
     }
 

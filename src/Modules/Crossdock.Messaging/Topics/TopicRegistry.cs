@@ -111,6 +111,7 @@ internal static class AutoscaleRows
         row.MultiWayLoadFactor = settings.MultiWayLoadFactor;
         row.MaxSplitWays = settings.MaxSplitWays;
         row.KeySampleSize = settings.KeySampleSize;
+        row.SplitLagGrowthPerSecond = settings.SplitLagGrowthPerSecond;
     }
 
     public static AutoscaleSettings ToSettings(TopicAutoscale row) => new()
@@ -127,6 +128,7 @@ internal static class AutoscaleRows
         MultiWayLoadFactor = row.MultiWayLoadFactor,
         MaxSplitWays = row.MaxSplitWays,
         KeySampleSize = row.KeySampleSize,
+        SplitLagGrowthPerSecond = row.SplitLagGrowthPerSecond,
     };
 }
 

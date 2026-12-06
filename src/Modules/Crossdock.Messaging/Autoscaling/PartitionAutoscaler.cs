@@ -28,6 +28,9 @@ internal enum AutoscaleReason
     /// <summary>Split: asked for ahead of time through <see cref="IPartitionPreSplitter"/>.</summary>
     Requested,
 
+    /// <summary>Split: the consumer lag of a group reading the topic grew at or above its limit for the sustain time (MSG 4).</summary>
+    LagAboveLimit,
+
     Cooldown,
     AtMaxPartitions,
     AtMinPartitions,
@@ -157,7 +160,11 @@ internal sealed partial class PartitionAutoscaler(
             }
 
             if (_aboveSince.TryGetValue(handle.Id, out var since) && now - since >= settings.SplitSustainMs)
-                split |= await TrySplitAsync(topic, settings, handle, ratios, null, AutoscaleReason.LoadAboveLimit, cancellationToken) is { Action: AutoscaleAction.Split };
+            {
+                // A split driven by consumer lag (the lag ratio is the highest) is logged as such, with the lag numbers.
+                var reason = ratios.GetValueOrDefault(Groups.ConsumerLagSignal.SignalName) >= ratios.Values.Max() ? AutoscaleReason.LagAboveLimit : AutoscaleReason.LoadAboveLimit;
+                split |= await TrySplitAsync(topic, settings, handle, ratios, null, reason, cancellationToken) is { Action: AutoscaleAction.Split };
+            }
         }
 
         if (split)
@@ -225,8 +232,12 @@ internal sealed partial class PartitionAutoscaler(
 
         var ways = requestedWays ?? (maxRatio >= settings.MultiWayLoadFactor ? settings.MaxSplitWays : 2);
         ways = Math.Clamp(Math.Min(ways, room), 2, TopicCommands.MaxSplitWays);
-        var weightByBytes = ratios.GetValueOrDefault(WriteBytesSignal.SignalName) >= ratios.GetValueOrDefault(WriteMessagesSignal.SignalName);
+        var weightByBytes = reason != AutoscaleReason.LagAboveLimit
+            && ratios.GetValueOrDefault(WriteBytesSignal.SignalName) >= ratios.GetValueOrDefault(WriteMessagesSignal.SignalName);
         var plan = SplitPlanner.Plan(info.Range, handle.Load.Samples(), ways, settings, weightByBytes);
+        var lagDetail = reason == AutoscaleReason.LagAboveLimit && _signals.OfType<Groups.ConsumerLagSignal>().FirstOrDefault()?.Last(handle.Id) is { } lag
+            ? $"{lag}. "
+            : "";
         if (plan.Plan is null)
         {
             var why = plan.Declined switch
@@ -253,7 +264,7 @@ internal sealed partial class PartitionAutoscaler(
 
         _aboveSince.Remove(handle.Id);
         _lastDecline.Remove(handle.Id);
-        return Record(Decide(AutoscaleAction.Split, reason, plan.Detail, plan, [.. result.Value.Created.Select(c => c.Id)]));
+        return Record(Decide(AutoscaleAction.Split, reason, lagDetail + plan.Detail, plan, [.. result.Value.Created.Select(c => c.Id)]));
     }
 
     private async Task<AutoscaleDecision?> TryMergeAsync(

@@ -111,7 +111,7 @@ internal static class ChildWriter
     /// How to start this program again: its own executable when it runs as one, otherwise "dotnet exec" with this assembly
     /// (when it runs under dotnet, or inside a test host).
     /// </summary>
-    private static (string FileName, string[] Prefix) SelfCommand()
+    internal static (string FileName, string[] Prefix) SelfCommand()
     {
         var assembly = typeof(ChildWriter).Assembly.Location;
         var processPath = Environment.ProcessPath;

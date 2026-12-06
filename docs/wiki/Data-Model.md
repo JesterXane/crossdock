@@ -180,7 +180,7 @@ No PIM table holds two independent multi-valued facts about the same key, so the
 
 ## Messaging module (`messaging_`)
 
-The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config), `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157) and `MessagingExchanges` (exchanges, queues and bindings, JAM-158).
+The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config), `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157) `MessagingExchanges` (exchanges, queues and bindings, JAM-158) and `MessagingConsumerGroups` (consumer groups, and the lag limit column of `messaging_topic_autoscale`, JAM-159).
 
 ```mermaid
 erDiagram
@@ -243,6 +243,7 @@ erDiagram
         REAL MultiWayLoadFactor
         INTEGER MaxSplitWays
         INTEGER KeySampleSize
+        INTEGER SplitLagGrowthPerSecond
     }
     messaging_partitions {
         TEXT Id PK "UUIDv7"
@@ -272,7 +273,7 @@ erDiagram
 | `messaging_topic_flush_messages` | `TopicId` (FK to the config) | TopicId → Messages | BCNF. Subtype: the message limit of the PERIODIC fsync policy (flush once this many records are unflushed). No row: no message limit. |
 | `messaging_topic_flush_intervals` | `TopicId` (FK to the config) | TopicId → IntervalMs | BCNF. Subtype: the time limit of the PERIODIC fsync policy (flush once this many ms have passed since the last flush). No row: no time limit. |
 | `messaging_topic_partition_bounds` | `TopicId` (FK to the topic) | TopicId → MinActive, MaxActive | BCNF. Every topic has a row (default 1 and 1,024). Checks: MinActive ≥ 1, MaxActive ≥ MinActive. |
-| `messaging_topic_autoscale` | `TopicId` (FK to the topic) | TopicId → WindowMs, SplitBytesPerSecond, SplitMessagesPerSecond, SplitSustainMs, MergeLoadRatio, MergeSustainMs, CooldownMs, HotKeyRatio, MinSideRatio, MultiWayLoadFactor, MaxSplitWays, KeySampleSize | BCNF. Subtype: a row means auto-scaling is on for the topic; no row means off (the default). Every setting is a typed, required column. Defaults: 60,000 ms window, 1,048,576 B/s, 1,000 messages/s, 60,000 ms sustain, merge under 0.25 of the limit for 600,000 ms, 300,000 ms cooldown, hot key at 0.25, each side at least 0.30, N-way at 4x, at most 4 ways, 1,024 sampled keys. Check constraints keep each value in range (window 1 s to 15 min, ways 2 to 4, side ratio at most 0.5). |
+| `messaging_topic_autoscale` | `TopicId` (FK to the topic) | TopicId → WindowMs, SplitBytesPerSecond, SplitMessagesPerSecond, SplitSustainMs, MergeLoadRatio, MergeSustainMs, CooldownMs, HotKeyRatio, MinSideRatio, MultiWayLoadFactor, MaxSplitWays, KeySampleSize, SplitLagGrowthPerSecond | BCNF. Subtype: a row means auto-scaling is on for the topic; no row means off (the default). Every setting is a typed, required column. Defaults: 60,000 ms window, 1,048,576 B/s, 1,000 messages/s, 60,000 ms sustain, merge under 0.25 of the limit for 600,000 ms, 300,000 ms cooldown, hot key at 0.25, each side at least 0.30, N-way at 4x, at most 4 ways, 1,024 sampled keys, consumer lag growing 100 messages/s (JAM-159; the migration fills existing rows with 100). Check constraints keep each value in range (window 1 s to 15 min, ways 2 to 4, side ratio at most 0.5, lag limit above 0). |
 | `messaging_partitions` | `Id` (UUIDv7) | Id → TopicId, HashStart, HashEnd, CreatedAt | BCNF: the only determinant is the key. HashStart and HashEnd are the inclusive bounds of the partition's range of the unsigned 64-bit hash space, stored as signed integers with the sign bit flipped so they order like the unsigned values (converted in C#); check HashStart ≤ HashEnd. (TopicId, HashStart) is not a key: a sealed parent and its first child share a start. Indexed on TopicId. |
 | `messaging_partition_seals` | `PartitionId` (FK to the partition) | PartitionId → SealedAt, EndOffset | BCNF. Subtype: a partition is active exactly when it has no seal row; the active count is derived, never stored. EndOffset is the exact offset after the last record the partition took (check ≥ 0). |
 | `messaging_partition_lineage` | (`ChildId`, `ParentId`), both FKs to partitions | none beyond the key | All-key table: BCNF, and 4NF and 5NF (see below). A split adds one row per child (one parent each); a merge adds two rows for its child. Indexed on ParentId too, for the "children of" path. |
@@ -381,3 +382,44 @@ Rules the schema cannot express without database code (rule 6) are kept in C#, i
 - Exchange-to-exchange bindings form no cycle (checked with a breadth-first search at bind time).
 
 `messaging_binding_header_args` holds one multi-valued fact (a binding's arguments) and nothing independent of it, so it has no non-trivial multi-valued or join dependency; every other table here has a single-column key or is all-key with no independent facts. Every table is therefore in 4NF and 5NF. The exchange commands, the registry lookups and the broker's startup listing (a range search on the unique topic name index for the `__exchange.` and `__queue.` prefixes) are checked by the module's query-plan test.
+
+### Consumer groups (JAM-159)
+
+The metadata of [Messaging consumer groups](Architecture#messaging-consumer-groups). What a group has consumed is not in these tables: each partition's committed offset and acked ranges are records of the compacted internal topic `__consumer_offsets` (see [Messaging Storage Format](Messaging-Storage-Format#consumer-offsets-__consumer_offsets)), a log, so rule 5 does not apply to them. That topic has its own row in `messaging_topics`, created on first use. Which member owns which partition, leases and nack timers live in memory only.
+
+```mermaid
+erDiagram
+    messaging_consumer_groups ||--|| messaging_group_settings : "configured by"
+    messaging_consumer_groups ||--o{ messaging_group_subscriptions : "reads"
+    messaging_topics ||--o{ messaging_group_subscriptions : "read by"
+    messaging_consumer_groups ||--o{ messaging_group_static_members : "static members"
+
+    messaging_consumer_groups {
+        TEXT Id PK "UUIDv7"
+        TEXT Name UK "max 249"
+        TEXT CreatedAt
+    }
+    messaging_group_settings {
+        TEXT GroupId PK
+        INTEGER SessionTimeoutMs
+        INTEGER VisibilityTimeoutMs
+        INTEGER MaxKeysInFlight
+    }
+    messaging_group_subscriptions {
+        TEXT GroupId PK
+        TEXT TopicId PK
+    }
+    messaging_group_static_members {
+        TEXT GroupId PK
+        TEXT InstanceId PK "max 249"
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_consumer_groups` | `Id` (UUIDv7); unique `Name` | Id → Name, CreatedAt; Name → Id | BCNF: both determinants are candidate keys. Names follow the topic name rules. |
+| `messaging_group_settings` | `GroupId` (FK to the group, cascade) | GroupId → SessionTimeoutMs, VisibilityTimeoutMs, MaxKeysInFlight | BCNF. Every group has a row (defaults 45,000 ms, 30,000 ms, 1,000). Checks: both timeouts above 0, MaxKeysInFlight at least 1. |
+| `messaging_group_subscriptions` | (`GroupId`, `TopicId`), FKs to the group and the topic (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. A subscription to a queue is stored as its queue topic (`__queue.<name>`), found through `messaging_queues`. Indexed on TopicId (the "groups reading this topic" path, and deletes). Deleting a topic or a queue removes its rows through EF, so the change log records it. |
+| `messaging_group_static_members` | (`GroupId`, `InstanceId`), FK to the group (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. A row is written when a static member first joins, and removed by `RemoveStaticMember` or with the group. |
+
+`messaging_group_subscriptions` and `messaging_group_static_members` each hold one multi-valued fact about a group and nothing independent of it, so neither has a non-trivial multi-valued or join dependency; the other two have a single-column key. Every table here is in 4NF and 5NF, and none has a nullable column. The group commands and the registry lookups (by name, by id, groups reading a topic) are checked by the module's query-plan test.
