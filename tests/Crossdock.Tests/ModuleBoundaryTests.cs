@@ -4,31 +4,32 @@ namespace Crossdock.Tests;
 
 public class ModuleBoundaryTests
 {
-    // Modules may reference Contracts. Modules may not reference each other.
-    [Fact]
-    public void Modules_reference_only_Contracts()
-    {
-        var modulesDir = Path.Combine(FindRepoRoot(), "src", "Modules");
-        var projects = Directory.GetFiles(modulesDir, "*.csproj", SearchOption.AllDirectories);
+    private static readonly string[] AllowedModuleReferences = ["Crossdock.Contracts", "Crossdock.Infrastructure"];
 
-        Assert.Equal(5, projects.Length);
+    // Modules may reference Contracts and Infrastructure. Modules may not reference each other.
+    [Fact]
+    public void Modules_reference_only_Contracts_and_Infrastructure()
+    {
+        var projects = Directory.GetFiles(Path.Combine(RepoRoot.Find(), "src", "Modules"), "*.csproj", SearchOption.AllDirectories);
+
+        Assert.Equal(6, projects.Length);
 
         foreach (var project in projects)
-        {
-            // .csproj paths use '\' on every OS; Linux doesn't treat it as a separator, so normalize first.
-            var references = XDocument.Load(project)
-                .Descendants("ProjectReference")
-                .Select(r => Path.GetFileNameWithoutExtension(r.Attribute("Include")!.Value.Replace('\\', '/')));
-
-            Assert.All(references, r => Assert.Equal("Crossdock.Contracts", r));
-        }
+            Assert.All(ProjectReferences(project), r => Assert.Contains(r, AllowedModuleReferences));
     }
 
-    private static string FindRepoRoot()
+    // Infrastructure is cross-cutting technical code: it never references a module (or anything else in the repo).
+    [Fact]
+    public void Infrastructure_references_no_project()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Crossdock.slnx")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("Crossdock.slnx not found.");
+        var project = Path.Combine(RepoRoot.Find(), "src", "Crossdock.Infrastructure", "Crossdock.Infrastructure.csproj");
+
+        Assert.Empty(ProjectReferences(project));
     }
+
+    // .csproj paths use '\' on every OS; Linux doesn't treat it as a separator, so normalize first.
+    private static IEnumerable<string> ProjectReferences(string project) =>
+        XDocument.Load(project)
+            .Descendants("ProjectReference")
+            .Select(r => Path.GetFileNameWithoutExtension(r.Attribute("Include")!.Value.Replace('\\', '/')));
 }

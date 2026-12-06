@@ -8,6 +8,7 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 
 - [Architecture](Architecture): how the code is laid out and the rules it follows
 - [Domain Guide](Domain-Guide): the supply chain concepts the simulator models
+- [Data Model](Data-Model): every database table, its keys and why it is normalized
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
 

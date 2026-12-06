@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
     <ProjectReference Include="..\Modules\Crossdock.Orders\Crossdock.Orders.csproj" />
@@ -6,7 +6,12 @@
     <ProjectReference Include="..\Modules\Crossdock.Billing\Crossdock.Billing.csproj" />
     <ProjectReference Include="..\Modules\Crossdock.Partners\Crossdock.Partners.csproj" />
     <ProjectReference Include="..\Modules\Crossdock.Simulation\Crossdock.Simulation.csproj" />
+    <ProjectReference Include="..\Modules\Crossdock.Pim\Crossdock.Pim.csproj" />
     <ProjectReference Include="..\Crossdock.Contracts\Crossdock.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
   </ItemGroup>
 
   <PropertyGroup>
