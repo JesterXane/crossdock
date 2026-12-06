@@ -61,6 +61,11 @@ internal sealed record AutoscaleSettings
 
     public int KeySampleSize { get; init; } = 1024;
 
+    /// <summary>The split limit on consumer-lag growth of one partition, in messages per second (MSG 4).</summary>
+    public long SplitLagGrowthPerSecond { get; init; } = DefaultSplitLagGrowthPerSecond;
+
+    public const long DefaultSplitLagGrowthPerSecond = 100;
+
     public IReadOnlyList<string> Validate()
     {
         var problems = new List<string>();
@@ -88,6 +93,8 @@ internal sealed record AutoscaleSettings
             problems.Add($"the most children of one split must be from 2 to {TopicCommands.MaxSplitWays}.");
         if (KeySampleSize < 1)
             problems.Add("the key sample size must be positive.");
+        if (SplitLagGrowthPerSecond < 1)
+            problems.Add("the split limit on consumer-lag growth per second must be positive.");
         return problems;
     }
 }

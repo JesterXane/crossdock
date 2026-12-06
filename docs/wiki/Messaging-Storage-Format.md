@@ -1,8 +1,8 @@
 # Messaging Storage Format
 
-_Last updated: 2026-12-06, after JAM-158 (MSG 3)._
+_Last updated: 2026-12-06, after JAM-159 (MSG 4)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, and how MSG 3 exchanges store each message once and point to it from queues. The engine is internal to the module. All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, and how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic. The engine is internal to the module. All integers are big-endian unless noted.
 
 ## Directory layout
 
@@ -104,6 +104,39 @@ With one record per batch, a pointer batch is 101 bytes with an 8-byte key. A qu
 **Recovery (roll forward).** Deliveries to one exchange log partition are serialized, so after a crash only its last delivery batch can be missing pointers. When the broker starts, for each exchange log partition it reads the last delivery batch at or after the `delivered-offset-checkpoint`, decodes the manifest and checks each destination queue's partitions (newest segment first) for a pointer to that offset; it writes the missing ones and then the checkpoint. A delivery whose queue was deleted since is skipped for that queue. A missing or damaged checkpoint (bad CRC32C) means "check the last batch anyway".
 
 **Retention hold.** An exchange log's `retention.ms` is the maximum, so time retention never deletes it. Its hold is, per partition, the lowest exchange offset still referenced by any retained pointer in any queue (tracked per queue segment, scanned incrementally), and never above the delivered frontier. The cleaner deletes a closed exchange log segment only when its next offset is at or below the hold. A queue's own retention and deletion therefore decide when the messages go.
+
+## Consumer offsets (`__consumer_offsets`)
+
+Consumer groups (MSG 4) store their progress in an internal topic named `__consumer_offsets`. It is created on first use (a `messaging_topics` row, written by the actor `system:messaging-groups`) with 1 partition, `cleanup.policy` compact, 100 MiB segments, auto-scaling off and the other settings at their defaults. User topic commands cannot create, change or subscribe to it (the `__` prefix is reserved).
+
+Each record is a snapshot of one group's progress in one partition. The latest record of a key wins, so compaction keeps one record per (group, partition). Every byte format here is written and read by Crossdock's own code.
+
+**Key** (34 bytes):
+
+| Offset | Size | Field | Value |
+| --: | --: | -- | -- |
+| 0 | 1 | key version | 1 |
+| 1 | 1 | record type | 1 = partition state |
+| 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order) |
+| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order) |
+
+**Value** (21 + 16 n bytes):
+
+| Offset | Size | Field | Value |
+| --: | --: | -- | -- |
+| 0 | 1 | value version | 1 |
+| 1 | 8 | committed offset | int64: every offset below it is acked |
+| 9 | 8 | commit time | int64, Unix milliseconds |
+| 17 | 4 | range count n | int32 |
+| 21 | 16 n | acked ranges | n pairs (start int64, end int64), each the half-open range [start, end), sorted, disjoint, not touching each other and all above the committed offset |
+
+So acks out of order are stored exactly: offsets 0 to 9 acked and 12, 13 and 20 acked is committed offset 10 with the ranges [12, 14) and [20, 21). A value that breaks these rules (wrong version or length, a negative committed offset, ranges unsorted, overlapping or not above the committed offset) is reported as corruption, not read.
+
+**Tombstones.** A record with a null value removes its key: written for every partition of a group when the group is deleted, and for a partition when it is retired (sealed, its log deleted) and fully committed by the group.
+
+**Writes (group commit).** An ack appends the partition's new snapshot before it returns. Concurrent writes are merged: while one append is in progress the others wait, and the next append writes the newest pending snapshot of each key, all in one batch. A snapshot older than one already written is skipped.
+
+**Reads.** At startup the coordinator reads the whole topic from the log start; the latest record per key is the group's position. Leases, nack timers and assignments are not stored: after a restart every unacked message is delivered again, and an acked one never is.
 
 ## Index files
 

@@ -11,7 +11,7 @@ namespace Crossdock.Messaging.Data;
 
 /// <summary>
 /// The Messaging module's database: broker metadata (topics, their log configuration, partitions and lineage; exchanges,
-/// queues and bindings). Every table is prefixed
+/// queues and bindings; consumer groups, their settings, subscriptions and static members). Every table is prefixed
 /// messaging_, every table is in BCNF (functional dependencies declared below, checked by the global normalization test),
 /// and no column is nullable. The segment logs are files, not tables, and are not change-logged; these tables are.
 /// </summary>
@@ -46,6 +46,10 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<BindingHeaderMode> BindingHeaderModes => Set<BindingHeaderMode>();
     public DbSet<BindingHeaderArg> BindingHeaderArgs => Set<BindingHeaderArg>();
     public DbSet<BindingWeight> BindingWeights => Set<BindingWeight>();
+    public DbSet<ConsumerGroup> ConsumerGroups => Set<ConsumerGroup>();
+    public DbSet<GroupSettings> GroupSettings => Set<GroupSettings>();
+    public DbSet<GroupSubscription> GroupSubscriptions => Set<GroupSubscription>();
+    public DbSet<GroupStaticMember> GroupStaticMembers => Set<GroupStaticMember>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -172,6 +176,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
                 t.HasCheckConstraint("CK_messaging_topic_autoscale_MultiWayLoadFactor", "\"MultiWayLoadFactor\" >= 1");
                 t.HasCheckConstraint("CK_messaging_topic_autoscale_MaxSplitWays", $"\"MaxSplitWays\" >= 2 AND \"MaxSplitWays\" <= {TopicCommands.MaxSplitWays}");
                 t.HasCheckConstraint("CK_messaging_topic_autoscale_KeySampleSize", "\"KeySampleSize\" >= 1");
+                t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitLagGrowthPerSecond", "\"SplitLagGrowthPerSecond\" > 0");
             });
             b.HasKey(e => e.TopicId);
             b.HasOne<Topic>().WithOne().HasForeignKey<TopicAutoscale>(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
@@ -181,6 +186,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
                 {
                     e.WindowMs, e.SplitBytesPerSecond, e.SplitMessagesPerSecond, e.SplitSustainMs, e.MergeLoadRatio, e.MergeSustainMs,
                     e.CooldownMs, e.HotKeyRatio, e.MinSideRatio, e.MultiWayLoadFactor, e.MaxSplitWays, e.KeySampleSize,
+                    e.SplitLagGrowthPerSecond,
                 });
             b.HasQueryPath("by-topic", e => e.TopicId);
         });
@@ -224,6 +230,64 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
         });
 
         ConfigureExchanges(modelBuilder);
+        ConfigureGroups(modelBuilder);
+    }
+
+    /// <summary>
+    /// Consumer groups (MSG 4): the group, its settings (one row per group), the topics it reads and its static members.
+    /// Live membership and assignments are in memory; committed offsets and acks are records of <c>__consumer_offsets</c>.
+    /// </summary>
+    private static void ConfigureGroups(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ConsumerGroup>(b =>
+        {
+            b.ToTable(Prefix + "consumer_groups");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Name).HasMaxLength(Groups.GroupNames.MaxLength);
+            b.HasIndex(e => e.Name).IsUnique();
+            b.HasBusinessKey(e => e.Name);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.Name, e.CreatedAt });
+            b.HasFunctionalDependency(e => e.Name, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-name", e => e.Name);
+        });
+
+        modelBuilder.Entity<GroupSettings>(b =>
+        {
+            b.ToTable(Prefix + "group_settings", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_group_settings_SessionTimeoutMs", "\"SessionTimeoutMs\" > 0");
+                t.HasCheckConstraint("CK_messaging_group_settings_VisibilityTimeoutMs", "\"VisibilityTimeoutMs\" > 0");
+                t.HasCheckConstraint("CK_messaging_group_settings_MaxKeysInFlight", "\"MaxKeysInFlight\" >= 1");
+            });
+            b.HasKey(e => e.GroupId);
+            b.HasOne<ConsumerGroup>().WithOne().HasForeignKey<GroupSettings>(e => e.GroupId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.GroupId, e => new { e.SessionTimeoutMs, e.VisibilityTimeoutMs, e.MaxKeysInFlight });
+            b.HasQueryPath("by-group", e => e.GroupId);
+        });
+
+        modelBuilder.Entity<GroupSubscription>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "group_subscriptions");
+            b.HasKey(e => new { e.GroupId, e.TopicId });
+            b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.GroupId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<Topic>().WithMany().HasForeignKey(e => e.TopicId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.TopicId);
+            b.HasQueryPath("by-group", e => e.GroupId);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<GroupStaticMember>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "group_static_members");
+            b.HasKey(e => new { e.GroupId, e.InstanceId });
+            b.Property(e => e.InstanceId).HasMaxLength(Groups.GroupNames.MaxLength);
+            b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.GroupId).OnDelete(DeleteBehavior.Cascade);
+            b.HasQueryPath("by-group", e => e.GroupId);
+        });
     }
 
     /// <summary>

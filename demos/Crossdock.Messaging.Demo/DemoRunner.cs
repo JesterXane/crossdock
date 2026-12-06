@@ -34,6 +34,16 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new UnroutableScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "exchange-tree" or "exchanges" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new ExchangeTreeScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "head-of-line" or "groups" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new HeadOfLineScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "member-kill" or "groups" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new MemberKillScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rebalance" or "groups" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new CooperativeRebalanceScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "split-consume" or "groups" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new SplitWhileConsumingScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "lag-split" or "groups" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new LagSplitScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -107,6 +117,30 @@ internal static class DemoRunner
 
     /// <summary>The tree routed every message, a queue reached twice got it once, and the cycle was refused.</summary>
     public static bool Succeeded(ExchangeTreeOutcome o) => o is { Mismatches: 0, CycleRefused: true, OrderEntryCopies: 1 };
+
+    /// <summary>The fast keys finished before the slow key's first message did, and every key was processed in order.</summary>
+    public static bool Succeeded(HeadOfLineOutcome o) =>
+        o.FastDoneMs >= 0 && o.FastDoneMs < 5_000 && o.SlowDoneMs >= o.PerKey * 5_000L
+        && o.Processed == (o.FastKeys + 1L) * o.PerKey && o is { OutOfOrder: 0, Duplicated: 0 };
+
+    /// <summary>Both kills (session timeout and killed process) redelivered exactly the unacked messages and no acked one.</summary>
+    public static bool Succeeded(MemberKillOutcome o) =>
+        o.ExactlyTheUnacked && o.AckedRedelivered == 0 && o.Redelivered == o.Leased - o.Acked && o.Acked > 0 && o.DeclaredDeadAtSecond >= 45
+        && o.ProcessExactlyTheUnacked && o.ProcessAckedRedelivered == 0 && o.ProcessRedelivered == o.ProcessLeased - o.ProcessAcked && o.ProcessAcked > 0;
+
+    /// <summary>Half the partitions moved, each paused at most one message's processing time, and the kept ones never stopped.</summary>
+    public static bool Succeeded(RebalanceOutcome o) =>
+        o.Moved.Count == o.Partitions / 2 && o.Kept.Count == o.Partitions - o.Moved.Count
+        && o.MaxMovedPauseMs is >= 0 and <= 300 && o.MaxKeptGapMs <= o.TickMs;
+
+    /// <summary>The children went to the parent's owner only once it was drained, and every key stayed in order.</summary>
+    public static bool Succeeded(SplitConsumeOutcome o) =>
+        o.ChildrenToParentOwner && !o.ChildBeforeParentDrained && o.Processed == o.Expected && o is { OutOfOrder: 0, Duplicated: 0 };
+
+    /// <summary>The partition split for consumer lag, after the sustain time, with the lag numbers in the decision.</summary>
+    public static bool Succeeded(LagSplitOutcome o) =>
+        o.Reason == Crossdock.Messaging.Autoscaling.AutoscaleReason.LagAboveLimit && o.LoadRatio > 1 && o.GrowthPerSecond > o.LimitPerSecond
+        && o.SplitAtSecond - o.AboveSinceSecond >= 60 && o.Created == 2;
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

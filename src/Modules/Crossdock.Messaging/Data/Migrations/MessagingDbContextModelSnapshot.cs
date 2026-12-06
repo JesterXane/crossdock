@@ -326,6 +326,35 @@ namespace Crossdock.Messaging.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ConsumerGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(249)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("messaging_consumer_groups", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:Name", "Name")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "Name,CreatedAt")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Name", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-name", "Name");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
                 {
                     b.Property<Guid>("Id")
@@ -455,6 +484,71 @@ namespace Crossdock.Messaging.Data.Migrations
                             Code = "PERIODIC",
                             Name = "Fsync every N messages or N milliseconds, whichever comes first"
                         });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupSettings", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MaxKeysInFlight")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("SessionTimeoutMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("VisibilityTimeoutMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("GroupId");
+
+                    b.ToTable("messaging_group_settings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_group_settings_MaxKeysInFlight", "\"MaxKeysInFlight\" >= 1");
+
+                            t.HasCheckConstraint("CK_messaging_group_settings_SessionTimeoutMs", "\"SessionTimeoutMs\" > 0");
+
+                            t.HasCheckConstraint("CK_messaging_group_settings_VisibilityTimeoutMs", "\"VisibilityTimeoutMs\" > 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:GroupId", "SessionTimeoutMs,VisibilityTimeoutMs,MaxKeysInFlight")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupStaticMember", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InstanceId")
+                        .HasMaxLength(249)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("GroupId", "InstanceId");
+
+                    b.ToTable("messaging_group_static_members", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-group", "GroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupSubscription", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("GroupId", "TopicId");
+
+                    b.HasIndex("TopicId");
+
+                    b.ToTable("messaging_group_subscriptions", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.HeaderMatchModeDefinition", b =>
@@ -655,6 +749,9 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.Property<long>("SplitBytesPerSecond")
                         .HasColumnType("INTEGER");
 
+                    b.Property<long>("SplitLagGrowthPerSecond")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("SplitMessagesPerSecond")
                         .HasColumnType("INTEGER");
 
@@ -686,6 +783,8 @@ namespace Crossdock.Messaging.Data.Migrations
 
                             t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitBytesPerSecond", "\"SplitBytesPerSecond\" > 0");
 
+                            t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitLagGrowthPerSecond", "\"SplitLagGrowthPerSecond\" > 0");
+
                             t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitMessagesPerSecond", "\"SplitMessagesPerSecond\" > 0");
 
                             t.HasCheckConstraint("CK_messaging_topic_autoscale_SplitSustainMs", "\"SplitSustainMs\" >= 0");
@@ -694,7 +793,7 @@ namespace Crossdock.Messaging.Data.Migrations
                         });
 
                     b
-                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "WindowMs,SplitBytesPerSecond,SplitMessagesPerSecond,SplitSustainMs,MergeLoadRatio,MergeSustainMs,CooldownMs,HotKeyRatio,MinSideRatio,MultiWayLoadFactor,MaxSplitWays,KeySampleSize")
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "WindowMs,SplitBytesPerSecond,SplitMessagesPerSecond,SplitSustainMs,MergeLoadRatio,MergeSustainMs,CooldownMs,HotKeyRatio,MinSideRatio,MultiWayLoadFactor,MaxSplitWays,KeySampleSize,SplitLagGrowthPerSecond")
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
@@ -992,6 +1091,39 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.HasOne("Crossdock.Messaging.Data.Entities.Exchange", null)
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.ExchangeAlternate", "ExchangeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupSettings", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.GroupSettings", "GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupStaticMember", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupSubscription", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithMany()
+                        .HasForeignKey("TopicId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

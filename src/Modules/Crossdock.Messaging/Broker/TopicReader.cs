@@ -19,8 +19,8 @@ internal sealed record TopicRecord(Guid PartitionId, LogRecord Record);
 /// every record exactly once.
 /// </para>
 /// <para>
-/// Offsets stay per partition (<see cref="Positions"/>). The reader stores nothing: consumer groups and committed offsets
-/// come later (MSG 4). Not thread-safe: one reader serves one consumer.
+/// Offsets stay per partition (<see cref="Positions"/>). The reader stores nothing; consumer groups (<see cref="Groups.GroupRuntime"/>)
+/// store their acks in __consumer_offsets. Not thread-safe: one reader serves one consumer.
 /// </para>
 /// </remarks>
 internal sealed class TopicReader(TopicLog topic, HashRange range)

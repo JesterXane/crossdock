@@ -2,6 +2,7 @@ using Crossdock.Contracts;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -29,8 +30,8 @@ internal sealed class DemoBroker : IAsyncDisposable
     public T Get<T>() where T : notnull => _host.Services.GetRequiredService<T>();
 
     /// <summary>
-    /// Starts the module. With <paramref name="clock"/> it runs on that clock, and the auto-scaler's once-a-second timer is
-    /// removed so the scenario evaluates it by hand, one simulated second at a time.
+    /// Starts the module. With <paramref name="clock"/> it runs on that clock, and the auto-scaler's and the group
+    /// coordinator's once-a-second timers are removed so the scenario runs them by hand, as the simulated clock moves.
     /// </summary>
     public static async Task<DemoBroker> StartAsync(string directory, TimeProvider? clock = null)
     {
@@ -45,7 +46,7 @@ internal sealed class DemoBroker : IAsyncDisposable
         builder.Services.AddMessagingModule(builder.Configuration);
         if (clock is not null)
         {
-            foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(Autoscaling.AutoscalerService)).ToList())
+            foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationType == typeof(GroupCoordinatorService))).ToList())
                 builder.Services.Remove(descriptor);
         }
 
@@ -79,6 +80,33 @@ internal sealed class DemoBroker : IAsyncDisposable
     {
         var result = await ExchangeAsync(command);
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    public GroupCoordinator Coordinator => _host.Services.GetRequiredService<GroupCoordinator>();
+
+    /// <summary>Runs a consumer group command that must succeed, as the demo operator.</summary>
+    public async Task<T> GroupOkAsync<T>(Func<GroupCommands, Task<Result<T, GroupError>>> command)
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("demo:operator");
+        var result = await command(scope.ServiceProvider.GetRequiredService<GroupCommands>());
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Creates a consumer group that reads the given topics.</summary>
+    public async Task CreateGroupAsync(string name, params string[] topics)
+    {
+        await GroupOkAsync(c => c.HandleAsync(new CreateGroup(name)));
+        foreach (var topic in topics)
+            await GroupOkAsync(c => c.HandleAsync(new Subscribe(name, new SubscriptionTarget.Topic(topic))));
+    }
+
+    /// <summary>Joins a consumer group as a new member; throws when it fails.</summary>
+    public async Task<GroupMember> JoinAsync(string group)
+    {
+        var joined = await Coordinator.JoinAsync(group);
+        return joined.IsSuccess ? joined.Value : throw new InvalidOperationException(joined.Error.Message);
     }
 
     public async Task<TopicLog> CreateTopicAsync(string name, int partitions, int segmentBytes = 256 * 1024, AutoscaleSettings? autoscale = null)

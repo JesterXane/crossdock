@@ -4,6 +4,8 @@ using Crossdock.Messaging.Autoscaling;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups;
+using Crossdock.Messaging.Groups.Offsets;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
@@ -32,8 +34,9 @@ public static class MessagingModule
     /// <summary>
     /// Registers the messaging database (topic and exchange metadata), the topic registry and commands, the broker (topics,
     /// partitions, producers and readers), the exchange broker and commands (routing, store-once delivery, queues), the log
-    /// storage location, the startup migration, the exchange startup recovery, and two hosted services: the log cleaner (with
-    /// the exchange logs' retention hold) and the partition auto-scaler.
+    /// storage location, the startup migration, the exchange startup recovery, consumer groups (commands, the coordinator, the
+    /// <c>__consumer_offsets</c> store and the lag signal), and three hosted services: the log cleaner (with consumed retention
+    /// for queues and the exchange logs' retention hold), the partition auto-scaler and the group coordinator's maintenance.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
     {
@@ -66,8 +69,14 @@ public static class MessagingModule
         services.AddSingleton<ExchangeBroker>();
         services.AddScoped<ExchangeRegistry>();
         services.AddScoped<ExchangeCommands>();
+        services.AddScoped<GroupRegistry>();
+        services.AddScoped<GroupCommands>();
+        services.AddSingleton<OffsetsStore>();
+        services.AddSingleton<GroupCoordinator>();
         services.AddSingleton<IAutoscaleSignal, WriteBytesSignal>();
         services.AddSingleton<IAutoscaleSignal, WriteMessagesSignal>();
+        services.AddSingleton<ConsumerLagSignal>();
+        services.AddSingleton<IAutoscaleSignal>(sp => sp.GetRequiredService<ConsumerLagSignal>());
         services.AddSingleton<PartitionAutoscaler>();
         services.AddSingleton<IPartitionPreSplitter>(sp => sp.GetRequiredService<PartitionAutoscaler>());
         services.AddSingleton<LogCleanerService>();
@@ -77,6 +86,7 @@ public static class MessagingModule
         services.AddHostedService<ExchangeStartupService>();
         services.AddHostedService(sp => sp.GetRequiredService<LogCleanerService>());
         services.AddHostedService<AutoscalerService>();
+        services.AddHostedService<GroupCoordinatorService>();
         return services;
     }
 

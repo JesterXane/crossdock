@@ -131,6 +131,12 @@ internal sealed class TopicAutoscale
 
     /// <summary>The size of the bounded reservoir sample of key hashes kept per partition (1,024).</summary>
     public int KeySampleSize { get; set; }
+
+    /// <summary>
+    /// The split limit on consumer-lag growth of one partition, in messages per second (100): the highest growth among the
+    /// groups reading the topic, as a moving average over the window.
+    /// </summary>
+    public long SplitLagGrowthPerSecond { get; set; }
 }
 
 /// <summary>
