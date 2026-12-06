@@ -180,7 +180,7 @@ No PIM table holds two independent multi-valued facts about the same key, so the
 
 ## Messaging module (`messaging_`)
 
-The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config) and `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157).
+The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config), `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157) and `MessagingExchanges` (exchanges, queues and bindings, JAM-158).
 
 ```mermaid
 erDiagram
@@ -282,3 +282,102 @@ A PERIODIC topic has a message limit, a time limit or both, and flushes at which
 The schema does not enforce that a topic's active ranges tile the hash space (that would need a database-side check across rows, which rule 6 rules out). The topic commands keep it: every split and merge writes the seals, the new partitions and the lineage in one `SaveChanges`, and the broker refuses to build a range map whose active ranges leave a gap or overlap.
 
 `messaging_partition_lineage` is the one table that relates two multi-valued facts, a child's parents and a parent's children, but they are the same binary relation read both ways, not two independent facts about one key; with only two columns it has no non-trivial multi-valued or join dependency. No other messaging table has multi-valued or join dependencies, so every one is also in 4NF and 5NF. The module's change-log tables (`messaging_change_sets` and the rest) are the shared ones described below. The queries of the registry and of every topic command are checked by the module's query-plan test: each is a primary key or index search.
+
+### Exchanges, queues and bindings (JAM-158)
+
+The routing metadata of [Messaging exchanges](Architecture#messaging-exchanges-routing). The messages themselves are in the exchange logs and queues, which are topics (`__exchange.<name>` and `__queue.<name>`) with their own rows in the tables above.
+
+```mermaid
+erDiagram
+    messaging_exchange_types ||--o{ messaging_exchanges : "type"
+    messaging_topics ||--o| messaging_exchanges : "exchange log"
+    messaging_exchanges ||--o| messaging_exchange_alternates : "has alternate"
+    messaging_exchanges ||--o{ messaging_exchange_alternates : "is alternate of"
+    messaging_topics ||--o| messaging_queues : "queue log"
+    messaging_exchanges ||--o{ messaging_bindings : "source of"
+    messaging_bindings ||--o| messaging_binding_queue_targets : "to a queue"
+    messaging_queues ||--o{ messaging_binding_queue_targets : "bound by"
+    messaging_bindings ||--o| messaging_binding_exchange_targets : "to an exchange"
+    messaging_exchanges ||--o{ messaging_binding_exchange_targets : "bound by"
+    messaging_bindings ||--o| messaging_binding_routing_keys : "direct, topic"
+    messaging_bindings ||--o| messaging_binding_header_modes : "headers"
+    messaging_header_match_modes ||--o{ messaging_binding_header_modes : "mode"
+    messaging_binding_header_modes ||--o{ messaging_binding_header_args : "arguments"
+    messaging_bindings ||--o| messaging_binding_weights : "consistent-hash"
+
+    messaging_exchange_types {
+        TEXT Code PK
+    }
+    messaging_header_match_modes {
+        TEXT Code PK
+    }
+    messaging_exchanges {
+        TEXT Id PK "UUIDv7"
+        TEXT Name UK "max 238"
+        TEXT TypeCode FK
+        TEXT CreatedAt
+        TEXT ExchangeTopicId FK,UK
+    }
+    messaging_exchange_alternates {
+        TEXT ExchangeId PK
+        TEXT AlternateExchangeId FK
+    }
+    messaging_queues {
+        TEXT Id PK "UUIDv7"
+        TEXT Name UK "max 241"
+        TEXT TopicId FK,UK
+    }
+    messaging_bindings {
+        TEXT Id PK "UUIDv7"
+        TEXT ExchangeId FK
+        TEXT CreatedAt
+    }
+    messaging_binding_queue_targets {
+        TEXT BindingId PK
+        TEXT QueueId FK
+    }
+    messaging_binding_exchange_targets {
+        TEXT BindingId PK
+        TEXT DestinationExchangeId FK
+    }
+    messaging_binding_routing_keys {
+        TEXT BindingId PK
+        TEXT Pattern "max 255"
+    }
+    messaging_binding_header_modes {
+        TEXT BindingId PK
+        TEXT ModeCode FK
+    }
+    messaging_binding_header_args {
+        TEXT BindingId PK
+        TEXT Name PK
+        TEXT Value
+    }
+    messaging_binding_weights {
+        TEXT BindingId PK
+        INTEGER Weight "1 to 1000"
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_exchange_types` | `Code` | none beyond the key | All-key reference table: BCNF, 4NF, 5NF. Seed: direct, topic, headers, fanout, consistent-hash. |
+| `messaging_header_match_modes` | `Code` | none beyond the key | All-key reference table. Seed: all, any, all-with-x, any-with-x. |
+| `messaging_exchanges` | `Id` (UUIDv7); unique `Name`; unique `ExchangeTopicId` | Id → Name, TypeCode, CreatedAt, ExchangeTopicId; Name → Id; ExchangeTopicId → Id | BCNF: all three determinants are candidate keys. The exchange log topic is one-to-one with its exchange. Indexed on TypeCode (FK). The default exchange has no row. |
+| `messaging_exchange_alternates` | `ExchangeId` (FK to the exchange) | ExchangeId → AlternateExchangeId | BCNF. Subtype: only an exchange with an alternate has a row, so there is no nullable column. Indexed on AlternateExchangeId (the "is it someone's alternate" check on delete). |
+| `messaging_queues` | `Id` (UUIDv7); unique `Name`; unique `TopicId` | Id → Name, TopicId; Name → Id; TopicId → Id | BCNF: every determinant is a candidate key. |
+| `messaging_bindings` | `Id` (UUIDv7) | Id → ExchangeId, CreatedAt | BCNF. The source exchange; the destination and the rule are in the subtype tables below. Indexed on ExchangeId. |
+| `messaging_binding_queue_targets` | `BindingId` | BindingId → QueueId | BCNF. Destination subtype: a binding to a queue. Indexed on QueueId (bindings deleted with a queue). |
+| `messaging_binding_exchange_targets` | `BindingId` | BindingId → DestinationExchangeId | BCNF. Destination subtype: an exchange-to-exchange binding. Indexed on DestinationExchangeId. |
+| `messaging_binding_routing_keys` | `BindingId` | BindingId → Pattern | BCNF. Rule subtype for direct and topic exchanges. |
+| `messaging_binding_header_modes` | `BindingId` | BindingId → ModeCode | BCNF. Rule subtype for headers exchanges. Indexed on ModeCode (FK). |
+| `messaging_binding_header_args` | (`BindingId`, `Name`) | (BindingId, Name) → Value | BCNF: the key is the only determinant. One row per argument, so a binding's arguments are not a repeating group (1NF). FK to the header mode row, so arguments exist only for a headers binding. Value is TEXT, compared with the message header's value decoded as UTF-8. |
+| `messaging_binding_weights` | `BindingId` | BindingId → Weight | BCNF. Rule subtype for consistent-hash exchanges; check constraint 1 ≤ Weight ≤ 1,000. Fanout bindings have no rule row. |
+
+Rules the schema cannot express without database code (rule 6) are kept in C#, inside the bind command's serializable transaction under the broker's binding lock, and checked again when the bindings are read:
+
+- A binding has exactly one destination row (queue or exchange) and the rule rows its exchange type needs (a routing key for direct and topic, a mode for headers, a weight for consistent-hash, none for fanout). `ExchangeRegistry` refuses to load a binding that breaks this.
+- No two bindings of one exchange have the same destination and rule (identity: destination plus routing key, plus mode and the set of arguments, or for consistent-hash the destination alone). A single-table unique index cannot say this because the identity spans the subtype tables; the duplicate check and its concurrency test cover it.
+- Exchange-to-exchange bindings form no cycle (checked with a breadth-first search at bind time).
+
+`messaging_binding_header_args` holds one multi-valued fact (a binding's arguments) and nothing independent of it, so it has no non-trivial multi-valued or join dependency; every other table here has a single-column key or is all-key with no independent facts. Every table is therefore in 4NF and 5NF. The exchange commands, the registry lookups and the broker's startup listing (a range search on the unique topic name index for the `__exchange.` and `__queue.` prefixes) are checked by the module's query-plan test.

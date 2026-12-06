@@ -6,10 +6,18 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Crossdock.Messaging.Topics;
 
-/// <summary>Topic names follow Kafka's rules: 1 to 249 characters from [a-zA-Z0-9._-], and not "." or "..".</summary>
+/// <summary>
+/// Topic names follow Kafka's rules: 1 to 249 characters from [a-zA-Z0-9._-], and not "." or "..". Names that start with
+/// <see cref="ReservedPrefix"/> belong to the broker's internal topics (exchange logs and queues), as in Kafka.
+/// </summary>
 internal static class TopicNames
 {
     public const int MaxLength = 249;
+
+    /// <summary>The prefix of internal topic names: user commands refuse it.</summary>
+    public const string ReservedPrefix = "__";
+
+    public static bool IsReserved(string? name) => name is not null && name.StartsWith(ReservedPrefix, StringComparison.Ordinal);
 
     public static bool IsValid(string? name) =>
         !string.IsNullOrEmpty(name)

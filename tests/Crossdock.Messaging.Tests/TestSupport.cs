@@ -6,9 +6,19 @@ namespace Crossdock.Messaging.Tests;
 /// <summary>A fresh temporary directory, deleted afterwards (best effort).</summary>
 internal sealed class TempDirectory : IDisposable
 {
-    public TempDirectory() => System.IO.Directory.CreateDirectory(Path);
+    public TempDirectory()
+        : this(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"crossdock-msg-test-{Guid.NewGuid():N}"))
+    {
+    }
 
-    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"crossdock-msg-test-{Guid.NewGuid():N}");
+    /// <summary>A given directory (created if missing), for example one a parent test process owns.</summary>
+    public TempDirectory(string path)
+    {
+        Path = path;
+        System.IO.Directory.CreateDirectory(Path);
+    }
+
+    public string Path { get; }
 
     public string Sub(string name) => System.IO.Path.Combine(Path, name);
 

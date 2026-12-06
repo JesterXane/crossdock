@@ -57,7 +57,8 @@ internal enum BatchCheck
 ///     12    4 partitionLeaderEpoch  -1 (no replication yet)
 ///     16    1 magic                 2
 ///     17    4 crc                   CRC32C of bytes 21..end (attributes to the last record)
-///     21    2 attributes            0: no compression, create time, not transactional, not control
+///     21    2 attributes            0: no compression, create time, not transactional, not control;
+///                                   bit 15 set (Crossdock): a pointer batch
 ///     23    4 lastOffsetDelta       last offset - baseOffset
 ///     27    8 baseTimestamp         first record's timestamp (Unix ms)
 ///     35    8 maxTimestamp          largest record timestamp
@@ -66,7 +67,7 @@ internal enum BatchCheck
 ///     53    4 baseSequence          -1
 ///     57    4 recordCount
 ///     61    … records
-/// record: length varint, attributes int8 (0), timestampDelta varlong, offsetDelta varint,
+/// record: length varint, attributes int8 (0; Crossdock: bit 0 manifest, bit 1 routing key), timestampDelta varlong, offsetDelta varint,
 ///         keyLength varint (-1 = null), key, valueLength varint (-1 = null: a tombstone), value,
 ///         headerCount varint, then per header: keyLength varint, UTF-8 key, valueLength varint (-1 = null), value.
 /// </code>
@@ -97,6 +98,12 @@ internal static class RecordBatch
     public const short NoProducerEpoch = -1;
     public const int NoSequence = -1;
 
+    /// <summary>
+    /// Batch attribute bit 15, which Kafka leaves unused: every record of the batch is a pointer into an exchange log (see
+    /// <c>Exchanges.PointerRecord</c>). Readers of a queue resolve such records to the messages they point at.
+    /// </summary>
+    public const short PointerBatch = unchecked((short)0x8000);
+
     /// <summary>The smallest possible batch: the header and one record with no key, value or headers.</summary>
     public const int MinBatchSize = HeaderSize + 7;
 
@@ -117,9 +124,9 @@ internal static class RecordBatch
 
     /// <summary>
     /// Encodes the batch into <paramref name="destination"/> (at least <see cref="SizeOf"/> bytes) and fills in its CRC.
-    /// Returns the batch header.
+    /// <paramref name="attributes"/> are the batch attributes: 0, or <see cref="PointerBatch"/>. Returns the batch header.
     /// </summary>
-    public static BatchHeader Write(Span<byte> destination, IReadOnlyList<LogRecord> records)
+    public static BatchHeader Write(Span<byte> destination, IReadOnlyList<LogRecord> records, short attributes = 0)
     {
         if (records.Count == 0)
             throw new ArgumentException("A batch needs at least one record.", nameof(records));
@@ -140,7 +147,7 @@ internal static class RecordBatch
             PartitionLeaderEpoch: NoPartitionLeaderEpoch,
             Magic: Magic,
             Crc: 0,
-            Attributes: 0,
+            Attributes: attributes,
             LastOffsetDelta: checked((int)(records[^1].Offset - baseOffset)),
             BaseTimestamp: baseTimestamp,
             MaxTimestamp: maxTimestamp,
@@ -219,7 +226,8 @@ internal static class RecordBatch
 
             var record = span.Slice(read, length);
             position += read + length;
-            var p = 1; // attributes, unused
+            var attributes = record[0];
+            var p = 1;
             var timestampDelta = ReadLong(record, ref p, header);
             var offsetDelta = ReadInt(record, ref p, header);
             var offset = header.BaseOffset + offsetDelta;
@@ -245,7 +253,7 @@ internal static class RecordBatch
                 headers = list;
             }
 
-            output.Add(new LogRecord(offset, header.BaseTimestamp + timestampDelta, key, value, headers));
+            output.Add(new LogRecord(offset, header.BaseTimestamp + timestampDelta, key, value, headers, attributes, header.Attributes));
         }
     }
 
@@ -287,7 +295,7 @@ internal static class RecordBatch
     {
         var body = BodySize(record, baseOffset, baseTimestamp);
         var p = Varint.WriteInt(destination, body);
-        destination[p++] = 0; // attributes
+        destination[p++] = record.Attributes;
         p += Varint.WriteLong(destination[p..], record.Timestamp - baseTimestamp);
         p += Varint.WriteInt(destination[p..], (int)(record.Offset - baseOffset));
         p += WriteBytes(destination[p..], record.Key);

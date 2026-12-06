@@ -5,14 +5,46 @@ internal sealed record RecordHeader(string Key, byte[]? Value);
 
 /// <summary>
 /// A record to append. A null <see cref="Value"/> is a tombstone: compaction removes the key after the tombstone retention.
-/// Without a <see cref="Timestamp"/> (Unix milliseconds) the log stamps the record with its clock.
+/// Without a <see cref="Timestamp"/> (Unix milliseconds) the log stamps the record with its clock. <see cref="Attributes"/> is
+/// the record's attributes byte, which Kafka leaves unused (0); Crossdock flags its reserved exchange-log records with it
+/// (see <see cref="RecordAttributes"/>).
 /// </summary>
-internal sealed record AppendRecord(byte[]? Key, byte[]? Value, long? Timestamp = null, IReadOnlyList<RecordHeader>? Headers = null);
+internal sealed record AppendRecord(
+    byte[]? Key, byte[]? Value, long? Timestamp = null, IReadOnlyList<RecordHeader>? Headers = null, byte Attributes = RecordAttributes.None);
 
-/// <summary>A record as stored: its offset, timestamp (Unix milliseconds), key, value and headers.</summary>
-internal sealed record LogRecord(long Offset, long Timestamp, byte[]? Key, byte[]? Value, IReadOnlyList<RecordHeader> Headers)
+/// <summary>
+/// A record as stored: its offset, timestamp (Unix milliseconds), key, value and headers, its own attributes byte, and the
+/// attributes of the batch it was stored in (see <see cref="RecordBatch.PointerBatch"/>).
+/// </summary>
+internal sealed record LogRecord(
+    long Offset, long Timestamp, byte[]? Key, byte[]? Value, IReadOnlyList<RecordHeader> Headers,
+    byte Attributes = RecordAttributes.None, short BatchAttributes = 0)
 {
     public bool IsTombstone => Value is null;
+
+    /// <summary>True for a pointer record: a record of a pointer batch (batch attribute bit 15).</summary>
+    public bool IsPointer => (BatchAttributes & RecordBatch.PointerBatch) != 0;
+
+    /// <summary>True for a reserved record of an exchange log (a manifest or a routing key), which readers skip.</summary>
+    public bool IsReserved => (Attributes & RecordAttributes.Reserved) != 0;
+}
+
+/// <summary>
+/// The bits of a record's attributes byte. Kafka defines none (the byte is always 0); Crossdock uses two, only in exchange
+/// logs, to mark the reserved records a store-once delivery writes next to the message in the same batch.
+/// </summary>
+internal static class RecordAttributes
+{
+    public const byte None = 0;
+
+    /// <summary>Bit 0: the delivery manifest, listing the queues the message was routed to.</summary>
+    public const byte Manifest = 1;
+
+    /// <summary>Bit 1: the routing key the message was published with.</summary>
+    public const byte RoutingKey = 2;
+
+    /// <summary>Both reserved bits: a record with either is not a message.</summary>
+    public const byte Reserved = Manifest | RoutingKey;
 }
 
 /// <summary>The offsets given to an appended batch, and where it went.</summary>

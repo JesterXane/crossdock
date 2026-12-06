@@ -10,6 +10,9 @@ using Crossdock.Messaging.Benchmarks;
 //       writes BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.AppendLatency-report-github.md)
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- split-latency  (split command to children
 //       active, p50/p99; also writes ...SplitLatency-report-github.md)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- store-once-bytes  (bytes on disk per
+//       fanned-out message, store-once against copies; also writes ...StoreOnceBytes-report-github.md)
+//   Exchanges (MSG 3): --filter "*ExchangePublish*" "*TopicTrie*" "*FanOut*"
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
 {
@@ -20,6 +23,12 @@ if (args is ["latency"])
 if (args is ["split-latency"])
 {
     await SplitLatency.RunAsync();
+    return;
+}
+
+if (args is ["store-once-bytes"])
+{
+    await StoreOnceBytes.RunAsync();
     return;
 }
 

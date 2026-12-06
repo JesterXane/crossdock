@@ -2,6 +2,7 @@ using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Infrastructure.Keys;
 using Crossdock.Infrastructure.Normalization;
 using Crossdock.Messaging.Data.Entities;
+using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Crossdock.Messaging.Data;
 
 /// <summary>
-/// The Messaging module's database: broker metadata (topics, their log configuration, partitions and lineage). Every table is prefixed
+/// The Messaging module's database: broker metadata (topics, their log configuration, partitions and lineage; exchanges,
+/// queues and bindings). Every table is prefixed
 /// messaging_, every table is in BCNF (functional dependencies declared below, checked by the global normalization test),
 /// and no column is nullable. The segment logs are files, not tables, and are not change-logged; these tables are.
 /// </summary>
@@ -32,6 +34,18 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<Partition> Partitions => Set<Partition>();
     public DbSet<PartitionSeal> PartitionSeals => Set<PartitionSeal>();
     public DbSet<PartitionLineage> PartitionLineage => Set<PartitionLineage>();
+    public DbSet<ExchangeTypeDefinition> ExchangeTypes => Set<ExchangeTypeDefinition>();
+    public DbSet<HeaderMatchModeDefinition> HeaderMatchModes => Set<HeaderMatchModeDefinition>();
+    public DbSet<Exchange> Exchanges => Set<Exchange>();
+    public DbSet<ExchangeAlternate> ExchangeAlternates => Set<ExchangeAlternate>();
+    public DbSet<Queue> Queues => Set<Queue>();
+    public DbSet<Binding> Bindings => Set<Binding>();
+    public DbSet<BindingQueueTarget> BindingQueueTargets => Set<BindingQueueTarget>();
+    public DbSet<BindingExchangeTarget> BindingExchangeTargets => Set<BindingExchangeTarget>();
+    public DbSet<BindingRoutingKey> BindingRoutingKeys => Set<BindingRoutingKey>();
+    public DbSet<BindingHeaderMode> BindingHeaderModes => Set<BindingHeaderMode>();
+    public DbSet<BindingHeaderArg> BindingHeaderArgs => Set<BindingHeaderArg>();
+    public DbSet<BindingWeight> BindingWeights => Set<BindingWeight>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -207,6 +221,170 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasIndex(e => e.ParentId);
             b.HasQueryPath("by-child", e => e.ChildId);
             b.HasQueryPath("by-parent", e => e.ParentId);
+        });
+
+        ConfigureExchanges(modelBuilder);
+    }
+
+    /// <summary>
+    /// Exchanges, queues and bindings (MSG 3). A binding is a supertype row with exactly one destination subtype (queue or
+    /// exchange) and the rule subtypes its exchange type needs; both rules, and "no duplicate binding", are enforced by the
+    /// commands in C# because a binding's identity spans several tables (rule 6 bans triggers).
+    /// </summary>
+    private static void ConfigureExchanges(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ExchangeTypeDefinition>(b =>
+        {
+            // All-key reference table: the code is the whole row.
+            b.ToTable(Prefix + "exchange_types");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new ExchangeTypeDefinition { Code = ExchangeCodes.Direct },
+                new ExchangeTypeDefinition { Code = ExchangeCodes.Topic },
+                new ExchangeTypeDefinition { Code = ExchangeCodes.Headers },
+                new ExchangeTypeDefinition { Code = ExchangeCodes.Fanout },
+                new ExchangeTypeDefinition { Code = ExchangeCodes.ConsistentHash });
+        });
+
+        modelBuilder.Entity<HeaderMatchModeDefinition>(b =>
+        {
+            b.ToTable(Prefix + "header_match_modes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new HeaderMatchModeDefinition { Code = ExchangeCodes.All },
+                new HeaderMatchModeDefinition { Code = ExchangeCodes.Any },
+                new HeaderMatchModeDefinition { Code = ExchangeCodes.AllWithX },
+                new HeaderMatchModeDefinition { Code = ExchangeCodes.AnyWithX });
+        });
+
+        modelBuilder.Entity<Exchange>(b =>
+        {
+            b.ToTable(Prefix + "exchanges");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Name).HasMaxLength(ExchangeNames.MaxExchangeLength);
+            b.HasIndex(e => e.Name).IsUnique();
+            b.HasIndex(e => e.TypeCode);
+            b.HasIndex(e => e.ExchangeTopicId).IsUnique();
+            b.HasOne<ExchangeTypeDefinition>().WithMany().HasForeignKey(e => e.TypeCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Topic>().WithOne().HasForeignKey<Exchange>(e => e.ExchangeTopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasBusinessKey(e => e.Name);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.Name, e.TypeCode, e.CreatedAt, e.ExchangeTopicId });
+            b.HasFunctionalDependency(e => e.Name, e => e.Id);
+            b.HasFunctionalDependency(e => e.ExchangeTopicId, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-name", e => e.Name);
+            b.HasQueryPath("by-topic", e => e.ExchangeTopicId);
+        });
+
+        modelBuilder.Entity<ExchangeAlternate>(b =>
+        {
+            b.ToTable(Prefix + "exchange_alternates");
+            b.HasKey(e => e.ExchangeId);
+            b.HasOne<Exchange>().WithOne().HasForeignKey<ExchangeAlternate>(e => e.ExchangeId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<Exchange>().WithMany().HasForeignKey(e => e.AlternateExchangeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.AlternateExchangeId);
+            b.HasFunctionalDependency(e => e.ExchangeId, e => e.AlternateExchangeId);
+            b.HasQueryPath("by-exchange", e => e.ExchangeId);
+            b.HasQueryPath("by-alternate", e => e.AlternateExchangeId);
+        });
+
+        modelBuilder.Entity<Queue>(b =>
+        {
+            b.ToTable(Prefix + "queues");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Name).HasMaxLength(ExchangeNames.MaxQueueLength);
+            b.HasIndex(e => e.Name).IsUnique();
+            b.HasIndex(e => e.TopicId).IsUnique();
+            b.HasOne<Topic>().WithOne().HasForeignKey<Queue>(e => e.TopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasBusinessKey(e => e.Name);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.Name, e.TopicId });
+            b.HasFunctionalDependency(e => e.Name, e => e.Id);
+            b.HasFunctionalDependency(e => e.TopicId, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-name", e => e.Name);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<Binding>(b =>
+        {
+            b.ToTable(Prefix + "bindings");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.HasOne<Exchange>().WithMany().HasForeignKey(e => e.ExchangeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.ExchangeId);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.ExchangeId, e.CreatedAt });
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-exchange", e => e.ExchangeId);
+        });
+
+        modelBuilder.Entity<BindingQueueTarget>(b =>
+        {
+            b.ToTable(Prefix + "binding_queue_targets");
+            b.HasKey(e => e.BindingId);
+            b.HasOne<Binding>().WithOne().HasForeignKey<BindingQueueTarget>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<Queue>().WithMany().HasForeignKey(e => e.QueueId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.QueueId);
+            b.HasFunctionalDependency(e => e.BindingId, e => e.QueueId);
+            b.HasQueryPath("by-binding", e => e.BindingId);
+            b.HasQueryPath("by-queue", e => e.QueueId);
+        });
+
+        modelBuilder.Entity<BindingExchangeTarget>(b =>
+        {
+            b.ToTable(Prefix + "binding_exchange_targets");
+            b.HasKey(e => e.BindingId);
+            b.HasOne<Binding>().WithOne().HasForeignKey<BindingExchangeTarget>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<Exchange>().WithMany().HasForeignKey(e => e.DestinationExchangeId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DestinationExchangeId);
+            b.HasFunctionalDependency(e => e.BindingId, e => e.DestinationExchangeId);
+            b.HasQueryPath("by-binding", e => e.BindingId);
+            b.HasQueryPath("by-destination", e => e.DestinationExchangeId);
+        });
+
+        modelBuilder.Entity<BindingRoutingKey>(b =>
+        {
+            b.ToTable(Prefix + "binding_routing_keys");
+            b.HasKey(e => e.BindingId);
+            b.Property(e => e.Pattern).HasMaxLength(ExchangeNames.MaxRoutingKeyBytes);
+            b.HasOne<Binding>().WithOne().HasForeignKey<BindingRoutingKey>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.BindingId, e => e.Pattern);
+            b.HasQueryPath("by-binding", e => e.BindingId);
+        });
+
+        modelBuilder.Entity<BindingHeaderMode>(b =>
+        {
+            b.ToTable(Prefix + "binding_header_modes");
+            b.HasKey(e => e.BindingId);
+            b.HasOne<Binding>().WithOne().HasForeignKey<BindingHeaderMode>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<HeaderMatchModeDefinition>().WithMany().HasForeignKey(e => e.ModeCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.ModeCode);
+            b.HasFunctionalDependency(e => e.BindingId, e => e.ModeCode);
+            b.HasQueryPath("by-binding", e => e.BindingId);
+        });
+
+        modelBuilder.Entity<BindingHeaderArg>(b =>
+        {
+            b.ToTable(Prefix + "binding_header_args");
+            b.HasKey(e => new { e.BindingId, e.Name });
+            b.HasOne<BindingHeaderMode>().WithMany().HasForeignKey(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => new { e.BindingId, e.Name }, e => e.Value);
+            b.HasQueryPath("by-binding", e => e.BindingId);
+        });
+
+        modelBuilder.Entity<BindingWeight>(b =>
+        {
+            b.ToTable(Prefix + "binding_weights", t =>
+                t.HasCheckConstraint("CK_messaging_binding_weights_Weight", $"\"Weight\" >= 1 AND \"Weight\" <= {ExchangeNames.MaxWeight}"));
+            b.HasKey(e => e.BindingId);
+            b.HasOne<Binding>().WithOne().HasForeignKey<BindingWeight>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.BindingId, e => e.Weight);
+            b.HasQueryPath("by-binding", e => e.BindingId);
         });
     }
 }

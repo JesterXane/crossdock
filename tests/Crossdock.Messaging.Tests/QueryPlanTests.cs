@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Text.RegularExpressions;
+using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -46,6 +47,57 @@ public partial class QueryPlanTests(ITestOutputHelper output)
             await commands.HandleAsync(new DeleteTopic("parted"));
         }
 
+        await AssertNoTableScansAsync(host, recorder);
+    }
+
+    [Fact]
+    public async Task Every_exchange_queue_binding_and_publish_query_searches_an_index_and_never_scans_a_table()
+    {
+        var recorder = new SqlRecorder();
+        await using var host = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder] });
+        recorder.Clear(); // ignore the migration's statements
+
+        await using (var scope = host.Scope("test:user"))
+        {
+            var commands = scope.Get<ExchangeCommands>();
+            var registry = scope.Get<ExchangeRegistry>();
+            await commands.HandleAsync(new DeclareExchange("alt", ExchangeType.Fanout));
+            await commands.HandleAsync(new DeclareExchange("main", ExchangeType.Topic, "alt"));
+            await commands.HandleAsync(new DeclareExchange("main", ExchangeType.Topic, "alt"));
+            await commands.HandleAsync(new DeclareExchange("hdr", ExchangeType.Headers));
+            await commands.HandleAsync(new DeclareExchange("hash", ExchangeType.ConsistentHash));
+            await commands.HandleAsync(new DeclareQueue("q1"));
+            await commands.HandleAsync(new DeclareQueue("q1"));
+            await commands.HandleAsync(new DeclareQueue("q2"));
+            await commands.HandleAsync(new Bind("main", new BindingDestination.ToQueue("q1"), new BindingRule.RoutingKey("a.#")));
+            await commands.HandleAsync(new Bind("main", new BindingDestination.ToExchange("hdr"), new BindingRule.RoutingKey("b.*")));
+            await commands.HandleAsync(new Bind("hdr", new BindingDestination.ToQueue("q2"), new BindingRule.Headers(HeaderMatchMode.Any, new Dictionary<string, string> { ["x"] = "1" })));
+            await commands.HandleAsync(new Bind("hdr", new BindingDestination.ToExchange("main"), new BindingRule.Headers(HeaderMatchMode.All, new Dictionary<string, string>())));
+            await commands.HandleAsync(new Bind("alt", new BindingDestination.ToQueue("q2"), new BindingRule.Fanout()));
+            await commands.HandleAsync(new Bind("hash", new BindingDestination.ToQueue("q1"), new BindingRule.Weight(3)));
+            await commands.HandleAsync(new PublishToExchange("main", "a.b", new AppendRecord(null, [1])));
+            await commands.HandleAsync(new PublishToExchange("main", "b.c", new AppendRecord(null, [1], Headers: [new RecordHeader("x", [(byte)'1'])])));
+            await commands.HandleAsync(new PublishToExchange("main", "zzz", new AppendRecord(null, [1])));
+            await commands.HandleAsync(new PublishToExchange("", "q1", new AppendRecord(null, [1])));
+            await commands.HandleAsync(new Unbind("main", new BindingDestination.ToQueue("q1"), new BindingRule.RoutingKey("a.#")));
+            await registry.TopicNamesWithPrefixAsync(ExchangeNames.ExchangeTopicPrefix);
+            await registry.TopicNamesWithPrefixAsync(ExchangeNames.QueueTopicPrefix);
+            var topic = await host.TopicAsync("__queue.q1");
+            await registry.FindQueueByTopicAsync(topic.Id);
+            await registry.FindExchangeByTopicAsync(topic.Id);
+            await registry.TopicOfPartitionAsync(topic.Layout.Active[0].Id);
+            await registry.ExchangesWithAlternateAsync(Guid.NewGuid());
+            await commands.HandleAsync(new DeleteExchange("alt"));
+            await commands.HandleAsync(new DeleteExchange("main"));
+            await commands.HandleAsync(new DeleteQueue("q2"));
+        }
+
+        await host.Get<ExchangeBroker>().DeleteDrainedExchangeLogsAsync();
+        await AssertNoTableScansAsync(host, recorder);
+    }
+
+    private async Task AssertNoTableScansAsync(MessagingTestHost host, SqlRecorder recorder)
+    {
         var statements = recorder.Statements.ToList();
         Assert.NotEmpty(statements);
 

@@ -115,7 +115,7 @@ Linear has no "branch pushed" trigger, so In Progress is set by the agent. Linea
 - Merge method: **squash merge only**.
 - Order at the end of a ticket:
   1. On the branch, commit the proof-of-done document and any changes to the `docs/wiki/` pages.
-  2. Push and open the PR. Attach the proof's GitHub link to the issue, and create the Linear proof document.
+  2. Push and open the PR. Attach the proof's GitHub link to the issue, and create the Linear proof document. The agent finishes all of step 2, including the Linear proof document and attachments, before telling the user the PR is ready to merge.
   3. The user merges. The post-merge workflow then publishes the wiki, adds the Merged section to the Linear proof document, re-uploads the proof file, comments on the ticket, and moves it to Done.
 
 ### Proof of done (required at the end of every ticket)

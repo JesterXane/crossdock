@@ -1,8 +1,8 @@
 # Messaging Storage Format
 
-_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
+_Last updated: 2026-12-06, after JAM-158 (MSG 3)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2. The engine is internal to the module. All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, and how MSG 3 exchanges store each message once and point to it from queues. The engine is internal to the module. All integers are big-endian unless noted.
 
 ## Directory layout
 
@@ -33,6 +33,7 @@ Kafka style: each segment is named by its base offset (the offset of its first r
 | `.clean-shutdown` | Exists only after a clean close. Deleted as soon as the log opens. |
 | `.lock` | Held open (no sharing) while a process has the log open, so two processes cannot open it. |
 | `cleaner-offset-checkpoint` | Where the next compaction's dirty section starts: 8-byte offset + CRC32C of it. |
+| `delivered-offset-checkpoint` | Exchange log partitions only: every delivery below this offset has all its queue pointers. 8-byte offset + 4-byte CRC32C of it (12 bytes; written to a temporary file, fsynced, then renamed). |
 | `*.cleaned`, `*.swap`, `*.deleted` | Compaction or deletion in progress. Finished or undone when the log opens. |
 
 The last segment is the **active** one: it receives appends. All others are **closed** and never change, except when compaction replaces them or retention deletes them.
@@ -48,7 +49,7 @@ The batch layout is Kafka's RecordBatch v2, byte for byte, so a later Kafka-prot
 | 12 | 4 | partitionLeaderEpoch | −1 (no replication yet) |
 | 16 | 1 | magic | 2 |
 | 17 | 4 | crc | CRC32C (Castagnoli) of bytes 21 to the end of the batch |
-| 21 | 2 | attributes | 0: no compression, create time, not transactional, not a control batch |
+| 21 | 2 | attributes | 0: no compression, create time, not transactional, not a control batch. Bit 15 (0x8000) marks a **pointer batch** (MSG 3, below); Kafka does not use that bit. |
 | 23 | 4 | lastOffsetDelta | last record's offset − baseOffset |
 | 27 | 8 | baseTimestamp | first record's timestamp (Unix ms) |
 | 35 | 8 | maxTimestamp | largest record timestamp |
@@ -63,7 +64,7 @@ Each record (varints are zigzag-encoded, 7 bits per byte, as in Kafka and Protoc
 | Field | Type |
 | -- | -- |
 | length | varint: bytes of the rest of the record |
-| attributes | int8, 0 |
+| attributes | int8: 0 for a message. MSG 3 sets bit 0 for a **manifest** record and bit 1 for a **routing-key** record in an exchange log (below). |
 | timestampDelta | varlong: timestamp − baseTimestamp (may be negative) |
 | offsetDelta | varint: offset − baseOffset |
 | keyLength, key | varint (−1 = null key), bytes |
@@ -74,6 +75,35 @@ Each record (varints are zigzag-encoded, 7 bits per byte, as in Kafka and Protoc
 CRC32C uses the CPU's CRC32C instruction (SSE4.2 or ARMv8) through `BitOperations.Crc32C`, with a software fallback, and is tested against the RFC 3720 vectors.
 
 After compaction a batch can have gaps between record offsets; `lastOffsetDelta` is then the delta of the last record that is left.
+
+## Exchange logs and pointer records (MSG 3)
+
+Each exchange stores its messages in an internal topic named `__exchange.<exchange>` (the default exchange: `__exchange.`), partitioned by the xxHash64 of the routing key. Each queue is an internal topic named `__queue.<queue>`. User topic commands refuse names that start with `__`. Every byte format below is written and read by Crossdock's own code; no Kafka, Confluent or other format library is used.
+
+**Delivery batch.** A publish appends one batch to the exchange log, with three records at consecutive offsets. The append is the commit point: once it is in the log, the delivery will complete, even after a crash.
+
+| Offset | Record attributes | Key | Value |
+| -- | -- | -- | -- |
+| n | 0 | the message's key | the message's value; the message's headers and timestamp are the record's |
+| n + 1 | 2 (routing key) | none | the routing key, UTF-8 |
+| n + 2 | 1 (manifest) | none | version byte 1, int32 count, then `count` destination queue ids, 16 bytes each (UUID in RFC 4122 byte order, big-endian) |
+
+Readers of an exchange log skip records whose attributes have bit 0 or 1 set (the reserved records).
+
+**Pointer record.** After the commit, each destination queue gets one record in its own batch, whose batch attributes have bit 15 set (pointer batch):
+
+| Field | Value |
+| -- | -- |
+| key | the message's key (so the queue partitions by it, like any topic) |
+| timestamp | the message's timestamp |
+| headers | none |
+| value | 25 bytes: version byte 1, the exchange log partition id (16 bytes, RFC 4122 byte order), the message's offset in that partition (int64) |
+
+With one record per batch, a pointer batch is 101 bytes with an 8-byte key. A queue reader resolves each pointer by reading the exchange log at that offset (and the routing key at offset + 1), so a consumer receives the original message and never the pointer. A record written to a queue's topic directly (not through an exchange) is read as it is.
+
+**Recovery (roll forward).** Deliveries to one exchange log partition are serialized, so after a crash only its last delivery batch can be missing pointers. When the broker starts, for each exchange log partition it reads the last delivery batch at or after the `delivered-offset-checkpoint`, decodes the manifest and checks each destination queue's partitions (newest segment first) for a pointer to that offset; it writes the missing ones and then the checkpoint. A delivery whose queue was deleted since is skipped for that queue. A missing or damaged checkpoint (bad CRC32C) means "check the last batch anyway".
+
+**Retention hold.** An exchange log's `retention.ms` is the maximum, so time retention never deletes it. Its hold is, per partition, the lowest exchange offset still referenced by any retained pointer in any queue (tracked per queue segment, scanned incrementally), and never above the delivered frontier. The cleaner deletes a closed exchange log segment only when its next offset is at or below the hold. A queue's own retention and deletion therefore decide when the messages go.
 
 ## Index files
 

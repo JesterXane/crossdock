@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 188 messaging tests (`Crossdock.Messaging.Tests`), 10 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The auto-scaler tests run on a fake clock. The whole project runs in about 15 seconds. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 268 messaging tests (`Crossdock.Messaging.Tests`), 16 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 34 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The auto-scaler and retention-hold tests run on a fake clock. The messaging tests take about 30 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -118,6 +118,8 @@ dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --f
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- latency
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*PublishBenchmarks*"
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- split-latency
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*ExchangePublish*" "*TopicTrie*" "*FanOut*"
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- store-once-bytes
 ```
 
 Since MSG 2 the project also times the broker: publish throughput (100,000 records of an 8-byte key and a 100-byte value, published 100 at a time into a fresh topic of 1, 8 or 16 partitions, keyed and keyless; the module runs as the app runs it, with a temporary SQLite file) and split latency (300 two-way splits timed from the `SplitPartition` command to its return, when the children are active, with no traffic and with a producer publishing the whole time). The split latency mode writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md`. The publish run takes about 20 seconds, the split latency run about 30.
@@ -150,6 +152,31 @@ MSG 2, one run on the same laptop (2026-12-06; short runs of 3 iterations, so th
 | No traffic | 17.0 ms | 24.6 ms | 221 ms |
 | Producer publishing throughout (59,000 records during the 300 splits) | 55.3 ms | 486 ms | 571 ms |
 
+MSG 3 adds the exchanges: routing throughput per exchange type (1,000 messages of an 8-byte key and a 100-byte value through an exchange with 100 bindings, one matching each message; fanout has one binding; the full path of routing, the store-once append and the pointer), a topic-exchange lookup through the trie against a naive scan of 10,000 binding patterns, and fan-out cost (200 messages of 1 KiB to 1, 5 or 20 queues, stored once against one copy per queue). The `store-once-bytes` mode prints the bytes written per message, store once against copies, for 100 B, 1 KiB and 10 KiB values and 1, 5 or 20 queues, and writes `BenchmarkDotNet.Artifacts/results/StoreOnceBytes-report-github.md`. One run on the same laptop (2026-12-06, short runs):
+
+| Publish 1,000 messages through an exchange | direct | topic | headers | fanout | consistent-hash |
+| -- | --: | --: | --: | --: | --: |
+| Time | 2.08 ms | 2.02 ms | 5.78 ms | 1.70 ms | 1.90 ms |
+| Messages/s | 481,000 | 495,000 | 173,000 | 590,000 | 526,000 |
+
+| Topic exchange, 10,000 bindings | Time per lookup | Allocated |
+| -- | --: | --: |
+| Naive scan of every pattern | 674 µs | 3.2 MB |
+| Trie | 0.39 µs | 1 KB |
+
+| Fan-out of 200 messages of 1 KiB | 1 queue | 5 queues | 20 queues |
+| -- | --: | --: | --: |
+| One copy per queue | 367 µs | 1,648 µs | 3,996 µs |
+| Store once (message + pointers) | 550 µs | 1,113 µs | 3,140 µs |
+
+| Bytes written per message (1 KiB value) | 1 queue | 5 queues | 20 queues |
+| -- | --: | --: | --: |
+| Store once (exchange log + 101-byte pointer batches) | 1,252 | 1,722 | 3,477 |
+| One copy per queue | 1,102 | 5,510 | 22,040 |
+| Saved | −14% | 69% | 84% |
+
+Store once costs more than a copy for a single queue (the routing-key and manifest records and the pointer), already saves at 2 queues for 1 KiB messages (1,353 bytes against 2,204, from the same numbers), and saves 79% at 5 queues and 94% at 20 for 10 KiB messages.
+
 ### Messaging demo
 
 `demos/Crossdock.Messaging.Demo` shows the storage engine at work, narrated step by step in color:
@@ -162,7 +189,14 @@ MSG 2, one run on the same laptop (2026-12-06; short runs of 3 iterations, so th
 - **per-key-order:** 100,000 messages over 1,000 keys and 8 partitions, read back with the topic reader and checked per key.
 - **autoscale:** the partition auto-scaler with its default settings, on a simulated clock (each step publishes one second of traffic, moves the clock 1 s and runs one evaluation; about 20 simulated minutes in under a minute). Every decision is printed from the decision log with the measured rates, the limits and the reason: a split at the load-weighted median after 60 s over 1,000 msg/s (against the middle of the range), a re-split blocked by the 5-minute cooldown and done once it ends, a split declined for a hot key at 25% or more of the samples, a 4-way split at 4x the limit next to a topic with auto-scaling off under the same load (no decisions, no change), and quiet neighbours merged after 10 minutes under 25%.
 
-`partitions` runs the five MSG 2 scenarios; `all` (the default) runs all seven.
+- **exchange-types** (MSG 3): one exchange of each type (direct, topic, headers, fanout, consistent-hash) with its queues and bindings, then a table of messages, their routing keys or headers, and the queues each reached (including `*` and `#` cases and unmatched messages), then 4,000 keys through the consistent-hash exchange with weights 100 : 100 : 200 and the shares each queue got.
+- **runtime-binding:** a producer publishes to a topic exchange while a second queue is bound mid-stream, with no restart; every message published after the bind returned reaches the new queue.
+- **store-once:** 1,000 messages of 1 KiB fanned out to 5 queues: the three records of one delivery in the exchange log, a 25-byte pointer in a queue decoded byte by byte, and the bytes written against copying each message into 5 topics.
+- **replay:** a queue read, replayed from offset 0 by a new reader, and replayed again after a restart: the same messages at the same offsets.
+- **unroutable:** a message no binding matches (a typed `Unroutable` error, nothing stored), the same caught by an alternate exchange, and the default exchange delivering by queue name.
+- **exchange-tree:** a topic exchange feeding a fanout and a direct exchange, messages flowing down the tree, a queue reached by two paths getting a message once, and a bind that would close a cycle refused.
+
+`partitions` runs the five MSG 2 scenarios, `exchanges` the six MSG 3 scenarios; `all` (the default) runs all thirteen.
 
 ```
 dotnet run --project demos/Crossdock.Messaging.Demo -- all
@@ -170,9 +204,11 @@ dotnet run --project demos/Crossdock.Messaging.Demo -- crash-recovery --pace 0.5
 dotnet run --project demos/Crossdock.Messaging.Demo -- compaction --no-color
 dotnet run --project demos/Crossdock.Messaging.Demo -- partitions
 dotnet run --project demos/Crossdock.Messaging.Demo -- live-split --pace 0
+dotnet run --project demos/Crossdock.Messaging.Demo -- exchanges
+dotnet run --project demos/Crossdock.Messaging.Demo -- store-once
 ```
 
-`--pace` scales the pauses between steps (0 for none). Logs and the demo's SQLite file go to temporary folders and are deleted afterwards. The demo takes about three minutes at the default pace. In color, the partition view is redrawn in place; with `--no-color` each view is printed once, when it is final. The hash-range and per-key-order scenarios print the same numbers on every run, and the autoscale scenario the same times and rates (its split points and sampled shares vary a little, since the key samples are random); the live ones depend on timing (how many messages flow), but their checks do not.
+`--pace` scales the pauses between steps (0 for none). Logs and the demo's SQLite file go to temporary folders and are deleted afterwards. The demo takes about four minutes at the default pace. In color, the partition view is redrawn in place; with `--no-color` each view is printed once, when it is final. The hash-range and per-key-order scenarios print the same numbers on every run, and the autoscale scenario the same times and rates (its split points and sampled shares vary a little, since the key samples are random); the live ones depend on timing (how many messages flow), but their checks do not.
 
 ### Visual demos (terminal recordings)
 
@@ -201,6 +237,19 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/per-key-order --title "Crossdock MSG 2: per-key order" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- per-key-order"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-157/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-157/benchmarks --title "Crossdock MSG 2: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.PublishBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md
+```
+
+The JAM-158 media were made the same way, after `dotnet build` and the MSG 3 benchmark runs above:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/exchange-types --title "Crossdock MSG 3: the five exchange types" --cols 120 --rows 48 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- exchange-types"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/runtime-binding --title "Crossdock MSG 3: binding a queue at runtime" --cols 120 --rows 30 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- runtime-binding"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/store-once --title "Crossdock MSG 3: store once, fan out by pointer" --cols 120 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- store-once"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/replay --title "Crossdock MSG 3: replay a queue" --cols 120 --rows 44 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- replay"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/unroutable --title "Crossdock MSG 3: unroutable messages" --cols 150 --rows 30 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- unroutable"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/exchange-tree --title "Crossdock MSG 3: exchange-to-exchange routing" --cols 120 --rows 32 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- exchange-tree"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-158/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-158/benchmarks --title "Crossdock MSG 3: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.ExchangePublishBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.TopicTrieBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.FanOutBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/StoreOnceBytes-report-github.md
 ```
 
 ## Repository automation
