@@ -6,14 +6,17 @@ using System.Text;
 namespace Crossdock.TermRecord.Recording;
 
 /// <summary>
-/// Captures through a Linux pseudo-terminal (glibc). The command runs in its own session with the pty as its controlling
-/// terminal, standard input, output and error; this tool reads the master side.
+/// Captures through a Linux pseudo-terminal (glibc). The command runs in its own session with the pty as its standard
+/// input, output and error; this tool reads the master side.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The pty comes from posix_openpt, grantpt and unlockpt, and gets the recording's size (TIOCSWINSZ). The command starts
-/// with posix_spawnp: POSIX_SPAWN_SETSID makes it a session leader, and its first file action opens the pty's terminal
-/// side as descriptor 0, which makes that terminal the session's controlling terminal; descriptors 1 and 2 are copies.
+/// with posix_spawnp: POSIX_SPAWN_SETSID puts it in a session of its own, and its first file action opens the pty's
+/// terminal side as descriptor 0 (O_NOCTTY); descriptors 1 and 2 are copies. The pty is deliberately not the session's
+/// controlling terminal: when a session leader with a controlling terminal exits, the kernel hangs up or signals that
+/// terminal, and on Linux CI the command's last output was lost at that moment. Without one, the command's exit is
+/// only a close of its descriptors. (A program that opens /dev/tty gets ENXIO.)
 /// Signal dispositions are reset to their defaults and the signal mask is cleared, so the command does not inherit the
 /// .NET runtime's settings. The master is close-on-exec, so the command does not hold it.
 /// </para>
@@ -147,7 +150,7 @@ internal sealed partial class UnixPseudoTerminal : CapturedProcess
             Check(posix_spawnattr_init(attributes), "posix_spawnattr_init");
             try
             {
-                Check(posix_spawn_file_actions_addopen(actions, 0, terminalPath, ORdWr, 0), "posix_spawn_file_actions_addopen");
+                Check(posix_spawn_file_actions_addopen(actions, 0, terminalPath, ORdWr | ONoCtty, 0), "posix_spawn_file_actions_addopen");
                 Check(posix_spawn_file_actions_adddup2(actions, 0, 1), "posix_spawn_file_actions_adddup2");
                 Check(posix_spawn_file_actions_adddup2(actions, 0, 2), "posix_spawn_file_actions_adddup2");
                 Check(posix_spawn_file_actions_addchdir_np(actions, launch.WorkingDirectory), "posix_spawn_file_actions_addchdir_np");

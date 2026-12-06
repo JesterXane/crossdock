@@ -97,6 +97,23 @@ public class PseudoTerminalTests
     }
 
     [Fact]
+    public async Task On_linux_every_byte_a_command_writes_just_before_it_exits_is_recorded()
+    {
+        if (!OperatingSystem.IsLinux())
+            return; // The pty path; Windows' pseudoconsole is covered by the tests above.
+
+        // printf writes "one\ntwo\n" at once; the terminal's output processing turns each "\n" into its own CR LF write,
+        // and the command exits right after the last one (the case Linux CI lost).
+        var (_, screen, events) = await RecordWithEvents(CaptureMode.PseudoTerminal, "printf \"one\\ntwo\\n\"", "tty");
+        var output = string.Concat(events.Select(e => e.Text));
+        var description = Describe(screen, events);
+
+        Assert.True(output.Contains("one\r\ntwo\r\n", StringComparison.Ordinal), description);
+        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(output, @"/dev/pts/\d+\r\n"), description);
+        Assert.True(screen.PlainText.Split('\n').Last(l => l.Length > 0) == "$", description);
+    }
+
+    [Fact]
     public async Task Colors_a_program_writes_to_the_terminal_are_recorded()
     {
         if (!CapturedProcess.PseudoTerminalSupported)
