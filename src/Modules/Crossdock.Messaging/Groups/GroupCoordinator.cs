@@ -21,9 +21,9 @@ namespace Crossdock.Messaging.Groups;
 /// </summary>
 internal sealed partial class GroupCoordinator(
     MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, IRetryJitter jitter, DeadLetterQueues deadLetters,
-    DeadLetterAuditSink audit, TimeProvider time, ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
+    DeadLetterAuditSink audit, TimeProvider time, RequestReply.RequestReplyBroker requests, ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
 {
-    private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time, topics);
+    private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time, topics, requests);
 
     private readonly ConcurrentDictionary<Guid, GroupRuntime> _groups = new();
     private readonly ConcurrentDictionary<Guid, IReadOnlyList<Guid>> _readers = new();

@@ -249,7 +249,7 @@ public sealed class ReplayAuditTests : IAsyncLifetime
 
         Assert.Throws<Storage.LogCorruptionException>(() => ReplayMarkers.DecodeRewind(rewind.Key, ReplayMarkers.Encode(rewind)[..^1]));
         var badType = OffsetRecord.EncodeKey(rewind.Key);
-        badType[1] = 5;
+        badType[1] = 6; // types 1 to 5 exist (5: an inbox read position, MSG 8)
         Assert.Throws<Storage.LogCorruptionException>(() => OffsetRecord.DecodeKey(badType));
     }
 }

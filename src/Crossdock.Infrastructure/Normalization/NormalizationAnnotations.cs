@@ -23,6 +23,7 @@ public static class NormalizationAnnotations
     public const string BusinessKeyPrefix = Prefix + "BusinessKey:";
     public const string NullableReason = Prefix + "NullableReason";
     public const string AtomicReason = Prefix + "AtomicReason";
+    public const string CopyReason = Prefix + "CopyReason";
 
     private const char Separator = ',';
 
@@ -87,6 +88,17 @@ public static class NormalizationAnnotations
         return builder;
     }
 
+    /// <summary>
+    /// The written reason a column holds a copy of a fact stored in another table (for example so one unique index can cover
+    /// it). Application code keeps the copy equal to its source; the reason says which source and why.
+    /// </summary>
+    public static PropertyBuilder<TProperty> IsCopiedBecause<TProperty>(this PropertyBuilder<TProperty> builder, string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        builder.HasAnnotation(CopyReason, reason);
+        return builder;
+    }
+
     public static IReadOnlyList<FunctionalDependency> GetFunctionalDependencies(this IReadOnlyEntityType entityType) =>
         entityType.GetAnnotations()
             .Where(a => a.Name.StartsWith(FunctionalDependencyPrefix, StringComparison.Ordinal))
@@ -108,6 +120,8 @@ public static class NormalizationAnnotations
     public static string? GetNullableReason(this IReadOnlyProperty property) => property.FindAnnotation(NullableReason)?.Value as string;
 
     public static string? GetAtomicReason(this IReadOnlyProperty property) => property.FindAnnotation(AtomicReason)?.Value as string;
+
+    public static string? GetCopyReason(this IReadOnlyProperty property) => property.FindAnnotation(CopyReason)?.Value as string;
 
     private static string Join(IEnumerable<string> names) => string.Join(Separator, names);
 

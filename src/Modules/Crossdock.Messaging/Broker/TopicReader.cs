@@ -39,6 +39,16 @@ internal sealed class TopicReader(TopicLog topic, HashRange range)
     public IReadOnlySet<Guid> Finished => _finished;
 
     /// <summary>
+    /// Sets the next offset to read in a partition, for a reader that stored where it got to (a reply inbox's read position,
+    /// MSG 8). Records below it are not returned; an offset below the partition's first retained one reads from that one.
+    /// </summary>
+    public void Seek(Guid partitionId, long offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        _positions[partitionId] = offset;
+    }
+
+    /// <summary>
     /// Reads up to about <paramref name="maxRecords"/> records (whole batches, so a little more is possible). Returns an
     /// empty list when nothing new is available.
     /// </summary>
@@ -85,6 +95,7 @@ internal sealed class TopicReader(TopicLog topic, HashRange range)
         try
         {
             var position = _positions.TryGetValue(partition.Id, out var p) ? p : log.LogStartOffset;
+            var from = position;
             var end = seal?.EndOffset ?? log.LogEndOffset;
             while (position < end && output.Count < maxRecords)
             {
@@ -105,7 +116,7 @@ internal sealed class TopicReader(TopicLog topic, HashRange range)
                 {
                     if (record.Offset >= end)
                         break;
-                    if (record.IsReserved)
+                    if (record.Offset < from || record.IsReserved)
                         continue; // a store-once manifest or routing key in an exchange log: not a message
                     if (whole || (record.Key is { } key ? range.Contains(KeyHash.Of(key)) : ownsKeyless))
                         output.Add(new TopicRecord(partition.Id, record));

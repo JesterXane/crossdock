@@ -24,6 +24,64 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
 
     public override string TablePrefix => Prefix;
 
+    /// <summary>Saves, after <see cref="CheckLateReplyCopies"/>.</summary>
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        var (copies, parents) = LateReplyPairs();
+        List<Guid> copyIds = [.. copies.Keys], parentIds = [.. parents.Keys];
+        CheckLateReplyCopies(copies, parents,
+            copyIds.Count == 0 ? [] : [.. LateReplies.AsNoTracking().Where(r => copyIds.Contains(r.Id))],
+            parentIds.Count == 0 ? [] : [.. UnstoredLateReplies.AsNoTracking().Where(u => parentIds.Contains(u.LateReplyId))]);
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    /// <summary>Saves, after <see cref="CheckLateReplyCopies"/>.</summary>
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        var (copies, parents) = LateReplyPairs();
+        List<Guid> copyIds = [.. copies.Keys], parentIds = [.. parents.Keys];
+        var storedParents = copyIds.Count == 0 ? [] : await LateReplies.AsNoTracking().Where(r => copyIds.Contains(r.Id)).ToListAsync(cancellationToken);
+        var storedCopies = parentIds.Count == 0 ? [] : await UnstoredLateReplies.AsNoTracking().Where(u => parentIds.Contains(u.LateReplyId)).ToListAsync(cancellationToken);
+        CheckLateReplyCopies(copies, parents, storedParents, storedCopies);
+        return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>The unstored late replies and the late replies this save adds or changes, by late reply id.</summary>
+    private (Dictionary<Guid, UnstoredLateReply> Copies, Dictionary<Guid, LateReply> Parents) LateReplyPairs()
+    {
+        ChangeTracker.DetectChanges();
+        var copies = ChangeTracker.Entries<UnstoredLateReply>().Where(e => e.State is EntityState.Added or EntityState.Modified).ToDictionary(e => e.Entity.LateReplyId, e => e.Entity);
+        var parents = ChangeTracker.Entries<LateReply>().Where(e => e.State is EntityState.Added or EntityState.Modified).ToDictionary(e => e.Entity.Id, e => e.Entity);
+        return (copies, parents);
+    }
+
+    /// <summary>
+    /// The consistency check of messaging_unstored_late_replies, in application code (rule 6): its CorrelationId and
+    /// ReasonCode are copies of its messaging_late_replies row's, and a save that would make them differ is refused.
+    /// <paramref name="storedParents"/> and <paramref name="storedCopies"/> are the saved rows of the other side.
+    /// </summary>
+    internal static void CheckLateReplyCopies(
+        IReadOnlyDictionary<Guid, UnstoredLateReply> copies, IReadOnlyDictionary<Guid, LateReply> parents,
+        IReadOnlyList<LateReply> storedParents, IReadOnlyList<UnstoredLateReply> storedCopies)
+    {
+        var allParents = storedParents.ToDictionary(p => p.Id);
+        foreach (var (id, parent) in parents)
+            allParents[id] = parent;
+        var allCopies = storedCopies.ToDictionary(c => c.LateReplyId);
+        foreach (var (id, copy) in copies)
+            allCopies[id] = copy;
+        foreach (var id in copies.Keys.Concat(parents.Keys).Distinct())
+        {
+            if (allCopies.TryGetValue(id, out var copy) && allParents.TryGetValue(id, out var parent)
+                && (copy.CorrelationId != parent.CorrelationId || !string.Equals(copy.ReasonCode, parent.ReasonCode, StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException(
+                    $"Unstored late reply {id} copies correlation id {copy.CorrelationId} and reason {copy.ReasonCode}, but its late reply has "
+                    + $"{parent.CorrelationId} and {parent.ReasonCode}: the copies must equal it.");
+            }
+        }
+    }
+
     public DbSet<CleanupPolicyDefinition> CleanupPolicies => Set<CleanupPolicyDefinition>();
     public DbSet<FsyncPolicyDefinition> FsyncPolicies => Set<FsyncPolicyDefinition>();
     public DbSet<Topic> Topics => Set<Topic>();
@@ -95,6 +153,16 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<ScheduleAction> ScheduleActions => Set<ScheduleAction>();
     public DbSet<ScheduledMessage> ScheduledMessages => Set<ScheduledMessage>();
     public DbSet<ScheduleReleaseFailure> ScheduleReleaseFailures => Set<ScheduleReleaseFailure>();
+    public DbSet<ReplyInboxRow> ReplyInboxes => Set<ReplyInboxRow>();
+    public DbSet<RequestEndCode> RequestEndCodes => Set<RequestEndCode>();
+    public DbSet<RequestTargetKind> RequestTargetKinds => Set<RequestTargetKind>();
+    public DbSet<RequestEnd> RequestEnds => Set<RequestEnd>();
+    public DbSet<LateReplyReason> LateReplyReasons => Set<LateReplyReason>();
+    public DbSet<LateReply> LateReplies => Set<LateReply>();
+    public DbSet<LateReplyResponder> LateReplyResponders => Set<LateReplyResponder>();
+    public DbSet<LateReplyPosition> LateReplyPositions => Set<LateReplyPosition>();
+    public DbSet<UnstoredLateReply> UnstoredLateReplies => Set<UnstoredLateReply>();
+    public DbSet<CancelledRequestSkip> CancelledRequestSkips => Set<CancelledRequestSkip>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -277,6 +345,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
         ConfigureExchanges(modelBuilder);
         ConfigureGroups(modelBuilder);
         ConfigureScheduling(modelBuilder);
+        ConfigureRequestReply(modelBuilder);
     }
 
     /// <summary>
@@ -1089,6 +1158,162 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasOne<ScheduleAction>().WithOne().HasForeignKey<ScheduleReleaseFailure>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
             b.HasFunctionalDependency(e => e.ActionId, e => e.Reason);
             b.HasQueryPath("by-action", e => e.ActionId);
+        });
+    }
+
+    /// <summary>
+    /// Request/reply (MSG 8): the requester instances' reply inboxes, and the audit of the exceptions only: requests that timed
+    /// out or were cancelled, replies that reached no caller, and cancelled requests a consumer group skipped.
+    /// </summary>
+    private static void ConfigureRequestReply(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ReplyInboxRow>(b =>
+        {
+            b.ToTable(Prefix + "reply_inboxes");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.InstanceId).HasMaxLength(RequestReply.RequestReplyOptions.MaxInstanceIdLength);
+            b.HasOne<Topic>().WithOne().HasForeignKey<ReplyInboxRow>(e => e.TopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.TopicId).IsUnique();
+            b.HasIndex(e => e.InstanceId).IsUnique();
+            b.HasBusinessKey(e => e.InstanceId);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.TopicId, e.InstanceId, e.CreatedAt });
+            b.HasFunctionalDependency(e => e.TopicId, e => e.Id);
+            b.HasFunctionalDependency(e => e.InstanceId, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+            b.HasQueryPath("by-instance", e => e.InstanceId);
+        });
+
+        modelBuilder.Entity<RequestEndCode>(b =>
+        {
+            b.ToTable(Prefix + "request_end_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new RequestEndCode { Code = RequestCodes.TimedOut, Name = "No reply arrived before the request's timeout" },
+                new RequestEndCode { Code = RequestCodes.Cancelled, Name = "The request was cancelled before a reply arrived" });
+        });
+
+        modelBuilder.Entity<RequestTargetKind>(b =>
+        {
+            b.ToTable(Prefix + "request_target_kinds");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new RequestTargetKind { Code = RequestCodes.Topic, Name = "A topic" },
+                new RequestTargetKind { Code = RequestCodes.Queue, Name = "A queue (through the default exchange)" },
+                new RequestTargetKind { Code = RequestCodes.Exchange, Name = "An exchange, routed by its bindings" });
+        });
+
+        modelBuilder.Entity<RequestEnd>(b =>
+        {
+            b.ToTable(Prefix + "request_ends", t => t.HasCheckConstraint("CK_messaging_request_ends_TimeoutMs", "\"TimeoutMs\" > 0"));
+            b.HasKey(e => e.CorrelationId);
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasOne<RequestEndCode>().WithMany().HasForeignKey(e => e.EndCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<RequestTargetKind>().WithMany().HasForeignKey(e => e.TargetKindCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.EndCode);
+            b.HasIndex(e => new { e.TargetKindCode, e.TargetId });
+            b.HasIndex(e => e.InboxId);
+            b.HasFunctionalDependency(e => e.CorrelationId, e => new { e.EndCode, e.Actor, e.At, e.InboxId, e.TargetKindCode, e.TargetId, e.TimeoutMs });
+            b.HasQueryPath("by-correlation", e => e.CorrelationId);
+            b.HasQueryPath("by-inbox", e => e.InboxId);
+            b.HasQueryPath("by-target", e => new { e.TargetKindCode, e.TargetId });
+        });
+
+        modelBuilder.Entity<LateReplyReason>(b =>
+        {
+            b.ToTable(Prefix + "late_reply_reasons");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new LateReplyReason { Code = RequestCodes.TimedOut, Name = "The reply came after its caller had timed out" },
+                new LateReplyReason { Code = RequestCodes.Cancelled, Name = "The reply came after its caller had cancelled the request" },
+                new LateReplyReason { Code = RequestCodes.Duplicate, Name = "A second reply to a request that already had one (a retried request answered twice)" },
+                new LateReplyReason { Code = RequestCodes.Unmatched, Name = "No caller waited for the reply, and none had ended within the keep window" },
+                new LateReplyReason { Code = RequestCodes.InboxExpired, Name = "The reply's inbox expired before the reply was read" });
+        });
+
+        modelBuilder.Entity<LateReply>(b =>
+        {
+            b.ToTable(Prefix + "late_replies");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasOne<LateReplyReason>().WithMany().HasForeignKey(e => e.ReasonCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.ReasonCode);
+            b.HasIndex(e => e.CorrelationId);
+            b.HasIndex(e => e.InboxId);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.CorrelationId, e.ReasonCode, e.Actor, e.At, e.InboxId });
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-correlation", e => e.CorrelationId);
+            b.HasQueryPath("by-inbox", e => e.InboxId);
+        });
+
+        modelBuilder.Entity<LateReplyResponder>(b =>
+        {
+            b.ToTable(Prefix + "late_reply_responders");
+            b.HasKey(e => e.LateReplyId);
+            b.Property(e => e.RepliedBy).HasMaxLength(256);
+            b.HasOne<LateReply>().WithOne().HasForeignKey<LateReplyResponder>(e => e.LateReplyId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.LateReplyId, e => e.RepliedBy);
+            b.HasQueryPath("by-late-reply", e => e.LateReplyId);
+        });
+
+        modelBuilder.Entity<LateReplyPosition>(b =>
+        {
+            b.ToTable(Prefix + "late_reply_positions", t => t.HasCheckConstraint("CK_messaging_late_reply_positions_InboxOffset", "\"InboxOffset\" >= 0"));
+            b.HasKey(e => e.LateReplyId);
+            b.HasOne<LateReply>().WithOne().HasForeignKey<LateReplyPosition>(e => e.LateReplyId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => new { e.InboxPartitionId, e.InboxOffset }).IsUnique();
+            b.HasBusinessKey(e => new { e.InboxPartitionId, e.InboxOffset });
+            b.HasFunctionalDependency(e => e.LateReplyId, e => new { e.InboxPartitionId, e.InboxOffset });
+            b.HasFunctionalDependency(e => new { e.InboxPartitionId, e.InboxOffset }, e => e.LateReplyId);
+            b.HasQueryPath("by-late-reply", e => e.LateReplyId);
+            b.HasQueryPath("by-inbox-position", e => new { e.InboxPartitionId, e.InboxOffset });
+        });
+
+        modelBuilder.Entity<UnstoredLateReply>(b =>
+        {
+            b.ToTable(Prefix + "unstored_late_replies");
+            b.HasKey(e => e.LateReplyId);
+            b.HasOne<LateReply>().WithOne().HasForeignKey<UnstoredLateReply>(e => e.LateReplyId).OnDelete(DeleteBehavior.Cascade);
+            b.Property(e => e.CorrelationId).IsCopiedBecause(
+                "A copy of messaging_late_replies.CorrelationId of the same LateReplyId, so one unique index covers the natural key "
+                + "(CorrelationId, ReasonCode, RepliedBy) of a reply that was never stored; MessagingDbContext refuses a save where it differs.");
+            b.Property(e => e.ReasonCode).HasMaxLength(32).IsCopiedBecause(
+                "A copy of messaging_late_replies.ReasonCode of the same LateReplyId, for the same unique index; MessagingDbContext "
+                + "refuses a save where it differs.");
+            b.Property(e => e.RepliedBy).HasMaxLength(256);
+            b.HasIndex(e => new { e.CorrelationId, e.ReasonCode, e.RepliedBy }).IsUnique();
+            b.HasBusinessKey(e => new { e.CorrelationId, e.ReasonCode, e.RepliedBy });
+            b.HasFunctionalDependency(e => e.LateReplyId, e => new { e.CorrelationId, e.ReasonCode, e.RepliedBy });
+            b.HasFunctionalDependency(e => new { e.CorrelationId, e.ReasonCode, e.RepliedBy }, e => e.LateReplyId);
+            b.HasQueryPath("by-late-reply", e => e.LateReplyId);
+            b.HasQueryPath("by-natural-key", e => new { e.CorrelationId, e.ReasonCode, e.RepliedBy });
+        });
+
+        modelBuilder.Entity<CancelledRequestSkip>(b =>
+        {
+            b.ToTable(Prefix + "cancelled_request_skips", t => t.HasCheckConstraint("CK_messaging_cancelled_request_skips_Offset", "\"Offset\" >= 0"));
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasIndex(e => new { e.GroupId, e.PartitionId, e.Offset }).IsUnique();
+            b.HasIndex(e => e.CorrelationId);
+            b.HasBusinessKey(e => new { e.GroupId, e.PartitionId, e.Offset });
+            b.HasFunctionalDependency(e => e.Id, e => new { e.CorrelationId, e.GroupId, e.PartitionId, e.Offset, e.Actor, e.At });
+            b.HasFunctionalDependency(e => new { e.GroupId, e.PartitionId, e.Offset }, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-position", e => new { e.GroupId, e.PartitionId, e.Offset });
+            b.HasQueryPath("by-correlation", e => e.CorrelationId);
+            b.HasQueryPath("by-group", e => e.GroupId);
         });
     }
 }

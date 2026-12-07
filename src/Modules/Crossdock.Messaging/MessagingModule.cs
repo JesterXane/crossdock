@@ -10,6 +10,7 @@ using Crossdock.Messaging.Groups.Offsets;
 using Crossdock.Messaging.Groups.Replay;
 using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Groups.Shadows;
+using Crossdock.Messaging.RequestReply;
 using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
@@ -39,12 +40,22 @@ public static class MessagingModule
     /// <summary>MSG 7: how many partitions the delay log is created with (default 1). Fixed once the log exists.</summary>
     public const string DelayPartitionsKey = "Messaging:Delay:Partitions";
 
+    /// <summary>MSG 8: the most a request's timeout may be ("c" format, default 00:05:00). Every request gives its own timeout.</summary>
+    public const string RpcMaxTimeoutKey = "Messaging:Rpc:MaxTimeout";
+
+    /// <summary>MSG 8: how long a reply inbox lives without a heartbeat ("c" format, default 00:00:45).</summary>
+    public const string RpcInboxSessionTimeoutKey = "Messaging:Rpc:InboxSessionTimeout";
+
+    /// <summary>MSG 8: the id of this process's default requester instance (default: generated at startup).</summary>
+    public const string RpcInstanceIdKey = "Messaging:Rpc:InstanceId";
+
     /// <summary>
     /// Registers the messaging database (topic and exchange metadata), the topic registry and commands, the broker (topics,
     /// partitions, producers and readers), the exchange broker and commands (routing, store-once delivery, queues), the log
     /// storage location, the startup migration, the exchange startup recovery, consumer groups (commands, the coordinator, the
     /// <c>__consumer_offsets</c> store and the lag signal), replay and shadows (MSG 6: rewinds, result sinks, shadow commands and
-    /// promotion), delayed and scheduled delivery (MSG 7: the delay log, its release and the scheduling commands), and three hosted services: the log cleaner (with consumed retention
+    /// promotion), delayed and scheduled delivery (MSG 7: the delay log, its release and the scheduling commands), request/reply
+    /// (MSG 8: the requester (a Contracts <c>IRequester</c>), reply inboxes, the cancel log and the responders' deliveries), and hosted services: the log cleaner (with consumed retention
     /// for queues and the exchange logs' retention hold), the partition auto-scaler and the group coordinator's maintenance.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
@@ -107,11 +118,23 @@ public static class MessagingModule
         services.AddSingleton<ScheduleAudit>();
         services.AddSingleton<MessageScheduler>();
         services.AddScoped<SchedulingCommands>();
+        services.AddSingleton(new RequestReplyOptions(
+            RequestReplyOptions.ParseDuration(configuration[RpcMaxTimeoutKey], RpcMaxTimeoutKey, RequestReplyOptions.DefaultMaxTimeout),
+            RequestReplyOptions.ParseDuration(configuration[RpcInboxSessionTimeoutKey], RpcInboxSessionTimeoutKey, RequestReplyOptions.DefaultInboxSessionTimeout),
+            string.IsNullOrWhiteSpace(configuration[RpcInstanceIdKey]) ? null : configuration[RpcInstanceIdKey]));
+        services.TryAddSingleton<IRequestReplyProbe, NoRequestReplyProbe>();
+        services.AddSingleton<RequestCancellations>();
+        services.AddSingleton<RequestReplyAudit>();
+        services.AddSingleton<RequestReplyBroker>();
+        services.AddScoped<Crossdock.Contracts.Messaging.IRequester, Requester>();
+        services.AddScoped<RequestDeliveries>();
 
         // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();
         services.AddHostedService<ExchangeStartupService>();
         services.AddHostedService<SchedulerStartupService>();
+        services.AddHostedService<RequestReplyStartupService>();
+        services.AddHostedService<RequestReplyMaintenanceService>();
         services.AddHostedService(sp => sp.GetRequiredService<LogCleanerService>());
         services.AddHostedService<AutoscalerService>();
         services.AddHostedService<GroupCoordinatorService>();

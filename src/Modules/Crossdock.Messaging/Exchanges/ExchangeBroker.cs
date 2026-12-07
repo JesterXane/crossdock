@@ -556,7 +556,8 @@ internal sealed partial class ExchangeBroker(
 
     /// <summary>
     /// MSG 7: a message's pointer in a queue. In a queue with lanes it carries the message's lane (high or low; normal is
-    /// the default and is left out); a queue without lanes ignores the lane.
+    /// the default and is left out); a queue without lanes ignores the lane. MSG 8: a request's pointer carries its
+    /// <c>__rpc.correlation-id</c>.
     /// </summary>
     private static AppendRecord Pointer(QueueState queue, ExchangePosition position, LogRecord message, long timestamp) =>
         Pointer(queue, position, new AppendRecord(message.Key, message.Value, message.Timestamp, message.Headers), timestamp);
@@ -564,9 +565,14 @@ internal sealed partial class ExchangeBroker(
     private static AppendRecord Pointer(QueueState queue, ExchangePosition position, AppendRecord message, long timestamp)
     {
         var lane = ReservedHeaders.LaneOf(message.Headers ?? []);
-        return queue.Lanes is not null && lane != PriorityLane.Normal
-            ? PointerRecord.For(position, message.Key, timestamp, [new RecordHeader(ReservedHeaders.Lane, ReservedHeaders.EncodeLane(lane))])
-            : PointerRecord.For(position, message.Key, timestamp);
+        List<RecordHeader>? headers = null;
+        if (queue.Lanes is not null && lane != PriorityLane.Normal)
+            (headers ??= []).Add(new RecordHeader(ReservedHeaders.Lane, ReservedHeaders.EncodeLane(lane)));
+
+        // MSG 8: a request's pointer carries its correlation id, so a group can skip a cancelled request without resolving it.
+        if (RequestReply.RpcHeaders.CorrelationOf(message.Headers) is { } request)
+            (headers ??= []).Add(new RecordHeader(RequestReply.RpcHeaders.CorrelationId, RequestReply.RpcHeaders.EncodeGuid(request)));
+        return PointerRecord.For(position, message.Key, timestamp, headers);
     }
 
     /// <summary>MSG 7: a pointer expires at the queue's TTL from now, capped by the message's own expiry (the shorter wins).</summary>

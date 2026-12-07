@@ -585,6 +585,15 @@ internal sealed partial class GroupRuntime
         var letter = DeadLetterFormat.Decode(DeadLetterQueues.ReadAt(dlq.Log, offset.Value)
             ?? throw new InvalidOperationException($"Dead letter {work.DeadLetterId} is not at offset {offset} of {dlq.Topic.Name}."));
         await _services.Audit.DeadLetteredAsync(Id, dlq.PartitionId, letter, cancellationToken);
+        if (work.Cause.Kind != FailureKind.Expired && !_isShadow)
+        {
+            // MSG 8: a request given up on gets an error reply, so its caller learns now rather than at its timeout. (A request
+            // that expired needs none: its caller timed out at the same instant. A shadow group never replies to a caller: its
+            // dead letters stay in its own queue.) A crash before this line sends it after the restart, and a second one is
+            // recorded as a duplicate.
+            await _services.Requests.DeadLetteredAsync(
+                letter.Original, $"Given up after {work.Cause.Attempts} attempts ({work.Cause.Kind}){(work.Cause.Detail is { } detail ? ": " + detail : "")}.", cancellationToken);
+        }
 
         Write? done;
         lock (_lock)

@@ -17,7 +17,8 @@ internal readonly record struct ExchangePosition(Guid PartitionId, long Offset);
 /// </code>
 /// A pointer record is a record of a pointer batch (batch attribute bit 15, <see cref="RecordBatch.PointerBatch"/>), with
 /// the message's key (copied, so the queue keeps per-key order and hash routing), the message's timestamp (so the queue's
-/// age retention works) and no headers. Encoded and decoded by this code only.
+/// age retention works) and no headers but the broker's (MSG 7: <c>__lane</c>, <c>__ttl.expires-at</c>; MSG 8:
+/// <c>__rpc.correlation-id</c>). Encoded and decoded by this code only.
 /// </summary>
 internal static class PointerRecord
 {
@@ -43,18 +44,20 @@ internal static class PointerRecord
 
     /// <summary>
     /// The pointer to append to a queue for a message stored at <paramref name="position"/>. MSG 7: a pointer into a queue with
-    /// lanes may carry <c>__lane</c>, and the queue's topic stamps <c>__ttl.expires-at</c> when a TTL applies.
+    /// lanes may carry <c>__lane</c>, and the queue's topic stamps <c>__ttl.expires-at</c> when a TTL applies. MSG 8: a
+    /// request's pointer carries <c>__rpc.correlation-id</c>.
     /// </summary>
     public static AppendRecord For(ExchangePosition position, byte[]? key, long timestamp, IReadOnlyList<RecordHeader>? headers = null) =>
         new(key, Encode(position), timestamp, headers);
 
     /// <summary>
     /// The size of the pointer's batch, to check it fits a queue segment before the message is stored: with room for the
-    /// MSG 7 headers it may carry (a lane and an expiry).
+    /// MSG 7 headers it may carry (a lane and an expiry) and the MSG 8 one (a request's correlation id).
     /// </summary>
     public static int BatchSize(byte[]? key, long timestamp) =>
         RecordBatch.SizeOf([new LogRecord(0, timestamp, key, new byte[Size],
-            [new RecordHeader(Scheduling.ReservedHeaders.Lane, [0]), new RecordHeader(Scheduling.ReservedHeaders.ExpiresAt, new byte[8])])]);
+            [new RecordHeader(Scheduling.ReservedHeaders.Lane, [0]), new RecordHeader(Scheduling.ReservedHeaders.ExpiresAt, new byte[8]),
+                new RecordHeader(RequestReply.RpcHeaders.CorrelationId, new byte[16])])]);
 }
 
 /// <summary>

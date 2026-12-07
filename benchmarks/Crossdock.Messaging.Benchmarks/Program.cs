@@ -24,6 +24,9 @@ using Crossdock.Messaging.Benchmarks;
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- scheduling  (MSG 7: scheduled release
 //       throughput and lateness, delay-log rebuild time against the number waiting, group drain with and without lanes and
 //       with and without TTL; also writes ...SchedulingBenchmarks-report-github.md)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- request-reply  (MSG 8: round-trip
+//       latency p50/p99/max and throughput for N requests at once, timeout accuracy on the real clock, codec cost; also
+//       writes ...RequestReplyBenchmarks-report-github.md)
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
 {
@@ -58,6 +61,12 @@ if (args is ["replay"])
 if (args is ["scheduling"])
 {
     await SchedulingBenchmarks.RunAsync();
+    return;
+}
+
+if (args is ["request-reply"])
+{
+    await RequestReplyBenchmarks.RunAsync();
     return;
 }
 

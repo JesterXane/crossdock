@@ -29,10 +29,10 @@ internal enum FailureKind
     Expired,
 }
 
-/// <summary>What a group runtime needs from the module.</summary>
+/// <summary>What a group runtime needs from the module (MSG 8: the cancelled requests to skip, and the dead-letter reply).</summary>
 internal sealed record GroupServices(
     OffsetsStore Offsets, ExchangeBroker Exchanges, IRetryJitter Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time,
-    MessageBroker Broker);
+    MessageBroker Broker, RequestReply.RequestReplyBroker Requests);
 
 /// <summary>
 /// One consumer group as it runs in this process: its live members, which member owns which partition, and every
@@ -95,6 +95,7 @@ internal sealed partial class GroupRuntime
     private long _redeliveries;
     private long _failedAttempts;
     private long _expired;
+    private long _skippedCancelled;
 
     public GroupRuntime(Guid id, string name, ConsumerGroupSettings settings, IEnumerable<SubscribedTopic> topics, GroupServices services, ILogger logger)
     {
@@ -163,6 +164,9 @@ internal sealed partial class GroupRuntime
 
     /// <summary>MSG 7: how many messages expired (their TTL ran out) when the group would have delivered them.</summary>
     public long Expired => Interlocked.Read(ref _expired);
+
+    /// <summary>MSG 8: how many cancelled requests the group skipped (acked unseen) instead of delivering them.</summary>
+    public long SkippedCancelled => Interlocked.Read(ref _skippedCancelled);
 
     // ---- Membership ----
 
@@ -983,7 +987,8 @@ internal sealed partial class GroupRuntime
     /// <summary>
     /// The next key to deliver from: the lane the scheduler picks among those with a key ready (MSG 7; a partition without
     /// lanes has every key in the normal lane). A key whose head message has expired gives it to the dead-letter queue and
-    /// is looked at again (MSG 7: checked every time the group would deliver; never for a redrive, which ignores TTL).
+    /// is looked at again (MSG 7: checked every time the group would deliver; never for a redrive, which ignores TTL). MSG 8:
+    /// a request whose caller cancelled it is skipped the same way (acked, recorded, never delivered).
     /// </summary>
     private KeyQueue? NextReady(PartitionState partition, long now)
     {
@@ -1016,6 +1021,12 @@ internal sealed partial class GroupRuntime
             if (partition.Redrive is null && TimeToLive.IsExpired(queue.Messages.First!.Value.ExpiresAtMs, now))
             {
                 Expire(partition, queue, now);
+                continue;
+            }
+
+            if (partition.Redrive is null && queue.Messages.First!.Value.CorrelationId is { } request && _services.Requests.IsCancelled(request))
+            {
+                SkipCancelled(partition, queue, request);
                 continue;
             }
 
@@ -1063,9 +1074,9 @@ internal sealed partial class GroupRuntime
     private static Pending Pend(PartitionState partition, LogRecord record, int attempts)
     {
         if (partition.Redrive is not null)
-            return new Pending(record, attempts, PriorityLane.Normal, null);
+            return new Pending(record, attempts, PriorityLane.Normal, null, null);
         var lane = partition.Topic.Queue is not null ? ReservedHeaders.LaneOf(record.Headers) : PriorityLane.Normal;
-        return new Pending(record, attempts, lane, ReservedHeaders.ExpiryOf(record.Headers));
+        return new Pending(record, attempts, lane, ReservedHeaders.ExpiryOf(record.Headers), RequestReply.RpcHeaders.CorrelationOf(record.Headers));
     }
 
     /// <summary>
@@ -1086,6 +1097,26 @@ internal sealed partial class GroupRuntime
         partition.KeylessPending.Add(new Park(pending.Record.Key, null, offset, ParkState.Pending, BrokerIds.New(Time), logEnd, cause) { Record = pending.Record });
         Interlocked.Increment(ref _expired);
         LogExpired(_logger, Name, partition.Id, offset, pending.ExpiresAtMs ?? 0, now);
+        MakeReady(partition, queue, front: true);
+        Forget(partition, queue);
+    }
+
+    /// <summary>
+    /// MSG 8: the key's head message is a request its caller cancelled. It is acked without being delivered (its key's next
+    /// message is ready at once), and the skip is recorded; the snapshot is written with the next maintenance pass.
+    /// </summary>
+    private void SkipCancelled(PartitionState partition, KeyQueue queue, Guid correlationId)
+    {
+        var pending = queue.Messages.First!.Value;
+        queue.Messages.RemoveFirst();
+        AddBuffered(partition, pending.Lane, -1);
+        var offset = pending.Record.Offset;
+        partition.Retries.Remove(offset);
+        partition.Acks.Ack(offset);
+        partition.Dirty = true;
+        Interlocked.Increment(ref _skippedCancelled);
+        _services.Requests.Skipped(Id, partition.Id, offset, correlationId);
+        LogSkippedCancelled(_logger, Name, partition.Id, offset, correlationId);
         MakeReady(partition, queue, front: true);
         Forget(partition, queue);
     }
@@ -1217,8 +1248,11 @@ internal sealed partial class GroupRuntime
         public bool IsDelayed { get; set; }
     }
 
-    /// <summary>A buffered message: its failed attempts so far, and (MSG 7) its lane and its expiry (null: none).</summary>
-    private readonly record struct Pending(LogRecord Record, int Attempts, PriorityLane Lane, long? ExpiresAtMs);
+    /// <summary>
+    /// A buffered message: its failed attempts so far, (MSG 7) its lane and its expiry (null: none), and (MSG 8) its correlation
+    /// id when it is a request (null: it is not).
+    /// </summary>
+    private readonly record struct Pending(LogRecord Record, int Attempts, PriorityLane Lane, long? ExpiresAtMs, Guid? CorrelationId);
 
     private sealed class InFlight(long deliveryId, MemberState member, KeyQueue key, LogRecord record, int attempt, long leaseExpiresMs)
     {
@@ -1267,6 +1301,9 @@ internal sealed partial class GroupRuntime
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: partition {PartitionId} offset {Offset} expired (at {ExpiresAtMs}, now {NowMs}); it goes to the dead-letter queue with reason EXPIRED.")]
     private static partial void LogExpired(ILogger logger, string group, Guid partitionId, long offset, long expiresAtMs, long nowMs);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: partition {PartitionId} offset {Offset} is request {CorrelationId}, which its caller cancelled; it was skipped, not delivered.")]
+    private static partial void LogSkippedCancelled(ILogger logger, string group, Guid partitionId, long offset, Guid correlationId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Group {Group}: the dead-letter pump failed; the coordinator's next tick tries again.")]
     private static partial void LogPumpFailed(ILogger logger, Exception exception, string group);

@@ -14,8 +14,9 @@ namespace Crossdock.Messaging.Scheduling;
 /// __lane             queue pointers of a queue with lanes;       1 byte: 0 high, 2 low (absent: normal)
 ///                    exchange-log messages published with a lane
 /// </code>
-/// A producer's headers may not start with <c>__ttl.</c>, <c>__lane</c> or <c>__delay.</c>: the publish is refused with
-/// a ReservedHeader error, so no producer can forge an expiry, a lane or a release marker.
+/// A producer's headers may not start with <c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c> or (MSG 8) <c>__rpc.</c>: the
+/// publish is refused with a ReservedHeader error, so no producer can forge an expiry, a lane, a release marker or a
+/// request's correlation id and reply address (<see cref="RequestReply.RpcHeaders"/>).
 /// </summary>
 internal static class ReservedHeaders
 {
@@ -23,7 +24,7 @@ internal static class ReservedHeaders
     public const string Lane = "__lane";
 
     /// <summary>The header prefixes producers may not use.</summary>
-    public static IReadOnlyList<string> ProducerForbiddenPrefixes { get; } = ["__ttl.", "__lane", DelayFormat.Prefix];
+    public static IReadOnlyList<string> ProducerForbiddenPrefixes { get; } = ["__ttl.", "__lane", DelayFormat.Prefix, RequestReply.RpcHeaders.Prefix];
 
     /// <summary>The first header name a producer may not use, or null when every name is allowed.</summary>
     public static string? FirstForbidden(IReadOnlyList<RecordHeader>? headers)
