@@ -1,8 +1,8 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-07, after JAM-728 (DB 1)._
+_Last updated: 2026-12-07, after JAM-729 (DB 2)._
 
-CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **The engine is planned.** What exists today (DB 1) is the workspace it will be built in, the toolchain pin, the layered crate structure as empty shells, the build gates that keep it std-only, layered and honest about `unsafe`, and its CI. This page describes that as built, and marks everything else as planned.
+CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs. This page describes that as built, and marks everything else as planned.
 
 For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and test it, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -17,9 +17,9 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 5 test crates. |
+| `crossdb/testing/` | The 6 test crates. |
 | `crossdb/tools/` | CI tools that never ship: `crossdb-policy` and `crossdb-testreport`. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo`. |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1) and `crossdb-durability-demo` (DB 2). |
 
 ## Layers
 
@@ -32,9 +32,9 @@ layer = "storage"
 
 Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](https://doc.rust-lang.org/cargo/reference/manifest.html#the-metadata-table)); `crossdb-policy` reads it.
 
-| Rank | Layer | Crates (all empty shells today) | Planned in |
+| Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
-| 0 | platform | `crossdb-sys`, `crossdb-rt`, `crossdb-prims`, `crossdb-io`, `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
+| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (CRC32C built in DB 2; the rest DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access` | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
@@ -42,9 +42,9 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench` | DB 5, DB 6, DB 8, DB 12, DB 9 |
+| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport` | built (DB 1) |
-| – | demo | `crossdb-gates-demo` | built (DB 1) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo` | built (DB 1, DB 2) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -69,21 +69,95 @@ This is the CrossDB counterpart of the .NET `ModuleBoundaryTests`; it does not r
    | `unsafe fn`, `unsafe trait` | a `# Safety` section in its doc comment |
    | any other use of `unsafe` | fails as an unrecognized form |
 
-   A crate with no `unsafe` at all must declare `#![forbid(unsafe_code)]` in every crate root, so the compiler keeps it that way ([lint levels](https://doc.rust-lang.org/rustc/lints/levels.html)). Every crate does today.
+   A crate with no `unsafe` at all must declare `#![forbid(unsafe_code)]` in every crate root, so the compiler keeps it that way ([lint levels](https://doc.rust-lang.org/rustc/lints/levels.html)). Every crate does today except the two that use `unsafe` since DB 2: `crossdb-prims` (the hardware CRC32C path) and `crossdb-sys` (the OS bindings).
 
 The gates fail closed: a manifest the policy tool's TOML reader cannot fully parse, a `Cargo.toml` under `crossdb/` that is not a workspace member, or an unsupported `workspace.members` pattern is itself a finding.
+
+## The platform layer (DB 2)
+
+DB 2 built the bottom of the engine: the only code that talks to the operating system, and the check that the storage under a data directory really keeps what it is told to keep. The code is described file by file in the [CrossDB Code Guide](CrossDB-Code-Guide#db-2-platform-layer-os-bindings-and-the-durability-self-test).
+
+### Supported targets
+
+`crossdb-sys` compiles for x86_64 and aarch64 Linux with glibc, and x86_64 Windows. Any other target stops the build with a `compile_error!` (`crossdb/crates/crossdb-sys/src/lib.rs`). CI runs every test natively on all three.
+
+### `crossdb-sys`: hand-written OS bindings
+
+No binding crate is used (rule 12). Each OS function is declared by hand in a private module, `linux.rs` (`extern "C"`, glibc symbols, which `std` already links) or `windows.rs` (`extern "system"`, linked from `kernel32.dll` and `bcrypt.dll` with `raw-dylib`, so no import library from the Windows SDK is needed: [external blocks](https://doc.rust-lang.org/reference/items/external-blocks.html#dylib-versus-raw-dylib)). Constants and struct layouts come from the Linux UAPI headers and the Win32 documentation; tests check struct sizes and offsets, and check the values the documentation does not print against the running OS. Everything public is safe to call.
+
+| Need | Linux | Windows |
+| -- | -- | -- |
+| Open, optionally bypassing the page cache | `open64` with `O_DIRECT`, `O_DSYNC` ([open(2)](https://man7.org/linux/man-pages/man2/open.2.html)) | `CreateFileW` with `FILE_FLAG_NO_BUFFERING`, `FILE_FLAG_WRITE_THROUGH`, optionally `FILE_FLAG_OVERLAPPED` ([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)) |
+| Positional read and write | `pread64`, `pwrite64` | `ReadFile`, `WriteFile` with an `OVERLAPPED` offset; `GetOverlappedResult` and an event per call on an overlapped handle |
+| Flush | `fdatasync`, `fsync`; a directory with `fsync` on an `O_DIRECTORY` descriptor | `FlushFileBuffers`, on a directory through a `FILE_FLAG_BACKUP_SEMANTICS` handle |
+| Preallocate, resize | `fallocate64` (mode 0), `ftruncate64` | `SetFileInformationByHandle` (`FileAllocationInfo`, `FileEndOfFileInfo`) |
+| Direct-I/O alignment | `statx` with `STATX_DIOALIGN` ([statx(2)](https://man7.org/linux/man-pages/man2/statx.2.html)) | `GetFileInformationByHandleEx` (`FILE_STORAGE_INFO`) and `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageAccessAlignmentProperty`) on the volume |
+| File system type | `fstatfs64`: the `f_type` magic number ([statfs(2)](https://man7.org/linux/man-pages/man2/statfs.2.html)) | `GetVolumeInformationByHandleW` (name), `GetFinalPathNameByHandleW` (UNC path), `GetVolumePathNameW` and `GetDriveTypeW` (`DRIVE_REMOTE`, `DRIVE_RAMDISK`) |
+| Memory | `mmap64`, `munmap`, `madvise`, `mprotect` | `VirtualAlloc`, `VirtualFree` |
+| Random bytes | `getrandom` ([getrandom(2)](https://man7.org/linux/man-pages/man2/getrandom.2.html)) | `BCryptGenRandom` with the system-preferred RNG |
+
+`AlignedBuf` (heap memory at a chosen alignment, through `std::alloc`) and `Mapping` (anonymous memory from the OS) hold the memory that direct I/O needs. File descriptors and handles are closed by `std`'s `OwnedFd` and `OwnedHandle`.
+
+### CRC32C
+
+`crossdb_prims::crc32c` computes CRC32C (the Castagnoli polynomial, used by iSCSI, [RFC 3720](https://www.rfc-editor.org/rfc/rfc3720)) with the SSE4.2 `crc32` instruction on x86_64 or the ARMv8 CRC32C instructions on aarch64, chosen at run time after feature detection ([is_x86_feature_detected](https://doc.rust-lang.org/std/arch/macro.is_x86_feature_detected.html)), and with a table-driven slicing-by-8 loop otherwise. Tests check both paths against the RFC 3720 appendix B.4 vectors and against a bit-by-bit reference at every length up to 290 bytes and every start offset 0 to 7.
+
+### The durability self-test and flush failures
+
+Every open of a data directory (`crossdb_io::Storage::open`) runs the self-test first (`crossdb/crates/crossdb-io/src/selftest.rs`). It creates a probe file with a random name, then:
+
+1. reads the file system type and every network signal, and fails on **network** storage (Linux NFS or SMB/CIFS magic; Windows UNC path, `DRIVE_REMOTE` or an `NFS` file-system name), **volatile** storage (tmpfs, ramfs, a RAM disk) and **FUSE**;
+2. reopens the probe with **direct I/O**; failing to is a failure;
+3. finds the **alignment**: what the OS reports (`statx`, or `FILE_STORAGE_INFO`), verified by a real aligned transfer, or, when the OS reports nothing, the first of 512, 1024, 2048 and 4096 bytes that works; it also records whether a read at half the alignment is rejected, which shows the OS enforces it;
+4. **preallocates** the probe; an error (for example `EOPNOTSUPP` from `fallocate`) is a failure;
+5. writes **16 pages of random bytes** (a page is the alignment, at least 4096 bytes), each from an aligned buffer at an aligned offset, **flushes** the file and the directory, **reads them back** with direct I/O and compares;
+6. deletes the probe and flushes the directory again.
+
+It never stops at the first failure, so the report lists every problem. An SMB share on Windows reports the server's own file-system name (`NTFS` in a local run against `\\localhost\C$`), so the UNC path and `DRIVE_REMOTE` are what identify it.
+
+**Refuse or warn.** By default (`DurabilityPolicy::Refuse`) a failed self-test means the directory does not open. `DurabilityPolicy::Warn` opens it anyway and emits the failure as an event on every open. The policy is an open option only: no environment variable or configuration file can change it.
+
+**A failed flush is never retried.** After `fsync` reports an error, Linux may already have dropped the dirty pages, so a retry can succeed with the data gone ([fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html); PostgreSQL's analysis at [Fsync Errors](https://wiki.postgresql.org/wiki/Fsync_Errors)). What happens instead depends on the mode:
+
+| Mode | On a failed flush | Then |
+| -- | -- | -- |
+| `Mode::Server` | emit `flush.failed` with `action=abort`, then `std::process::abort()` | the restart opens the directory (self-test) and recovery decides what survived |
+| `Mode::Embedded` | emit `flush.failed` with `action=poison`; the instance is poisoned | every later call on the instance or its files fails with `Poisoned` (and emits `instance.poisoned`) until the directory is opened again, which runs recovery |
+
+The test-only [probe journal](CrossDB-Probe-Journal-Format) proves this end to end: after an injected flush failure, in both modes, recovery keeps every acknowledged record and no torn one.
+
+### Events (rule 8)
+
+The platform reports through typed events (`crossdb_sys::events::Event`) sent to an `EventSink`, not through log strings. The names were approved by the user on 2026-12-07; DB 11 (JAM-738) adds the exporter.
+
+| Event | When |
+| -- | -- |
+| `storage.detected` | the self-test learned the file system (`fs`, `fs_name`, `remote`, `volatile`, `remote_signals`) |
+| `storage.alignment` | the alignment was determined (`memory_align`, `offset_align`, sector sizes, `source`: `statx`, `storage-info` or `trial`, `half_rejected`) |
+| `selftest.passed` | the self-test passed (`pages`, `page_size`, `micros`) |
+| `selftest.failed` | it failed (`problems`, `detail`, `action`: `refused` or `warned`) |
+| `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
+| `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
+
+Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `NoopSink`, `RecordingSink` (tests) and `WriterSink` (one line per event, for example to stderr).
+
+### Fault injection
+
+`crossdb_sys::fault` has the `FileIo` trait (the file calls the layers above use), `FaultyFile`, which wraps any `FileIo` and fails the calls its rules match, and, behind the Cargo feature `fault-injection`, a hook in the real calls of `DirectFile` that consults process-wide rules (`fault::inject`). Tests and the demo turn the feature on; a build that does not ask for it has no hook at all.
 
 ## CI
 
 ```
 ci.yml
   CrossDB  (uses crossdb.yml, a reusable workflow)
-    CrossDB (ubuntu-latest)  ┐  each: install pinned toolchain -> policy gates (rustc only)
-    CrossDB (windows-latest) ┘        -> build --locked -> clippy -> fmt --check -> tests + run summary
+    CrossDB (ubuntu-latest)     ┐  each: install pinned toolchain -> policy gates (rustc only)
+    CrossDB (ubuntu-24.04-arm)  │        -> build --locked --all-features -> clippy (with and without
+    CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
+                                            loopback) -> tests + run summary -> demo against the share
   Build and test  (needs: CrossDB; the single required check)
     secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
 crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it or crossdb-policy)
-  Miri on the crates that use unsafe (none yet)
+  Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
 ```
 
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
@@ -91,9 +165,11 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **Warnings are errors:** `RUSTFLAGS=-D warnings`, `cargo clippy -- -D warnings`, and `cargo fmt --all --check`.
 - **One required check.** "Build and test" `needs:` the CrossDB job, so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and its last step fails it if CrossDB's result is not `success`.
 - **Test results and durations (rule 8).** `crossdb-testreport` runs `cargo test --workspace --locked`, streams the output, and writes a table per test binary (passed, failed, ignored, time) and the failed test names to the run summary. The full log is uploaded as the `crossdb-test-log-<os>` artifact. Stable Rust's test runner prints text only: its JSON output and `--report-time` need `-Z unstable-options` ([libtest](https://doc.rust-lang.org/rustc/tests/index.html)), so the tool reads the text.
-- **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists. Today that list is empty, so the run says so and passes.
+- **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
+- **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
+- **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2. It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)
 
-Everything that makes CrossDB a database: the platform layer and the durability self-test (DB 2), the async runtime (DB 3), storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. Format specifications (rule 14) start with DB 10.
+Everything else that makes CrossDB a database: the async runtime (DB 3), the rest of the primitives (DB 4), storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specification (rule 14) is the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2); the engine's own formats follow from DB 10.

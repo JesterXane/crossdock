@@ -1,6 +1,7 @@
 //! The probe journal (DB 2, JAM-729): a small, checksummed, append-only log used only by tests and the DB 2 demo, to
 //! prove that a failed flush loses no acknowledged record and keeps no torn one. It never ships (rule 13 applies to
-//! features that store data in the product; this crate is layer `test`). The real write-ahead log is DB 8.
+//! features that store data in the product; this crate is layer `test`). The engine's real write-ahead log is
+//! planned (`crossdb-wal`).
 //!
 //! # Format, version 1
 //!
