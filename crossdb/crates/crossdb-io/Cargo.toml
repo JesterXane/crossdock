@@ -9,3 +9,13 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[dependencies]
+crossdb-sys = { path = "../crossdb-sys" }
+
+[dev-dependencies]
+crossdb-sys = { path = "../crossdb-sys", features = ["fault-injection"] }
+
+[features]
+# Turns on the fault-injection hook in crossdb-sys's real file calls (tests and the demo).
+fault-injection = ["crossdb-sys/fault-injection"]

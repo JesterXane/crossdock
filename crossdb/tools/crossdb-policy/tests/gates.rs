@@ -49,16 +49,18 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 31 engine crates, 5 test crates, 2 tools and 1 demo.
-    assert_eq!(report.crates, 39);
-    assert!(report.source_files >= 39);
+    // 31 engine crates, 6 test crates, 2 tools and 1 demo.
+    assert_eq!(report.crates, 40);
+    assert!(report.source_files >= 40);
 }
 
+/// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. Every other crate forbids
+/// it. Nightly Miri tests exactly this list.
 #[test]
-fn no_crate_uses_unsafe_yet() {
+fn only_the_platform_bindings_use_unsafe() {
     assert_eq!(
         unsafe_crates(&workspace_root()).unwrap(),
-        Vec::<String>::new()
+        vec!["crossdb-prims".to_string(), "crossdb-sys".to_string()]
     );
 }
 
@@ -375,13 +377,13 @@ fn a_missing_or_unknown_layer_fails() {
 fn an_unsafe_block_without_safety_fails() {
     let s = copy();
     s.write(
-        "crates/crossdb-prims/src/lib.rs",
-        "//! Prims.\n\npub fn first(v: &[u8]) -> u8 {\n    unsafe { *v.as_ptr() }\n}\n",
+        "crates/crossdb-page/src/lib.rs",
+        "//! Page.\n\npub fn first(v: &[u8]) -> u8 {\n    unsafe { *v.as_ptr() }\n}\n",
     );
     only(
         &check(&s.root),
         Rule::Safety,
-        "crates/crossdb-prims/src/lib.rs",
+        "crates/crossdb-page/src/lib.rs",
         Some(4),
         &["an `unsafe` block has no `// SAFETY:` comment", "Rule 15"],
     );
@@ -391,14 +393,18 @@ fn an_unsafe_block_without_safety_fails() {
 fn a_justified_unsafe_block_passes_and_is_listed_for_miri() {
     let s = copy();
     s.write(
-        "crates/crossdb-prims/src/lib.rs",
-        "//! Prims.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    // SAFETY: `v` is not empty, so its pointer is valid for one read.\n    unsafe { *v.as_ptr() }\n}\n",
+        "crates/crossdb-page/src/lib.rs",
+        "//! Page.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    // SAFETY: `v` is not empty, so its pointer is valid for one read.\n    unsafe { *v.as_ptr() }\n}\n",
     );
     let report = check(&s.root);
     assert!(report.is_clean(), "{:#?}", report.findings);
     assert_eq!(
         unsafe_crates(&s.root).unwrap(),
-        vec!["crossdb-prims".to_string()]
+        vec![
+            "crossdb-page".to_string(),
+            "crossdb-prims".to_string(),
+            "crossdb-sys".to_string()
+        ]
     );
 }
 
@@ -484,7 +490,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 39 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 40 crates"), "{out}");
 
     let s = copy();
     s.append(
@@ -515,7 +521,14 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
     let root = workspace_root();
     assert_eq!(
         run(&["unsafe-crates", "--root", root.to_str().unwrap()]),
-        (0, String::new(), String::new())
+        (
+            0,
+            "crossdb-prims
+crossdb-sys
+"
+            .to_string(),
+            String::new()
+        )
     );
     assert_eq!(run(&[]).0, 2);
     assert_eq!(run(&["frobnicate"]).0, 2);

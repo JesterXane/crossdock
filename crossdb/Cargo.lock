@@ -72,6 +72,9 @@ dependencies = [
 [[package]]
 name = "crossdb-io"
 version = "0.1.0"
+dependencies = [
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-ir"
@@ -108,6 +111,15 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-prims"
 version = "0.1.0"
+
+[[package]]
+name = "crossdb-probe"
+version = "0.1.0"
+dependencies = [
+ "crossdb-io",
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-raft"
