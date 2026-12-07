@@ -10,7 +10,7 @@ namespace Crossdock.Messaging.Groups.Offsets;
 
 /// <summary>
 /// The committed offsets and acks of every group, kept in the internal compacted topic <c>__consumer_offsets</c> (see
-/// <see cref="OffsetRecord"/>) and in memory. The topic is created the first time a group writes; at startup every record is
+/// <see cref="OffsetRecord"/>) and in memory, with the retries, parked keys and redrive state of MSG 5. The topic is created the first time a group writes; at startup every record is
 /// read back and the latest one per key wins.
 /// </summary>
 /// <remarks>
@@ -52,8 +52,12 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
     /// <summary>The latest snapshot of a group in a partition; null when the group has none there (it starts at the oldest offset).</summary>
     public OffsetSnapshot? Get(OffsetKey key) => _latest.GetValueOrDefault(key);
 
-    /// <summary>Every key of a group that has a snapshot.</summary>
+    /// <summary>Every key of a group that has a snapshot (source partitions and dead-letter queue partitions).</summary>
     public IReadOnlyList<OffsetKey> KeysOf(Guid groupId) => [.. _latest.Keys.Where(k => k.GroupId == groupId)];
+
+    /// <summary>The groups with a dead letter whose append is not confirmed yet (a crash between deciding and appending).</summary>
+    public IReadOnlyList<Guid> GroupsWithPendingDeadLetters() =>
+        [.. _latest.Where(kv => kv.Value.HasPendingDeadLetters).Select(kv => kv.Key.GroupId).Distinct()];
 
     /// <summary>Reads every record of the topic once (when it exists). Every other call waits for it.</summary>
     public async Task EnsureLoadedAsync(CancellationToken cancellationToken = default)
@@ -80,7 +84,7 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
                             continue;
                         var key = OffsetRecord.DecodeKey(keyBytes);
                         if (record.Record.Value is { } value)
-                            _latest[key] = OffsetRecord.DecodeValue(value);
+                            _latest[key] = OffsetRecord.DecodeValue(value, key.Type);
                         else
                             _latest.TryRemove(key, out _);
                     }
@@ -148,7 +152,7 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
             var topic = await TopicAsync();
             var now = time.GetUtcNow().ToUnixTimeMilliseconds();
             var records = batch.Select(kv => new AppendRecord(
-                OffsetRecord.EncodeKey(kv.Key), kv.Value.Snapshot is { } s ? OffsetRecord.EncodeValue(s) : null, now)).ToList();
+                OffsetRecord.EncodeKey(kv.Key), kv.Value.Snapshot is { } s ? OffsetRecord.EncodeValue(s, kv.Key.Type) : null, now)).ToList();
             var result = await topic.PublishAsync(records, CancellationToken.None);
             if (result.IsFailure)
                 throw new InvalidOperationException($"Writing {records.Count} offsets records to {TopicName} failed: {result.Error.Message}");

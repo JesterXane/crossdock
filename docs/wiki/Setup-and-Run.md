@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 298 messaging tests (`Crossdock.Messaging.Tests`), 21 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 39 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) run on a fake clock. The messaging tests take about 30 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 336 messaging tests (`Crossdock.Messaging.Tests`), 26 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 39 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The dead-letter tests (MSG 5) add two more, three runs each: a member process is killed as it gives a poisoned message up (between the dead-letter append and the source ack), and as it acks a redriven letter; after a restart there is exactly one letter, no message lost or duplicated, and the parked key's messages processed once, in order. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) and the retry and dead-letter tests (backoff, parks, redrive, release and discard, splits while parked) run on a fake clock. The messaging tests take about 40 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -121,6 +121,7 @@ dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- spl
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*ExchangePublish*" "*TopicTrie*" "*FanOut*"
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- store-once-bytes
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- groups
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- dead-letters
 ```
 
 Since MSG 2 the project also times the broker: publish throughput (100,000 records of an 8-byte key and a 100-byte value, published 100 at a time into a fresh topic of 1, 8 or 16 partitions, keyed and keyless; the module runs as the app runs it, with a temporary SQLite file) and split latency (300 two-way splits timed from the `SplitPartition` command to its return, when the children are active, with no traffic and with a producer publishing the whole time). The split latency mode writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md`. The publish run takes about 20 seconds, the split latency run about 30.
@@ -198,6 +199,20 @@ MSG 4 adds the consumer groups (the `groups` mode, real time, about 15 seconds; 
 
 Both consumers in the slow-key case end after the slow key's 10 messages (about 1 s); the group finishes the other 9,990 messages in 23 ms instead of waiting behind the slow key. A kept partition's longest gap is the consumer loop and the thread pool, not a pause: kept partitions are never revoked.
 
+MSG 5 adds poison isolation (the `dead-letters` mode, real time, about 40 seconds; it writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.DeadLetterBenchmarks-report-github.md`): healthy-key throughput with and without one poisoned key (one partition, 1,000 keys × 100 messages; the poisoned key's first message fails every attempt of the default policy, 5 attempts with 1 s backoff doubling and full jitter), the dead-letter append rate (1,000 keys each give up their first message with a policy of 1 attempt, one nack after another; each nack returns once its letter is fsynced to the DLQ, audited in SQLite and the source acked), and redrive throughput (those 1,000 letters redriven at once and processed; each ack audits the completion, resolves the letter and resumes its key's held message). One run on the same laptop (2026-12-07):
+
+| Run | Healthy messages | Healthy keys done | Healthy messages/s | Poisoned key |
+| -- | --: | --: | --: | -- |
+| No poison | 99,900 | 99 ms | 1,007,783 | none |
+| One poisoned key | 99,900 | 128 ms | 777,903 | dead-lettered after 5 attempts at 7.2 s; 99 messages held |
+
+| Dead letters | Letters | Seconds | Letters/s | Mean per letter |
+| -- | --: | --: | --: | --: |
+| Appended (nack to fsynced, audited letter) | 1,000 | 20.60 | 49 | 20.60 ms |
+| Redriven and processed (each resumes its key's held message) | 1,000 | 7.79 | 128 | 7.79 ms |
+
+The healthy keys finish in 128 ms with a poisoned key among them, not after its 7 seconds of retries. A dead letter costs about 20 ms: an fsync of the DLQ, a SQLite transaction for the audit and a snapshot in `__consumer_offsets`, in sequence, before the nack returns.
+
 ### Messaging demo
 
 `demos/Crossdock.Messaging.Demo` shows the storage engine at work, narrated step by step in color:
@@ -223,7 +238,13 @@ Both consumers in the slow-key case end after the slow key's 10 messages (about 
 - **split-consume:** a partition splits while its owner has messages leased; the children wait, marked "waiting for its parent", until the parent is fully acked, then go to the parent's owner; 800 messages, every key in order.
 - **lag-split:** a topic gets 150 msg/s while its group handles 30 msg/s; each simulated second shows the lag, its growth and the ratio to the 100 msg/s limit, until the auto-scaler splits the partition for `LagAboveLimit` and prints the decision with its numbers.
 
-`partitions` runs the five MSG 2 scenarios, `exchanges` the six MSG 3 scenarios, `groups` the five MSG 4 scenarios; `all` (the default) runs all eighteen.
+- **poison** (MSG 5): one partition of 101 keys, 5 messages each; key-0000's first message fails every time. A live view on a simulated clock shows the 100 healthy keys done at 0.4 s while the poisoned message is retried after each backoff (full jitter: a random wait from 0 to 1, 2, 4 and 8 s), then dead-lettered after attempt 5, with key-0000 parked and its 4 later messages waiting.
+- **parked:** the dead letter in `__dlq.pickers.orders` with its reserved headers, the parked key's held messages, the other keys done, and the group's lag counting the held messages.
+- **restart:** a message fails twice, the broker stops and starts on the same files, and the next delivery is attempt 3; after a second restart the key is still parked and there is one dead letter, not two.
+- **redrive:** after the handler is fixed, the operator redrives the key's letter: key-0000:0 comes from the DLQ, then :1 to :4 from the source in their original order, once each, and the letter is Resolved.
+- **filters:** six keys dead-lettered with two reasons, listed by key, by time range and by reason; the timeouts redriven, one key released and its letter discarded, and the audit trail with every action and its actor.
+
+`partitions` runs the five MSG 2 scenarios, `exchanges` the six MSG 3 scenarios, `groups` the five MSG 4 scenarios, `dead-letters` the five MSG 5 scenarios; `all` (the default) runs all twenty-three.
 
 ```
 dotnet run --project demos/Crossdock.Messaging.Demo -- all
@@ -235,6 +256,8 @@ dotnet run --project demos/Crossdock.Messaging.Demo -- exchanges
 dotnet run --project demos/Crossdock.Messaging.Demo -- store-once
 dotnet run --project demos/Crossdock.Messaging.Demo -- groups
 dotnet run --project demos/Crossdock.Messaging.Demo -- head-of-line
+dotnet run --project demos/Crossdock.Messaging.Demo -- dead-letters
+dotnet run --project demos/Crossdock.Messaging.Demo -- poison
 ```
 
 `--pace` scales the pauses between steps (0 for none). Logs and the demo's SQLite file go to temporary folders and are deleted afterwards. The demo takes about five minutes at the default pace. In color, the partition view is redrawn in place; with `--no-color` each view is printed once, when it is final. The hash-range and per-key-order scenarios print the same numbers on every run, and the autoscale scenario the same times and rates (its split points and sampled shares vary a little, since the key samples are random); the live ones depend on timing (how many messages flow), but their checks do not.
@@ -291,6 +314,18 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-159/lag-split --title "Crossdock MSG 4: consumer lag splits a partition" --cols 120 --rows 26 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- lag-split"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-159/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-159/benchmarks --title "Crossdock MSG 4: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.GroupBenchmarks-report-github.md
+```
+
+The JAM-160 media were made the same way, after `dotnet build` and the MSG 5 benchmark run above:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/poison --title "Crossdock MSG 5: a poisoned key among 100 healthy keys" --cols 120 --rows 26 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- poison"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/parked --title "Crossdock MSG 5: the dead letter and the parked key" --cols 120 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- parked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/restart --title "Crossdock MSG 5: a restart mid-retry keeps attempts and the park" --cols 120 --rows 30 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- restart"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/redrive --title "Crossdock MSG 5: redrive after the fix" --cols 120 --rows 30 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- redrive"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/filters --title "Crossdock MSG 5: filters, release, discard and the audit trail" --cols 120 --rows 46 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- filters"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-160/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-160/benchmarks --title "Crossdock MSG 5: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.DeadLetterBenchmarks-report-github.md
 ```
 
 ## Repository automation

@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-06, after JAM-157 (MSG 2)._
+_Last updated: 2026-12-07, after JAM-160 (MSG 5)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` and `MessagingPartitions`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRetriesAndDeadLetters`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -180,7 +180,7 @@ No PIM table holds two independent multi-valued facts about the same key, so the
 
 ## Messaging module (`messaging_`)
 
-The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config), `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157) `MessagingExchanges` (exchanges, queues and bindings, JAM-158) and `MessagingConsumerGroups` (consumer groups, and the lag limit column of `messaging_topic_autoscale`, JAM-159).
+The Messaging module (`Crossdock.Messaging`) keeps its messages in segment files on disk, not in tables (see [Messaging Storage Format](Messaging-Storage-Format)); rule 5 does not apply to those files. Its broker metadata is relational and follows every rule above. Schema: the committed migrations `MessagingFoundation` (topics and their config), `MessagingPartitions` (partitions, seals, lineage, bounds and auto-scaling, JAM-157) `MessagingExchanges` (exchanges, queues and bindings, JAM-158) `MessagingConsumerGroups` (consumer groups, and the lag limit column of `messaging_topic_autoscale`, JAM-159) and `MessagingRetriesAndDeadLetters` (retry policies, dead-letter queues and the dead-letter audit, JAM-160).
 
 ```mermaid
 erDiagram
@@ -423,3 +423,93 @@ erDiagram
 | `messaging_group_static_members` | (`GroupId`, `InstanceId`), FK to the group (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. A row is written when a static member first joins, and removed by `RemoveStaticMember` or with the group. |
 
 `messaging_group_subscriptions` and `messaging_group_static_members` each hold one multi-valued fact about a group and nothing independent of it, so neither has a non-trivial multi-valued or join dependency; the other two have a single-column key. Every table here is in 4NF and 5NF, and none has a nullable column. The group commands and the registry lookups (by name, by id, groups reading a topic) are checked by the module's query-plan test.
+
+### Retries and dead letters (JAM-160)
+
+The metadata of [Messaging retries and dead letters](Architecture#messaging-retries-and-dead-letters). The letters themselves are records of each group's hidden DLQ topic, and the failed attempts, parked keys and redrive progress are records of `__consumer_offsets` (offsets record v2 and record type 2, see [Messaging Storage Format](Messaging-Storage-Format#consumer-offsets-__consumer_offsets)): logs, so rule 5 does not apply to them. The tables hold the retry policy of each subscription, which topic is which DLQ, and the audit of every action on dead letters.
+
+```mermaid
+erDiagram
+    messaging_group_subscriptions ||--|| messaging_subscription_retry_policies : "retried by"
+    messaging_consumer_groups ||--o{ messaging_dead_letter_queues : "has"
+    messaging_topics ||--o| messaging_dead_letter_queues : "is the DLQ"
+    messaging_consumer_groups ||--o{ messaging_dead_letter_actions : "audited"
+    messaging_dead_letter_action_codes ||--o{ messaging_dead_letter_actions : "code"
+    messaging_dead_letter_actions ||--o| messaging_dead_letter_records : "DEAD_LETTERED"
+    messaging_dead_letter_reason_codes ||--o{ messaging_dead_letter_records : "reason"
+    messaging_dead_letter_records ||--o| messaging_dead_letter_reason_details : "nack reason"
+    messaging_dead_letter_records ||--o| messaging_dead_letter_keys : "record key"
+    messaging_dead_letter_records ||--o| messaging_dead_letter_redrive_origins : "failed again in"
+    messaging_dead_letter_actions ||--o{ messaging_redrive_filter_keys : "REDRIVEN filter"
+    messaging_dead_letter_actions ||--o| messaging_redrive_filter_time_ranges : "REDRIVEN filter"
+    messaging_dead_letter_actions ||--o| messaging_redrive_filter_reasons : "REDRIVEN filter"
+    messaging_dead_letter_actions ||--o{ messaging_redrive_filter_partitions : "REDRIVEN filter"
+    messaging_dead_letter_actions ||--o{ messaging_redrive_filter_dead_letters : "REDRIVEN filter"
+    messaging_dead_letter_actions ||--o{ messaging_redrive_items : "REDRIVEN took"
+    messaging_dead_letter_actions ||--o| messaging_redrive_completions : "REDRIVE_COMPLETED"
+    messaging_dead_letter_actions ||--o| messaging_dead_letter_releases : "RELEASED"
+    messaging_dead_letter_actions ||--o| messaging_dead_letter_discards : "DISCARDED"
+    messaging_dead_letter_records ||--o{ messaging_redrive_items : "letter"
+    messaging_dead_letter_records ||--o| messaging_redrive_completions : "letter"
+    messaging_dead_letter_records ||--o{ messaging_dead_letter_releases : "letter"
+    messaging_dead_letter_records ||--o| messaging_dead_letter_discards : "letter"
+
+    messaging_subscription_retry_policies {
+        TEXT GroupId PK
+        TEXT TopicId PK
+        INTEGER MaxAttempts
+        INTEGER InitialBackoffMs
+        REAL BackoffMultiplier
+        INTEGER MaxBackoffMs
+    }
+    messaging_dead_letter_queues {
+        TEXT GroupId PK
+        TEXT SourceTopicId PK
+        TEXT DlqTopicId UK
+    }
+    messaging_dead_letter_actions {
+        TEXT Id PK "UUIDv7"
+        TEXT GroupId FK
+        TEXT TopicId "source topic, no FK"
+        TEXT ActionCode FK
+        TEXT Actor "max 256"
+        TEXT At
+    }
+    messaging_dead_letter_records {
+        TEXT ActionId PK
+        TEXT DeadLetterId UK
+        TEXT SourcePartitionId
+        INTEGER SourceOffset
+        TEXT DlqPartitionId UK
+        INTEGER DlqOffset UK
+        TEXT ReasonCode FK
+        INTEGER Attempts
+        TEXT DeadLetteredAt
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_subscription_retry_policies` | (`GroupId`, `TopicId`), FK to the subscription (cascade) | (GroupId, TopicId) → MaxAttempts, InitialBackoffMs, BackoffMultiplier, MaxBackoffMs | BCNF: one row per subscription (a 1:1 subtype of `messaging_group_subscriptions`). Checks: MaxAttempts 1 to 1,000, InitialBackoffMs at least 0, BackoffMultiplier 1 to 10, MaxBackoffMs from InitialBackoffMs to 86,400,000. Indexed on TopicId. Unsubscribe, group delete and topic delete remove the row through EF (never by the cascade), so the change log records it. |
+| `messaging_dead_letter_queues` | (`GroupId`, `SourceTopicId`); unique `DlqTopicId` (FK to `messaging_topics`, restrict); FK GroupId (restrict) | (GroupId, SourceTopicId) → DlqTopicId; DlqTopicId → GroupId, SourceTopicId | BCNF: both determinants are candidate keys. SourceTopicId has no FK: the mapping outlives a deleted source topic, so its letters can still be listed and discarded. Deleted with the group, through EF, before the DLQ topic. |
+| `messaging_dead_letter_action_codes` | `Code` | Code → Name | BCNF. Seeded: DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED. |
+| `messaging_dead_letter_reason_codes` | `Code` | Code → Name | BCNF. Seeded: NACK, VISIBILITY_TIMEOUT. |
+| `messaging_dead_letter_actions` | `Id` (UUIDv7) | Id → GroupId, TopicId, ActionCode, Actor, At | BCNF. One row per action, its supertype. TopicId is the source topic (no FK: audit rows outlive a deleted topic). Indexed on (GroupId, TopicId), TopicId and ActionCode. Deleted only with the group, through EF. |
+| `messaging_dead_letter_records` | `ActionId` (FK to its DEAD_LETTERED action, cascade); unique `DeadLetterId`; unique (`DlqPartitionId`, `DlqOffset`) | ActionId → DeadLetterId, SourcePartitionId, SourceOffset, DlqPartitionId, DlqOffset, ReasonCode, Attempts, DeadLetteredAt; DeadLetterId → ActionId; (DlqPartitionId, DlqOffset) → ActionId | BCNF: all three determinants are candidate keys. Subtype of a DEAD_LETTERED action: the letter. Checks: offsets at least 0, Attempts at least 1. Written idempotently (the letter's id is unique), so recovery after a crash never records a letter twice. |
+| `messaging_dead_letter_reason_details` | `ActionId` (FK to the letter, cascade) | ActionId → Detail | BCNF. Optional fact in its own subtype table: a nack's reason (at most 4,096 UTF-8 bytes). No row when the nack gave none or the lease expired. |
+| `messaging_dead_letter_keys` | `ActionId` (FK to the letter, cascade) | ActionId → Key | BCNF. Optional fact: the record key. No row for a keyless record. |
+| `messaging_dead_letter_redrive_origins` | `ActionId` (FK to the letter, cascade); FK RedriveActionId (restrict, indexed) | ActionId → RedriveActionId | BCNF. Optional fact: a letter written again because a redrive of it failed again names that REDRIVEN action. |
+| `messaging_redrive_filter_keys` | (`RedriveActionId`, `Key`), FK to the action (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The keys a redrive's filter named (any of them). |
+| `messaging_redrive_filter_time_ranges` | `RedriveActionId` (FK, cascade) | RedriveActionId → FromUtc, ToUtc | BCNF. Check: FromUtc before ToUtc. At most one range per filter. |
+| `messaging_redrive_filter_reasons` | `RedriveActionId` (FK, cascade) | RedriveActionId → Text | BCNF. At most one reason text (1 to 1,024 characters) per filter. |
+| `messaging_redrive_filter_partitions` | (`RedriveActionId`, `SourcePartitionId`), FK to the action (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The source partitions a filter named. |
+| `messaging_redrive_filter_dead_letters` | (`RedriveActionId`, `DeadLetterActionId`); FKs to the action (cascade) and the letter (restrict, indexed) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The letter ids a filter named. |
+| `messaging_redrive_items` | (`RedriveActionId`, `DeadLetterActionId`); FKs to the action (cascade) and the letter (restrict, indexed) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The letters a redrive took. |
+| `messaging_redrive_completions` | `ActionId` (FK to its REDRIVE_COMPLETED action, cascade); unique `DeadLetterActionId` | ActionId → RedriveActionId, DeadLetterActionId; DeadLetterActionId → ActionId | BCNF: both determinants are candidate keys. A redriven letter is completed once, whatever crashes or repeats; RedriveActionId is indexed. |
+| `messaging_dead_letter_releases` | `ActionId` (FK to its RELEASED action, cascade) | ActionId → DeadLetterActionId | BCNF. The letter skipped (it stays open); indexed on DeadLetterActionId. A letter can be released more than once (redriven, failed again and released again). |
+| `messaging_dead_letter_discards` | `ActionId` (FK to its DISCARDED action, cascade); unique `DeadLetterActionId` | ActionId → DeadLetterActionId; DeadLetterActionId → ActionId | BCNF: both determinants are candidate keys. A letter is discarded at most once. |
+
+**4NF and 5NF.** The four filter-list tables and `messaging_redrive_items` are all-key tables, each holding one multi-valued fact about a redrive. The filter's keys, partitions and named letters are independent of each other, so each sits in its own table: putting two in one table would create a non-trivial multi-valued dependency (RedriveActionId →→ Key | SourcePartitionId), which 4NF forbids. No table here has a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a nack's reason, a key, a redrive origin, each filter criterion, each action's details) is a subtype table.
+
+**Query paths.** Every foreign key, business key (`DeadLetterId`, the DLQ position) and declared query path has an index. The dead-letter commands (list queues, list, inspect, redrive with every filter criterion, release, discard), dead-lettering, completions, unsubscribe and group delete are checked by the module's query-plan test. The startup backfill of retry policies (an anti-join over every subscription) is not an API query and is not in that test.
+

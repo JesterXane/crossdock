@@ -1,3 +1,4 @@
+using System.Globalization;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Infrastructure.Keys;
 using Crossdock.Infrastructure.Normalization;
@@ -50,6 +51,24 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<GroupSettings> GroupSettings => Set<GroupSettings>();
     public DbSet<GroupSubscription> GroupSubscriptions => Set<GroupSubscription>();
     public DbSet<GroupStaticMember> GroupStaticMembers => Set<GroupStaticMember>();
+    public DbSet<SubscriptionRetryPolicy> SubscriptionRetryPolicies => Set<SubscriptionRetryPolicy>();
+    public DbSet<DeadLetterQueue> DeadLetterQueues => Set<DeadLetterQueue>();
+    public DbSet<DeadLetterActionCode> DeadLetterActionCodes => Set<DeadLetterActionCode>();
+    public DbSet<DeadLetterReasonCode> DeadLetterReasonCodes => Set<DeadLetterReasonCode>();
+    public DbSet<DeadLetterAction> DeadLetterActions => Set<DeadLetterAction>();
+    public DbSet<DeadLetterRecord> DeadLetterRecords => Set<DeadLetterRecord>();
+    public DbSet<DeadLetterReasonDetail> DeadLetterReasonDetails => Set<DeadLetterReasonDetail>();
+    public DbSet<DeadLetterKey> DeadLetterKeys => Set<DeadLetterKey>();
+    public DbSet<DeadLetterRedriveOrigin> DeadLetterRedriveOrigins => Set<DeadLetterRedriveOrigin>();
+    public DbSet<RedriveFilterKey> RedriveFilterKeys => Set<RedriveFilterKey>();
+    public DbSet<RedriveFilterTimeRange> RedriveFilterTimeRanges => Set<RedriveFilterTimeRange>();
+    public DbSet<RedriveFilterReason> RedriveFilterReasons => Set<RedriveFilterReason>();
+    public DbSet<RedriveFilterPartition> RedriveFilterPartitions => Set<RedriveFilterPartition>();
+    public DbSet<RedriveFilterDeadLetter> RedriveFilterDeadLetters => Set<RedriveFilterDeadLetter>();
+    public DbSet<RedriveItem> RedriveItems => Set<RedriveItem>();
+    public DbSet<RedriveCompletion> RedriveCompletions => Set<RedriveCompletion>();
+    public DbSet<DeadLetterRelease> DeadLetterReleases => Set<DeadLetterRelease>();
+    public DbSet<DeadLetterDiscard> DeadLetterDiscards => Set<DeadLetterDiscard>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -287,6 +306,256 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.Property(e => e.InstanceId).HasMaxLength(Groups.GroupNames.MaxLength);
             b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.GroupId).OnDelete(DeleteBehavior.Cascade);
             b.HasQueryPath("by-group", e => e.GroupId);
+        });
+
+        modelBuilder.Entity<SubscriptionRetryPolicy>(b =>
+        {
+            b.ToTable(Prefix + "subscription_retry_policies", t =>
+            {
+                t.HasCheckConstraint(
+                    "CK_messaging_subscription_retry_policies_MaxAttempts", $"\"MaxAttempts\" >= 1 AND \"MaxAttempts\" <= {Groups.Retries.RetryPolicy.MaxMaxAttempts}");
+                t.HasCheckConstraint("CK_messaging_subscription_retry_policies_InitialBackoffMs", "\"InitialBackoffMs\" >= 0");
+                t.HasCheckConstraint(
+                    "CK_messaging_subscription_retry_policies_BackoffMultiplier",
+                    string.Create(CultureInfo.InvariantCulture, $"\"BackoffMultiplier\" >= 1 AND \"BackoffMultiplier\" <= {Groups.Retries.RetryPolicy.MaxMultiplier:0.0}"));
+                t.HasCheckConstraint(
+                    "CK_messaging_subscription_retry_policies_MaxBackoffMs",
+                    $"\"MaxBackoffMs\" >= \"InitialBackoffMs\" AND \"MaxBackoffMs\" <= {Groups.Retries.RetryPolicy.MaxBackoffLimitMs}");
+            });
+            b.HasKey(e => new { e.GroupId, e.TopicId });
+            b.HasOne<GroupSubscription>().WithOne()
+                .HasForeignKey<SubscriptionRetryPolicy>(e => new { e.GroupId, e.TopicId })
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.TopicId);
+            b.HasFunctionalDependency(e => new { e.GroupId, e.TopicId }, e => new { e.MaxAttempts, e.InitialBackoffMs, e.BackoffMultiplier, e.MaxBackoffMs });
+            b.HasQueryPath("by-subscription", e => new { e.GroupId, e.TopicId });
+            b.HasQueryPath("by-group", e => e.GroupId);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        ConfigureDeadLetters(modelBuilder);
+    }
+
+    /// <summary>
+    /// Dead letters (MSG 5): each subscription's dead-letter queue, and the audit of every action on dead letters (a
+    /// supertype row per action, a subtype table per action's details, the redrive filters and items in their own tables).
+    /// </summary>
+    private static void ConfigureDeadLetters(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<DeadLetterQueue>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_queues");
+            b.HasKey(e => new { e.GroupId, e.SourceTopicId });
+            b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.GroupId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Topic>().WithOne().HasForeignKey<DeadLetterQueue>(e => e.DlqTopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DlqTopicId).IsUnique();
+            b.HasFunctionalDependency(e => new { e.GroupId, e.SourceTopicId }, e => e.DlqTopicId);
+            b.HasFunctionalDependency(e => e.DlqTopicId, e => new { e.GroupId, e.SourceTopicId });
+            b.HasQueryPath("by-subscription", e => new { e.GroupId, e.SourceTopicId });
+            b.HasQueryPath("by-group", e => e.GroupId);
+            b.HasQueryPath("by-dlq-topic", e => e.DlqTopicId);
+        });
+
+        modelBuilder.Entity<DeadLetterActionCode>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_action_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new DeadLetterActionCode { Code = DeadLetterCodes.DeadLettered, Name = "Given up on after its attempts and stored in the dead-letter queue" },
+                new DeadLetterActionCode { Code = DeadLetterCodes.Redriven, Name = "Dead letters sent back to their subscription" },
+                new DeadLetterActionCode { Code = DeadLetterCodes.RedriveCompleted, Name = "A redriven dead letter was processed and acked" },
+                new DeadLetterActionCode { Code = DeadLetterCodes.Released, Name = "A parked key released: its dead letter is skipped" },
+                new DeadLetterActionCode { Code = DeadLetterCodes.Discarded, Name = "A dead letter discarded" });
+        });
+
+        modelBuilder.Entity<DeadLetterReasonCode>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_reason_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new DeadLetterReasonCode { Code = DeadLetterCodes.Nack, Name = "The member nacked it" },
+                new DeadLetterReasonCode { Code = DeadLetterCodes.VisibilityTimeout, Name = "Its lease expired before it was acked" });
+        });
+
+        modelBuilder.Entity<DeadLetterAction>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_actions");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.GroupId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<DeadLetterActionCode>().WithMany().HasForeignKey(e => e.ActionCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => new { e.GroupId, e.TopicId });
+            b.HasIndex(e => e.TopicId);
+            b.HasIndex(e => e.ActionCode);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.GroupId, e.TopicId, e.ActionCode, e.Actor, e.At });
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-group", e => e.GroupId);
+            b.HasQueryPath("by-subscription", e => new { e.GroupId, e.TopicId });
+        });
+
+        modelBuilder.Entity<DeadLetterRecord>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_records", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_dead_letter_records_SourceOffset", "\"SourceOffset\" >= 0");
+                t.HasCheckConstraint("CK_messaging_dead_letter_records_DlqOffset", "\"DlqOffset\" >= 0");
+                t.HasCheckConstraint("CK_messaging_dead_letter_records_Attempts", "\"Attempts\" >= 1");
+            });
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<DeadLetterRecord>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterReasonCode>().WithMany().HasForeignKey(e => e.ReasonCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterId).IsUnique();
+            b.HasIndex(e => new { e.DlqPartitionId, e.DlqOffset }).IsUnique();
+            b.HasIndex(e => e.ReasonCode);
+            b.HasBusinessKey(e => e.DeadLetterId);
+            b.HasFunctionalDependency(
+                e => e.ActionId,
+                e => new { e.DeadLetterId, e.SourcePartitionId, e.SourceOffset, e.DlqPartitionId, e.DlqOffset, e.ReasonCode, e.Attempts, e.DeadLetteredAt });
+            b.HasFunctionalDependency(e => e.DeadLetterId, e => e.ActionId);
+            b.HasFunctionalDependency(e => new { e.DlqPartitionId, e.DlqOffset }, e => e.ActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-dead-letter-id", e => e.DeadLetterId);
+            b.HasQueryPath("by-dlq-position", e => new { e.DlqPartitionId, e.DlqOffset });
+        });
+
+        modelBuilder.Entity<DeadLetterReasonDetail>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_reason_details");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<DeadLetterReasonDetail>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.Detail);
+            b.HasQueryPath("by-action", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<DeadLetterKey>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_keys");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<DeadLetterKey>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.Key);
+            b.HasQueryPath("by-action", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<DeadLetterRedriveOrigin>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_redrive_origins");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<DeadLetterRedriveOrigin>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.RedriveActionId);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.RedriveActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+        });
+
+        modelBuilder.Entity<RedriveFilterKey>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "redrive_filter_keys");
+            b.HasKey(e => new { e.RedriveActionId, e.Key });
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+        });
+
+        modelBuilder.Entity<RedriveFilterTimeRange>(b =>
+        {
+            b.ToTable(Prefix + "redrive_filter_time_ranges", t =>
+                t.HasCheckConstraint("CK_messaging_redrive_filter_time_ranges_Range", "\"FromUtc\" < \"ToUtc\""));
+            b.HasKey(e => e.RedriveActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<RedriveFilterTimeRange>(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.RedriveActionId, e => new { e.FromUtc, e.ToUtc });
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+        });
+
+        modelBuilder.Entity<RedriveFilterReason>(b =>
+        {
+            b.ToTable(Prefix + "redrive_filter_reasons");
+            b.HasKey(e => e.RedriveActionId);
+            b.Property(e => e.Text).HasMaxLength(Groups.DeadLetters.DeadLetterLimits.MaxReasonFilterLength);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<RedriveFilterReason>(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.RedriveActionId, e => e.Text);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+        });
+
+        modelBuilder.Entity<RedriveFilterPartition>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "redrive_filter_partitions");
+            b.HasKey(e => new { e.RedriveActionId, e.SourcePartitionId });
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+        });
+
+        modelBuilder.Entity<RedriveFilterDeadLetter>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "redrive_filter_dead_letters");
+            b.HasKey(e => new { e.RedriveActionId, e.DeadLetterActionId });
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterRecord>().WithMany().HasForeignKey(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterActionId);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+        });
+
+        modelBuilder.Entity<RedriveItem>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "redrive_items");
+            b.HasKey(e => new { e.RedriveActionId, e.DeadLetterActionId });
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterRecord>().WithMany().HasForeignKey(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterActionId);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+        });
+
+        modelBuilder.Entity<RedriveCompletion>(b =>
+        {
+            b.ToTable(Prefix + "redrive_completions");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<RedriveCompletion>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterAction>().WithMany().HasForeignKey(e => e.RedriveActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<RedriveCompletion>(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.RedriveActionId);
+            b.HasIndex(e => e.DeadLetterActionId).IsUnique();
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.RedriveActionId, e.DeadLetterActionId });
+            b.HasFunctionalDependency(e => e.DeadLetterActionId, e => e.ActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-redrive", e => e.RedriveActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+        });
+
+        modelBuilder.Entity<DeadLetterRelease>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_releases");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<DeadLetterRelease>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterRecord>().WithMany().HasForeignKey(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterActionId);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.DeadLetterActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+        });
+
+        modelBuilder.Entity<DeadLetterDiscard>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_discards");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<DeadLetterDiscard>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<DeadLetterDiscard>(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterActionId).IsUnique();
+            b.HasFunctionalDependency(e => e.ActionId, e => e.DeadLetterActionId);
+            b.HasFunctionalDependency(e => e.DeadLetterActionId, e => e.ActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
         });
     }
 

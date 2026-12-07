@@ -14,6 +14,9 @@ using Crossdock.Messaging.Benchmarks;
 //       fanned-out message, store-once against copies; also writes ...StoreOnceBytes-report-github.md)
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- groups  (consumer groups: acks/s,
 //       key-parallel against partition-serial with one slow key, rebalance pause; also writes ...GroupBenchmarks-report-github.md)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- dead-letters  (MSG 5: healthy-key
+//       throughput with one poisoned key against none, dead-letter append rate, redrive throughput; also writes
+//       ...DeadLetterBenchmarks-report-github.md)
 //   Exchanges (MSG 3): --filter "*ExchangePublish*" "*TopicTrie*" "*FanOut*"
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
@@ -37,6 +40,12 @@ if (args is ["store-once-bytes"])
 if (args is ["groups"])
 {
     await GroupBenchmarks.RunAsync();
+    return;
+}
+
+if (args is ["dead-letters"])
+{
+    await DeadLetterBenchmarks.RunAsync();
     return;
 }
 

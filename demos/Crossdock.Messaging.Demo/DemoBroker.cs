@@ -33,12 +33,14 @@ internal sealed class DemoBroker : IAsyncDisposable
     /// Starts the module. With <paramref name="clock"/> it runs on that clock, and the auto-scaler's and the group
     /// coordinator's once-a-second timers are removed so the scenario runs them by hand, as the simulated clock moves.
     /// </summary>
-    public static async Task<DemoBroker> StartAsync(string directory, TimeProvider? clock = null)
+    public static async Task<DemoBroker> StartAsync(string directory, TimeProvider? clock = null, Groups.Retries.IRetryJitter? jitter = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = directory });
         builder.Logging.ClearProviders();
         if (clock is not null)
             builder.Services.AddSingleton(clock);
+        if (jitter is not null)
+            builder.Services.AddSingleton(jitter);
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             [$"ConnectionStrings:{MessagingModule.ConnectionStringName}"] = "Data Source=demo.db;Pooling=False",
@@ -92,6 +94,32 @@ internal sealed class DemoBroker : IAsyncDisposable
         scope.ServiceProvider.GetRequiredService<ActorContext>().Set("demo:operator");
         var result = await command(scope.ServiceProvider.GetRequiredService<GroupCommands>());
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Runs a dead-letter command as <paramref name="actor"/>.</summary>
+    public async Task<Result<T, Groups.DeadLetters.DeadLetterError>> DeadLettersAsync<T>(
+        Func<Groups.DeadLetters.DeadLetterCommands, Task<Result<T, Groups.DeadLetters.DeadLetterError>>> command, string actor = "demo:operator")
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set(actor);
+        return await command(scope.ServiceProvider.GetRequiredService<Groups.DeadLetters.DeadLetterCommands>());
+    }
+
+    /// <summary>Runs a dead-letter command that must succeed.</summary>
+    public async Task<T> DeadLettersOkAsync<T>(
+        Func<Groups.DeadLetters.DeadLetterCommands, Task<Result<T, Groups.DeadLetters.DeadLetterError>>> command, string actor = "demo:operator")
+        where T : notnull
+    {
+        var result = await DeadLettersAsync(command, actor);
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Reads rows of the Messaging database (the audit tables) in a scope of their own.</summary>
+    public async Task<T> QueryAsync<T>(Func<Data.MessagingDbContext, Task<T>> query)
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        return await query(scope.ServiceProvider.GetRequiredService<Data.MessagingDbContext>());
     }
 
     /// <summary>Creates a consumer group that reads the given topics.</summary>

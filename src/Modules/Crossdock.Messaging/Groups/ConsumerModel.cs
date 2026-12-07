@@ -1,3 +1,4 @@
+using Crossdock.Messaging.Groups.Offsets;
 using Crossdock.Messaging.Storage;
 
 namespace Crossdock.Messaging.Groups;
@@ -5,7 +6,9 @@ namespace Crossdock.Messaging.Groups;
 /// <summary>
 /// A message delivered to a group member. Ack, nack or extend it with the same object: <see cref="DeliveryId"/> names this
 /// delivery, so a stale one (whose lease expired and which was delivered again) is refused. For a queue, <see cref="Message"/>
-/// is the message its pointer points at, with its <see cref="RoutingKey"/>; <see cref="Offset"/> is the pointer's offset.
+/// is the message its pointer points at, with its <see cref="RoutingKey"/>; <see cref="Offset"/> is the pointer's offset. A
+/// redriven dead letter (MSG 5) comes from the group's dead-letter queue: <see cref="PartitionId"/> and <see cref="Offset"/>
+/// are its DLQ position, <see cref="Message"/> is the original record, and <see cref="Redrive"/> says where it came from.
 /// </summary>
 internal sealed record GroupDelivery(
     long DeliveryId,
@@ -16,7 +19,22 @@ internal sealed record GroupDelivery(
     int Attempt,
     LogRecord Message,
     string? RoutingKey,
-    DateTimeOffset LeaseExpiresAt);
+    DateTimeOffset LeaseExpiresAt)
+{
+    public RedriveDelivery? Redrive { get; init; }
+}
+
+/// <summary>
+/// A parked key of a partition. <see cref="Origin"/> is null for an own park: the message at <see cref="Offset"/> was given up
+/// on, and its letter is <see cref="DeadLetterId"/> (<see cref="State"/> says whether it is in the DLQ yet). Otherwise the
+/// park was carried over a split or merge from the partition <see cref="Origin"/>. <see cref="HeldInPartition"/> is how many
+/// held messages the partition has skipped so far, for all its parked keys. A pending keyless record has a null key.
+/// </summary>
+internal sealed record ParkedKey(
+    Guid PartitionId, byte[]? Key, Guid? Origin, long Offset, ParkState State, Guid DeadLetterId, StoredCause? Cause, int HeldInPartition);
+
+/// <summary>A redriven delivery: the dead letter it is, where it came from, and the redrive that sent it back.</summary>
+internal sealed record RedriveDelivery(Guid SourceTopicId, Guid DeadLetterId, Guid SourcePartitionId, long SourceOffset, Guid RedriveActionId);
 
 /// <summary>What a member owns right now, and what is moving to it or away from it.</summary>
 internal sealed record MemberAssignment(IReadOnlyList<Guid> Owned, IReadOnlyList<Guid> Revoking, IReadOnlyList<Guid> Incoming);

@@ -7,7 +7,7 @@ namespace Crossdock.Messaging.Groups;
 
 /// <summary>
 /// The consumer-lag growth signal of the auto-scaler (MSG 4). For every group reading the topic, it samples the partition's
-/// lag (log end − committed − acked above committed) each time the auto-scaler asks, and takes the growth as the moving
+/// lag (log end − committed − acked above committed − held messages of parked keys) each time the auto-scaler asks, and takes the growth as the moving
 /// average of lag added per second over the topic's window, floored at 0. The load ratio is the highest growth among the
 /// groups divided by <see cref="AutoscaleSettings.SplitLagGrowthPerSecond"/>.
 /// </summary>
@@ -29,7 +29,8 @@ internal sealed class ConsumerLagSignal(GroupCoordinator coordinator) : IAutosca
             LagReading? top = null;
             foreach (var group in groups)
             {
-                var lag = coordinator.Lag(group, partition);
+                // Held messages of parked keys are lag, but splitting cannot help them: the growth ignores them (MSG 5).
+                var lag = Math.Max(0, coordinator.Lag(group, partition) - coordinator.HeldIn(group, partition.Id));
                 var key = (group, partition.Id);
                 if (!_history.TryGetValue(key, out var samples))
                     _history[key] = samples = [];
