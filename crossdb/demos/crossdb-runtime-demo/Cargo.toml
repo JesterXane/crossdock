@@ -1,0 +1,16 @@
+[package]
+name = "crossdb-runtime-demo"
+description = "CrossDB demo: the runtime probing io_uring and IOCP, random reads against fio, a seeded simulation replayed byte for byte against its golden trace, and per-core metrics (DB 3 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bench = { path = "../../testing/crossdb-bench" }
+crossdb-rt = { path = "../../crates/crossdb-rt" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
