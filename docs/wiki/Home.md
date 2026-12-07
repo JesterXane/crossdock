@@ -11,6 +11,8 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [Data Model](Data-Model): every database table, its keys and why it is normalized
 - [Messaging Storage Format](Messaging-Storage-Format): how the message broker stores its logs on disk, byte by byte
 - [Messaging Code Guide](Messaging-Code-Guide): how the message broker's code is organized, and a chapter per ticket that teaches it
+- [CrossDB Architecture](CrossDB-Architecture): CrossDB, Crossdock's own database engine in Rust: its workspace, layers, build gates and CI (the engine itself is planned)
+- [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
 

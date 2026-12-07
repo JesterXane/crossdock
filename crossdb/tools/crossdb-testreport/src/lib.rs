@@ -46,6 +46,7 @@ pub fn parse(output: &str) -> Vec<Suite> {
     // libtest ends a failed run with a `failures:` header followed by the failed test names, indented by four
     // spaces. That list is read too, because a test that prints to the console can split a `... FAILED` line.
     let mut failure_list: Option<Vec<String>> = None;
+    let output = strip_ansi(output);
     for raw in output.lines() {
         let line = raw.trim_end();
         let trimmed = line.trim_start();
@@ -122,6 +123,27 @@ pub fn parse(output: &str) -> Vec<Suite> {
         }
     }
     suites
+}
+
+/// Removes ANSI escape sequences (CSI sequences such as `ESC [ 1 ; 32 m`), so colored cargo and libtest output
+/// parses like plain output (ECMA-48, section 5.4).
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            // Parameter and intermediate bytes, then one final byte in 0x40..=0x7E.
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn empty_suite() -> Suite {
@@ -222,10 +244,12 @@ pub fn markdown(
             md,
             "\n<details><summary>{empty} test binaries with no tests yet</summary>\n"
         );
-        for s in suites.iter().filter(|s| !with_tests.contains(s)) {
-            let _ = writeln!(md, "- `{}` {}", s.krate, s.target);
-        }
-        let _ = writeln!(md, "\n</details>");
+        let names: Vec<String> = suites
+            .iter()
+            .filter(|s| !with_tests.contains(s))
+            .map(|s| format!("`{}` {}", s.krate, s.target))
+            .collect();
+        let _ = writeln!(md, "{}\n\n</details>", names.join(", "));
     }
     md
 }
@@ -331,7 +355,26 @@ running 1 test
             md.contains("<summary>1 test binaries with no tests yet</summary>"),
             "{md}"
         );
-        assert!(md.contains("- `crossdb-sys` unittests src/lib.rs"), "{md}");
+        assert!(
+            md.contains("\n`crossdb-sys` unittests src/lib.rs\n\n</details>"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn parses_colored_output() {
+        let colored = "\u{1b}[1m\u{1b}[92m   Doc-tests\u{1b}[0m crossdb_wal\n\nrunning 1 test\ntest x ... \u{1b}[32mok\u{1b}[0m\n\ntest result: \u{1b}[32mok\u{1b}[0m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s\n";
+        let suites = parse(colored);
+        assert_eq!(suites.len(), 1);
+        assert_eq!(
+            (
+                suites[0].krate.as_str(),
+                suites[0].passed,
+                suites[0].seconds
+            ),
+            ("crossdb-wal", 1, 0.25)
+        );
+        assert_eq!(strip_ansi("a\u{1b}[1;32mb\u{1b}[0mc"), "abc");
     }
 
     #[test]
