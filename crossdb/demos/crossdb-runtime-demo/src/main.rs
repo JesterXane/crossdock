@@ -26,8 +26,7 @@ const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 const RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "usage: crossdb-runtime-demo [--work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]\n       crossdb-runtime-demo digests
-       crossdb-runtime-demo traces --out <dir>";
+const USAGE: &str = "usage: crossdb-runtime-demo [--work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]\n       crossdb-runtime-demo digests\n       crossdb-runtime-demo traces --out <dir>";
 
 struct Args {
     work: PathBuf,
