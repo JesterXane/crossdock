@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-sys"
-description = "CrossDB platform: std-only OS bindings (planned: DB 2)."
+description = "CrossDB platform: std-only OS bindings."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,8 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[features]
+# Compiles the fault-injection hook into the real file calls (`fault::inject`). Tests and the demo turn it on; a
+# release build leaves it off, so the hook does not exist there.
+fault-injection = []
