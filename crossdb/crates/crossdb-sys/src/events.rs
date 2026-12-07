@@ -258,9 +258,15 @@ impl Event {
 
     /// `event=<name> key=value ...`; values with spaces, quotes or `=` are quoted with `"` and `\` escapes.
     pub fn kv_line(&self) -> String {
+        self.kv_line_mapped(|value| value)
+    }
+
+    /// [`Event::kv_line`], with every value passed through `map` before quoting (for example, to shorten paths for
+    /// display).
+    pub fn kv_line_mapped(&self, map: impl Fn(String) -> String) -> String {
         let mut line = format!("event={}", self.name());
         for (key, value) in self.fields() {
-            let _ = write!(line, " {key}={}", quote(&value));
+            let _ = write!(line, " {key}={}", quote(&map(value)));
         }
         line
     }
@@ -391,6 +397,10 @@ mod tests {
         assert_eq!(
             failed.kv_line(),
             "event=selftest.failed dir=/data problems=fuse-file-system,misread detail=\"FUSE file system: flush guarantees are unknown; probe page 3 read back different bytes\" action=refused"
+        );
+        assert_eq!(
+            failed.kv_line_mapped(|v| v.replace("/data", "D")),
+            failed.kv_line().replace("/data", "D")
         );
         assert_eq!(quote("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote(""), "\"\"");

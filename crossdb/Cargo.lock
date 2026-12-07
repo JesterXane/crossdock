@@ -51,6 +51,15 @@ name = "crossdb-dfs"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-durability-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-io",
+ "crossdb-probe",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-exec"
 version = "0.1.0"
 

@@ -1,0 +1,16 @@
+[package]
+name = "crossdb-durability-demo"
+description = "CrossDB demo: the durability self-test passing on a local disk and refusing a network share, and a failed flush stopping the engine and recovery keeping every acknowledged record (DB 2 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-io = { path = "../../crates/crossdb-io", features = ["fault-injection"] }
+crossdb-probe = { path = "../../testing/crossdb-probe" }
+crossdb-sys = { path = "../../crates/crossdb-sys", features = ["fault-injection"] }

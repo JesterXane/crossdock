@@ -49,9 +49,9 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 31 engine crates, 6 test crates, 2 tools and 1 demo.
-    assert_eq!(report.crates, 40);
-    assert!(report.source_files >= 40);
+    // 31 engine crates, 6 test crates, 2 tools and 2 demos.
+    assert_eq!(report.crates, 41);
+    assert!(report.source_files >= 41);
 }
 
 /// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. Every other crate forbids
@@ -490,7 +490,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 40 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 41 crates"), "{out}");
 
     let s = copy();
     s.append(
