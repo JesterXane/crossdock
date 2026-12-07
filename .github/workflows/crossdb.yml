@@ -1,12 +1,15 @@
 # CrossDB: the Rust workspace in crossdb/ (DB 1, JAM-728). A reusable workflow, called from ci.yml; the required
 # check "Build and test" needs it, so branch protection does not change.
 #
-# Each leg (Linux, and Windows for the Win32 and IOCP paths):
+# Each leg (x86_64 and aarch64 Linux, and Windows for the Win32 and IOCP paths; DB 2, JAM-729, added the Arm leg):
 #   1. installs the pinned toolchain with a pinned rustup-init, checked against its published SHA-256;
 #   2. compiles crossdb-policy with plain rustc and runs the std-only, crate-layering and unsafe gates, before any
 #      cargo command, so an external crate fails here before cargo could download it;
 #   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
-#   4. runs the tests through crossdb-testreport, which writes the results and durations to the run summary.
+#   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
+#      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
+#   5. runs the tests through crossdb-testreport, which writes the results and durations to the run summary, and
+#      runs the DB 2 demo against the network storage so the refusal shows in the log.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB
@@ -29,6 +32,10 @@ jobs:
             rustup-target: x86_64-unknown-linux-gnu
             rustup-init: rustup-init
             rustup-sha256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+          - os: ubuntu-24.04-arm
+            rustup-target: aarch64-unknown-linux-gnu
+            rustup-init: rustup-init
+            rustup-sha256: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
           - os: windows-latest
             rustup-target: x86_64-pc-windows-msvc
             rustup-init: rustup-init.exe
@@ -69,6 +76,8 @@ jobs:
           cargo --version
           cargo clippy --version
           rustfmt --version
+          # crossdb-sys binds glibc symbols directly; record the glibc version the tests ran against.
+          if command -v ldd > /dev/null && ldd --version > /dev/null 2>&1; then ldd --version | head -n 1; fi
 
       # Compiled with rustc alone: cargo would resolve (and try to download) an external crate before any
       # cargo-built checker could run.
@@ -81,13 +90,50 @@ jobs:
           "$out/crossdb-policy" check --github crossdb/
 
       - name: Build
-        run: cargo build --workspace --all-targets --locked
+        run: cargo build --workspace --all-targets --all-features --locked
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      # The fault-injection hook is a Cargo feature; the platform crates must also build and lint without it, as a
+      # product build has it off.
+      - name: Clippy without fault injection
+        run: cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings
 
       - name: Format
         run: cargo fmt --all --check
+
+      # nfs-kernel-server is a CrossDB test-only tool (CLAUDE.md rule 12): it exports a folder of this runner over
+      # NFS to 127.0.0.1, and the runner mounts it back. Nothing here ships.
+      - name: Network storage (Linux, NFS loopback mount)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nfs-kernel-server
+          sudo mkdir -p /srv/crossdb-nfs /mnt/crossdb-nfs /etc/exports.d
+          sudo chown "$(id -u):$(id -g)" /srv/crossdb-nfs
+          echo "/srv/crossdb-nfs 127.0.0.1(rw,sync,no_subtree_check,all_squash,anonuid=$(id -u),anongid=$(id -g))" | sudo tee /etc/exports.d/crossdb.exports
+          sudo systemctl restart nfs-kernel-server
+          sudo exportfs -ra
+          sudo mount -t nfs -o vers=4 127.0.0.1:/srv/crossdb-nfs /mnt/crossdb-nfs
+          findmnt /mnt/crossdb-nfs
+          stat -f -c 'f_type=0x%t' /mnt/crossdb-nfs
+          echo "CROSSDB_TEST_NETWORK_DIR=/mnt/crossdb-nfs" >> "$GITHUB_ENV"
+          echo "CROSSDB_NETWORK_LABEL=nfs://127.0.0.1/srv/crossdb-nfs" >> "$GITHUB_ENV"
+          echo "CROSSDB_REQUIRE_NETWORK_TESTS=1" >> "$GITHUB_ENV"
+
+      # New-SmbShare (Windows' built-in SmbShare module) shares a folder of this runner; the tests reach it through
+      # \\localhost\crossdb, which Windows treats as network storage.
+      - name: Network storage (Windows, SMB loopback share)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\crossdb-smb | Out-Null
+          New-SmbShare -Name crossdb -Path C:\crossdb-smb -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Format-List Name, Path, ShareState
+          if (-not (Test-Path \\localhost\crossdb)) { throw "the loopback share is not reachable" }
+          "CROSSDB_TEST_NETWORK_DIR=\\localhost\crossdb" >> $env:GITHUB_ENV
+          "CROSSDB_NETWORK_LABEL=\\localhost\crossdb" >> $env:GITHUB_ENV
+          "CROSSDB_REQUIRE_NETWORK_TESTS=1" >> $env:GITHUB_ENV
 
       - name: Test
         run: >
@@ -95,7 +141,14 @@ jobs:
           --title "CrossDB tests (${{ matrix.os }})"
           --summary "$GITHUB_STEP_SUMMARY"
           --log "$RUNNER_TEMP/crossdb-test.log"
-          -- cargo test --workspace --locked
+          -- cargo test --workspace --all-features --locked
+
+      - name: Demo against the network storage
+        run: >
+          cargo run -q -p crossdb-durability-demo --locked --
+          --work "$RUNNER_TEMP/durability-demo"
+          --network "$CROSSDB_TEST_NETWORK_DIR"
+          --network-label "$CROSSDB_NETWORK_LABEL"
 
       - name: Upload the test log
         if: always()

@@ -58,21 +58,21 @@ pub const SCENARIOS: [Scenario; 5] = [
     },
     Scenario {
         title: "4. A PR adds an unsafe block without a SAFETY comment",
-        change: &["crates/crossdb-prims/src/lib.rs  + unsafe { *v.as_ptr() }"],
-        apply: |s| s.write("crates/crossdb-prims/src/lib.rs", PRIMS_UNSAFE),
+        change: &["crates/crossdb-page/src/lib.rs  + unsafe { *v.as_ptr() }"],
+        apply: |s| s.write("crates/crossdb-page/src/lib.rs", PAGE_UNSAFE),
         expect: Some(Rule::Safety),
     },
     Scenario {
         title: "5. The same block, justified",
-        change: &["crates/crossdb-prims/src/lib.rs  + // SAFETY: `v` is not empty, so ..."],
-        apply: |s| s.write("crates/crossdb-prims/src/lib.rs", PRIMS_JUSTIFIED),
+        change: &["crates/crossdb-page/src/lib.rs  + // SAFETY: `v` is not empty, so ..."],
+        apply: |s| s.write("crates/crossdb-page/src/lib.rs", PAGE_JUSTIFIED),
         expect: None,
     },
 ];
 
-const PRIMS_UNSAFE: &str = "//! Prims.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    unsafe { *v.as_ptr() }\n}\n";
+const PAGE_UNSAFE: &str = "//! Page.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    unsafe { *v.as_ptr() }\n}\n";
 
-const PRIMS_JUSTIFIED: &str = "//! Prims.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    // SAFETY: `v` is not empty, so its pointer is valid for one read.\n    unsafe { *v.as_ptr() }\n}\n";
+const PAGE_JUSTIFIED: &str = "//! Page.\n\npub fn first(v: &[u8]) -> u8 {\n    assert!(!v.is_empty());\n    // SAFETY: `v` is not empty, so its pointer is valid for one read.\n    unsafe { *v.as_ptr() }\n}\n";
 
 /// The result of one scenario.
 pub struct Outcome {

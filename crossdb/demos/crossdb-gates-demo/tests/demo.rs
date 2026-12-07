@@ -44,10 +44,15 @@ fn every_scenario_has_the_expected_outcome() {
 
 #[test]
 fn the_justified_block_is_listed_for_miri() {
-    assert!(run(&root(), &SCENARIOS[0]).unwrap().miri_crates.is_empty());
+    let real = vec!["crossdb-prims".to_string(), "crossdb-sys".to_string()];
+    assert_eq!(run(&root(), &SCENARIOS[0]).unwrap().miri_crates, real);
     assert_eq!(
         run(&root(), &SCENARIOS[4]).unwrap().miri_crates,
-        vec!["crossdb-prims".to_string()]
+        vec![
+            "crossdb-page".to_string(),
+            "crossdb-prims".to_string(),
+            "crossdb-sys".to_string()
+        ]
     );
 }
 
