@@ -22,7 +22,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 336 messaging tests (`Crossdock.Messaging.Tests`), 26 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 39 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The dead-letter tests (MSG 5) add two more, three runs each: a member process is killed as it gives a poisoned message up (between the dead-letter append and the source ack), and as it acks a redriven letter; after a restart there is exactly one letter, no message lost or duplicated, and the parked key's messages processed once, in order. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) and the retry and dead-letter tests (backoff, parks, redrive, release and discard, splits while parked) run on a fake clock. The messaging tests take about 40 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all tests pass: 28 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 393 messaging tests (`Crossdock.Messaging.Tests`), 31 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 39 post-merge tool tests and 70 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The dead-letter tests (MSG 5) add two more, three runs each: a member process is killed as it gives a poisoned message up (between the dead-letter append and the source ack), and as it acks a redriven letter; after a restart there is exactly one letter, no message lost or duplicated, and the parked key's messages processed once, in order. The replay tests (MSG 6) add six more: a child process runs a rewind or a promotion and is killed at each of its steps (before the switch, after it, after the audit or database step); the restarted broker finds it finished, audit included, or never started, with no message lost or processed twice. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) and the retry and dead-letter tests (backoff, parks, redrive, release and discard, splits while parked), and the rewind, start-position, shadow and promotion tests run on a fake clock. The messaging tests take about 60 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -122,6 +122,8 @@ dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --f
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- store-once-bytes
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- groups
 dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- dead-letters
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- --filter "*TimeLookup*"
+dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- replay
 ```
 
 Since MSG 2 the project also times the broker: publish throughput (100,000 records of an 8-byte key and a 100-byte value, published 100 at a time into a fresh topic of 1, 8 or 16 partitions, keyed and keyless; the module runs as the app runs it, with a temporary SQLite file) and split latency (300 two-way splits timed from the `SplitPartition` command to its return, when the children are active, with no traffic and with a producer publishing the whole time). The split latency mode writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SplitLatency-report-github.md`. The publish run takes about 20 seconds, the split latency run about 30.
@@ -213,6 +215,29 @@ MSG 5 adds poison isolation (the `dead-letters` mode, real time, about 40 second
 
 The healthy keys finish in 128 ms with a poisoned key among them, not after its 7 seconds of retries. A dead letter costs about 20 ms: an fsync of the DLQ, a SQLite transaction for the audit and a snapshot in `__consumer_offsets`, in sequence, before the nack returns.
 
+MSG 6 adds two (one run each on the same laptop, 2026-12-06). The rewind-to-a-time lookup (`--filter "*TimeLookup*"`, BenchmarkDotNet, ShortRun) finds the first offset stamped at or after a time in one partition through the time index:
+
+| Log records | Mean lookup | Allocated |
+| --: | --: | --: |
+| 10,000 | 630 ns | 2.7 KB |
+| 100,000 | 868 ns | 2.7 KB |
+| 1,000,000 | 1,201 ns | 2.7 KB |
+
+Replay and shadows (the `replay` mode, real time, a few seconds; it writes `BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.ReplayBenchmarks-report-github.md`): 4 partitions, 1,000 keys × 100 messages. Replay throughput is a group processing them all, then rewound to earliest with the `RewindGroup` command and processing them all again. Shadow overhead is the live group's throughput with no shadow, with a shadow but no shadow member (so each live message also records a result, one publish each), and with a shadow member consuming at the same time:
+
+| Replay | Messages | Seconds | Messages/s |
+| -- | --: | --: | --: |
+| First pass | 100,000 | 0.09 | 1,150,617 |
+| Replay from earliest (rewind command included) | 100,000 | 0.18 | 557,813 |
+
+| Live group | Messages | Seconds | Live messages/s |
+| -- | --: | --: | --: |
+| No shadow | 100,000 | 0.15 | 676,786 |
+| With a shadow, no shadow member (live results only) | 100,000 | 0.50 | 198,200 |
+| With a shadow consuming at the same time | 100,000 | 0.63 | 158,800 |
+
+The time lookup grows with the log's size only through the index search: 100 times more records cost about twice the time. Most of a shadow's cost to the live group is recording a result per message (one append to the result topic each); the shadow's own consumption adds the rest.
+
 ### Messaging demo
 
 `demos/Crossdock.Messaging.Demo` shows the storage engine at work, narrated step by step in color:
@@ -244,7 +269,13 @@ The healthy keys finish in 128 ms with a poisoned key among them, not after its 
 - **redrive:** after the handler is fixed, the operator redrives the key's letter: key-0000:0 comes from the DLQ, then :1 to :4 from the source in their original order, once each, and the letter is Resolved.
 - **filters:** six keys dead-lettered with two reasons, listed by key, by time range and by reason; the timeouts redriven, one key released and its letter discarded, and the audit trail with every action and its actor.
 
-`partitions` runs the five MSG 2 scenarios, `exchanges` the six MSG 3 scenarios, `groups` the five MSG 4 scenarios, `dead-letters` the five MSG 5 scenarios; `all` (the default) runs all twenty-three.
+- **rewind-time** (MSG 6): 20 keys a minute for 5 minutes in 2 partitions, all processed, then two stragglers written late but stamped before 09:03 by their producer. The group is rewound to 09:03:00 (each partition's committed offset, new offset and stragglers skipped shown): exactly the 40 messages stamped at or after 09:03 are processed again, and the stragglers are not.
+- **rewind-split:** one partition of 100 keys, processed, split into two children, 200 more messages processed from them, then a rewind to earliest: the parent and both children reset, the parent's 200 messages processed first, then the children's 200, every key in order.
+- **start-position:** a topic with 10,000 messages over 10 minutes; three new groups subscribe at earliest (reads 10,000), latest (reads none of them) and 09:07 (reads the last 3,000), then each reads the next round of 1,000.
+- **shadow:** a live group "pricing" and its shadow "pricing-v2" process 200 orders; the shadow's deliveries are flagged, so it writes no order rows; its publish to "shipments" and its rewind of the live group are refused; the comparison shows 199 matches and one mismatch with both values (v2's rounding bug); then the promotion waits for the live group's last 8 leases, and v2 takes the name and v1's offsets: nothing redelivered, new orders processed and published.
+- **replay-audit:** a rewind that supersedes a dead letter (ops:alice), a group subscribed from a time (ops:bob), a shadow created, compared and promoted (ops:carol), then the audit trail from `messaging_group_actions` with each action's details, and the dead-letter audit with DEAD_LETTERED and SUPERSEDED.
+
+`partitions` runs the five MSG 2 scenarios, `exchanges` the six MSG 3 scenarios, `groups` the five MSG 4 scenarios, `dead-letters` the five MSG 5 scenarios, `reprocessing` the five MSG 6 scenarios; `all` (the default) runs all twenty-eight.
 
 ```
 dotnet run --project demos/Crossdock.Messaging.Demo -- all
@@ -258,6 +289,8 @@ dotnet run --project demos/Crossdock.Messaging.Demo -- groups
 dotnet run --project demos/Crossdock.Messaging.Demo -- head-of-line
 dotnet run --project demos/Crossdock.Messaging.Demo -- dead-letters
 dotnet run --project demos/Crossdock.Messaging.Demo -- poison
+dotnet run --project demos/Crossdock.Messaging.Demo -- reprocessing
+dotnet run --project demos/Crossdock.Messaging.Demo -- shadow
 ```
 
 `--pace` scales the pauses between steps (0 for none). Logs and the demo's SQLite file go to temporary folders and are deleted afterwards. The demo takes about five minutes at the default pace. In color, the partition view is redrawn in place; with `--no-color` each view is printed once, when it is final. The hash-range and per-key-order scenarios print the same numbers on every run, and the autoscale scenario the same times and rates (its split points and sampled shares vary a little, since the key samples are random); the live ones depend on timing (how many messages flow), but their checks do not.
@@ -328,6 +361,18 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-160/benchmarks --title "Crossdock MSG 5: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.DeadLetterBenchmarks-report-github.md
 ```
 
+The JAM-161 media were made the same way, after `dotnet build` and the two MSG 6 benchmark runs above:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/rewind-time --title "Crossdock MSG 6: rewind a group to a time, stragglers skipped" --cols 120 --rows 34 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- rewind-time"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/rewind-split --title "Crossdock MSG 6: rewind across a split, per-key order kept" --cols 120 --rows 26 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- rewind-split"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/start-position --title "Crossdock MSG 6: a new subscriber starts at earliest, latest or a time" --cols 120 --rows 26 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- start-position"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/shadow --title "Crossdock MSG 6: a shadow group compared, isolated and promoted" --cols 120 --rows 36 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- shadow"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/replay-audit --title "Crossdock MSG 6: the replay audit trail" --cols 120 --rows 29 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- replay-audit"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-161/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-161/benchmarks --title "Crossdock MSG 6: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.ReplayBenchmarks-report-github.md --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.TimeLookupBenchmarks-report-github.md
+```
+
 ## Repository automation
 
 On a merged PR, `.github/workflows/post-merge.yml` publishes this wiki from `docs/wiki/` and wraps up the Linear ticket. It needs one repo secret:
@@ -345,4 +390,4 @@ REPO_URL=https://github.com/JesterXane/crossdock LINEAR_ISSUE_BASE_URL=https://l
 
 ## Deploy
 
-_Planned: Azure Container Apps, scaling to zero (JAM-40)._
+_Planned: a provider-neutral Linux machine, rented or owned, deployed with our own deployer over SSH as a systemd service behind our own reverse proxy with TLS (JAM-40). No cloud provider services are used. ARCH 58 and 59 replace the deployer with our own orchestrator and process runner._

@@ -9,6 +9,17 @@ using Microsoft.Extensions.Logging;
 namespace Crossdock.Messaging.Groups.Offsets;
 
 /// <summary>
+/// A snapshot (null: a tombstone) to write for a key, with its version (increasing per key). For a marker key (types 3 and
+/// 4) <see cref="Marker"/> is the encoded value instead (null with a null snapshot: the marker's tombstone).
+/// </summary>
+internal readonly record struct OffsetWrite(OffsetKey Key, OffsetSnapshot? Snapshot, long Version)
+{
+    public byte[]? Marker { get; init; }
+
+    public static OffsetWrite ForMarker(OffsetKey key, byte[]? value, long version) => new(key, null, version) { Marker = value };
+}
+
+/// <summary>
 /// The committed offsets and acks of every group, kept in the internal compacted topic <c>__consumer_offsets</c> (see
 /// <see cref="OffsetRecord"/>) and in memory, with the retries, parked keys and redrive state of MSG 5. The topic is created the first time a group writes; at startup every record is
 /// read back and the latest one per key wins.
@@ -31,6 +42,7 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
     public static LogConfig Config { get; } = LogConfig.Default with { CleanupPolicy = CleanupPolicy.Compact, SegmentBytes = 100 * 1024 * 1024 };
 
     private readonly ConcurrentDictionary<OffsetKey, OffsetSnapshot> _latest = new();
+    private readonly ConcurrentDictionary<OffsetKey, byte[]> _markers = new();
     private readonly SemaphoreSlim _loading = new(1, 1);
     private readonly SemaphoreSlim _flush = new(1, 1);
     private readonly Lock _pendingLock = new();
@@ -51,6 +63,20 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
 
     /// <summary>The latest snapshot of a group in a partition; null when the group has none there (it starts at the oldest offset).</summary>
     public OffsetSnapshot? Get(OffsetKey key) => _latest.GetValueOrDefault(key);
+
+    /// <summary>
+    /// The highest version written or waiting to be written for the key in this process (0 when none): a partition state
+    /// built again for a key (a group that reads a topic again, a rewind) continues its versions above it, so its writes are
+    /// never taken for older ones and skipped.
+    /// </summary>
+    public long VersionOf(OffsetKey key)
+    {
+        lock (_pendingLock)
+            return Math.Max(_writtenVersions.GetValueOrDefault(key), _pending.TryGetValue(key, out var pending) ? pending.Version : 0);
+    }
+
+    /// <summary>The markers (types 3 and 4) left in the topic, with their encoded values: operations whose follow-up is not done.</summary>
+    public IReadOnlyList<KeyValuePair<OffsetKey, byte[]>> Markers(byte type) => [.. _markers.Where(kv => kv.Key.Type == type).OrderBy(kv => kv.Key.GroupId)];
 
     /// <summary>Every key of a group that has a snapshot (source partitions and dead-letter queue partitions).</summary>
     public IReadOnlyList<OffsetKey> KeysOf(Guid groupId) => [.. _latest.Keys.Where(k => k.GroupId == groupId)];
@@ -83,10 +109,21 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
                         if (record.Record.Key is not { } keyBytes)
                             continue;
                         var key = OffsetRecord.DecodeKey(keyBytes);
-                        if (record.Record.Value is { } value)
+                        if (OffsetRecord.IsMarker(key.Type))
+                        {
+                            if (record.Record.Value is { } marker)
+                                _markers[key] = marker;
+                            else
+                                _markers.TryRemove(key, out _);
+                        }
+                        else if (record.Record.Value is { } value)
+                        {
                             _latest[key] = OffsetRecord.DecodeValue(value, key.Type);
+                        }
                         else
+                        {
                             _latest.TryRemove(key, out _);
+                        }
                     }
                 }
             }
@@ -101,26 +138,43 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
     }
 
     /// <summary>Writes a snapshot (null: a tombstone) of version <paramref name="version"/>; returns once it or a newer one is appended.</summary>
-    public async Task WriteAsync(OffsetKey key, OffsetSnapshot? snapshot, long version, CancellationToken cancellationToken = default)
+    public Task WriteAsync(OffsetKey key, OffsetSnapshot? snapshot, long version, CancellationToken cancellationToken = default) =>
+        WriteAtomicallyAsync([new OffsetWrite(key, snapshot, version)], cancellationToken);
+
+    /// <summary>
+    /// Writes several snapshots in the same append: they are handed to the group commit together, so they go out in one
+    /// publish to the topic's single partition, which is one record batch (one CRC). After a crash either every one of them is
+    /// in the log or none is (MSG 6: a rewind of several partitions, with the dead-letter state it supersedes). Returns once
+    /// each is appended (or a newer snapshot of its key).
+    /// </summary>
+    public async Task WriteAtomicallyAsync(IReadOnlyList<OffsetWrite> writes, CancellationToken cancellationToken = default)
     {
         await EnsureLoadedAsync(cancellationToken);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = false;
         lock (_pendingLock)
         {
-            if (_writtenVersions.TryGetValue(key, out var written) && written >= version)
-                return; // a newer snapshot, taken after this one, is already appended
-            if (_pending.TryGetValue(key, out var pending))
+            foreach (var write in writes)
             {
-                if (version > pending.Version)
-                    _pending[key] = pending = pending with { Snapshot = snapshot, Version = version };
-                pending.Waiters.Add(done);
-            }
-            else
-            {
-                _pending[key] = new Pending(snapshot, version, [done]);
+                var (key, snapshot, version) = write;
+                if (_writtenVersions.TryGetValue(key, out var written) && written >= version)
+                    continue; // a newer snapshot, taken after this one, is already appended
+                waiting = true;
+                if (_pending.TryGetValue(key, out var pending))
+                {
+                    if (version > pending.Version)
+                        _pending[key] = pending = pending with { Snapshot = snapshot, Marker = write.Marker, Version = version };
+                    pending.Waiters.Add(done);
+                }
+                else
+                {
+                    _pending[key] = new Pending(snapshot, version, [done]) { Marker = write.Marker };
+                }
             }
         }
 
+        if (!waiting)
+            return;
         await _flush.WaitAsync(CancellationToken.None);
         try
         {
@@ -152,7 +206,9 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
             var topic = await TopicAsync();
             var now = time.GetUtcNow().ToUnixTimeMilliseconds();
             var records = batch.Select(kv => new AppendRecord(
-                OffsetRecord.EncodeKey(kv.Key), kv.Value.Snapshot is { } s ? OffsetRecord.EncodeValue(s, kv.Key.Type) : null, now)).ToList();
+                OffsetRecord.EncodeKey(kv.Key),
+                OffsetRecord.IsMarker(kv.Key.Type) ? kv.Value.Marker : kv.Value.Snapshot is { } s ? OffsetRecord.EncodeValue(s, kv.Key.Type) : null,
+                now)).ToList();
             var result = await topic.PublishAsync(records, CancellationToken.None);
             if (result.IsFailure)
                 throw new InvalidOperationException($"Writing {records.Count} offsets records to {TopicName} failed: {result.Error.Message}");
@@ -164,7 +220,14 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
                 foreach (var (key, pending) in batch)
                 {
                     _writtenVersions[key] = pending.Version;
-                    if (pending.Snapshot is { } snapshot)
+                    if (OffsetRecord.IsMarker(key.Type))
+                    {
+                        if (pending.Marker is { } marker)
+                            _markers[key] = marker;
+                        else
+                            _markers.TryRemove(key, out _);
+                    }
+                    else if (pending.Snapshot is { } snapshot)
                         _latest[key] = snapshot;
                     else
                         _latest.TryRemove(key, out _);
@@ -205,7 +268,10 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
         return _topic = await broker.GetTopicAsync(TopicName) ?? throw new InvalidOperationException($"Topic {TopicName} was not created.");
     }
 
-    private sealed record Pending(OffsetSnapshot? Snapshot, long Version, List<TaskCompletionSource> Waiters);
+    private sealed record Pending(OffsetSnapshot? Snapshot, long Version, List<TaskCompletionSource> Waiters)
+    {
+        public byte[]? Marker { get; init; }
+    }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Loaded the consumer offsets: {Records} records read, {Keys} group partitions with progress.")]
     private static partial void LogLoaded(ILogger logger, int records, int keys);

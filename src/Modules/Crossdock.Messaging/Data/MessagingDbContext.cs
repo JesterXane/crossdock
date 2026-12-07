@@ -69,6 +69,24 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<RedriveCompletion> RedriveCompletions => Set<RedriveCompletion>();
     public DbSet<DeadLetterRelease> DeadLetterReleases => Set<DeadLetterRelease>();
     public DbSet<DeadLetterDiscard> DeadLetterDiscards => Set<DeadLetterDiscard>();
+    public DbSet<DeadLetterSupersede> DeadLetterSupersedes => Set<DeadLetterSupersede>();
+    public DbSet<GroupActionCode> GroupActionCodes => Set<GroupActionCode>();
+    public DbSet<PositionCode> PositionCodes => Set<PositionCode>();
+    public DbSet<GroupAction> GroupActions => Set<GroupAction>();
+    public DbSet<Rewind> Rewinds => Set<Rewind>();
+    public DbSet<RewindTime> RewindTimes => Set<RewindTime>();
+    public DbSet<RewindPartition> RewindPartitions => Set<RewindPartition>();
+    public DbSet<RewindWaitingPartition> RewindWaitingPartitions => Set<RewindWaitingPartition>();
+    public DbSet<StartPosition> StartPositions => Set<StartPosition>();
+    public DbSet<StartPositionTime> StartPositionTimes => Set<StartPositionTime>();
+    public DbSet<StartPositionPartition> StartPositionPartitions => Set<StartPositionPartition>();
+    public DbSet<ShadowGroup> ShadowGroups => Set<ShadowGroup>();
+    public DbSet<ResultSink> ResultSinks => Set<ResultSink>();
+    public DbSet<ShadowCreation> ShadowCreations => Set<ShadowCreation>();
+    public DbSet<ShadowRemoval> ShadowRemovals => Set<ShadowRemoval>();
+    public DbSet<ShadowComparisonRun> ShadowComparisons => Set<ShadowComparisonRun>();
+    public DbSet<ShadowComparisonIgnoredHeader> ShadowComparisonIgnoredHeaders => Set<ShadowComparisonIgnoredHeader>();
+    public DbSet<Promotion> Promotions => Set<Promotion>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -334,6 +352,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
         });
 
         ConfigureDeadLetters(modelBuilder);
+        ConfigureReplay(modelBuilder);
     }
 
     /// <summary>
@@ -368,7 +387,8 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
                 new DeadLetterActionCode { Code = DeadLetterCodes.Redriven, Name = "Dead letters sent back to their subscription" },
                 new DeadLetterActionCode { Code = DeadLetterCodes.RedriveCompleted, Name = "A redriven dead letter was processed and acked" },
                 new DeadLetterActionCode { Code = DeadLetterCodes.Released, Name = "A parked key released: its dead letter is skipped" },
-                new DeadLetterActionCode { Code = DeadLetterCodes.Discarded, Name = "A dead letter discarded" });
+                new DeadLetterActionCode { Code = DeadLetterCodes.Discarded, Name = "A dead letter discarded" },
+                new DeadLetterActionCode { Code = DeadLetterCodes.Superseded, Name = "A rewind delivers the letter's message again: resolved without processing" });
         });
 
         modelBuilder.Entity<DeadLetterReasonCode>(b =>
@@ -556,6 +576,252 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasFunctionalDependency(e => e.DeadLetterActionId, e => e.ActionId);
             b.HasQueryPath("by-action", e => e.ActionId);
             b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+        });
+    }
+
+    /// <summary>
+    /// Replay and shadows (MSG 6): the shadow link and result sinks, and the audit of rewinds, start positions and shadow
+    /// actions (a supertype row per action, a subtype table per action's details). The audit's group and topic ids are not
+    /// foreign keys: it outlives a deleted topic and a live group retired by a promotion.
+    /// </summary>
+    private static void ConfigureReplay(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<DeadLetterSupersede>(b =>
+        {
+            b.ToTable(Prefix + "dead_letter_supersedes");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<DeadLetterAction>().WithOne().HasForeignKey<DeadLetterSupersede>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<DeadLetterRecord>().WithOne().HasForeignKey<DeadLetterSupersede>(e => e.DeadLetterActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Rewind>().WithMany().HasForeignKey(e => e.RewindActionId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.DeadLetterActionId).IsUnique();
+            b.HasIndex(e => e.RewindActionId);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.DeadLetterActionId, e.RewindActionId });
+            b.HasFunctionalDependency(e => e.DeadLetterActionId, e => e.ActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-dead-letter", e => e.DeadLetterActionId);
+            b.HasQueryPath("by-rewind", e => e.RewindActionId);
+        });
+
+        modelBuilder.Entity<GroupActionCode>(b =>
+        {
+            b.ToTable(Prefix + "group_action_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new GroupActionCode { Code = ReplayCodes.Rewound, Name = "A group was rewound in a topic it reads" },
+                new GroupActionCode { Code = ReplayCodes.StartPosition, Name = "A group started reading a topic at a position" },
+                new GroupActionCode { Code = ReplayCodes.ShadowCreated, Name = "A shadow group was created for a live group" },
+                new GroupActionCode { Code = ReplayCodes.ShadowRemoved, Name = "A shadow group was removed without promotion" },
+                new GroupActionCode { Code = ReplayCodes.ShadowCompared, Name = "A shadow's results were compared with the live group's" },
+                new GroupActionCode { Code = ReplayCodes.Promoted, Name = "A shadow group took over its live group" });
+        });
+
+        modelBuilder.Entity<PositionCode>(b =>
+        {
+            b.ToTable(Prefix + "position_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new PositionCode { Code = ReplayCodes.Offsets, Name = "Given offsets in given partitions" },
+                new PositionCode { Code = ReplayCodes.Earliest, Name = "Every partition's log start" },
+                new PositionCode { Code = ReplayCodes.Latest, Name = "Every partition's log end" },
+                new PositionCode { Code = ReplayCodes.Time, Name = "The first offset stamped at or after a time" });
+        });
+
+        modelBuilder.Entity<GroupAction>(b =>
+        {
+            b.ToTable(Prefix + "group_actions");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasOne<GroupActionCode>().WithMany().HasForeignKey(e => e.ActionCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.GroupId);
+            b.HasIndex(e => e.ActionCode);
+            b.HasFunctionalDependency(e => e.Id, e => new { e.GroupId, e.ActionCode, e.Actor, e.At });
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-group", e => e.GroupId);
+        });
+
+        modelBuilder.Entity<Rewind>(b =>
+        {
+            b.ToTable(Prefix + "rewinds");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<Rewind>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<PositionCode>().WithMany().HasForeignKey(e => e.TargetCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.TopicId);
+            b.HasIndex(e => e.TargetCode);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.TopicId, e.TargetCode });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<RewindTime>(b =>
+        {
+            b.ToTable(Prefix + "rewind_times");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<Rewind>().WithOne().HasForeignKey<RewindTime>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.AtUtc);
+            b.HasQueryPath("by-action", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<RewindPartition>(b =>
+        {
+            b.ToTable(Prefix + "rewind_partitions", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_rewind_partitions_FromCommitted", "\"FromCommitted\" >= 0");
+                t.HasCheckConstraint("CK_messaging_rewind_partitions_ToOffset", "\"ToOffset\" >= 0");
+                t.HasCheckConstraint("CK_messaging_rewind_partitions_Counts", "\"StragglersSkipped\" >= 0 AND \"RetriesCleared\" >= 0 AND \"ParksCleared\" >= 0");
+            });
+            b.HasKey(e => new { e.ActionId, e.PartitionId });
+            b.HasOne<Rewind>().WithMany().HasForeignKey(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.PartitionId);
+            b.HasFunctionalDependency(
+                e => new { e.ActionId, e.PartitionId }, e => new { e.FromCommitted, e.ToOffset, e.StragglersSkipped, e.RetriesCleared, e.ParksCleared });
+            b.HasQueryPath("by-rewind", e => e.ActionId);
+            b.HasQueryPath("by-partition", e => e.PartitionId);
+        });
+
+        modelBuilder.Entity<RewindWaitingPartition>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "rewind_waiting_partitions");
+            b.HasKey(e => new { e.ActionId, e.PartitionId });
+            b.HasOne<Rewind>().WithMany().HasForeignKey(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasQueryPath("by-rewind", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<StartPosition>(b =>
+        {
+            b.ToTable(Prefix + "start_positions", t =>
+                t.HasCheckConstraint("CK_messaging_start_positions_PositionCode", $"\"PositionCode\" <> '{ReplayCodes.Offsets}'"));
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<StartPosition>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<PositionCode>().WithMany().HasForeignKey(e => e.PositionCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.TopicId);
+            b.HasIndex(e => e.PositionCode);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.TopicId, e.PositionCode });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<StartPositionTime>(b =>
+        {
+            b.ToTable(Prefix + "start_position_times");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<StartPosition>().WithOne().HasForeignKey<StartPositionTime>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.AtUtc);
+            b.HasQueryPath("by-action", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<StartPositionPartition>(b =>
+        {
+            b.ToTable(Prefix + "start_position_partitions", t =>
+                t.HasCheckConstraint("CK_messaging_start_position_partitions_Offset", "\"Offset\" >= 0"));
+            b.HasKey(e => new { e.ActionId, e.PartitionId });
+            b.HasOne<StartPosition>().WithMany().HasForeignKey(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.PartitionId);
+            b.HasFunctionalDependency(e => new { e.ActionId, e.PartitionId }, e => e.Offset);
+            b.HasQueryPath("by-start", e => e.ActionId);
+            b.HasQueryPath("by-partition", e => e.PartitionId);
+        });
+
+        modelBuilder.Entity<ShadowGroup>(b =>
+        {
+            b.ToTable(Prefix + "shadow_groups", t =>
+                t.HasCheckConstraint("CK_messaging_shadow_groups_NotItself", "\"ShadowGroupId\" <> \"LiveGroupId\""));
+            b.HasKey(e => e.ShadowGroupId);
+            b.HasOne<ConsumerGroup>().WithOne().HasForeignKey<ShadowGroup>(e => e.ShadowGroupId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<ConsumerGroup>().WithMany().HasForeignKey(e => e.LiveGroupId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.LiveGroupId);
+            b.HasFunctionalDependency(e => e.ShadowGroupId, e => e.LiveGroupId);
+            b.HasQueryPath("by-shadow", e => e.ShadowGroupId);
+            b.HasQueryPath("by-live", e => e.LiveGroupId);
+        });
+
+        modelBuilder.Entity<ResultSink>(b =>
+        {
+            b.ToTable(Prefix + "result_sinks");
+            b.HasKey(e => e.GroupId);
+            b.HasOne<ConsumerGroup>().WithOne().HasForeignKey<ResultSink>(e => e.GroupId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<Topic>().WithOne().HasForeignKey<ResultSink>(e => e.TopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.TopicId).IsUnique();
+            b.HasFunctionalDependency(e => e.GroupId, e => e.TopicId);
+            b.HasFunctionalDependency(e => e.TopicId, e => e.GroupId);
+            b.HasQueryPath("by-group", e => e.GroupId);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<ShadowCreation>(b =>
+        {
+            b.ToTable(Prefix + "shadow_creations");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<ShadowCreation>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.ShadowGroupId);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.ShadowGroupId, e.LiveGroupId });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-shadow", e => e.ShadowGroupId);
+        });
+
+        modelBuilder.Entity<ShadowRemoval>(b =>
+        {
+            b.ToTable(Prefix + "shadow_removals");
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<ShadowRemoval>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.ShadowGroupId);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.ShadowGroupId, e.LiveGroupId });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-shadow", e => e.ShadowGroupId);
+        });
+
+        modelBuilder.Entity<ShadowComparisonRun>(b =>
+        {
+            b.ToTable(Prefix + "shadow_comparisons", t =>
+                t.HasCheckConstraint(
+                    "CK_messaging_shadow_comparisons_Counts",
+                    "\"Matches\" >= 0 AND \"Mismatches\" >= 0 AND \"Missing\" >= 0 AND \"Extra\" >= 0 AND \"Duplicates\" >= 0"));
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<ShadowComparisonRun>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.ShadowGroupId);
+            b.HasFunctionalDependency(
+                e => e.ActionId,
+                e => new
+                {
+                    e.ShadowGroupId, e.LiveGroupId, e.Matches, e.Mismatches, e.Missing, e.Extra, e.Duplicates,
+                    e.LatencyMinMs, e.LatencyMedianMs, e.LatencyP95Ms, e.LatencyMaxMs,
+                });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-shadow", e => e.ShadowGroupId);
+        });
+
+        modelBuilder.Entity<ShadowComparisonIgnoredHeader>(b =>
+        {
+            // All-key table: no non-key columns, so no functional dependency to declare beyond the key itself.
+            b.ToTable(Prefix + "shadow_comparison_ignored_headers");
+            b.HasKey(e => new { e.ActionId, e.HeaderName });
+            b.Property(e => e.HeaderName).HasMaxLength(Groups.Shadows.ShadowLimits.MaxHeaderNameLength);
+            b.HasOne<ShadowComparisonRun>().WithMany().HasForeignKey(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasQueryPath("by-comparison", e => e.ActionId);
+        });
+
+        modelBuilder.Entity<Promotion>(b =>
+        {
+            b.ToTable(Prefix + "promotions", t =>
+            {
+                t.HasCheckConstraint("CK_messaging_promotions_DrainTimeoutMs", "\"DrainTimeoutMs\" >= 0");
+                t.HasCheckConstraint("CK_messaging_promotions_LeasesRevoked", "\"LeasesRevoked\" >= 0");
+            });
+            b.HasKey(e => e.ActionId);
+            b.HasOne<GroupAction>().WithOne().HasForeignKey<Promotion>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasIndex(e => e.ShadowGroupId);
+            b.HasIndex(e => e.RetiredLiveGroupId);
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.ShadowGroupId, e.RetiredLiveGroupId, e.DrainTimeoutMs, e.LeasesRevoked });
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-shadow", e => e.ShadowGroupId);
+            b.HasQueryPath("by-retired-live", e => e.RetiredLiveGroupId);
         });
     }
 

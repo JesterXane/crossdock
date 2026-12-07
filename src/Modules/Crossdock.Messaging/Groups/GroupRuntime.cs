@@ -26,7 +26,8 @@ internal enum FailureKind
 
 /// <summary>What a group runtime needs from the module.</summary>
 internal sealed record GroupServices(
-    OffsetsStore Offsets, ExchangeBroker Exchanges, IRetryJitter Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time);
+    OffsetsStore Offsets, ExchangeBroker Exchanges, IRetryJitter Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time,
+    MessageBroker Broker);
 
 /// <summary>
 /// One consumer group as it runs in this process: its live members, which member owns which partition, and every
@@ -233,9 +234,9 @@ internal sealed partial class GroupRuntime
             member.LastHeartbeatMs = now;
             Maintain(now);
 
-            var owned = _partitions.Values.Where(p => p.Owner == member.Id && p.Incoming is null && !p.Finished).OrderBy(p => p.Id).ToList();
+            var owned = _partitions.Values.Where(p => p.Owner == member.Id && p.Incoming is null && !p.Finished && !p.Paused).OrderBy(p => p.Id).ToList();
             var deliveries = new List<GroupDelivery>();
-            if (owned.Count == 0)
+            if (owned.Count == 0 || _draining)
                 return Result<IReadOnlyList<GroupDelivery>, ConsumerError>.Success(deliveries);
 
             foreach (var partition in owned)
@@ -439,7 +440,7 @@ internal sealed partial class GroupRuntime
     public IReadOnlyList<Write> DirtyWrites()
     {
         lock (_lock)
-            return [.. _partitions.Values.Where(p => p.Dirty).OrderBy(p => p.Redrive is null ? 1 : 0).Select(Snapshot)];
+            return [.. _partitions.Values.Where(p => p.Dirty && !p.Paused).OrderBy(p => p.Redrive is null ? 1 : 0).Select(Snapshot)];
     }
 
     /// <summary>Appends snapshots: dead-letter queue states first, then source partitions (the order recovery relies on).</summary>
@@ -553,6 +554,8 @@ internal sealed partial class GroupRuntime
         var eligible = new List<PartitionState>();
         foreach (var partition in _partitions.Values.OrderBy(p => p.Info.CreatedAt).ThenBy(p => p.Id))
         {
+            if (partition.Paused)
+                continue; // a rewind is resetting it (MSG 6): it is rebuilt, then assigned on the rebalance that follows
             if (IsFinished(partition))
             {
                 if (!partition.Finished)
@@ -653,7 +656,7 @@ internal sealed partial class GroupRuntime
                 var acks = snapshot is null ? new AckState(0) : new AckState(snapshot);
                 var start = LogStart(log);
                 acks.AdvanceTo(start);
-                var partition = new PartitionState(info, topic, acks, acks.Committed);
+                var partition = new PartitionState(info, topic, acks, acks.Committed) { Version = Offsets.VersionOf(new OffsetKey(Id, info.Id)) };
                 if (snapshot is not null)
                     Restore(partition, snapshot);
                 _partitions[info.Id] = partition;
@@ -681,11 +684,17 @@ internal sealed partial class GroupRuntime
         return log is null || partition.Acks.Committed >= seal.EndOffset || LogStart(log) >= seal.EndOffset;
     }
 
+    /// <summary>
+    /// True when every ancestor (parents, their parents, ...) is finished or drained. Normally a parent finishes only after
+    /// its own parents did, so the parents decide; a rewind (MSG 6) can reset an older ancestor, and its descendants then wait.
+    /// </summary>
     private bool ParentsFinished(PartitionState partition)
     {
         foreach (var parentId in partition.Info.Parents)
         {
-            if (_partitions.TryGetValue(parentId, out var parent) && !(parent.Finished || IsFinished(parent) || IsDrained(parent)))
+            if (!_partitions.TryGetValue(parentId, out var parent))
+                continue;
+            if (!(parent.Finished || IsFinished(parent) || IsDrained(parent)) || !ParentsFinished(parent))
                 return false;
         }
 
@@ -864,6 +873,7 @@ internal sealed partial class GroupRuntime
                 source.Queue is null ? null : letter.Headers.RoutingKey ?? "", DateTimeOffset.FromUnixTimeMilliseconds(flight.LeaseExpiresMs))
             {
                 Redrive = new RedriveDelivery(redrive.SourceTopicId, letter.Headers.Id, letter.Headers.SourcePartitionId, letter.Headers.SourceOffset, redrive.ActionOf(pending.Record.Offset)),
+                IsShadow = _isShadow,
             };
         }
 
@@ -876,7 +886,10 @@ internal sealed partial class GroupRuntime
 
         return new GroupDelivery(
             flight.DeliveryId, partition.Topic.Topic.Name, partition.Topic.Queue, partition.Id, pending.Record.Offset, flight.Attempt, message, routingKey,
-            DateTimeOffset.FromUnixTimeMilliseconds(flight.LeaseExpiresMs));
+            DateTimeOffset.FromUnixTimeMilliseconds(flight.LeaseExpiresMs))
+        {
+            IsShadow = _isShadow,
+        };
     }
 
     /// <summary>
@@ -1010,6 +1023,9 @@ internal sealed partial class GroupRuntime
         public string? LastOwner { get; set; }
         public long Version { get; set; }
         public bool Finished { get; set; }
+
+        /// <summary>True while a rewind (MSG 6) resets the partition: nothing is delivered from it and its state is not written.</summary>
+        public bool Paused { get; set; }
 
         /// <summary>The failed attempts of unacked messages (saved).</summary>
         public Dictionary<long, int> Retries { get; } = [];

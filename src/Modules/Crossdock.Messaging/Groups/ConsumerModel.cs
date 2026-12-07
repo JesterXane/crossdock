@@ -22,6 +22,12 @@ internal sealed record GroupDelivery(
     DateTimeOffset LeaseExpiresAt)
 {
     public RedriveDelivery? Redrive { get; init; }
+
+    /// <summary>
+    /// True when the delivery is to a shadow group (MSG 6): the handler must not change production data (its own database
+    /// writes are its duty), and the broker accepts its results and publishes only to its result sink.
+    /// </summary>
+    public bool IsShadow { get; init; }
 }
 
 /// <summary>
@@ -61,6 +67,15 @@ internal enum ConsumerErrorCode
 
     /// <summary>A delay or lease extension is negative.</summary>
     InvalidDuration,
+
+    /// <summary>A shadow member tried to publish outside its result sink, or to send a command that touches its live group (MSG 6).</summary>
+    ShadowRefused,
+
+    /// <summary>A result's headers use the reserved <c>__result.</c> prefix (MSG 6).</summary>
+    ReservedHeader,
+
+    /// <summary>A publish failed: no such topic, an internal topic, or the topic refused the records.</summary>
+    PublishFailed,
 }
 
 /// <summary>An expected failure of a member operation. Nothing was changed when it is returned.</summary>

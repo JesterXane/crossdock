@@ -69,6 +69,7 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         if (options.Jitter is not null)
             builder.Services.AddSingleton(options.Jitter);
         builder.Services.AddMessagingModule(builder.Configuration);
+        options.Services?.Invoke(builder.Services);
         if (!options.BackgroundServices)
         {
             // Tests that drive the cleaner, the auto-scaler and the group coordinator by hand remove their timers, so nothing runs behind their back.
@@ -133,6 +134,9 @@ internal sealed class MessagingTestHostOptions
 
     /// <summary>A logger provider to capture the host's log entries; none by default.</summary>
     public ILoggerProvider? Logger { get; init; }
+
+    /// <summary>Changes to the services after the module is added (for example a replay probe of the kill tests).</summary>
+    public Action<IServiceCollection>? Services { get; init; }
 
     /// <summary>Start on this (disposed) host's database and data directory.</summary>
     public MessagingTestHost? Reuse { get; init; }

@@ -72,6 +72,15 @@ internal sealed record AppendError(AppendErrorCode Code, string Message);
 internal sealed record ReadDiagnostics(int SegmentsVisited, int IndexLookups, long BytesScanned, int StartPosition);
 
 /// <summary>
+/// How much work a timestamp lookup did: used to prove that it finds the offset through the time index instead of scanning.
+/// Segments whose largest timestamp is below the target are skipped from their in-memory metadata without touching a file;
+/// in the segment searched, the time index is binary-searched (one lookup), then the offset index (one lookup), then the
+/// batches from that entry are scanned until one has a record at or after the target.
+/// </summary>
+internal sealed record TimeLookupDiagnostics(
+    int SegmentsSkipped, int SegmentsSearched, int TimeIndexLookups, int OffsetIndexLookups, int BatchesScanned, long BytesScanned);
+
+/// <summary>
 /// Records from a read, in offset order. <see cref="NextOffset"/> is the offset to read next; <see cref="LogEndOffset"/> is
 /// the offset the next append will get.
 /// </summary>

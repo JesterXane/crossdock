@@ -55,6 +55,16 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new RedriveScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "filters" or "dead-letters" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new FiltersScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rewind-time" or "reprocessing" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RewindTimeScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rewind-split" or "reprocessing" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RewindSplitScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "start-position" or "reprocessing" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new StartPositionScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "shadow" or "reprocessing" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ShadowScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "replay-audit" or "reprocessing" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ReplayAuditScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -181,6 +191,33 @@ internal static class DemoRunner
         && o.Audit.Count(a => a.Code == "DEAD_LETTERED") == 6 && o.Audit.Count(a => a.Code == "REDRIVE_COMPLETED") == 2
         && o.Audit.Any(a => a is { Code: "RELEASED", Actor: "demo:on-call" }) && o.Audit.Any(a => a is { Code: "DISCARDED", Actor: "demo:on-call" })
         && o.Audit.Any(a => a is { Code: "REDRIVEN", Actor: "demo:operator" });
+
+    /// <summary>Exactly the messages stamped at or after the time were processed again, once each, and the stragglers skipped.</summary>
+    public static bool Succeeded(RewindTimeOutcome o) =>
+        o.Expected == 40 && o.Redelivered == o.Expected && o.AllAtOrAfter && o is { StragglersSkipped: 2, StragglersAgain: 0, Duplicated: 0 };
+
+    /// <summary>The parent and both children were rewound; the parent replayed whole before the children, keys in order.</summary>
+    public static bool Succeeded(RewindSplitOutcome o) =>
+        o.PartitionsRewound == 3 && o.Redelivered == 400 && o.FromParent == 200 && o.FirstChildIndex == 200 && o is { OutOfOrder: 0, Duplicated: 0 };
+
+    /// <summary>Earliest read everything, latest nothing old, the time the last 3 rounds; each then read the new round.</summary>
+    public static bool Succeeded(StartPositionOutcome o) =>
+        o.Earliest == o.Published && o.Latest == 0 && o.Time == 3_000 && o is { EarliestNext: 1_000, LatestNext: 1_000, TimeNext: 1_000 };
+
+    /// <summary>The shadow matched but for its one bug, was isolated, and was promoted after a drain with nothing skipped or doubled.</summary>
+    public static bool Succeeded(ShadowOutcome o) =>
+        o.LiveProcessed == 200 && o.ShadowProcessed == 200 && o.ShadowFlagged == 200 && o.ProductionWritesByShadow == 0
+        && o is { Matches: 199, Mismatches: 1, MismatchLive: "total=40.00", MismatchShadow: "total=40", Missing: 0, Extra: 0, LatencyMedianMs: 25 }
+        && o is { PublishRefused: true, ShipmentsFromShadow: 0, CommandRefused: true, DrainWaited: true, LeasesRevoked: 0, PromotedIsShadow: true }
+        && o is { OldMembersGone: true, RedeliveredAfterPromotion: 0, ProcessedAfterPromotion: 10, ShipmentsAfterPromotion: 10 };
+
+    /// <summary>Every action was audited once with its actor (a new shadow's start position too), and the superseded dead letter in the dead-letter audit too.</summary>
+    public static bool Succeeded(ReplayAuditOutcome o) =>
+        o.Actions.SequenceEqual([
+            ("REWOUND", "ops:alice"), ("START_POSITION", "ops:bob"), ("START_POSITION", "ops:carol"), ("SHADOW_CREATED", "ops:carol"), ("SHADOW_COMPARED", "ops:carol"),
+            ("PROMOTED", "ops:carol")])
+        && o.DeadLetterActions.Contains(("DEAD_LETTERED", "system")) && o.DeadLetterActions.Contains(("SUPERSEDED", "ops:alice"))
+        && o is { RewindPartitions: 1, Supersedes: 1, Promotions: 1 };
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

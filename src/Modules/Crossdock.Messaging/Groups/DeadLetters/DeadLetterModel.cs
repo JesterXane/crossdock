@@ -124,25 +124,25 @@ internal sealed record DeadLetterQueueInfo(Guid GroupId, Guid SourceTopicId, Gui
 // ---- Commands ----
 
 /// <summary>Lists a DLQ's dead letters that match the filter, oldest first.</summary>
-internal sealed record ListDeadLetters(string Group, DeadLetterTarget Target, DeadLetterFilter? Filter = null, bool IncludeResolved = false);
+internal sealed record ListDeadLetters(string Group, DeadLetterTarget Target, DeadLetterFilter? Filter = null, bool IncludeResolved = false) : IGroupCommand;
 
 /// <summary>One dead letter, by its id.</summary>
-internal sealed record InspectDeadLetter(string Group, DeadLetterTarget Target, Guid DeadLetterId);
+internal sealed record InspectDeadLetter(string Group, DeadLetterTarget Target, Guid DeadLetterId) : IGroupCommand;
 
 /// <summary>
 /// Sends the open dead letters that match the filter back to the subscription, for this group only. They are delivered from
 /// the DLQ in key order, once each; a parked key resumes once its letter is processed.
 /// </summary>
-internal sealed record RedriveDeadLetters(string Group, DeadLetterTarget Target, DeadLetterFilter Filter);
+internal sealed record RedriveDeadLetters(string Group, DeadLetterTarget Target, DeadLetterFilter Filter) : IGroupCommand;
 
 /// <summary>Releases a parked key: its dead letter is skipped (it stays open) and its held messages resume in order.</summary>
-internal sealed record ReleaseKey(string Group, DeadLetterTarget Target, byte[] Key);
+internal sealed record ReleaseKey(string Group, DeadLetterTarget Target, byte[] Key) : IGroupCommand;
 
 /// <summary>Discards an open dead letter: it is resolved without being processed.</summary>
-internal sealed record DiscardDeadLetter(string Group, DeadLetterTarget Target, Guid DeadLetterId);
+internal sealed record DiscardDeadLetter(string Group, DeadLetterTarget Target, Guid DeadLetterId) : IGroupCommand;
 
 /// <summary>The listed dead-letter queues of a group.</summary>
-internal sealed record ListDeadLetterQueues(string Group);
+internal sealed record ListDeadLetterQueues(string Group) : IGroupCommand;
 
 // ---- Results ----
 

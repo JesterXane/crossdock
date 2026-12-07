@@ -492,7 +492,7 @@ erDiagram
 | -- | -- | -- | -- |
 | `messaging_subscription_retry_policies` | (`GroupId`, `TopicId`), FK to the subscription (cascade) | (GroupId, TopicId) → MaxAttempts, InitialBackoffMs, BackoffMultiplier, MaxBackoffMs | BCNF: one row per subscription (a 1:1 subtype of `messaging_group_subscriptions`). Checks: MaxAttempts 1 to 1,000, InitialBackoffMs at least 0, BackoffMultiplier 1 to 10, MaxBackoffMs from InitialBackoffMs to 86,400,000. Indexed on TopicId. Unsubscribe, group delete and topic delete remove the row through EF (never by the cascade), so the change log records it. |
 | `messaging_dead_letter_queues` | (`GroupId`, `SourceTopicId`); unique `DlqTopicId` (FK to `messaging_topics`, restrict); FK GroupId (restrict) | (GroupId, SourceTopicId) → DlqTopicId; DlqTopicId → GroupId, SourceTopicId | BCNF: both determinants are candidate keys. SourceTopicId has no FK: the mapping outlives a deleted source topic, so its letters can still be listed and discarded. Deleted with the group, through EF, before the DLQ topic. |
-| `messaging_dead_letter_action_codes` | `Code` | Code → Name | BCNF. Seeded: DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED. |
+| `messaging_dead_letter_action_codes` | `Code` | Code → Name | BCNF. Seeded: DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED, and SUPERSEDED (JAM-161: a rewind delivered the letter's source message again). |
 | `messaging_dead_letter_reason_codes` | `Code` | Code → Name | BCNF. Seeded: NACK, VISIBILITY_TIMEOUT. |
 | `messaging_dead_letter_actions` | `Id` (UUIDv7) | Id → GroupId, TopicId, ActionCode, Actor, At | BCNF. One row per action, its supertype. TopicId is the source topic (no FK: audit rows outlive a deleted topic). Indexed on (GroupId, TopicId), TopicId and ActionCode. Deleted only with the group, through EF. |
 | `messaging_dead_letter_records` | `ActionId` (FK to its DEAD_LETTERED action, cascade); unique `DeadLetterId`; unique (`DlqPartitionId`, `DlqOffset`) | ActionId → DeadLetterId, SourcePartitionId, SourceOffset, DlqPartitionId, DlqOffset, ReasonCode, Attempts, DeadLetteredAt; DeadLetterId → ActionId; (DlqPartitionId, DlqOffset) → ActionId | BCNF: all three determinants are candidate keys. Subtype of a DEAD_LETTERED action: the letter. Checks: offsets at least 0, Attempts at least 1. Written idempotently (the letter's id is unique), so recovery after a crash never records a letter twice. |
@@ -513,3 +513,118 @@ erDiagram
 
 **Query paths.** Every foreign key, business key (`DeadLetterId`, the DLQ position) and declared query path has an index. The dead-letter commands (list queues, list, inspect, redrive with every filter criterion, release, discard), dead-lettering, completions, unsubscribe and group delete are checked by the module's query-plan test. The startup backfill of retry policies (an anti-join over every subscription) is not an API query and is not in that test.
 
+### Replay and shadows (JAM-161)
+
+The metadata of [Messaging replay and shadows](Architecture#messaging-replay-and-shadows). A rewind's new positions, a start position's snapshots and a promotion's switch are records of `__consumer_offsets` (with the MSG 6 marker records, see [Messaging Storage Format](Messaging-Storage-Format#consumer-offsets-__consumer_offsets)), and the handlers' results are records of the hidden result topics: logs, so rule 5 does not apply to them. The tables hold which group is a shadow of which, which topic is a group's result sink, and the audit of every replay and shadow action.
+
+```mermaid
+erDiagram
+    messaging_group_action_codes ||--o{ messaging_group_actions : "code"
+    messaging_group_actions ||--o| messaging_rewinds : "REWOUND"
+    messaging_position_codes ||--o{ messaging_rewinds : "target"
+    messaging_rewinds ||--o| messaging_rewind_times : "to a time"
+    messaging_rewinds ||--o{ messaging_rewind_partitions : "partitions"
+    messaging_rewinds ||--o{ messaging_rewind_waiting_partitions : "waiting"
+    messaging_rewinds ||--o{ messaging_dead_letter_supersedes : "superseded"
+    messaging_dead_letter_actions ||--o| messaging_dead_letter_supersedes : "SUPERSEDED"
+    messaging_dead_letter_records ||--o| messaging_dead_letter_supersedes : "letter"
+    messaging_group_actions ||--o| messaging_start_positions : "START_POSITION"
+    messaging_position_codes ||--o{ messaging_start_positions : "position"
+    messaging_start_positions ||--o| messaging_start_position_times : "at a time"
+    messaging_start_positions ||--o{ messaging_start_position_partitions : "partitions"
+    messaging_consumer_groups ||--o| messaging_shadow_groups : "is a shadow"
+    messaging_consumer_groups ||--o{ messaging_shadow_groups : "has shadows"
+    messaging_consumer_groups ||--o| messaging_result_sinks : "results in"
+    messaging_topics ||--o| messaging_result_sinks : "is a sink"
+    messaging_group_actions ||--o| messaging_shadow_creations : "SHADOW_CREATED"
+    messaging_group_actions ||--o| messaging_shadow_removals : "SHADOW_REMOVED"
+    messaging_group_actions ||--o| messaging_shadow_comparisons : "SHADOW_COMPARED"
+    messaging_shadow_comparisons ||--o{ messaging_shadow_comparison_ignored_headers : "ignored"
+    messaging_group_actions ||--o| messaging_promotions : "PROMOTED"
+
+    messaging_group_actions {
+        TEXT Id PK "UUIDv7"
+        TEXT GroupId
+        TEXT ActionCode FK
+        TEXT Actor "max 256"
+        TEXT At
+    }
+    messaging_rewinds {
+        TEXT ActionId PK
+        TEXT TopicId
+        TEXT TargetCode FK
+    }
+    messaging_rewind_partitions {
+        TEXT ActionId PK
+        TEXT PartitionId PK
+        INTEGER FromCommitted
+        INTEGER ToOffset
+        INTEGER StragglersSkipped
+        INTEGER RetriesCleared
+        INTEGER ParksCleared
+    }
+    messaging_dead_letter_supersedes {
+        TEXT ActionId PK
+        TEXT DeadLetterActionId UK
+        TEXT RewindActionId FK
+    }
+    messaging_start_positions {
+        TEXT ActionId PK
+        TEXT TopicId
+        TEXT PositionCode FK
+    }
+    messaging_shadow_groups {
+        TEXT ShadowGroupId PK
+        TEXT LiveGroupId FK
+    }
+    messaging_result_sinks {
+        TEXT GroupId PK
+        TEXT TopicId UK
+    }
+    messaging_shadow_comparisons {
+        TEXT ActionId PK
+        TEXT ShadowGroupId
+        TEXT LiveGroupId
+        INTEGER Matches
+        INTEGER Mismatches
+        INTEGER Missing
+        INTEGER Extra
+        INTEGER Duplicates
+        INTEGER LatencyMinMs
+        INTEGER LatencyMedianMs
+        INTEGER LatencyP95Ms
+        INTEGER LatencyMaxMs
+    }
+    messaging_promotions {
+        TEXT ActionId PK
+        TEXT ShadowGroupId
+        TEXT RetiredLiveGroupId
+        INTEGER DrainTimeoutMs
+        INTEGER LeasesRevoked
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_group_action_codes` | `Code` | Code → Name | BCNF. Seeded: REWOUND, START_POSITION, SHADOW_CREATED, SHADOW_REMOVED, SHADOW_COMPARED, PROMOTED. |
+| `messaging_position_codes` | `Code` | Code → Name | BCNF. Seeded: OFFSETS, EARLIEST, LATEST, TIME. |
+| `messaging_group_actions` | `Id` (UUIDv7); FK ActionCode (restrict) | Id → GroupId, ActionCode, Actor, At | BCNF. One row per action, its supertype. GroupId has no FK, so the audit outlives a group retired by a promotion. Indexed on GroupId and ActionCode. |
+| `messaging_rewinds` | `ActionId` (FK to its REWOUND action, cascade); FK TargetCode (restrict) | ActionId → TopicId, TargetCode | BCNF. TopicId has no FK (the audit outlives a deleted topic); indexed on TopicId and TargetCode. |
+| `messaging_rewind_times` | `ActionId` (FK to the rewind, cascade) | ActionId → AtUtc | BCNF. Optional fact in its own subtype table: the time of a rewind to a time. |
+| `messaging_rewind_partitions` | (`ActionId`, `PartitionId`), FK to the rewind (cascade) | (ActionId, PartitionId) → FromCommitted, ToOffset, StragglersSkipped, RetriesCleared, ParksCleared | BCNF. One row per partition reset. Checks: offsets and counts at least 0. Indexed on PartitionId. |
+| `messaging_rewind_waiting_partitions` | (`ActionId`, `PartitionId`), FK to the rewind (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The descendants that wait for a rewound parent. |
+| `messaging_dead_letter_supersedes` | `ActionId` (FK to its SUPERSEDED dead-letter action, cascade); unique `DeadLetterActionId` (FK to the letter, restrict); FK RewindActionId (restrict, indexed) | ActionId → DeadLetterActionId, RewindActionId; DeadLetterActionId → ActionId | BCNF: both determinants are candidate keys. A letter is superseded at most once. |
+| `messaging_start_positions` | `ActionId` (FK to its START_POSITION action, cascade); FK PositionCode (restrict) | ActionId → TopicId, PositionCode | BCNF. Check: PositionCode is not OFFSETS (a start is earliest, latest or a time). Indexed on TopicId and PositionCode. |
+| `messaging_start_position_times` | `ActionId` (FK to the start, cascade) | ActionId → AtUtc | BCNF. Optional fact: the time of a start at a time. |
+| `messaging_start_position_partitions` | (`ActionId`, `PartitionId`), FK to the start (cascade) | (ActionId, PartitionId) → Offset | BCNF. Each partition's first offset. Check: Offset at least 0. Indexed on PartitionId. |
+| `messaging_shadow_groups` | `ShadowGroupId` (FK to the group, restrict); FK LiveGroupId (restrict, indexed) | ShadowGroupId → LiveGroupId | BCNF. Check: a group is not its own shadow. A live group can have several shadows; a shadow cannot have one (checked by the command). Removed with the shadow or by its promotion, through EF. |
+| `messaging_result_sinks` | `GroupId` (FK to the group, restrict); unique `TopicId` (FK to `messaging_topics`, restrict) | GroupId → TopicId; TopicId → GroupId | BCNF: both determinants are candidate keys. A live group's row exists while it has a shadow. |
+| `messaging_shadow_creations` | `ActionId` (FK to its SHADOW_CREATED action, cascade) | ActionId → ShadowGroupId, LiveGroupId | BCNF. No FKs to the groups (the audit outlives them); indexed on ShadowGroupId. |
+| `messaging_shadow_removals` | `ActionId` (FK to its SHADOW_REMOVED action, cascade) | ActionId → ShadowGroupId, LiveGroupId | BCNF. As above. |
+| `messaging_shadow_comparisons` | `ActionId` (FK to its SHADOW_COMPARED action, cascade) | ActionId → ShadowGroupId, LiveGroupId, Matches, Mismatches, Missing, Extra, Duplicates, LatencyMinMs, LatencyMedianMs, LatencyP95Ms, LatencyMaxMs | BCNF. The report's counts and latency (the mismatched values themselves are in the result topics). Check: counts at least 0. Indexed on ShadowGroupId. |
+| `messaging_shadow_comparison_ignored_headers` | (`ActionId`, `HeaderName`), FK to the comparison (cascade) | none beyond the key | All-key table: BCNF, 4NF, 5NF. The headers left out (at most 100, each 1 to 256 characters). |
+| `messaging_promotions` | `ActionId` (FK to its PROMOTED action, cascade) | ActionId → ShadowGroupId, RetiredLiveGroupId, DrainTimeoutMs, LeasesRevoked | BCNF. Checks: both at least 0. Indexed on ShadowGroupId and RetiredLiveGroupId (deleting a promoted group finds the retired groups' audit). |
+
+**4NF and 5NF.** `messaging_rewind_waiting_partitions` and `messaging_shadow_comparison_ignored_headers` are all-key tables, each holding one multi-valued fact about one action; a rewind's partitions and its waiting partitions are independent facts, so they sit in separate tables (one table would carry the multi-valued dependency ActionId →→ PartitionId | WaitingPartitionId). No table has a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a rewind's or a start's time, a superseded letter, ignored headers) is a subtype table.
+
+**Query paths.** Every foreign key, business key and declared query path has an index. Rewind (with a superseded letter), subscribe with a start, create, compare, remove and promote a shadow, and deleting groups with replay audit rows are checked by the module's query-plan test.

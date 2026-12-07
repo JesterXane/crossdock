@@ -155,6 +155,8 @@ internal sealed class DeadLetterAudit(MessagingDbContext db, IActorContext actor
         foreach (var action in actions)
         {
             var id = action.Id;
+            db.DeadLetterSupersedes.RemoveRange(await db.DeadLetterSupersedes.Where(x => x.ActionId == id).ToListAsync(cancellationToken));
+            db.DeadLetterSupersedes.RemoveRange(await db.DeadLetterSupersedes.Where(x => x.DeadLetterActionId == id).ToListAsync(cancellationToken));
             db.RedriveCompletions.RemoveRange(await db.RedriveCompletions.Where(c => c.ActionId == id).ToListAsync(cancellationToken));
             db.DeadLetterReleases.RemoveRange(await db.DeadLetterReleases.Where(r => r.ActionId == id).ToListAsync(cancellationToken));
             db.DeadLetterDiscards.RemoveRange(await db.DeadLetterDiscards.Where(d => d.ActionId == id).ToListAsync(cancellationToken));

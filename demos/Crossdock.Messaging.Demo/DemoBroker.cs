@@ -115,6 +115,27 @@ internal sealed class DemoBroker : IAsyncDisposable
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
     }
 
+    /// <summary>Runs a command of a scoped service (replay, shadows) as <paramref name="actor"/>; throws when it fails.</summary>
+    public async Task<T> OkAsync<TService, T, TError>(Func<TService, Task<Result<T, TError>>> command, string actor = "demo:operator")
+        where TService : notnull
+        where T : notnull
+        where TError : notnull
+    {
+        var result = await TryAsync(command, actor);
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.ToString());
+    }
+
+    /// <summary>Runs a command of a scoped service (replay, shadows) as <paramref name="actor"/>.</summary>
+    public async Task<Result<T, TError>> TryAsync<TService, T, TError>(Func<TService, Task<Result<T, TError>>> command, string actor = "demo:operator")
+        where TService : notnull
+        where T : notnull
+        where TError : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set(actor);
+        return await command(scope.ServiceProvider.GetRequiredService<TService>());
+    }
+
     /// <summary>Reads rows of the Messaging database (the audit tables) in a scope of their own.</summary>
     public async Task<T> QueryAsync<T>(Func<Data.MessagingDbContext, Task<T>> query)
     {

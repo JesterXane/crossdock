@@ -7,7 +7,9 @@ using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
+using Crossdock.Messaging.Groups.Replay;
 using Crossdock.Messaging.Groups.Retries;
+using Crossdock.Messaging.Groups.Shadows;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
@@ -37,7 +39,8 @@ public static class MessagingModule
     /// Registers the messaging database (topic and exchange metadata), the topic registry and commands, the broker (topics,
     /// partitions, producers and readers), the exchange broker and commands (routing, store-once delivery, queues), the log
     /// storage location, the startup migration, the exchange startup recovery, consumer groups (commands, the coordinator, the
-    /// <c>__consumer_offsets</c> store and the lag signal), and three hosted services: the log cleaner (with consumed retention
+    /// <c>__consumer_offsets</c> store and the lag signal), replay and shadows (MSG 6: rewinds, result sinks, shadow commands and
+    /// promotion), and three hosted services: the log cleaner (with consumed retention
     /// for queues and the exchange logs' retention hold), the partition auto-scaler and the group coordinator's maintenance.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
@@ -79,6 +82,12 @@ public static class MessagingModule
         services.AddSingleton<DeadLetterAuditSink>();
         services.AddScoped<DeadLetterAudit>();
         services.AddScoped<DeadLetterCommands>();
+        services.TryAddSingleton<IReplayProbe, NoReplayProbe>();
+        services.AddSingleton<ResultSinks>();
+        services.AddScoped<GroupActionAudit>();
+        services.AddScoped<ReplayCommands>();
+        services.AddScoped<PromotionStep>();
+        services.AddScoped<ShadowCommands>();
         services.AddSingleton<GroupCoordinator>();
         services.AddSingleton<IAutoscaleSignal, WriteBytesSignal>();
         services.AddSingleton<IAutoscaleSignal, WriteMessagesSignal>();

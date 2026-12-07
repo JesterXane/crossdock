@@ -14,7 +14,8 @@ It is a public portfolio project. Use no client code, data or names.
 - EF Core on SQLite
 - TypeScript canvas front end
 - Official MCP C# SDK and the Claude API
-- Hosting: Azure Container Apps
+- Hosting: provider-neutral Linux machines, rented or owned, with no cloud provider's services. JAM-40 deploys with a minimal deployer of our own (SSH, a systemd service and our own reverse proxy with TLS); ARCH 58 and 59 replace it with our own orchestrator and process runner
+- CrossDB (planned): Crossdock's own multi-model database engine, written in Rust with the standard library only (no external crates), in `crossdb/`. It runs embedded in the app or as its own server, and replaces SQLite and the storage engines of Messaging, OBS and PLN
 
 ## Layout
 
@@ -36,6 +37,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `.github/workflows/`: GitHub Actions workflows. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage).
+- `crossdb/` (planned): the CrossDB engine, a Rust workspace using the standard library only, with its tests, simulation harness and format specs.
 
 ## Rules
 
@@ -49,22 +51,35 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
    - Optional facts go in their own subtype tables, not nullable columns. A nullable column needs a written reason.
    - Every foreign key, business key and declared query path has an index, and no API query does a full table scan.
    - The broker's file-based segment logs (Crossdock.Messaging) are not relational tables, so the table rules don't apply to them; broker metadata tables still follow rule 5.
+   - On CrossDB:
+     - the declarations (functional dependencies, business keys, query paths, nullable and atomic reasons) are also stored in the engine catalog and checked at DDL time; a migration that breaks BCNF fails;
+     - API queries run with full scans forbidden; a full scan is an error, not just a test failure;
+     - documents are served through duality views over normalized tables. A raw document column is allowed only for a payload kept verbatim as received (for example an inbound EDI file), with a written reason, like a nullable column;
+     - columnar, time-series, log-structured and file-based storage are physical layouts of normalized tables, not exemptions. Only CrossDB FS files and external tables follow the broker-log exemption;
+     - engine-maintained hierarchy paths are indexes, not stored facts.
    - How it's checked:
      - an automated EF model test (keys, 1NF structure, declared functional dependencies, nullables, indexes)
      - a query-plan test
      - functional-dependency notes in the ticket's proof
      - the wiki Data Model page
-6. **No database code, under any circumstances.** That means no stored procedures, triggers, views or user-defined functions. The database holds tables, keys, constraints and indexes only. Business logic lives in C#.
-7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables by an EF Core `SaveChanges` interceptor. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. It runs in application code because triggers are banned (rule 6). Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on. The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
+6. **No database code, under any circumstances.** That means no stored procedures, triggers, views, user-defined functions or any other user code stored in or executed by the database. The database holds tables, keys, constraints, indexes and **declarative engine policies** only. Business logic lives in C#.
+   - Declarative engine policies are a closed list, each generated from the C# model and reviewed in migrations: partitioning; retention and downsampling; row-level security predicates in the restricted predicate language; masking; duality mappings; property-graph mappings; incremental projections in restricted declarative CrossQL; change-data-capture publications.
+   - CrossDB's own engine code (in `crossdb/`) is not database code.
+7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. On SQLite and other providers an EF Core `SaveChanges` interceptor writes them, in application code because triggers are banned (rule 6). On CrossDB the engine writes them natively in the same transaction, from the session's actor and correlation ID. Both must produce identical rows, proven by a parity test. Branch writes are change-logged per branch, and personal-data columns are change-logged as ciphertext under crypto-shredding. Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on. The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
 
 Rules 8 to 11 are approved and are added by the tickets that build them: rule 8 (every module is observable) by OBS 3, rules 9 to 11 by ARCH 1–6.
 
 12. **Build from scratch.** Everything that ships (the app, its modules, demos and the CrossDB engine) uses no third-party open-source library or tool. Allowed platform:
-   - the .NET shared frameworks, EF Core and the Azure SDKs;
+   - the .NET shared frameworks and EF Core;
    - the Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`;
    - for CrossDB, the Rust standard library only, with no crates.
 
-   YARP, gRPC libraries and Polly are not allowed; we build their equivalents. Build, test and CI tools that never ship are allowed only if they are on this list: BenchmarkDotNet, xUnit, coverlet, GitHubActionsTestLogger, ReportGenerator, Gitleaks, `Microsoft.NET.Test.Sdk` and `Microsoft.AspNetCore.Mvc.Testing`. Adding anything to either list needs the user's approval.
+   YARP, gRPC libraries and Polly are not allowed; we build their equivalents. Build, test and CI tools that never ship are allowed only if they are on this list: BenchmarkDotNet, xUnit, coverlet, GitHubActionsTestLogger, ReportGenerator, Gitleaks, `Microsoft.NET.Test.Sdk` and `Microsoft.AspNetCore.Mvc.Testing`. For CrossDB's tests and benchmarks only, also: SQLite, PostgreSQL and SQL Server as reference oracles and for comparisons, TLC (the TLA+ model checker) and the Java runtime it needs, Miri, `fio`, the YCSB tool, Apache Arrow and DuckDB as reference readers, and SQLite's public-domain sqllogictest scripts; none of them ships or appears in the product's bill of materials. Published standards data (the Unicode Character Database, the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data) and public benchmark datasets (IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples) may be used as data, with their licences recorded. Adding anything to these lists needs the user's approval.
+
+13. **CrossDB correctness gates.** No CrossDB feature that stores, replicates or recovers data ships unless it passes deterministic simulation within the seed budget, the crash harness, and fuzzing of every new format. A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
+14. **Formats are forever.** Every CrossDB on-disk and wire format is specified on the wiki before it is written, is versioned, and is covered by golden files that every later version must read.
+15. **`unsafe` is justified.** Every Rust `unsafe` block has a `SAFETY:` comment and is covered by tests, and by Miri where possible.
+16. **Self-tuning is logged and reversible.** Every automatic physical change CrossDB makes is recorded in its decision log and can be undone. Every logical change (schema, or indexes in the EF model) is a proposal a human approves, as in rule 3.
 
 ## Design decisions
 
