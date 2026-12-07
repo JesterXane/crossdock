@@ -132,6 +132,20 @@ impl DirectFile {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl std::os::fd::AsRawFd for DirectFile {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.inner.raw()
+    }
+}
+
+#[cfg(windows)]
+impl std::os::windows::io::AsRawHandle for DirectFile {
+    fn as_raw_handle(&self) -> std::os::windows::io::RawHandle {
+        self.inner.raw()
+    }
+}
+
 impl FileIo for DirectFile {
     fn path(&self) -> &Path {
         &self.path

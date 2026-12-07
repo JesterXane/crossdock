@@ -13,6 +13,14 @@
 //!   feature) a hook in the real calls.
 //! - [`events`]: typed events and sinks (rule 8).
 //!
+//! Added by DB 3 (JAM-730) for the async runtime:
+//!
+//! - [`IoBuf`]: owned buffers for completion-based I/O.
+//! - [`uring`] (Linux): io_uring from raw system calls, with a feature probe and an [`uring::EventFd`] wake-up.
+//! - [`iocp`] (Windows): I/O completion ports, with a [`iocp::Notifier`] wake-up.
+//! - [`net`]: TCP sockets (glibc on Linux, Winsock on Windows).
+//! - [`thread`]: pinning a thread to a CPU.
+//!
 //! Supported targets: x86_64 and aarch64 Linux with glibc, and x86_64 Windows. Anything else fails to compile.
 //!
 //! **Flushes are never retried.** On Linux, after `fsync` or `fdatasync` reports an error the kernel may already have
@@ -47,11 +55,19 @@ pub mod events;
 pub mod fault;
 mod file;
 pub mod fs;
+pub mod iobuf;
+#[cfg(windows)]
+pub mod iocp;
 mod mapping;
+pub mod net;
+pub mod thread;
+#[cfg(target_os = "linux")]
+pub mod uring;
 
 pub use aligned::{AlignError, AlignedBuf};
 pub use fault::FileIo;
 pub use file::{AlignmentHint, Create, DirectFile, OpenOptions, WindowsIo, random_bytes, sync_dir};
+pub use iobuf::IoBuf;
 pub use mapping::Mapping;
 #[cfg(target_os = "linux")]
 pub use mapping::{Advice, ReadOnlyMapping};

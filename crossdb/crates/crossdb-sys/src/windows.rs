@@ -109,9 +109,9 @@ pub struct StorageAccessAlignmentDescriptor {
 }
 
 // SAFETY: each declaration matches the documented Win32 prototype in `fileapi.h`, `ioapiset.h`, `memoryapi.h`,
-// `synchapi.h`, `winbase.h` and `fileapi.h`, with the `WINAPI` (`system`) calling convention: `HANDLE` and pointers are
-// pointer-sized, `BOOL` is `i32`, `DWORD` and `UINT` are `u32`, `SIZE_T` is `usize` and `LPCWSTR` is a pointer to
-// NUL-terminated UTF-16.
+// `synchapi.h`, `winbase.h`, `processthreadsapi.h` and `fileapi.h`, with the `WINAPI` (`system`) calling convention:
+// `HANDLE` and pointers are pointer-sized, `BOOL` is `i32`, `DWORD` and `UINT` are `u32`, `SIZE_T` and `DWORD_PTR`
+// are `usize` and `LPCWSTR` is a pointer to NUL-terminated UTF-16.
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     pub fn CreateFileW(
@@ -198,6 +198,8 @@ unsafe extern "system" {
         protect: Dword,
     ) -> *mut c_void;
     pub fn VirtualFree(address: *mut c_void, size: usize, kind: Dword) -> Bool;
+    pub fn GetCurrentThread() -> Handle;
+    pub fn SetThreadAffinityMask(thread: Handle, mask: usize) -> usize;
 }
 
 // SAFETY: matches `BCryptGenRandom` in `bcrypt.h`: an algorithm handle (pointer-sized, null with
@@ -493,6 +495,24 @@ pub fn access_alignment(volume: &Path) -> io::Result<StorageAccessAlignmentDescr
         )
     })?;
     Ok(out)
+}
+
+/// Pins the calling thread to logical processor `cpu` of its processor group (0..64).
+pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
+    if cpu >= usize::BITS as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CPU index beyond the 64 of a processor group",
+        ));
+    }
+    // SAFETY: `GetCurrentThread` returns a pseudo-handle for the calling thread that needs no closing;
+    // `SetThreadAffinityMask` takes no pointers and returns 0 on failure.
+    let previous = unsafe { SetThreadAffinityMask(GetCurrentThread(), 1usize << cpu) };
+    if previous == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
