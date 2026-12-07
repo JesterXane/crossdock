@@ -8,3 +8,6 @@ crossdb/**/golden/** binary
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
 crossdb/**/testdata/** text eol=lf
+
+# Shell scripts run in Linux (CI and WSL): keep LF on every checkout.
+*.sh text eol=lf
