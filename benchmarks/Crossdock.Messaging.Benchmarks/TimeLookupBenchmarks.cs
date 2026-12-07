@@ -23,7 +23,7 @@ public class TimeLookupBenchmarks
     public void Setup()
     {
         _directory = BenchmarkLogs.NewDirectory();
-        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config() with { SegmentBytes = 16 * 1024 * 1024 });
+        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config() with { SegmentBytes = 16 * 1024 * 1024 }, TimeProvider.System);
         var value = new byte[BenchmarkLogs.ValueBytes];
         for (var offset = 0; offset < LogRecords; offset += 10)
         {

@@ -218,7 +218,7 @@ internal sealed class CrashRecoveryScenario(Narrator narrator, string directory)
 
     private (long Count, bool Matches) ReadBack()
     {
-        using var log = PartitionLog.Open(directory, ChildWriter.Config(SegmentBytes));
+        using var log = PartitionLog.Open(directory, ChildWriter.Config(SegmentBytes), TimeProvider.System);
         var expected = 0L;
         var matches = true;
         var samples = new List<LogRecord>();

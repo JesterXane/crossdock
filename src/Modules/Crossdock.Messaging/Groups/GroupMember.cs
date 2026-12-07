@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Crossdock.Contracts;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Storage;
@@ -25,16 +24,27 @@ internal sealed class GroupMember(GroupRuntime group, string memberId, string? i
     /// <summary>Leases up to <paramref name="max"/> messages now (at most one per key); an empty list when none is ready.</summary>
     public Result<IReadOnlyList<GroupDelivery>, ConsumerError> Poll(int max = 500) => group.Poll(memberId, max);
 
-    /// <summary>Polls until at least one message is ready or <paramref name="wait"/> passes (real time).</summary>
+    /// <summary>How often <see cref="PollAsync"/> looks again while it waits, on the group's clock.</summary>
+    public static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(2);
+
+    /// <summary>
+    /// Polls until at least one message is ready or <paramref name="wait"/> passes. Both the wait and the pauses between
+    /// polls are measured on the broker's <see cref="TimeProvider"/>, so on a simulated clock the wait passes only as that
+    /// clock moves.
+    /// </summary>
     public async Task<Result<IReadOnlyList<GroupDelivery>, ConsumerError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default)
     {
-        var watch = Stopwatch.StartNew();
+        var time = group.Clock;
+        var deadline = time.GetUtcNow() + wait;
         while (true)
         {
             var result = group.Poll(memberId, max);
-            if (result.IsFailure || result.Value.Count > 0 || watch.Elapsed >= wait)
+            if (result.IsFailure || result.Value.Count > 0)
                 return result;
-            await Task.Delay(TimeSpan.FromMilliseconds(2), cancellationToken);
+            var remaining = deadline - time.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+                return result;
+            await Task.Delay(remaining < PollInterval ? remaining : PollInterval, time, cancellationToken);
         }
     }
 

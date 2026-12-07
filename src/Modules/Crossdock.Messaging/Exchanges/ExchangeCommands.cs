@@ -4,6 +4,7 @@ using Crossdock.Contracts;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
+using Crossdock.Messaging.Groups.Priority;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.EntityFrameworkCore;
@@ -71,7 +72,7 @@ internal sealed class ExchangeCommands(
 
             var exchange = new Exchange
             {
-                Id = Guid.CreateVersion7(), Name = command.Name, TypeCode = ExchangeNames.Code(command.Type),
+                Id = BrokerIds.New(time), Name = command.Name, TypeCode = ExchangeNames.Code(command.Type),
                 CreatedAt = time.GetUtcNow().UtcDateTime, ExchangeTopicId = topicId.Value,
             };
             db.Exchanges.Add(exchange);
@@ -120,27 +121,37 @@ internal sealed class ExchangeCommands(
             return Fail<QueueDefinition>(ExchangeErrorCode.InvalidName, nameProblem);
         if (command.Config is { Compacts: true })
             return Fail<QueueDefinition>(ExchangeErrorCode.InvalidConfig, "A queue cannot be compacted: its retention is by age or size (the delete policy).");
+        if (command.Ttl is { } ttl && TopicCommands.TtlProblem(ttl) is { } ttlProblem)
+            return Fail<QueueDefinition>(ExchangeErrorCode.InvalidTtl, ttlProblem);
+        if (command.Lanes is { } weights && weights.Validate() is { Count: > 0 } laneProblems)
+            return Fail<QueueDefinition>(ExchangeErrorCode.InvalidLanes, string.Join(" ", laneProblems));
 
         await broker.EnsureInitializedAsync(cancellationToken);
         using (await broker.LockMetadataAsync(cancellationToken))
         {
             if (await registry.FindQueueAsync(command.Name, cancellationToken) is { } existing)
             {
-                var current = broker.FindQueue(command.Name)?.Topic.Definition.Config;
-                return command.Config is null || command.Config == current
+                var current = broker.FindQueue(command.Name)?.Topic.Definition;
+                var same = (command.Config is null || command.Config == current?.Config)
+                    && (command.Ttl is null || TopicCommands.ToMs(command.Ttl.Value) == current?.TtlMs)
+                    && (command.Lanes is null || command.Lanes == existing.Lanes);
+                return same
                     ? Result<QueueDefinition, ExchangeError>.Success(existing)
-                    : Fail<QueueDefinition>(ExchangeErrorCode.AlreadyExists, $"Queue '{command.Name}' exists with a different log configuration.");
+                    : Fail<QueueDefinition>(ExchangeErrorCode.AlreadyExists, $"Queue '{command.Name}' exists with a different log configuration, time to live or lanes.");
             }
 
-            var staged = topicCommands.Stage(new CreateTopic(ExchangeNames.QueueTopic(command.Name), command.Config ?? LogConfig.Default, command.Partitions, command.Bounds, command.Autoscale));
+            var staged = topicCommands.Stage(new CreateTopic(
+                ExchangeNames.QueueTopic(command.Name), command.Config ?? LogConfig.Default, command.Partitions, command.Bounds, command.Autoscale, command.Ttl));
             if (staged.IsFailure)
                 return Fail<QueueDefinition>(TopicProblem(staged.Error), staged.Error.Message);
 
-            var queue = new Queue { Id = Guid.CreateVersion7(), Name = command.Name, TopicId = staged.Value.Id };
+            var queue = new Queue { Id = BrokerIds.New(time), Name = command.Name, TopicId = staged.Value.Id };
             db.Queues.Add(queue);
+            if (command.Lanes is { } lanes)
+                db.QueueLanes.Add(new QueueLanes { QueueId = queue.Id, HighWeight = lanes.High, NormalWeight = lanes.Normal, LowWeight = lanes.Low });
             await db.SaveChangesAsync(cancellationToken);
 
-            var definition = new QueueDefinition(queue.Id, queue.Name, queue.TopicId);
+            var definition = new QueueDefinition(queue.Id, queue.Name, queue.TopicId, command.Lanes);
             var topic = await topics.GetTopicAsync(definition.TopicName, cancellationToken) ?? throw new InvalidOperationException($"Topic {definition.TopicName} was not created.");
             broker.QueueDeclared(definition, topic);
             return Result<QueueDefinition, ExchangeError>.Success(definition);
@@ -158,6 +169,8 @@ internal sealed class ExchangeCommands(
 
             var bindings = await db.BindingQueueTargets.Where(t => t.QueueId == queue.Id).Select(t => t.BindingId).ToListAsync(cancellationToken);
             await StageDeleteBindingsAsync(bindings, cancellationToken);
+            if (await db.QueueLanes.FindAsync([queue.Id], cancellationToken) is { } lanes)
+                db.QueueLanes.Remove(lanes);
             db.Queues.Remove(await db.Queues.SingleAsync(q => q.Id == queue.Id, cancellationToken));
             if (topic is null)
             {
@@ -177,6 +190,45 @@ internal sealed class ExchangeCommands(
 
             broker.QueueDeleted(queue);
             return Result<QueueDeleted, ExchangeError>.Success(new QueueDeleted(queue.Id, queue.Name));
+        }
+    }
+
+    /// <summary>
+    /// MSG 7: changes a queue's time to live (new pointers get it) or its lane weights (groups serve by them from their next
+    /// poll). Lanes cannot be added to a queue declared without them.
+    /// </summary>
+    public async Task<Result<QueueDefinition, ExchangeError>> HandleAsync(ChangeQueue command, CancellationToken cancellationToken = default)
+    {
+        if (command.Ttl is TtlChange.Set { Ttl: var ttl } && TopicCommands.TtlProblem(ttl) is { } ttlProblem)
+            return Fail<QueueDefinition>(ExchangeErrorCode.InvalidTtl, ttlProblem);
+        if (command.Lanes is { } weights && weights.Validate() is { Count: > 0 } laneProblems)
+            return Fail<QueueDefinition>(ExchangeErrorCode.InvalidLanes, string.Join(" ", laneProblems));
+
+        await broker.EnsureInitializedAsync(cancellationToken);
+        using (await broker.LockMetadataAsync(cancellationToken))
+        {
+            if (await registry.FindQueueAsync(command.Name, cancellationToken) is not { } queue)
+                return Fail<QueueDefinition>(ExchangeErrorCode.QueueNotFound, $"No queue is named '{command.Name}'.");
+            var topic = await topics.GetTopicAsync(queue.TopicName, cancellationToken)
+                ?? throw new InvalidOperationException($"The topic of queue '{queue.Name}' is gone.");
+            if (command.Lanes is not null && queue.Lanes is null)
+                return Fail<QueueDefinition>(ExchangeErrorCode.LanesFixed, $"Queue '{queue.Name}' was declared without lanes; lanes cannot be added later.");
+
+            long? ttlMs = topic.Definition.TtlMs;
+            if (command.Ttl is { } change)
+                ttlMs = await topicCommands.ApplyTtlAsync(queue.TopicId, change, cancellationToken);
+            var changed = queue;
+            if (command.Lanes is { } lanes)
+            {
+                var row = await db.QueueLanes.SingleAsync(l => l.QueueId == queue.Id, cancellationToken);
+                (row.HighWeight, row.NormalWeight, row.LowWeight) = (lanes.High, lanes.Normal, lanes.Low);
+                changed = queue with { Lanes = lanes };
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            topic.Apply(topic.Definition with { TtlMs = ttlMs });
+            broker.QueueDeclared(changed, topic);
+            return Result<QueueDefinition, ExchangeError>.Success(changed);
         }
     }
 
@@ -225,7 +277,7 @@ internal sealed class ExchangeCommands(
             if (snapshot.Bindings.Any(b => b.Destination == command.Destination && b.Rule.SameIdentity(command.Rule)))
                 return Fail<BindingInfo>(ExchangeErrorCode.BindingExists, $"Exchange '{command.Source}' is already bound to {command.Destination} with that rule.");
 
-            var binding = new Binding { Id = Guid.CreateVersion7(), ExchangeId = source.Id, CreatedAt = time.GetUtcNow().UtcDateTime };
+            var binding = new Binding { Id = BrokerIds.New(time), ExchangeId = source.Id, CreatedAt = time.GetUtcNow().UtcDateTime };
             db.Bindings.Add(binding);
             if (command.Destination is BindingDestination.ToQueue)
                 db.BindingQueueTargets.Add(new BindingQueueTarget { BindingId = binding.Id, QueueId = destinationId });

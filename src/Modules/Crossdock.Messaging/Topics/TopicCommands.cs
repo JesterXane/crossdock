@@ -8,11 +8,21 @@ using Microsoft.EntityFrameworkCore;
 namespace Crossdock.Messaging.Topics;
 
 /// <summary>Creates a topic with <paramref name="Partitions"/> partitions over equal hash ranges.</summary>
+/// <remarks>MSG 7: <paramref name="Ttl"/> is the topic's time to live (none when null).</remarks>
 internal sealed record CreateTopic(
-    string Name, LogConfig? Config = null, int Partitions = 1, PartitionBounds? Bounds = null, AutoscaleSettings? Autoscale = null);
+    string Name, LogConfig? Config = null, int Partitions = 1, PartitionBounds? Bounds = null, AutoscaleSettings? Autoscale = null, TimeSpan? Ttl = null);
 
-/// <summary>Changes a topic's log configuration, partition bounds or auto-scaling. A null part is left as it is.</summary>
-internal sealed record ChangeTopic(string Name, LogConfig? Config = null, PartitionBounds? Bounds = null, AutoscaleChange? Autoscale = null);
+/// <summary>Changes a topic's log configuration, partition bounds, auto-scaling or (MSG 7) time to live. A null part is left as it is.</summary>
+internal sealed record ChangeTopic(
+    string Name, LogConfig? Config = null, PartitionBounds? Bounds = null, AutoscaleChange? Autoscale = null, TtlChange? Ttl = null);
+
+/// <summary>MSG 7: sets a topic's or queue's time to live, or removes it.</summary>
+internal abstract record TtlChange
+{
+    public sealed record Set(TimeSpan Ttl) : TtlChange;
+
+    public sealed record Remove : TtlChange;
+}
 
 /// <summary>Turns auto-scaling on (or changes its settings), or off.</summary>
 internal abstract record AutoscaleChange
@@ -100,8 +110,10 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
             return Fail<TopicDefinition>(TopicErrorCode.InvalidAutoscale, autoscaleProblems);
         if (!bounds.Allows(command.Partitions))
             return Fail<TopicDefinition>(TopicErrorCode.OutOfBounds, $"{command.Partitions} partitions is outside the topic's bounds ({bounds.MinActive} to {bounds.MaxActive}).");
+        if (command.Ttl is { } ttl && TtlProblem(ttl) is { } ttlProblem)
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidTtl, ttlProblem);
 
-        var topic = new Topic { Id = Guid.CreateVersion7(), Name = command.Name };
+        var topic = new Topic { Id = BrokerIds.New(time), Name = command.Name };
         var now = time.GetUtcNow().UtcDateTime;
         db.Topics.Add(topic);
         foreach (var row in TopicConfigRows.From(topic.Id, config))
@@ -109,10 +121,13 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
         db.TopicPartitionBounds.Add(new TopicPartitionBounds { TopicId = topic.Id, MinActive = bounds.MinActive, MaxActive = bounds.MaxActive });
         if (command.Autoscale is not null)
             db.TopicAutoscales.Add(AutoscaleRows.From(topic.Id, command.Autoscale));
+        long? ttlMs = command.Ttl is { } t ? ToMs(t) : null;
+        if (ttlMs is { } ms)
+            db.TopicTtls.Add(new TopicTtl { TopicId = topic.Id, TtlMs = ms });
         foreach (var range in HashRange.Full.Divide(command.Partitions))
-            db.Partitions.Add(new Partition { Id = Guid.CreateVersion7(), TopicId = topic.Id, HashStart = range.Start, HashEnd = range.End, CreatedAt = now });
+            db.Partitions.Add(new Partition { Id = BrokerIds.New(time), TopicId = topic.Id, HashStart = range.Start, HashEnd = range.End, CreatedAt = now });
 
-        return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(topic.Id, topic.Name, config, bounds, command.Autoscale));
+        return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(topic.Id, topic.Name, config, bounds, command.Autoscale, ttlMs));
     }
 
     public async Task<Result<TopicDefinition, TopicError>> HandleAsync(ChangeTopic command, CancellationToken cancellationToken = default)
@@ -125,6 +140,8 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
             return Fail<TopicDefinition>(TopicErrorCode.InvalidBounds, boundsProblems);
         if (command.Autoscale is AutoscaleChange.TurnOn on && Problems(on.Settings.Validate()) is { } autoscaleProblems)
             return Fail<TopicDefinition>(TopicErrorCode.InvalidAutoscale, autoscaleProblems);
+        if (command.Ttl is TtlChange.Set { Ttl: var newTtl } && TtlProblem(newTtl) is { } ttlProblem)
+            return Fail<TopicDefinition>(TopicErrorCode.InvalidTtl, ttlProblem);
 
         var topic = await broker.GetTopicAsync(command.Name, cancellationToken);
         if (topic is null)
@@ -171,12 +188,41 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
                 }
             }
 
+            var ttlMs = command.Ttl is null ? current.TtlMs : await ApplyTtlAsync(current.Id, command.Ttl, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
-            var changed = current with { Config = command.Config ?? current.Config, Bounds = command.Bounds ?? current.Bounds, Autoscale = autoscale };
+            var changed = current with { Config = command.Config ?? current.Config, Bounds = command.Bounds ?? current.Bounds, Autoscale = autoscale, TtlMs = ttlMs };
             topic.Apply(changed);
             return Result<TopicDefinition, TopicError>.Success(changed);
         }
     }
+
+    /// <summary>MSG 7: adds, changes or removes the topic's TTL row (without saving); returns the TTL in force after it.</summary>
+    internal async Task<long?> ApplyTtlAsync(Guid topicId, TtlChange change, CancellationToken cancellationToken)
+    {
+        var row = await db.TopicTtls.Where(t => t.TopicId == topicId).SingleOrDefaultAsync(cancellationToken);
+        switch (change)
+        {
+            case TtlChange.Set set when row is null:
+                db.TopicTtls.Add(new TopicTtl { TopicId = topicId, TtlMs = ToMs(set.Ttl) });
+                return ToMs(set.Ttl);
+            case TtlChange.Set set:
+                row.TtlMs = ToMs(set.Ttl);
+                return row.TtlMs;
+            case TtlChange.Remove when row is not null:
+                db.TopicTtls.Remove(row);
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Why a TTL is not valid (it must be a positive whole number of milliseconds); null when it is.</summary>
+    internal static string? TtlProblem(TimeSpan ttl) =>
+        ttl.Ticks % TimeSpan.TicksPerMillisecond != 0 || ttl <= TimeSpan.Zero
+            ? $"A time to live must be a positive whole number of milliseconds; it is {ttl}."
+            : null;
+
+    internal static long ToMs(TimeSpan ttl) => ttl.Ticks / TimeSpan.TicksPerMillisecond;
 
     /// <summary>Updates the configuration row and adds, changes or removes its optional subtype rows to match <paramref name="config"/>.</summary>
     private async Task ReplaceConfigRowsAsync(Guid topicId, LogConfig config, CancellationToken cancellationToken)
@@ -245,6 +291,7 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
         db.PartitionSeals.RemoveRange(seals);
         db.Partitions.RemoveRange(partitions);
         db.TopicAutoscales.RemoveRange(await db.TopicAutoscales.Where(a => a.TopicId == id).ToListAsync(cancellationToken));
+        db.TopicTtls.RemoveRange(await db.TopicTtls.Where(t => t.TopicId == id).ToListAsync(cancellationToken));
         db.TopicPartitionBounds.RemoveRange(await db.TopicPartitionBounds.Where(b => b.TopicId == id).ToListAsync(cancellationToken));
         db.TopicRetentionBytes.RemoveRange(await db.TopicRetentionBytes.Where(r => r.TopicId == id).ToListAsync(cancellationToken));
         db.TopicFlushMessages.RemoveRange(await db.TopicFlushMessages.Where(f => f.TopicId == id).ToListAsync(cancellationToken));
@@ -279,7 +326,7 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
                 return Fail<Repartitioned>(TopicErrorCode.OutOfBounds, $"Splitting into {points.Count + 1} would make {after} active partitions; topic '{command.Topic}' allows at most {bounds.MaxActive}.");
 
             var now = time.GetUtcNow().UtcDateTime;
-            var children = parent.Range.SplitAt(points).Select(r => new PartitionInfo(Guid.CreateVersion7(), r, now, null, [parent.Id])).ToList();
+            var children = parent.Range.SplitAt(points).Select(r => new PartitionInfo(BrokerIds.New(time), r, now, null, [parent.Id])).ToList();
             return Result<Repartitioned, TopicError>.Success(await RepartitionAsync(topic, [parent], children, now));
         }
     }
@@ -315,7 +362,7 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
                 return Fail<Repartitioned>(TopicErrorCode.OutOfBounds, $"Merging would leave {after} active partitions; topic '{command.Topic}' needs at least {bounds.MinActive}.");
 
             var now = time.GetUtcNow().UtcDateTime;
-            var child = new PartitionInfo(Guid.CreateVersion7(), parents[0].Range.Merge(parents[1].Range), now, null, [.. parents.Select(p => p.Id).Order()]);
+            var child = new PartitionInfo(BrokerIds.New(time), parents[0].Range.Merge(parents[1].Range), now, null, [.. parents.Select(p => p.Id).Order()]);
             return Result<Repartitioned, TopicError>.Success(await RepartitionAsync(topic, parents, [child], now));
         }
     }

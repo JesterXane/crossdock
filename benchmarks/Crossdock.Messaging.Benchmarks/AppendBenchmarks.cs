@@ -25,7 +25,7 @@ public class AppendBenchmarks
     public void OpenLog()
     {
         _directory = BenchmarkLogs.NewDirectory();
-        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config());
+        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config(), TimeProvider.System);
     }
 
     [IterationCleanup]

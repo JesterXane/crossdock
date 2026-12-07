@@ -24,12 +24,13 @@ internal sealed class LogCleaner : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
 
-    public LogCleaner(TimeSpan interval, long offsetMapBytes = DefaultOffsetMapBytes, TimeProvider? time = null)
+    public LogCleaner(TimeSpan interval, TimeProvider time, long offsetMapBytes = DefaultOffsetMapBytes)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
         _interval = interval;
+        ArgumentNullException.ThrowIfNull(time);
         _map = new OffsetMap(offsetMapBytes);
-        _time = time ?? TimeProvider.System;
+        _time = time;
     }
 
     /// <summary>How many passes have finished.</summary>

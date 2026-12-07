@@ -12,7 +12,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Appends_get_contiguous_offsets_and_read_back_exactly()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small());
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System);
 
         var first = log.Append(Range(0, 3)).Value;
         var second = log.Append([new AppendRecord(null, Bytes("no key"), 42, [new RecordHeader("h", Bytes("v"))]), new AppendRecord(Bytes("t"), null)]).Value;
@@ -29,7 +29,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void A_read_from_inside_a_batch_starts_at_that_offset_and_respects_max_bytes_but_returns_at_least_one_batch()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small());
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System);
         AppendNumbered(log, 100, batchSize: 10);
 
         var fromMiddle = log.Read(15, maxBytes: 1).Value;
@@ -45,7 +45,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Offsets_outside_the_log_are_an_expected_error()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small());
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System);
         AppendNumbered(log, 5);
 
         var error = log.Read(6).Error;
@@ -57,14 +57,14 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Append_rejects_empty_batches_batches_larger_than_a_segment_and_keyless_records_on_compacted_logs()
     {
-        using (var log = PartitionLog.Open(_dir.Sub("a"), TestConfigs.Small(segmentBytes: 4096)))
+        using (var log = PartitionLog.Open(_dir.Sub("a"), TestConfigs.Small(segmentBytes: 4096), TimeProvider.System))
         {
             Assert.Equal(AppendErrorCode.Empty, log.Append([]).Error.Code);
             Assert.Equal(AppendErrorCode.BatchTooLarge, log.Append([new AppendRecord(null, new byte[5000])]).Error.Code);
             Assert.Equal(0, log.LogEndOffset);
         }
 
-        using var compacted = PartitionLog.Open(_dir.Sub("b"), TestConfigs.Small() with { CleanupPolicy = CleanupPolicy.Compact });
+        using var compacted = PartitionLog.Open(_dir.Sub("b"), TestConfigs.Small() with { CleanupPolicy = CleanupPolicy.Compact }, TimeProvider.System);
         Assert.Equal(AppendErrorCode.KeyRequired, compacted.Append([new AppendRecord(null, Bytes("v"))]).Error.Code);
     }
 
@@ -72,7 +72,7 @@ public sealed class PartitionLogTests : IDisposable
     public void The_active_segment_is_preallocated_and_a_roll_truncates_it_and_its_indexes_to_their_real_length()
     {
         var config = TestConfigs.Small(segmentBytes: 16 * 1024, indexIntervalBytes: 512);
-        using var log = PartitionLog.Open(_dir.Path, config);
+        using var log = PartitionLog.Open(_dir.Path, config, TimeProvider.System);
         Assert.Equal(config.SegmentBytes, new FileInfo(log.ActiveSegment.LogPath).Length);
 
         AppendNumbered(log, 1000, batchSize: 7);
@@ -114,7 +114,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Producer_timestamps_far_in_the_past_do_not_roll_a_segment_on_every_append()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { SegmentMs = 60_000 });
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { SegmentMs = 60_000 }, TimeProvider.System);
 
         for (var i = 0; i < 50; i++)
             Assert.True(log.Append([Numbered(i, timestamp: 1_000 + i)]).IsSuccess); // 1970
@@ -126,7 +126,7 @@ public sealed class PartitionLogTests : IDisposable
     public void A_read_at_a_random_offset_seeks_through_the_sparse_index_and_scans_only_a_short_stretch()
     {
         var config = TestConfigs.Small(segmentBytes: 8 * 1024 * 1024, indexIntervalBytes: 4096);
-        using var log = PartitionLog.Open(_dir.Path, config);
+        using var log = PartitionLog.Open(_dir.Path, config, TimeProvider.System);
         AppendNumbered(log, 60_000, batchSize: 5); // about 4 MB in one segment
         Assert.Single(log.Segments);
         Assert.True(log.ActiveSegment.IndexEntryCount > 500);
@@ -150,7 +150,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void A_timestamp_lookup_uses_the_time_index_and_finds_the_first_record_at_or_after_it()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: 256));
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: 256), TimeProvider.System);
         for (var i = 0; i < 3000; i++)
             Assert.True(log.Append([Numbered(i, timestamp: 1_000_000 + i * 10)]).IsSuccess);
         Assert.True(log.Segments.Count > 2);
@@ -165,7 +165,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public async Task Readers_running_during_appends_and_rolls_never_see_a_partial_batch()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: 256));
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: 256), TimeProvider.System);
         const int total = 20_000;
         using var stop = new CancellationTokenSource();
         var failures = new List<string>();
@@ -209,12 +209,12 @@ public sealed class PartitionLogTests : IDisposable
     public void A_clean_close_leaves_a_marker_and_reopening_trusts_the_sealed_indexes()
     {
         var config = TestConfigs.Small(segmentBytes: 16 * 1024, indexIntervalBytes: 256);
-        using (var log = PartitionLog.Open(_dir.Path, config))
+        using (var log = PartitionLog.Open(_dir.Path, config, TimeProvider.System))
             AppendNumbered(log, 1000);
 
         Assert.True(File.Exists(Path.Combine(_dir.Path, LogFiles.CleanShutdownMarker)));
 
-        using (var log = PartitionLog.Open(_dir.Path, config))
+        using (var log = PartitionLog.Open(_dir.Path, config, TimeProvider.System))
         {
             Assert.True(log.Recovery.CleanShutdown);
             Assert.Empty(log.Recovery.RebuiltIndexes);
@@ -230,15 +230,15 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void A_log_directory_can_be_open_in_only_one_place()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small());
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System);
 
-        Assert.ThrowsAny<IOException>(() => PartitionLog.Open(_dir.Path, TestConfigs.Small()));
+        Assert.ThrowsAny<IOException>(() => PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System));
     }
 
     [Fact]
     public void Fsync_left_to_the_OS_acknowledges_without_flushing()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small());
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(), TimeProvider.System);
         AppendNumbered(log, 100);
 
         Assert.Equal(0, log.FlushCount);
@@ -249,7 +249,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Fsync_before_acknowledgement_flushes_every_append_before_it_returns()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = FsyncPolicy.BeforeAcknowledgement });
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = FsyncPolicy.BeforeAcknowledgement }, TimeProvider.System);
 
         for (var i = 1; i <= 20; i++)
         {
@@ -262,7 +262,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public void Periodic_fsync_with_a_message_count_flushes_once_N_records_are_unflushed()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = new FsyncPolicy.Periodic(Messages: 10, IntervalMs: null) });
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = new FsyncPolicy.Periodic(Messages: 10, IntervalMs: null) }, TimeProvider.System);
 
         AppendNumbered(log, 9, batchSize: 3);
         Assert.Equal(0, log.FlushCount);
@@ -314,7 +314,7 @@ public sealed class PartitionLogTests : IDisposable
     [Fact]
     public async Task Periodic_fsync_with_an_interval_also_flushes_on_a_timer_when_appends_stop()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = new FsyncPolicy.Periodic(Messages: 1000, IntervalMs: 20) });
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small() with { FsyncPolicy = new FsyncPolicy.Periodic(Messages: 1000, IntervalMs: 20) }, TimeProvider.System);
         AppendNumbered(log, 1, batchSize: 1);
 
         var deadline = DateTime.UtcNow.AddSeconds(10);

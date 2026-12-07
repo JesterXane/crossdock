@@ -4,6 +4,7 @@ using Crossdock.Infrastructure.Keys;
 using Crossdock.Infrastructure.Normalization;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups.Priority;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.EntityFrameworkCore;
@@ -87,6 +88,13 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
     public DbSet<ShadowComparisonRun> ShadowComparisons => Set<ShadowComparisonRun>();
     public DbSet<ShadowComparisonIgnoredHeader> ShadowComparisonIgnoredHeaders => Set<ShadowComparisonIgnoredHeader>();
     public DbSet<Promotion> Promotions => Set<Promotion>();
+    public DbSet<TopicTtl> TopicTtls => Set<TopicTtl>();
+    public DbSet<QueueLanes> QueueLanes => Set<QueueLanes>();
+    public DbSet<ScheduleActionCode> ScheduleActionCodes => Set<ScheduleActionCode>();
+    public DbSet<ScheduleTargetKind> ScheduleTargetKinds => Set<ScheduleTargetKind>();
+    public DbSet<ScheduleAction> ScheduleActions => Set<ScheduleAction>();
+    public DbSet<ScheduledMessage> ScheduledMessages => Set<ScheduledMessage>();
+    public DbSet<ScheduleReleaseFailure> ScheduleReleaseFailures => Set<ScheduleReleaseFailure>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -268,6 +276,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
 
         ConfigureExchanges(modelBuilder);
         ConfigureGroups(modelBuilder);
+        ConfigureScheduling(modelBuilder);
     }
 
     /// <summary>
@@ -400,7 +409,8 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasQueryPath("by-code", e => e.Code);
             b.HasData(
                 new DeadLetterReasonCode { Code = DeadLetterCodes.Nack, Name = "The member nacked it" },
-                new DeadLetterReasonCode { Code = DeadLetterCodes.VisibilityTimeout, Name = "Its lease expired before it was acked" });
+                new DeadLetterReasonCode { Code = DeadLetterCodes.VisibilityTimeout, Name = "Its lease expired before it was acked" },
+                new DeadLetterReasonCode { Code = DeadLetterCodes.Expired, Name = "Its time to live ran out before it was delivered" });
         });
 
         modelBuilder.Entity<DeadLetterAction>(b =>
@@ -984,6 +994,101 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
             b.HasOne<Binding>().WithOne().HasForeignKey<BindingWeight>(e => e.BindingId).OnDelete(DeleteBehavior.Cascade);
             b.HasFunctionalDependency(e => e.BindingId, e => e.Weight);
             b.HasQueryPath("by-binding", e => e.BindingId);
+        });
+    }
+
+    /// <summary>
+    /// MSG 7: time to live (topics and queues), priority lanes (queues) and the scheduled-message audit. The audit is a
+    /// supertype (one row per action, at most one per code and schedule id) with a subtype for the SCHEDULED details and one
+    /// for a release that failed.
+    /// </summary>
+    private static void ConfigureScheduling(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<TopicTtl>(b =>
+        {
+            b.ToTable(Prefix + "topic_ttls", t => t.HasCheckConstraint("CK_messaging_topic_ttls_TtlMs", "\"TtlMs\" > 0"));
+            b.HasKey(e => e.TopicId);
+            b.HasOne<Topic>().WithOne().HasForeignKey<TopicTtl>(e => e.TopicId).OnDelete(DeleteBehavior.Restrict);
+            b.HasFunctionalDependency(e => e.TopicId, e => e.TtlMs);
+            b.HasQueryPath("by-topic", e => e.TopicId);
+        });
+
+        modelBuilder.Entity<QueueLanes>(b =>
+        {
+            b.ToTable(Prefix + "queue_lanes", t => t.HasCheckConstraint(
+                "CK_messaging_queue_lanes_Weights",
+                $"\"HighWeight\" BETWEEN 1 AND {LaneWeights.MaxWeight} AND \"NormalWeight\" BETWEEN 1 AND {LaneWeights.MaxWeight} AND \"LowWeight\" BETWEEN 1 AND {LaneWeights.MaxWeight}"));
+            b.HasKey(e => e.QueueId);
+            b.HasOne<Queue>().WithOne().HasForeignKey<QueueLanes>(e => e.QueueId).OnDelete(DeleteBehavior.Restrict);
+            b.HasFunctionalDependency(e => e.QueueId, e => new { e.HighWeight, e.NormalWeight, e.LowWeight });
+            b.HasQueryPath("by-queue", e => e.QueueId);
+        });
+
+        modelBuilder.Entity<ScheduleActionCode>(b =>
+        {
+            b.ToTable(Prefix + "schedule_action_codes");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new ScheduleActionCode { Code = ScheduleCodes.Scheduled, Name = "A message was scheduled for later delivery" },
+                new ScheduleActionCode { Code = ScheduleCodes.Released, Name = "A scheduled message was due and was published to its target" },
+                new ScheduleActionCode { Code = ScheduleCodes.Cancelled, Name = "A scheduled message was cancelled before it was due" });
+        });
+
+        modelBuilder.Entity<ScheduleTargetKind>(b =>
+        {
+            b.ToTable(Prefix + "schedule_target_kinds");
+            b.HasKey(e => e.Code);
+            b.Property(e => e.Code).HasMaxLength(32);
+            b.HasFunctionalDependency(e => e.Code, e => e.Name);
+            b.HasQueryPath("by-code", e => e.Code);
+            b.HasData(
+                new ScheduleTargetKind { Code = ScheduleCodes.Topic, Name = "A topic" },
+                new ScheduleTargetKind { Code = ScheduleCodes.Queue, Name = "A queue (through the default exchange)" },
+                new ScheduleTargetKind { Code = ScheduleCodes.Exchange, Name = "An exchange, routed with the bindings that exist when it is due" });
+        });
+
+        modelBuilder.Entity<ScheduleAction>(b =>
+        {
+            b.ToTable(Prefix + "schedule_actions");
+            b.HasKey(e => e.Id);
+            b.Property(e => e.Id).HasUuidV7Generation();
+            b.Property(e => e.Actor).HasMaxLength(256);
+            b.HasOne<ScheduleActionCode>().WithMany().HasForeignKey(e => e.ActionCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => new { e.ScheduleId, e.ActionCode }).IsUnique();
+            b.HasIndex(e => e.ActionCode);
+            b.HasBusinessKey(e => new { e.ScheduleId, e.ActionCode });
+            b.HasFunctionalDependency(e => e.Id, e => new { e.ScheduleId, e.ActionCode, e.Actor, e.At });
+            b.HasFunctionalDependency(e => new { e.ScheduleId, e.ActionCode }, e => e.Id);
+            b.HasQueryPath("by-id", e => e.Id);
+            b.HasQueryPath("by-schedule", e => e.ScheduleId);
+        });
+
+        modelBuilder.Entity<ScheduledMessage>(b =>
+        {
+            b.ToTable(Prefix + "scheduled_messages", t => t.HasCheckConstraint("CK_messaging_scheduled_messages_DelayOffset", "\"DelayOffset\" >= 0"));
+            b.HasKey(e => e.ActionId);
+            b.HasOne<ScheduleAction>().WithOne().HasForeignKey<ScheduledMessage>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<ScheduleTargetKind>().WithMany().HasForeignKey(e => e.TargetKindCode).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => new { e.TargetKindCode, e.TargetId });
+            b.HasIndex(e => new { e.DelayPartitionId, e.DelayOffset }).IsUnique();
+            b.HasFunctionalDependency(e => e.ActionId, e => new { e.TargetKindCode, e.TargetId, e.DueAt, e.DelayPartitionId, e.DelayOffset });
+            b.HasFunctionalDependency(e => new { e.DelayPartitionId, e.DelayOffset }, e => e.ActionId);
+            b.HasQueryPath("by-action", e => e.ActionId);
+            b.HasQueryPath("by-target", e => new { e.TargetKindCode, e.TargetId });
+            b.HasQueryPath("by-delay-position", e => new { e.DelayPartitionId, e.DelayOffset });
+        });
+
+        modelBuilder.Entity<ScheduleReleaseFailure>(b =>
+        {
+            b.ToTable(Prefix + "schedule_release_failures");
+            b.HasKey(e => e.ActionId);
+            b.Property(e => e.Reason).HasMaxLength(1024);
+            b.HasOne<ScheduleAction>().WithOne().HasForeignKey<ScheduleReleaseFailure>(e => e.ActionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasFunctionalDependency(e => e.ActionId, e => e.Reason);
+            b.HasQueryPath("by-action", e => e.ActionId);
         });
     }
 }

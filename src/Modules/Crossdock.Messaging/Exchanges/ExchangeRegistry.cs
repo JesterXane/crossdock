@@ -148,13 +148,21 @@ internal sealed class ExchangeRegistry(MessagingDbContext db)
     public async Task<QueueDefinition?> FindQueueAsync(string name, CancellationToken cancellationToken = default)
     {
         var row = await db.Queues.AsNoTracking().Where(q => q.Name == name).SingleOrDefaultAsync(cancellationToken);
-        return row is null ? null : new QueueDefinition(row.Id, row.Name, row.TopicId);
+        return row is null ? null : await WithLanesAsync(row, cancellationToken);
     }
 
     public async Task<QueueDefinition?> FindQueueByTopicAsync(Guid topicId, CancellationToken cancellationToken = default)
     {
         var row = await db.Queues.AsNoTracking().Where(q => q.TopicId == topicId).SingleOrDefaultAsync(cancellationToken);
-        return row is null ? null : new QueueDefinition(row.Id, row.Name, row.TopicId);
+        return row is null ? null : await WithLanesAsync(row, cancellationToken);
+    }
+
+    /// <summary>The queue with its lane weights (MSG 7), when it has lanes.</summary>
+    private async Task<QueueDefinition> WithLanesAsync(Data.Entities.Queue row, CancellationToken cancellationToken)
+    {
+        var lanes = await db.QueueLanes.AsNoTracking().Where(l => l.QueueId == row.Id).SingleOrDefaultAsync(cancellationToken);
+        return new QueueDefinition(
+            row.Id, row.Name, row.TopicId, lanes is null ? null : new Groups.Priority.LaneWeights(lanes.HighWeight, lanes.NormalWeight, lanes.LowWeight));
     }
 
     /// <summary>

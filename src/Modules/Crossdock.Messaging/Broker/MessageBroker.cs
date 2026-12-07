@@ -1,11 +1,15 @@
 using System.Collections.Concurrent;
 using Crossdock.Contracts;
+using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Crossdock.Messaging.Broker;
+
+/// <summary>MSG 7: options of a producer's publish to a topic: the messages' own time to live.</summary>
+internal sealed record PublishOptions(TimeSpan? Ttl = null);
 
 /// <summary>
 /// The broker: the open topics of this process, keyed by name. A topic is opened from its metadata the first time it is
@@ -99,13 +103,28 @@ internal sealed partial class MessageBroker(
     /// <summary>The topic if it is open; does not open it.</summary>
     public TopicLog? TryGetOpen(string name) => _topics.GetValueOrDefault(name);
 
-    /// <summary>Publishes records to a topic (see <see cref="TopicLog.PublishAsync"/>).</summary>
-    public async ValueTask<Result<PublishResult, PublishError>> PublishAsync(string topic, IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Publishes a producer's records to a topic (see <see cref="TopicLog.PublishAsync"/>). MSG 7: headers with a prefix
+    /// only the broker sets are refused, and <paramref name="options"/> can give the records a time to live (the shorter of
+    /// it and the topic's wins, from the broker's append time).
+    /// </summary>
+    public async ValueTask<Result<PublishResult, PublishError>> PublishAsync(
+        string topic, IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default, PublishOptions? options = null)
     {
+        if (ReservedHeaders.FirstForbidden(records) is { } reserved)
+            return Result<PublishResult, PublishError>.Failure(new PublishError(PublishErrorCode.ReservedHeader, ReservedHeaders.ForbiddenMessage(reserved)));
+        long? ttlMs = null;
+        if (options?.Ttl is { } ttl)
+        {
+            if (TopicCommands.TtlProblem(ttl) is { } problem)
+                return Result<PublishResult, PublishError>.Failure(new PublishError(PublishErrorCode.InvalidTtl, problem));
+            ttlMs = TopicCommands.ToMs(ttl);
+        }
+
         var log = await GetTopicAsync(topic, cancellationToken);
         return log is null
             ? Result<PublishResult, PublishError>.Failure(new PublishError(PublishErrorCode.TopicNotFound, $"No topic is named '{topic}'."))
-            : await log.PublishAsync(records, cancellationToken);
+            : await log.PublishAsync(records, cancellationToken, expiry: new ExpiryStamp(ttlMs));
     }
 
     /// <summary>A reader of the topic's records whose key hashes fall in <paramref name="range"/> (the whole space by default).</summary>

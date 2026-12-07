@@ -164,4 +164,7 @@ internal static class DeadLetterCodes
 
     public const string Nack = "NACK";
     public const string VisibilityTimeout = "VISIBILITY_TIMEOUT";
+
+    /// <summary>MSG 7: its time to live ran out before a group delivered it.</summary>
+    public const string Expired = "EXPIRED";
 }

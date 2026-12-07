@@ -23,6 +23,7 @@ internal sealed partial class GroupRuntime
     private volatile TopicLog? _resultSink;
     private volatile bool _draining;
     private volatile bool _closed;
+    private TaskCompletionSource? _noLeases;
 
     /// <summary>True for a shadow group (its deliveries carry the flag; its publishes are restricted).</summary>
     public bool IsShadow => _isShadow;
@@ -139,7 +140,34 @@ internal sealed partial class GroupRuntime
     public int LeasedCount()
     {
         lock (_lock)
-            return _partitions.Values.Sum(p => p.InFlight.Count);
+            return LeasedCountLocked();
+    }
+
+    /// <summary>
+    /// Completes once no message is leased (at once when none is): a promotion's drain waits on it, with its timeout on the
+    /// broker's <see cref="TimeProvider"/>, instead of polling.
+    /// </summary>
+    public Task WhenNoLeasesAsync()
+    {
+        lock (_lock)
+        {
+            if (LeasedCountLocked() == 0)
+                return Task.CompletedTask;
+            _noLeases ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _noLeases.Task;
+        }
+    }
+
+    private int LeasedCountLocked() => _partitions.Values.Sum(p => p.InFlight.Count);
+
+    /// <summary>Under the lock, after leases were removed: wakes a drain waiting for none to be left.</summary>
+    private void LeaseRemoved()
+    {
+        if (_noLeases is { } waiting && LeasedCountLocked() == 0)
+        {
+            _noLeases = null;
+            waiting.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -168,6 +196,7 @@ internal sealed partial class GroupRuntime
 
             _members.Clear();
             _instances.Clear();
+            LeaseRemoved();
             LogClosed(_logger, Name, revoked);
             return (revoked, [.. _partitions.Values.Where(p => p.Dirty && !p.Paused).OrderBy(p => p.Redrive is null ? 1 : 0).Select(Snapshot)]);
         }

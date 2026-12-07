@@ -1,8 +1,8 @@
 # Messaging Storage Format
 
-_Last updated: 2026-12-06, after JAM-159 (MSG 4)._
+_Last updated: 2026-12-07, after JAM-162 (MSG 7)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic, and the MSG 6 replay markers and shadow result topics. The engine is internal to the module. All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic, the MSG 6 replay markers and shadow result topics, and the MSG 7 delay log and reserved TTL, lane and release headers. The engine is internal to the module. All integers are big-endian unless noted.
 
 ## Directory layout
 
@@ -96,7 +96,7 @@ Readers of an exchange log skip records whose attributes have bit 0 or 1 set (th
 | -- | -- |
 | key | the message's key (so the queue partitions by it, like any topic) |
 | timestamp | the message's timestamp |
-| headers | none |
+| headers | none, or the MSG 7 reserved headers: `__lane` (a queue with lanes, a lane other than normal) and `__ttl.expires-at` (when a TTL applies); see [Reserved message headers](#reserved-message-headers-msg-7) |
 | value | 25 bytes: version byte 1, the exchange log partition id (16 bytes, RFC 4122 byte order), the message's offset in that partition (int64) |
 
 With one record per batch, a pointer batch is 101 bytes with an 8-byte key. A queue reader resolves each pointer by reading the exchange log at that offset (and the routing key at offset + 1), so a consumer receives the original message and never the pointer. A record written to a queue's topic directly (not through an exchange) is read as it is.
@@ -155,7 +155,7 @@ A park:
 | | own: cause | | see below |
 | | inherited: 16 | origin partition | the partition the hold came from: the key's messages here wait until the key is done there |
 
-A cause: reason (1 byte: 1 = nack, 2 = visibility timeout), attempts (int32), given up at (int64, Unix ms), detail length d (int32, -1 = none) and d bytes of UTF-8 detail (a nack's reason, at most 4,096 bytes).
+A cause: reason (1 byte: 1 = nack, 2 = visibility timeout, 3 = expired (MSG 7)), attempts (int32), given up at (int64, Unix ms), detail length d (int32, -1 = none) and d bytes of UTF-8 detail (a nack's reason, at most 4,096 bytes).
 
 **Type 2 value, version 1** (MSG 5): the group's progress in one partition of its DLQ, where "acked" means resolved (redriven and acked, discarded, or sent back to the DLQ).
 
@@ -232,7 +232,7 @@ A dead-letter queue is a hidden topic `__dlq.<group>.<topic>` (1 partition, DELE
 | -- | -- |
 | `__dlq.version` | 1 byte: 1 |
 | `__dlq.id` | 16 bytes: the dead letter's id (UUIDv7, RFC 4122 byte order) |
-| `__dlq.reason` | UTF-8: `NACK` or `VISIBILITY_TIMEOUT` |
+| `__dlq.reason` | UTF-8: `NACK`, `VISIBILITY_TIMEOUT` or `EXPIRED` (MSG 7) |
 | `__dlq.reason.detail` ? | UTF-8: the nack's reason |
 | `__dlq.attempts` | int32, big-endian: the failed attempts |
 | `__dlq.group` | 16 bytes: `messaging_consumer_groups.Id` |
@@ -244,6 +244,35 @@ A dead-letter queue is a hidden topic `__dlq.<group>.<topic>` (1 partition, DELE
 | `__dlq.redrive` ? | 16 bytes: the redrive (its audit action id) this letter failed in again |
 
 The record's timestamp is the time it was dead-lettered, so a time-range filter uses the DLQ's time index. For a queue, the original is the exchange-log message its pointer pointed at (a copy, so it outlives the queue's consumed retention). The reserved block starts at the last `__dlq.version` header; a redrive strips it, so a member gets the original record again. Recovery after a crash finds a pending letter by scanning the DLQ from the saved log end for its `__dlq.id`.
+
+## Reserved message headers (MSG 7)
+
+The broker adds these headers to a stored record, after the producer's headers. Producers may not set a header that starts with `__ttl.`, `__lane` or `__delay.`. When a header appears more than once, the last one counts.
+
+| Header | Where | Encoding |
+| -- | -- | -- |
+| `__ttl.expires-at` | a topic record, a queue pointer, an exchange-log message | int64, big-endian, Unix ms: when the message expires. The broker's append time plus the shorter of the message's TTL and the topic's (or queue's) TTL. On a queue pointer: the shorter of the stored message's expiry and the queue's TTL from the time the pointer is written. No header: it never expires. |
+| `__lane` | a queue pointer, an exchange-log message | 1 byte: 0 = high, 1 = normal, 2 = low. Written only for a queue with lanes and a lane other than normal; no header means normal. |
+| `__delay.released-from` | a released scheduled message, in its target | 24 bytes: the delay partition id (16, RFC 4122 byte order) and the offset of its schedule record (int64, big-endian). Recovery looks for it after a crash mid-release. |
+
+The TTL settings themselves are in `messaging_topic_ttls` and the lane weights in `messaging_queue_lanes` (see [Data Model](Data-Model)).
+
+## Delay log (`__delay`)
+
+Scheduled messages (MSG 7) wait in the hidden topic `__delay`: the COMPACT policy, unlimited retention, fsync before each acknowledgement, a fixed number of partitions (`Messaging:Delay:Partitions`, 1 by default; the bounds are that number, so it is never split or merged). It is created on the first schedule. Every record is keyed by its schedule id (16 bytes, UUIDv7, RFC 4122 byte order), so compaction keeps only the latest record of each message and a tombstone removes it. The record's timestamp is when it was written, on the broker's clock. Version 1:
+
+| Record | Key | Value | Reserved headers (after the message's own headers, in this order; `?`: only when there is one) |
+| -- | -- | -- | -- |
+| schedule (type 1) | schedule id | the message's value (empty when it is null) | `__delay.version` (1 byte: 1), `__delay.record` (1 byte: 1), `__delay.target.kind` (UTF-8: `TOPIC`, `QUEUE` or `EXCHANGE`), `__delay.target` (16 bytes: the target's id), `__delay.due` (int64, Unix ms), `__delay.key` ? (the message's key), `__delay.timestamp` ? (int64: the producer's timestamp), `__delay.routing-key` ? (UTF-8, an exchange target), `__delay.ttl` ? (int64 ms), `__delay.lane` ? (1 byte), `__delay.tombstone` ? (empty: the message's value is null), `__delay.actor` (UTF-8: who scheduled it) |
+| intent (type 2) | schedule id, then 0x01 | version (1 byte: 1), the target topic id (16: the topic, or the exchange's log), count (int32), then per partition its id (16) and its log end (int64) before the publish | `__delay.version`, `__delay.record` (2) |
+| intent done | schedule id, then 0x01 | null (a tombstone) | `__delay.version`, `__delay.record` (2) |
+| released (type 3), cancelled (type 4) | schedule id | null (a tombstone) | `__delay.version`, `__delay.record` (3 or 4), `__delay.target.kind`, `__delay.target`, `__delay.due`, `__delay.actor` (who ended it: `system` for a release), `__delay.scheduled-by`, `__delay.scheduled-at` (int64), `__delay.position` (24 bytes: the schedule record's delay partition id and offset), `__delay.failure` ? (UTF-8: why a release failed) |
+
+All integers are big-endian.
+
+**Release.** For each batch of due messages (at most 512): (1) one intent per message, appended together; (2) the publish to each target, each message with `__delay.released-from`; (3) the released tombstones and the intent-done tombstones, appended together. The outcome tombstone carries what the audit needs, so the audit rows can be written again from the log.
+
+**Startup.** The log is read from the start of each partition: a schedule record with no later outcome is waiting and goes into the time index; an intent with no intent done is a release a crash interrupted. For each, the target's partitions are scanned from the intent's recorded ends for `__delay.released-from`. If it is found, the message was published: its released tombstone is written and it is not published again. If not, the message stays waiting and, being due, is released again at once. Either way the intent-done tombstone is written. Audit rows missing after a crash are then written to the database from the schedule and outcome records.
 
 ## Index files
 

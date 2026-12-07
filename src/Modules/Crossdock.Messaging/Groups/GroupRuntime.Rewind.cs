@@ -200,7 +200,7 @@ internal sealed partial class GroupRuntime
     }
 
     /// <summary>Revokes the partition's leases (a later ack is refused as stale) and drops what it read ahead.</summary>
-    private static void DropDelivery(PartitionState partition)
+    private void DropDelivery(PartitionState partition)
     {
         foreach (var flight in partition.InFlight.Values)
         {
@@ -209,8 +209,11 @@ internal sealed partial class GroupRuntime
         }
 
         partition.InFlight.Clear();
+        LeaseRemoved();
         partition.Keys.Clear();
-        partition.Ready.Clear();
+        foreach (var lane in partition.Ready)
+            lane.Clear();
+        Array.Clear(partition.BufferedByLane);
         partition.Delayed.Clear();
         partition.Buffered = 0;
         partition.Held = 0;

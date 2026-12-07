@@ -4,7 +4,9 @@ using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Exchanges.StoreOnce;
 using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
+using Crossdock.Messaging.Groups.Priority;
 using Crossdock.Messaging.Groups.Retries;
+using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Extensions.Logging;
@@ -22,6 +24,9 @@ internal enum FailureKind
 
     /// <summary>Its lease expired (visibility timeout) before it was acked.</summary>
     VisibilityTimeout,
+
+    /// <summary>MSG 7: its time to live ran out before the group delivered it (dead-lettered without parking its key).</summary>
+    Expired,
 }
 
 /// <summary>What a group runtime needs from the module.</summary>
@@ -89,6 +94,7 @@ internal sealed partial class GroupRuntime
     private long _memberSeq;
     private long _redeliveries;
     private long _failedAttempts;
+    private long _expired;
 
     public GroupRuntime(Guid id, string name, ConsumerGroupSettings settings, IEnumerable<SubscribedTopic> topics, GroupServices services, ILogger logger)
     {
@@ -108,6 +114,9 @@ internal sealed partial class GroupRuntime
     private OffsetsStore Offsets => _services.Offsets;
 
     private TimeProvider Time => _services.Time;
+
+    /// <summary>The broker's clock, which every time decision of the group uses.</summary>
+    public TimeProvider Clock => _services.Time;
 
     public ConsumerGroupSettings Settings
     {
@@ -151,6 +160,9 @@ internal sealed partial class GroupRuntime
 
     /// <summary>How many failed attempts (nacks and expired leases) the group has seen.</summary>
     public long FailedAttempts => Interlocked.Read(ref _failedAttempts);
+
+    /// <summary>MSG 7: how many messages expired (their TTL ran out) when the group would have delivered them.</summary>
+    public long Expired => Interlocked.Read(ref _expired);
 
     // ---- Membership ----
 
@@ -239,8 +251,10 @@ internal sealed partial class GroupRuntime
             if (owned.Count == 0 || _draining)
                 return Result<IReadOnlyList<GroupDelivery>, ConsumerError>.Success(deliveries);
 
+            var expiredBefore = Interlocked.Read(ref _expired);
             foreach (var partition in owned)
             {
+                RefreshLanes(partition);
                 if (partition.Redrive is null)
                     Fill(partition);
                 else
@@ -257,15 +271,15 @@ internal sealed partial class GroupRuntime
                 for (var i = 0; i < owned.Count && deliveries.Count < max && member.InFlightCount < maxKeys; i++)
                 {
                     var partition = owned[(start + i) % owned.Count];
-                    if (partition.Ready.First is not { } node)
+                    if (NextReady(partition, now) is not { } queue)
                         continue;
-                    partition.Ready.RemoveFirst();
-                    node.Value.ReadyNode = null;
-                    deliveries.Add(Deliver(member, partition, node.Value, now));
+                    deliveries.Add(Deliver(member, partition, queue, now));
                     progress = true;
                 }
             }
 
+            if (Interlocked.Read(ref _expired) != expiredBefore)
+                StartPump(); // expired messages go to the dead-letter queue (the append is outside the lock)
             return Result<IReadOnlyList<GroupDelivery>, ConsumerError>.Success(deliveries);
         }
     }
@@ -329,6 +343,8 @@ internal sealed partial class GroupRuntime
                 Forget(partition, flight.Key);
                 touched.Add(partition);
             }
+
+            LeaseRemoved();
 
             foreach (var partition in touched)
             {
@@ -488,6 +504,8 @@ internal sealed partial class GroupRuntime
                     _partitions.Remove(partition.Id);
                 }
             }
+
+            LeaseRemoved();
 
             foreach (var topic in topics)
                 _topics[topic.Topic.Id] = topic;
@@ -783,7 +801,7 @@ internal sealed partial class GroupRuntime
         try
         {
             var end = partition.Info.Seal?.EndOffset ?? log.LogEndOffset;
-            while (partition.Fetch < end && partition.Buffered < ReadAheadPerPartition)
+            while (partition.Fetch < end && CanReadAhead(partition))
             {
                 var read = log.Read(partition.Fetch, MaxReadBytes);
                 if (read.IsFailure)
@@ -848,8 +866,9 @@ internal sealed partial class GroupRuntime
             partition.Keys[key] = queue;
         }
 
-        queue.Messages.AddLast(new Pending(record, partition.Retries.GetValueOrDefault(record.Offset)));
-        partition.Buffered++;
+        var pending = Pend(partition, record, partition.Retries.GetValueOrDefault(record.Offset));
+        queue.Messages.AddLast(pending);
+        AddBuffered(partition, pending.Lane, 1);
         MakeReady(partition, queue, front: false);
     }
 
@@ -857,7 +876,7 @@ internal sealed partial class GroupRuntime
     {
         var pending = queue.Messages.First!.Value;
         queue.Messages.RemoveFirst();
-        partition.Buffered--;
+        AddBuffered(partition, pending.Lane, -1);
         var flight = new InFlight(++_nextDeliveryId, member, queue, pending.Record, pending.Attempts + 1, now + _settings.VisibilityTimeoutMs);
         partition.InFlight[pending.Record.Offset] = flight;
         queue.Current = flight;
@@ -926,8 +945,9 @@ internal sealed partial class GroupRuntime
         flight.Member.InFlightCount--;
         var queue = flight.Key;
         queue.Current = null;
-        queue.Messages.AddFirst(new Pending(flight.Record, failed));
-        partition.Buffered++;
+        var pending = Pend(partition, flight.Record, failed);
+        queue.Messages.AddFirst(pending);
+        AddBuffered(partition, pending.Lane, 1);
         Interlocked.Increment(ref _redeliveries);
         if (queue.Key is not null && !partition.Keys.ContainsKey(queue.Key))
             partition.Keys[queue.Key] = queue;
@@ -944,14 +964,145 @@ internal sealed partial class GroupRuntime
         {
             MakeReady(partition, queue, front: true);
         }
+
+        LeaseRemoved();
     }
 
+    /// <summary>
+    /// Makes the key ready, in the lane of its head message (MSG 7): a key waits in the lane of its oldest unfinished
+    /// message, so a later high message never overtakes the key's earlier ones.
+    /// </summary>
     private static void MakeReady(PartitionState partition, KeyQueue queue, bool front)
     {
         if (queue.Current is not null || queue.Messages.Count == 0 || queue.ReadyNode is not null || queue.IsDelayed)
             return;
-        queue.ReadyNode = front ? partition.Ready.AddFirst(queue) : partition.Ready.AddLast(queue);
+        var lane = partition.Ready[(int)queue.Messages.First!.Value.Lane];
+        queue.ReadyNode = front ? lane.AddFirst(queue) : lane.AddLast(queue);
     }
+
+    /// <summary>
+    /// The next key to deliver from: the lane the scheduler picks among those with a key ready (MSG 7; a partition without
+    /// lanes has every key in the normal lane). A key whose head message has expired gives it to the dead-letter queue and
+    /// is looked at again (MSG 7: checked every time the group would deliver; never for a redrive, which ignores TTL).
+    /// </summary>
+    private KeyQueue? NextReady(PartitionState partition, long now)
+    {
+        while (true)
+        {
+            LinkedList<KeyQueue> list;
+            if (partition.Scheduler is { } scheduler)
+            {
+                var ready = LaneSet.None;
+                for (var lane = 0; lane < partition.Ready.Length; lane++)
+                {
+                    if (partition.Ready[lane].Count > 0)
+                        ready |= LaneSets.Of((PriorityLane)lane);
+                }
+
+                if (scheduler.Next(ready) is not { } picked)
+                    return null;
+                list = partition.Ready[(int)picked];
+            }
+            else
+            {
+                list = partition.Ready.FirstOrDefault(l => l.Count > 0) ?? partition.Ready[(int)PriorityLane.Normal];
+            }
+
+            if (list.First is not { } node)
+                return null;
+            list.RemoveFirst();
+            var queue = node.Value;
+            queue.ReadyNode = null;
+            if (partition.Redrive is null && TimeToLive.IsExpired(queue.Messages.First!.Value.ExpiresAtMs, now))
+            {
+                Expire(partition, queue, now);
+                continue;
+            }
+
+            return queue;
+        }
+    }
+
+    /// <summary>MSG 7: follows the queue's lanes: a scheduler with its current weights, or none for a topic or a queue without lanes.</summary>
+    private void RefreshLanes(PartitionState partition)
+    {
+        var cycle = partition.Redrive is null && partition.Topic.Queue is { } queue ? _services.Exchanges.FindQueue(queue)?.Lanes : null;
+        if (cycle is null)
+            partition.Scheduler = null;
+        else if (!ReferenceEquals(partition.Scheduler?.Cycle, cycle))
+            partition.Scheduler = new LaneScheduler(cycle);
+    }
+
+    /// <summary>
+    /// Read-ahead (MSG 7: per lane). Without lanes, up to <see cref="ReadAheadPerPartition"/> messages. With lanes, each lane
+    /// up to that many: reading goes on while any lane is under its limit (so a deep low backlog does not hide high messages
+    /// behind it), up to three times the limit in all.
+    /// </summary>
+    private static bool CanReadAhead(PartitionState partition)
+    {
+        if (partition.Scheduler is null)
+            return partition.Buffered < ReadAheadPerPartition;
+        if (partition.Buffered >= ReadAheadPerPartition * partition.BufferedByLane.Length)
+            return false;
+        foreach (var count in partition.BufferedByLane)
+        {
+            if (count < ReadAheadPerPartition)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void AddBuffered(PartitionState partition, PriorityLane lane, int count)
+    {
+        partition.Buffered += count;
+        partition.BufferedByLane[(int)lane] += count;
+    }
+
+    /// <summary>A message to buffer: its lane (from a queue pointer's <c>__lane</c>) and expiry (<c>__ttl.expires-at</c>) read once.</summary>
+    private static Pending Pend(PartitionState partition, LogRecord record, int attempts)
+    {
+        if (partition.Redrive is not null)
+            return new Pending(record, attempts, PriorityLane.Normal, null);
+        var lane = partition.Topic.Queue is not null ? ReservedHeaders.LaneOf(record.Headers) : PriorityLane.Normal;
+        return new Pending(record, attempts, lane, ReservedHeaders.ExpiryOf(record.Headers));
+    }
+
+    /// <summary>
+    /// MSG 7: the key's head message has expired. It leaves the key's queue (the key's next message is ready at once: an
+    /// expired message does not park its key) and waits, pending, for its dead-letter append with reason EXPIRED. Its
+    /// attempt count is the delivery attempt it expired at.
+    /// </summary>
+    private void Expire(PartitionState partition, KeyQueue queue, long now)
+    {
+        var pending = queue.Messages.First!.Value;
+        queue.Messages.RemoveFirst();
+        AddBuffered(partition, pending.Lane, -1);
+        var offset = pending.Record.Offset;
+        partition.Retries.Remove(offset);
+        partition.Dirty = true;
+        var logEnd = _dlqPartitions.TryGetValue(partition.Topic.Topic.Id, out var dlqPartition) ? LogEndOrUnknown(dlqPartition.Redrive!.Dlq) : -1;
+        var cause = new StoredCause(FailureKind.Expired, pending.Attempts + 1, now, null);
+        partition.KeylessPending.Add(new Park(pending.Record.Key, null, offset, ParkState.Pending, BrokerIds.New(Time), logEnd, cause) { Record = pending.Record });
+        Interlocked.Increment(ref _expired);
+        LogExpired(_logger, Name, partition.Id, offset, pending.ExpiresAtMs ?? 0, now);
+        MakeReady(partition, queue, front: true);
+        Forget(partition, queue);
+    }
+
+    /// <summary>Runs the dead-letter pump in the background (after a poll found expired messages); a failure is logged and retried on the next tick.</summary>
+    private void StartPump() =>
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await PumpDeadLettersAsync();
+            }
+            catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException or LogCorruptionException or OperationCanceledException or Microsoft.EntityFrameworkCore.DbUpdateException)
+            {
+                LogPumpFailed(_logger, e, Name);
+            }
+        });
 
     private static void PromoteDelayed(PartitionState partition, long now)
     {
@@ -1013,7 +1164,15 @@ internal sealed partial class GroupRuntime
         public AckState Acks => acks;
         public long Fetch { get; set; } = fetch;
         public Dictionary<byte[], KeyQueue> Keys { get; } = new(ByteKeyComparer.Instance);
-        public LinkedList<KeyQueue> Ready { get; } = new();
+
+        /// <summary>The keys ready to deliver, one list per lane (MSG 7; without lanes every key is in the normal lane).</summary>
+        public LinkedList<KeyQueue>[] Ready { get; } = [new(), new(), new()];
+
+        /// <summary>How many buffered messages each lane has (MSG 7).</summary>
+        public int[] BufferedByLane { get; } = new int[3];
+
+        /// <summary>The lane scheduler of a queue with lanes; null otherwise (MSG 7).</summary>
+        public LaneScheduler? Scheduler { get; set; }
         public List<KeyQueue> Delayed { get; } = [];
         public int Buffered { get; set; }
         public Dictionary<long, InFlight> InFlight { get; } = [];
@@ -1058,7 +1217,8 @@ internal sealed partial class GroupRuntime
         public bool IsDelayed { get; set; }
     }
 
-    private readonly record struct Pending(LogRecord Record, int Attempts);
+    /// <summary>A buffered message: its failed attempts so far, and (MSG 7) its lane and its expiry (null: none).</summary>
+    private readonly record struct Pending(LogRecord Record, int Attempts, PriorityLane Lane, long? ExpiresAtMs);
 
     private sealed class InFlight(long deliveryId, MemberState member, KeyQueue key, LogRecord record, int attempt, long leaseExpiresMs)
     {
@@ -1104,6 +1264,12 @@ internal sealed partial class GroupRuntime
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Group {Group}: partition {PartitionId} offset {Offset} failed attempt {Failed} of {Max} ({Kind}); delivered again in {WaitMs} ms.")]
     private static partial void LogRetry(ILogger logger, string group, Guid partitionId, long offset, int failed, int max, FailureKind kind, long waitMs);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: partition {PartitionId} offset {Offset} expired (at {ExpiresAtMs}, now {NowMs}); it goes to the dead-letter queue with reason EXPIRED.")]
+    private static partial void LogExpired(ILogger logger, string group, Guid partitionId, long offset, long expiresAtMs, long nowMs);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Group {Group}: the dead-letter pump failed; the coordinator's next tick tries again.")]
+    private static partial void LogPumpFailed(ILogger logger, Exception exception, string group);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: sealed partition {PartitionId} is fully acked (committed offset {Committed}); its children can be assigned.")]
     private static partial void LogFinished(ILogger logger, string group, Guid partitionId, long committed);

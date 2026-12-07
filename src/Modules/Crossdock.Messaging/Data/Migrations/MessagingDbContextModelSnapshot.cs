@@ -541,6 +541,11 @@ namespace Crossdock.Messaging.Data.Migrations
                         {
                             Code = "VISIBILITY_TIMEOUT",
                             Name = "Its lease expired before it was acked"
+                        },
+                        new
+                        {
+                            Code = "EXPIRED",
+                            Name = "Its time to live ran out before it was delivered"
                         });
                 });
 
@@ -1189,6 +1194,32 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.QueueLanes", b =>
+                {
+                    b.Property<Guid>("QueueId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("HighWeight")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("LowWeight")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("NormalWeight")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("QueueId");
+
+                    b.ToTable("messaging_queue_lanes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_queue_lanes_Weights", "\"HighWeight\" BETWEEN 1 AND 100 AND \"NormalWeight\" BETWEEN 1 AND 100 AND \"LowWeight\" BETWEEN 1 AND 100");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:QueueId", "HighWeight,NormalWeight,LowWeight")
+                        .HasAnnotation("Crossdock:QueryPath:by-queue", "QueueId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveCompletion", b =>
                 {
                     b.Property<Guid>("ActionId")
@@ -1447,6 +1478,176 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.ToTable("messaging_rewind_waiting_partitions", (string)null);
 
                     b.HasAnnotation("Crossdock:QueryPath:by-rewind", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ActionCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ScheduleId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActionCode");
+
+                    b.HasIndex("ScheduleId", "ActionCode")
+                        .IsUnique();
+
+                    b.ToTable("messaging_schedule_actions", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:ScheduleId,ActionCode", "ScheduleId,ActionCode")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "ScheduleId,ActionCode,Actor,At")
+                        .HasAnnotation("Crossdock:FunctionalDependency:ScheduleId,ActionCode", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-schedule", "ScheduleId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleActionCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_schedule_action_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "SCHEDULED",
+                            Name = "A message was scheduled for later delivery"
+                        },
+                        new
+                        {
+                            Code = "RELEASED",
+                            Name = "A scheduled message was due and was published to its target"
+                        },
+                        new
+                        {
+                            Code = "CANCELLED",
+                            Name = "A scheduled message was cancelled before it was due"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleReleaseFailure", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.ToTable("messaging_schedule_release_failures", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "Reason")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleTargetKind", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_schedule_target_kinds", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "TOPIC",
+                            Name = "A topic"
+                        },
+                        new
+                        {
+                            Code = "QUEUE",
+                            Name = "A queue (through the default exchange)"
+                        },
+                        new
+                        {
+                            Code = "EXCHANGE",
+                            Name = "An exchange, routed with the bindings that exist when it is due"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduledMessage", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("DelayOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("DelayPartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("DueAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetKindCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DelayPartitionId", "DelayOffset")
+                        .IsUnique();
+
+                    b.HasIndex("TargetKindCode", "TargetId");
+
+                    b.ToTable("messaging_scheduled_messages", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_scheduled_messages_DelayOffset", "\"DelayOffset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "TargetKindCode,TargetId,DueAt,DelayPartitionId,DelayOffset")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DelayPartitionId,DelayOffset", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-delay-position", "DelayPartitionId,DelayOffset")
+                        .HasAnnotation("Crossdock:QueryPath:by-target", "TargetKindCode,TargetId");
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowComparisonIgnoredHeader", b =>
@@ -1949,6 +2150,26 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicTtl", b =>
+                {
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("TtlMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("TopicId");
+
+                    b.ToTable("messaging_topic_ttls", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_topic_ttls_TtlMs", "\"TtlMs\" > 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "TtlMs")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
             modelBuilder.Entity("Crossdock.Infrastructure.ChangeLog.Change", b =>
                 {
                     b.HasOne("Crossdock.Infrastructure.ChangeLog.ChangeSet", null)
@@ -2327,6 +2548,15 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.QueueLanes", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Queue", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.QueueLanes", "QueueId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveCompletion", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
@@ -2468,6 +2698,39 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithMany()
                         .HasForeignKey("ActionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleAction", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ScheduleActionCode", null)
+                        .WithMany()
+                        .HasForeignKey("ActionCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduleReleaseFailure", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ScheduleAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ScheduleReleaseFailure", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ScheduledMessage", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ScheduleAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ScheduledMessage", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ScheduleTargetKind", null)
+                        .WithMany()
+                        .HasForeignKey("TargetKindCode")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 
@@ -2627,6 +2890,15 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicRetentionBytes", "TopicId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.TopicTtl", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicTtl", "TopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 #pragma warning restore 612, 618

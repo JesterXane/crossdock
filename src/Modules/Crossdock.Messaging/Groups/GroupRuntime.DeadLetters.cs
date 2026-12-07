@@ -1,4 +1,5 @@
 using System.Text;
+using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges.StoreOnce;
 using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
@@ -103,6 +104,7 @@ internal sealed partial class GroupRuntime
         var offset = flight.Record.Offset;
         partition.InFlight.Remove(offset);
         flight.Member.InFlightCount--;
+        LeaseRemoved();
         var queue = flight.Key;
         queue.Current = null;
         partition.Retries.Remove(offset);
@@ -110,7 +112,7 @@ internal sealed partial class GroupRuntime
 
         if (partition.Redrive is { } redrive)
         {
-            var reletter = new Reletter(offset, Guid.CreateVersion7(), LogEndOrUnknown(redrive.Dlq), cause, redrive.ActionOf(offset)) { Record = flight.Record };
+            var reletter = new Reletter(offset, BrokerIds.New(Time), LogEndOrUnknown(redrive.Dlq), cause, redrive.ActionOf(offset)) { Record = flight.Record };
             redrive.Reletters.Add(reletter);
             MakeReady(partition, queue, front: false);
             Forget(partition, queue);
@@ -120,7 +122,7 @@ internal sealed partial class GroupRuntime
 
         // The DLQ's log end now, when the DLQ exists: saved with the pending park, so the letter is searched for from there.
         var logEnd = _dlqPartitions.TryGetValue(partition.Topic.Topic.Id, out var dlqPartition) ? LogEndOrUnknown(dlqPartition.Redrive!.Dlq) : -1;
-        var park = new Park(flight.Record.Key, null, offset, ParkState.Pending, Guid.CreateVersion7(), logEnd, cause) { Record = flight.Record };
+        var park = new Park(flight.Record.Key, null, offset, ParkState.Pending, BrokerIds.New(Time), logEnd, cause) { Record = flight.Record };
         if (flight.Record.Key is { } key)
         {
             partition.Parks[key] = park;
@@ -150,12 +152,13 @@ internal sealed partial class GroupRuntime
     private static void HoldBuffered(PartitionState partition, KeyQueue queue)
     {
         var count = queue.Messages.Count;
-        partition.Buffered -= count;
+        foreach (var pending in queue.Messages)
+            AddBuffered(partition, pending.Lane, -1);
         partition.Held += count;
         queue.Messages.Clear();
-        if (queue.ReadyNode is not null)
+        if (queue.ReadyNode is { List: { } list } node)
         {
-            partition.Ready.Remove(queue.ReadyNode);
+            list.Remove(node);
             queue.ReadyNode = null;
         }
 
@@ -175,14 +178,18 @@ internal sealed partial class GroupRuntime
         if (record.Key is { } key)
         {
             if (!partition.Parks.TryGetValue(key, out var park))
-                return false;
+                return IsPendingLetter(partition, record);
             if (!(park.IsOwn && park.ParkedOffset == record.Offset))
                 partition.Held++;
             return true;
         }
 
-        return partition.KeylessPending.Count > 0 && partition.KeylessPending.Any(k => k.ParkedOffset == record.Offset);
+        return IsPendingLetter(partition, record);
     }
+
+    /// <summary>A message given up on that holds nothing (keyless, or expired: MSG 7) whose letter is still pending.</summary>
+    private static bool IsPendingLetter(PartitionState partition, LogRecord record) =>
+        partition.KeylessPending.Count > 0 && partition.KeylessPending.Any(k => k.ParkedOffset == record.Offset);
 
     /// <summary>
     /// Lifts a key's park in a partition: its held messages are read again from the log, in order, and delivered before its
@@ -215,7 +222,8 @@ internal sealed partial class GroupRuntime
 
                     foreach (var record in read.Value.Records)
                     {
-                        if (record.Offset < offset || record.Offset >= partition.Fetch || record.IsReserved || partition.Acks.IsAcked(record.Offset))
+                        if (record.Offset < offset || record.Offset >= partition.Fetch || record.IsReserved || partition.Acks.IsAcked(record.Offset)
+                            || IsPendingLetter(partition, record))
                             continue;
                         if (record.Key is { } k && k.AsSpan().SequenceEqual(key))
                         {
@@ -339,7 +347,7 @@ internal sealed partial class GroupRuntime
         foreach (var entry in snapshot.Parks)
         {
             var park = new Park(entry.Key, entry.Origin, entry.ParkedOffset, entry.State, entry.DeadLetterId, entry.DlqPosition, entry.Cause);
-            if (entry.Key is { } key)
+            if (entry.Key is { } key && entry.Cause?.Kind != FailureKind.Expired) // an expired message parks nothing (MSG 7)
                 partition.Parks[key] = park;
             else
                 partition.KeylessPending.Add(park);
@@ -589,8 +597,7 @@ internal sealed partial class GroupRuntime
                 park.DlqPosition = offset.Value;
                 park.Record = null;
                 partition.Acks.Ack(park.ParkedOffset);
-                if (park.Key is null)
-                    partition.KeylessPending.Remove(park);
+                partition.KeylessPending.Remove(park); // a keyless or expired letter holds nothing once it is written
                 LogDeadLettered(_logger, Name, partition.Id, park.ParkedOffset, dlq.Topic.Name, offset.Value, park.Cause!.Attempts);
                 done = Snapshot(partition);
             }
@@ -672,8 +679,8 @@ internal sealed partial class GroupRuntime
     {
         if (!_partitions.TryGetValue(work.PartitionId, out var partition))
             return null;
-        var park = work.Key is { } key
-            ? partition.Parks.GetValueOrDefault(key)
+        var park = (work.Key is { } key ? partition.Parks.GetValueOrDefault(key) : null) is { } parked && parked.ParkedOffset == work.ParkedOffset
+            ? parked
             : partition.KeylessPending.FirstOrDefault(p => p.ParkedOffset == work.ParkedOffset);
         return park is not null && park.IsOwn && park.DeadLetterId == work.DeadLetterId ? (partition, park) : null;
     }
@@ -690,7 +697,7 @@ internal sealed partial class GroupRuntime
         if (FindPark(work) is not var (partition, park))
             return null;
         LogLost(_logger, Name, partition.Id, park.ParkedOffset);
-        if (park.Key is { } key)
+        if (park.Key is { } key && partition.Parks.TryGetValue(key, out var parked) && ReferenceEquals(parked, park))
             Resume(partition, key, "the message given up on was deleted by retention before it was dead-lettered");
         else
             partition.KeylessPending.Remove(park);

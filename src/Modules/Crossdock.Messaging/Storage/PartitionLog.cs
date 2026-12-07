@@ -20,7 +20,7 @@ internal sealed partial class PartitionLog : IDisposable
     private readonly SemaphoreSlim _maintenance = new(1, 1);
     private readonly TimeProvider _time;
     private readonly FileStream _lockFile;
-    private Timer? _flushTimer;
+    private ITimer? _flushTimer;
     private volatile LogConfig _config;
     private long _sealedEndOffset = -1;
     private volatile LogSegment[] _segments;
@@ -93,10 +93,12 @@ internal sealed partial class PartitionLog : IDisposable
     /// <summary>
     /// Opens (or creates) the log in <paramref name="directory"/>. Finishes or undoes any interrupted compaction or
     /// deletion, loads closed segments (rebuilding bad indexes) and recovers the active segment: from its last index checkpoint
-    /// after a clean shutdown, in full (every batch, indexes regenerated) when the clean-shutdown marker is missing.
+    /// after a clean shutdown, in full (every batch, indexes regenerated) when the clean-shutdown marker is missing. Every
+    /// time decision of the log (record timestamps, segment rolls, periodic flushes) uses <paramref name="time"/>.
     /// </summary>
-    public static PartitionLog Open(string directory, LogConfig config, TimeProvider? time = null)
+    public static PartitionLog Open(string directory, LogConfig config, TimeProvider time)
     {
+        ArgumentNullException.ThrowIfNull(time);
         var problems = config.Validate();
         if (problems.Count > 0)
             throw new ArgumentException(string.Join(" ", problems), nameof(config));
@@ -130,7 +132,7 @@ internal sealed partial class PartitionLog : IDisposable
                 segments.Add(LogSegment.LoadActive(directory, baseOffsets[^1], config, report.CleanShutdown, report));
             }
 
-            return new PartitionLog(directory, config, time ?? TimeProvider.System, lockFile, [.. segments], report);
+            return new PartitionLog(directory, config, time, lockFile, [.. segments], report);
         }
         catch
         {
@@ -271,9 +273,10 @@ internal sealed partial class PartitionLog : IDisposable
         }
     }
 
-    private Timer? CreateFlushTimer(LogConfig config) =>
+    /// <summary>The periodic flush, on the log's <see cref="TimeProvider"/> (a simulated clock drives it too).</summary>
+    private ITimer? CreateFlushTimer(LogConfig config) =>
         config.FsyncPolicy is FsyncPolicy.Periodic { IntervalMs: { } intervalMs }
-            ? new Timer(_ => FlushIfDue(), null, TimeSpan.FromMilliseconds(intervalMs), TimeSpan.FromMilliseconds(intervalMs))
+            ? _time.CreateTimer(_ => FlushIfDue(), null, TimeSpan.FromMilliseconds(intervalMs), TimeSpan.FromMilliseconds(intervalMs))
             : null;
 
     private LogSegment RollLocked()

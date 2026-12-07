@@ -57,7 +57,7 @@ internal static class AppendLatency
         var directory = BenchmarkLogs.NewDirectory();
         try
         {
-            using var log = PartitionLog.Open(directory, BenchmarkLogs.Config(fsync));
+            using var log = PartitionLog.Open(directory, BenchmarkLogs.Config(fsync), TimeProvider.System);
             var batches = BenchmarkLogs.Batches(batchSize, Math.Min(appends, 10_000) * batchSize);
             // Warm-up: about a second (at most 1,000,000 records), so tiered JIT reaches optimized code; with fsync, 200 appends.
             var warmUp = Stopwatch.StartNew();

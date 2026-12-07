@@ -69,15 +69,16 @@ public class MessagingModuleTests
             "messaging_fsync_policies", "messaging_group_action_codes", "messaging_group_actions", "messaging_group_settings",
             "messaging_group_static_members", "messaging_group_subscriptions", "messaging_header_match_modes",
             "messaging_partition_lineage", "messaging_partition_seals", "messaging_partitions", "messaging_position_codes",
-            "messaging_promotions", "messaging_queues", "messaging_redrive_completions", "messaging_redrive_filter_dead_letters",
+            "messaging_promotions", "messaging_queue_lanes", "messaging_queues", "messaging_redrive_completions", "messaging_redrive_filter_dead_letters",
             "messaging_redrive_filter_keys", "messaging_redrive_filter_partitions", "messaging_redrive_filter_reasons",
             "messaging_redrive_filter_time_ranges", "messaging_redrive_items", "messaging_result_sinks", "messaging_rewind_partitions",
-            "messaging_rewind_times", "messaging_rewind_waiting_partitions", "messaging_rewinds",
+            "messaging_rewind_times", "messaging_rewind_waiting_partitions", "messaging_rewinds", "messaging_schedule_action_codes",
+            "messaging_schedule_actions", "messaging_schedule_release_failures", "messaging_schedule_target_kinds", "messaging_scheduled_messages",
             "messaging_shadow_comparison_ignored_headers", "messaging_shadow_comparisons", "messaging_shadow_creations",
             "messaging_shadow_groups", "messaging_shadow_removals", "messaging_start_position_partitions",
             "messaging_start_position_times", "messaging_start_positions", "messaging_subscription_retry_policies",
             "messaging_topic_autoscale", "messaging_topic_configs", "messaging_topic_flush_intervals", "messaging_topic_flush_messages",
-            "messaging_topic_partition_bounds", "messaging_topic_retention_bytes", "messaging_topics",
+            "messaging_topic_partition_bounds", "messaging_topic_retention_bytes", "messaging_topic_ttls", "messaging_topics",
         ], tables);
     }
 }

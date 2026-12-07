@@ -2,8 +2,11 @@ using Crossdock.Messaging.Storage;
 
 namespace Crossdock.Messaging.Topics;
 
-/// <summary>A topic: its log configuration, its partition-count bounds and, when auto-scaling is on, its auto-scaler settings.</summary>
-internal sealed record TopicDefinition(Guid Id, string Name, LogConfig Config, PartitionBounds Bounds, AutoscaleSettings? Autoscale);
+/// <summary>
+/// A topic: its log configuration, its partition-count bounds, when auto-scaling is on its auto-scaler settings, and (MSG 7)
+/// its time to live in milliseconds when it sets one.
+/// </summary>
+internal sealed record TopicDefinition(Guid Id, string Name, LogConfig Config, PartitionBounds Bounds, AutoscaleSettings? Autoscale, long? TtlMs = null);
 
 /// <summary>The minimum and maximum number of active partitions of a topic.</summary>
 internal sealed record PartitionBounds(int MinActive, int MaxActive)
@@ -158,6 +161,9 @@ internal enum TopicErrorCode
     NotAdjacent,
     OutOfBounds,
     InvalidSplitPoint,
+
+    /// <summary>MSG 7: the time to live is not a positive whole number of milliseconds.</summary>
+    InvalidTtl,
 }
 
 /// <summary>An expected failure of a topic command.</summary>

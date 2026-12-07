@@ -1,4 +1,5 @@
 using Crossdock.Messaging.Data.Entities;
+using Crossdock.Messaging.Groups.Priority;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 
@@ -113,8 +114,8 @@ internal static class ExchangeNames
 /// <summary>An exchange as declared: its type, its alternate (if any) and the topic that is its log.</summary>
 internal sealed record ExchangeDefinition(Guid Id, string Name, ExchangeType Type, Guid TopicId, string? AlternateExchange);
 
-/// <summary>A queue: a name and the MSG 2 topic that holds its pointers.</summary>
-internal sealed record QueueDefinition(Guid Id, string Name, Guid TopicId)
+/// <summary>A queue: a name, the MSG 2 topic that holds its pointers and (MSG 7) its lane weights when it has priority lanes.</summary>
+internal sealed record QueueDefinition(Guid Id, string Name, Guid TopicId, LaneWeights? Lanes = null)
 {
     public string TopicName => ExchangeNames.QueueTopic(Name);
 }
@@ -189,7 +190,19 @@ internal sealed record DeleteExchange(string Name);
 /// first-out), its own retention (<paramref name="Config"/>; compaction is not allowed), bounds and auto-scaling.
 /// Declaring a queue that exists with the same configuration (or none given) succeeds and changes nothing.
 /// </summary>
-internal sealed record DeclareQueue(string Name, int Partitions = 1, LogConfig? Config = null, PartitionBounds? Bounds = null, AutoscaleSettings? Autoscale = null);
+/// <remarks>
+/// MSG 7: <paramref name="Ttl"/> is the queue's time to live (none when null); <paramref name="Lanes"/> gives the queue three
+/// priority lanes with these weights (no lanes when null). Lanes cannot be turned on or off later; see <see cref="ChangeQueue"/>.
+/// </remarks>
+internal sealed record DeclareQueue(
+    string Name, int Partitions = 1, LogConfig? Config = null, PartitionBounds? Bounds = null, AutoscaleSettings? Autoscale = null,
+    TimeSpan? Ttl = null, LaneWeights? Lanes = null);
+
+/// <summary>
+/// MSG 7: changes a queue's time to live or its lane weights. A null part is left as it is. Weights can change only on a
+/// queue declared with lanes: lanes cannot be turned on or off after the queue is declared.
+/// </summary>
+internal sealed record ChangeQueue(string Name, TtlChange? Ttl = null, LaneWeights? Lanes = null);
 
 /// <summary>Deletes a queue, every binding to it, and its topic. Its pointers stop holding exchange log segments.</summary>
 internal sealed record DeleteQueue(string Name);
@@ -200,8 +213,12 @@ internal sealed record Bind(string Source, BindingDestination Destination, Bindi
 /// <summary>Removes the binding with this source, destination and rule (a consistent-hash binding's weight is ignored).</summary>
 internal sealed record Unbind(string Source, BindingDestination Destination, BindingRule Rule);
 
-/// <summary>Publishes a message to an exchange (the default exchange is <see cref="ExchangeNames.DefaultExchange"/>).</summary>
-internal sealed record PublishToExchange(string Exchange, string RoutingKey, AppendRecord Message);
+/// <summary>
+/// Publishes a message to an exchange (the default exchange is <see cref="ExchangeNames.DefaultExchange"/>). MSG 7:
+/// <paramref name="Ttl"/> is the message's time to live (each queue's own TTL also applies: the shorter wins);
+/// <paramref name="Lane"/> is its priority lane in queues that have lanes (ignored by queues without lanes).
+/// </summary>
+internal sealed record PublishToExchange(string Exchange, string RoutingKey, AppendRecord Message, TimeSpan? Ttl = null, PriorityLane? Lane = null);
 
 // ---- Results ----
 
@@ -259,6 +276,18 @@ internal enum ExchangeErrorCode
 
     /// <summary>The message (with its routing key and manifest) does not fit a segment of the exchange log, or its pointer a queue's.</summary>
     RecordTooLarge,
+
+    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>).</summary>
+    ReservedHeader,
+
+    /// <summary>MSG 7: a time to live is not a positive whole number of milliseconds.</summary>
+    InvalidTtl,
+
+    /// <summary>MSG 7: the lane weights are not valid.</summary>
+    InvalidLanes,
+
+    /// <summary>MSG 7: lanes cannot be turned on or off after a queue is declared.</summary>
+    LanesFixed,
 }
 
 /// <summary>An expected failure of an exchange, queue or binding command, or of a publish. Nothing was changed when it is returned.</summary>

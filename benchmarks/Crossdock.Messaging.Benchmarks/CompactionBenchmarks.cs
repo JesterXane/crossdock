@@ -54,7 +54,7 @@ public class CompactionBenchmarks
     public void WriteLog()
     {
         _directory = BenchmarkLogs.NewDirectory();
-        _log = PartitionLog.Open(_directory, Config);
+        _log = PartitionLog.Open(_directory, Config, TimeProvider.System);
         foreach (var batch in _batches)
             _log.Append(batch);
         _log.Roll();

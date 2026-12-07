@@ -1,4 +1,5 @@
 using Crossdock.Contracts;
+using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Exchanges;
@@ -28,7 +29,7 @@ internal sealed class GroupCommands(
         if (await db.ConsumerGroups.AsNoTracking().AnyAsync(g => g.Name == command.Name, cancellationToken))
             return Exists(command.Name);
 
-        var group = new ConsumerGroup { Id = Guid.CreateVersion7(), Name = command.Name, CreatedAt = time.GetUtcNow().UtcDateTime };
+        var group = new ConsumerGroup { Id = BrokerIds.New(time), Name = command.Name, CreatedAt = time.GetUtcNow().UtcDateTime };
         db.ConsumerGroups.Add(group);
         db.GroupSettings.Add(GroupSettingsRows.From(group.Id, settings));
         try

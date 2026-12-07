@@ -48,7 +48,7 @@ internal sealed class CompactionScenario(Narrator narrator, string directory)
         };
         var map = new OffsetMap(1024 * 1024);
 
-        using var log = PartitionLog.Open(directory, config);
+        using var log = PartitionLog.Open(directory, config, TimeProvider.System);
         n.Step("Write customer addresses to a compacted log, one record per append");
         n.Say($"cleanup.policy=compact, segments of {N(config.SegmentBytes)} bytes, delete.retention.ms={N(DeleteRetentionMs)}.");
         n.Say($"customer-1 and customer-3 move twice, customer-2 moves and is then deleted: a record with no value, a {n.Red("tombstone")}.");

@@ -29,6 +29,8 @@ internal static class CrashWriterProgram
             return Groups.DeadLetterMemberProgram.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length == 3 && args[0] == Groups.ReplayMemberProgram.Command)
             return Groups.ReplayMemberProgram.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
+        if (args.Length == 3 && args[0] == Scheduling.SchedulingMemberProgram.Command)
+            return Scheduling.SchedulingMemberProgram.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length == 3 && args[0] == Exchanges.ExchangeWriterProgram.Command)
             return Exchanges.ExchangeWriterProgram.RunAsync(args[1], int.Parse(args[2], CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
         if (args.Length != 5 || args[0] != Command)
@@ -43,7 +45,7 @@ internal static class CrashWriterProgram
         var random = new Random(int.Parse(args[4], CultureInfo.InvariantCulture));
         var output = Console.Out;
 
-        var log = PartitionLog.Open(directory, Config(segmentBytes));
+        var log = PartitionLog.Open(directory, Config(segmentBytes), TimeProvider.System);
         output.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"start {log.LogEndOffset} {log.Recovery.CleanShutdown} {log.Recovery.TruncatedBytes}"));
         output.Flush();

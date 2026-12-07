@@ -10,6 +10,7 @@ using Crossdock.Messaging.Groups.Offsets;
 using Crossdock.Messaging.Groups.Replay;
 using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Groups.Shadows;
+using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Startup;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
@@ -35,12 +36,15 @@ public static class MessagingModule
     /// <summary>The compaction memory budget of the broker, in bytes: the size of the log cleaner's offset map.</summary>
     public const string CleanerOffsetMapBytesKey = "Messaging:Cleaner:OffsetMapBytes";
 
+    /// <summary>MSG 7: how many partitions the delay log is created with (default 1). Fixed once the log exists.</summary>
+    public const string DelayPartitionsKey = "Messaging:Delay:Partitions";
+
     /// <summary>
     /// Registers the messaging database (topic and exchange metadata), the topic registry and commands, the broker (topics,
     /// partitions, producers and readers), the exchange broker and commands (routing, store-once delivery, queues), the log
     /// storage location, the startup migration, the exchange startup recovery, consumer groups (commands, the coordinator, the
     /// <c>__consumer_offsets</c> store and the lag signal), replay and shadows (MSG 6: rewinds, result sinks, shadow commands and
-    /// promotion), and three hosted services: the log cleaner (with consumed retention
+    /// promotion), delayed and scheduled delivery (MSG 7: the delay log, its release and the scheduling commands), and three hosted services: the log cleaner (with consumed retention
     /// for queues and the exchange logs' retention hold), the partition auto-scaler and the group coordinator's maintenance.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
@@ -62,11 +66,13 @@ public static class MessagingModule
         services.AddSingleton(sp => new MessagingStorage(
             ResolveDataDirectory(configuration[DataDirectoryKey], sp.GetRequiredService<IHostEnvironment>().ContentRootPath),
             ResolveCleanerOffsetMapBytes(configuration[CleanerOffsetMapBytesKey])));
+        // The app's clock: every time decision of the broker goes through this one provider. A host (or a test, or the
+        // simulation) registers its own first; the real clock is only the default.
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp =>
         {
             var storage = sp.GetRequiredService<MessagingStorage>();
-            return new LogCleaner(LogCleanerService.Interval, storage.CleanerOffsetMapBytes, sp.GetRequiredService<TimeProvider>());
+            return new LogCleaner(LogCleanerService.Interval, sp.GetRequiredService<TimeProvider>(), storage.CleanerOffsetMapBytes);
         });
         services.AddSingleton<MessageBroker>();
         services.AddScoped<TopicRegistry>();
@@ -96,10 +102,16 @@ public static class MessagingModule
         services.AddSingleton<PartitionAutoscaler>();
         services.AddSingleton<IPartitionPreSplitter>(sp => sp.GetRequiredService<PartitionAutoscaler>());
         services.AddSingleton<LogCleanerService>();
+        services.AddSingleton(new SchedulerOptions(ResolveDelayPartitions(configuration[DelayPartitionsKey])));
+        services.TryAddSingleton<ISchedulingProbe, NoSchedulingProbe>();
+        services.AddSingleton<ScheduleAudit>();
+        services.AddSingleton<MessageScheduler>();
+        services.AddScoped<SchedulingCommands>();
 
         // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();
         services.AddHostedService<ExchangeStartupService>();
+        services.AddHostedService<SchedulerStartupService>();
         services.AddHostedService(sp => sp.GetRequiredService<LogCleanerService>());
         services.AddHostedService<AutoscalerService>();
         services.AddHostedService<GroupCoordinatorService>();
@@ -126,6 +138,16 @@ public static class MessagingModule
         }
 
         return bytes;
+    }
+
+    /// <summary>The configured delay-log partition count, or 1 when it is not set.</summary>
+    internal static int ResolveDelayPartitions(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+            return 1;
+        if (!int.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out var partitions) || partitions < 1 || partitions > 1024)
+            throw new InvalidOperationException($"{DelayPartitionsKey} must be a whole number from 1 to 1024; it is '{configured}'.");
+        return partitions;
     }
 
     /// <summary>A relative SQLite file path is resolved against the content root, not the working directory.</summary>

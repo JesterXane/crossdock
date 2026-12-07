@@ -80,7 +80,7 @@ public sealed class CrashRecoveryTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(Kills, restarts);
         Assert.Equal(TotalRecords - 1, lastAcknowledged);
 
-        using var log = PartitionLog.Open(_dir.Path, CrashWriterProgram.Config(SegmentBytes));
+        using var log = PartitionLog.Open(_dir.Path, CrashWriterProgram.Config(SegmentBytes), TimeProvider.System);
         Assert.True(log.Recovery.CleanShutdown);
         Assert.Equal(TotalRecords, log.LogEndOffset);
         Assert.True(log.Segments.Count > 100, $"{log.Segments.Count} segments");

@@ -1,4 +1,5 @@
 using Crossdock.Infrastructure.ChangeLog;
+using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Groups.Shadows;
@@ -50,7 +51,7 @@ internal sealed class GroupActionAudit(MessagingDbContext db, IActorContext acto
                 continue; // never audited as dead-lettered (deleted with its group meanwhile): nothing to resolve
             var action = new DeadLetterAction
             {
-                Id = Guid.CreateVersion7(), GroupId = marker.GroupId, TopicId = letter.SourceTopicId, ActionCode = DeadLetterCodes.Superseded, Actor = marker.Actor, At = at,
+                Id = BrokerIds.New(time), GroupId = marker.GroupId, TopicId = letter.SourceTopicId, ActionCode = DeadLetterCodes.Superseded, Actor = marker.Actor, At = at,
             };
             db.DeadLetterActions.Add(action);
             db.DeadLetterSupersedes.Add(new DeadLetterSupersede { ActionId = action.Id, DeadLetterActionId = recorded, RewindActionId = marker.ActionId });
@@ -186,7 +187,7 @@ internal sealed class GroupActionAudit(MessagingDbContext db, IActorContext acto
 
     private GroupAction Stage(Guid groupId, string code)
     {
-        var action = new GroupAction { Id = Guid.CreateVersion7(), GroupId = groupId, ActionCode = code, Actor = Actor, At = time.GetUtcNow().UtcDateTime };
+        var action = new GroupAction { Id = BrokerIds.New(time), GroupId = groupId, ActionCode = code, Actor = Actor, At = time.GetUtcNow().UtcDateTime };
         db.GroupActions.Add(action);
         return action;
     }

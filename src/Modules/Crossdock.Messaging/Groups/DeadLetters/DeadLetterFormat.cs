@@ -28,7 +28,7 @@ internal sealed record DecodedDeadLetter(long DlqOffset, long DeadLetteredAtMs, 
 /// header                  encoding
 /// __dlq.version           1 byte: 1
 /// __dlq.id                16 bytes: the dead letter's id (UUIDv7, RFC 4122 byte order)
-/// __dlq.reason            UTF-8: NACK or VISIBILITY_TIMEOUT
+/// __dlq.reason            UTF-8: NACK, VISIBILITY_TIMEOUT or (MSG 7) EXPIRED
 /// __dlq.reason.detail ?   UTF-8: the nack's reason
 /// __dlq.attempts          int32, big-endian: the failed attempts
 /// __dlq.group             16 bytes: messaging_consumer_groups.Id
@@ -63,10 +63,14 @@ internal static class DeadLetterFormat
     public const string NackCode = "NACK";
     public const string VisibilityTimeoutCode = "VISIBILITY_TIMEOUT";
 
+    /// <summary>MSG 7: its time to live ran out before the group delivered it.</summary>
+    public const string ExpiredCode = "EXPIRED";
+
     public static string Code(FailureKind kind) => kind switch
     {
         FailureKind.Nack => NackCode,
         FailureKind.VisibilityTimeout => VisibilityTimeoutCode,
+        FailureKind.Expired => ExpiredCode,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 
@@ -74,6 +78,7 @@ internal static class DeadLetterFormat
     {
         NackCode => FailureKind.Nack,
         VisibilityTimeoutCode => FailureKind.VisibilityTimeout,
+        ExpiredCode => FailureKind.Expired,
         _ => throw new LogCorruptionException($"'{code}' is not a dead-letter reason."),
     };
 

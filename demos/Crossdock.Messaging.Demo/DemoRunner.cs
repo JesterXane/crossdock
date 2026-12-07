@@ -65,6 +65,14 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new ShadowScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "replay-audit" or "reprocessing" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new ReplayAuditScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "schedule" or "scheduling" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ScheduleScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "cancel" or "scheduling" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new CancelScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "ttl" or "scheduling" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new TtlScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "priority" or "scheduling" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new PriorityScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -218,6 +226,34 @@ internal static class DemoRunner
             ("PROMOTED", "ops:carol")])
         && o.DeadLetterActions.Contains(("DEAD_LETTERED", "system")) && o.DeadLetterActions.Contains(("SUPERSEDED", "ops:alice"))
         && o is { RewindPartitions: 1, Supersedes: 1, Promotions: 1 };
+
+    /// <summary>Each message was delivered at its due tick, through the restart, once.</summary>
+    public static bool Succeeded(ScheduleOutcome o) =>
+        o.DueAt.Count == 3 && o.DueAt.All(d => o.DeliveredAt.TryGetValue(d.Key, out var at) && at == d.Value)
+        && o is { RestartedAt: 50, WaitingAfterRestart: 2, Duplicates: 0 };
+
+    /// <summary>The cancelled message was never delivered, the cancel survived a restart and was audited with its actor.</summary>
+    public static bool Succeeded(CancelOutcome o) =>
+        o is { Listed: 3, CancelledState: Scheduling.ScheduleState.Cancelled, CancelledBy: "demo:ops", CancelAgain: Scheduling.SchedulingErrorCode.AlreadyCancelled }
+        && o is { ListedAfterRestart: 2, CancelReleased: Scheduling.SchedulingErrorCode.AlreadyReleased }
+        && o.Delivered.Order(StringComparer.Ordinal).SequenceEqual(["order-2001", "order-2003"])
+        && o.Audit.Count(a => a.Code == "SCHEDULED" && a.Actor == "demo:planner") == 3
+        && o.Audit.Count(a => a.Code == "CANCELLED" && a.Actor == "demo:ops") == 1
+        && o.Audit.Count(a => a.Code == "RELEASED" && a.Actor == "system") == 2;
+
+    /// <summary>The expired messages were dead-lettered with reason EXPIRED, never delivered, and parked nothing.</summary>
+    public static bool Succeeded(TtlOutcome o) =>
+        o.Delivered.SequenceEqual(["order-3002", "order-3003"]) && o.DeliveredAfterExpiry.Count == 0
+        && o.Letters.Count == 3 && o.Letters.All(l => l.Reason == Groups.FailureKind.Expired && l.Attempts == 1)
+        && o.Letters.Select(l => (l.Key, l.Tick)).SequenceEqual([("order-3001", 3), ("order-3001", 15), ("order-3004", 15)])
+        && o is { Expired: 3, Parked: 0 };
+
+    /// <summary>High first: 4:2:1 in every 7 while every lane had a backlog, high done by 122, low waiting at most 6.</summary>
+    public static bool Succeeded(PriorityOutcome o) =>
+        o.Served.Length == 3 * o.PerLane && o.Served.StartsWith("HNHLHNH", StringComparison.Ordinal)
+        && o.Served.LastIndexOf('H') + 1 == 122 && o.Served[..122].Count(c => c == 'L') == 17
+        && o.Served.Split('L').SkipLast(1).All(g => g.Length <= 6)
+        && o.Served.LastIndexOf('H') < o.Served.LastIndexOf('N') && o.Served.LastIndexOf('N') < o.Served.LastIndexOf('L');
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {
