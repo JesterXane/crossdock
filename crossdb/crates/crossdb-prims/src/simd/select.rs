@@ -9,6 +9,7 @@
 use super::{
     Element, FloatOrder, KernelError, Op, Tier, check_len, compare, dispatch, gather, mask_words,
 };
+use crate::simd::calibrate::{Kernel, tier_for};
 
 /// The largest number of rows a selection vector can address.
 pub const MAX_ROWS: usize = u32::MAX as usize + 1;
@@ -44,7 +45,7 @@ fn compress_block(tier: Tier, src: &[u32; 64], mask: u64, out: &mut Vec<u32>) {
 /// Appends to `out` the row numbers `i < rows` whose bit is set in `mask`, on the fastest tier. `mask` has
 /// [`mask_words`]`(rows)` words; bits past `rows` are ignored.
 pub fn select(mask: &[u64], rows: usize, out: &mut Vec<u32>) -> Result<(), KernelError> {
-    select_with(Tier::best(), mask, rows, out)
+    select_with(tier_for(Kernel::Select), mask, rows, out)
 }
 
 /// [`select`] on an explicit tier.
@@ -81,7 +82,7 @@ pub fn filter_const<T: Element>(
     order: FloatOrder,
     out: &mut Vec<u32>,
 ) -> Result<(), KernelError> {
-    filter_const_with(Tier::best(), col, sel, op, c, order, out)
+    filter_const_with(tier_for(Kernel::Filter), col, sel, op, c, order, out)
 }
 
 /// [`filter_const`] on an explicit tier.
@@ -108,7 +109,7 @@ pub fn filter_between<T: Element>(
     order: FloatOrder,
     out: &mut Vec<u32>,
 ) -> Result<(), KernelError> {
-    filter_between_with(Tier::best(), col, sel, lo, hi, order, out)
+    filter_between_with(tier_for(Kernel::Filter), col, sel, lo, hi, order, out)
 }
 
 /// [`filter_between`] on an explicit tier.

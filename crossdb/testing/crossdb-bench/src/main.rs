@@ -4,7 +4,11 @@
 //! crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80]
 //!                    [--summary <markdown file to append>]
 //! crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
+//! crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <markdown file to append>]
 //! ```
+//!
+//! `prims` runs the DB 4 primitive benchmarks and the hardware-limit probes on one pinned CPU and prints one
+//! `bench:` line per result.
 //!
 //! `gate` prepares the file, runs fio, then CrossDB, on the same file and job, prints both and exits 1 if CrossDB
 //! is below the threshold.
@@ -32,7 +36,8 @@ struct Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]"
+        "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
+  crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]"
     );
     ExitCode::from(2)
 }
@@ -96,7 +101,124 @@ fn crossdb(a: &Args, file: &Path) -> std::io::Result<randread::RandReadResult> {
     Ok(r)
 }
 
+/// `crossdb-bench prims`: see `crossdb_bench::prims`.
+fn prims_main(args: &[String]) -> ExitCode {
+    use crossdb_bench::prims;
+    let mut cpu = 0;
+    let mut quick = false;
+    let mut summary = None;
+    let mut only: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.clone().next()) {
+            ("--cpu", Some(v)) if v.parse::<usize>().is_ok() => {
+                cpu = v.parse().unwrap();
+                it.next();
+            }
+            ("--summary", Some(v)) => {
+                summary = Some(PathBuf::from(v));
+                it.next();
+            }
+            ("--only", Some(v)) => {
+                only = Some(v.clone());
+                it.next();
+            }
+            ("--quick", _) => quick = true,
+            _ => return usage(),
+        }
+    }
+    if let Err(e) = crossdb_sys::thread::pin_current_thread(cpu) {
+        eprintln!("cannot pin to CPU {cpu}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let cfg = if quick {
+        prims::Config {
+            sample: Duration::from_millis(1),
+            rounds: 5,
+        }
+    } else {
+        prims::Config::default()
+    };
+    let r = crossdb_prims::simd::dispatch_report();
+    println!("{}", r.event().kv_line());
+    println!(
+        "pinned to cpu {cpu}; {} rounds of ~{:?} per case, interleaved",
+        cfg.rounds, cfg.sample
+    );
+    let sizes: Vec<(&str, usize)> = if quick {
+        vec![prims::SIZES[0]]
+    } else {
+        prims::SIZES.to_vec()
+    };
+    let mut all = Vec::new();
+    for (name, cases) in [
+        ("limits", prims::limit_cases()),
+        ("kernels", prims::kernel_cases(&sizes)),
+        ("hashes", prims::hash_cases()),
+        ("structures", prims::structure_cases()),
+    ] {
+        let cases: Vec<prims::Case> = cases
+            .into_iter()
+            .filter(|c| only.as_deref().is_none_or(|g| c.group == g))
+            .collect();
+        if cases.is_empty() {
+            continue;
+        }
+        eprintln!("running {name} ({} cases)", cases.len());
+        for s in prims::run(cases, cfg) {
+            println!("{}", s.line());
+            all.push(s);
+        }
+    }
+    if only.is_some() {
+        return ExitCode::SUCCESS;
+    }
+    let other = (cpu + 2) % crossdb_sys::thread::available_cpus().max(1);
+    match prims::ping_pong(cpu, other, if quick { 10_000 } else { 1_000_000 }) {
+        Ok(ns) => println!(
+            "bench: group=limit name=\"cache-line hand-off (atomic ping-pong)\" cpus={cpu},{other} one_way_ns={ns:.1}"
+        ),
+        Err(e) => eprintln!("ping-pong skipped: {e}"),
+    }
+    if let Some(path) = summary {
+        let mut md = String::from(
+            "### Primitive benchmarks (DB 4)
+
+| group | case | tier | size | median ns | GB/s | M elements/s |
+|---|---|---|---|---|---|---|
+",
+        );
+        for s in &all {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {:.1} | {:.2} | {:.0} |
+",
+                s.group,
+                s.name,
+                s.tier,
+                s.size,
+                s.median_ns,
+                s.gb_per_s(),
+                s.elements_per_s() / 1e6
+            ));
+        }
+        if let Err(e) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(md.as_bytes()))
+        {
+            eprintln!("cannot write {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("prims") {
+        return prims_main(&raw[1..]);
+    }
     let Some(a) = parse() else {
         return usage();
     };

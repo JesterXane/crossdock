@@ -3,6 +3,7 @@
 //! (`vpgatherdd`, `vpgatherdq`) and AVX-512; the other tiers and element widths load one value at a time.
 
 use super::{Element, KernelError, Tier, check_len};
+use crate::simd::calibrate::{Kernel, tier_for};
 
 /// Every row number is below `len`; otherwise the first one that is not.
 pub(crate) fn check_rows(len: usize, rows: &[u32]) -> Result<(), KernelError> {
@@ -24,7 +25,7 @@ pub(crate) fn check_rows(len: usize, rows: &[u32]) -> Result<(), KernelError> {
 
 /// `out[i] = values[rows[i]]`, on the fastest tier, after checking every row number.
 pub fn gather<T: Element>(values: &[T], rows: &[u32], out: &mut [T]) -> Result<(), KernelError> {
-    gather_with(Tier::best(), values, rows, out)
+    gather_with(tier_for(Kernel::Gather), values, rows, out)
 }
 
 /// [`gather`] on an explicit tier.
@@ -54,7 +55,7 @@ pub unsafe fn gather_unchecked<T: Element>(values: &[T], rows: &[u32], out: &mut
         "gather_unchecked needs one output per row number"
     );
     // SAFETY: `best` is available; the caller guarantees the row numbers.
-    unsafe { T::gather_on(Tier::best(), values, rows, out) }
+    unsafe { T::gather_on(tier_for(Kernel::Gather), values, rows, out) }
 }
 
 #[cfg(test)]

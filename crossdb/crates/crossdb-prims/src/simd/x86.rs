@@ -7,6 +7,8 @@
 //!   side is NaN), and the shared kernel bodies (`super::kernels`) build the total order from them.
 //! - `compress` writes whole vectors past the elements it keeps, so its callers give it room for 64 more.
 //! - Prefix sums scan within each 128-bit lane with byte shifts, carry across lanes, then add the running carry.
+//!   The running carry advances by the block's own total, which does not depend on it, so the loop-carried
+//!   dependency is a single vector add.
 
 /// The tail of a wrapping prefix sum after `done` elements were written by a vector loop.
 macro_rules! scalar_tail {
@@ -353,8 +355,10 @@ pub mod sse {
                     let v = unsafe { _mm_loadu_si128(c.as_ptr().cast()) };
                     let mut x = v;
                     $(x = $add(x, _mm_slli_si128::<$k>(x));)*
+                    // The block's own total does not depend on the carry, so the carry chain is one add.
+                    let total = _mm_shuffle_epi8(x, last);
                     x = $add(x, carry);
-                    carry = _mm_shuffle_epi8(x, last);
+                    carry = $add(carry, total);
                     let r = if exclusive { $sub(x, v) } else { x };
                     // SAFETY: as above.
                     unsafe { _mm_storeu_si128(o.as_mut_ptr().cast(), r) };
@@ -746,8 +750,10 @@ pub mod avx2 {
                     // Add the low lane's total to every element of the high lane.
                     let t = _mm256_shuffle_epi8(x, last);
                     x = $add(x, _mm256_permute2x128_si256::<0x08>(t, t));
+                    // The block's own total does not depend on the carry, so the carry chain is one add.
+                    let total = _mm256_permute4x64_epi64::<0xFF>(_mm256_shuffle_epi8(x, last));
                     x = $add(x, carry);
-                    carry = _mm256_permute4x64_epi64::<0xFF>(_mm256_shuffle_epi8(x, last));
+                    carry = $add(carry, total);
                     let r = if exclusive { $sub(x, v) } else { x };
                     // SAFETY: as above.
                     unsafe { _mm256_storeu_si256(o.as_mut_ptr().cast(), r) };
@@ -1120,9 +1126,11 @@ pub mod avx512 {
                     let b = $add(a, _mm512_maskz_shuffle_i64x2::<0x90>(0xFC, a, a));
                     let c2 = $add(b, _mm512_maskz_shuffle_i64x2::<0x40>(0xF0, b, b));
                     x = $add(x, c2);
-                    x = $add(x, carry);
+                    // The block's own total does not depend on the carry, so the carry chain is one add.
                     let l = _mm512_shuffle_epi8(x, last);
-                    carry = _mm512_shuffle_i64x2::<0xFF>(l, l);
+                    let total = _mm512_shuffle_i64x2::<0xFF>(l, l);
+                    x = $add(x, carry);
+                    carry = $add(carry, total);
                     let r = if exclusive { $sub(x, v) } else { x };
                     // SAFETY: as above.
                     unsafe { _mm512_storeu_si512(o.as_mut_ptr().cast(), r) };

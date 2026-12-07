@@ -20,6 +20,7 @@
 
 #[cfg(target_arch = "aarch64")]
 mod arm;
+pub mod calibrate;
 pub mod compare;
 mod dispatch;
 pub mod element;
@@ -27,6 +28,7 @@ pub mod gather;
 mod kernels;
 mod luts;
 pub mod prefix;
+pub mod probe;
 pub mod select;
 #[cfg(target_arch = "x86_64")]
 mod x86;
@@ -263,9 +265,20 @@ pub struct DispatchReport {
     pub kernels: Vec<KernelChoice>,
 }
 
+impl DispatchReport {
+    /// The `prims.dispatch` event carrying this report.
+    pub fn event(&self) -> crossdb_sys::events::Event {
+        crossdb_sys::events::Event::PrimsDispatch {
+            arch: self.arch,
+            features: self.features.clone(),
+            tiers: self.tiers.iter().map(|t| t.label()).collect(),
+            kernels: self.kernels.iter().map(|k| (k.kernel, k.tier)).collect(),
+        }
+    }
+}
+
 /// The dispatch report of this process.
 pub fn dispatch_report() -> DispatchReport {
-    let best = Tier::best().label();
     let crc = if crate::crc32c::hardware_available() {
         if cfg!(target_arch = "aarch64") {
             "armv8-crc"
@@ -275,28 +288,19 @@ pub fn dispatch_report() -> DispatchReport {
     } else {
         "scalar"
     };
-    let kernels = [
-        ("crc32c", crc),
-        ("compare", best),
-        ("between", best),
-        ("select", best),
-        ("filter", best),
-        (
-            "gather",
-            if matches!(Tier::best(), Tier::Avx2 | Tier::Avx512) {
-                best
-            } else {
-                "scalar"
-            },
-        ),
-        ("prefix_sum_int", best),
-        ("prefix_sum_float", "scalar"),
-        ("fastlanes_unpack", best),
-        ("seq_unpack", best),
-    ]
-    .into_iter()
-    .map(|(kernel, tier)| KernelChoice { kernel, tier })
-    .collect();
+    let table = calibrate::calibration();
+    let kernels = std::iter::once(("crc32c", crc))
+        .chain(
+            calibrate::Kernel::ALL
+                .iter()
+                .map(|&k| (k.label(), table.tier(k).label())),
+        )
+        .chain(std::iter::once(("prefix_sum_float", "scalar")))
+        .collect::<Vec<_>>();
+    let kernels = kernels
+        .into_iter()
+        .map(|(kernel, tier)| KernelChoice { kernel, tier })
+        .collect();
     DispatchReport {
         arch: std::env::consts::ARCH,
         features: cpu_features(),
@@ -335,5 +339,8 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), n);
         assert_eq!(r.arch, std::env::consts::ARCH);
+        let line = r.event().kv_line();
+        assert!(line.starts_with("event=prims.dispatch arch="), "{line}");
+        assert!(line.contains("kernels=crc32c:"), "{line}");
     }
 }

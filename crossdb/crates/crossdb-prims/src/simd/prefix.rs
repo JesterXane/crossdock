@@ -5,6 +5,7 @@
 //! Inclusive: `out[i] = x[0] + ... + x[i]`. Exclusive: `out[i] = x[0] + ... + x[i-1]`, and `out[0] = 0`.
 
 use super::{Element, KernelError, Tier, check_len};
+use crate::simd::calibrate::{Kernel, tier_for};
 
 /// Whether each output includes its own input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,7 +16,7 @@ pub enum Scan {
 
 /// The prefix sum of `input` into `out` (same length), on the fastest tier.
 pub fn prefix_sum<T: Element>(input: &[T], out: &mut [T], scan: Scan) -> Result<(), KernelError> {
-    prefix_sum_with(Tier::best(), input, out, scan)
+    prefix_sum_with(tier_for(Kernel::PrefixSum), input, out, scan)
 }
 
 /// [`prefix_sum`] on an explicit tier.

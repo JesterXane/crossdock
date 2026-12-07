@@ -9,11 +9,15 @@
 //!   and times; engine `io_uring` on Linux, `windowsaio` on Windows) and reads its terse output.
 //! - [`gate`]: CrossDB must reach at least 80% of fio's IOPS on the same machine.
 //!
+//! DB 4 (JAM-731) added [`prims`]: the benchmarks of the primitives and the hardware limits that bound them
+//! (CLAUDE.md rule 17).
+//!
 //! The full benchmark harness and regression gate are planned for DB 9.
 #![forbid(unsafe_code)]
 
 pub mod fio;
 pub mod gate;
+pub mod prims;
 pub mod randread;
 
 use std::io::{self, Write};

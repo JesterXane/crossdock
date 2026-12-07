@@ -130,6 +130,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-prims-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+]
+
+[[package]]
 name = "crossdb-probe"
 version = "0.1.0"
 dependencies = [

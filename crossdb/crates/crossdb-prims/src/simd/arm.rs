@@ -349,8 +349,10 @@ pub mod neon {
                     let mut x = v;
                     // `ext(z, x, N - s)` is `x` moved up by `s` lanes with zeros below.
                     $(x = $add(x, $ext::<$k>(z, x));)*
+                    // The block's own total does not depend on the carry, so the carry chain is one add.
+                    let total = $lane::<$last>(x);
                     x = $add(x, carry);
-                    carry = $lane::<$last>(x);
+                    carry = $add(carry, total);
                     let r = if exclusive { $sub(x, v) } else { x };
                     // SAFETY: as above.
                     unsafe { $st(o.as_mut_ptr(), r) };

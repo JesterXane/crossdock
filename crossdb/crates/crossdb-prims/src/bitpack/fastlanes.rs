@@ -10,6 +10,7 @@
 //!
 //! Golden files: `golden/fastlanes/` (the authors' kernels' output; see `testdata/fastlanes/README.md`).
 
+use crate::simd::calibrate::{Kernel, tier_for};
 use std::ops::{BitAnd, BitOr, Shl, Shr};
 
 use super::PackError;
@@ -87,15 +88,33 @@ fn check_len(expected: usize, actual: usize) -> Result<(), PackError> {
     }
 }
 
-/// The pack kernel: `out` must be zeroed and `packed_len(width)` long; every value must fit `width`.
+/// Expands `$body` once per row 0 to 63 with `$row` a literal, so the shifts and word indexes the body computes from
+/// it are constants; rows at or past `T::BITS` are skipped by a condition on constants that the compiler removes.
+macro_rules! unroll_rows {
+    ($T:ty, $row:ident => $body:block) => {
+        unroll_rows!(@each $T, $row, $body, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63);
+    };
+    (@each $T:ty, $row:ident, $body:block, $($n:literal),*) => {
+        $({
+            const $row: usize = $n;
+            if $row < <$T as Word>::BITS as usize $body
+        })*
+    };
+}
+
+/// The pack kernel for width `W`: `out` must be zeroed and `packed_len(W)` long; every value must fit `W`. `W` is a
+/// constant and the rows are unrolled by [`unroll_rows!`], so every shift and word index is a constant and the kernel
+/// is straight-line code: one kernel per width, the method of the FastLanes paper's generated kernels.
 #[inline(always)]
-fn pack_kernel<T: Word>(values: &[T; VECTOR], width: u32, out: &mut [T]) {
+fn pack_kernel<T: Word, const W: u32>(values: &[T; VECTOR], out: &mut [T]) {
     let lanes = T::LANES;
-    if width == 0 {
+    if W == 0 || W > T::BITS {
         return;
     }
-    for row in 0..T::BITS as usize {
-        let bit = row as u32 * width;
+    let out = &mut out[..W as usize * lanes];
+    unroll_rows!(T, ROW => {
+        let row = ROW;
+        let bit = row as u32 * W;
         let word = (bit / T::BITS) as usize;
         let shift = bit % T::BITS;
         let src = &values[row * lanes..(row + 1) * lanes];
@@ -105,31 +124,33 @@ fn pack_kernel<T: Word>(values: &[T; VECTOR], width: u32, out: &mut [T]) {
                 *d = *d | (v << shift);
             }
         }
-        if shift + width > T::BITS {
+        if shift + W > T::BITS {
             let dst = &mut out[(word + 1) * lanes..(word + 2) * lanes];
             for (d, &v) in dst.iter_mut().zip(src) {
                 *d = *d | (v >> (T::BITS - shift));
             }
         }
-    }
+    });
 }
 
-/// The unpack kernel: `packed` is `packed_len(width)` long.
+/// The unpack kernel for width `W`: `packed` is `packed_len(W)` long. Specialized per width like [`pack_kernel`].
 #[inline(always)]
-fn unpack_kernel<T: Word>(packed: &[T], width: u32, out: &mut [T; VECTOR]) {
+fn unpack_kernel<T: Word, const W: u32>(packed: &[T], out: &mut [T; VECTOR]) {
     let lanes = T::LANES;
-    if width == 0 {
+    if W == 0 || W > T::BITS {
         out.fill(T::default());
         return;
     }
-    let m = mask::<T>(width);
-    for row in 0..T::BITS as usize {
-        let bit = row as u32 * width;
+    let packed = &packed[..W as usize * lanes];
+    let m = mask::<T>(W);
+    unroll_rows!(T, ROW => {
+        let row = ROW;
+        let bit = row as u32 * W;
         let word = (bit / T::BITS) as usize;
         let shift = bit % T::BITS;
         let dst = &mut out[row * lanes..(row + 1) * lanes];
         let lo = &packed[word * lanes..(word + 1) * lanes];
-        if shift + width > T::BITS {
+        if shift + W > T::BITS {
             let hi = &packed[(word + 1) * lanes..(word + 2) * lanes];
             for ((d, &a), &b) in dst.iter_mut().zip(lo).zip(hi) {
                 *d = ((a >> shift) | (b << (T::BITS - shift))) & m;
@@ -139,7 +160,276 @@ fn unpack_kernel<T: Word>(packed: &[T], width: u32, out: &mut [T; VECTOR]) {
                 *d = (a >> shift) & m;
             }
         }
-    }
+    });
+}
+
+/// Runs `$body` with the constant `$W` equal to the run-time width `$w` (0 to 64).
+macro_rules! by_width {
+    ($w:expr, $W:ident => $body:expr) => {
+        match $w {
+            0 => {
+                const $W: u32 = 0;
+                $body
+            }
+            1 => {
+                const $W: u32 = 1;
+                $body
+            }
+            2 => {
+                const $W: u32 = 2;
+                $body
+            }
+            3 => {
+                const $W: u32 = 3;
+                $body
+            }
+            4 => {
+                const $W: u32 = 4;
+                $body
+            }
+            5 => {
+                const $W: u32 = 5;
+                $body
+            }
+            6 => {
+                const $W: u32 = 6;
+                $body
+            }
+            7 => {
+                const $W: u32 = 7;
+                $body
+            }
+            8 => {
+                const $W: u32 = 8;
+                $body
+            }
+            9 => {
+                const $W: u32 = 9;
+                $body
+            }
+            10 => {
+                const $W: u32 = 10;
+                $body
+            }
+            11 => {
+                const $W: u32 = 11;
+                $body
+            }
+            12 => {
+                const $W: u32 = 12;
+                $body
+            }
+            13 => {
+                const $W: u32 = 13;
+                $body
+            }
+            14 => {
+                const $W: u32 = 14;
+                $body
+            }
+            15 => {
+                const $W: u32 = 15;
+                $body
+            }
+            16 => {
+                const $W: u32 = 16;
+                $body
+            }
+            17 => {
+                const $W: u32 = 17;
+                $body
+            }
+            18 => {
+                const $W: u32 = 18;
+                $body
+            }
+            19 => {
+                const $W: u32 = 19;
+                $body
+            }
+            20 => {
+                const $W: u32 = 20;
+                $body
+            }
+            21 => {
+                const $W: u32 = 21;
+                $body
+            }
+            22 => {
+                const $W: u32 = 22;
+                $body
+            }
+            23 => {
+                const $W: u32 = 23;
+                $body
+            }
+            24 => {
+                const $W: u32 = 24;
+                $body
+            }
+            25 => {
+                const $W: u32 = 25;
+                $body
+            }
+            26 => {
+                const $W: u32 = 26;
+                $body
+            }
+            27 => {
+                const $W: u32 = 27;
+                $body
+            }
+            28 => {
+                const $W: u32 = 28;
+                $body
+            }
+            29 => {
+                const $W: u32 = 29;
+                $body
+            }
+            30 => {
+                const $W: u32 = 30;
+                $body
+            }
+            31 => {
+                const $W: u32 = 31;
+                $body
+            }
+            32 => {
+                const $W: u32 = 32;
+                $body
+            }
+            33 => {
+                const $W: u32 = 33;
+                $body
+            }
+            34 => {
+                const $W: u32 = 34;
+                $body
+            }
+            35 => {
+                const $W: u32 = 35;
+                $body
+            }
+            36 => {
+                const $W: u32 = 36;
+                $body
+            }
+            37 => {
+                const $W: u32 = 37;
+                $body
+            }
+            38 => {
+                const $W: u32 = 38;
+                $body
+            }
+            39 => {
+                const $W: u32 = 39;
+                $body
+            }
+            40 => {
+                const $W: u32 = 40;
+                $body
+            }
+            41 => {
+                const $W: u32 = 41;
+                $body
+            }
+            42 => {
+                const $W: u32 = 42;
+                $body
+            }
+            43 => {
+                const $W: u32 = 43;
+                $body
+            }
+            44 => {
+                const $W: u32 = 44;
+                $body
+            }
+            45 => {
+                const $W: u32 = 45;
+                $body
+            }
+            46 => {
+                const $W: u32 = 46;
+                $body
+            }
+            47 => {
+                const $W: u32 = 47;
+                $body
+            }
+            48 => {
+                const $W: u32 = 48;
+                $body
+            }
+            49 => {
+                const $W: u32 = 49;
+                $body
+            }
+            50 => {
+                const $W: u32 = 50;
+                $body
+            }
+            51 => {
+                const $W: u32 = 51;
+                $body
+            }
+            52 => {
+                const $W: u32 = 52;
+                $body
+            }
+            53 => {
+                const $W: u32 = 53;
+                $body
+            }
+            54 => {
+                const $W: u32 = 54;
+                $body
+            }
+            55 => {
+                const $W: u32 = 55;
+                $body
+            }
+            56 => {
+                const $W: u32 = 56;
+                $body
+            }
+            57 => {
+                const $W: u32 = 57;
+                $body
+            }
+            58 => {
+                const $W: u32 = 58;
+                $body
+            }
+            59 => {
+                const $W: u32 = 59;
+                $body
+            }
+            60 => {
+                const $W: u32 = 60;
+                $body
+            }
+            61 => {
+                const $W: u32 = 61;
+                $body
+            }
+            62 => {
+                const $W: u32 = 62;
+                $body
+            }
+            63 => {
+                const $W: u32 = 63;
+                $body
+            }
+            64 => {
+                const $W: u32 = 64;
+                $body
+            }
+            _ => unreachable!("widths above 64 are refused before dispatch"),
+        }
+    };
 }
 
 macro_rules! tiered {
@@ -147,62 +437,68 @@ macro_rules! tiered {
         mod $name {
             use super::*;
 
-            pub fn scalar<T: Word>($($arg: $ty),*) {
-                $kernel($($arg),*)
+            pub fn scalar<T: Word, const W: u32>($($arg: $ty),*) {
+                $kernel::<T, W>($($arg),*)
             }
 
             #[cfg(target_arch = "x86_64")]
             #[target_feature(enable = "sse4.2")]
-            pub fn sse42<T: Word>($($arg: $ty),*) {
-                $kernel($($arg),*)
+            pub fn sse42<T: Word, const W: u32>($($arg: $ty),*) {
+                $kernel::<T, W>($($arg),*)
             }
 
             #[cfg(target_arch = "x86_64")]
             #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
-            pub fn avx2<T: Word>($($arg: $ty),*) {
-                $kernel($($arg),*)
+            pub fn avx2<T: Word, const W: u32>($($arg: $ty),*) {
+                $kernel::<T, W>($($arg),*)
             }
 
             #[cfg(target_arch = "x86_64")]
             #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx2,bmi1,bmi2,popcnt")]
-            pub fn avx512<T: Word>($($arg: $ty),*) {
-                $kernel($($arg),*)
+            pub fn avx512<T: Word, const W: u32>($($arg: $ty),*) {
+                $kernel::<T, W>($($arg),*)
             }
 
             #[cfg(target_arch = "aarch64")]
             #[target_feature(enable = "neon")]
-            pub fn neon<T: Word>($($arg: $ty),*) {
-                $kernel($($arg),*)
+            pub fn neon<T: Word, const W: u32>($($arg: $ty),*) {
+                $kernel::<T, W>($($arg),*)
             }
 
-            /// Runs the kernel on `tier`, which the caller has checked is available.
-            pub fn run<T: Word>(tier: Tier, $($arg: $ty),*) {
+            /// Runs the width-`W` kernel on `tier`, which the caller has checked is available.
+            fn run_w<T: Word, const W: u32>(tier: Tier, $($arg: $ty),*) {
                 match tier {
                     #[cfg(target_arch = "x86_64")]
                     // SAFETY: the caller checked `tier.is_available()`, so the CPU has SSE4.2.
-                    Tier::Sse42 => unsafe { sse42::<T>($($arg),*) },
+                    Tier::Sse42 => unsafe { sse42::<T, W>($($arg),*) },
                     #[cfg(target_arch = "x86_64")]
                     // SAFETY: the caller checked `tier.is_available()`, so the CPU has AVX2, BMI1, BMI2 and POPCNT.
-                    Tier::Avx2 => unsafe { avx2::<T>($($arg),*) },
+                    Tier::Avx2 => unsafe { avx2::<T, W>($($arg),*) },
                     #[cfg(target_arch = "x86_64")]
                     // SAFETY: the caller checked `tier.is_available()`, so the CPU has AVX-512 F, BW, VL and AVX2.
-                    Tier::Avx512 => unsafe { avx512::<T>($($arg),*) },
+                    Tier::Avx512 => unsafe { avx512::<T, W>($($arg),*) },
                     #[cfg(target_arch = "aarch64")]
                     // SAFETY: NEON is part of the aarch64 base architecture.
-                    Tier::Neon => unsafe { neon::<T>($($arg),*) },
-                    _ => scalar::<T>($($arg),*),
+                    Tier::Neon => unsafe { neon::<T, W>($($arg),*) },
+                    _ => scalar::<T, W>($($arg),*),
                 }
+            }
+
+            /// Runs the kernel for `width` (at most `T::BITS`, checked by the caller) on `tier`.
+            pub fn run<T: Word>(tier: Tier, width: u32, $($arg: $ty),*) {
+                by_width!(width, W => run_w::<T, W>(tier, $($arg),*))
             }
         }
     };
 }
 
-tiered!(pack_tier, pack_kernel, (values: &[T; VECTOR], width: u32, out: &mut [T]));
-tiered!(unpack_tier, unpack_kernel, (packed: &[T], width: u32, out: &mut [T; VECTOR]));
+tiered!(pack_tier, pack_kernel, (values: &[T; VECTOR], out: &mut [T]));
+tiered!(unpack_tier, unpack_kernel, (packed: &[T], out: &mut [T; VECTOR]));
 
 /// Packs a full vector into `out`, which must be `packed_len::<T>(width)` long. Every value must fit `width`.
 pub fn pack<T: Word>(values: &[T; VECTOR], width: u32, out: &mut [T]) -> Result<(), PackError> {
-    pack_with(Tier::best(), values, width, out).expect("the best tier is available")
+    pack_with(tier_for(Kernel::FastLanesPack), values, width, out)
+        .expect("the best tier is available")
 }
 
 /// [`pack`] on an explicit tier.
@@ -221,7 +517,7 @@ pub fn pack_with<T: Word>(
             return Err(PackError::ValueTooWide { index });
         }
         out.fill(T::default());
-        pack_tier::run(tier, values, width, out);
+        pack_tier::run(tier, width, values, out);
         Ok(())
     })())
 }
@@ -240,7 +536,8 @@ pub fn pack_partial<T: Word>(values: &[T], width: u32, out: &mut [T]) -> Result<
 
 /// Unpacks a full vector.
 pub fn unpack<T: Word>(packed: &[T], width: u32, out: &mut [T; VECTOR]) -> Result<(), PackError> {
-    unpack_with(Tier::best(), packed, width, out).expect("the best tier is available")
+    unpack_with(tier_for(Kernel::FastLanesUnpack), packed, width, out)
+        .expect("the best tier is available")
 }
 
 /// [`unpack`] on an explicit tier.
@@ -254,7 +551,7 @@ pub fn unpack_with<T: Word>(
     Ok((|| {
         check_width::<T>(width)?;
         check_len(packed_len::<T>(width), packed.len())?;
-        unpack_tier::run(tier, packed, width, out);
+        unpack_tier::run(tier, width, packed, out);
         Ok(())
     })())
 }

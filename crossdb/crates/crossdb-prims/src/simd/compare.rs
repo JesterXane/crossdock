@@ -5,6 +5,7 @@
 //! which NaN equals NaN and is greater than everything else. -0.0 equals +0.0 under both.
 
 use super::{Element, FloatOrder, KernelError, Op, Tier, check_len, mask_words};
+use crate::simd::calibrate::{Kernel, tier_for};
 
 /// One bitmask word from up to 64 values: bit `k` is `f(tail[k])`.
 #[inline(always)]
@@ -24,7 +25,7 @@ pub fn compare_const<T: Element>(
     order: FloatOrder,
     out: &mut [u64],
 ) -> Result<(), KernelError> {
-    compare_const_with(Tier::best(), col, op, c, order, out)
+    compare_const_with(tier_for(Kernel::Compare), col, op, c, order, out)
 }
 
 /// [`compare_const`] on an explicit tier.
@@ -51,7 +52,7 @@ pub fn compare_cols<T: Element>(
     order: FloatOrder,
     out: &mut [u64],
 ) -> Result<(), KernelError> {
-    compare_cols_with(Tier::best(), a, b, op, order, out)
+    compare_cols_with(tier_for(Kernel::Compare), a, b, op, order, out)
 }
 
 /// [`compare_cols`] on an explicit tier.
@@ -79,7 +80,7 @@ pub fn between<T: Element>(
     order: FloatOrder,
     out: &mut [u64],
 ) -> Result<(), KernelError> {
-    between_with(Tier::best(), col, lo, hi, order, out)
+    between_with(tier_for(Kernel::Between), col, lo, hi, order, out)
 }
 
 /// [`between`] on an explicit tier.
