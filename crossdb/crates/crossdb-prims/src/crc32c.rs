@@ -175,6 +175,25 @@ mod hardware {
 mod tests {
     use super::*;
 
+    /// Every `crc32c` line of the shared vector file, written by .NET through Crossdock.Messaging's `Crc32C`.
+    #[test]
+    fn every_crc32c_line_of_the_shared_vector_file_matches_dotnet() {
+        let mut checked = 0;
+        for v in crate::vectors::shared_vectors() {
+            if v.algorithm == "crc32c" {
+                assert_eq!(format!("{:08x}", crc32c(&v.input)), v.output, "{}", v.line);
+                assert_eq!(
+                    format!("{:08x}", append_software(0, &v.input)),
+                    v.output,
+                    "{}",
+                    v.line
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 268);
+    }
+
     /// RFC 3720 (iSCSI), appendix B.4, plus the common "123456789" check value.
     fn vectors() -> Vec<(&'static str, Vec<u8>, u32)> {
         vec![
