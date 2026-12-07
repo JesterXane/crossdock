@@ -5,6 +5,7 @@ _Last updated: 2026-12-07, after JAM-163 (MSG 8)._
 ## Prerequisites
 
 - .NET SDK 10.0.100 or later in the 10.0 band. `global.json` pins it with `rollForward: latestFeature`.
+- For CrossDB (`crossdb/`): [rustup](https://rustup.rs/). `crossdb/rust-toolchain.toml` pins Rust 1.100.1 with clippy and rustfmt, and rustup installs it the first time a cargo command runs in `crossdb/`. On Windows, Rust's MSVC target needs the Visual Studio C++ build tools. For the nightly Miri run, also `rustup toolchain install nightly-2026-12-06 --profile minimal -c miri -c rust-src`.
 - Git, with Git LFS for the proof-of-done media in `docs/proof/media/` (only needed to see those files locally; the build and tests never read them)
 
 On Windows:
@@ -33,6 +34,48 @@ dotnet test --no-build -c Release --logger "trx;LogFilePrefix=results" --collect
 dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetdir:CoverageReport -reporttypes:"MarkdownSummaryGithub;Cobertura"
 ```
 
+## CrossDB
+
+CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
+
+```
+cargo run -p crossdb-policy -- check                              # std-only, crate-layering and unsafe gates
+cargo build --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings   # without fault injection
+cargo fmt --all --check
+cargo test --workspace --all-features --locked
+cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked   # the same tests, with the CI report
+cargo run -p crossdb-gates-demo                                    # the DB 1 demo: each gate failing, then passing
+cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
+```
+
+`--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
+
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 41 crates and 74 Rust source files pass ...`, and the tests report 107 passed, 0 failed, 2 ignored on Windows and 106 passed, 0 failed, 2 ignored on Linux (x86_64 and aarch64), as in the CI run for JAM-729. The counts differ because some tests exist on one OS only. The two ignored tests are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+
+To run Miri the way the nightly workflow does: `cargo run -p crossdb-policy -- unsafe-crates` lists the crates that use `unsafe` (`crossdb-prims` and `crossdb-sys` since DB 2); for each, `cargo +nightly-2026-12-06 miri test -p <crate>`. The workflow then runs them a second time with `RUSTFLAGS="-C target-feature=+sse4.2"`, so Miri also interprets the SSE4.2 CRC32C path. Tests that call the OS are skipped under Miri, which cannot call foreign functions.
+
+### Network storage tests
+
+The durability self-test must refuse network storage. Two tests read these environment variables:
+
+- `CROSSDB_TEST_NETWORK_DIR`: a writable directory on an NFS mount (Linux) or an SMB share (Windows). Without it, `network_storage_is_refused` passes without checking anything; with `CROSSDB_REQUIRE_NETWORK_TESTS=1` it fails instead, which is how CI makes sure the check really ran.
+- The demo takes the same directory as `--network <dir>`, and `--network-label <text>` to print a label instead of the path.
+
+CI creates the storage on the runner itself: on Linux it installs `nfs-kernel-server`, exports `/srv/crossdb-nfs` to 127.0.0.1 and mounts it at `/mnt/crossdb-nfs` (NFS version 4; `stat -f` reports `f_type=0x6969`); on Windows it shares `C:\crossdb-smb` as `\\localhost\crossdb` with `New-SmbShare`. On your own Windows machine, an administrator can use the built-in administrative share, for example `\\localhost\C$\<a folder>`. On Linux, `/dev/shm` (tmpfs) is refused as volatile storage; `tmpfs_is_refused_as_volatile` checks it.
+
+### The durability demo
+
+`cargo run -p crossdb-durability-demo [-- --work <dir>] [--network <dir> [--network-label <text>]]` runs four parts, in `durability-demo/` under the current directory by default:
+
+1. the self-test on a local directory, which passes;
+2. the self-test on network storage, which is refused (skipped without `--network`);
+3. a flush failure injected into the real flush call: (a) embedded mode poisons the instance, the reopen recovers; (b) server mode: a child process aborts, the restart recovers. Both check that no acknowledged record is lost and no torn record kept;
+4. a count of the typed events.
+
+It exits 0 only if every part behaved as expected. It needs the fault-injection feature, which the demo crate turns on itself.
+
 ## Continuous integration
 
 [![CI](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml)
@@ -45,6 +88,10 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 3. Test. Results appear in the run summary through `GitHubActionsTestLogger`, and coverage is collected with coverlet.
 4. Add a coverage summary (ReportGenerator) to the run summary.
 5. Upload the TRX results and the coverage report as the `test-results` artifact.
+
+The same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the CrossDB job, runs unless the run is cancelled, and its last step, **CrossDB result**, fails it if CrossDB did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
+
+`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change it or `crossdb/tools/crossdb-policy`. It is not a required check.
 
 **Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
 
@@ -438,6 +485,22 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-162/priority --title "Crossdock MSG 7: priority lanes 4:2:1" --cols 130 --rows 20 --command "dotnet run --project demos/Crossdock.Messaging.Demo --no-build -- priority"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-162/tests --title "Crossdock: all test projects" --cols 140 --rows 40 --command "dotnet test tests/Crossdock.Tests --no-build" --command "dotnet test tests/Crossdock.Pim.Tests --no-build" --command "dotnet test tests/Crossdock.PostMerge.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Tests --no-build" --command "dotnet test tests/Crossdock.TermRecord.Tests --no-build" --command "dotnet test tests/Crossdock.Messaging.Demo.Tests --no-build"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-162/benchmarks --title "Crossdock MSG 7: benchmarks" --markdown BenchmarkDotNet.Artifacts/results/Crossdock.Messaging.Benchmarks.SchedulingBenchmarks-report-github.md
+```
+
+The JAM-728 (DB 1) media were made the same way, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --workspace --all-targets --locked` in `crossdb/`. The Miri recording runs in a scratch copy of `crossdb/` in which `crates/crossdb-prims/src/lib.rs` has a deliberately wrong `unsafe` read (`*v.as_ptr().add(v.len())`) under a `SAFETY:` comment and one unit test, and `../prims/lib.rs` holds the correct version; `<scratch>` is that copy's folder:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/gates --title "Crossdock DB 1: the CrossDB build gates" --cols 150 --rows 46 --cwd crossdb --command "cargo run -q -p crossdb-gates-demo"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/tests --title "Crossdock DB 1: CrossDB gates, lints and tests" --cols 150 --rows 40 --cwd crossdb --command "cargo run -q -p crossdb-policy -- check" --command "cargo clippy -q --workspace --all-targets --locked -- -D warnings" --command "cargo fmt --all --check" --command "cargo run -q -p crossdb-testreport -- run --title \"CrossDB tests (local)\" -- cargo test --workspace --locked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/miri --title "Crossdock DB 1: Miri catches an out-of-bounds read under a SAFETY comment" --cols 200 --rows 34 --cwd <scratch> --allow-failure --command "git diff --no-index --no-color ../prims/lib.rs crates/crossdb-prims/src/lib.rs" --command "cargo +nightly-2026-12-06 miri test -p crossdb-prims --lib"
+```
+
+The JAM-729 (DB 2) media were made the same way on Windows, from PowerShell, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --workspace --all-targets --all-features --locked` in `crossdb/`. The network share is the machine's own administrative share: create `C:\crossdb-demo` first (reaching `\localhost\C$` needs an administrator account). The CI recording reads CI run 47883904724 with `gh`, through a small PowerShell filter saved as `crossdb/target/ci-network.ps1` (not committed; `target/` is ignored), whose content is in the JAM-729 proof of done.
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-729/durability --title "Crossdock DB 2: the durability self-test and flush failures" --cols 240 --rows 68 --cwd crossdb --command "cargo run -q -p crossdb-durability-demo -- --work target/durability-demo --network \localhost\C$\crossdb-demo --network-label \localhost\C$\crossdb-demo"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-729/tests --title "Crossdock DB 2: CrossDB gates, lints and tests (Windows)" --cols 160 --rows 44 --cwd crossdb --command "cargo run -q -p crossdb-policy -- check" --command "cargo run -q -p crossdb-policy -- unsafe-crates" --command "cargo clippy -q --workspace --all-targets --all-features --locked -- -D warnings" --command "cargo fmt --all --check" --command "cargo run -q -p crossdb-testreport -- run --title `"CrossDB tests (local, Windows)`" -- cargo test --workspace --all-features --locked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-729/ci-network --title "Crossdock DB 2: CI on Linux x86_64 and Arm refuses a real NFS mount" --cols 150 --rows 34 --cwd crossdb --command "gh run view 47883904724" --command "pwsh -NoProfile -File target/ci-network.ps1 146855675896" --command "pwsh -NoProfile -File target/ci-network.ps1 146855675261"
 ```
 
 The JAM-163 media were made the same way, after `dotnet build` and the MSG 8 benchmark run above:

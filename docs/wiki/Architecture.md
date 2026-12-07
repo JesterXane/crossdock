@@ -253,6 +253,8 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 - Messaging MSG 5: poison isolation: retry policies per subscription with full-jitter backoff, parked keys, hidden dead-letter queues, redrive with filters for one group, release and discard, the dead-letter audit tables, and offsets record v2 (JAM-160)
 - Messaging MSG 6: replay and reprocessing: rewind to offsets, earliest, latest or a time (stragglers skipped, across splits, dead letters superseded), start positions for new subscriptions, shadow groups with isolation, result topics and a comparison report, promotion with a drain, crash-safe markers in `__consumer_offsets`, and the group action audit tables (JAM-161)
 - Messaging MSG 7: delayed, TTL and priority messages: scheduling by delay or time on the broker's clock through the crash-safe `__delay` log, cancel, list and inspect with an audit, TTL per message, topic and queue with expiry dead-letters, and weighted priority lanes on queues (JAM-162)
+- CrossDB DB 1: the `crossdb/` Cargo workspace with Rust 1.100.1 pinned, the 36 crates of the layered design as empty shells, the std-only, crate-layering and `unsafe` gates (`crossdb-policy`), the CI legs on Linux and Windows that "Build and test" needs, the test report in the run summary and nightly Miri (JAM-728). See [CrossDB Architecture](CrossDB-Architecture)
+- CrossDB DB 2: the platform layer: hand-written OS bindings for x86_64 and aarch64 Linux and x86_64 Windows (`crossdb-sys`), CRC32C with hardware and software paths, the durability self-test on every open (network, volatile and FUSE storage refused, direct-I/O alignment found and verified, 16 pages written, flushed and read back), refuse-or-warn policy, flush failures never retried (server aborts, embedded poisons), typed platform events, fault injection, and the test-only probe journal that proves recovery (JAM-729). See [CrossDB Architecture](CrossDB-Architecture#the-platform-layer-db-2)
 - Messaging MSG 8: request/reply over any topic, queue or exchange with consumer groups as responders: a reply inbox per requester instance, correlation by UUIDv7, typed timeouts at the exact deadline with TTL = timeout, late and duplicate replies recorded, cancellation through the `__rpc.cancels` log, the `IRequester` contract and a binary wire codec (JAM-163)
 - Messaging MSG 4: consumer groups with per-message acks, parallel by key, visibility-timeout leases and nacks, static membership, cooperative sticky lineage-aware assignment, the compacted `__consumer_offsets` topic, consumed retention for queues and consumer lag as an auto-scaler signal (JAM-159)
 
@@ -260,6 +262,7 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 
 - Messaging: security (MSG 16), replication (MSG 12), a Kafka-protocol endpoint and network clients (MSG 19)
 - Outbox event bus connecting the modules (JAM-20)
+- CrossDB, the rest of the database engine (DB 3 onwards; see [CrossDB Architecture](CrossDB-Architecture#planned-not-built-yet))
 - MCP server exposing read tools and proposal-creating action tools (milestone 2)
 - Agent loop, exception desk and scorecard (milestone 3)
 - TypeScript canvas front end for the live warehouse view (JAM-21)

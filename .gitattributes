@@ -1,3 +1,6 @@
 # Proof-of-done media (recordings, screenshots) are stored in Git LFS. CI checks out the pointer files only; nothing
 # in the build or tests reads them.
 docs/proof/media/** filter=lfs diff=lfs merge=lfs -text
+
+# CrossDB golden files (rule 14) are exact bytes: never convert line endings, never diff as text.
+crossdb/**/golden/** binary

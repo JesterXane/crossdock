@@ -1,0 +1,19 @@
+[package]
+name = "crossdb-probe"
+description = "CrossDB testing: the probe journal, a checksummed test-only log that proves flush-failure handling and recovery (DB 2). Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[dependencies]
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+
+[dev-dependencies]
+crossdb-io = { path = "../../crates/crossdb-io", features = ["fault-injection"] }
+crossdb-sys = { path = "../../crates/crossdb-sys", features = ["fault-injection"] }

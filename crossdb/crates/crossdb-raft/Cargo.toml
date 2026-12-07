@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-raft"
+description = "CrossDB distribution: Raft replication (planned: DB 115)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "distribution"

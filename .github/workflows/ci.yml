@@ -18,9 +18,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The CrossDB Rust workspace (crossdb/), on Linux and Windows. See crossdb.yml.
+  crossdb:
+    name: CrossDB
+    uses: ./.github/workflows/crossdb.yml
+
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
+    # "Build and test" is the single required check, so it needs the CrossDB job. GitHub reports a job skipped
+    # because a needed job failed as a success, which would let a red CrossDB merge; so this job runs unless the
+    # run is cancelled, and its last step fails it if CrossDB did not succeed.
+    needs: crossdb
+    if: ${{ !cancelled() }}
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -85,3 +95,14 @@ jobs:
             TestResults/
             CoverageReport/
           if-no-files-found: ignore
+
+      - name: CrossDB result
+        if: always()
+        env:
+          CROSSDB_RESULT: ${{ needs.crossdb.result }}
+        run: |
+          if [ "$CROSSDB_RESULT" != "success" ]; then
+            echo "::error title=CrossDB::The CrossDB job (Linux and Windows) finished with '$CROSSDB_RESULT'. See the CrossDB jobs in this run."
+            exit 1
+          fi
+          echo "CrossDB: success on Linux and Windows."
