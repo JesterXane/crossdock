@@ -46,7 +46,7 @@ internal static class ChildWriter
         var output = Console.Out;
         var random = new Random(156);
 
-        var log = PartitionLog.Open(directory, Config(segmentBytes));
+        var log = PartitionLog.Open(directory, Config(segmentBytes), TimeProvider.System);
         var report = log.Recovery;
         output.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"start {log.LogEndOffset} {report.CleanShutdown} {report.TruncatedBytes} {report.ScannedFromPosition} {report.ActiveStop ?? "-"}"));

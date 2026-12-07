@@ -46,13 +46,15 @@ internal sealed class TopicRegistry(MessagingDbContext db)
         var logConfig = TopicConfigRows.ToLogConfig(config, retention, flushMessages, flushInterval);
         var bounds = await db.TopicPartitionBounds.AsNoTracking().Where(b => b.TopicId == topic.Id).SingleAsync(cancellationToken);
         var autoscale = await db.TopicAutoscales.AsNoTracking().Where(a => a.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
+        var ttl = await db.TopicTtls.AsNoTracking().Where(t => t.TopicId == topic.Id).SingleOrDefaultAsync(cancellationToken);
 
         return Result<TopicDefinition, TopicError>.Success(new TopicDefinition(
             topic.Id,
             topic.Name,
             logConfig,
             new PartitionBounds(bounds.MinActive, bounds.MaxActive),
-            autoscale is null ? null : AutoscaleRows.ToSettings(autoscale)));
+            autoscale is null ? null : AutoscaleRows.ToSettings(autoscale),
+            ttl?.TtlMs));
     }
 
     /// <summary>Whether a partition with this id exists in any topic (has a messaging_partitions row).</summary>

@@ -41,12 +41,20 @@ internal static class PointerRecord
         return new ExchangePosition(new Guid(value.Slice(1, 16), bigEndian: true), BinaryPrimitives.ReadInt64BigEndian(value[17..]));
     }
 
-    /// <summary>The pointer to append to a queue for a message stored at <paramref name="position"/>.</summary>
-    public static AppendRecord For(ExchangePosition position, byte[]? key, long timestamp) => new(key, Encode(position), timestamp);
+    /// <summary>
+    /// The pointer to append to a queue for a message stored at <paramref name="position"/>. MSG 7: a pointer into a queue with
+    /// lanes may carry <c>__lane</c>, and the queue's topic stamps <c>__ttl.expires-at</c> when a TTL applies.
+    /// </summary>
+    public static AppendRecord For(ExchangePosition position, byte[]? key, long timestamp, IReadOnlyList<RecordHeader>? headers = null) =>
+        new(key, Encode(position), timestamp, headers);
 
-    /// <summary>The size of the pointer's batch, to check it fits a queue segment before the message is stored.</summary>
+    /// <summary>
+    /// The size of the pointer's batch, to check it fits a queue segment before the message is stored: with room for the
+    /// MSG 7 headers it may carry (a lane and an expiry).
+    /// </summary>
     public static int BatchSize(byte[]? key, long timestamp) =>
-        RecordBatch.SizeOf([new LogRecord(0, timestamp, key, new byte[Size], [])]);
+        RecordBatch.SizeOf([new LogRecord(0, timestamp, key, new byte[Size],
+            [new RecordHeader(Scheduling.ReservedHeaders.Lane, [0]), new RecordHeader(Scheduling.ReservedHeaders.ExpiresAt, new byte[8])])]);
 }
 
 /// <summary>

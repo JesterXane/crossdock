@@ -50,7 +50,7 @@ public sealed class RetentionTests : IDisposable
     public void Oldest_segments_are_deleted_while_the_log_is_larger_than_retention_bytes()
     {
         var config = TestConfigs.Small(segmentBytes: 8 * 1024) with { RetentionBytes = 20 * 1024 };
-        using var log = PartitionLog.Open(_dir.Path, config);
+        using var log = PartitionLog.Open(_dir.Path, config, TimeProvider.System);
         AppendNumbered(log, 2000, batchSize: 5);
         var before = log.Size;
         Assert.True(before > 3 * config.RetentionBytes);

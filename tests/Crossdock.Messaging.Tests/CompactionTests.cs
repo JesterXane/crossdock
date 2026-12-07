@@ -172,10 +172,10 @@ public sealed class CompactionTests : IDisposable
     [Fact]
     public async Task The_background_cleaner_compacts_and_applies_retention_without_being_asked()
     {
-        using var log = PartitionLog.Open(_dir.Path, Compacted with { CleanupPolicy = CleanupPolicy.DeleteAndCompact });
+        using var log = PartitionLog.Open(_dir.Path, Compacted with { CleanupPolicy = CleanupPolicy.DeleteAndCompact }, TimeProvider.System);
         WriteVersions(log, keys: 10, versions: 10);
         log.Roll();
-        await using var cleaner = new LogCleaner(TimeSpan.FromMilliseconds(20), offsetMapBytes: 1024 * 1024);
+        await using var cleaner = new LogCleaner(TimeSpan.FromMilliseconds(20), TimeProvider.System, offsetMapBytes: 1024 * 1024);
         cleaner.Register(log);
         cleaner.Start();
 

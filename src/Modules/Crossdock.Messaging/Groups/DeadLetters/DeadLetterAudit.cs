@@ -1,4 +1,5 @@
 using Crossdock.Infrastructure.ChangeLog;
+using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -193,7 +194,7 @@ internal sealed class DeadLetterAudit(MessagingDbContext db, IActorContext actor
 
     private DeadLetterAction Action(Guid groupId, Guid topicId, string code)
     {
-        var action = new DeadLetterAction { Id = Guid.CreateVersion7(), GroupId = groupId, TopicId = topicId, ActionCode = code, Actor = Actor, At = time.GetUtcNow().UtcDateTime };
+        var action = new DeadLetterAction { Id = BrokerIds.New(time), GroupId = groupId, TopicId = topicId, ActionCode = code, Actor = Actor, At = time.GetUtcNow().UtcDateTime };
         db.DeadLetterActions.Add(action);
         return action;
     }

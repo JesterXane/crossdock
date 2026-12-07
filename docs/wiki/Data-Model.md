@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-07, after JAM-160 (MSG 5)._
+_Last updated: 2026-12-07, after JAM-162 (MSG 7)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRetriesAndDeadLetters`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingDelayedTtlAndPriority`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -628,3 +628,61 @@ erDiagram
 **4NF and 5NF.** `messaging_rewind_waiting_partitions` and `messaging_shadow_comparison_ignored_headers` are all-key tables, each holding one multi-valued fact about one action; a rewind's partitions and its waiting partitions are independent facts, so they sit in separate tables (one table would carry the multi-valued dependency ActionId →→ PartitionId | WaitingPartitionId). No table has a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a rewind's or a start's time, a superseded letter, ignored headers) is a subtype table.
 
 **Query paths.** Every foreign key, business key and declared query path has an index. Rewind (with a superseded letter), subscribe with a start, create, compare, remove and promote a shadow, and deleting groups with replay audit rows are checked by the module's query-plan test.
+
+### Delayed, TTL and priority messages (JAM-162)
+
+The metadata of [Messaging delayed, TTL and priority messages](Architecture#messaging-delayed-ttl-and-priority-messages). The waiting messages themselves, the release intents and the outcomes are records of the hidden `__delay` topic (see [Messaging Storage Format](Messaging-Storage-Format#delay-log-__delay)), and each message's expiry and lane are reserved headers on its record: logs, so rule 5 does not apply to them. The tables hold the TTL and lane settings and the audit of every scheduled message.
+
+```mermaid
+erDiagram
+    messaging_topics ||--o| messaging_topic_ttls : "TTL"
+    messaging_queues ||--o| messaging_queue_lanes : "lanes"
+    messaging_schedule_action_codes ||--o{ messaging_schedule_actions : "code"
+    messaging_schedule_actions ||--o| messaging_scheduled_messages : "SCHEDULED"
+    messaging_schedule_target_kinds ||--o{ messaging_scheduled_messages : "target kind"
+    messaging_schedule_actions ||--o| messaging_schedule_release_failures : "RELEASED, failed"
+
+    messaging_topic_ttls {
+        TEXT TopicId PK
+        INTEGER TtlMs
+    }
+    messaging_queue_lanes {
+        TEXT QueueId PK
+        INTEGER HighWeight
+        INTEGER NormalWeight
+        INTEGER LowWeight
+    }
+    messaging_schedule_actions {
+        TEXT Id PK "UUIDv7"
+        TEXT ScheduleId
+        TEXT ActionCode FK
+        TEXT Actor "max 256"
+        TEXT At
+    }
+    messaging_scheduled_messages {
+        TEXT ActionId PK
+        TEXT TargetKindCode FK
+        TEXT TargetId
+        TEXT DueAt
+        TEXT DelayPartitionId
+        INTEGER DelayOffset
+    }
+    messaging_schedule_release_failures {
+        TEXT ActionId PK
+        TEXT Reason "max 1024"
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_topic_ttls` | `TopicId` (FK to `messaging_topics`, restrict) | TopicId → TtlMs | BCNF. Optional fact in its own subtype table: a topic's (or a queue's topic's) TTL. No row means no TTL. Check: TtlMs above 0. Removed with the topic or queue through EF. |
+| `messaging_queue_lanes` | `QueueId` (FK to `messaging_queues`, restrict) | QueueId → HighWeight, NormalWeight, LowWeight | BCNF. Optional fact: a queue with priority lanes and its weights. No row means no lanes. Check: each weight 1 to 100. |
+| `messaging_schedule_action_codes` | `Code` | Code → Name | BCNF. Seeded: SCHEDULED, RELEASED, CANCELLED. |
+| `messaging_schedule_target_kinds` | `Code` | Code → Name | BCNF. Seeded: TOPIC, QUEUE, EXCHANGE. |
+| `messaging_schedule_actions` | `Id` (UUIDv7); unique (`ScheduleId`, `ActionCode`); FK ActionCode (restrict, indexed) | Id → ScheduleId, ActionCode, Actor, At; (ScheduleId, ActionCode) → Id | BCNF: both determinants are candidate keys. One row per action, the supertype. A message has at most one action of each code (SCHEDULED, then RELEASED or CANCELLED), so a crash and the startup reconciliation never write one twice. |
+| `messaging_scheduled_messages` | `ActionId` (FK to `messaging_schedule_actions`, cascade; the broker writes it only for a SCHEDULED action); unique (`DelayPartitionId`, `DelayOffset`); FK TargetKindCode (restrict) | ActionId → TargetKindCode, TargetId, DueAt, DelayPartitionId, DelayOffset; (DelayPartitionId, DelayOffset) → ActionId | BCNF: both determinants are candidate keys. TargetId has no FK (the audit outlives a deleted topic, queue or exchange; which table it names depends on the kind); indexed on (TargetKindCode, TargetId). Check: DelayOffset at least 0. |
+| `messaging_schedule_release_failures` | `ActionId` (FK to `messaging_schedule_actions`, cascade; the broker writes it only for a RELEASED action) | ActionId → Reason | BCNF. Optional fact: why a release failed (its target was deleted or did not route it). No row means the message was published. |
+
+**4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a topic's TTL, a queue's lanes, a schedule's details, a release failure) is a subtype table.
+
+**Query paths.** Every foreign key, business key (the schedule id with its action code, the delay-log position) and declared query path has an index. Scheduling, cancel, list, inspect (of a waiting and of an ended message), the release and its audit, declaring and changing a queue's TTL and lanes, and creating and changing a topic's TTL are checked by the module's query-plan test.

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Crossdock.Contracts;
 using Crossdock.Messaging.Autoscaling;
+using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 
@@ -25,6 +26,12 @@ internal enum PublishErrorCode
 
     /// <summary>The topic is compacted, and compaction needs a key on every record.</summary>
     KeyRequired,
+
+    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>).</summary>
+    ReservedHeader,
+
+    /// <summary>MSG 7: the message's time to live is not a positive whole number of milliseconds.</summary>
+    InvalidTtl,
 }
 
 /// <summary>An expected failure of a publish. Nothing was written when it is returned.</summary>
@@ -140,10 +147,12 @@ internal sealed class TopicLog : IDisposable
     /// <summary>
     /// Publishes the records: keyed ones to the partition that owns their key's hash, keyless ones through the sticky
     /// partitioner. Records with the same key keep their order. Returns where each record went. <paramref name="batchAttributes"/>
-    /// are written on every batch (0, or <see cref="RecordBatch.PointerBatch"/> for the pointers of a queue).
+    /// are written on every batch (0, or <see cref="RecordBatch.PointerBatch"/> for the pointers of a queue). MSG 7: when the
+    /// topic or <paramref name="expiry"/> sets a TTL, every record is stamped with <c>__ttl.expires-at</c>: now (the broker's
+    /// clock) plus the shorter TTL, capped by the stamp's absolute limit.
     /// </summary>
     public async ValueTask<Result<PublishResult, PublishError>> PublishAsync(
-        IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default, short batchAttributes = 0)
+        IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default, short batchAttributes = 0, ExpiryStamp expiry = default)
     {
         if (records.Count == 0)
             return Fail(PublishErrorCode.Empty, "A publish needs at least one record.");
@@ -153,6 +162,15 @@ internal sealed class TopicLog : IDisposable
             return Fail(PublishErrorCode.KeyRequired, $"Topic '{Name}' is compacted: every record needs a key.");
 
         var now = NowMs();
+        if (expiry.ExpiresAt(now, _definition.TtlMs) is { } expiresAt)
+        {
+            var header = new RecordHeader(ReservedHeaders.ExpiresAt, ReservedHeaders.EncodeExpiry(expiresAt));
+            var stamped = new AppendRecord[records.Count];
+            for (var i = 0; i < records.Count; i++)
+                stamped[i] = records[i] with { Headers = ReservedHeaders.With(records[i].Headers, header) };
+            records = stamped;
+        }
+
         var hashes = new ulong?[records.Count];
         var sizes = new int[records.Count];
         for (var i = 0; i < records.Count; i++)

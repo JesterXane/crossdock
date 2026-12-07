@@ -24,7 +24,7 @@ public class ReadBenchmarks
     public void Setup()
     {
         _directory = BenchmarkLogs.NewDirectory();
-        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config());
+        _log = PartitionLog.Open(_directory, BenchmarkLogs.Config(), TimeProvider.System);
         var batches = BenchmarkLogs.Batches(BatchSize, BenchmarkLogs.RecordsPerOperation);
         for (var written = 0; written < LogRecords; written += BenchmarkLogs.RecordsPerOperation)
         {

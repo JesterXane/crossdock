@@ -42,7 +42,7 @@ internal sealed class ReplayCommands(
         var runtime = await coordinator.StartAsync(id, cancellationToken)
             ?? throw new InvalidOperationException($"Group '{command.Group}' did not start.");
 
-        var actionId = Guid.CreateVersion7();
+        var actionId = BrokerIds.New(time);
         var atMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         RewindMarker? marker = null;
         var offsets = coordinator.Offsets;

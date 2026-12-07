@@ -383,7 +383,13 @@ internal static class OffsetRecord
 
         public void Cause(StoredCause cause)
         {
-            Byte((byte)(cause.Kind == FailureKind.Nack ? 1 : 2));
+            Byte(cause.Kind switch
+            {
+                FailureKind.Nack => 1,
+                FailureKind.VisibilityTimeout => 2,
+                FailureKind.Expired => 3, // MSG 7: the value format stays version 2; older files never hold 3
+                _ => throw new ArgumentOutOfRangeException(nameof(cause), cause.Kind, null),
+            });
             Int32(cause.Attempts);
             Int64(cause.AtMs);
             Bytes(cause.Detail is null ? null : Encoding.UTF8.GetBytes(cause.Detail));
@@ -465,6 +471,7 @@ internal static class OffsetRecord
             {
                 1 => FailureKind.Nack,
                 2 => FailureKind.VisibilityTimeout,
+                3 => FailureKind.Expired,
                 var other => throw new LogCorruptionException($"A cause has reason {other}."),
             };
             var attempts = Int32();

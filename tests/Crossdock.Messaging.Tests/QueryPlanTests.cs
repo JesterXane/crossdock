@@ -248,6 +248,71 @@ public partial class QueryPlanTests(ITestOutputHelper output)
         await AssertNoTableScansAsync(host, recorder);
     }
 
+    [Fact]
+    public async Task Every_scheduling_ttl_and_lane_query_searches_an_index_and_never_scans_a_table()
+    {
+        var recorder = new SqlRecorder();
+        var options = new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder] };
+        var host = await MessagingTestHost.StartAsync(options);
+        try
+        {
+            recorder.Clear(); // ignore the migration's statements
+            Guid released, cancelled, waiting;
+            await using (var scope = host.Scope("test:user"))
+            {
+                var topics = scope.Get<TopicCommands>();
+                var exchanges = scope.Get<ExchangeCommands>();
+                var scheduling = scope.Get<Crossdock.Messaging.Scheduling.SchedulingCommands>();
+                await topics.HandleAsync(new CreateTopic("t", Ttl: TimeSpan.FromMinutes(5)));
+                await topics.HandleAsync(new ChangeTopic("t", Ttl: new TtlChange.Set(TimeSpan.FromMinutes(2))));
+                await topics.HandleAsync(new ChangeTopic("t", Ttl: new TtlChange.Remove()));
+                await exchanges.HandleAsync(new DeclareQueue("q", Ttl: TimeSpan.FromMinutes(5), Lanes: Crossdock.Messaging.Groups.Priority.LaneWeights.Default));
+                await exchanges.HandleAsync(new DeclareQueue("q", Ttl: TimeSpan.FromMinutes(5), Lanes: Crossdock.Messaging.Groups.Priority.LaneWeights.Default));
+                await exchanges.HandleAsync(new ChangeQueue("q", new TtlChange.Set(TimeSpan.FromMinutes(1)), new Crossdock.Messaging.Groups.Priority.LaneWeights(1, 1, 1)));
+                await exchanges.HandleAsync(new DeclareExchange("x", ExchangeType.Direct));
+                await exchanges.HandleAsync(new Bind("x", new BindingDestination.ToQueue("q"), new BindingRule.RoutingKey("k")));
+
+                var message = new AppendRecord(null, "m"u8.ToArray());
+                released = (await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ScheduleMessage(
+                    new Crossdock.Messaging.Scheduling.ScheduleTarget.Topic("t"), message, new Crossdock.Messaging.Scheduling.DeliveryTime.After(TimeSpan.Zero)))).Value.ScheduleId;
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ScheduleMessage(
+                    new Crossdock.Messaging.Scheduling.ScheduleTarget.Queue("q"), message, new Crossdock.Messaging.Scheduling.DeliveryTime.After(TimeSpan.Zero)));
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ScheduleMessage(
+                    new Crossdock.Messaging.Scheduling.ScheduleTarget.Exchange("x", "k"), message, new Crossdock.Messaging.Scheduling.DeliveryTime.After(TimeSpan.Zero)));
+                cancelled = (await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ScheduleMessage(
+                    new Crossdock.Messaging.Scheduling.ScheduleTarget.Topic("t"), message, new Crossdock.Messaging.Scheduling.DeliveryTime.After(TimeSpan.FromDays(1))))).Value.ScheduleId;
+                waiting = (await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ScheduleMessage(
+                    new Crossdock.Messaging.Scheduling.ScheduleTarget.Topic("t"), message, new Crossdock.Messaging.Scheduling.DeliveryTime.After(TimeSpan.FromDays(1))))).Value.ScheduleId;
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.CancelScheduled(cancelled));
+            }
+
+            await host.Get<Crossdock.Messaging.Scheduling.MessageScheduler>().WhenIdleAsync();
+            await host.Get<Crossdock.Messaging.Scheduling.MessageScheduler>().FlushAuditAsync();
+            await AssertNoTableScansAsync(host, recorder);
+            await host.StopAsync(); // a restart rebuilds the index and reconciles the audit
+            var restarted = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder], Reuse = host });
+            recorder.Clear(); // the startup's migration check and MSG 5 reconciliation are not scheduling queries (the audit writes were checked above)
+            await using (var scope = restarted.Scope("test:user"))
+            {
+                var scheduling = scope.Get<Crossdock.Messaging.Scheduling.SchedulingCommands>();
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.InspectScheduled(released));
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.InspectScheduled(cancelled));
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.InspectScheduled(waiting));
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.CancelScheduled(released));
+                await scheduling.HandleAsync(new Crossdock.Messaging.Scheduling.ListScheduled());
+                await scope.Get<ExchangeCommands>().HandleAsync(new DeleteQueue("q"));
+                await scope.Get<TopicCommands>().HandleAsync(new DeleteTopic("t"));
+            }
+
+            await AssertNoTableScansAsync(restarted, recorder);
+            await restarted.StopAsync();
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
     private async Task AssertNoTableScansAsync(MessagingTestHost host, SqlRecorder recorder)
     {
         var statements = recorder.Statements.ToList();

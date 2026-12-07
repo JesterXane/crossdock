@@ -21,6 +21,9 @@ using Crossdock.Messaging.Benchmarks;
 //   Rewind-by-time lookup against log size (MSG 6): --filter "*TimeLookup*"
 //   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- replay  (MSG 6: replay throughput from
 //       earliest, live throughput with and without a shadow; also writes ...ReplayBenchmarks-report-github.md)
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- scheduling  (MSG 7: scheduled release
+//       throughput and lateness, delay-log rebuild time against the number waiting, group drain with and without lanes and
+//       with and without TTL; also writes ...SchedulingBenchmarks-report-github.md)
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
 {
@@ -49,6 +52,12 @@ if (args is ["groups"])
 if (args is ["replay"])
 {
     await ReplayBenchmarks.RunAsync();
+    return;
+}
+
+if (args is ["scheduling"])
+{
+    await SchedulingBenchmarks.RunAsync();
     return;
 }
 

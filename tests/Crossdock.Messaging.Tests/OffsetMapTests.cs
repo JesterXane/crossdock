@@ -120,7 +120,7 @@ public class OffsetMapTests
     public void The_log_cleaner_allocates_one_map_of_its_budget_and_defaults_to_128_MiB()
     {
         Assert.Equal(128L * 1024 * 1024, LogCleaner.DefaultOffsetMapBytes);
-        var cleaner = new LogCleaner(TimeSpan.FromSeconds(1), offsetMapBytes: 256 * 1024);
+        var cleaner = new LogCleaner(TimeSpan.FromSeconds(1), TimeProvider.System, offsetMapBytes: 256 * 1024);
         Assert.InRange(cleaner.OffsetMapBytes, 255 * 1024, 256 * 1024);
     }
 }

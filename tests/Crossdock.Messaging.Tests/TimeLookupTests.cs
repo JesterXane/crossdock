@@ -18,7 +18,7 @@ public sealed class TimeLookupTests : IDisposable
     /// <summary>Records 0..count-1, one per batch, stamped Base + 10 ms each.</summary>
     private static PartitionLog Filled(string path, int count)
     {
-        var log = PartitionLog.Open(path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: IndexInterval));
+        var log = PartitionLog.Open(path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: IndexInterval), TimeProvider.System);
         for (var i = 0; i < count; i++)
             Assert.True(log.Append([Numbered(i, timestamp: Base + (i * 10))]).IsSuccess);
         return log;
@@ -94,7 +94,7 @@ public sealed class TimeLookupTests : IDisposable
     [Fact]
     public void A_record_stamped_before_an_earlier_one_does_not_hide_the_first_record_at_or_after_the_time()
     {
-        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: IndexInterval));
+        using var log = PartitionLog.Open(_dir.Path, TestConfigs.Small(segmentBytes: 32 * 1024, indexIntervalBytes: IndexInterval), TimeProvider.System);
         long[] stamps = [100, 200, 300, 150, 400, 120, 500]; // offsets 3 and 5 are stragglers stamped before offset 2
         foreach (var (stamp, i) in stamps.Select((s, i) => (s, i)))
             Assert.True(log.Append([Numbered(i, timestamp: Base + stamp)]).IsSuccess);

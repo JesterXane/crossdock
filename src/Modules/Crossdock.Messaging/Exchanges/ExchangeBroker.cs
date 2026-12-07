@@ -5,6 +5,8 @@ using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges.Routing;
 using Crossdock.Messaging.Exchanges.StoreOnce;
+using Crossdock.Messaging.Groups.Priority;
+using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,8 +14,11 @@ using Microsoft.Extensions.Logging;
 
 namespace Crossdock.Messaging.Exchanges;
 
-/// <summary>A queue as the broker runs it: its definition and its open topic.</summary>
-internal sealed record QueueState(QueueDefinition Definition, TopicLog Topic);
+/// <summary>A queue as the broker runs it: its definition, its open topic and (MSG 7) its lane cycle when it has lanes.</summary>
+internal sealed record QueueState(QueueDefinition Definition, TopicLog Topic)
+{
+    public LaneCycle? Lanes { get; } = Definition.Lanes is { } weights ? new LaneCycle(weights) : null;
+}
 
 /// <summary>An exchange as the broker routes it: its definition (null for the default exchange), alternate and router.</summary>
 internal sealed record ExchangeState(ExchangeDefinition? Definition, Guid? AlternateId, ExchangeRouter? Router)
@@ -183,7 +188,7 @@ internal sealed partial class ExchangeBroker(
                 if (!_queues.TryGetValue(queueId, out var queue) || HasPointer(queue.Topic, position))
                     continue;
                 var result = await queue.Topic.PublishAsync(
-                    [PointerRecord.For(position, last.Message.Key, last.Message.Timestamp)], CancellationToken.None, RecordBatch.PointerBatch);
+                    [Pointer(queue, position, last.Message, last.Message.Timestamp)], CancellationToken.None, RecordBatch.PointerBatch, PointerExpiry(last.Message));
                 if (result.IsSuccess)
                 {
                     rewritten++;
@@ -340,6 +345,15 @@ internal sealed partial class ExchangeBroker(
 
     public QueueState? FindQueue(string name) => _queueIds.TryGetValue(name, out var id) ? _queues.GetValueOrDefault(id) : null;
 
+    /// <summary>MSG 7: the open queue with this id, or null.</summary>
+    public QueueState? FindQueue(Guid id) => _queues.GetValueOrDefault(id);
+
+    /// <summary>MSG 7: the exchange with this id and its current bindings (a scheduled message's target), or null.</summary>
+    internal Task<ExchangeState?> FindStateAsync(Guid id, CancellationToken cancellationToken = default) => GetStateAsync(id, cancellationToken);
+
+    /// <summary>MSG 7: the exchange's log (where a released message's marker is looked for), opened or created.</summary>
+    internal Task<TopicLog> LogOfAsync(ExchangeState state, CancellationToken cancellationToken = default) => ExchangeLogAsync(state, cancellationToken);
+
     // ---- Routing ----
 
     /// <summary>The exchange named <paramref name="name"/> with its current bindings; null when there is none.</summary>
@@ -432,12 +446,31 @@ internal sealed partial class ExchangeBroker(
     /// queue matches goes to the alternate exchange; if there is none or it cannot route the message either, the publish
     /// returns <see cref="ExchangeErrorCode.Unroutable"/> and nothing is stored. Nothing is dropped without an error.
     /// </summary>
+    /// <remarks>
+    /// MSG 7: a producer's headers may not use the broker's reserved prefixes. The message's TTL is stamped on the stored
+    /// message as its absolute expiry (now + TTL), and its lane as <c>__lane</c>; each pointer carries the lane (in a queue
+    /// with lanes) and the expiry the queue's topic stamps: the shorter of the message's and the queue's.
+    /// </remarks>
     public async Task<Result<Routed, ExchangeError>> PublishAsync(PublishToExchange command, CancellationToken cancellationToken = default)
+    {
+        if (ReservedHeaders.FirstForbidden(command.Message.Headers) is { } reserved)
+            return Fail(ExchangeErrorCode.ReservedHeader, ReservedHeaders.ForbiddenMessage(reserved));
+        return await PublishCoreAsync(command, null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Publishes as <see cref="PublishAsync"/>, for the broker itself: <paramref name="brokerHeaders"/> (a scheduled message's
+    /// release marker) are added to the stored message.
+    /// </summary>
+    internal async Task<Result<Routed, ExchangeError>> PublishCoreAsync(
+        PublishToExchange command, IReadOnlyList<RecordHeader>? brokerHeaders, CancellationToken cancellationToken = default)
     {
         await EnsureInitializedAsync(cancellationToken);
         var message = command.Message;
         if (message.Value is null)
             return Fail(ExchangeErrorCode.Empty, "A message needs a value.");
+        if (command.Ttl is { } ttl && TopicCommands.TtlProblem(ttl) is { } ttlProblem)
+            return Fail(ExchangeErrorCode.InvalidTtl, ttlProblem);
 
         var entry = await GetStateAsync(command.Exchange, cancellationToken);
         if (entry is null)
@@ -460,7 +493,18 @@ internal sealed partial class ExchangeBroker(
                 $"No queue matched the message published to {Describe(entry)} with routing key '{command.RoutingKey}', and {alternateText}. Nothing was stored.");
         }
 
-        var timestamp = message.Timestamp ?? time.GetUtcNow().ToUnixTimeMilliseconds();
+        var now = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var timestamp = message.Timestamp ?? now;
+        var stampHeaders = new List<RecordHeader>();
+        if (brokerHeaders is not null)
+            stampHeaders.AddRange(brokerHeaders);
+        long? messageExpiry = command.Ttl is { } messageTtl ? TimeToLive.ExpiresAt(now, TopicCommands.ToMs(messageTtl), null) : null;
+        if (messageExpiry is { } expires)
+            stampHeaders.Add(new RecordHeader(ReservedHeaders.ExpiresAt, ReservedHeaders.EncodeExpiry(expires)));
+        if (command.Lane is { } lane)
+            stampHeaders.Add(new RecordHeader(ReservedHeaders.Lane, ReservedHeaders.EncodeLane(lane)));
+        if (stampHeaders.Count > 0)
+            message = message with { Headers = ReservedHeaders.With(message.Headers, [.. stampHeaders]) };
         foreach (var target in targets)
         {
             var pointerBytes = PointerRecord.BatchSize(message.Key, timestamp);
@@ -488,7 +532,8 @@ internal sealed partial class ExchangeBroker(
             var routed = new List<RoutedQueue>(targets.Count);
             foreach (var target in targets)
             {
-                var result = await target.Topic.PublishAsync([PointerRecord.For(position, message.Key, timestamp)], CancellationToken.None, RecordBatch.PointerBatch);
+                var result = await target.Topic.PublishAsync(
+                    [Pointer(target, position, message, timestamp)], CancellationToken.None, RecordBatch.PointerBatch, PointerExpiry(message));
                 if (result.IsSuccess)
                     routed.Add(new RoutedQueue(target.Definition.Name, result.Value.Positions[0].PartitionId, result.Value.Positions[0].Offset));
                 else if (result.Error.Code != PublishErrorCode.TopicNotFound) // a queue deleted meanwhile needs no pointer
@@ -508,6 +553,26 @@ internal sealed partial class ExchangeBroker(
             handle.Delivery.Release();
         }
     }
+
+    /// <summary>
+    /// MSG 7: a message's pointer in a queue. In a queue with lanes it carries the message's lane (high or low; normal is
+    /// the default and is left out); a queue without lanes ignores the lane.
+    /// </summary>
+    private static AppendRecord Pointer(QueueState queue, ExchangePosition position, LogRecord message, long timestamp) =>
+        Pointer(queue, position, new AppendRecord(message.Key, message.Value, message.Timestamp, message.Headers), timestamp);
+
+    private static AppendRecord Pointer(QueueState queue, ExchangePosition position, AppendRecord message, long timestamp)
+    {
+        var lane = ReservedHeaders.LaneOf(message.Headers ?? []);
+        return queue.Lanes is not null && lane != PriorityLane.Normal
+            ? PointerRecord.For(position, message.Key, timestamp, [new RecordHeader(ReservedHeaders.Lane, ReservedHeaders.EncodeLane(lane))])
+            : PointerRecord.For(position, message.Key, timestamp);
+    }
+
+    /// <summary>MSG 7: a pointer expires at the queue's TTL from now, capped by the message's own expiry (the shorter wins).</summary>
+    private static ExpiryStamp PointerExpiry(AppendRecord message) => new(null, ReservedHeaders.ExpiryOf(message.Headers ?? []));
+
+    private static ExpiryStamp PointerExpiry(LogRecord message) => new(null, ReservedHeaders.ExpiryOf(message.Headers));
 
     private async Task RecoverIfInDoubtAsync(PartitionHandle handle)
     {

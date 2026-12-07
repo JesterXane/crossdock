@@ -64,6 +64,37 @@ public sealed class DeliveryRecoveryTests
     }
 
     [Fact]
+    public async Task A_rewritten_pointer_gets_its_lane_and_its_expiry_from_the_stored_message()
+    {
+        await using var host = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false });
+        await host.DeclareExchangeAsync("fan", ExchangeType.Fanout);
+        Assert.True((await host.ExchangeAsync(c => c.HandleAsync(new DeclareQueue("lanes", Config: TestConfigs.Small(), Lanes: Crossdock.Messaging.Groups.Priority.LaneWeights.Default)))).IsSuccess);
+        await host.BindQueueAsync("fan", "lanes", new BindingRule.Fanout());
+        await host.PublishOkAsync("fan", "rk", "complete");
+        var queue = host.Get<ExchangeBroker>().FindQueue("lanes")!.Definition;
+
+        // A stored message published with a lane and a TTL, whose pointer a crash never wrote.
+        var log = (await host.TopicAsync(ExchangeNames.ExchangeTopic("fan"))).Handles.Single();
+        var expiresAt = 1_900_000_000_000L;
+        var message = ExchangeTestKit.Message("interrupted", "key-1") with
+        {
+            Headers =
+            [
+                new RecordHeader(Crossdock.Messaging.Scheduling.ReservedHeaders.ExpiresAt, Crossdock.Messaging.Scheduling.ReservedHeaders.EncodeExpiry(expiresAt)),
+                new RecordHeader(Crossdock.Messaging.Scheduling.ReservedHeaders.Lane, [(byte)Crossdock.Messaging.Groups.Priority.PriorityLane.High]),
+            ],
+        };
+        Assert.True(log.Log!.Append(DeliveryBatch.Build(message, 1_700_000_000_000, "rk", [queue.Id])).IsSuccess);
+        await host.StopAsync();
+
+        await using var restarted = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, Reuse = host });
+        Assert.Equal(1, Assert.Single(restarted.Get<ExchangeBroker>().Recoveries).PointersRewritten);
+        var pointer = Crossdock.Messaging.Tests.Scheduling.SchedulingTestKit.Records(await restarted.TopicAsync(queue.TopicName))[^1];
+        Assert.Equal(Crossdock.Messaging.Groups.Priority.PriorityLane.High, Crossdock.Messaging.Scheduling.ReservedHeaders.LaneOf(pointer.Headers));
+        Assert.Equal(expiresAt, Crossdock.Messaging.Scheduling.ReservedHeaders.ExpiryOf(pointer.Headers));
+    }
+
+    [Fact]
     public async Task Recovery_works_without_a_checkpoint_and_a_second_start_changes_nothing()
     {
         var (host, queues) = await StartAsync();

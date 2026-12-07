@@ -34,10 +34,19 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
 
     public GroupCoordinator Coordinator => _host.Services.GetRequiredService<GroupCoordinator>();
 
-    public static async Task<BenchmarkBroker> StartAsync()
+    public IServiceProvider Services => _host.Services;
+
+    /// <summary>The broker's directory (database and logs).</summary>
+    public string Directory => _directory;
+
+    /// <summary>When true, disposing keeps the directory, so another broker can start on it (a restart).</summary>
+    public bool KeepFiles { get; set; }
+
+    /// <summary>Starts a broker on a new temporary directory, or on <paramref name="directory"/> (a restart).</summary>
+    public static async Task<BenchmarkBroker> StartAsync(string? directory = null)
     {
-        var directory = BenchmarkLogs.NewDirectory();
-        Directory.CreateDirectory(directory);
+        directory ??= BenchmarkLogs.NewDirectory();
+        System.IO.Directory.CreateDirectory(directory);
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = directory });
         builder.Logging.ClearProviders();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -117,6 +126,7 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
         await _host.StopAsync();
         _host.Dispose();
         SqliteConnection.ClearAllPools();
-        BenchmarkLogs.Delete(_directory);
+        if (!KeepFiles)
+            BenchmarkLogs.Delete(_directory);
     }
 }

@@ -21,7 +21,6 @@ internal sealed class ShadowCommands(
     GroupActionAudit actions, DeadLetterAudit deadLetters, PromotionStep promotion, IActorContext actor, IReplayProbe probe, TimeProvider time)
 {
     /// <summary>How often a promotion checks whether the live group's leases are done.</summary>
-    private static readonly TimeSpan DrainPoll = TimeSpan.FromMilliseconds(2);
 
     public async Task<Result<ShadowCreated, ShadowError>> HandleAsync(CreateShadow command, CancellationToken cancellationToken = default)
     {
@@ -39,7 +38,7 @@ internal sealed class ShadowCommands(
 
         // The start snapshots first (for a group id nothing else knows yet), then the rows in one transaction: a crash
         // between leaves offsets records no group reads.
-        var shadowId = Guid.CreateVersion7();
+        var shadowId = BrokerIds.New(time);
         var start = command.StartAt is { } at ? (RewindTo)new RewindTo.Time(at) : new RewindTo.Latest();
         var starts = new List<(GroupSubscriptionInfo Subscription, IReadOnlyList<RewindTarget> Positions)>();
         foreach (var subscription in live.Subscriptions)
@@ -170,8 +169,7 @@ internal sealed class ShadowCommands(
         if (coordinator.Find(liveId) is { } liveRuntime)
         {
             liveRuntime.BeginDrain();
-            while (liveRuntime.LeasedCount() > 0 && time.GetUtcNow() - started < timeout)
-                await Task.Delay(DrainPoll, cancellationToken);
+            await WaitForDrainAsync(liveRuntime, timeout, cancellationToken);
             var (count, writes) = liveRuntime.Close();
             revoked = count;
             await liveRuntime.WriteInOrderAsync(writes, cancellationToken);
@@ -184,7 +182,7 @@ internal sealed class ShadowCommands(
         await probe.ReachedAsync(IReplayProbe.PromotionDrained, cancellationToken);
 
         // The switch: one record batch.
-        var marker = new PromotionMarker(Guid.CreateVersion7(), who, time.GetUtcNow().ToUnixTimeMilliseconds(), shadowId, liveId, (long)timeout.TotalMilliseconds, revoked);
+        var marker = new PromotionMarker(BrokerIds.New(time), who, time.GetUtcNow().ToUnixTimeMilliseconds(), shadowId, liveId, (long)timeout.TotalMilliseconds, revoked);
         var batch = new List<OffsetWrite>();
         var copied = new HashSet<OffsetKey>();
         foreach (var key in offsets.KeysOf(liveId))
@@ -208,6 +206,22 @@ internal sealed class ShadowCommands(
     }
 
     /// <summary>The shadow's id and its live group's id, or why the name is not a shadow.</summary>
+    /// <summary>
+    /// Waits until the live group holds no lease or the drain timeout passes, whichever comes first. The timeout is a timer
+    /// on the broker's <see cref="TimeProvider"/>; the end of the leases is a signal from the group, so nothing polls.
+    /// </summary>
+    private async Task WaitForDrainAsync(GroupRuntime live, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var noLeases = live.WhenNoLeasesAsync();
+        if (noLeases.IsCompleted || timeout <= TimeSpan.Zero)
+            return;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var timedOut = Task.Delay(timeout, time, stop.Token);
+        await Task.WhenAny(noLeases, timedOut);
+        await stop.CancelAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
     private async Task<Result<(Guid Shadow, Guid Live), ShadowError>> ShadowAsync(string name, CancellationToken cancellationToken)
     {
         var shadowId = await db.ConsumerGroups.AsNoTracking().Where(g => g.Name == name).Select(g => (Guid?)g.Id).SingleOrDefaultAsync(cancellationToken);
