@@ -98,7 +98,7 @@ A `path` dependency to a folder outside the workspace (a vendored copy of a crat
 - **Design:** a small lexer and a token classifier, plus `#![forbid(unsafe_code)]` in every crate that has no `unsafe`.
 - **Why `forbid`:** the compiler then guarantees "no unsafe" for 38 of 39 crates; `forbid` cannot be lowered by a later `allow` ([lint levels](https://doc.rust-lang.org/rustc/lints/levels.html)).
 - **Rejected:** clippy's `undocumented_unsafe_blocks` alone: it is not run before cargo, and the approved rule also covers `# Safety` docs and the forbid requirement.
-- **Limits, known:** the scan is lexical. It requires the comment on the lines directly above the line holding `unsafe` (a blank line breaks it); a multi-line attribute between the comment and the item is not skipped; an `unsafe` produced by a macro expansion is not seen (the compiler's `forbid` still catches it in crates without unsafe).
+- **Limits, known:** the scan is lexical. It requires the comment on the lines directly above the line holding `unsafe` (a blank line breaks it); a multi-line attribute between the comment and the item ends the search, so that case fails (the safe direction); `unsafe` that exists only after macro expansion is not seen by the scan.
 
 #### Unknown `unsafe` forms fail
 
@@ -177,7 +177,7 @@ Add to the 2-minute version:
 3. **What if someone edits `Cargo.lock` only?** Any package with a `source`, or not a member, fails; and `--locked` fails if the lock disagrees with the manifests.
 4. **Why allow same-layer dependencies?** Real components share a layer (TLS uses crypto). Cargo rejects cycles, so equal ranks cannot form one.
 5. **How do you know the gates work?** `tests/gates.rs` breaks each rule in a scratch copy of the real workspace and asserts the exact finding (file, line, message); the gates demo shows the same in a recording.
-6. **What does the `unsafe` scan miss?** It is lexical: macro-generated `unsafe` and a comment separated by a multi-line attribute. `forbid(unsafe_code)` covers the first in crates without `unsafe`; Miri covers runtime soundness in the others.
+6. **What does the `unsafe` scan miss?** It reads source text, so `unsafe` that exists only after macro expansion is not seen. A comment separated from the item by a multi-line attribute is a false failure, not a miss. Miri, not the scan, is what checks that justified `unsafe` is actually sound.
 7. **Why is Miri nightly and not on every PR?** It needs a nightly toolchain and is far slower than native tests; the pinned date keeps it reproducible. Today no crate uses `unsafe`, so it has nothing to run.
 8. **Why a pinned `rustup-init` with a checksum instead of `sh.rustup.rs`?** The script always serves the latest installer, so it is not pinned; the archive URL plus SHA-256 is, like Gitleaks in `ci.yml`.
 9. **Why does Windows matter?** DB 2 and DB 3 will have Win32 and IOCP code paths; the Windows leg proves the workspace and tools work there (it already caught a CRLF bug in the test helper `Scratch::replace`).
