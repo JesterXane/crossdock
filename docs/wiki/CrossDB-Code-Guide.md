@@ -215,6 +215,6 @@ Add to the 2-minute version:
    target/policy/crossdb-policy check
    ```
    *Answer:* `FAIL [std-only] ...: [dependencies] serde is not allowed: it is the registry version "1.0", which Cargo would download from crates.io. Rule 12 ...`. Revert.
-5. **Unsafe without a reason.** In `crates/crossdb-prims/src/lib.rs`, remove the forbid line and add `pub fn first(v: &[u8]) -> u8 { unsafe { *v.as_ptr() } }`. *Answer:* `[unsafe] ...: an \`unsafe\` block has no \`// SAFETY:\` comment directly above it`. Add the comment above the line: the gate passes, and `cargo run -p crossdb-policy -- unsafe-crates` prints `crossdb-prims`.
+5. **Unsafe without a reason.** In `crates/crossdb-prims/src/lib.rs`, remove the forbid line and add `pub fn first(v: &[u8]) -> u8 { unsafe { *v.as_ptr() } }`. *Answer:* a `[unsafe]` finding saying the `unsafe` block has no `// SAFETY:` comment directly above it. Add the comment above the line: the gate passes, and `cargo run -p crossdb-policy -- unsafe-crates` prints `crossdb-prims`.
 6. **Watch a test fail.** Change `vec!["crossdb-prims".to_string()]` in `demos/crossdb-gates-demo/tests/demo.rs` to another name and run `cargo test -p crossdb-gates-demo`. *Answer:* `the_justified_block_is_listed_for_miri` fails. Revert.
 7. **See the report.** `cargo run -p crossdb-testreport -- run -- cargo test --workspace`. *Answer:* the output streams, then a Markdown table with one row per test binary that has tests.
