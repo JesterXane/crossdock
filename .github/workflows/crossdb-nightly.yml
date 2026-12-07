@@ -1,6 +1,7 @@
 # CrossDB nightly: Miri (rule 15). Miri is the Rust project's interpreter for detecting undefined behaviour; it
 # runs on a pinned nightly toolchain (https://github.com/rust-lang/miri). It tests the crates whose sources use
-# `unsafe`, as listed by `crossdb-policy unsafe-crates`; when there are none, the run says so and passes.
+# `unsafe`, as listed by `crossdb-policy unsafe-crates`; when there are none, the run says so and passes. Tests that
+# call the OS are marked `#[cfg(not(miri))]` or `#[cfg_attr(miri, ignore)]`: Miri cannot call foreign functions.
 #
 # Runs every night, on demand, and on any push that changes this file or the policy tool (scheduled and manual
 # runs only start from main, so the push trigger validates changes on their branch). Not a required check.
@@ -78,4 +79,7 @@ jobs:
           cargo "+$MIRI_TOOLCHAIN" miri setup
           started=$(date +%s)
           cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
+          # Miri reports SSE4.2 only when the code is compiled with it, so a second run covers the hardware CRC32C
+          # path (crossdb-prims) and every other target-feature-gated path.
+          RUSTFLAGS="-C target-feature=+sse4.2" cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
           echo "Miri (\`$MIRI_TOOLCHAIN\`) passed for: $CRATES in $(( $(date +%s) - started )) s." | tee -a "$GITHUB_STEP_SUMMARY"
