@@ -2,20 +2,37 @@ using Crossdock.Contracts;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Exchanges.StoreOnce;
+using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
+using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Extensions.Logging;
 
 namespace Crossdock.Messaging.Groups;
 
-/// <summary>A topic a running group reads: its open log, and the queue's name when it is a queue's topic.</summary>
-internal sealed record SubscribedTopic(TopicLog Topic, string? Queue);
+/// <summary>A topic a running group reads: its open log, the queue's name when it is a queue's topic, and its retry policy.</summary>
+internal sealed record SubscribedTopic(TopicLog Topic, string? Queue, RetryPolicy Retry);
+
+/// <summary>Why a message failed an attempt.</summary>
+internal enum FailureKind
+{
+    /// <summary>The member nacked it.</summary>
+    Nack,
+
+    /// <summary>Its lease expired (visibility timeout) before it was acked.</summary>
+    VisibilityTimeout,
+}
+
+/// <summary>What a group runtime needs from the module.</summary>
+internal sealed record GroupServices(
+    OffsetsStore Offsets, ExchangeBroker Exchanges, IRetryJitter Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time);
 
 /// <summary>
 /// One consumer group as it runs in this process: its live members, which member owns which partition, and every
-/// partition's delivery state (read-ahead buffer by key, leased messages, acks). Built when the first member joins and
-/// rebuilt after a restart from <c>__consumer_offsets</c>; nothing here is stored except the acks.
+/// partition's delivery state (read-ahead buffer by key, leased messages, acks, retries and parked keys). Built when the group
+/// is first used and rebuilt after a restart from <c>__consumer_offsets</c>; nothing here is stored except the acks, the
+/// failed attempts, the parked keys and the redrive state.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,12 +48,22 @@ internal sealed record SubscribedTopic(TopicLog Topic, string? Queue);
 /// queue, so it is delivered again, before the key's later messages.
 /// </para>
 /// <para>
+/// <b>Retries (MSG 5).</b> A nack and a lease that expires are failed attempts, saved in the snapshot; a member that leaves,
+/// dies or is replaced is not the message's fault and does not count. After a failed attempt the message waits, at the head
+/// of its key's queue, a random time from 0 to the subscription's backoff (full jitter), or exactly the delay a nack gives.
+/// After the policy's most attempts it is given up on: it goes to the subscription's dead-letter queue and its key is parked.
+/// The key's later messages are held (left unacked in the log, not buffered), in order, while every other key keeps flowing,
+/// until a redrive of the letter is processed or an operator releases the key. A keyless record holds nothing, so it is
+/// dead-lettered without a park.
+/// </para>
+/// <para>
 /// <b>Assignment: cooperative sticky, aware of lineage</b> (like Kafka KIP-429). Members keep their partitions across a
 /// rebalance. A partition that must move is revoked: its owner gets no new messages from it, and it moves once the owner's
 /// leased messages from it are acked, nacked or expired. Only moved partitions pause. A partition is assigned only once every
-/// parent (split or merge) is finished, that is fully acked up to its seal; the children of a split go to the member that held
-/// the parent, the child of a merge to the holder of its left parent (lower hash range). Per-key order therefore holds across splits, merges and
-/// rebalances.
+/// parent (split or merge) is finished, that is fully acked up to its seal, or drained: acked up to its seal except the held
+/// messages of its parked keys. A drained parent's parks are carried over to the child each key hashes to, so the key's
+/// messages there wait until it is done in the parent; the parent's held messages run first, then the child's. Per-key order
+/// therefore holds across splits, merges, rebalances and parks.
 /// </para>
 /// </remarks>
 internal sealed partial class GroupRuntime
@@ -48,9 +75,7 @@ internal sealed partial class GroupRuntime
     private const int KeptHandoffs = 1000;
 
     private readonly Lock _lock = new();
-    private readonly OffsetsStore _offsets;
-    private readonly ExchangeBroker _exchanges;
-    private readonly TimeProvider _time;
+    private readonly GroupServices _services;
     private readonly ILogger _logger;
     private readonly Dictionary<Guid, SubscribedTopic> _topics = [];
     private readonly Dictionary<Guid, TopicLayout> _seenLayouts = [];
@@ -62,17 +87,14 @@ internal sealed partial class GroupRuntime
     private long _nextDeliveryId;
     private long _memberSeq;
     private long _redeliveries;
+    private long _failedAttempts;
 
-    public GroupRuntime(
-        Guid id, string name, ConsumerGroupSettings settings, IEnumerable<SubscribedTopic> topics, OffsetsStore offsets, ExchangeBroker exchanges,
-        TimeProvider time, ILogger logger)
+    public GroupRuntime(Guid id, string name, ConsumerGroupSettings settings, IEnumerable<SubscribedTopic> topics, GroupServices services, ILogger logger)
     {
         Id = id;
         Name = name;
         _settings = settings;
-        _offsets = offsets;
-        _exchanges = exchanges;
-        _time = time;
+        _services = services;
         _logger = logger;
         foreach (var topic in topics)
             _topics[topic.Topic.Id] = topic;
@@ -81,6 +103,10 @@ internal sealed partial class GroupRuntime
     public Guid Id { get; }
 
     public string Name { get; }
+
+    private OffsetsStore Offsets => _services.Offsets;
+
+    private TimeProvider Time => _services.Time;
 
     public ConsumerGroupSettings Settings
     {
@@ -122,6 +148,9 @@ internal sealed partial class GroupRuntime
     /// <summary>How many times a leased message went back to its key's queue (lease expired, nack, member gone).</summary>
     public long Redeliveries => Interlocked.Read(ref _redeliveries);
 
+    /// <summary>How many failed attempts (nacks and expired leases) the group has seen.</summary>
+    public long FailedAttempts => Interlocked.Read(ref _failedAttempts);
+
     // ---- Membership ----
 
     /// <summary>
@@ -140,7 +169,7 @@ internal sealed partial class GroupRuntime
                 foreach (var partition in _partitions.Values)
                 {
                     foreach (var flight in partition.InFlight.Values.Where(f => f.Member == old).ToList())
-                        Requeue(partition, flight, 0, now);
+                        Release(partition, flight, now);
                     if (partition.Owner == old.Id)
                         partition.Owner = member.Id;
                     if (partition.Incoming == old.Id)
@@ -211,7 +240,10 @@ internal sealed partial class GroupRuntime
 
             foreach (var partition in owned)
             {
-                Fill(partition);
+                if (partition.Redrive is null)
+                    Fill(partition);
+                else
+                    FillRedrive(partition);
                 PromoteDelayed(partition, now);
             }
 
@@ -239,11 +271,28 @@ internal sealed partial class GroupRuntime
 
     /// <summary>
     /// Acks the deliveries (all or none: a stale one fails the call and changes nothing), then appends the affected partitions'
-    /// snapshots to <c>__consumer_offsets</c>; returns once they are appended.
+    /// snapshots to <c>__consumer_offsets</c>; returns once they are appended. A redriven letter's completion is audited
+    /// first (once per letter), then its DLQ state, then the source partition whose parked key it resumes.
     /// </summary>
     public async Task<Result<int, ConsumerError>> AckAsync(string memberId, IReadOnlyList<GroupDelivery> deliveries, CancellationToken cancellationToken = default)
     {
-        List<(OffsetKey Key, OffsetSnapshot Snapshot, long Version)> writes;
+        if (deliveries.Any(d => d.Redrive is not null))
+        {
+            lock (_lock)
+            {
+                if (!_members.TryGetValue(memberId, out var member))
+                    return Gone<int>(memberId);
+                foreach (var delivery in deliveries)
+                {
+                    if (Leased(member, delivery) is null)
+                        return Stale<int>(delivery);
+                }
+            }
+
+            await _services.Audit.RedrivesCompletedAsync(Id, [.. deliveries.Select(d => d.Redrive).OfType<RedriveDelivery>()], cancellationToken);
+        }
+
+        List<Write> writes;
         lock (_lock)
         {
             if (!_members.TryGetValue(memberId, out var member))
@@ -267,6 +316,14 @@ internal sealed partial class GroupRuntime
                 member.InFlightCount--;
                 flight.Key.Current = null;
                 partition.Acks.Ack(flight.Record.Offset);
+                partition.Retries.Remove(flight.Record.Offset);
+                if (partition.Redrive is { } redrive && flight.Letter is { } letter)
+                {
+                    redrive.Resolve(flight.Record.Offset);
+                    if (ResumeParkedOn(redrive.SourceTopicId, letter.Headers.SourcePartitionId, flight.Record.Key, letter.Headers.Id) is { } source)
+                        touched.Add(source);
+                }
+
                 MakeReady(partition, flight.Key, front: false);
                 Forget(partition, flight.Key);
                 touched.Add(partition);
@@ -280,18 +337,26 @@ internal sealed partial class GroupRuntime
 
             if (finished)
                 Rebalance(balance: false, now, "a sealed partition was fully acked");
-            writes = [.. touched.Select(p => (new OffsetKey(Id, p.Id), p.Acks.Snapshot(_time.GetUtcNow().ToUnixTimeMilliseconds()), ++p.Version))];
+            writes = [.. touched.OrderBy(p => p.Redrive is null ? 1 : 0).Select(Snapshot)];
         }
 
-        await Task.WhenAll(writes.Select(w => _offsets.WriteAsync(w.Key, w.Snapshot, w.Version, cancellationToken)));
+        await WriteInOrderAsync(writes, cancellationToken);
         return Result<int, ConsumerError>.Success(deliveries.Count);
     }
 
-    /// <summary>Gives a delivery back: it is delivered again now, or after <paramref name="delay"/>, before its key's later messages.</summary>
-    public Result<GroupDelivery, ConsumerError> Nack(string memberId, GroupDelivery delivery, TimeSpan delay)
+    /// <summary>
+    /// Gives a delivery back as a failed attempt, saved before this returns. It is delivered again, before its key's later
+    /// messages, after <paramref name="delay"/> when one is given, or else after the subscription's backoff. At the policy's
+    /// most attempts it is given up on: it is in the dead-letter queue, with <paramref name="reason"/>, when this returns, and
+    /// its key is parked.
+    /// </summary>
+    public async Task<Result<GroupDelivery, ConsumerError>> NackAsync(
+        string memberId, GroupDelivery delivery, TimeSpan? delay, string? reason = null, CancellationToken cancellationToken = default)
     {
         if (delay < TimeSpan.Zero)
             return Result<GroupDelivery, ConsumerError>.Failure(new ConsumerError(ConsumerErrorCode.InvalidDuration, "A nack delay cannot be negative."));
+        Write write;
+        bool gaveUp;
         lock (_lock)
         {
             if (!_members.TryGetValue(memberId, out var member))
@@ -301,10 +366,15 @@ internal sealed partial class GroupRuntime
             if (Leased(member, delivery) is not { } leased)
                 return Stale<GroupDelivery>(delivery);
             var (partition, flight) = leased;
-            Requeue(partition, flight, now + (long)delay.TotalMilliseconds, now);
+            gaveUp = Fail(partition, flight, FailureKind.Nack, reason, delay is { } d ? (long)d.TotalMilliseconds : null, now);
             CheckHandoff(partition, now);
-            return Result<GroupDelivery, ConsumerError>.Success(delivery);
+            write = Snapshot(partition);
         }
+
+        await WriteInOrderAsync([write], cancellationToken);
+        if (gaveUp)
+            await PumpDeadLettersAsync(cancellationToken);
+        return Result<GroupDelivery, ConsumerError>.Success(delivery);
     }
 
     /// <summary>Extends a delivery's lease to <paramref name="extension"/> from now; returns the new expiry.</summary>
@@ -351,11 +421,34 @@ internal sealed partial class GroupRuntime
 
     // ---- Maintenance ----
 
-    /// <summary>Declares members dead after the session timeout, expires leases, and follows splits, merges and drained parents.</summary>
+    /// <summary>Builds the partition states (with their saved retries and parks) before the first member joins.</summary>
+    public void Initialize()
+    {
+        lock (_lock)
+            RefreshTopology();
+    }
+
+    /// <summary>Declares members dead after the session timeout, expires leases, and follows splits, merges, drained parents and parks.</summary>
     public void Tick()
     {
         lock (_lock)
             Maintain(NowMs());
+    }
+
+    /// <summary>The snapshots changed since they were last written (failed attempts, carried-over parks), to append now.</summary>
+    public IReadOnlyList<Write> DirtyWrites()
+    {
+        lock (_lock)
+            return [.. _partitions.Values.Where(p => p.Dirty).OrderBy(p => p.Redrive is null ? 1 : 0).Select(Snapshot)];
+    }
+
+    /// <summary>Appends snapshots: dead-letter queue states first, then source partitions (the order recovery relies on).</summary>
+    public async Task WriteInOrderAsync(IReadOnlyList<Write> writes, CancellationToken cancellationToken = default)
+    {
+        var redrive = writes.Where(w => w.Key.Type == OffsetRecord.RedriveStateType).ToList();
+        if (redrive.Count > 0)
+            await Task.WhenAll(redrive.Select(w => Offsets.WriteAsync(w.Key, w.Snapshot, w.Version, cancellationToken)));
+        await Task.WhenAll(writes.Where(w => w.Key.Type != OffsetRecord.RedriveStateType).Select(w => Offsets.WriteAsync(w.Key, w.Snapshot, w.Version, cancellationToken)));
     }
 
     /// <summary>The partitions whose data retention deleted and that this group finished: their offsets records can go.</summary>
@@ -363,7 +456,7 @@ internal sealed partial class GroupRuntime
     {
         lock (_lock)
         {
-            return [.. _partitions.Values.Where(p => p.Finished && p.Topic.Topic.Handle(p.Id)?.Log is null && _offsets.Get(new OffsetKey(Id, p.Id)) is not null)
+            return [.. _partitions.Values.Where(p => p.Redrive is null && p.Finished && p.Topic.Topic.Handle(p.Id)?.Log is null && Offsets.Get(new OffsetKey(Id, p.Id)) is not null)
                 .Select(p => p.Id)];
         }
     }
@@ -374,7 +467,10 @@ internal sealed partial class GroupRuntime
             _settings = settings;
     }
 
-    /// <summary>Replaces the subscribed topics: partitions of topics no longer read are dropped, new ones are assigned.</summary>
+    /// <summary>
+    /// Replaces the subscribed topics: partitions of topics no longer read are dropped (their progress stays saved), new
+    /// ones are assigned. Dead-letter queues stay: their letters can still be listed and discarded.
+    /// </summary>
     public void UpdateSubscriptions(IReadOnlyList<SubscribedTopic> topics)
     {
         lock (_lock)
@@ -384,7 +480,7 @@ internal sealed partial class GroupRuntime
             {
                 _topics.Remove(gone);
                 _seenLayouts.Remove(gone);
-                foreach (var partition in _partitions.Values.Where(p => p.Topic.Topic.Id == gone).ToList())
+                foreach (var partition in _partitions.Values.Where(p => p.Redrive is null && p.Topic.Topic.Id == gone).ToList())
                 {
                     foreach (var flight in partition.InFlight.Values)
                         flight.Member.InFlightCount--;
@@ -394,6 +490,21 @@ internal sealed partial class GroupRuntime
 
             foreach (var topic in topics)
                 _topics[topic.Topic.Id] = topic;
+            foreach (var partition in _partitions.Values)
+            {
+                if (partition.Redrive is { } redrive)
+                {
+                    redrive.Source = _topics.GetValueOrDefault(redrive.SourceTopicId);
+                    partition.Topic = redrive.Source ?? partition.Topic;
+                    if (redrive.Source is null)
+                        UnassignRedrive(partition);
+                }
+                else
+                {
+                    partition.Topic = _topics[partition.Topic.Topic.Id]; // a changed retry policy applies to the next failure
+                }
+            }
+
             Rebalance(balance: true, NowMs(), "subscriptions changed");
         }
     }
@@ -419,16 +530,19 @@ internal sealed partial class GroupRuntime
             if (expired is null)
                 continue;
             foreach (var flight in expired)
-                Requeue(partition, flight, 0, now);
+                Fail(partition, flight, FailureKind.VisibilityTimeout, null, null, now);
             CheckHandoff(partition, now);
         }
 
+        MaintainParks();
+
         var topologyChanged = _topics.Values.Any(t => !_seenLayouts.TryGetValue(t.Topic.Id, out var seen) || !ReferenceEquals(seen, t.Topic.Layout));
         var finished = _partitions.Values.Any(p => !p.Finished && IsFinished(p));
+        var assignable = _members.Count > 0 && _partitions.Values.Any(p => p.Owner is null && !p.Finished && IsAssignable(p));
         if (dead.Count > 0)
             Rebalance(balance: true, now, "members declared dead");
-        else if (topologyChanged || finished)
-            Rebalance(balance: false, now, topologyChanged ? "the partitions changed (split or merge)" : "a sealed partition was fully acked");
+        else if (topologyChanged || finished || assignable)
+            Rebalance(balance: false, now, topologyChanged ? "the partitions changed (split or merge)" : finished ? "a sealed partition was fully acked" : "a partition can be assigned");
     }
 
     // ---- Assignment ----
@@ -453,8 +567,11 @@ internal sealed partial class GroupRuntime
                 continue;
             }
 
-            if (ParentsFinished(partition))
+            if (IsAssignable(partition))
+            {
+                CarryParksOver(partition);
                 eligible.Add(partition);
+            }
         }
 
         var alive = _members.Values.OrderBy(m => m.Seq).ToList();
@@ -512,7 +629,11 @@ internal sealed partial class GroupRuntime
         }
     }
 
-    /// <summary>Creates the state of every partition of the subscribed topics and records the layouts seen.</summary>
+    /// <summary>A partition that can have an owner: every parent finished or drained; a DLQ partition only while its source is read.</summary>
+    private bool IsAssignable(PartitionState partition) =>
+        partition.Redrive is { } redrive ? redrive.Source is not null : !IsFinished(partition) && ParentsFinished(partition);
+
+    /// <summary>Creates the state of every partition of the subscribed topics (with its saved progress) and records the layouts seen.</summary>
     private void RefreshTopology()
     {
         foreach (var topic in _topics.Values)
@@ -528,11 +649,14 @@ internal sealed partial class GroupRuntime
                 }
 
                 var log = topic.Topic.Handle(info.Id)?.Log;
-                var snapshot = _offsets.Get(new OffsetKey(Id, info.Id));
+                var snapshot = Offsets.Get(new OffsetKey(Id, info.Id));
                 var acks = snapshot is null ? new AckState(0) : new AckState(snapshot);
                 var start = LogStart(log);
                 acks.AdvanceTo(start);
-                _partitions[info.Id] = new PartitionState(info, topic, acks, acks.Committed);
+                var partition = new PartitionState(info, topic, acks, acks.Committed);
+                if (snapshot is not null)
+                    Restore(partition, snapshot);
+                _partitions[info.Id] = partition;
             }
         }
     }
@@ -551,7 +675,7 @@ internal sealed partial class GroupRuntime
 
     private bool IsFinished(PartitionState partition)
     {
-        if (partition.Info.Seal is not { } seal)
+        if (partition.Redrive is not null || partition.Info.Seal is not { } seal)
             return false;
         var log = partition.Topic.Topic.Handle(partition.Id)?.Log;
         return log is null || partition.Acks.Committed >= seal.EndOffset || LogStart(log) >= seal.EndOffset;
@@ -561,7 +685,7 @@ internal sealed partial class GroupRuntime
     {
         foreach (var parentId in partition.Info.Parents)
         {
-            if (_partitions.TryGetValue(parentId, out var parent) && !(parent.Finished || IsFinished(parent)))
+            if (_partitions.TryGetValue(parentId, out var parent) && !(parent.Finished || IsFinished(parent) || IsDrained(parent)))
                 return false;
         }
 
@@ -615,7 +739,7 @@ internal sealed partial class GroupRuntime
         foreach (var partition in _partitions.Values)
         {
             foreach (var flight in partition.InFlight.Values.Where(f => f.Member == member).ToList())
-                Requeue(partition, flight, 0, now);
+                Release(partition, flight, now);
             if (partition.Owner == member.Id)
             {
                 if (partition.Incoming is { } incoming)
@@ -638,7 +762,10 @@ internal sealed partial class GroupRuntime
 
     // ---- Buffers and leases ----
 
-    /// <summary>Reads the partition's log into the key queues, up to the read-ahead limit; acked offsets and gaps are skipped.</summary>
+    /// <summary>
+    /// Reads the partition's log into the key queues, up to the read-ahead limit; acked offsets and gaps are skipped, and so
+    /// are the held messages of parked keys (left unacked in the log until the key resumes).
+    /// </summary>
     private void Fill(PartitionState partition)
     {
         var log = partition.Topic.Topic.Handle(partition.Id)?.Log;
@@ -680,6 +807,8 @@ internal sealed partial class GroupRuntime
                         continue;
                     }
 
+                    if (IsHeld(partition, record))
+                        continue;
                     Enqueue(partition, record);
                 }
 
@@ -710,7 +839,7 @@ internal sealed partial class GroupRuntime
             partition.Keys[key] = queue;
         }
 
-        queue.Messages.AddLast(new Pending(record, 0));
+        queue.Messages.AddLast(new Pending(record, partition.Retries.GetValueOrDefault(record.Offset)));
         partition.Buffered++;
         MakeReady(partition, queue, front: false);
     }
@@ -725,10 +854,23 @@ internal sealed partial class GroupRuntime
         queue.Current = flight;
         member.InFlightCount++;
 
+        if (partition.Redrive is { } redrive)
+        {
+            var letter = DeadLetterFormat.Decode(pending.Record);
+            flight.Letter = letter;
+            var source = redrive.Source!;
+            return new GroupDelivery(
+                flight.DeliveryId, source.Topic.Name, source.Queue, partition.Id, pending.Record.Offset, flight.Attempt, letter.Original,
+                source.Queue is null ? null : letter.Headers.RoutingKey ?? "", DateTimeOffset.FromUnixTimeMilliseconds(flight.LeaseExpiresMs))
+            {
+                Redrive = new RedriveDelivery(redrive.SourceTopicId, letter.Headers.Id, letter.Headers.SourcePartitionId, letter.Headers.SourceOffset, redrive.ActionOf(pending.Record.Offset)),
+            };
+        }
+
         var message = pending.Record;
         string? routingKey = null;
         if (partition.Topic.Queue is not null && message.IsPointer && message.Value is { } pointer)
-            (message, routingKey) = _exchanges.Resolve(PointerRecord.Decode(pointer));
+            (message, routingKey) = _services.Exchanges.Resolve(PointerRecord.Decode(pointer));
         else if (partition.Topic.Queue is not null)
             routingKey = "";
 
@@ -737,14 +879,41 @@ internal sealed partial class GroupRuntime
             DateTimeOffset.FromUnixTimeMilliseconds(flight.LeaseExpiresMs));
     }
 
-    /// <summary>Puts a leased message back at the head of its key's queue, ready at <paramref name="notBeforeMs"/>.</summary>
-    private void Requeue(PartitionState partition, InFlight flight, long notBeforeMs, long now)
+    /// <summary>
+    /// A failed attempt (a nack or an expired lease), counted and saved with the next snapshot. Under the policy's most
+    /// attempts, the message goes back to the head of its key's queue and waits <paramref name="delayMs"/> (a nack's own
+    /// delay) or a random time up to the backoff; at the most attempts it is given up on. Returns true when it was.
+    /// </summary>
+    private bool Fail(PartitionState partition, InFlight flight, FailureKind kind, string? detail, long? delayMs, long now)
+    {
+        Interlocked.Increment(ref _failedAttempts);
+        var failed = flight.Attempt;
+        var policy = partition.Topic.Retry;
+        partition.Dirty = true;
+        if (failed >= policy.MaxAttempts)
+        {
+            GiveUp(partition, flight, new StoredCause(kind, failed, now, Truncate(detail)));
+            return true;
+        }
+
+        partition.Retries[flight.Record.Offset] = failed;
+        var wait = delayMs ?? RetryBackoff.WaitMs(policy, failed, _services.Jitter);
+        LogRetry(_logger, Name, partition.Id, flight.Record.Offset, failed, policy.MaxAttempts, kind, wait);
+        Requeue(partition, flight, failed, now + wait, now);
+        return false;
+    }
+
+    /// <summary>A leased message whose member left, died or was replaced: delivered again at once; the attempt does not count.</summary>
+    private void Release(PartitionState partition, InFlight flight, long now) => Requeue(partition, flight, flight.Attempt - 1, 0, now);
+
+    /// <summary>Puts a leased message back at the head of its key's queue with <paramref name="failed"/> failed attempts, ready at <paramref name="notBeforeMs"/>.</summary>
+    private void Requeue(PartitionState partition, InFlight flight, int failed, long notBeforeMs, long now)
     {
         partition.InFlight.Remove(flight.Record.Offset);
         flight.Member.InFlightCount--;
         var queue = flight.Key;
         queue.Current = null;
-        queue.Messages.AddFirst(new Pending(flight.Record, flight.Attempt));
+        queue.Messages.AddFirst(new Pending(flight.Record, failed));
         partition.Buffered++;
         Interlocked.Increment(ref _redeliveries);
         if (queue.Key is not null && !partition.Keys.ContainsKey(queue.Key))
@@ -775,7 +944,7 @@ internal sealed partial class GroupRuntime
     {
         if (partition.Delayed.Count == 0)
             return;
-        foreach (var queue in partition.Delayed.Where(q => q.NotBeforeMs <= now).ToList())
+        foreach (var queue in partition.Delayed.Where(q => q.NotBeforeMs <= now).OrderBy(q => q.NotBeforeMs).ToList())
         {
             partition.Delayed.Remove(queue);
             queue.IsDelayed = false;
@@ -797,7 +966,7 @@ internal sealed partial class GroupRuntime
             ? (partition, flight)
             : null;
 
-    private long NowMs() => _time.GetUtcNow().ToUnixTimeMilliseconds();
+    private long NowMs() => Time.GetUtcNow().ToUnixTimeMilliseconds();
 
     private static Result<T, ConsumerError> Gone<T>(string memberId) where T : notnull =>
         Result<T, ConsumerError>.Failure(new ConsumerError(ConsumerErrorCode.MemberGone, $"Member {memberId} left the group, was declared dead or was replaced."));
@@ -808,6 +977,9 @@ internal sealed partial class GroupRuntime
             $"Delivery {delivery.DeliveryId} (partition {delivery.PartitionId}, offset {delivery.Offset}) is not leased to this member any more."));
 
     // ---- State ----
+
+    /// <summary>A snapshot to append for a partition, with its version.</summary>
+    internal readonly record struct Write(OffsetKey Key, OffsetSnapshot Snapshot, long Version);
 
     private sealed class MemberState(string id, string? instanceId, long seq, long now)
     {
@@ -824,7 +996,7 @@ internal sealed partial class GroupRuntime
     {
         public Guid Id { get; } = info.Id;
         public PartitionInfo Info { get; set; } = info;
-        public SubscribedTopic Topic => topic;
+        public SubscribedTopic Topic { get; set; } = topic;
         public AckState Acks => acks;
         public long Fetch { get; set; } = fetch;
         public Dictionary<byte[], KeyQueue> Keys { get; } = new(ByteKeyComparer.Instance);
@@ -838,6 +1010,26 @@ internal sealed partial class GroupRuntime
         public string? LastOwner { get; set; }
         public long Version { get; set; }
         public bool Finished { get; set; }
+
+        /// <summary>The failed attempts of unacked messages (saved).</summary>
+        public Dictionary<long, int> Retries { get; } = [];
+
+        /// <summary>The parked keys, own and carried over (saved).</summary>
+        public Dictionary<byte[], Park> Parks { get; } = new(ByteKeyComparer.Instance);
+
+        /// <summary>Keyless records given up on whose dead-letter append is not confirmed yet (saved).</summary>
+        public List<Park> KeylessPending { get; } = [];
+
+        /// <summary>How many held messages of parked keys were skipped while reading (not saved: counted again while reading).</summary>
+        public int Held { get; set; }
+
+        /// <summary>True when the state changed since the last snapshot write.</summary>
+        public bool Dirty { get; set; }
+
+        /// <summary>Set for the partition of a dead-letter queue; null for a source partition.</summary>
+        public RedriveState? Redrive { get; init; }
+
+        public byte RecordType => Redrive is null ? OffsetRecord.PartitionStateType : OffsetRecord.RedriveStateType;
     }
 
     private sealed class KeyQueue(byte[]? key)
@@ -860,6 +1052,9 @@ internal sealed partial class GroupRuntime
         public LogRecord Record => record;
         public int Attempt => attempt;
         public long LeaseExpiresMs { get; set; } = leaseExpiresMs;
+
+        /// <summary>The dead letter, when this is a redriven delivery from a DLQ partition.</summary>
+        public DecodedDeadLetter? Letter { get; set; }
     }
 
     private sealed class ByteKeyComparer : IEqualityComparer<byte[]>
@@ -890,6 +1085,9 @@ internal sealed partial class GroupRuntime
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: partition {PartitionId} revoked from {From} for {To} ({Reason}); it pauses until {From}'s leased messages from it are done.")]
     private static partial void LogRevoked(ILogger logger, string group, Guid partitionId, string from, string to, string reason);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Group {Group}: partition {PartitionId} offset {Offset} failed attempt {Failed} of {Max} ({Kind}); delivered again in {WaitMs} ms.")]
+    private static partial void LogRetry(ILogger logger, string group, Guid partitionId, long offset, int failed, int max, FailureKind kind, long waitMs);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Group {Group}: sealed partition {PartitionId} is fully acked (committed offset {Committed}); its children can be assigned.")]
     private static partial void LogFinished(ILogger logger, string group, Guid partitionId, long committed);

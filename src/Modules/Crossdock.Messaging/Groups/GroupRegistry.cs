@@ -1,5 +1,6 @@
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
+using Crossdock.Messaging.Groups.Retries;
 using Microsoft.EntityFrameworkCore;
 
 namespace Crossdock.Messaging.Groups;
@@ -37,11 +38,15 @@ internal sealed class GroupRegistry(MessagingDbContext db)
             .ToListAsync(cancellationToken);
         var topicIds = subscriptions.Select(s => s.TopicId).ToList();
         var queues = new Dictionary<Guid, string>();
+        var policies = new Dictionary<Guid, RetryPolicy>();
         foreach (var topicId in topicIds)
         {
             var queue = await db.Queues.AsNoTracking().Where(q => q.TopicId == topicId).Select(q => q.Name).SingleOrDefaultAsync(cancellationToken);
             if (queue is not null)
                 queues[topicId] = queue;
+            var policy = await db.SubscriptionRetryPolicies.AsNoTracking().Where(p => p.GroupId == row.Id && p.TopicId == topicId).SingleOrDefaultAsync(cancellationToken);
+            if (policy is not null)
+                policies[topicId] = RetryPolicyRows.ToPolicy(policy);
         }
 
         var statics = await db.GroupStaticMembers.AsNoTracking().Where(m => m.GroupId == row.Id).Select(m => m.InstanceId).ToListAsync(cancellationToken);
@@ -50,7 +55,10 @@ internal sealed class GroupRegistry(MessagingDbContext db)
             row.Name,
             row.CreatedAt,
             GroupSettingsRows.ToSettings(settings),
-            [.. subscriptions.OrderBy(s => s.Name, StringComparer.Ordinal).Select(s => new GroupSubscriptionInfo(s.TopicId, s.Name, queues.GetValueOrDefault(s.TopicId)))],
+            [.. subscriptions.OrderBy(s => s.Name, StringComparer.Ordinal).Select(s => new GroupSubscriptionInfo(s.TopicId, s.Name, queues.GetValueOrDefault(s.TopicId))
+            {
+                Retry = policies.GetValueOrDefault(s.TopicId) ?? RetryPolicy.Default,
+            })],
             [.. statics.Order(StringComparer.Ordinal)]);
     }
 }
@@ -71,5 +79,27 @@ internal static class GroupSettingsRows
         SessionTimeoutMs = row.SessionTimeoutMs,
         VisibilityTimeoutMs = row.VisibilityTimeoutMs,
         MaxKeysInFlight = row.MaxKeysInFlight,
+    };
+}
+
+/// <summary>Maps <see cref="RetryPolicy"/> to and from its row.</summary>
+internal static class RetryPolicyRows
+{
+    public static SubscriptionRetryPolicy From(Guid groupId, Guid topicId, RetryPolicy policy) => new()
+    {
+        GroupId = groupId,
+        TopicId = topicId,
+        MaxAttempts = policy.MaxAttempts,
+        InitialBackoffMs = policy.InitialBackoffMs,
+        BackoffMultiplier = policy.BackoffMultiplier,
+        MaxBackoffMs = policy.MaxBackoffMs,
+    };
+
+    public static RetryPolicy ToPolicy(SubscriptionRetryPolicy row) => new()
+    {
+        MaxAttempts = row.MaxAttempts,
+        InitialBackoffMs = row.InitialBackoffMs,
+        BackoffMultiplier = row.BackoffMultiplier,
+        MaxBackoffMs = row.MaxBackoffMs,
     };
 }

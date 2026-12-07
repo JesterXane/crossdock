@@ -239,6 +239,7 @@ internal sealed class TopicCommands(MessagingDbContext db, MessageBroker broker,
         var partitions = await db.Partitions.Where(p => p.TopicId == id).ToListAsync(cancellationToken);
         var seals = await (from s in db.PartitionSeals join p in db.Partitions on s.PartitionId equals p.Id where p.TopicId == id select s).ToListAsync(cancellationToken);
         var lineage = await (from l in db.PartitionLineage join p in db.Partitions on l.ChildId equals p.Id where p.TopicId == id select l).ToListAsync(cancellationToken);
+        db.SubscriptionRetryPolicies.RemoveRange(await db.SubscriptionRetryPolicies.Where(p => p.TopicId == id).ToListAsync(cancellationToken));
         db.GroupSubscriptions.RemoveRange(await db.GroupSubscriptions.Where(s => s.TopicId == id).ToListAsync(cancellationToken));
         db.PartitionLineage.RemoveRange(lineage);
         db.PartitionSeals.RemoveRange(seals);

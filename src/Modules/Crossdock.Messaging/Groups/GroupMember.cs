@@ -40,8 +40,14 @@ internal sealed class GroupMember(GroupRuntime group, string memberId, string? i
     public Task<Result<int, ConsumerError>> AckAsync(GroupDelivery delivery, CancellationToken cancellationToken = default) =>
         group.AckAsync(memberId, [delivery], cancellationToken);
 
-    /// <summary>Gives a delivery back, to be delivered again now (no delay) or after <paramref name="delay"/>.</summary>
-    public Result<GroupDelivery, ConsumerError> Nack(GroupDelivery delivery, TimeSpan? delay = null) => group.Nack(memberId, delivery, delay ?? TimeSpan.Zero);
+    /// <summary>
+    /// Gives a delivery back as a failed attempt, saved before this returns: delivered again after <paramref name="delay"/>
+    /// when one is given, or else after the subscription's retry backoff. At the retry policy's most attempts it is in the
+    /// dead-letter queue, with <paramref name="reason"/>, when this returns, and its key is parked.
+    /// </summary>
+    public Task<Result<GroupDelivery, ConsumerError>> NackAsync(
+        GroupDelivery delivery, TimeSpan? delay = null, string? reason = null, CancellationToken cancellationToken = default) =>
+        group.NackAsync(memberId, delivery, delay, reason, cancellationToken);
 
     /// <summary>Extends a delivery's lease to <paramref name="extension"/> from now.</summary>
     public Result<DateTimeOffset, ConsumerError> ExtendLease(GroupDelivery delivery, TimeSpan extension) => group.ExtendLease(memberId, delivery, extension);

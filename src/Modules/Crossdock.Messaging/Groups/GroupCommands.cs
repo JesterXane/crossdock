@@ -2,6 +2,8 @@ using Crossdock.Contracts;
 using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups.DeadLetters;
+using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Topics;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,7 +13,8 @@ namespace Crossdock.Messaging.Groups;
 /// The consumer group commands. Each validates like any command and returns a typed error for an expected failure. Saves go
 /// through the change log, so the caller's scope needs an actor. Internal to the module (no Contracts type, no HTTP).
 /// </summary>
-internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registry, GroupCoordinator coordinator, TimeProvider time)
+internal sealed class GroupCommands(
+    MessagingDbContext db, GroupRegistry registry, GroupCoordinator coordinator, TopicCommands topics, DeadLetterAudit audit, TimeProvider time)
 {
     public async Task<Result<GroupDefinition, GroupError>> HandleAsync(CreateGroup command, CancellationToken cancellationToken = default)
     {
@@ -59,8 +62,8 @@ internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registr
     }
 
     /// <summary>
-    /// Deletes a group with no live members: its rows (through EF, so the change log records each one), then a tombstone for
-    /// each of its <c>__consumer_offsets</c> records.
+    /// Deletes a group with no live members: its rows and its dead-letter audit (through EF, so the change log records each
+    /// one), its dead-letter queues, then a tombstone for each of its <c>__consumer_offsets</c> records.
     /// </summary>
     public async Task<Result<GroupDeleted, GroupError>> HandleAsync(DeleteGroup command, CancellationToken cancellationToken = default)
     {
@@ -74,17 +77,31 @@ internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registr
         return deleted;
     }
 
-    /// <summary>Deletes the group's rows (through EF, so the change log records each one). The caller checks it has no live members.</summary>
+    /// <summary>
+    /// Deletes the group's rows, its dead-letter audit and mappings (through EF, so the change log records each one), then its
+    /// dead-letter queue topics. The caller checks it has no live members.
+    /// </summary>
     internal async Task<Result<GroupDeleted, GroupError>> DeleteRowsAsync(string name, CancellationToken cancellationToken = default)
     {
         if (await GroupIdAsync(name, cancellationToken) is not { } groupId)
             return NotFound<GroupDeleted>(name);
 
+        var dlqTopics = await (
+                from q in db.DeadLetterQueues.AsNoTracking()
+                join t in db.Topics on q.DlqTopicId equals t.Id
+                where q.GroupId == groupId
+                select t.Name)
+            .ToListAsync(cancellationToken);
+        await audit.StageDeleteGroupAsync(groupId, cancellationToken);
+        db.DeadLetterQueues.RemoveRange(await db.DeadLetterQueues.Where(q => q.GroupId == groupId).ToListAsync(cancellationToken));
+        db.SubscriptionRetryPolicies.RemoveRange(await db.SubscriptionRetryPolicies.Where(p => p.GroupId == groupId).ToListAsync(cancellationToken));
         db.GroupStaticMembers.RemoveRange(await db.GroupStaticMembers.Where(m => m.GroupId == groupId).ToListAsync(cancellationToken));
         db.GroupSubscriptions.RemoveRange(await db.GroupSubscriptions.Where(s => s.GroupId == groupId).ToListAsync(cancellationToken));
         db.GroupSettings.RemoveRange(await db.GroupSettings.Where(s => s.GroupId == groupId).ToListAsync(cancellationToken));
         db.ConsumerGroups.RemoveRange(await db.ConsumerGroups.Where(g => g.Id == groupId).ToListAsync(cancellationToken));
         await db.SaveChangesAsync(cancellationToken);
+        foreach (var dlq in dlqTopics)
+            await topics.DeleteAsync(dlq, cancellationToken);
         return Result<GroupDeleted, GroupError>.Success(new GroupDeleted(groupId, name));
     }
 
@@ -101,6 +118,7 @@ internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registr
             return Fail<GroupSubscriptionInfo>(GroupErrorCode.AlreadySubscribed, $"Group '{command.Group}' already reads {command.Target}.");
 
         db.GroupSubscriptions.Add(new GroupSubscription { GroupId = groupId, TopicId = info.TopicId });
+        db.SubscriptionRetryPolicies.Add(RetryPolicyRows.From(groupId, info.TopicId, RetryPolicy.Default));
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -117,6 +135,30 @@ internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registr
         return target;
     }
 
+    /// <summary>Sets a subscription's retry policy; returns the subscription with it.</summary>
+    public async Task<Result<GroupSubscriptionInfo, GroupError>> HandleAsync(SetRetryPolicy command, CancellationToken cancellationToken = default)
+    {
+        if (Problems(command.Policy.Validate()) is { } problems)
+            return Fail<GroupSubscriptionInfo>(GroupErrorCode.InvalidRetryPolicy, problems);
+        if (await GroupIdAsync(command.Group, cancellationToken) is not { } groupId)
+            return NotFound<GroupSubscriptionInfo>(command.Group);
+        var target = await ResolveAsync(command.Target, cancellationToken);
+        if (target.IsFailure)
+            return target;
+
+        var topicId = target.Value.TopicId;
+        var row = await db.SubscriptionRetryPolicies.SingleOrDefaultAsync(p => p.GroupId == groupId && p.TopicId == topicId, cancellationToken);
+        if (row is null)
+            return Fail<GroupSubscriptionInfo>(GroupErrorCode.NotSubscribed, $"Group '{command.Group}' does not read {command.Target}.");
+        row.MaxAttempts = command.Policy.MaxAttempts;
+        row.InitialBackoffMs = command.Policy.InitialBackoffMs;
+        row.BackoffMultiplier = command.Policy.BackoffMultiplier;
+        row.MaxBackoffMs = command.Policy.MaxBackoffMs;
+        await db.SaveChangesAsync(cancellationToken);
+        await coordinator.GroupChangedAsync(groupId, cancellationToken);
+        return Result<GroupSubscriptionInfo, GroupError>.Success(target.Value with { Retry = command.Policy });
+    }
+
     public async Task<Result<GroupSubscriptionInfo, GroupError>> HandleAsync(Unsubscribe command, CancellationToken cancellationToken = default)
     {
         if (await GroupIdAsync(command.Group, cancellationToken) is not { } groupId)
@@ -129,6 +171,7 @@ internal sealed class GroupCommands(MessagingDbContext db, GroupRegistry registr
         var row = await db.GroupSubscriptions.SingleOrDefaultAsync(s => s.GroupId == groupId && s.TopicId == topicId, cancellationToken);
         if (row is null)
             return Fail<GroupSubscriptionInfo>(GroupErrorCode.NotSubscribed, $"Group '{command.Group}' does not read {command.Target}.");
+        db.SubscriptionRetryPolicies.RemoveRange(await db.SubscriptionRetryPolicies.Where(p => p.GroupId == groupId && p.TopicId == topicId).ToListAsync(cancellationToken));
         db.GroupSubscriptions.Remove(row);
         await db.SaveChangesAsync(cancellationToken);
         await coordinator.GroupChangedAsync(groupId, cancellationToken);

@@ -1,4 +1,5 @@
 using Crossdock.Messaging.Demo.Scenarios;
+using Crossdock.Messaging.Groups.DeadLetters;
 
 namespace Crossdock.Messaging.Demo;
 
@@ -44,6 +45,16 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new SplitWhileConsumingScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "lag-split" or "groups" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new LagSplitScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "poison" or "dead-letters" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new PoisonScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "parked" or "dead-letters" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new ParkedScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "restart" or "dead-letters" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RestartScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "redrive" or "dead-letters" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RedriveScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "filters" or "dead-letters" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new FiltersScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -141,6 +152,35 @@ internal static class DemoRunner
     public static bool Succeeded(LagSplitOutcome o) =>
         o.Reason == Crossdock.Messaging.Autoscaling.AutoscaleReason.LagAboveLimit && o.LoadRatio > 1 && o.GrowthPerSecond > o.LimitPerSecond
         && o.SplitAtSecond - o.AboveSinceSecond >= 60 && o.Created == 2;
+
+    /// <summary>The healthy keys finished within a second, each retry came within its backoff, and the message was dead-lettered.</summary>
+    public static bool Succeeded(PoisonOutcome o) =>
+        o.HealthyProcessed == (long)o.HealthyKeys * o.PerKey && o.HealthyDoneMs is >= 0 and < 1_000
+        && o.FailedAtMs.Count == 5 && o.WaitedMs.Count == 4 && o.WaitedMs.Zip(o.BackoffMs).All(w => w.First <= w.Second + 100)
+        && o.BackoffMs.SequenceEqual([1_000L, 2_000, 4_000, 8_000]) && o.DeadLettered && o.Held == o.PerKey - 1 && o.PoisonProcessed == 0;
+
+    /// <summary>The letter has its reason and attempts, its key is parked while the others flow, and held messages are not lag growth.</summary>
+    public static bool Succeeded(ParkedOutcome o) =>
+        o is { Reason: "NACK", Detail: "cannot parse SKU", Attempts: 5, SourceOffset: 0, HealthyAfter: 100, PoisonDelivered: 0 }
+        && o.HeaderNames.Contains("__dlq.attempts") && o.Held == 5 && o.Lag == o.HeldInLag;
+
+    /// <summary>The attempt count and the park both survived restarts, and the letter was written once.</summary>
+    public static bool Succeeded(RestartOutcome o) =>
+        o.AttemptsBefore.SequenceEqual([1, 2]) && o.AttemptsAfter.SequenceEqual([3, 4, 5]) && o.ParkedAfterRestart && o.Letters == 1
+        && o is { HealthyAfter: 1, PoisonDelivered: 0 };
+
+    /// <summary>The redrive delivered the letter, then the held messages, in order, once each, and resolved the letter.</summary>
+    public static bool Succeeded(RedriveOutcome o) =>
+        o.Delivered.Count == 5 && o.FromDeadLetterQueue.SequenceEqual([true, false, false, false, false]) && o is { OutOfOrder: 0, Duplicated: 0, AfterwardsDelivered: 0 }
+        && o.Status == DeadLetterStatus.Resolved;
+
+    /// <summary>Each filter found its letters, the redrive, release and discard worked, and every action was audited with its actor.</summary>
+    public static bool Succeeded(FiltersOutcome o) =>
+        o.Letters == 6 && o.ByKey.Count == 1 && o.ByTime.Count == 2 && o.ByReason.Count == 2 && o.Redriven.SequenceEqual(o.ByReason)
+        && o.ProcessedAfterRedrive.Count == 4 && o.ReleasedHeld.Count == 1 && o.DiscardedStatus == DeadLetterStatus.Resolved
+        && o.Audit.Count(a => a.Code == "DEAD_LETTERED") == 6 && o.Audit.Count(a => a.Code == "REDRIVE_COMPLETED") == 2
+        && o.Audit.Any(a => a is { Code: "RELEASED", Actor: "demo:on-call" }) && o.Audit.Any(a => a is { Code: "DISCARDED", Actor: "demo:on-call" })
+        && o.Audit.Any(a => a is { Code: "REDRIVEN", Actor: "demo:operator" });
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

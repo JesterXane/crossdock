@@ -2,6 +2,7 @@ using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;
+using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -73,6 +74,16 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
         await using var scope = _host.Services.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
         var result = await command(scope.ServiceProvider.GetRequiredService<GroupCommands>());
+        return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
+    }
+
+    /// <summary>Runs a dead-letter command in its own scope; throws when it fails.</summary>
+    public async Task<T> DeadLettersAsync<T>(Func<DeadLetterCommands, Task<Crossdock.Contracts.Result<T, DeadLetterError>>> command)
+        where T : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
+        var result = await command(scope.ServiceProvider.GetRequiredService<DeadLetterCommands>());
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
     }
 

@@ -116,11 +116,11 @@ Each record is a snapshot of one group's progress in one partition. The latest r
 | Offset | Size | Field | Value |
 | --: | --: | -- | -- |
 | 0 | 1 | key version | 1 |
-| 1 | 1 | record type | 1 = partition state |
+| 1 | 1 | record type | 1 = partition state; 2 = dead-letter queue (redrive) state (MSG 5) |
 | 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order) |
-| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order) |
+| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order): type 1, a source partition; type 2, the partition of one of the group's DLQ topics |
 
-**Value** (21 + 16 n bytes):
+**Type 1 value, version 1** (MSG 4, 21 + 16 n bytes; still read after an upgrade, never written):
 
 | Offset | Size | Field | Value |
 | --: | --: | -- | -- |
@@ -132,11 +132,75 @@ Each record is a snapshot of one group's progress in one partition. The latest r
 
 So acks out of order are stored exactly: offsets 0 to 9 acked and 12, 13 and 20 acked is committed offset 10 with the ranges [12, 14) and [20, 21). A value that breaks these rules (wrong version or length, a negative committed offset, ranges unsorted, overlapping or not above the committed offset) is reported as corruption, not read.
 
-**Tombstones.** A record with a null value removes its key: written for every partition of a group when the group is deleted, and for a partition when it is retired (sealed, its log deleted) and fully committed by the group.
+**Type 1 value, version 2** (MSG 5, the version written now): version 1's fields after the version byte 2, then the failed attempts and the parked keys. A v1 record reads as v2 with no retries and no parks.
+
+| Size | Field | Value |
+| --: | -- | -- |
+| 4 | retry count r | int32 |
+| 12 r | retries | r × (offset int64, failed attempts int32): unacked messages with failed attempts, sorted, at or above the committed offset |
+| 4 | park count p | int32 |
+| | p parks | each as below |
+
+A park:
+
+| Size | Field | Value |
+| --: | -- | -- |
+| 1 | kind | 1 = own (this partition holds the message given up on); 2 = inherited (carried over a split or merge) |
+| 4 | key length k | int32; -1 = no key (only an own park still pending: a keyless record holds nothing) |
+| k | key | the record key |
+| | own: 8 | parked offset | int64: the message given up on |
+| | own: 1 | state | 1 = pending (the DLQ append is not confirmed yet), 2 = dead-lettered |
+| | own: 16 | dead-letter id | the `__dlq.id` of its letter |
+| | own: 8 | DLQ position | int64: pending, the DLQ's log end when the give-up was decided (where recovery searches for the letter); dead-lettered, the letter's DLQ offset |
+| | own: cause | | see below |
+| | inherited: 16 | origin partition | the partition the hold came from: the key's messages here wait until the key is done there |
+
+A cause: reason (1 byte: 1 = nack, 2 = visibility timeout), attempts (int32), given up at (int64, Unix ms), detail length d (int32, -1 = none) and d bytes of UTF-8 detail (a nack's reason, at most 4,096 bytes).
+
+**Type 2 value, version 1** (MSG 5): the group's progress in one partition of its DLQ, where "acked" means resolved (redriven and acked, discarded, or sent back to the DLQ).
+
+| Size | Field | Value |
+| --: | -- | -- |
+| 1 | value version | 1 |
+| 8 | resolved offset | int64: every DLQ offset below it is resolved |
+| 8 | time | int64, Unix ms |
+| 4 | range count n | int32 |
+| 16 n | resolved ranges | as type 1's acked ranges |
+| 4 | eligible count e | int32 |
+| 32 e | eligible ranges | e × (start int64, end int64, redrive action id 16 bytes): letters a redrive asked to deliver again, sorted, disjoint, unresolved |
+| 4 | retry count r | int32 |
+| 12 r | retries | as type 1: redriven letters with failed attempts |
+| 4 | reletter count q | int32 |
+| | q reletters | each: old DLQ offset (int64, the redriven letter that failed again), new dead-letter id (16), DLQ log end when decided (int64), redrive action id (16), cause |
+
+When a redrive is acked, the type 2 record is written before the type 1 record that lifts the park, so a crash between them leaves the letter resolved and the key resumed at the next startup, never the key resumed with the letter still open.
+
+**Tombstones.** A record with a null value removes its key: written for every partition (both record types) of a group when the group is deleted, and for a partition when it is retired (sealed, its log deleted) and fully committed by the group.
 
 **Writes (group commit).** An ack appends the partition's new snapshot before it returns. Concurrent writes are merged: while one append is in progress the others wait, and the next append writes the newest pending snapshot of each key, all in one batch. A snapshot older than one already written is skipped.
 
-**Reads.** At startup the coordinator reads the whole topic from the log start; the latest record per key is the group's position. Leases, nack timers and assignments are not stored: after a restart every unacked message is delivered again, and an acked one never is.
+**Reads.** At startup the coordinator reads the whole topic from the log start; the latest record per key is the group's position. Leases, backoff timers and assignments are not stored: after a restart every unacked message is delivered again (at once, with its saved failed-attempt count), an acked one never is, and a parked key's messages stay held.
+
+## Dead-letter queues (MSG 5)
+
+A dead-letter queue is a hidden topic `__dlq.<group>.<topic>` (1 partition, DELETE policy, unlimited retention, fsync before each ack), mapped to its group and source topic in `messaging_dead_letter_queues`. A letter is a record of that topic: the original record's key, value and headers, then a block of reserved headers, in this order (`?`: only when there is one):
+
+| Header | Encoding |
+| -- | -- |
+| `__dlq.version` | 1 byte: 1 |
+| `__dlq.id` | 16 bytes: the dead letter's id (UUIDv7, RFC 4122 byte order) |
+| `__dlq.reason` | UTF-8: `NACK` or `VISIBILITY_TIMEOUT` |
+| `__dlq.reason.detail` ? | UTF-8: the nack's reason |
+| `__dlq.attempts` | int32, big-endian: the failed attempts |
+| `__dlq.group` | 16 bytes: `messaging_consumer_groups.Id` |
+| `__dlq.source.topic` | 16 bytes: `messaging_topics.Id` of the topic (or queue topic) read |
+| `__dlq.source.partition` | 16 bytes: `messaging_partitions.Id` |
+| `__dlq.source.offset` | int64, big-endian |
+| `__dlq.source.timestamp` | int64, big-endian, Unix ms: the original record's timestamp |
+| `__dlq.routing-key` ? | UTF-8: a queue message's routing key |
+| `__dlq.redrive` ? | 16 bytes: the redrive (its audit action id) this letter failed in again |
+
+The record's timestamp is the time it was dead-lettered, so a time-range filter uses the DLQ's time index. For a queue, the original is the exchange-log message its pointer pointed at (a copy, so it outlives the queue's consumed retention). The reserved block starts at the last `__dlq.version` header; a redrive strips it, so a member gets the original record again. Recovery after a crash finds a pending letter by scanning the DLQ from the saved log end for its `__dlq.id`.
 
 ## Index files
 

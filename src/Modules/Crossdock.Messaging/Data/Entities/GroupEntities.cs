@@ -42,3 +42,25 @@ internal sealed class GroupStaticMember
     public Guid GroupId { get; set; }
     public string InstanceId { get; set; } = "";
 }
+
+/// <summary>
+/// How a subscription retries a failing message (MSG 5). Every subscription has a row: the defaults are written when the
+/// group subscribes, and the migration backfilled the subscriptions that existed. Deleted with its subscription.
+/// </summary>
+internal sealed class SubscriptionRetryPolicy
+{
+    public Guid GroupId { get; set; }
+    public Guid TopicId { get; set; }
+
+    /// <summary>How many failed attempts (nacks or visibility-timeout expiries) a message gets before it is dead-lettered (5).</summary>
+    public int MaxAttempts { get; set; }
+
+    /// <summary>The backoff after the first failed attempt, in milliseconds (1,000). The wait is random from 0 to the backoff.</summary>
+    public long InitialBackoffMs { get; set; }
+
+    /// <summary>What the backoff is multiplied by after each further failed attempt (2).</summary>
+    public double BackoffMultiplier { get; set; }
+
+    /// <summary>The cap on the backoff, in milliseconds (60,000).</summary>
+    public long MaxBackoffMs { get; set; }
+}

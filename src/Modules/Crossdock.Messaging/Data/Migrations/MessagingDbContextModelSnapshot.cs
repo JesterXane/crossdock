@@ -355,6 +355,307 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-name", "Name");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ActionCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActionCode");
+
+                    b.HasIndex("TopicId");
+
+                    b.HasIndex("GroupId", "TopicId");
+
+                    b.ToTable("messaging_dead_letter_actions", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "GroupId,TopicId,ActionCode,Actor,At")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-subscription", "GroupId,TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterActionCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_dead_letter_action_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "DEAD_LETTERED",
+                            Name = "Given up on after its attempts and stored in the dead-letter queue"
+                        },
+                        new
+                        {
+                            Code = "REDRIVEN",
+                            Name = "Dead letters sent back to their subscription"
+                        },
+                        new
+                        {
+                            Code = "REDRIVE_COMPLETED",
+                            Name = "A redriven dead letter was processed and acked"
+                        },
+                        new
+                        {
+                            Code = "RELEASED",
+                            Name = "A parked key released: its dead letter is skipped"
+                        },
+                        new
+                        {
+                            Code = "DISCARDED",
+                            Name = "A dead letter discarded"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterDiscard", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DeadLetterActionId")
+                        .IsUnique();
+
+                    b.ToTable("messaging_dead_letter_discards", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DeadLetterActionId", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterKey", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Key")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.HasKey("ActionId");
+
+                    b.ToTable("messaging_dead_letter_keys", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "Key")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterQueue", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SourceTopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DlqTopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("GroupId", "SourceTopicId");
+
+                    b.HasIndex("DlqTopicId")
+                        .IsUnique();
+
+                    b.ToTable("messaging_dead_letter_queues", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:DlqTopicId", "GroupId,SourceTopicId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:GroupId,SourceTopicId", "DlqTopicId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dlq-topic", "DlqTopicId")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-subscription", "GroupId,SourceTopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterReasonCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_dead_letter_reason_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "NACK",
+                            Name = "The member nacked it"
+                        },
+                        new
+                        {
+                            Code = "VISIBILITY_TIMEOUT",
+                            Name = "Its lease expired before it was acked"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterReasonDetail", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.ToTable("messaging_dead_letter_reason_details", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "Detail")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRecord", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("DeadLetterId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("DeadLetteredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("DlqOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("DlqPartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReasonCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("SourceOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("SourcePartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DeadLetterId")
+                        .IsUnique();
+
+                    b.HasIndex("ReasonCode");
+
+                    b.HasIndex("DlqPartitionId", "DlqOffset")
+                        .IsUnique();
+
+                    b.ToTable("messaging_dead_letter_records", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_dead_letter_records_Attempts", "\"Attempts\" >= 1");
+
+                            t.HasCheckConstraint("CK_messaging_dead_letter_records_DlqOffset", "\"DlqOffset\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_dead_letter_records_SourceOffset", "\"SourceOffset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:DeadLetterId", "DeadLetterId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "DeadLetterId,SourcePartitionId,SourceOffset,DlqPartitionId,DlqOffset,ReasonCode,Attempts,DeadLetteredAt")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DeadLetterId", "ActionId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DlqPartitionId,DlqOffset", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter-id", "DeadLetterId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dlq-position", "DlqPartitionId,DlqOffset");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRedriveOrigin", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("RedriveActionId");
+
+                    b.ToTable("messaging_dead_letter_redrive_origins", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "RedriveActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRelease", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DeadLetterActionId");
+
+                    b.ToTable("messaging_dead_letter_releases", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
                 {
                     b.Property<Guid>("Id")
@@ -688,6 +989,186 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "Id")
                         .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
                         .HasAnnotation("Crossdock:QueryPath:by-name", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveCompletion", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DeadLetterActionId")
+                        .IsUnique();
+
+                    b.HasIndex("RedriveActionId");
+
+                    b.ToTable("messaging_redrive_completions", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "RedriveActionId,DeadLetterActionId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DeadLetterActionId", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterDeadLetter", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("RedriveActionId", "DeadLetterActionId");
+
+                    b.HasIndex("DeadLetterActionId");
+
+                    b.ToTable("messaging_redrive_filter_dead_letters", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterKey", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Key")
+                        .HasColumnType("BLOB");
+
+                    b.HasKey("RedriveActionId", "Key");
+
+                    b.ToTable("messaging_redrive_filter_keys", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterPartition", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SourcePartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("RedriveActionId", "SourcePartitionId");
+
+                    b.ToTable("messaging_redrive_filter_partitions", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterReason", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("RedriveActionId");
+
+                    b.ToTable("messaging_redrive_filter_reasons", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:RedriveActionId", "Text")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterTimeRange", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("FromUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ToUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("RedriveActionId");
+
+                    b.ToTable("messaging_redrive_filter_time_ranges", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_redrive_filter_time_ranges_Range", "\"FromUtc\" < \"ToUtc\"");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:RedriveActionId", "FromUtc,ToUtc")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveItem", b =>
+                {
+                    b.Property<Guid>("RedriveActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("RedriveActionId", "DeadLetterActionId");
+
+                    b.HasIndex("DeadLetterActionId");
+
+                    b.ToTable("messaging_redrive_items", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.SubscriptionRetryPolicy", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("BackoffMultiplier")
+                        .HasColumnType("REAL");
+
+                    b.Property<long>("InitialBackoffMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("MaxBackoffMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("GroupId", "TopicId");
+
+                    b.HasIndex("TopicId");
+
+                    b.ToTable("messaging_subscription_retry_policies", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_BackoffMultiplier", "\"BackoffMultiplier\" >= 1 AND \"BackoffMultiplier\" <= 10.0");
+
+                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_InitialBackoffMs", "\"InitialBackoffMs\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_MaxAttempts", "\"MaxAttempts\" >= 1 AND \"MaxAttempts\" <= 1000");
+
+                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_MaxBackoffMs", "\"MaxBackoffMs\" >= \"InitialBackoffMs\" AND \"MaxBackoffMs\" <= 86400000");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:GroupId,TopicId", "MaxAttempts,InitialBackoffMs,BackoffMultiplier,MaxBackoffMs")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-subscription", "GroupId,TopicId")
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
@@ -1065,6 +1546,114 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterAction", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterActionCode", null)
+                        .WithMany()
+                        .HasForeignKey("ActionCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterDiscard", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterDiscard", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterDiscard", "DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterKey", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterKey", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterQueue", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterQueue", "DlqTopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterReasonDetail", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterReasonDetail", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRecord", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterRecord", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterReasonCode", null)
+                        .WithMany()
+                        .HasForeignKey("ReasonCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRedriveOrigin", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterRedriveOrigin", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterRelease", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterRelease", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithMany()
+                        .HasForeignKey("DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
@@ -1167,6 +1756,102 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.Queue", "TopicId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveCompletion", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.RedriveCompletion", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.RedriveCompletion", "DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterDeadLetter", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithMany()
+                        .HasForeignKey("DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterKey", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterPartition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterReason", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.RedriveFilterReason", "RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveFilterTimeRange", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.RedriveFilterTimeRange", "RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RedriveItem", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithMany()
+                        .HasForeignKey("DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithMany()
+                        .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.SubscriptionRetryPolicy", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupSubscription", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.SubscriptionRetryPolicy", "GroupId", "TopicId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

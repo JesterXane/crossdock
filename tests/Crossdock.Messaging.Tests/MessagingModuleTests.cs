@@ -59,13 +59,20 @@ public class MessagingModuleTests
         [
             "messaging___EFMigrationsHistory", "messaging_binding_exchange_targets", "messaging_binding_header_args",
             "messaging_binding_header_modes", "messaging_binding_queue_targets", "messaging_binding_routing_keys",
-            "messaging_binding_weights", "messaging_bindings", "messaging_change_columns", "messaging_change_keys", "messaging_change_new_values",
-            "messaging_change_old_values", "messaging_change_sets", "messaging_changes", "messaging_cleanup_policies",
-            "messaging_consumer_groups", "messaging_exchange_alternates", "messaging_exchange_types", "messaging_exchanges",
-            "messaging_fsync_policies", "messaging_group_settings", "messaging_group_static_members", "messaging_group_subscriptions",
-            "messaging_header_match_modes", "messaging_partition_lineage", "messaging_partition_seals", "messaging_partitions",
-            "messaging_queues", "messaging_topic_autoscale", "messaging_topic_configs", "messaging_topic_flush_intervals", "messaging_topic_flush_messages",
-            "messaging_topic_partition_bounds", "messaging_topic_retention_bytes", "messaging_topics",
+            "messaging_binding_weights", "messaging_bindings", "messaging_change_columns", "messaging_change_keys",
+            "messaging_change_new_values", "messaging_change_old_values", "messaging_change_sets", "messaging_changes",
+            "messaging_cleanup_policies", "messaging_consumer_groups", "messaging_dead_letter_action_codes",
+            "messaging_dead_letter_actions", "messaging_dead_letter_discards", "messaging_dead_letter_keys", "messaging_dead_letter_queues",
+            "messaging_dead_letter_reason_codes", "messaging_dead_letter_reason_details", "messaging_dead_letter_records",
+            "messaging_dead_letter_redrive_origins", "messaging_dead_letter_releases", "messaging_exchange_alternates",
+            "messaging_exchange_types", "messaging_exchanges", "messaging_fsync_policies", "messaging_group_settings",
+            "messaging_group_static_members", "messaging_group_subscriptions", "messaging_header_match_modes",
+            "messaging_partition_lineage", "messaging_partition_seals", "messaging_partitions", "messaging_queues",
+            "messaging_redrive_completions", "messaging_redrive_filter_dead_letters", "messaging_redrive_filter_keys",
+            "messaging_redrive_filter_partitions", "messaging_redrive_filter_reasons", "messaging_redrive_filter_time_ranges",
+            "messaging_redrive_items", "messaging_subscription_retry_policies", "messaging_topic_autoscale", "messaging_topic_configs",
+            "messaging_topic_flush_intervals", "messaging_topic_flush_messages", "messaging_topic_partition_bounds",
+            "messaging_topic_retention_bytes", "messaging_topics",
         ], tables);
     }
 }

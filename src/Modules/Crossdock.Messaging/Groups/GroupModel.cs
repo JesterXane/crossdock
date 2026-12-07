@@ -1,3 +1,4 @@
+using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Topics;
 
 namespace Crossdock.Messaging.Groups;
@@ -58,8 +59,14 @@ internal abstract record SubscriptionTarget
     }
 }
 
-/// <summary>A topic a group reads; <see cref="Queue"/> is the queue's name when the topic is a queue's.</summary>
-internal sealed record GroupSubscriptionInfo(Guid TopicId, string TopicName, string? Queue);
+/// <summary>
+/// A topic a group reads; <see cref="Queue"/> is the queue's name when the topic is a queue's. <see cref="Retry"/> is the
+/// subscription's retry policy (messaging_subscription_retry_policies).
+/// </summary>
+internal sealed record GroupSubscriptionInfo(Guid TopicId, string TopicName, string? Queue)
+{
+    public RetryPolicy Retry { get; init; } = RetryPolicy.Default;
+}
 
 /// <summary>A consumer group as stored: settings, subscriptions and static members.</summary>
 internal sealed record GroupDefinition(
@@ -85,6 +92,9 @@ internal sealed record Unsubscribe(string Group, SubscriptionTarget Target);
 
 /// <summary>Forgets a static member: the instance id no longer keeps partitions for a returning member.</summary>
 internal sealed record RemoveStaticMember(string Group, string InstanceId);
+
+/// <summary>Sets how the group retries the messages of a topic or queue it reads. Running members pick it up at once.</summary>
+internal sealed record SetRetryPolicy(string Group, SubscriptionTarget Target, RetryPolicy Policy);
 
 internal sealed record GroupDeleted(Guid Id, string Name);
 
@@ -119,6 +129,9 @@ internal enum GroupErrorCode
 
     /// <summary>The group has live members, so it cannot be deleted.</summary>
     GroupNotEmpty,
+
+    /// <summary>The retry policy is not valid.</summary>
+    InvalidRetryPolicy,
 }
 
 /// <summary>An expected failure of a group command. Nothing was changed when it is returned.</summary>

@@ -3,6 +3,9 @@ using System.Data.Common;
 using System.Text.RegularExpressions;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;
+using Crossdock.Messaging.Groups.DeadLetters;
+using Crossdock.Messaging.Groups.Retries;
+using Crossdock.Messaging.Tests.Groups;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;
 using Microsoft.Data.Sqlite;
@@ -120,6 +123,8 @@ public partial class QueryPlanTests(ITestOutputHelper output)
             var topic = (await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")))).Value;
             await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Queue("picks")));
             await commands.HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")));
+            await commands.HandleAsync(new SetRetryPolicy("g", new SubscriptionTarget.Topic("orders"), RetryPolicy.Default with { MaxAttempts = 3 }));
+            await commands.HandleAsync(new SetRetryPolicy("g", new SubscriptionTarget.Queue("picks"), RetryPolicy.Default));
             await commands.RegisterStaticMemberAsync(group.Id, "m-1");
             await commands.RegisterStaticMemberAsync(group.Id, "m-1");
             await registry.FindAsync("g");
@@ -130,6 +135,64 @@ public partial class QueryPlanTests(ITestOutputHelper output)
             await scope.Get<TopicCommands>().HandleAsync(new DeleteTopic("orders"));
             await scope.Get<GroupCoordinator>().JoinAsync("g", "m-2");
             await commands.HandleAsync(new DeleteGroup("g"));
+        }
+
+        await AssertNoTableScansAsync(host, recorder);
+    }
+
+    [Fact]
+    public async Task Every_dead_letter_command_audit_and_queue_query_searches_an_index_and_never_scans_a_table()
+    {
+        var recorder = new SqlRecorder();
+        await using var host = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder] });
+        await using (var setup = host.Scope("test:user"))
+        {
+            await setup.Get<TopicCommands>().CreateAsync("orders");
+            await setup.Get<GroupCommands>().HandleAsync(new CreateGroup("g"));
+            await setup.Get<GroupCommands>().HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")));
+            await setup.Get<GroupCommands>().HandleAsync(new SetRetryPolicy("g", new SubscriptionTarget.Topic("orders"), RetryPolicy.Default with { MaxAttempts = 1 }));
+        }
+
+        await host.Get<Broker.MessageBroker>().PublishAsync("orders", [TopicTestKit.Message(0, 0), TopicTestKit.Message(0, 1), TopicTestKit.Message(1, 0)]);
+        recorder.Clear(); // ignore the migration's and the setup's statements
+
+        // Dead-lettering: the DLQ and its mapping are created, the letter is audited.
+        var member = (await host.Get<GroupCoordinator>().JoinAsync("g")).Value;
+        foreach (var delivery in member.Poll(10).Value.Where(d => d.Message.Key![^1] != (byte)'1'))
+            await member.NackAsync(delivery, TimeSpan.Zero, "cannot parse");
+        member.Poll(10);
+        foreach (var delivery in member.Poll(10).Value.Where(d => d.Message.Key![^1] != (byte)'1'))
+            await member.NackAsync(delivery, TimeSpan.Zero, "cannot parse");
+
+        await using (var scope = host.Scope("test:user"))
+        {
+            var commands = scope.Get<DeadLetterCommands>();
+            var target = DeadLetterTarget.Topic("orders");
+            await commands.HandleAsync(new ListDeadLetterQueues("g"));
+            var letters = (await commands.HandleAsync(new ListDeadLetters("g", target))).Value;
+            await commands.HandleAsync(new InspectDeadLetter("g", new DeadLetterTarget.Named("__dlq.g.orders"), letters[0].Id));
+            await commands.HandleAsync(new ReleaseKey("g", target, DeadLetterTestKit.KeyBytes(0)));
+            await commands.HandleAsync(new RedriveDeadLetters("g", target, new DeadLetterFilter
+            {
+                DeadLetterIds = [letters[0].Id],
+                Keys = [DeadLetterTestKit.KeyBytes(0)],
+                DeadLetteredIn = new(DateTimeOffset.UnixEpoch, DateTimeOffset.MaxValue),
+                Reason = "parse",
+                SourcePartitions = [letters[0].SourcePartitionId],
+            }));
+        }
+
+        await member.AckAsync(member.Poll(10).Value); // a redriven letter's completion is audited
+        await using (var scope = host.Scope("test:user"))
+        {
+            var commands = scope.Get<DeadLetterCommands>();
+            var all = (await commands.HandleAsync(new ListDeadLetters("g", DeadLetterTarget.Topic("orders"), IncludeResolved: true))).Value;
+            foreach (var letter in all)
+                await commands.HandleAsync(new DiscardDeadLetter("g", DeadLetterTarget.Topic("orders"), letter.Id));
+            member.Leave();
+            await scope.Get<GroupCommands>().HandleAsync(new Unsubscribe("g", new SubscriptionTarget.Topic("orders")));
+            await scope.Get<TopicCommands>().HandleAsync(new DeleteTopic("orders"));
+            await scope.Get<GroupCommands>().HandleAsync(new DeleteGroup("g"));
         }
 
         await AssertNoTableScansAsync(host, recorder);

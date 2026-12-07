@@ -7,7 +7,10 @@ using static Crossdock.Messaging.Tests.TopicTestKit;
 
 namespace Crossdock.Messaging.Tests.Groups;
 
-/// <summary>Consumer groups on a FakeTimeProvider: delivery by key, acks, leases, nacks, membership and restarts.</summary>
+/// <summary>
+/// Consumer groups on a FakeTimeProvider: delivery by key, acks, leases, nacks, membership and restarts. Retry waits have no
+/// jitter (a wait of 0), so a failed message is delivered again at once, as in MSG 4; MSG 5's retry tests cover the backoff.
+/// </summary>
 public sealed class ConsumerGroupTests : IAsyncLifetime
 {
     private readonly FakeTimeProvider _time = new(GroupTestKit.Start);
@@ -18,7 +21,7 @@ public sealed class ConsumerGroupTests : IAsyncLifetime
     public async Task DisposeAsync() => await _host.DisposeAsync();
 
     private Task<MessagingTestHost> StartAsync(MessagingTestHost? reuse = null) =>
-        MessagingTestHost.StartAsync(new MessagingTestHostOptions { Time = _time, BackgroundServices = false, Reuse = reuse });
+        MessagingTestHost.StartAsync(new MessagingTestHostOptions { Time = _time, Jitter = FixedJitter.None, BackgroundServices = false, Reuse = reuse });
 
     private static AppendRecord Keyed(string key, int sequence) =>
         new(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes($"{key}:{sequence}"));
@@ -139,7 +142,7 @@ public sealed class ConsumerGroupTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_nack_redelivers_now_or_after_its_delay_and_the_key_waits_for_it()
+    public async Task A_nack_redelivers_after_the_backoff_or_after_its_own_delay_and_the_key_waits_for_it()
     {
         await _host.CreateTopicAsync("nack", 1);
         await _host.CreateGroupAsync("g", topics: ["nack"]);
@@ -148,17 +151,17 @@ public sealed class ConsumerGroupTests : IAsyncLifetime
 
         var batch = member.PollOk();
         var key1 = batch.Single(d => d.KeyText() == Key(1));
-        Assert.True(member.Nack(key1).IsSuccess);
+        Assert.True((await member.NackAsync(key1)).IsSuccess);
         var now = Assert.Single(member.PollOk());
         Assert.Equal((key1.Offset, 2), (now.Offset, now.Attempt));
 
-        Assert.True(member.Nack(now, TimeSpan.FromSeconds(10)).IsSuccess);
+        Assert.True((await member.NackAsync(now, TimeSpan.FromSeconds(10))).IsSuccess);
         _time.Advance(TimeSpan.FromSeconds(9));
         Assert.Empty(member.PollOk()); // key 1's later message waits too
         _time.Advance(TimeSpan.FromSeconds(1));
         var later = Assert.Single(member.PollOk());
         Assert.Equal((key1.Offset, 3), (later.Offset, later.Attempt));
-        Assert.Equal(ConsumerErrorCode.InvalidDuration, member.Nack(later, TimeSpan.FromSeconds(-1)).Error.Code);
+        Assert.Equal(ConsumerErrorCode.InvalidDuration, (await member.NackAsync(later, TimeSpan.FromSeconds(-1))).Error.Code);
     }
 
     [Fact]

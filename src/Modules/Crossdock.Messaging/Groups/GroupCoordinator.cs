@@ -3,7 +3,9 @@ using Crossdock.Contracts;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
+using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
+using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,9 +18,11 @@ namespace Crossdock.Messaging.Groups;
 /// consumer lag of every group, and consumed retention for queues. Internal to the module; no Contracts type and no HTTP.
 /// </summary>
 internal sealed partial class GroupCoordinator(
-    MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, TimeProvider time,
-    ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
+    MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, IRetryJitter jitter, DeadLetterQueues deadLetters,
+    DeadLetterAuditSink audit, TimeProvider time, ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
 {
+    private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time);
+
     private readonly ConcurrentDictionary<Guid, GroupRuntime> _groups = new();
     private readonly ConcurrentDictionary<Guid, IReadOnlyList<Guid>> _readers = new();
     private readonly SemaphoreSlim _starting = new(1, 1);
@@ -39,7 +43,7 @@ internal sealed partial class GroupCoordinator(
         if (instanceId is not null && !GroupNames.IsValid(instanceId))
             return Result<GroupMember, ConsumerError>.Failure(new ConsumerError(ConsumerErrorCode.InvalidInstanceId, $"'{instanceId}' is not a valid instance id."));
 
-        var runtime = await RuntimeAsync(group, cancellationToken);
+        var runtime = await StartAsync(group, cancellationToken);
         if (runtime is null)
             return Result<GroupMember, ConsumerError>.Failure(new ConsumerError(ConsumerErrorCode.GroupNotFound, $"No group is named '{group}'."));
 
@@ -53,34 +57,58 @@ internal sealed partial class GroupCoordinator(
         return Result<GroupMember, ConsumerError>.Success(new GroupMember(runtime, runtime.Join(instanceId), instanceId));
     }
 
-    private async Task<GroupRuntime?> RuntimeAsync(string name, CancellationToken cancellationToken)
+    /// <summary>The running group with that name, started (from its saved state) if it is not running; null when there is none.</summary>
+    public Task<GroupRuntime?> StartAsync(string name, CancellationToken cancellationToken = default) =>
+        StartAsync(_groups.Values.FirstOrDefault(g => g.Name == name), registry => registry.FindAsync(name, cancellationToken), cancellationToken);
+
+    /// <summary>The running group with that id, started if it is not running; null when there is none.</summary>
+    public Task<GroupRuntime?> StartAsync(Guid id, CancellationToken cancellationToken = default) =>
+        StartAsync(_groups.GetValueOrDefault(id), registry => registry.FindAsync(id, cancellationToken), cancellationToken);
+
+    private async Task<GroupRuntime?> StartAsync(GroupRuntime? running, Func<GroupRegistry, Task<GroupDefinition?>> find, CancellationToken cancellationToken)
     {
-        var running = _groups.Values.FirstOrDefault(g => g.Name == name);
         if (running is not null)
             return running;
 
+        GroupRuntime runtime;
         await _starting.WaitAsync(cancellationToken);
         try
         {
-            running = _groups.Values.FirstOrDefault(g => g.Name == name);
-            if (running is not null)
-                return running;
             await offsets.EnsureLoadedAsync(cancellationToken);
             await using var scope = scopes.CreateAsyncScope();
-            var definition = await scope.ServiceProvider.GetRequiredService<GroupRegistry>().FindAsync(name, cancellationToken);
+            var definition = await find(scope.ServiceProvider.GetRequiredService<GroupRegistry>());
             if (definition is null)
                 return null;
-            var runtime = new GroupRuntime(
-                definition.Id, definition.Name, definition.Settings, await OpenTopicsAsync(definition, cancellationToken), offsets, exchanges, time,
+            if (_groups.TryGetValue(definition.Id, out var raced))
+                return raced;
+            runtime = new GroupRuntime(
+                definition.Id, definition.Name, definition.Settings, await OpenTopicsAsync(definition, cancellationToken), _services,
                 loggers.CreateLogger($"{typeof(GroupRuntime).FullName}.{definition.Name}"));
+            foreach (var dlq in await deadLetters.OfGroupAsync(definition.Id, cancellationToken))
+                runtime.AttachDlq(dlq);
+            runtime.Initialize();
             _groups[definition.Id] = runtime;
-            return runtime;
         }
         finally
         {
             _starting.Release();
         }
+
+        if (runtime.HasPendingDeadLetters)
+            await runtime.PumpDeadLettersAsync(cancellationToken); // a crash left letters half written: finish them
+        return runtime;
     }
+
+    /// <summary>Starts every group that a crash left with a dead letter half written, so it is finished at once.</summary>
+    public async Task StartPendingAsync(CancellationToken cancellationToken = default)
+    {
+        await offsets.EnsureLoadedAsync(cancellationToken);
+        foreach (var groupId in offsets.GroupsWithPendingDeadLetters())
+            await StartAsync(groupId, cancellationToken);
+    }
+
+    /// <summary>How many held messages of parked keys the group's partition has (they count as lag but not as lag growth).</summary>
+    public int HeldIn(Guid groupId, Guid partitionId) => _groups.TryGetValue(groupId, out var runtime) ? runtime.Held(partitionId) : 0;
 
     private async Task<IReadOnlyList<SubscribedTopic>> OpenTopicsAsync(GroupDefinition definition, CancellationToken cancellationToken)
     {
@@ -90,7 +118,7 @@ internal sealed partial class GroupCoordinator(
         foreach (var subscription in definition.Subscriptions)
         {
             if (await topics.GetTopicAsync(subscription.TopicName, cancellationToken) is { } topic)
-                opened.Add(new SubscribedTopic(topic, subscription.Queue));
+                opened.Add(new SubscribedTopic(topic, subscription.Queue, subscription.Retry));
         }
 
         _readers.Clear(); // the topic-to-groups map is rebuilt on the next tick
@@ -124,7 +152,8 @@ internal sealed partial class GroupCoordinator(
     }
 
     /// <summary>
-    /// One maintenance pass: every running group declares silent members dead, expires leases and follows splits and merges;
+    /// One maintenance pass: every running group declares silent members dead, expires leases (failed attempts, saved now),
+    /// follows splits, merges and parks, and writes its pending dead letters;
     /// retired partitions a group has finished get their offsets tombstone; the topic-to-groups map is refreshed.
     /// </summary>
     public async Task TickAsync(CancellationToken cancellationToken = default)
@@ -132,6 +161,9 @@ internal sealed partial class GroupCoordinator(
         foreach (var runtime in _groups.Values)
         {
             runtime.Tick();
+            await runtime.WriteInOrderAsync(runtime.DirtyWrites(), cancellationToken); // failed attempts and carried-over parks
+            if (runtime.HasPendingDeadLetters)
+                await runtime.PumpDeadLettersAsync(cancellationToken);
             foreach (var partitionId in runtime.RetiredAndFinished())
                 await offsets.WriteAsync(new OffsetKey(runtime.Id, partitionId), null, long.MaxValue, cancellationToken);
         }
@@ -244,6 +276,7 @@ internal sealed partial class GroupCoordinatorService(GroupCoordinator coordinat
         try
         {
             await coordinator.Offsets.EnsureLoadedAsync(stoppingToken);
+            await coordinator.StartPendingAsync(stoppingToken);
             using var timer = new PeriodicTimer(Interval, time);
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {

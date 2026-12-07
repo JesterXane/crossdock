@@ -57,6 +57,15 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 6. **No database code, under any circumstances.** That means no stored procedures, triggers, views or user-defined functions. The database holds tables, keys, constraints and indexes only. Business logic lives in C#.
 7. **Change tracking is always on.** Every insert, update and delete in every module is written to normalized change-log tables by an EF Core `SaveChanges` interceptor. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID. It runs in application code because triggers are banned (rule 6). Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on. The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
 
+Rules 8 to 11 are approved and are added by the tickets that build them: rule 8 (every module is observable) by OBS 3, rules 9 to 11 by ARCH 1–6.
+
+12. **Build from scratch.** Everything that ships (the app, its modules, demos and the CrossDB engine) uses no third-party open-source library or tool. Allowed platform:
+   - the .NET shared frameworks, EF Core and the Azure SDKs;
+   - the Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`;
+   - for CrossDB, the Rust standard library only, with no crates.
+
+   YARP, gRPC libraries and Polly are not allowed; we build their equivalents. Build, test and CI tools that never ship are allowed only if they are on this list: BenchmarkDotNet, xUnit, coverlet, GitHubActionsTestLogger, ReportGenerator, Gitleaks, `Microsoft.NET.Test.Sdk` and `Microsoft.AspNetCore.Mvc.Testing`. Adding anything to either list needs the user's approval.
+
 ## Design decisions
 
 - **Never make a design choice alone.** Ask follow-up questions before every design decision. Make no assumptions and do not guess in any area: naming, layout, libraries, patterns, data model, formats, wording or process. If something is unclear, ask.

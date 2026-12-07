@@ -66,6 +66,8 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(settings);
         if (options.Time is not null)
             builder.Services.AddSingleton(options.Time);
+        if (options.Jitter is not null)
+            builder.Services.AddSingleton(options.Jitter);
         builder.Services.AddMessagingModule(builder.Configuration);
         if (!options.BackgroundServices)
         {
@@ -122,6 +124,9 @@ internal sealed class MessagingTestHostOptions
 
     /// <summary>The app clock, for example a FakeTimeProvider.</summary>
     public TimeProvider? Time { get; init; }
+
+    /// <summary>The random part of retry waits, for example a <see cref="FixedJitter"/>; the app's random source when null.</summary>
+    public Crossdock.Messaging.Groups.Retries.IRetryJitter? Jitter { get; init; }
 
     /// <summary>False to remove the cleaner's and auto-scaler's timers (the migration still runs).</summary>
     public bool BackgroundServices { get; init; } = true;
