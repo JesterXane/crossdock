@@ -29,6 +29,24 @@ internal sealed class ReadAccumulator(int maxBytes)
     public ReadDiagnostics Diagnostics => new(SegmentsVisited, IndexLookups, BytesScanned, Math.Max(StartPosition, 0));
 }
 
+/// <summary>Counts the work of one timestamp lookup (see <see cref="TimeLookupDiagnostics"/>).</summary>
+internal sealed class TimeLookupAccumulator
+{
+    public int SegmentsSkipped { get; set; }
+
+    public int SegmentsSearched { get; set; }
+
+    public int TimeIndexLookups { get; set; }
+
+    public int OffsetIndexLookups { get; set; }
+
+    public int BatchesScanned { get; set; }
+
+    public long BytesScanned { get; set; }
+
+    public TimeLookupDiagnostics Diagnostics => new(SegmentsSkipped, SegmentsSearched, TimeIndexLookups, OffsetIndexLookups, BatchesScanned, BytesScanned);
+}
+
 /// <summary>
 /// One segment of a partition log: a file of record batches named by its base offset, with its offset and time indexes.
 /// The active segment is preallocated to segment.bytes and mapped read-write; the writer copies each batch into the map and
@@ -542,8 +560,12 @@ internal sealed class LogSegment
     /// The first offset in this segment (below <paramref name="limit"/>) whose record timestamp is at or after
     /// <paramref name="timestamp"/>, found through the time index; null when there is none.
     /// </summary>
-    public long? FindOffsetByTimestamp(long timestamp, int limit)
+    public long? FindOffsetByTimestamp(long timestamp, int limit) => FindOffsetByTimestamp(timestamp, limit, new TimeLookupAccumulator());
+
+    /// <summary>As <see cref="FindOffsetByTimestamp(long, int)"/>, counting the work in <paramref name="work"/>.</summary>
+    public long? FindOffsetByTimestamp(long timestamp, int limit, TimeLookupAccumulator work)
     {
+        work.SegmentsSearched++;
         if (limit <= 0 || _data is null)
             return null;
 
@@ -565,8 +587,13 @@ internal sealed class LogSegment
             }
         }
 
+        if (_timeIndex.Count > 0)
+            work.TimeIndexLookups++;
+
         var data = _data.Span[..limit];
         var position = LookupPosition(startOffset);
+        if (_index.Count > 0)
+            work.OffsetIndexLookups++;
         if (position >= limit)
             position = 0; // the entry is for a batch appended after this read began
         var records = new List<LogRecord>();
@@ -575,6 +602,8 @@ internal sealed class LogSegment
             var header = RecordBatch.ReadHeader(data[position..]);
             if (header.BatchLength < RecordBatch.HeaderSize - RecordBatch.LogOverhead || position + (long)header.TotalSize > limit)
                 throw Corrupt(position, "a bad batch length");
+            work.BatchesScanned++;
+            work.BytesScanned += header.TotalSize;
             if (header.MaxTimestamp >= timestamp)
             {
                 var batch = data.Slice(position, header.TotalSize);

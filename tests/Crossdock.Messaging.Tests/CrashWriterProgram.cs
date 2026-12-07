@@ -27,6 +27,8 @@ internal static class CrashWriterProgram
             return Groups.GroupMemberProgram.RunAsync(args[1]).GetAwaiter().GetResult();
         if (args.Length == 3 && args[0] == Groups.DeadLetterMemberProgram.Command)
             return Groups.DeadLetterMemberProgram.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
+        if (args.Length == 3 && args[0] == Groups.ReplayMemberProgram.Command)
+            return Groups.ReplayMemberProgram.RunAsync(args[1], args[2]).GetAwaiter().GetResult();
         if (args.Length == 3 && args[0] == Exchanges.ExchangeWriterProgram.Command)
             return Exchanges.ExchangeWriterProgram.RunAsync(args[1], int.Parse(args[2], CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
         if (args.Length != 5 || args[0] != Command)

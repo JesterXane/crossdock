@@ -76,6 +76,7 @@ internal sealed partial class GroupRuntime
             var partition = new PartitionState(info, source ?? new SubscribedTopic(dlq.Topic, null, RetryPolicy.Default), snapshot is null ? new AckState(0) : new AckState(snapshot), 0)
             {
                 Redrive = redrive,
+                Version = Offsets.VersionOf(new OffsetKey(Id, info.Id, OffsetRecord.RedriveStateType)),
             };
             if (snapshot is not null)
             {
@@ -258,7 +259,7 @@ internal sealed partial class GroupRuntime
     {
         foreach (var partition in _partitions.Values)
         {
-            if (partition.Redrive is not null || partition.Parks.Count == 0)
+            if (partition.Redrive is not null || partition.Parks.Count == 0 || partition.Paused)
                 continue;
             foreach (var park in partition.Parks.Values.ToList())
             {
@@ -349,6 +350,12 @@ internal sealed partial class GroupRuntime
     private Write Snapshot(PartitionState partition)
     {
         partition.Dirty = false;
+        return new Write(new OffsetKey(Id, partition.Id, partition.RecordType), Capture(partition), ++partition.Version);
+    }
+
+    /// <summary>The partition's state as a snapshot, changing nothing.</summary>
+    private OffsetSnapshot Capture(PartitionState partition)
+    {
         var acks = partition.Acks;
         var retries = partition.Retries
             .Where(kv => kv.Key >= acks.Committed && !acks.IsAcked(kv.Key))
@@ -369,7 +376,7 @@ internal sealed partial class GroupRuntime
             snapshot = snapshot with { Parks = [.. partition.Parks.Values.Concat(partition.KeylessPending).Select(p => p.ToEntry())] };
         }
 
-        return new Write(new OffsetKey(Id, partition.Id, partition.RecordType), snapshot, ++partition.Version);
+        return snapshot;
     }
 
     private static string? Truncate(string? detail)

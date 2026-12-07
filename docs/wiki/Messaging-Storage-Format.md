@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-06, after JAM-159 (MSG 4)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, and how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic. The engine is internal to the module. All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic, and the MSG 6 replay markers and shadow result topics. The engine is internal to the module. All integers are big-endian unless noted.
 
 ## Directory layout
 
@@ -116,9 +116,9 @@ Each record is a snapshot of one group's progress in one partition. The latest r
 | Offset | Size | Field | Value |
 | --: | --: | -- | -- |
 | 0 | 1 | key version | 1 |
-| 1 | 1 | record type | 1 = partition state; 2 = dead-letter queue (redrive) state (MSG 5) |
-| 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order) |
-| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order): type 1, a source partition; type 2, the partition of one of the group's DLQ topics |
+| 1 | 1 | record type | 1 = partition state; 2 = dead-letter queue (redrive) state (MSG 5); 3 = rewind pending, 4 = promotion (MSG 6 markers) |
+| 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order); type 4, the promoted shadow |
+| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order): type 1, a source partition; type 2, the partition of one of the group's DLQ topics; type 3, the rewound topic's `messaging_topics.Id`; type 4, the retired live group's id |
 
 **Type 1 value, version 1** (MSG 4, 21 + 16 n bytes; still read after an upgrade, never written):
 
@@ -175,11 +175,54 @@ A cause: reason (1 byte: 1 = nack, 2 = visibility timeout), attempts (int32), gi
 
 When a redrive is acked, the type 2 record is written before the type 1 record that lifts the park, so a crash between them leaves the letter resolved and the key resumed at the next startup, never the key resumed with the letter still open.
 
+**Type 3 value, version 1: rewind pending** (MSG 6). A rewind's marker: everything its audit needs. It is written in the same record batch as the rewind's new type 1 and type 2 snapshots, and tombstoned once the audit rows are saved. Strings are an int32 byte length and UTF-8.
+
+| Size | Field | Value |
+| --: | -- | -- |
+| 1 | value version | 1 |
+| 16 | rewind action id | `messaging_group_actions.Id` of its REWOUND action |
+| 8 | at | int64, Unix ms |
+| 4 + n | actor | the actor of the rewind command |
+| 1 | target | 1 = offsets, 2 = earliest, 3 = latest, 4 = time |
+| 8 | time | int64, Unix ms; only when the target is a time |
+| 4 | partition count p | int32 |
+| 48 p | partitions | p × (partition id 16, from committed int64, to offset int64, stragglers skipped int32, retries cleared int32, parks cleared int32) |
+| 4 | waiting count w | int32 |
+| 16 w | waiting partitions | partition ids: descendants that wait for a rewound parent |
+| 4 | superseded count s | int32 |
+| 32 s | superseded letters | s × (source topic id 16, dead-letter id 16) |
+
+**Type 4 value, version 1: promotion** (MSG 6). A promotion's marker, written in the same record batch as the switch (the live group's type 1 and 2 records copied to the shadow's id, the live keys and the shadow's stale keys tombstoned), and tombstoned once the promotion's database transaction is committed.
+
+| Size | Field | Value |
+| --: | -- | -- |
+| 1 | value version | 1 |
+| 16 | promotion action id | `messaging_group_actions.Id` of its PROMOTED action |
+| 8 | at | int64, Unix ms |
+| 4 + n | actor | the actor of the promote command |
+| 8 | drain timeout | int64, ms |
+| 4 | leases revoked | int32 |
+
+A marker holds no progress. At startup, before any group starts, the coordinator finishes every marker it finds (it writes the audit, or commits the promotion's database step, each idempotent), then tombstones it. So a crash at any point leaves the operation whole, audit included, or not started.
+
 **Tombstones.** A record with a null value removes its key: written for every partition (both record types) of a group when the group is deleted, and for a partition when it is retired (sealed, its log deleted) and fully committed by the group.
 
 **Writes (group commit).** An ack appends the partition's new snapshot before it returns. Concurrent writes are merged: while one append is in progress the others wait, and the next append writes the newest pending snapshot of each key, all in one batch. A snapshot older than one already written is skipped.
 
 **Reads.** At startup the coordinator reads the whole topic from the log start; the latest record per key is the group's position. Leases, backoff timers and assignments are not stored: after a restart every unacked message is delivered again (at once, with its saved failed-attempt count), an acked one never is, and a parked key's messages stay held.
+
+## Result topics (MSG 6)
+
+A live group with a shadow, and each shadow, has a hidden result topic: `__shadow.<group>.results` (or `__shadow.<group id>.results` when that name does not fit or is taken), mapped to its group in `messaging_result_sinks`. It is created with the shadow: 1 partition, auto-scaling off, the DELETE policy with 7 days' retention, fsync by the operating system. A handler records a result with `GroupMember.EmitResultAsync(delivery, key, value, headers)`; with no sink (no shadow compares it) the call records nothing. One record per result:
+
+| Part | Encoding |
+| -- | -- |
+| key (41 bytes) | key version (1 byte: 1), then the source message's topic id (16; the source topic of a redriven letter), partition id (16) and offset (int64, big-endian) |
+| value | the result's value (null allowed) |
+| headers | the handler's headers in order, then `__result.key`: the result's key (a null header value is a null key). A handler's own headers may not start with `__result.` |
+| timestamp | when the result was emitted, Unix ms: the comparison's latency |
+
+`CompareShadow` reads both result topics and joins them by source position. The removal or promotion of the shadow deletes its sinks.
 
 ## Dead-letter queues (MSG 5)
 
@@ -223,7 +266,7 @@ Both index kinds share a 32-byte header, then fixed-size entries.
 
 **Indexing rule** (the same for appends, recovery, rebuilds and compaction, so a rebuilt index is byte-identical): a batch gets an offset index entry when more than `index.interval.bytes` of batches were written since the previous entry. At the same moment, if the segment's largest timestamp has grown since the last time index entry, a time index entry is added. When a segment closes, a final time index entry records its largest timestamp.
 
-**Lookup:** binary search for the last entry at or before the target offset, then a short scan of batch headers (at most about one index interval). A read at a random offset in a 4 MB segment scans about one index interval (4 KiB) plus the batch it returns; a test checks this with the read's diagnostics (index lookups, bytes scanned, start position). A time lookup searches the time index for the last entry before the timestamp, then scans forward.
+**Lookup:** binary search for the last entry at or before the target offset, then a short scan of batch headers (at most about one index interval). A read at a random offset in a 4 MB segment scans about one index interval (4 KiB) plus the batch it returns; a test checks this with the read's diagnostics (index lookups, bytes scanned, start position). A time lookup searches the time index for the last entry before the timestamp, then scans forward. A rewind to a time (MSG 6) uses it in each partition to find the first offset stamped at or after the time; a test checks with the lookup's diagnostics that it reads the index and a short scan, not the log.
 
 An index that is missing, has the wrong magic, base offset or entry size, has a bad checksum, or does not cover exactly the segment's length is rebuilt from the segment.
 

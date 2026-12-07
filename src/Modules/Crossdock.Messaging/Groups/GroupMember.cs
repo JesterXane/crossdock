@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using Crossdock.Contracts;
+using Crossdock.Messaging.Broker;
+using Crossdock.Messaging.Storage;
 
 namespace Crossdock.Messaging.Groups;
 
@@ -16,6 +18,9 @@ internal sealed class GroupMember(GroupRuntime group, string memberId, string? i
     public string Group => group.Name;
 
     public Guid GroupId => group.Id;
+
+    /// <summary>True when the member belongs to a shadow group (MSG 6).</summary>
+    public bool IsShadow => group.IsShadow;
 
     /// <summary>Leases up to <paramref name="max"/> messages now (at most one per key); an empty list when none is ready.</summary>
     public Result<IReadOnlyList<GroupDelivery>, ConsumerError> Poll(int max = 500) => group.Poll(memberId, max);
@@ -55,6 +60,32 @@ internal sealed class GroupMember(GroupRuntime group, string memberId, string? i
     public Result<bool, ConsumerError> Heartbeat() => group.Heartbeat(memberId);
 
     public Result<MemberAssignment, ConsumerError> Assignment() => group.Assignment(memberId);
+
+    /// <summary>
+    /// MSG 6: records the handler's result for a delivery it holds, keyed by the source message's position, in the group's
+    /// result sink (live groups with a shadow, and shadows); the comparison joins live and shadow results on it. Returns true
+    /// when recorded, false when the group has no sink. Headers may not start with <c>__result.</c>.
+    /// </summary>
+    public Task<Result<bool, ConsumerError>> EmitResultAsync(
+        GroupDelivery delivery, byte[]? key, byte[]? value, IReadOnlyList<RecordHeader>? headers = null, CancellationToken cancellationToken = default) =>
+        group.EmitResultAsync(memberId, delivery, key, value, headers, cancellationToken);
+
+    /// <summary>Publishes for the handler. A shadow's member may publish only to its result sink (MSG 6).</summary>
+    public Task<Result<PublishResult, ConsumerError>> PublishAsync(string topic, IReadOnlyList<AppendRecord> records, CancellationToken cancellationToken = default) =>
+        group.PublishAsync(memberId, topic, records, cancellationToken);
+
+    /// <summary>
+    /// Sends a group command through this member's handle: <paramref name="handle"/> runs it (in the caller's scope) unless
+    /// the member is a shadow's and the command names another group or touches its live group, which is refused (MSG 6).
+    /// </summary>
+    public async Task<Result<T, ConsumerError>> SendAsync<T>(IGroupCommand command, Func<IGroupCommand, Task<T>> handle)
+        where T : notnull
+    {
+        var allowed = group.Authorize(memberId, command);
+        if (allowed.IsFailure)
+            return Result<T, ConsumerError>.Failure(allowed.Error);
+        return Result<T, ConsumerError>.Success(await handle(command));
+    }
 
     /// <summary>Leaves the group gracefully: the group rebalances at once and this member's leased messages are delivered again.</summary>
     public bool Leave() => group.Leave(memberId);

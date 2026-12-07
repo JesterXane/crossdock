@@ -75,26 +75,50 @@ internal sealed record GroupDefinition(
 
 // ---- Commands ----
 
+/// <summary>
+/// A command on a consumer group, named by <see cref="Group"/>. Sent through a shadow group's member handle (MSG 6), it is
+/// refused unless it names the shadow itself and does not touch its live group (<see cref="TouchesLiveGroup"/>).
+/// </summary>
+internal interface IGroupCommand
+{
+    /// <summary>The group the command acts on.</summary>
+    string Group { get; }
+
+    /// <summary>True when the command changes the live group of the shadow it names (a promotion).</summary>
+    bool TouchesLiveGroup => false;
+}
+
 /// <summary>Creates a consumer group with the given settings (the defaults when none are given).</summary>
 internal sealed record CreateGroup(string Name, ConsumerGroupSettings? Settings = null);
 
 /// <summary>Changes a group's settings. Running members pick them up at once.</summary>
-internal sealed record ChangeGroupSettings(string Name, ConsumerGroupSettings Settings);
+internal sealed record ChangeGroupSettings(string Name, ConsumerGroupSettings Settings) : IGroupCommand
+{
+    string IGroupCommand.Group => Name;
+}
 
 /// <summary>Deletes a group with no live members: its rows, and its committed offsets and acks.</summary>
-internal sealed record DeleteGroup(string Name);
+internal sealed record DeleteGroup(string Name) : IGroupCommand
+{
+    string IGroupCommand.Group => Name;
+}
 
-/// <summary>Makes the group read a topic or a queue. Running members get the new partitions at the next rebalance.</summary>
-internal sealed record Subscribe(string Group, SubscriptionTarget Target);
+/// <summary>
+/// Makes the group read a topic or a queue. Running members get the new partitions at the next rebalance. <see cref="Start"/>
+/// (MSG 6) is a one-time start position: earliest, latest or a time. Given, it is written as the group's first snapshot in
+/// every partition (replacing any progress saved from an earlier subscription) and audited; left out, saved progress is kept
+/// and a partition with none starts at its earliest offset, as before.
+/// </summary>
+internal sealed record Subscribe(string Group, SubscriptionTarget Target, Replay.RewindTo? Start = null) : IGroupCommand;
 
 /// <summary>Stops the group reading a topic or a queue. Its committed offsets for that topic are kept.</summary>
-internal sealed record Unsubscribe(string Group, SubscriptionTarget Target);
+internal sealed record Unsubscribe(string Group, SubscriptionTarget Target) : IGroupCommand;
 
 /// <summary>Forgets a static member: the instance id no longer keeps partitions for a returning member.</summary>
-internal sealed record RemoveStaticMember(string Group, string InstanceId);
+internal sealed record RemoveStaticMember(string Group, string InstanceId) : IGroupCommand;
 
 /// <summary>Sets how the group retries the messages of a topic or queue it reads. Running members pick it up at once.</summary>
-internal sealed record SetRetryPolicy(string Group, SubscriptionTarget Target, RetryPolicy Policy);
+internal sealed record SetRetryPolicy(string Group, SubscriptionTarget Target, RetryPolicy Policy) : IGroupCommand;
 
 internal sealed record GroupDeleted(Guid Id, string Name);
 
@@ -132,6 +156,12 @@ internal enum GroupErrorCode
 
     /// <summary>The retry policy is not valid.</summary>
     InvalidRetryPolicy,
+
+    /// <summary>A subscription's start position is not earliest, latest or a time.</summary>
+    InvalidStart,
+
+    /// <summary>The group is a shadow (remove it with RemoveShadow) or a live group with a shadow (MSG 6).</summary>
+    HasShadow,
 }
 
 /// <summary>An expected failure of a group command. Nothing was changed when it is returned.</summary>

@@ -4,6 +4,8 @@ using System.Text.RegularExpressions;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Groups.DeadLetters;
+using Crossdock.Messaging.Groups.Replay;
+using Crossdock.Messaging.Groups.Shadows;
 using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Tests.Groups;
 using Crossdock.Messaging.Storage;
@@ -194,6 +196,54 @@ public partial class QueryPlanTests(ITestOutputHelper output)
             await scope.Get<TopicCommands>().HandleAsync(new DeleteTopic("orders"));
             await scope.Get<GroupCommands>().HandleAsync(new DeleteGroup("g"));
         }
+
+        await AssertNoTableScansAsync(host, recorder);
+    }
+
+    [Fact]
+    public async Task Every_replay_and_shadow_command_and_audit_query_searches_an_index_and_never_scans_a_table()
+    {
+        var recorder = new SqlRecorder();
+        await using var host = await MessagingTestHost.StartAsync(new MessagingTestHostOptions { BackgroundServices = false, ExtraInterceptors = [recorder] });
+        await using (var setup = host.Scope("test:user"))
+        {
+            await setup.Get<TopicCommands>().CreateAsync("orders");
+            await setup.Get<GroupCommands>().HandleAsync(new CreateGroup("g"));
+            await setup.Get<GroupCommands>().HandleAsync(new Subscribe("g", new SubscriptionTarget.Topic("orders")));
+            await setup.Get<GroupCommands>().HandleAsync(new SetRetryPolicy("g", new SubscriptionTarget.Topic("orders"), RetryPolicy.Default with { MaxAttempts = 1 }));
+        }
+
+        await host.Get<Broker.MessageBroker>().PublishAsync("orders", [TopicTestKit.Message(0, 0), TopicTestKit.Message(1, 0)]);
+        var member = (await host.Get<GroupCoordinator>().JoinAsync("g")).Value;
+        foreach (var delivery in member.Poll(10).Value)
+        {
+            if (delivery.Message.Key![^1] == (byte)'0')
+                await member.NackAsync(delivery, TimeSpan.Zero, "bad");
+            else
+                await member.AckAsync(delivery);
+        }
+
+        recorder.Clear(); // ignore the migration's and the setup's statements
+
+        await using (var scope = host.Scope("test:user"))
+        {
+            var target = new SubscriptionTarget.Topic("orders");
+            await scope.Get<ReplayCommands>().HandleAsync(new RewindGroup("g", target, new RewindTo.Earliest())); // supersedes the letter
+            await scope.Get<GroupCommands>().HandleAsync(new CreateGroup("late"));
+            await scope.Get<GroupCommands>().HandleAsync(new Subscribe("late", target, new RewindTo.Time(DateTimeOffset.UnixEpoch)));
+            var shadows = scope.Get<ShadowCommands>();
+            await shadows.HandleAsync(new CreateShadow("g", "g-v2"));
+            await shadows.HandleAsync(new CompareShadow("g-v2", ["host"]));
+            await shadows.HandleAsync(new CreateShadow("late", "late-v2"));
+            await shadows.HandleAsync(new RemoveShadow("late-v2"));
+            await scope.Get<GroupCommands>().HandleAsync(new DeleteGroup("g-v2"));
+        }
+
+        await using (var scope = host.Scope("test:user"))
+            await scope.Get<ShadowCommands>().HandleAsync(new PromoteShadow("g-v2", TimeSpan.Zero));
+        await host.Get<GroupCoordinator>().JoinAsync("g"); // starts the promoted group (registry, sinks, shadow flag)
+        await using (var scope = host.Scope("test:user"))
+            await scope.Get<GroupCommands>().HandleAsync(new DeleteGroup("late"));
 
         await AssertNoTableScansAsync(host, recorder);
     }

@@ -16,7 +16,7 @@ internal sealed class DeadLetterQueue
     public Guid DlqTopicId { get; set; }
 }
 
-/// <summary>An action on dead letters (reference data): DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED or DISCARDED.</summary>
+/// <summary>An action on dead letters (reference data): DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED or SUPERSEDED.</summary>
 internal sealed class DeadLetterActionCode
 {
     public string Code { get; set; } = "";
@@ -158,6 +158,9 @@ internal static class DeadLetterCodes
     public const string RedriveCompleted = "REDRIVE_COMPLETED";
     public const string Released = "RELEASED";
     public const string Discarded = "DISCARDED";
+
+    /// <summary>MSG 6: a rewind delivers the letter's source message again, so the letter is resolved without being processed.</summary>
+    public const string Superseded = "SUPERSEDED";
 
     public const string Nack = "NACK";
     public const string VisibilityTimeout = "VISIBILITY_TIMEOUT";

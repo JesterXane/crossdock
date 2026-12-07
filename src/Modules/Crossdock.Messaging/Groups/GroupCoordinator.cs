@@ -5,7 +5,9 @@ using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;
+using Crossdock.Messaging.Groups.Replay;
 using Crossdock.Messaging.Groups.Retries;
+using Crossdock.Messaging.Groups.Shadows;
 using Crossdock.Messaging.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -21,11 +23,14 @@ internal sealed partial class GroupCoordinator(
     MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, IRetryJitter jitter, DeadLetterQueues deadLetters,
     DeadLetterAuditSink audit, TimeProvider time, ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
 {
-    private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time);
+    private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time, topics);
 
     private readonly ConcurrentDictionary<Guid, GroupRuntime> _groups = new();
     private readonly ConcurrentDictionary<Guid, IReadOnlyList<Guid>> _readers = new();
     private readonly SemaphoreSlim _starting = new(1, 1);
+    private readonly SemaphoreSlim _reconciling = new(1, 1);
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _promotions = new();
+    private volatile bool _reconciled;
 
     public OffsetsStore Offsets => offsets;
 
@@ -67,31 +72,44 @@ internal sealed partial class GroupCoordinator(
 
     private async Task<GroupRuntime?> StartAsync(GroupRuntime? running, Func<GroupRegistry, Task<GroupDefinition?>> find, CancellationToken cancellationToken)
     {
-        if (running is not null)
+        if (running is { IsClosed: false })
             return running;
+        await EnsureReconciledAsync(cancellationToken);
 
         GroupRuntime runtime;
-        await _starting.WaitAsync(cancellationToken);
-        try
+        while (true)
         {
-            await offsets.EnsureLoadedAsync(cancellationToken);
-            await using var scope = scopes.CreateAsyncScope();
-            var definition = await find(scope.ServiceProvider.GetRequiredService<GroupRegistry>());
-            if (definition is null)
-                return null;
-            if (_groups.TryGetValue(definition.Id, out var raced))
-                return raced;
-            runtime = new GroupRuntime(
-                definition.Id, definition.Name, definition.Settings, await OpenTopicsAsync(definition, cancellationToken), _services,
-                loggers.CreateLogger($"{typeof(GroupRuntime).FullName}.{definition.Name}"));
-            foreach (var dlq in await deadLetters.OfGroupAsync(definition.Id, cancellationToken))
-                runtime.AttachDlq(dlq);
-            runtime.Initialize();
-            _groups[definition.Id] = runtime;
-        }
-        finally
-        {
-            _starting.Release();
+            TaskCompletionSource? promotion = null;
+            await _starting.WaitAsync(cancellationToken);
+            try
+            {
+                await offsets.EnsureLoadedAsync(cancellationToken);
+                await using var scope = scopes.CreateAsyncScope();
+                var definition = await find(scope.ServiceProvider.GetRequiredService<GroupRegistry>());
+                if (definition is null)
+                    return null;
+                if (!_promotions.TryGetValue(definition.Id, out promotion))
+                {
+                        if (_groups.TryGetValue(definition.Id, out var raced) && !raced.IsClosed)
+                        return raced;
+                    runtime = new GroupRuntime(
+                        definition.Id, definition.Name, definition.Settings, await OpenTopicsAsync(definition, cancellationToken), _services,
+                        loggers.CreateLogger($"{typeof(GroupRuntime).FullName}.{definition.Name}"));
+                    foreach (var dlq in await deadLetters.OfGroupAsync(definition.Id, cancellationToken))
+                        runtime.AttachDlq(dlq);
+                    await RefreshShadowStateAsync(runtime, scope.ServiceProvider.GetRequiredService<Data.MessagingDbContext>(), cancellationToken);
+                    runtime.Initialize();
+                    _groups[definition.Id] = runtime;
+                    break;
+                }
+            }
+            finally
+            {
+                _starting.Release();
+            }
+
+            // Being promoted (MSG 6): wait for the switch, then look the group up again.
+            await promotion.Task.WaitAsync(cancellationToken);
         }
 
         if (runtime.HasPendingDeadLetters)
@@ -99,10 +117,13 @@ internal sealed partial class GroupCoordinator(
         return runtime;
     }
 
-    /// <summary>Starts every group that a crash left with a dead letter half written, so it is finished at once.</summary>
+    /// <summary>
+    /// Starts every group that a crash left with a dead letter half written, so it is finished at once; first finishes the
+    /// rewinds and promotions a crash left half done (MSG 6).
+    /// </summary>
     public async Task StartPendingAsync(CancellationToken cancellationToken = default)
     {
-        await offsets.EnsureLoadedAsync(cancellationToken);
+        await EnsureReconciledAsync(cancellationToken);
         foreach (var groupId in offsets.GroupsWithPendingDeadLetters())
             await StartAsync(groupId, cancellationToken);
     }
@@ -125,7 +146,39 @@ internal sealed partial class GroupCoordinator(
         return opened;
     }
 
-    /// <summary>Called by the group commands after a subscription or settings change: a running group picks it up at once.</summary>
+    /// <summary>
+    /// MSG 6: writes a new subscription's one-time start position as the group's first snapshot in every partition of the
+    /// topic that has data (sealed ones included), in one record batch, before the group starts reading the topic. Earliest
+    /// is each log start, latest each end, a time the first offset stamped at or after it. Returns the positions written.
+    /// </summary>
+    public async Task<IReadOnlyList<RewindTarget>> WriteStartPositionAsync(Guid groupId, string topicName, Replay.RewindTo start, CancellationToken cancellationToken = default)
+    {
+        var topic = await topics.GetTopicAsync(topicName, cancellationToken) ?? throw new InvalidOperationException($"Topic '{topicName}' is not open.");
+        return await WriteStartPositionAsync(groupId, topic, start, cancellationToken);
+    }
+
+    /// <inheritdoc cref="WriteStartPositionAsync(Guid, string, Replay.RewindTo, CancellationToken)"/>
+    public async Task<IReadOnlyList<RewindTarget>> WriteStartPositionAsync(Guid groupId, TopicLog topic, Replay.RewindTo start, CancellationToken cancellationToken = default)
+    {
+        if (start is Replay.RewindTo.Offsets)
+            throw new ArgumentException("A start position is earliest, latest or a time.", nameof(start));
+        var targets = Replay.RewindPositions.Resolve(topic, start);
+        if (targets.IsFailure)
+            throw new InvalidOperationException(targets.Error.Message);
+        await offsets.EnsureLoadedAsync(cancellationToken);
+        var now = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var writes = targets.Value
+            .Select(t => new OffsetKey(groupId, t.PartitionId))
+            .Zip(targets.Value, (key, t) => new OffsetWrite(key, new OffsetSnapshot(t.Offset, now, []), offsets.VersionOf(key) + 1))
+            .ToList();
+        if (writes.Count > 0)
+            await offsets.WriteAtomicallyAsync(writes, cancellationToken);
+        return targets.Value;
+    }
+
+    /// <summary>
+    /// Called by the group commands after a subscription, settings or shadow change: a running group picks it up at once.
+    /// </summary>
     public async Task GroupChangedAsync(Guid groupId, CancellationToken cancellationToken = default)
     {
         _readers.Clear();
@@ -137,6 +190,93 @@ internal sealed partial class GroupCoordinator(
             return;
         runtime.UpdateSettings(definition.Settings);
         runtime.UpdateSubscriptions(await OpenTopicsAsync(definition, cancellationToken));
+        await RefreshShadowStateAsync(runtime, scope.ServiceProvider.GetRequiredService<Data.MessagingDbContext>(), cancellationToken);
+    }
+
+    // ---- Replay and shadows (MSG 6) ----
+
+    /// <summary>Sets the group's shadow flag and result sink from the tables.</summary>
+    private async Task RefreshShadowStateAsync(GroupRuntime runtime, Data.MessagingDbContext db, CancellationToken cancellationToken)
+    {
+        var isShadow = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+            db.ShadowGroups, s => s.ShadowGroupId == runtime.Id, cancellationToken);
+        var sink = await ResultSinks.NameOfAsync(db, runtime.Id, cancellationToken);
+        runtime.SetShadowState(isShadow, sink is null ? null : await topics.GetTopicAsync(sink, cancellationToken));
+    }
+
+    /// <summary>
+    /// Marks a promotion in progress: starting either group waits until it is done. Disposing it stops both running groups
+    /// (closed by the promotion), so the next join starts the promoted group from its new definition and offsets, or, when
+    /// the promotion failed before its switch, the live group from its own.
+    /// </summary>
+    public IDisposable BeginPromotion(Guid liveGroupId, Guid shadowGroupId)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _promotions[liveGroupId] = done;
+        _promotions[shadowGroupId] = done;
+        return new Promotion(this, liveGroupId, shadowGroupId, done);
+    }
+
+    private sealed class Promotion(GroupCoordinator coordinator, Guid live, Guid shadow, TaskCompletionSource done) : IDisposable
+    {
+        public void Dispose()
+        {
+            coordinator._groups.TryRemove(live, out _);
+            coordinator._groups.TryRemove(shadow, out _);
+            coordinator._readers.Clear();
+            coordinator._promotions.TryRemove(live, out _);
+            coordinator._promotions.TryRemove(shadow, out _);
+            done.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Once per process, before any group starts: finishes what a crash left half done. A rewind's marker means the rewind
+    /// happened: its audit is written (once), then the marker tombstoned. A promotion's marker means the switch happened: its
+    /// database step is run (once), then the marker tombstoned.
+    /// </summary>
+    public async Task EnsureReconciledAsync(CancellationToken cancellationToken = default)
+    {
+        if (_reconciled)
+            return;
+        await _reconciling.WaitAsync(cancellationToken);
+        try
+        {
+            if (_reconciled)
+                return;
+            await offsets.EnsureLoadedAsync(cancellationToken);
+            foreach (var (key, value) in offsets.Markers(OffsetRecord.RewindPendingType))
+            {
+                var marker = ReplayMarkers.DecodeRewind(key, value);
+                await using (var scope = scopes.CreateAsyncScope())
+                {
+                    scope.ServiceProvider.GetRequiredService<ActorContext>().Set(DeadLetterQueues.Actor);
+                    await scope.ServiceProvider.GetRequiredService<GroupActionAudit>().RewoundAsync(marker, cancellationToken);
+                }
+
+                await offsets.WriteAtomicallyAsync([OffsetWrite.ForMarker(key, null, offsets.VersionOf(key) + 1)], cancellationToken);
+                LogReconciled(logger, "rewind", marker.ActionId);
+            }
+
+            foreach (var (key, value) in offsets.Markers(OffsetRecord.PromotionType))
+            {
+                var marker = ReplayMarkers.DecodePromotion(key, value);
+                await using (var scope = scopes.CreateAsyncScope())
+                {
+                    scope.ServiceProvider.GetRequiredService<ActorContext>().Set(DeadLetterQueues.Actor);
+                    await scope.ServiceProvider.GetRequiredService<PromotionStep>().CommitAsync(marker, cancellationToken);
+                }
+
+                await offsets.WriteAtomicallyAsync([OffsetWrite.ForMarker(key, null, offsets.VersionOf(key) + 1)], cancellationToken);
+                LogReconciled(logger, "promotion", marker.ActionId);
+            }
+
+            _reconciled = true;
+        }
+        finally
+        {
+            _reconciling.Release();
+        }
     }
 
     public bool HasLiveMembers(Guid groupId) => _groups.TryGetValue(groupId, out var runtime) && runtime.HasMembers;
@@ -260,6 +400,9 @@ internal sealed partial class GroupCoordinator(
 
         return deleted;
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Finished the {Operation} {ActionId} that a crash left half done.")]
+    private static partial void LogReconciled(ILogger logger, string operation, Guid actionId);
 
     [LoggerMessage(Level = LogLevel.Information, Message =
         "Consumed retention: deleted {Segments} segments of queue {Queue} partition {PartitionId}, below offset {Consumed} that all {Groups} groups reading it have committed.")]

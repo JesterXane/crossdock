@@ -3,6 +3,7 @@ using Crossdock.Messaging.Data;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups.DeadLetters;
+using Crossdock.Messaging.Groups.Replay;
 using Crossdock.Messaging.Groups.Retries;
 using Crossdock.Messaging.Topics;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +15,8 @@ namespace Crossdock.Messaging.Groups;
 /// through the change log, so the caller's scope needs an actor. Internal to the module (no Contracts type, no HTTP).
 /// </summary>
 internal sealed class GroupCommands(
-    MessagingDbContext db, GroupRegistry registry, GroupCoordinator coordinator, TopicCommands topics, DeadLetterAudit audit, TimeProvider time)
+    MessagingDbContext db, GroupRegistry registry, GroupCoordinator coordinator, TopicCommands topics, DeadLetterAudit audit, GroupActionAudit actions,
+    TimeProvider time)
 {
     public async Task<Result<GroupDefinition, GroupError>> HandleAsync(CreateGroup command, CancellationToken cancellationToken = default)
     {
@@ -71,6 +73,10 @@ internal sealed class GroupCommands(
             return NotFound<GroupDeleted>(command.Name);
         if (coordinator.HasLiveMembers(groupId))
             return Fail<GroupDeleted>(GroupErrorCode.GroupNotEmpty, $"Group '{command.Name}' has live members; they must leave before it can be deleted.");
+        if (await db.ShadowGroups.AsNoTracking().AnyAsync(s => s.ShadowGroupId == groupId, cancellationToken))
+            return Fail<GroupDeleted>(GroupErrorCode.HasShadow, $"Group '{command.Name}' is a shadow; remove it with RemoveShadow, which audits it.");
+        if (await db.ShadowGroups.AsNoTracking().AnyAsync(s => s.LiveGroupId == groupId, cancellationToken))
+            return Fail<GroupDeleted>(GroupErrorCode.HasShadow, $"Group '{command.Name}' has a shadow; remove or promote it first.");
         var deleted = await DeleteRowsAsync(command.Name, cancellationToken);
         if (deleted.IsSuccess)
             await coordinator.ForgetAsync(groupId, cancellationToken);
@@ -93,6 +99,7 @@ internal sealed class GroupCommands(
                 select t.Name)
             .ToListAsync(cancellationToken);
         await audit.StageDeleteGroupAsync(groupId, cancellationToken);
+        await actions.StageDeleteGroupAsync(groupId, cancellationToken);
         db.DeadLetterQueues.RemoveRange(await db.DeadLetterQueues.Where(q => q.GroupId == groupId).ToListAsync(cancellationToken));
         db.SubscriptionRetryPolicies.RemoveRange(await db.SubscriptionRetryPolicies.Where(p => p.GroupId == groupId).ToListAsync(cancellationToken));
         db.GroupStaticMembers.RemoveRange(await db.GroupStaticMembers.Where(m => m.GroupId == groupId).ToListAsync(cancellationToken));
@@ -107,6 +114,8 @@ internal sealed class GroupCommands(
 
     public async Task<Result<GroupSubscriptionInfo, GroupError>> HandleAsync(Subscribe command, CancellationToken cancellationToken = default)
     {
+        if (command.Start is RewindTo.Offsets)
+            return Fail<GroupSubscriptionInfo>(GroupErrorCode.InvalidStart, "A subscription starts at the earliest offset, the latest, or a time.");
         if (await GroupIdAsync(command.Group, cancellationToken) is not { } groupId)
             return NotFound<GroupSubscriptionInfo>(command.Group);
         var target = await ResolveAsync(command.Target, cancellationToken);
@@ -116,6 +125,14 @@ internal sealed class GroupCommands(
         var info = target.Value;
         if (await db.GroupSubscriptions.AsNoTracking().AnyAsync(s => s.GroupId == groupId && s.TopicId == info.TopicId, cancellationToken))
             return Fail<GroupSubscriptionInfo>(GroupErrorCode.AlreadySubscribed, $"Group '{command.Group}' already reads {command.Target}.");
+
+        if (command.Start is { } start)
+        {
+            // The start snapshots first, then the rows: a crash between leaves progress for a topic the group does not read,
+            // which is what an Unsubscribe leaves too; the next Subscribe with a start replaces it.
+            var positions = await coordinator.WriteStartPositionAsync(groupId, info.TopicName, start, cancellationToken);
+            actions.StageStartPosition(groupId, info.TopicId, start, positions);
+        }
 
         db.GroupSubscriptions.Add(new GroupSubscription { GroupId = groupId, TopicId = info.TopicId });
         db.SubscriptionRetryPolicies.Add(RetryPolicyRows.From(groupId, info.TopicId, RetryPolicy.Default));
@@ -209,7 +226,7 @@ internal sealed class GroupCommands(
         return Result<string, GroupError>.Success(command.InstanceId);
     }
 
-    private async Task<Result<GroupSubscriptionInfo, GroupError>> ResolveAsync(SubscriptionTarget target, CancellationToken cancellationToken)
+    internal async Task<Result<GroupSubscriptionInfo, GroupError>> ResolveAsync(SubscriptionTarget target, CancellationToken cancellationToken)
     {
         switch (target)
         {

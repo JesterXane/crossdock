@@ -385,7 +385,10 @@ internal sealed partial class PartitionLog : IDisposable
     }
 
     /// <summary>The first offset whose record timestamp is at or after <paramref name="timestamp"/>; null when there is none.</summary>
-    public long? FindOffsetByTimestamp(long timestamp)
+    public long? FindOffsetByTimestamp(long timestamp) => FindOffsetByTimestamp(timestamp, out _);
+
+    /// <summary>As <see cref="FindOffsetByTimestamp(long)"/>, with the work it did (to prove it is an index lookup, not a scan).</summary>
+    public long? FindOffsetByTimestamp(long timestamp, out TimeLookupDiagnostics diagnostics)
     {
         var spin = new SpinWait();
         while (true)
@@ -393,6 +396,7 @@ internal sealed partial class PartitionLog : IDisposable
             var end = _end;
             var segments = _segments;
             var retry = false;
+            var work = new TimeLookupAccumulator();
             foreach (var segment in segments)
             {
                 var isActive = ReferenceEquals(segment, end.Active);
@@ -400,6 +404,7 @@ internal sealed partial class PartitionLog : IDisposable
                     break;
                 if (segment.MaxTimestamp < timestamp)
                 {
+                    work.SegmentsSkipped++;
                     if (isActive)
                         break;
                     continue;
@@ -413,9 +418,12 @@ internal sealed partial class PartitionLog : IDisposable
 
                 try
                 {
-                    var found = segment.FindOffsetByTimestamp(timestamp, isActive ? end.Position : segment.Size);
+                    var found = segment.FindOffsetByTimestamp(timestamp, isActive ? end.Position : segment.Size, work);
                     if (found is not null)
+                    {
+                        diagnostics = work.Diagnostics;
                         return found;
+                    }
                 }
                 finally
                 {
@@ -427,7 +435,11 @@ internal sealed partial class PartitionLog : IDisposable
             }
 
             if (!retry)
+            {
+                diagnostics = work.Diagnostics;
                 return null;
+            }
+
             spin.SpinOnce();
         }
     }

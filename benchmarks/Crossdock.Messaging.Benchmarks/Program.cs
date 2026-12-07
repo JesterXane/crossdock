@@ -18,6 +18,9 @@ using Crossdock.Messaging.Benchmarks;
 //       throughput with one poisoned key against none, dead-letter append rate, redrive throughput; also writes
 //       ...DeadLetterBenchmarks-report-github.md)
 //   Exchanges (MSG 3): --filter "*ExchangePublish*" "*TopicTrie*" "*FanOut*"
+//   Rewind-by-time lookup against log size (MSG 6): --filter "*TimeLookup*"
+//   dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- replay  (MSG 6: replay throughput from
+//       earliest, live throughput with and without a shadow; also writes ...ReplayBenchmarks-report-github.md)
 // Logs are written to temporary directories and deleted afterwards.
 if (args is ["latency"])
 {
@@ -40,6 +43,12 @@ if (args is ["store-once-bytes"])
 if (args is ["groups"])
 {
     await GroupBenchmarks.RunAsync();
+    return;
+}
+
+if (args is ["replay"])
+{
+    await ReplayBenchmarks.RunAsync();
     return;
 }
 

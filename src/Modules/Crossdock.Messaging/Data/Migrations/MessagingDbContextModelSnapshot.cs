@@ -439,6 +439,11 @@ namespace Crossdock.Messaging.Data.Migrations
                         {
                             Code = "DISCARDED",
                             Name = "A dead letter discarded"
+                        },
+                        new
+                        {
+                            Code = "SUPERSEDED",
+                            Name = "A rewind delivers the letter's message again: resolved without processing"
                         });
                 });
 
@@ -656,6 +661,34 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterSupersede", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DeadLetterActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("RewindActionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("DeadLetterActionId")
+                        .IsUnique();
+
+                    b.HasIndex("RewindActionId");
+
+                    b.ToTable("messaging_dead_letter_supersedes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "DeadLetterActionId,RewindActionId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:DeadLetterActionId", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-rewind", "RewindActionId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
                 {
                     b.Property<Guid>("Id")
@@ -784,6 +817,92 @@ namespace Crossdock.Messaging.Data.Migrations
                         {
                             Code = "PERIODIC",
                             Name = "Fsync every N messages or N milliseconds, whichever comes first"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ActionCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActionCode");
+
+                    b.HasIndex("GroupId");
+
+                    b.ToTable("messaging_group_actions", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "GroupId,ActionCode,Actor,At")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupActionCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_group_action_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "REWOUND",
+                            Name = "A group was rewound in a topic it reads"
+                        },
+                        new
+                        {
+                            Code = "START_POSITION",
+                            Name = "A group started reading a topic at a position"
+                        },
+                        new
+                        {
+                            Code = "SHADOW_CREATED",
+                            Name = "A shadow group was created for a live group"
+                        },
+                        new
+                        {
+                            Code = "SHADOW_REMOVED",
+                            Name = "A shadow group was removed without promotion"
+                        },
+                        new
+                        {
+                            Code = "SHADOW_COMPARED",
+                            Name = "A shadow's results were compared with the live group's"
+                        },
+                        new
+                        {
+                            Code = "PROMOTED",
+                            Name = "A shadow group took over its live group"
                         });
                 });
 
@@ -958,6 +1077,84 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-partition", "PartitionId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.PositionCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_position_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "OFFSETS",
+                            Name = "Given offsets in given partitions"
+                        },
+                        new
+                        {
+                            Code = "EARLIEST",
+                            Name = "Every partition's log start"
+                        },
+                        new
+                        {
+                            Code = "LATEST",
+                            Name = "Every partition's log end"
+                        },
+                        new
+                        {
+                            Code = "TIME",
+                            Name = "The first offset stamped at or after a time"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Promotion", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("DrainTimeoutMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("LeasesRevoked")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("RetiredLiveGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ShadowGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("RetiredLiveGroupId");
+
+                    b.HasIndex("ShadowGroupId");
+
+                    b.ToTable("messaging_promotions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_promotions_DrainTimeoutMs", "\"DrainTimeoutMs\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_promotions_LeasesRevoked", "\"LeasesRevoked\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "ShadowGroupId,RetiredLiveGroupId,DrainTimeoutMs,LeasesRevoked")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-retired-live", "RetiredLiveGroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-shadow", "ShadowGroupId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Queue", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1128,6 +1325,338 @@ namespace Crossdock.Messaging.Data.Migrations
                     b
                         .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
                         .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ResultSink", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("GroupId");
+
+                    b.HasIndex("TopicId")
+                        .IsUnique();
+
+                    b.ToTable("messaging_result_sinks", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:GroupId", "TopicId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Rewind", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("TargetCode");
+
+                    b.HasIndex("TopicId");
+
+                    b.ToTable("messaging_rewinds", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "TopicId,TargetCode")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindPartition", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("PartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("FromCommitted")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ParksCleared")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RetriesCleared")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("StragglersSkipped")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("ToOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ActionId", "PartitionId");
+
+                    b.HasIndex("PartitionId");
+
+                    b.ToTable("messaging_rewind_partitions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_rewind_partitions_Counts", "\"StragglersSkipped\" >= 0 AND \"RetriesCleared\" >= 0 AND \"ParksCleared\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_rewind_partitions_FromCommitted", "\"FromCommitted\" >= 0");
+
+                            t.HasCheckConstraint("CK_messaging_rewind_partitions_ToOffset", "\"ToOffset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId,PartitionId", "FromCommitted,ToOffset,StragglersSkipped,RetriesCleared,ParksCleared")
+                        .HasAnnotation("Crossdock:QueryPath:by-partition", "PartitionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-rewind", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindTime", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.ToTable("messaging_rewind_times", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "AtUtc")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindWaitingPartition", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("PartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId", "PartitionId");
+
+                    b.ToTable("messaging_rewind_waiting_partitions", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-rewind", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowComparisonIgnoredHeader", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("HeaderName")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId", "HeaderName");
+
+                    b.ToTable("messaging_shadow_comparison_ignored_headers", (string)null);
+
+                    b.HasAnnotation("Crossdock:QueryPath:by-comparison", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowComparisonRun", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Duplicates")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Extra")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("LatencyMaxMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("LatencyMedianMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("LatencyMinMs")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("LatencyP95Ms")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("LiveGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Matches")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Mismatches")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Missing")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("ShadowGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("ShadowGroupId");
+
+                    b.ToTable("messaging_shadow_comparisons", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_shadow_comparisons_Counts", "\"Matches\" >= 0 AND \"Mismatches\" >= 0 AND \"Missing\" >= 0 AND \"Extra\" >= 0 AND \"Duplicates\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "ShadowGroupId,LiveGroupId,Matches,Mismatches,Missing,Extra,Duplicates,LatencyMinMs,LatencyMedianMs,LatencyP95Ms,LatencyMaxMs")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-shadow", "ShadowGroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowCreation", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("LiveGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ShadowGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("ShadowGroupId");
+
+                    b.ToTable("messaging_shadow_creations", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "ShadowGroupId,LiveGroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-shadow", "ShadowGroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowGroup", b =>
+                {
+                    b.Property<Guid>("ShadowGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("LiveGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ShadowGroupId");
+
+                    b.HasIndex("LiveGroupId");
+
+                    b.ToTable("messaging_shadow_groups", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_shadow_groups_NotItself", "\"ShadowGroupId\" <> \"LiveGroupId\"");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ShadowGroupId", "LiveGroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-live", "LiveGroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-shadow", "ShadowGroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowRemoval", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("LiveGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ShadowGroupId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("ShadowGroupId");
+
+                    b.ToTable("messaging_shadow_removals", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "ShadowGroupId,LiveGroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-shadow", "ShadowGroupId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPosition", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PositionCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.HasIndex("PositionCode");
+
+                    b.HasIndex("TopicId");
+
+                    b.ToTable("messaging_start_positions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_start_positions_PositionCode", "\"PositionCode\" <> 'OFFSETS'");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "TopicId,PositionCode")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPositionPartition", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("PartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Offset")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ActionId", "PartitionId");
+
+                    b.HasIndex("PartitionId");
+
+                    b.ToTable("messaging_start_position_partitions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_start_position_partitions_Offset", "\"Offset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId,PartitionId", "Offset")
+                        .HasAnnotation("Crossdock:QueryPath:by-partition", "PartitionId")
+                        .HasAnnotation("Crossdock:QueryPath:by-start", "ActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPositionTime", b =>
+                {
+                    b.Property<Guid>("ActionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ActionId");
+
+                    b.ToTable("messaging_start_position_times", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:ActionId", "AtUtc")
+                        .HasAnnotation("Crossdock:QueryPath:by-action", "ActionId");
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.SubscriptionRetryPolicy", b =>
@@ -1654,6 +2183,27 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.DeadLetterSupersede", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterSupersede", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterRecord", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.DeadLetterSupersede", "DeadLetterActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Rewind", null)
+                        .WithMany()
+                        .HasForeignKey("RewindActionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Exchange", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
@@ -1681,6 +2231,15 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.ExchangeAlternate", "ExchangeId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.GroupAction", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupActionCode", null)
+                        .WithMany()
+                        .HasForeignKey("ActionCode")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 
@@ -1746,6 +2305,15 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.HasOne("Crossdock.Messaging.Data.Entities.Partition", null)
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.PartitionSeal", "PartitionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Promotion", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.Promotion", "ActionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
@@ -1842,6 +2410,147 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.HasOne("Crossdock.Messaging.Data.Entities.DeadLetterAction", null)
                         .WithMany()
                         .HasForeignKey("RedriveActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ResultSink", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ResultSink", "GroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ResultSink", "TopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Rewind", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.Rewind", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.PositionCode", null)
+                        .WithMany()
+                        .HasForeignKey("TargetCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindPartition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Rewind", null)
+                        .WithMany()
+                        .HasForeignKey("ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindTime", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Rewind", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.RewindTime", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RewindWaitingPartition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Rewind", null)
+                        .WithMany()
+                        .HasForeignKey("ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowComparisonIgnoredHeader", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ShadowComparisonRun", null)
+                        .WithMany()
+                        .HasForeignKey("ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowComparisonRun", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ShadowComparisonRun", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowCreation", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ShadowCreation", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowGroup", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithMany()
+                        .HasForeignKey("LiveGroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.ConsumerGroup", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ShadowGroup", "ShadowGroupId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ShadowRemoval", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ShadowRemoval", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPosition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.GroupAction", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.StartPosition", "ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.PositionCode", null)
+                        .WithMany()
+                        .HasForeignKey("PositionCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPositionPartition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.StartPosition", null)
+                        .WithMany()
+                        .HasForeignKey("ActionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.StartPositionTime", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.StartPosition", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.StartPositionTime", "ActionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

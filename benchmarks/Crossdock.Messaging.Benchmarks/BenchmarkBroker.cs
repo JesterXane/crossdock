@@ -87,6 +87,15 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
         return result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
     }
 
+    /// <summary>Runs a command of any scoped service in its own scope, with the benchmark actor.</summary>
+    public async Task<T> ScopedAsync<TService, T>(Func<TService, Task<T>> command)
+        where TService : notnull
+    {
+        await using var scope = _host.Services.CreateAsyncScope();
+        scope.ServiceProvider.GetRequiredService<ActorContext>().Set("benchmark");
+        return await command(scope.ServiceProvider.GetRequiredService<TService>());
+    }
+
     /// <summary>Joins a consumer group as a new dynamic member; throws when it fails.</summary>
     public async Task<GroupMember> JoinAsync(string group)
     {

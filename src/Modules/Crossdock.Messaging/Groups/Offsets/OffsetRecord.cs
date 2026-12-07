@@ -7,7 +7,9 @@ namespace Crossdock.Messaging.Groups.Offsets;
 /// <summary>
 /// Whose progress an offsets record holds: one group in one partition. <see cref="Type"/> is
 /// <see cref="OffsetRecord.PartitionStateType"/> for a source partition, or <see cref="OffsetRecord.RedriveStateType"/> for
-/// the partition of one of the group's dead-letter queues.
+/// the partition of one of the group's dead-letter queues. MSG 6 adds two marker types that hold no progress:
+/// <see cref="OffsetRecord.RewindPendingType"/> (the partition id field is the rewound topic's id) and
+/// <see cref="OffsetRecord.PromotionType"/> (the group is the promoted shadow, the partition id field the retired live group).
 /// </summary>
 internal readonly record struct OffsetKey(Guid GroupId, Guid PartitionId, byte Type = OffsetRecord.PartitionStateType);
 
@@ -86,9 +88,11 @@ internal sealed record OffsetSnapshot(long Committed, long CommittedAtMs, IReadO
 /// key (34 bytes)
 /// offset size field
 ///      0    1 key version       1
-///      1    1 record type       1 = partition state, 2 = dead-letter queue (redrive) state
-///      2   16 group id          messaging_consumer_groups.Id
-///     18   16 partition id      type 1: messaging_partitions.Id of a source partition; type 2: of the DLQ topic's partition
+///      1    1 record type       1 = partition state, 2 = dead-letter queue (redrive) state,
+///                               3 = rewind pending (MSG 6), 4 = promotion (MSG 6)
+///      2   16 group id          messaging_consumer_groups.Id (type 4: the promoted shadow group)
+///     18   16 partition id      type 1: messaging_partitions.Id of a source partition; type 2: of the DLQ topic's partition;
+///                               type 3: the rewound topic's messaging_topics.Id; type 4: the retired live group's id
 ///
 /// type 1 value, version 1 (MSG 4; still read, never written)
 ///      0    1 value version     1
@@ -138,14 +142,21 @@ internal sealed record OffsetSnapshot(long Committed, long CommittedAtMs, IReadO
 ///          4 detail length d    int32; -1 = none
 ///          d detail             UTF-8: a nack's reason
 /// </code>
-/// A tombstone (null value) removes the key: written when the group is deleted, or when a retired partition is fully
-/// committed. Encoded and decoded by this code only.
+/// Types 3 and 4 (MSG 6) are markers, encoded by <see cref="Replay.ReplayMarkers"/>: a type 3 record is written in the
+/// same record batch as a rewind's new snapshots and says "this rewind happened; its audit may not be written yet"; a type 4
+/// record is written in the same batch as a promotion's switch and says "this promotion happened; its database step may not
+/// be done yet". Each is tombstoned once its follow-up is done; at startup any that is left is finished first.
+///
+/// A tombstone (null value) removes the key: written when the group is deleted, when a retired partition is fully
+/// committed, or when a marker's follow-up is done. Encoded and decoded by this code only.
 /// </summary>
 internal static class OffsetRecord
 {
     public const byte KeyVersion = 1;
     public const byte PartitionStateType = 1;
     public const byte RedriveStateType = 2;
+    public const byte RewindPendingType = 3;
+    public const byte PromotionType = 4;
     public const byte ValueVersion1 = 1;
     public const byte ValueVersion2 = 2;
     public const byte RedriveValueVersion = 1;
@@ -168,8 +179,8 @@ internal static class OffsetRecord
 
     public static OffsetKey DecodeKey(ReadOnlySpan<byte> key)
     {
-        if (key.Length != KeySize || key[0] != KeyVersion || key[1] is not (PartitionStateType or RedriveStateType))
-            throw new LogCorruptionException($"An offsets key is {KeySize} bytes starting with version {KeyVersion} and type {PartitionStateType} or {RedriveStateType}; this one is {key.Length} bytes.");
+        if (key.Length != KeySize || key[0] != KeyVersion || key[1] is not (PartitionStateType or RedriveStateType or RewindPendingType or PromotionType))
+            throw new LogCorruptionException($"An offsets key is {KeySize} bytes starting with version {KeyVersion} and type {PartitionStateType} to {PromotionType}; this one is {key.Length} bytes.");
         return new OffsetKey(new Guid(key.Slice(2, 16), bigEndian: true), new Guid(key.Slice(18, 16), bigEndian: true), key[1]);
     }
 
@@ -240,6 +251,9 @@ internal static class OffsetRecord
 
         return writer.ToArray();
     }
+
+    /// <summary>True for the marker types (3 and 4), whose values are not snapshots.</summary>
+    public static bool IsMarker(byte type) => type is RewindPendingType or PromotionType;
 
     /// <summary>Decodes a type 1 value (version 1 or 2).</summary>
     public static OffsetSnapshot DecodeValue(ReadOnlySpan<byte> value) => DecodeValue(value, PartitionStateType);
