@@ -239,6 +239,55 @@ impl Trace {
     pub fn decode(&self) -> Result<(Header, Vec<Record>), ReadError> {
         read(&self.bytes)
     }
+
+    /// The text rendering of the wiki page ([`render_text`]).
+    pub fn text(&self) -> Result<String, ReadError> {
+        let (header, records) = self.decode()?;
+        Ok(render_text(&header, &records))
+    }
+}
+
+/// The text rendering of a version-1 trace (the wiki's "Text rendering"): the header line
+/// `CDBTRACE text v1 seed=<seed> cores=<cores> records=<count>`, then one line per record as [`Record`]'s `Display`
+/// writes it, each line ending in a single `\n` (LF). It is generated from the binary trace and holds the same
+/// facts; the binary trace stays the stored form.
+pub fn render_text(header: &Header, records: &[Record]) -> String {
+    let mut out = format!(
+        "CDBTRACE text v{VERSION} seed={} cores={} records={}\n",
+        header.seed,
+        header.cores,
+        records.len()
+    );
+    for r in records {
+        out.push_str(&r.to_string());
+        out.push('\n');
+    }
+    out
+}
+
+/// The digest of a text rendering: its length in bytes and the CRC32C of all its bytes (it holds no checksum
+/// fields), printed as `text v1 len=<bytes> crc32c=<8 lowercase hex digits>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextDigest {
+    pub len: u64,
+    pub crc32c: u32,
+}
+
+pub fn text_digest(bytes: &[u8]) -> TextDigest {
+    TextDigest {
+        len: bytes.len() as u64,
+        crc32c: crc32c(bytes),
+    }
+}
+
+impl std::fmt::Display for TextDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "text v{VERSION} len={} crc32c={:08x}",
+            self.len, self.crc32c
+        )
+    }
 }
 
 /// The length of a trace and the CRC32C of its bytes without the checksum fields.
@@ -493,6 +542,36 @@ mod tests {
         // ... but different digests, which leave the checksum fields out.
         assert_ne!(a.digest(), b.digest());
         assert_eq!(a.digest().len, b.digest().len);
+    }
+
+    #[test]
+    fn the_text_rendering_has_a_header_line_and_one_line_per_record() {
+        let mut w = Writer::new(Header { seed: 7, cores: 2 });
+        w.push(Record {
+            time: 5,
+            kind: Kind::Spawn,
+            core: 1,
+            task: 0,
+            a: u64::MAX,
+            b: 0,
+        });
+        w.push(Record {
+            time: 9,
+            kind: Kind::End,
+            core: 0,
+            task: NO_TASK,
+            a: 0,
+            b: 0,
+        });
+        let text = w.finish().text().unwrap();
+        let lines: Vec<&str> = text.split_terminator('\n').collect();
+        assert_eq!(lines[0], "CDBTRACE text v1 seed=7 cores=2 records=2");
+        assert_eq!(lines[1], "t=5ns core=1 task=0 spawn parent=-");
+        assert_eq!(lines.len(), 3);
+        assert!(text.ends_with('\n') && !text.contains('\r'));
+        let d = text_digest(text.as_bytes());
+        assert_eq!(d.len, text.len() as u64);
+        assert!(d.to_string().starts_with("text v1 len="));
     }
 
     #[test]

@@ -1,0 +1,56 @@
+CDBTRACE text v1 seed=1 cores=1 records=55
+t=0ns core=0 task=0 spawn parent=-
+t=0ns core=0 task=0 poll ready=1 picked=0
+t=0ns core=0 task=1 spawn parent=0
+t=0ns core=0 task=2 spawn parent=0
+t=0ns core=0 task=3 spawn parent=0
+t=0ns core=0 task=4 spawn parent=0
+t=0ns core=0 task=5 spawn parent=0
+t=0ns core=0 task=6 spawn parent=0
+t=0ns core=0 task=7 spawn parent=0
+t=0ns core=0 task=8 spawn parent=0
+t=5684ns core=0 task=5 poll ready=8 picked=4
+t=5684ns core=0 task=5 timer-set deadline=1005684ns
+t=10206ns core=0 task=8 poll ready=7 picked=4
+t=12498ns core=0 task=1 poll ready=7 picked=0
+t=12498ns core=0 task=1 timer-set deadline=5012498ns
+t=16929ns core=0 task=6 poll ready=6 picked=5
+t=16929ns core=0 task=6 timer-set deadline=3600000016929ns
+t=22894ns core=0 task=7 poll ready=5 picked=4
+t=32509ns core=0 task=7 poll ready=5 picked=4
+t=39531ns core=0 task=3 poll ready=5 picked=2
+t=39531ns core=0 task=3 timer-set deadline=3039531ns
+t=48546ns core=0 task=8 poll ready=4 picked=0
+t=53968ns core=0 task=4 poll ready=4 picked=0
+t=53968ns core=0 task=4 timer-set deadline=2053968ns
+t=55542ns core=0 task=2 poll ready=3 picked=1
+t=55542ns core=0 task=2 timer-set deadline=4055542ns
+t=61010ns core=0 task=7 poll ready=2 picked=1
+t=65158ns core=0 task=8 poll ready=2 picked=0
+t=68065ns core=0 task=7 poll ready=2 picked=0
+t=68065ns core=0 task=7 finish
+t=76755ns core=0 task=0 poll ready=2 picked=1
+t=86596ns core=0 task=8 poll ready=1 picked=0
+t=86596ns core=0 task=8 finish
+t=95528ns core=0 task=0 poll ready=1 picked=0
+t=1005684ns core=0 task=5 timer-fired deadline=1005684ns
+t=1005684ns core=0 task=5 poll ready=1 picked=0
+t=1005684ns core=0 task=5 finish
+t=2053968ns core=0 task=4 timer-fired deadline=2053968ns
+t=2053968ns core=0 task=4 poll ready=1 picked=0
+t=2053968ns core=0 task=4 finish
+t=3039531ns core=0 task=3 timer-fired deadline=3039531ns
+t=3039531ns core=0 task=3 poll ready=1 picked=0
+t=3039531ns core=0 task=3 finish
+t=4055542ns core=0 task=2 timer-fired deadline=4055542ns
+t=4055542ns core=0 task=2 poll ready=1 picked=0
+t=4055542ns core=0 task=2 finish
+t=5012498ns core=0 task=1 timer-fired deadline=5012498ns
+t=5012498ns core=0 task=1 poll ready=1 picked=0
+t=5012498ns core=0 task=1 finish
+t=5019218ns core=0 task=0 poll ready=1 picked=0
+t=5024161ns core=0 task=6 poll ready=1 picked=0
+t=5024161ns core=0 task=6 drop reason=aborted
+t=5029773ns core=0 task=0 poll ready=1 picked=0
+t=5029773ns core=0 task=0 finish
+t=5034548ns core=0 task=- end polls=25 alive=0

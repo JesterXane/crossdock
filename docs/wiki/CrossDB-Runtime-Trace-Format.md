@@ -4,7 +4,7 @@ _Last updated: 2026-12-07, during JAM-730 (DB 3)._
 
 The runtime trace is the record of one run of CrossDB's **deterministic runtime** (`SimRuntime`, in `crossdb/crates/crossdb-rt`). Every scheduling decision, timer and simulated I/O operation of the run is written as one fixed-size record. Two runs with the same seed and the same workload must produce the same trace, byte for byte, on every operating system and CPU. The trace is how that is checked: a test compares a fresh trace with a committed golden one, and a CI job compares the traces made on Linux and on Windows.
 
-The trace is a CrossDB format, so rule 14 applies: it is specified here before it was written, it is versioned, and golden files in `crossdb/crates/crossdb-rt/golden/trace/v1/` must be read by every later version. The user approved a versioned wiki-specified format for the trace on 2026-12-07; the byte layout below was designed in JAM-730 and is listed for the user's review in the ticket's proof of done.
+The trace is a CrossDB format, so rule 14 applies: it is specified here before it was written, it is versioned, and golden files in `crossdb/crates/crossdb-rt/golden/trace/v1/` must be read by every later version. The trace has two forms. The **binary trace** (`.cdbtrace`, below) is the stored form. The **text rendering** (`.cdbtrace.txt`, see [Text rendering](#text-rendering)) is generated from it, one line per record, so the same facts can be read and compared with any text tool. The user's 2026-12-07 decision was a text trace versioned by a header line; when the binary layout built in JAM-730 was put to the user, the user chose on 2026-12-07 to keep both: the binary trace as the stored golden form and the text rendering committed beside it, both covered by rule 14.
 
 The real runtime (`RealRuntime`) does not write traces. Its order of events depends on the OS and is not reproducible.
 
@@ -90,6 +90,16 @@ The **digest** of a trace is its length in bytes and a CRC32C, printed as `trace
 
 The checksum fields are left out because a CRC over a block followed by that block's own CRC always leaves the CRC register in the same state, whatever the block held. A CRC32C over the whole file would then depend only on its length: two different traces of the same length would get the same value. The test `a_whole_file_crc_would_only_see_the_length` (`crossdb/crates/crossdb-rt/src/trace.rs`) shows this on two different one-record traces. It was found while building JAM-730, when 20 different seeds gave only 3 distinct whole-file values.
 
+## Text rendering
+
+The text rendering of a version-1 trace (`crossdb_rt::trace::render_text`, `Trace::text`) is UTF-8 (in practice ASCII) with LF line endings:
+
+1. A header line: `CDBTRACE text v1 seed=<seed> cores=<cores> records=<count>`, the numbers in decimal. The `v1` is the version of the binary trace it renders.
+2. One line per record, in file order: `t=<time>ns core=<core> task=<task or -> <kind name>` followed by the kind's fields, for example `t=4348499ns core=0 task=0 io-complete op=0 result=4096`. The kind names and fields are those of [Record kinds](#record-kinds).
+3. Every line, the last included, ends with one LF.
+
+Its **digest** is its length in bytes and the CRC32C of all its bytes (the text has no checksum fields), printed as `text v1 len=<bytes> crc32c=<8 lowercase hex digits>`.
+
 ## Reading a trace
 
 A version-1 reader (`crossdb_rt::trace::read`):
@@ -107,14 +117,15 @@ A version-1 reader (`crossdb_rt::trace::read`):
 
 ## Golden files
 
-`crossdb/crates/crossdb-rt/golden/trace/v1/`, checked by the tests in `crossdb/crates/crossdb-rt/tests/trace_golden.rs`. Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted. Each file is the trace of a named workload in `crossdb_rt::sim::workloads`, run with a fixed seed. The tests check that:
+`crossdb/crates/crossdb-rt/golden/trace/v1/`, checked by the tests in `crossdb/crates/crossdb-rt/tests/trace_golden.rs`. Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted. Each golden workload (a named workload in `crossdb_rt::sim::workloads`, run with a fixed seed) has two files: `<name>-seed<seed>-cores<cores>.cdbtrace` and its text rendering `<name>-seed<seed>-cores<cores>.cdbtrace.txt`. The tests check that:
 
-- every golden file is read without error by the version-1 reader;
-- running its workload again with its seed produces the file byte for byte;
-- its digest matches the one recorded in `crossdb/crates/crossdb-rt/golden/trace/v1/DIGESTS`.
+- every binary golden file is read without error by the version-1 reader;
+- running its workload again with its seed produces both files byte for byte;
+- the text file is exactly the rendering of the binary file;
+- both digests match the ones recorded in `crossdb/crates/crossdb-rt/golden/trace/v1/DIGESTS`, one `<file> <digest>` line per file.
 
-The files and their digests are listed in that `DIGESTS` file, which is written when the golden files are made.
+A missing golden file is written only when `CROSSDB_WRITE_GOLDEN=1` is set, and an existing one is never overwritten. CI also runs `crossdb-runtime-demo digests` on every leg (x86_64 Linux, Arm Linux, Windows) and a final job checks that the three outputs are identical to each other and to `DIGESTS`.
 
 ## Versioning
 
-The version is the header's `u32` at offset 8. A future version 2 must still read every version-1 golden file and decode the same records from it.
+The version is the header's `u32` at offset 8. A future version 2 must still read every version-1 golden file, decode the same records from it, and render the same text.

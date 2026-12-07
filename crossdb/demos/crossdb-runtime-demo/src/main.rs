@@ -1,8 +1,8 @@
 //! `crossdb-runtime-demo [--work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]`: the DB 3
 //! visual demo. See the library documentation.
 //!
-//! `crossdb-runtime-demo digests`: one `<golden file> <digest>` line per golden workload, run now, for the CI
-//! cross-OS check.
+//! `crossdb-runtime-demo digests`: one `<golden file> <digest>` line per golden file, from the workloads run now.
+//! `crossdb-runtime-demo traces --out <dir>`: also writes those files into `<dir>`, for the CI cross-OS check.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
@@ -26,7 +26,8 @@ const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 const RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "usage: crossdb-runtime-demo [--work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]\n       crossdb-runtime-demo digests";
+const USAGE: &str = "usage: crossdb-runtime-demo [--work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]\n       crossdb-runtime-demo digests
+       crossdb-runtime-demo traces --out <dir>";
 
 struct Args {
     work: PathBuf,
@@ -274,6 +275,23 @@ fn part_metrics(a: &Args) -> bool {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, flag, dir] = args.as_slice()
+        && cmd == "traces"
+        && flag == "--out"
+    {
+        return match crossdb_runtime_demo::write_traces(std::path::Path::new(dir)) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("cannot write the traces: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("digests") {
         for line in digest_lines() {
             println!("{line}");

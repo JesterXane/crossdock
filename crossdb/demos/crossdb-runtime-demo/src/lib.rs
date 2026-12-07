@@ -26,19 +26,41 @@ pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/crossdb-rt/golden/trace/v1")
 }
 
-/// `<golden file> <digest>` for every golden workload, run now. The same on every OS and CPU.
+/// `<golden file> <digest>` for every golden workload's binary trace and text rendering, run now. The same on every
+/// OS and CPU.
 pub fn digest_lines() -> Vec<String> {
     GOLDEN
         .iter()
-        .map(|&(name, seed, cores)| {
+        .flat_map(|&(name, seed, cores)| {
             let run = workloads::run_named(name, seed, cores);
-            format!(
-                "{} {}",
-                workloads::golden_name(name, seed, cores),
-                run.trace.digest()
-            )
+            let file = workloads::golden_name(name, seed, cores);
+            let text = run.trace.text().unwrap_or_default();
+            [
+                format!("{file} {}", run.trace.digest()),
+                format!("{file}.txt {}", trace::text_digest(text.as_bytes())),
+            ]
         })
         .collect()
+}
+
+/// Writes every golden workload's binary trace and text rendering, run now, into `dir` under their golden file
+/// names, and returns their digest lines (as [`digest_lines`]). CI uploads each leg's files and compares them.
+pub fn write_traces(dir: &Path) -> io::Result<Vec<String>> {
+    std::fs::create_dir_all(dir)?;
+    let mut lines = Vec::new();
+    for &(name, seed, cores) in GOLDEN {
+        let run = workloads::run_named(name, seed, cores);
+        let file = workloads::golden_name(name, seed, cores);
+        let text = run.trace.text().map_err(io::Error::other)?;
+        std::fs::write(dir.join(&file), run.trace.bytes())?;
+        std::fs::write(dir.join(format!("{file}.txt")), text.as_bytes())?;
+        lines.push(format!("{file} {}", run.trace.digest()));
+        lines.push(format!(
+            "{file}.txt {}",
+            trace::text_digest(text.as_bytes())
+        ));
+    }
+    Ok(lines)
 }
 
 /// What part 3 shows for one workload run.
@@ -112,6 +134,22 @@ mod tests {
         let committed = std::fs::read_to_string(golden_dir().join("DIGESTS")).unwrap();
         let fresh: String = digest_lines().iter().map(|l| format!("{l}\n")).collect();
         assert_eq!(committed, fresh);
+    }
+
+    #[test]
+    fn written_traces_equal_the_golden_files() {
+        let dir = std::env::temp_dir().join("crossdb-runtime-demo-traces");
+        let lines = write_traces(&dir).unwrap();
+        assert_eq!(lines, digest_lines());
+        for line in &lines {
+            let file = line.split_once(' ').unwrap().0;
+            assert_eq!(
+                std::fs::read(dir.join(file)).unwrap(),
+                std::fs::read(golden_dir().join(file)).unwrap(),
+                "{file}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
