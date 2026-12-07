@@ -4,7 +4,9 @@
 //! Two paths compute the same value:
 //!
 //! - **hardware:** the SSE4.2 `crc32` instruction on x86_64, the ARMv8 CRC32C instructions on aarch64, chosen at
-//!   run time after feature detection;
+//!   run time after feature detection. On x86_64 with PCLMULQDQ, three independent chains run over three blocks
+//!   and are joined by a carry-less multiply by `x^(8n) mod P` (the constants are computed at compile time by
+//!   [`x_pow_mod_p`]), so the instruction is busy every cycle instead of every third;
 //! - **software:** a table-driven "slicing-by-8" loop, used when the CPU has no CRC instruction.
 //!
 //! [`append`] picks the fastest available path. Tests check both against the RFC 3720 appendix B.4 vectors and
@@ -23,6 +25,20 @@ pub fn append(crc: u32, data: &[u8]) -> u32 {
     match append_hardware(crc, data) {
         Some(value) => value,
         None => append_software(crc, data),
+    }
+}
+
+/// The path [`append`] takes on this CPU: `sse4.2+pclmulqdq` (three chains), `sse4.2` (one chain), `armv8-crc`, or
+/// `software`.
+pub fn path() -> &'static str {
+    if !hardware_available() {
+        "software"
+    } else if cfg!(target_arch = "aarch64") {
+        "armv8-crc"
+    } else if hardware::three_chains() {
+        "sse4.2+pclmulqdq"
+    } else {
+        "sse4.2"
     }
 }
 
@@ -94,7 +110,9 @@ const fn build_tables() -> [[u32; 256]; 8] {
 
 #[cfg(target_arch = "x86_64")]
 mod hardware {
-    use core::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+    use core::arch::x86_64::{
+        _mm_clmulepi64_si128, _mm_crc32_u8, _mm_crc32_u64, _mm_cvtsi32_si128, _mm_cvtsi128_si64,
+    };
 
     pub fn available() -> bool {
         std::arch::is_x86_feature_detected!("sse4.2")
@@ -111,18 +129,152 @@ mod hardware {
 
     #[target_feature(enable = "sse4.2")]
     fn append_sse42(crc: u32, data: &[u8]) -> u32 {
-        let mut state = u64::from(!crc);
+        if clmul_available() {
+            // SAFETY: `clmul_available` has just confirmed PCLMULQDQ; the caller confirmed SSE4.2.
+            return !unsafe { streams_sse42(!crc, data) };
+        }
+        !chain(!crc, data)
+    }
+
+    fn clmul_available() -> bool {
+        std::arch::is_x86_feature_detected!("pclmulqdq")
+    }
+
+    pub fn three_chains() -> bool {
+        clmul_available()
+    }
+
+    /// One dependent chain of `crc32` instructions over `data`, from the raw (not inverted) register `state`.
+    #[inline(always)]
+    fn chain(state: u32, data: &[u8]) -> u32 {
+        let mut state = u64::from(state);
         let (chunks, remainder) = data.as_chunks::<8>();
         for &chunk in chunks {
-            let word = u64::from_le_bytes(chunk);
-            state = _mm_crc32_u64(state, word);
+            // SAFETY: the callers carry the `sse4.2` target feature.
+            state = unsafe { _mm_crc32_u64(state, u64::from_le_bytes(chunk)) };
         }
         let mut state = state as u32;
         for &byte in remainder {
-            state = _mm_crc32_u8(state, byte);
+            // SAFETY: as above.
+            state = unsafe { _mm_crc32_u8(state, byte) };
         }
-        !state
+        state
     }
+
+    /// `state * x^(8n) mod P` for a block of `n` bytes, given `k = x^(8n - 33) mod P` (see `super::shift_constant`):
+    /// the carry-less product of the reflected values is 63 bits, and `crc32` of it multiplies by `x^32` and
+    /// reduces, which together make up the 33.
+    #[inline(always)]
+    fn shift(state: u32, k: u32) -> u32 {
+        // SAFETY: the callers carry the `sse4.2` and `pclmulqdq` target features.
+        unsafe {
+            let p = _mm_clmulepi64_si128::<0>(
+                _mm_cvtsi32_si128(state as i32),
+                _mm_cvtsi32_si128(k as i32),
+            );
+            _mm_crc32_u64(0, _mm_cvtsi128_si64(p) as u64) as u32
+        }
+    }
+
+    /// Three independent chains over three consecutive blocks of `B` bytes, joined by [`shift`]: the `crc32`
+    /// instruction has a latency of 3 cycles and a throughput of 1 per cycle, so three chains keep it busy every
+    /// cycle where one chain uses a third of it.
+    #[inline(always)]
+    fn blocks<const B: usize>(mut state: u32, data: &mut &[u8], k1: u32, k2: u32) -> u32 {
+        while data.len() >= 3 * B {
+            let (block, rest) = data.split_at(3 * B);
+            let (a, b, c) = (&block[..B], &block[B..2 * B], &block[2 * B..]);
+            let (mut x, mut y, mut z) = (u64::from(state), 0u64, 0u64);
+            for ((wa, wb), wc) in a
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<8>().0)
+                .zip(c.as_chunks::<8>().0)
+            {
+                // SAFETY: the callers carry the `sse4.2` target feature.
+                unsafe {
+                    x = _mm_crc32_u64(x, u64::from_le_bytes(*wa));
+                    y = _mm_crc32_u64(y, u64::from_le_bytes(*wb));
+                    z = _mm_crc32_u64(z, u64::from_le_bytes(*wc));
+                }
+            }
+            state = shift(x as u32, k2) ^ shift(y as u32, k1) ^ z as u32;
+            *data = rest;
+        }
+        state
+    }
+
+    /// The three-chain path from the raw register `state`: large blocks, then small ones, then one chain for the
+    /// rest.
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
+    fn streams_sse42(state: u32, data: &[u8]) -> u32 {
+        use super::{LARGE, LARGE_K1, LARGE_K2, SMALL, SMALL_K1, SMALL_K2};
+        let mut rest = data;
+        let state = blocks::<LARGE>(state, &mut rest, LARGE_K1, LARGE_K2);
+        let state = blocks::<SMALL>(state, &mut rest, SMALL_K1, SMALL_K2);
+        chain(state, rest)
+    }
+}
+
+/// Bytes per chain in the three-chain path's large and small blocks.
+#[cfg(target_arch = "x86_64")]
+const LARGE: usize = 1024;
+#[cfg(target_arch = "x86_64")]
+const SMALL: usize = 128;
+#[cfg(target_arch = "x86_64")]
+const LARGE_K1: u32 = shift_constant(LARGE);
+#[cfg(target_arch = "x86_64")]
+const LARGE_K2: u32 = shift_constant(2 * LARGE);
+#[cfg(target_arch = "x86_64")]
+const SMALL_K1: u32 = shift_constant(SMALL);
+#[cfg(target_arch = "x86_64")]
+const SMALL_K2: u32 = shift_constant(2 * SMALL);
+
+/// The constant that shifts a CRC register past `n` bytes with one carry-less multiply: `x^(8n - 33) mod P`.
+#[cfg(target_arch = "x86_64")]
+const fn shift_constant(n: usize) -> u32 {
+    x_pow_mod_p(8 * n as u64 - 33)
+}
+
+/// `a * b mod P` in the reflected representation, where bit 31 holds the coefficient of `x^0` and bit 0 that of
+/// `x^31`. Bit by bit: for each set coefficient of `a`, from `x^0` upward, add `b` times that power of `x`.
+#[cfg(any(test, target_arch = "x86_64"))]
+const fn mul_mod_p(a: u32, b: u32) -> u32 {
+    let mut product = 0;
+    let mut b = b;
+    let mut bit = 31;
+    loop {
+        if a >> bit & 1 == 1 {
+            product ^= b;
+        }
+        if bit == 0 {
+            return product;
+        }
+        bit -= 1;
+        // b *= x: in the reflected representation, a right shift, reduced by P when x^31 overflows to x^32.
+        b = if b & 1 == 1 {
+            (b >> 1) ^ POLYNOMIAL
+        } else {
+            b >> 1
+        };
+    }
+}
+
+/// `x^n mod P` in the reflected representation, by square and multiply.
+#[cfg(any(test, target_arch = "x86_64"))]
+const fn x_pow_mod_p(n: u64) -> u32 {
+    let mut result = 0x8000_0000; // x^0
+    let mut base = 0x4000_0000; // x^1
+    let mut n = n;
+    while n > 0 {
+        if n & 1 == 1 {
+            result = mul_mod_p(result, base);
+        }
+        base = mul_mod_p(base, base);
+        n >>= 1;
+    }
+    result
 }
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
@@ -131,6 +283,10 @@ mod hardware {
 
     pub fn available() -> bool {
         std::arch::is_aarch64_feature_detected!("crc")
+    }
+
+    pub fn three_chains() -> bool {
+        false
     }
 
     pub fn append(crc: u32, data: &[u8]) -> Option<u32> {
@@ -163,6 +319,10 @@ mod hardware {
 ))]
 mod hardware {
     pub fn available() -> bool {
+        false
+    }
+
+    pub fn three_chains() -> bool {
         false
     }
 
@@ -234,6 +394,51 @@ mod tests {
             }
         }
         !crc
+    }
+
+    #[test]
+    fn the_shift_arithmetic_matches_appending_zeros() {
+        // Appending n zero bytes to a raw register multiplies it by x^(8n) mod P.
+        for (state, n) in [
+            (0x1234_5678u32, 1usize),
+            (0xFFFF_FFFF, 7),
+            (0x8000_0001, 128),
+            (0xDEAD_BEEF, 1000),
+        ] {
+            let mut raw = state;
+            for _ in 0..n {
+                raw = TABLES[0][(raw & 0xFF) as usize] ^ (raw >> 8);
+            }
+            assert_eq!(mul_mod_p(state, x_pow_mod_p(8 * n as u64)), raw, "n={n}");
+        }
+        assert_eq!(x_pow_mod_p(0), 0x8000_0000);
+        assert_eq!(mul_mod_p(0x8000_0000, 0x1234_5678), 0x1234_5678);
+    }
+
+    #[test]
+    fn hardware_matches_software_at_every_length_up_to_20000() {
+        if !hardware_available() {
+            return;
+        }
+        let mut s = 0x0123_4567_89AB_CDEFu64;
+        let data: Vec<u8> = (0..20_000)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s as u8
+            })
+            .collect();
+        let step = if cfg!(miri) { 997 } else { 1 };
+        for len in (0..=data.len()).step_by(step) {
+            for seed in [0u32, 0xFFFF_FFFF, 0x1357_9BDF] {
+                assert_eq!(
+                    append_hardware(seed, &data[..len]),
+                    Some(append_software(seed, &data[..len])),
+                    "len={len}"
+                );
+            }
+        }
     }
 
     #[test]

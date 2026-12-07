@@ -399,6 +399,165 @@ fn xxh3_128_mid(d: &[u8], seed: u64) -> u128 {
     (u128::from(high) << 64) | u128::from(avalanche(low))
 }
 
+/// The specification's accumulate step over consecutive stripes, one 64-bit lane at a time.
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+fn accumulate_scalar(
+    acc: &mut [u64; 8],
+    stripes: &[u8],
+    secret: &[u8; SECRET_LEN],
+    secret_at: usize,
+) {
+    for (k, stripe) in stripes.as_chunks::<STRIPE>().0.iter().enumerate() {
+        for i in 0..8 {
+            let lane = read64(stripe, i * 8);
+            let value = lane ^ read64(secret, secret_at + 8 * k + i * 8);
+            acc[i ^ 1] = acc[i ^ 1].wrapping_add(lane);
+            acc[i] = acc[i].wrapping_add((value & 0xFFFF_FFFF).wrapping_mul(value >> 32));
+        }
+    }
+}
+
+/// The specification's scramble step.
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+fn scramble_scalar(acc: &mut [u64; 8], secret: &[u8; SECRET_LEN]) {
+    for (i, a) in acc.iter_mut().enumerate() {
+        let mut x = *a;
+        x ^= x >> 47;
+        x ^= read64(secret, SECRET_LEN - 64 + i * 8);
+        *a = x.wrapping_mul(PRIME32_1);
+    }
+}
+
+/// The accumulate and scramble steps on 128-bit (SSE2, part of the x86-64 baseline) and 256-bit (AVX2) vectors:
+/// each vector holds 2 or 4 accumulators; `_mm*_mul_epu32` multiplies the low 32 bits of each 64-bit lane, which is
+/// exactly the specification's `(value & 0xFFFFFFFF) * (value >> 32)` once the high half is shifted down, and a
+/// shuffle that swaps neighbouring 64-bit lanes adds each input lane to its neighbour's accumulator.
+#[cfg(target_arch = "x86_64")]
+mod vector {
+    use super::{PRIME32_1, SECRET_LEN, STRIPE};
+    use core::arch::x86_64::*;
+
+    /// Loads 16 bytes; `b` is at least 16 bytes long.
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    fn load128(b: &[u8]) -> __m128i {
+        let b: &[u8; 16] = b[..16].try_into().unwrap();
+        // SAFETY: `b` is 16 readable bytes; `loadu` has no alignment requirement.
+        unsafe { _mm_loadu_si128(b.as_ptr().cast()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    fn step128(acc: __m128i, data: __m128i, key: __m128i) -> __m128i {
+        let dk = _mm_xor_si128(data, key);
+        let product = _mm_mul_epu32(dk, _mm_srli_epi64::<32>(dk));
+        let swapped = _mm_shuffle_epi32::<0b01_00_11_10>(data);
+        _mm_add_epi64(product, _mm_add_epi64(acc, swapped))
+    }
+
+    #[target_feature(enable = "sse2")]
+    pub fn accumulate_sse2(
+        acc: &mut [u64; 8],
+        stripes: &[u8],
+        secret: &[u8; SECRET_LEN],
+        secret_at: usize,
+    ) {
+        let mut a = [0; 4].map(|_| _mm_setzero_si128());
+        for (i, v) in a.iter_mut().enumerate() {
+            // SAFETY: `acc` has 8 lanes, so lanes 2i and 2i+1 are 16 readable bytes.
+            *v = unsafe { _mm_loadu_si128(acc.as_ptr().add(2 * i).cast()) };
+        }
+        for (k, stripe) in stripes.as_chunks::<STRIPE>().0.iter().enumerate() {
+            let key = &secret[secret_at + 8 * k..secret_at + 8 * k + STRIPE];
+            for (i, v) in a.iter_mut().enumerate() {
+                *v = step128(*v, load128(&stripe[16 * i..]), load128(&key[16 * i..]));
+            }
+        }
+        for (i, v) in a.iter().enumerate() {
+            // SAFETY: as for the load.
+            unsafe { _mm_storeu_si128(acc.as_mut_ptr().add(2 * i).cast(), *v) };
+        }
+    }
+
+    #[target_feature(enable = "sse2")]
+    pub fn scramble_sse2(acc: &mut [u64; 8], secret: &[u8; SECRET_LEN]) {
+        let prime = _mm_set1_epi32(PRIME32_1 as i32);
+        for i in 0..4 {
+            // SAFETY: as in `accumulate_sse2`.
+            let mut x = unsafe { _mm_loadu_si128(acc.as_ptr().add(2 * i).cast()) };
+            x = _mm_xor_si128(x, _mm_srli_epi64::<47>(x));
+            x = _mm_xor_si128(x, load128(&secret[SECRET_LEN - 64 + 16 * i..]));
+            // x * PRIME32_1 (a 32-bit prime) = lo32(x) * p + (hi32(x) * p) << 32, modulo 2^64.
+            let lo = _mm_mul_epu32(x, prime);
+            let hi = _mm_mul_epu32(_mm_srli_epi64::<32>(x), prime);
+            x = _mm_add_epi64(lo, _mm_slli_epi64::<32>(hi));
+            // SAFETY: as above.
+            unsafe { _mm_storeu_si128(acc.as_mut_ptr().add(2 * i).cast(), x) };
+        }
+    }
+
+    /// Loads 32 bytes; `b` is at least 32 bytes long.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn load256(b: &[u8]) -> __m256i {
+        let b: &[u8; 32] = b[..32].try_into().unwrap();
+        // SAFETY: `b` is 32 readable bytes; `loadu` has no alignment requirement.
+        unsafe { _mm256_loadu_si256(b.as_ptr().cast()) }
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn step256(acc: __m256i, data: __m256i, key: __m256i) -> __m256i {
+        let dk = _mm256_xor_si256(data, key);
+        let product = _mm256_mul_epu32(dk, _mm256_srli_epi64::<32>(dk));
+        let swapped = _mm256_shuffle_epi32::<0b01_00_11_10>(data);
+        _mm256_add_epi64(product, _mm256_add_epi64(acc, swapped))
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub fn accumulate_avx2(
+        acc: &mut [u64; 8],
+        stripes: &[u8],
+        secret: &[u8; SECRET_LEN],
+        secret_at: usize,
+    ) {
+        // SAFETY: `acc` has 8 lanes: lanes 0..4 and 4..8 are 32 readable bytes each.
+        let (mut a0, mut a1) = unsafe {
+            (
+                _mm256_loadu_si256(acc.as_ptr().cast()),
+                _mm256_loadu_si256(acc.as_ptr().add(4).cast()),
+            )
+        };
+        for (k, stripe) in stripes.as_chunks::<STRIPE>().0.iter().enumerate() {
+            let key = &secret[secret_at + 8 * k..secret_at + 8 * k + STRIPE];
+            a0 = step256(a0, load256(&stripe[..]), load256(key));
+            a1 = step256(a1, load256(&stripe[32..]), load256(&key[32..]));
+        }
+        // SAFETY: as for the loads.
+        unsafe {
+            _mm256_storeu_si256(acc.as_mut_ptr().cast(), a0);
+            _mm256_storeu_si256(acc.as_mut_ptr().add(4).cast(), a1);
+        }
+    }
+}
+
+/// The vector width XXH3's long-input loop (inputs over 240 bytes) uses on this CPU: `avx2`, `sse2` (the x86-64
+/// baseline) or `scalar`.
+pub fn long_input_path() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            "avx2"
+        } else {
+            "sse2"
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        "scalar"
+    }
+}
+
 const INIT_ACC: [u64; 8] = [
     PRIME32_3, PRIME64_1, PRIME64_2, PRIME64_3, PRIME64_4, PRIME32_2, PRIME64_5, PRIME32_1,
 ];
@@ -418,23 +577,36 @@ impl Long {
         }
     }
 
+    /// Accumulates one stripe with the secret at `secret_at`.
     #[inline(always)]
     fn accumulate(&mut self, stripe: &[u8], secret_at: usize) {
-        for i in 0..8 {
-            let lane = read64(stripe, i * 8);
-            let value = lane ^ read64(&self.secret, secret_at + i * 8);
-            self.acc[i ^ 1] = self.acc[i ^ 1].wrapping_add(lane);
-            self.acc[i] = self.acc[i].wrapping_add((value & 0xFFFF_FFFF).wrapping_mul(value >> 32));
+        self.accumulate_run(&stripe[..STRIPE], secret_at);
+    }
+
+    /// Accumulates consecutive stripes; stripe `k` uses the secret at `secret_at + 8k`.
+    fn accumulate_run(&mut self, stripes: &[u8], secret_at: usize) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 was just detected.
+                unsafe { vector::accumulate_avx2(&mut self.acc, stripes, &self.secret, secret_at) };
+            } else {
+                // SAFETY: SSE2 is part of the x86-64 baseline, so every x86-64 CPU has it.
+                unsafe { vector::accumulate_sse2(&mut self.acc, stripes, &self.secret, secret_at) };
+            }
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        accumulate_scalar(&mut self.acc, stripes, &self.secret, secret_at);
     }
 
     fn scramble(&mut self) {
-        for i in 0..8 {
-            let mut a = self.acc[i];
-            a ^= a >> 47;
-            a ^= read64(&self.secret, SECRET_LEN - 64 + i * 8);
-            self.acc[i] = a.wrapping_mul(PRIME32_1);
-        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: SSE2 is part of the x86-64 baseline, so every x86-64 CPU has it.
+        unsafe {
+            vector::scramble_sse2(&mut self.acc, &self.secret)
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        scramble_scalar(&mut self.acc, &self.secret);
     }
 
     /// Accumulates stripe number `index` of the input (counted from 0), scrambling after the last stripe of each
@@ -477,16 +649,11 @@ fn long_state(d: &[u8], seed: u64) -> Long {
     let normal = (d.len() - 1) / STRIPE;
     let blocks = normal / STRIPES_PER_BLOCK;
     for b in 0..blocks {
-        let block = &d[b * BLOCK..(b + 1) * BLOCK];
-        for n in 0..STRIPES_PER_BLOCK {
-            long.accumulate(&block[n * STRIPE..(n + 1) * STRIPE], n * 8);
-        }
+        long.accumulate_run(&d[b * BLOCK..(b + 1) * BLOCK], 0);
         long.scramble();
     }
-    for n in 0..normal % STRIPES_PER_BLOCK {
-        let at = blocks * BLOCK + n * STRIPE;
-        long.accumulate(&d[at..at + STRIPE], n * 8);
-    }
+    let at = blocks * BLOCK;
+    long.accumulate_run(&d[at..at + (normal % STRIPES_PER_BLOCK) * STRIPE], 0);
     long.accumulate(&d[d.len() - STRIPE..], SECRET_LEN - 71);
     long
 }
@@ -604,6 +771,43 @@ impl Xxh3 {
 mod tests {
     use super::*;
     use crate::vectors::{Vector, shared_vectors};
+
+    /// The SSE2 and AVX2 accumulate and scramble steps equal the scalar ones (the vector-file tests only reach the
+    /// widest path this CPU has).
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn vector_steps_match_the_scalar_steps() {
+        let mut x = 0x0123_4567_89AB_CDEFu64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..if cfg!(miri) { 3 } else { 200 } {
+            let secret: [u8; SECRET_LEN] = std::array::from_fn(|_| next() as u8);
+            let acc: [u64; 8] = std::array::from_fn(|_| next());
+            let stripes = (next() % STRIPES_PER_BLOCK as u64 + 1) as usize;
+            let data: Vec<u8> = (0..stripes * STRIPE).map(|_| next() as u8).collect();
+            let at = (next() % (SECRET_LEN - STRIPE - 8 * (stripes - 1) + 1) as u64) as usize;
+            let mut want = acc;
+            accumulate_scalar(&mut want, &data, &secret, at);
+            let mut sse = acc;
+            // SAFETY: SSE2 is part of the x86-64 baseline.
+            unsafe { vector::accumulate_sse2(&mut sse, &data, &secret, at) };
+            assert_eq!(sse, want);
+            if std::arch::is_x86_feature_detected!("avx2") {
+                let mut avx = acc;
+                // SAFETY: AVX2 was just detected.
+                unsafe { vector::accumulate_avx2(&mut avx, &data, &secret, at) };
+                assert_eq!(avx, want);
+            }
+            scramble_scalar(&mut want, &secret);
+            // SAFETY: SSE2 is part of the x86-64 baseline.
+            unsafe { vector::scramble_sse2(&mut sse, &secret) };
+            assert_eq!(sse, want);
+        }
+    }
 
     #[test]
     fn every_line_of_the_shared_vector_file_matches() {

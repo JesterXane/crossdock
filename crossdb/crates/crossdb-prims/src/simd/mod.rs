@@ -279,24 +279,20 @@ impl DispatchReport {
 
 /// The dispatch report of this process.
 pub fn dispatch_report() -> DispatchReport {
-    let crc = if crate::crc32c::hardware_available() {
-        if cfg!(target_arch = "aarch64") {
-            "armv8-crc"
-        } else {
-            "sse4.2"
-        }
-    } else {
-        "scalar"
-    };
+    let crc = crate::crc32c::path();
     let table = calibrate::calibration();
-    let kernels = std::iter::once(("crc32c", crc))
-        .chain(
-            calibrate::Kernel::ALL
-                .iter()
-                .map(|&k| (k.label(), table.tier(k).label())),
-        )
-        .chain(std::iter::once(("prefix_sum_float", "scalar")))
-        .collect::<Vec<_>>();
+    let kernels = [
+        ("crc32c", crc),
+        ("xxh3_long", crate::xxhash::long_input_path()),
+    ]
+    .into_iter()
+    .chain(
+        calibrate::Kernel::ALL
+            .iter()
+            .map(|&k| (k.label(), table.tier(k).label())),
+    )
+    .chain(std::iter::once(("prefix_sum_float", "scalar")))
+    .collect::<Vec<_>>();
     let kernels = kernels
         .into_iter()
         .map(|(kernel, tier)| KernelChoice { kernel, tier })

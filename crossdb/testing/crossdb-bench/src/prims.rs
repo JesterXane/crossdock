@@ -374,9 +374,10 @@ pub fn hash_cases() -> Vec<Case> {
             0,
             black_box(&d)
         ));
+        let xxh3 = xxhash::long_input_path();
         case!("xxh64", "scalar", |d| xxhash::xxh64(black_box(&d), 0));
-        case!("xxh3-64", "scalar", |d| xxhash::xxh3_64(black_box(&d), 0));
-        case!("xxh3-128", "scalar", |d| xxhash::xxh3_128(black_box(&d), 0));
+        case!("xxh3-64", xxh3, |d| xxhash::xxh3_64(black_box(&d), 0));
+        case!("xxh3-128", xxh3, |d| xxhash::xxh3_128(black_box(&d), 0));
         case!("siphash-1-3", "scalar", |d| SipHasher13::hash(
             1,
             2,

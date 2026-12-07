@@ -532,7 +532,7 @@ mod tests {
         };
         assert_eq!(
             dispatch.kv_line(),
-            "event=prims.dispatch arch=x86_64 features=sse4.2,avx2 missing=avx512f tiers=scalar,sse4.2,avx2              kernels=crc32c:sse4.2,compare:avx2"
+            "event=prims.dispatch arch=x86_64 features=sse4.2,avx2 missing=avx512f tiers=scalar,sse4.2,avx2 kernels=crc32c:sse4.2,compare:avx2"
         );
         let probe = Event::RuntimeProbe {
             interface: "io_uring",
