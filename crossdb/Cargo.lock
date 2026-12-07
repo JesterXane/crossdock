@@ -141,6 +141,10 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-rt"
 version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-server"

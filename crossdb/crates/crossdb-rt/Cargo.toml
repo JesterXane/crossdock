@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-rt"
-description = "CrossDB platform: own async runtime, io_uring, IOCP and a thread-per-core executor (planned: DB 3)."
+description = "CrossDB platform: own async runtime, io_uring, IOCP and a thread-per-core executor (DB 3, JAM-730)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,10 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[dependencies]
+crossdb-prims = { path = "../crossdb-prims" }
+crossdb-sys = { path = "../crossdb-sys" }
+
+[dev-dependencies]
+crossdb-sys = { path = "../crossdb-sys", features = ["fault-injection"] }

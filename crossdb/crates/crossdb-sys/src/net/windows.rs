@@ -99,6 +99,18 @@ pub type ConnectExFn = unsafe extern "system" fn(
     overlapped: *mut Overlapped,
 ) -> i32;
 
+// `WinSock2.h`: `POLLIN` is `POLLRDNORM | POLLRDBAND`, `POLLOUT` is `POLLWRNORM`.
+const POLLIN: i16 = 0x0100 | 0x0200;
+const POLLOUT: i16 = 0x0010;
+
+/// `WSAPOLLFD` (`struct pollfd` in `WinSock2.h`).
+#[repr(C)]
+struct PollFd {
+    fd: RawSock,
+    events: i16,
+    revents: i16,
+}
+
 // SAFETY: each declaration matches the documented Winsock 2 prototype (`WinSock2.h`) with the `WSAAPI` (`system`)
 // calling convention: `SOCKET` is pointer-sized (`usize`), `int` is `i32`, `DWORD` is `u32`, `struct sockaddr *`
 // is a byte pointer to an address of the given length, and `LPWSADATA` points to a buffer at least as large as
@@ -123,6 +135,7 @@ unsafe extern "system" {
     fn recv(s: RawSock, buf: *mut u8, len: i32, flags: i32) -> i32;
     fn shutdown(s: RawSock, how: i32) -> i32;
     fn getsockname(s: RawSock, name: *mut u8, len: *mut i32) -> i32;
+    fn WSAPoll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
     pub fn setsockopt(s: RawSock, level: i32, name: i32, value: *const u8, len: i32) -> i32;
     pub fn WSAIoctl(
         s: RawSock,
@@ -278,6 +291,19 @@ impl Socket {
         Ok(n as usize)
     }
 
+    /// Waits up to `timeout_ms` for the socket to be readable (or acceptable) or writable (`WSAPoll`). `Ok(true)`
+    /// also covers an error or hang-up, which the next call then reports.
+    pub fn wait_ready(&self, readable: bool, timeout_ms: i32) -> io::Result<bool> {
+        let mut fd = PollFd {
+            fd: self.raw(),
+            events: if readable { POLLIN } else { POLLOUT },
+            revents: 0,
+        };
+        // SAFETY: `fd` is one live `WSAPOLLFD` and the count is 1.
+        let n = check(unsafe { WSAPoll(&mut fd, 1, timeout_ms) })?;
+        Ok(n > 0 && fd.revents != 0)
+    }
+
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         // SAFETY: `buf` is a live, writable slice; at most `i32::MAX` bytes are passed.
         let n = check(unsafe { recv(self.raw(), buf.as_mut_ptr(), int_len(buf.len()), 0) })?;
@@ -354,6 +380,7 @@ mod tests {
 
     #[test]
     fn layouts_match_the_sdk() {
+        assert_eq!(std::mem::size_of::<PollFd>(), 16);
         assert_eq!(std::mem::size_of::<Guid>(), 16);
         assert_eq!(std::mem::size_of::<WsaBuf>(), 16);
         assert_eq!(std::mem::offset_of!(WsaBuf, buf), 8);

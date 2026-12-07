@@ -123,6 +123,12 @@ impl<T> Producer<T> {
         Ok(())
     }
 
+    /// Whether a [`Producer::push`] would succeed now (a snapshot: the consumer may free more room right after).
+    pub fn has_room(&mut self) -> bool {
+        self.cached_head = self.ring.head.0.load(Ordering::Acquire);
+        self.tail.wrapping_sub(self.cached_head) < self.ring.mask + 1
+    }
+
     /// Whether the consumer has been dropped.
     pub fn is_closed(&self) -> bool {
         Arc::strong_count(&self.ring) == 1
@@ -178,7 +184,9 @@ mod tests {
             tx.push(i).unwrap();
         }
         assert_eq!(tx.push(9), Err(9));
+        assert!(!tx.has_room());
         assert_eq!(rx.pop(), Some(0));
+        assert!(tx.has_room());
         tx.push(4).unwrap();
         let rest: Vec<u32> = std::iter::from_fn(|| rx.pop()).collect();
         assert_eq!(rest, vec![1, 2, 3, 4]);

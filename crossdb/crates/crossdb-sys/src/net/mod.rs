@@ -79,6 +79,15 @@ impl Socket {
         self.inner.local_addr()?.socket_addr()
     }
 
+    /// Waits up to `timeout` (rounded up to a millisecond) until a blocking [`Socket::recv`] or [`Socket::accept`]
+    /// (`readable`) or [`Socket::send`] would not block: `poll` on Linux, `WSAPoll` on Windows. `Ok(true)` also
+    /// means an error or hang-up is pending, which the next call reports. The runtime's fallback uses it to wait in
+    /// short slices, checking for cancellation between them.
+    pub fn wait_ready(&self, readable: bool, timeout: std::time::Duration) -> io::Result<bool> {
+        let ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        self.inner.wait_ready(readable, ms)
+    }
+
     /// Turns Nagle's algorithm off (`TCP_NODELAY`), so small messages are sent at once.
     pub fn set_nodelay(&self, on: bool) -> io::Result<()> {
         self.inner.set_nodelay(on)

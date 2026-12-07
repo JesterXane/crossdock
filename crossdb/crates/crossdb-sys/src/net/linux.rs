@@ -22,6 +22,17 @@ const SHUT_RD: c_int = 0;
 const SHUT_WR: c_int = 1;
 const SHUT_RDWR: c_int = 2;
 const EINTR: i32 = 4;
+// `<poll.h>` (asm-generic/poll.h); `struct pollfd` is 8 bytes and `nfds_t` is `unsigned long`, checked with gcc.
+const POLLIN: i16 = 0x001;
+const POLLOUT: i16 = 0x004;
+
+/// `struct pollfd`.
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
 
 // SAFETY: these match the glibc prototypes on LP64 Linux: `socklen_t` is `u32`, `size_t` is `usize`, `ssize_t` is
 // `isize`, and `struct sockaddr *` is passed as a byte pointer to a `sockaddr_in`/`sockaddr_in6` (or storage for
@@ -37,6 +48,7 @@ unsafe extern "C" {
     fn shutdown(fd: c_int, how: c_int) -> c_int;
     fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
 }
 
 fn check(ret: c_int) -> io::Result<c_int> {
@@ -146,6 +158,23 @@ impl Socket {
                 return Err(e);
             }
         }
+    }
+
+    /// Waits up to `timeout_ms` for the socket to be readable (or acceptable) or writable. `Ok(true)` also covers an
+    /// error or hang-up, which the next call then reports. `EINTR` counts as "not ready yet".
+    pub fn wait_ready(&self, readable: bool, timeout_ms: i32) -> io::Result<bool> {
+        let mut fd = PollFd {
+            fd: self.raw(),
+            events: if readable { POLLIN } else { POLLOUT },
+            revents: 0,
+        };
+        // SAFETY: `fd` is one live `struct pollfd` and `nfds` is 1.
+        let n = unsafe { poll(&mut fd, 1, timeout_ms) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            return if interrupted(&e) { Ok(false) } else { Err(e) };
+        }
+        Ok(n > 0 && fd.revents != 0)
     }
 
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {

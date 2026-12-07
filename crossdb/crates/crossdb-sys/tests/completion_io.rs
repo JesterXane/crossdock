@@ -44,6 +44,25 @@ fn blocking_sockets_carry_bytes_both_ways() {
     assert!(format!("{server:?}").starts_with("Socket("));
 }
 
+#[test]
+fn readiness_waits_report_pending_connections_and_data() {
+    let listener = Socket::listen(loopback(), 16).unwrap();
+    assert!(!listener.wait_ready(true, Duration::from_millis(1)).unwrap());
+    let client = Socket::connect(listener.local_addr().unwrap()).unwrap();
+    assert!(listener.wait_ready(true, Duration::from_secs(5)).unwrap());
+    let server = listener.accept().unwrap();
+    assert!(
+        !server.wait_ready(true, Duration::ZERO).unwrap(),
+        "no data yet"
+    );
+    assert!(
+        client.wait_ready(false, Duration::from_secs(5)).unwrap(),
+        "writable"
+    );
+    client.send(b"x").unwrap();
+    assert!(server.wait_ready(true, Duration::from_secs(5)).unwrap());
+}
+
 #[cfg(target_os = "linux")]
 mod uring {
     use super::*;
