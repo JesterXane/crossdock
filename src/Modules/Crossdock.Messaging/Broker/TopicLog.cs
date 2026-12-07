@@ -27,7 +27,7 @@ internal enum PublishErrorCode
     /// <summary>The topic is compacted, and compaction needs a key on every record.</summary>
     KeyRequired,
 
-    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>).</summary>
+    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>; MSG 8: <c>__rpc.</c>).</summary>
     ReservedHeader,
 
     /// <summary>MSG 7: the message's time to live is not a positive whole number of milliseconds.</summary>

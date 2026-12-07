@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-07, after JAM-162 (MSG 7)._
+_Last updated: 2026-12-07, after JAM-163 (MSG 8)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingDelayedTtlAndPriority`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRequestReply`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -11,6 +11,7 @@ From rule 5 in `CLAUDE.md`, checked automatically:
 - **BCNF at least.** Every determinant is a candidate key. Each table declares its functional dependencies in the EF model (`HasFunctionalDependency`), and `NormalizationTests` fails if a determinant is not the primary key or a unique index, or if a non-key column is not covered by a dependency from a candidate key.
 - **1NF structure.** Every table has a primary key. No JSON columns, no primitive collections, no delimited lists.
 - **No nullable columns** without a written reason (`IsNullableBecause`). The PIM tables have none: optional facts live in their own subtype tables.
+- **Copied columns** carry a written reason too (`IsCopiedBecause`, since MSG 8): a column that repeats a fact of another table says which one and why, and application code keeps the copy equal (the only one today is in `messaging_unstored_late_replies`, below). It is not checked automatically beyond the reason being present in the model; the module's own tests check the copy rule.
 - **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API and the Messaging topic registry issue and fails on a table scan.
 - **No database code** (rule 6): no triggers, views, stored procedures or user-defined functions. Check constraints are allowed.
 - **Change log** (rule 7): every insert, update and delete is logged in the module's change-log tables, in the same transaction.
@@ -686,3 +687,84 @@ erDiagram
 **4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a topic's TTL, a queue's lanes, a schedule's details, a release failure) is a subtype table.
 
 **Query paths.** Every foreign key, business key (the schedule id with its action code, the delay-log position) and declared query path has an index. Scheduling, cancel, list, inspect (of a waiting and of an ended message), the release and its audit, declaring and changing a queue's TTL and lanes, and creating and changing a topic's TTL are checked by the module's query-plan test.
+
+### Request/reply (JAM-163)
+
+The metadata and audit of [Messaging request/reply](Architecture#messaging-requestreply). The requests and replies themselves are records of ordinary topics and of the hidden inbox topics `__rpc.inbox.<id>`, and the cancels are records of the hidden compacted topic `__rpc.cancels` (see [Messaging Storage Format](Messaging-Storage-Format#requestreply-msg-8)): logs, so rule 5 does not apply to them. The tables hold the inboxes that exist and the exceptions: requests that ended without a reply, replies that reached no caller, and cancelled requests a group skipped. Successful round trips are counted in memory, not stored.
+
+```mermaid
+erDiagram
+    messaging_topics ||--o| messaging_reply_inboxes : "inbox topic"
+    messaging_request_end_codes ||--o{ messaging_request_ends : "code"
+    messaging_request_target_kinds ||--o{ messaging_request_ends : "target kind"
+    messaging_late_reply_reasons ||--o{ messaging_late_replies : "reason"
+    messaging_late_replies ||--o| messaging_late_reply_responders : "replied by"
+    messaging_late_replies ||--o| messaging_late_reply_positions : "inbox position"
+    messaging_late_replies ||--o| messaging_unstored_late_replies : "never stored"
+
+    messaging_reply_inboxes {
+        TEXT Id PK "UUIDv7, the reply-to"
+        TEXT TopicId FK "unique"
+        TEXT InstanceId "unique, max 249"
+        TEXT CreatedAt
+    }
+    messaging_request_ends {
+        TEXT CorrelationId PK "UUIDv7"
+        TEXT EndCode FK
+        TEXT Actor "max 256"
+        TEXT At
+        TEXT InboxId
+        TEXT TargetKindCode FK
+        TEXT TargetId
+        INTEGER TimeoutMs
+    }
+    messaging_late_replies {
+        TEXT Id PK "UUIDv7"
+        TEXT CorrelationId
+        TEXT ReasonCode FK
+        TEXT Actor "max 256"
+        TEXT At
+        TEXT InboxId
+    }
+    messaging_late_reply_responders {
+        TEXT LateReplyId PK
+        TEXT RepliedBy "max 256"
+    }
+    messaging_late_reply_positions {
+        TEXT LateReplyId PK
+        TEXT InboxPartitionId
+        INTEGER InboxOffset
+    }
+    messaging_unstored_late_replies {
+        TEXT LateReplyId PK
+        TEXT CorrelationId "copy, unique with the next two"
+        TEXT ReasonCode "copy, max 32"
+        TEXT RepliedBy "max 256"
+    }
+    messaging_cancelled_request_skips {
+        TEXT Id PK "UUIDv7"
+        TEXT CorrelationId
+        TEXT GroupId
+        TEXT PartitionId
+        INTEGER Offset
+        TEXT Actor "max 256"
+        TEXT At
+    }
+```
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `messaging_reply_inboxes` | `Id` (UUIDv7, the inbox incarnation the requests name as reply-to); unique `TopicId` (FK to `messaging_topics`, restrict); unique `InstanceId` (business key) | Id → TopicId, InstanceId, CreatedAt; TopicId → Id; InstanceId → Id | BCNF: all three determinants are candidate keys. One row per inbox that exists: written with its topic in one transaction, deleted with it when the inbox expires. An instance has at most one inbox. |
+| `messaging_request_end_codes` | `Code` | Code → Name | BCNF. Seeded: TIMED_OUT, CANCELLED. |
+| `messaging_request_target_kinds` | `Code` | Code → Name | BCNF. Seeded: TOPIC, QUEUE, EXCHANGE. |
+| `messaging_request_ends` | `CorrelationId` (the request's UUIDv7); FK EndCode and TargetKindCode (restrict, indexed) | CorrelationId → EndCode, Actor, At, InboxId, TargetKindCode, TargetId, TimeoutMs | BCNF. One row per request that ended without a reply: TIMED_OUT (actor `system`) or CANCELLED (the caller's actor). A request ends once, so the key is its correlation id, and the startup reconciliation from the cancel log never writes a row twice. InboxId and TargetId have no FK (the audit outlives the inbox and the target); indexed on InboxId and on (TargetKindCode, TargetId). Check: TimeoutMs above 0. |
+| `messaging_late_reply_reasons` | `Code` | Code → Name | BCNF. Seeded: TIMED_OUT, CANCELLED, DUPLICATE, UNMATCHED, INBOX_EXPIRED. |
+| `messaging_late_replies` | `Id` (UUIDv7); FK ReasonCode (restrict, indexed) | Id → CorrelationId, ReasonCode, Actor, At, InboxId | BCNF. One row per reply that reached no caller, the supertype; actor `system` (the broker recorded it). Not keyed by correlation id: one request can have several late replies (a retried request answered twice, then once more after a redrive). Each row has exactly one of two subtypes, which hold its natural key: a stored reply has a `messaging_late_reply_positions` row (key: its inbox position), and a reply whose inbox was gone has a `messaging_unstored_late_replies` row (key: correlation id, reason, responder). Indexed on CorrelationId and InboxId. |
+| `messaging_late_reply_responders` | `LateReplyId` (FK to `messaging_late_replies`, cascade) | LateReplyId → RepliedBy | BCNF. Optional fact of a stored reply: the responder's actor, from the reply's `__rpc.replied-by` header. A stored reply written without that header has no row. An unstored reply's responder is in `messaging_unstored_late_replies`, never here, so each fact is stored once. |
+| `messaging_late_reply_positions` | `LateReplyId` (FK to `messaging_late_replies`, cascade); unique (`InboxPartitionId`, `InboxOffset`) (business key) | LateReplyId → InboxPartitionId, InboxOffset; (InboxPartitionId, InboxOffset) → LateReplyId | BCNF: both determinants are candidate keys. Optional fact: where the reply lies in its inbox. A reply to an inbox that no longer exists was never stored, so it has no row. A reply is recorded at most once per position, so reading an inbox again after a crash never records it twice. Check: InboxOffset at least 0. |
+| `messaging_unstored_late_replies` | `LateReplyId` (FK to `messaging_late_replies`, cascade); unique (`CorrelationId`, `ReasonCode`, `RepliedBy`) (business key) | LateReplyId → CorrelationId, ReasonCode, RepliedBy; (CorrelationId, ReasonCode, RepliedBy) → LateReplyId | BCNF: both determinants are candidate keys. Subtype of a late reply that was never stored, because its inbox was gone when it was sent (INBOX_EXPIRED). Such a reply has no inbox position, so its natural key is the request, the reason and the responder: recording the same refused reply again (a retried responder, or a retried audit batch) adds nothing (rule 4). `CorrelationId` and `ReasonCode` are copies of the supertype row's, with a written reason in the model (`IsCopiedBecause`): they let one unique index cover the key. The copies are kept equal in application code, not in the database (rule 6): `MessagingDbContext` refuses a save that adds or changes either side so that they differ (`RequestReplyAuditTests.A_save_whose_copied_correlation_id_or_reason_differs_from_its_late_reply_is_refused`). |
+| `messaging_cancelled_request_skips` | `Id` (UUIDv7); unique (`GroupId`, `PartitionId`, `Offset`) (business key) | Id → CorrelationId, GroupId, PartitionId, Offset, Actor, At; (GroupId, PartitionId, Offset) → Id | BCNF: both determinants are candidate keys. One row per cancelled request a consumer group acked without delivering; actor `system`. GroupId and PartitionId have no FK (the audit outlives the group and a split partition). Indexed on CorrelationId. Check: Offset at least 0. |
+
+**4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a stored late reply's responder and its inbox position, and an unstored one's natural key) is a subtype table.
+
+**Query paths.** Every foreign key, business key (the instance id, the inbox position, an unstored late reply's key, the group position of a skip) and declared query path has an index. Sending (which creates the inbox), a timeout, a cancel, a skip, late replies (TIMED_OUT and CANCELLED), detaching (which deletes the inbox), a reply to a deleted inbox recorded twice (the unstored key lookup and the copy check), and after a restart the reconciliation of the cancel log, an attach, replies to a kept inbox and its expiry are checked by the module's query-plan test (`QueryPlanTests.Every_request_reply_inbox_cancel_and_audit_query_searches_an_index_and_never_scans_a_table`). Loading every inbox at startup reads the whole table once, like the module's other startup loads; that one statement is not part of the check.

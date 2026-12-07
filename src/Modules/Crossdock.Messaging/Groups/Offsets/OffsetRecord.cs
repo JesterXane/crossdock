@@ -10,6 +10,8 @@ namespace Crossdock.Messaging.Groups.Offsets;
 /// the partition of one of the group's dead-letter queues. MSG 6 adds two marker types that hold no progress:
 /// <see cref="OffsetRecord.RewindPendingType"/> (the partition id field is the rewound topic's id) and
 /// <see cref="OffsetRecord.PromotionType"/> (the group is the promoted shadow, the partition id field the retired live group).
+/// MSG 8 adds <see cref="OffsetRecord.InboxReadType"/>, which belongs to no group: the group id field holds a reply inbox's id
+/// and the partition id field the inbox topic's one partition.
 /// </summary>
 internal readonly record struct OffsetKey(Guid GroupId, Guid PartitionId, byte Type = OffsetRecord.PartitionStateType);
 
@@ -89,10 +91,11 @@ internal sealed record OffsetSnapshot(long Committed, long CommittedAtMs, IReadO
 /// offset size field
 ///      0    1 key version       1
 ///      1    1 record type       1 = partition state, 2 = dead-letter queue (redrive) state,
-///                               3 = rewind pending (MSG 6), 4 = promotion (MSG 6)
-///      2   16 group id          messaging_consumer_groups.Id (type 4: the promoted shadow group)
+///                               3 = rewind pending (MSG 6), 4 = promotion (MSG 6), 5 = inbox read position (MSG 8)
+///      2   16 group id          messaging_consumer_groups.Id (type 4: the promoted shadow group; type 5: messaging_reply_inboxes.Id)
 ///     18   16 partition id      type 1: messaging_partitions.Id of a source partition; type 2: of the DLQ topic's partition;
-///                               type 3: the rewound topic's messaging_topics.Id; type 4: the retired live group's id
+///                               type 3: the rewound topic's messaging_topics.Id; type 4: the retired live group's id;
+///                               type 5: the inbox topic's one partition
 ///
 /// type 1 value, version 1 (MSG 4; still read, never written)
 ///      0    1 value version     1
@@ -147,8 +150,14 @@ internal sealed record OffsetSnapshot(long Committed, long CommittedAtMs, IReadO
 /// record is written in the same batch as a promotion's switch and says "this promotion happened; its database step may not
 /// be done yet". Each is tombstoned once its follow-up is done; at startup any that is left is finished first.
 ///
+/// Type 5 (MSG 8) is a reply inbox's read position: the key's group id field holds the inbox id and its partition id field
+/// the inbox topic's one partition; the value is type 1's version 2 layout (version byte 2), whose committed offset is the
+/// inbox offset below which every reply has been read (handed to its caller or recorded as late). Its range, retry and park
+/// counts are 0. It is written after every read of the inbox, before the read's caller goes on, and tombstoned when the inbox
+/// is deleted. Group code ignores it (<see cref="IsGroupType"/>).
+///
 /// A tombstone (null value) removes the key: written when the group is deleted, when a retired partition is fully
-/// committed, or when a marker's follow-up is done. Encoded and decoded by this code only.
+/// committed, when a marker's follow-up is done, or when a reply inbox is deleted. Encoded and decoded by this code only.
 /// </summary>
 internal static class OffsetRecord
 {
@@ -157,6 +166,7 @@ internal static class OffsetRecord
     public const byte RedriveStateType = 2;
     public const byte RewindPendingType = 3;
     public const byte PromotionType = 4;
+    public const byte InboxReadType = 5;
     public const byte ValueVersion1 = 1;
     public const byte ValueVersion2 = 2;
     public const byte RedriveValueVersion = 1;
@@ -179,16 +189,22 @@ internal static class OffsetRecord
 
     public static OffsetKey DecodeKey(ReadOnlySpan<byte> key)
     {
-        if (key.Length != KeySize || key[0] != KeyVersion || key[1] is not (PartitionStateType or RedriveStateType or RewindPendingType or PromotionType))
-            throw new LogCorruptionException($"An offsets key is {KeySize} bytes starting with version {KeyVersion} and type {PartitionStateType} to {PromotionType}; this one is {key.Length} bytes.");
+        if (key.Length != KeySize || key[0] != KeyVersion || key[1] is not (PartitionStateType or RedriveStateType or RewindPendingType or PromotionType or InboxReadType))
+            throw new LogCorruptionException($"An offsets key is {KeySize} bytes starting with version {KeyVersion} and type {PartitionStateType} to {InboxReadType}; this one is {key.Length} bytes.");
         return new OffsetKey(new Guid(key.Slice(2, 16), bigEndian: true), new Guid(key.Slice(18, 16), bigEndian: true), key[1]);
     }
 
-    /// <summary>Encodes a value: type 1 as version 2, type 2 as version 1.</summary>
+    /// <summary>True for the types whose value has type 1's layout: type 1 itself, and type 5 (an inbox's read position).</summary>
+    public static bool HasPartitionLayout(byte type) => type is PartitionStateType or InboxReadType;
+
+    /// <summary>True for the types that belong to a consumer group (1 to 4); type 5 belongs to a reply inbox.</summary>
+    public static bool IsGroupType(byte type) => type is not InboxReadType;
+
+    /// <summary>Encodes a value: types 1 and 5 as version 2, type 2 as version 1.</summary>
     public static byte[] EncodeValue(OffsetSnapshot snapshot, byte type = PartitionStateType)
     {
         var writer = new Writer();
-        writer.Byte(type == PartitionStateType ? ValueVersion2 : RedriveValueVersion);
+        writer.Byte(HasPartitionLayout(type) ? ValueVersion2 : RedriveValueVersion);
         writer.Int64(snapshot.Committed);
         writer.Int64(snapshot.CommittedAtMs);
         writer.Int32(snapshot.Acked.Count);
@@ -216,7 +232,7 @@ internal static class OffsetRecord
             writer.Int32(retry.FailedAttempts);
         }
 
-        if (type == PartitionStateType)
+        if (HasPartitionLayout(type))
         {
             writer.Int32(snapshot.Parks.Count);
             foreach (var park in snapshot.Parks)
@@ -267,6 +283,8 @@ internal static class OffsetRecord
             throw new LogCorruptionException($"An offsets value of type 1 has version {ValueVersion1} or {ValueVersion2}, not {version}.");
         if (type == RedriveStateType && version != RedriveValueVersion)
             throw new LogCorruptionException($"An offsets value of type 2 has version {RedriveValueVersion}, not {version}.");
+        if (type == InboxReadType && version != ValueVersion2)
+            throw new LogCorruptionException($"An offsets value of type 5 has version {ValueVersion2}, not {version}.");
 
         var reader = new Reader(value, 1);
         var committed = reader.Int64();
@@ -309,7 +327,7 @@ internal static class OffsetRecord
 
         var parks = new List<ParkEntry>();
         var reletters = new List<ReletterEntry>();
-        if (type == PartitionStateType)
+        if (HasPartitionLayout(type))
         {
             var p = reader.Count(5);
             for (var i = 0; i < p; i++)

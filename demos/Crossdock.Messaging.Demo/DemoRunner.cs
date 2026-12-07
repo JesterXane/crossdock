@@ -73,6 +73,12 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new TtlScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "priority" or "scheduling" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new PriorityScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rpc" or "request-reply" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RpcScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rpc-timeout" or "request-reply" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RpcTimeoutScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "rpc-cancel" or "request-reply" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new RpcCancelScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -254,6 +260,23 @@ internal static class DemoRunner
         && o.Served.LastIndexOf('H') + 1 == 122 && o.Served[..122].Count(c => c == 'L') == 17
         && o.Served.Split('L').SkipLast(1).All(g => g.Length <= 6)
         && o.Served.LastIndexOf('H') < o.Served.LastIndexOf('N') && o.Served.LastIndexOf('N') < o.Served.LastIndexOf('L');
+
+    /// <summary>Every one of the 1,000 callers got its own reply, through three instances and three responders, with nothing late.</summary>
+    public static bool Succeeded(RpcOutcome o) =>
+        o is { Sent: 1_000, Replied: 1_000, Mismatched: 0, DistinctCorrelationIds: 1_000, LateReplies: 0, AuditRows: 0 }
+        && o.PerInstance.SequenceEqual([334, 333, 333]) && o.PerResponder.Sum() == 1_000;
+
+    /// <summary>The caller timed out with a typed error at exactly tick 2, and the late reply was recorded, not delivered.</summary>
+    public static bool Succeeded(RpcTimeoutOutcome o) =>
+        o is { WaitingOneMillisecondBefore: true, Error: Contracts.Messaging.RequestErrorCode.TimedOut, EndedAtTick: 2, StillAfterLateReply: Contracts.Messaging.RequestErrorCode.TimedOut }
+        && o.EndRow is { } end && end.Contains("TIMED_OUT", StringComparison.Ordinal) && end.Contains("by system", StringComparison.Ordinal)
+        && o.LateRow is { } late && late.Contains("TIMED_OUT", StringComparison.Ordinal) && late.Contains("replied by svc:stock-1", StringComparison.Ordinal);
+
+    /// <summary>The cancelled request was never delivered: the other two were answered, and the skip and the cancel are audited.</summary>
+    public static bool Succeeded(RpcCancelOutcome o) =>
+        o is { CancelledResult: Contracts.Messaging.RequestErrorCode.Cancelled, Skips: 1 }
+        && o.Handled.SequenceEqual(["SKU-0101", "SKU-0103"]) && o.Answered.SequenceEqual(["SKU-0101", "SKU-0103"])
+        && o.EndRow is { } end && end.Contains("CANCELLED  by demo:web-user", StringComparison.Ordinal);
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

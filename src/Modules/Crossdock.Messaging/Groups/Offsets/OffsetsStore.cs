@@ -78,12 +78,19 @@ internal sealed partial class OffsetsStore(MessageBroker broker, IServiceScopeFa
     /// <summary>The markers (types 3 and 4) left in the topic, with their encoded values: operations whose follow-up is not done.</summary>
     public IReadOnlyList<KeyValuePair<OffsetKey, byte[]>> Markers(byte type) => [.. _markers.Where(kv => kv.Key.Type == type).OrderBy(kv => kv.Key.GroupId)];
 
-    /// <summary>Every key of a group that has a snapshot (source partitions and dead-letter queue partitions).</summary>
-    public IReadOnlyList<OffsetKey> KeysOf(Guid groupId) => [.. _latest.Keys.Where(k => k.GroupId == groupId)];
+    /// <summary>
+    /// Every key of a group that has a snapshot (source partitions and dead-letter queue partitions). A reply inbox's read
+    /// position (type 5) is never one, even if its inbox id were a group's id.
+    /// </summary>
+    public IReadOnlyList<OffsetKey> KeysOf(Guid groupId) => [.. _latest.Keys.Where(k => k.GroupId == groupId && OffsetRecord.IsGroupType(k.Type))];
 
-    /// <summary>The groups with a dead letter whose append is not confirmed yet (a crash between deciding and appending).</summary>
+    /// <summary>The groups with a dead letter whose append is not confirmed yet (a crash between deciding and appending). Type 5 keys are not groups.</summary>
     public IReadOnlyList<Guid> GroupsWithPendingDeadLetters() =>
-        [.. _latest.Where(kv => kv.Value.HasPendingDeadLetters).Select(kv => kv.Key.GroupId).Distinct()];
+        [.. _latest.Where(kv => OffsetRecord.IsGroupType(kv.Key.Type) && kv.Value.HasPendingDeadLetters).Select(kv => kv.Key.GroupId).Distinct()];
+
+    /// <summary>The read positions of the reply inboxes (type 5): the inbox id, its partition, and the offset below which every reply was read.</summary>
+    public IReadOnlyList<(Guid InboxId, Guid PartitionId, long Position)> InboxReadPositions() =>
+        [.. _latest.Where(kv => kv.Key.Type == OffsetRecord.InboxReadType).Select(kv => (kv.Key.GroupId, kv.Key.PartitionId, kv.Value.Committed))];
 
     /// <summary>Reads every record of the topic once (when it exists). Every other call waits for it.</summary>
     public async Task EnsureLoadedAsync(CancellationToken cancellationToken = default)

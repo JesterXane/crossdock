@@ -30,8 +30,9 @@ internal sealed class DemoBroker : IAsyncDisposable
     public T Get<T>() where T : notnull => _host.Services.GetRequiredService<T>();
 
     /// <summary>
-    /// Starts the module. With <paramref name="clock"/> it runs on that clock, and the auto-scaler's and the group
-    /// coordinator's once-a-second timers are removed so the scenario runs them by hand, as the simulated clock moves.
+    /// Starts the module. With <paramref name="clock"/> it runs on that clock, and the auto-scaler's, the group
+    /// coordinator's and (MSG 8) the request/reply maintenance's once-a-second timers are removed so the scenario runs them
+    /// by hand, as the simulated clock moves.
     /// </summary>
     public static async Task<DemoBroker> StartAsync(string directory, TimeProvider? clock = null, Groups.Retries.IRetryJitter? jitter = null)
     {
@@ -48,7 +49,8 @@ internal sealed class DemoBroker : IAsyncDisposable
         builder.Services.AddMessagingModule(builder.Configuration);
         if (clock is not null)
         {
-            foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationType == typeof(GroupCoordinatorService))).ToList())
+            foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationType == typeof(GroupCoordinatorService)
+                         || d.ImplementationType == typeof(RequestReply.RequestReplyMaintenanceService))).ToList())
                 builder.Services.Remove(descriptor);
         }
 
