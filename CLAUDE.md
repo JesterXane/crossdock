@@ -37,7 +37,12 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `.github/workflows/`: GitHub Actions workflows. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. `post-merge.yml` does the wrap-up. Actions are pinned to commit SHAs, with the version in a comment.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage).
-- `crossdb/` (planned): the CrossDB engine, a Rust workspace using the standard library only, with its tests, simulation harness and format specs.
+- `crossdb/`: the CrossDB engine, a Cargo workspace (`crossdb/Cargo.toml`) using the standard library only. `crossdb/rust-toolchain.toml` pins the Rust version, as `global.json` pins the SDK. Engine features are planned; the crates exist as empty shells of the layered design:
+  - `crossdb/crates/crossdb-*`: engine crates. Each declares its layer in `[package.metadata.crossdb] layer` (platform < storage < transactions < catalog < query < autonomy < distribution < interfaces) and depends only on its own or lower layers.
+  - `crossdb/testing/`: test crates (simulation, fuzzing, Jepsen, certification, benchmarks); they may depend on any engine layer.
+  - `crossdb/tools/`: CI tools that never ship: `crossdb-policy` (the std-only, crate-layering and `unsafe` gates; the counterpart of `ModuleBoundaryTests`) and `crossdb-testreport` (test results and durations for the run summary).
+  - `crossdb/demos/`: demo programs for visual demos, for example `crossdb-gates-demo`.
+  - CI: `.github/workflows/crossdb.yml` (Linux and Windows, called from `ci.yml`; "Build and test" needs it) and `.github/workflows/crossdb-nightly.yml` (Miri).
 
 ## Rules
 
@@ -74,7 +79,7 @@ Rules 8 to 11 are approved and are added by the tickets that build them: rule 8 
    - the Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`;
    - for CrossDB, the Rust standard library only, with no crates.
 
-   YARP, gRPC libraries and Polly are not allowed; we build their equivalents. Build, test and CI tools that never ship are allowed only if they are on this list: BenchmarkDotNet, xUnit, coverlet, GitHubActionsTestLogger, ReportGenerator, Gitleaks, `Microsoft.NET.Test.Sdk` and `Microsoft.AspNetCore.Mvc.Testing`. For CrossDB's tests and benchmarks only, also: SQLite, PostgreSQL and SQL Server as reference oracles and for comparisons, TLC (the TLA+ model checker) and the Java runtime it needs, Miri, `fio`, the YCSB tool, Apache Arrow and DuckDB as reference readers, and SQLite's public-domain sqllogictest scripts; none of them ships or appears in the product's bill of materials. Published standards data (the Unicode Character Database, the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data) and public benchmark datasets (IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples) may be used as data, with their licences recorded. Adding anything to these lists needs the user's approval.
+   YARP, gRPC libraries and Polly are not allowed; we build their equivalents. Build, test and CI tools that never ship are allowed only if they are on this list: BenchmarkDotNet, xUnit, coverlet, GitHubActionsTestLogger, ReportGenerator, Gitleaks, `Microsoft.NET.Test.Sdk` and `Microsoft.AspNetCore.Mvc.Testing`. For CrossDB only, also Clippy and rustfmt (components of the pinned Rust toolchain), and for its tests and benchmarks only: SQLite, PostgreSQL and SQL Server as reference oracles and for comparisons, TLC (the TLA+ model checker) and the Java runtime it needs, Miri, `fio`, the YCSB tool, Apache Arrow and DuckDB as reference readers, and SQLite's public-domain sqllogictest scripts; none of them ships or appears in the product's bill of materials. Published standards data (the Unicode Character Database, the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data) and public benchmark datasets (IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples) may be used as data, with their licences recorded. Adding anything to these lists needs the user's approval.
 
 13. **CrossDB correctness gates.** No CrossDB feature that stores, replicates or recovers data ships unless it passes deterministic simulation within the seed budget, the crash harness, and fuzzing of every new format. A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
 14. **Formats are forever.** Every CrossDB on-disk and wire format is specified on the wiki before it is written, is versioned, and is covered by golden files that every later version must read.
@@ -253,4 +258,14 @@ Describe only what exists. Mark planned work as planned.
 ```
 dotnet build
 dotnet test
+```
+
+CrossDB, from `crossdb/` (warnings are errors through `crossdb/.cargo/config.toml`):
+
+```
+cargo run -p crossdb-policy -- check
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
 ```

@@ -1,0 +1,388 @@
+//! Loads the workspace: the root manifest, every member's manifest and its dependencies, and `Cargo.lock`.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use crate::report::{Report, Rule};
+use crate::toml::{self, Entry, Table, Value};
+
+/// The dependency tables Cargo reads, including the legacy underscore spellings
+/// (<https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html>).
+pub const DEPENDENCY_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+];
+
+/// The loaded workspace.
+pub struct Workspace {
+    /// The folder holding the workspace `Cargo.toml`.
+    pub root: PathBuf,
+    /// The root manifest.
+    pub manifest: Table,
+    pub members: Vec<Member>,
+    /// `Cargo.lock`, if present and readable.
+    pub lock: Option<Table>,
+    /// `.cargo/config.toml` (or the legacy `.cargo/config`), if present.
+    pub cargo_config: Option<(String, Table)>,
+    /// Members whose manifest could not be read or parsed (already reported); later checks skip what they would
+    /// cascade into.
+    pub unreadable_members: usize,
+}
+
+/// One workspace member.
+pub struct Member {
+    pub name: String,
+    /// The member's folder, lexically normalized.
+    pub dir: PathBuf,
+    /// The member's folder relative to the workspace root, with `/`.
+    pub rel_dir: String,
+    pub manifest: Table,
+    /// `[package.metadata.crossdb] layer`, with its line.
+    pub layer: Option<(String, usize)>,
+    pub dependencies: Vec<Dependency>,
+}
+
+impl Member {
+    pub fn manifest_file(&self) -> String {
+        format!("{}/Cargo.toml", self.rel_dir)
+    }
+}
+
+/// One declared dependency.
+pub struct Dependency {
+    /// The key in the dependency table (the crate name, or its rename).
+    pub key: String,
+    /// Where it is declared, such as `[dependencies]` or `[target.'cfg(windows)'.dev-dependencies]`.
+    pub table: String,
+    pub line: usize,
+    pub spec: Value,
+}
+
+/// Lexically normalizes a path: removes `.` and resolves `..` against earlier components, without touching the
+/// file system (so it also works for paths that do not exist).
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// A path relative to `root`, with `/` separators, for messages.
+pub fn relative(root: &Path, path: &Path) -> String {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn read_toml(path: &Path, rel: &str, report: &mut Report) -> Option<Table> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            report.add(Rule::Manifest, rel, None, format!("cannot be read: {e}"));
+            return None;
+        }
+    };
+    match toml::parse(&text) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            report.add(
+                Rule::Manifest,
+                rel,
+                Some(e.line),
+                format!("cannot be parsed: {}. crossdb-policy fails closed on TOML it does not understand.", e.message),
+            );
+            None
+        }
+    }
+}
+
+/// Loads the workspace. Problems become `Manifest` findings; returns `None` only if the root manifest is unusable.
+pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
+    let root = normalize(&if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(root)
+    });
+    let manifest = read_toml(&root.join("Cargo.toml"), "Cargo.toml", report)?;
+    let Some(workspace) = manifest.get("workspace").and_then(|e| e.value.as_table()) else {
+        report.add(
+            Rule::Manifest,
+            "Cargo.toml",
+            None,
+            "has no [workspace] table; it must be the workspace root",
+        );
+        return None;
+    };
+    if let Some(pkg) = manifest.get("package") {
+        report.add(
+            Rule::Manifest,
+            "Cargo.toml",
+            Some(pkg.line),
+            "the workspace root must be a virtual manifest (no [package]); put code in a member crate",
+        );
+    }
+    for key in ["exclude", "default-members"] {
+        if let Some(e) = workspace.get(key) {
+            report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(e.line),
+                format!("workspace.{key} is not supported by crossdb-policy; every crate must be a member"),
+            );
+        }
+    }
+
+    let mut member_dirs: Vec<PathBuf> = Vec::new();
+    match workspace.get("members") {
+        Some(Entry {
+            value: Value::Array(items),
+            line,
+        }) => {
+            for item in items {
+                let Some(pattern) = item.as_str() else {
+                    report.add(
+                        Rule::Manifest,
+                        "Cargo.toml",
+                        Some(*line),
+                        "workspace.members must list strings",
+                    );
+                    continue;
+                };
+                expand_member_pattern(&root, pattern, *line, &mut member_dirs, report);
+            }
+        }
+        _ => report.add(
+            Rule::Manifest,
+            "Cargo.toml",
+            None,
+            "workspace.members must be an array",
+        ),
+    }
+    member_dirs.sort();
+    member_dirs.dedup();
+
+    let mut members = Vec::new();
+    for dir in member_dirs.iter().cloned() {
+        let rel_dir = relative(&root, &dir);
+        let rel_manifest = format!("{rel_dir}/Cargo.toml");
+        let Some(manifest) = read_toml(&dir.join("Cargo.toml"), &rel_manifest, report) else {
+            continue;
+        };
+        let Some(name) =
+            toml::lookup(&manifest, &["package", "name"]).and_then(|e| e.value.as_str())
+        else {
+            report.add(Rule::Manifest, rel_manifest, None, "has no [package] name");
+            continue;
+        };
+        let name = name.to_string();
+        let layer = match toml::lookup(&manifest, &["package", "metadata", "crossdb", "layer"]) {
+            Some(Entry {
+                value: Value::String(s),
+                line,
+            }) => Some((s.clone(), *line)),
+            Some(e) => {
+                report.add(
+                    Rule::Manifest,
+                    &rel_manifest,
+                    Some(e.line),
+                    format!(
+                        "[package.metadata.crossdb] layer must be a string, not a {}",
+                        e.value.type_name()
+                    ),
+                );
+                None
+            }
+            None => None,
+        };
+        let dependencies = collect_dependencies(&manifest);
+        members.push(Member {
+            name,
+            dir,
+            rel_dir,
+            manifest,
+            layer,
+            dependencies,
+        });
+    }
+
+    let unreadable_members = member_dirs.len() - members.len();
+    find_stray_manifests(&root, &root, &member_dirs, report);
+
+    let lock = if root.join("Cargo.lock").exists() {
+        read_toml(&root.join("Cargo.lock"), "Cargo.lock", report)
+    } else {
+        report.add(
+            Rule::Manifest,
+            "Cargo.lock",
+            None,
+            "is missing. Commit Cargo.lock: CI builds with --locked, and the std-only gate reads it.",
+        );
+        None
+    };
+
+    let mut cargo_config = None;
+    for name in [".cargo/config.toml", ".cargo/config"] {
+        let path = root.join(name);
+        if path.is_file() {
+            if let Some(t) = read_toml(&path, name, report) {
+                cargo_config = Some((name.to_string(), t));
+            }
+            break;
+        }
+    }
+
+    Some(Workspace {
+        root,
+        manifest,
+        members,
+        lock,
+        cargo_config,
+        unreadable_members,
+    })
+}
+
+/// Expands one `workspace.members` entry. Supported: a plain folder, or `folder/*` (every subfolder with a
+/// `Cargo.toml`). Other glob forms fail closed.
+fn expand_member_pattern(
+    root: &Path,
+    pattern: &str,
+    line: usize,
+    out: &mut Vec<PathBuf>,
+    report: &mut Report,
+) {
+    if let Some(parent) = pattern.strip_suffix("/*") {
+        if parent.contains(['*', '?', '[']) {
+            report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(line),
+                format!("member pattern '{pattern}' is not supported; use 'folder' or 'folder/*'"),
+            );
+            return;
+        }
+        let dir = normalize(&root.join(parent));
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("Cargo.toml").is_file() {
+                out.push(normalize(&path));
+            }
+        }
+    } else if pattern.contains(['*', '?', '[']) {
+        report.add(
+            Rule::Manifest,
+            "Cargo.toml",
+            Some(line),
+            format!("member pattern '{pattern}' is not supported; use 'folder' or 'folder/*'"),
+        );
+    } else {
+        let dir = normalize(&root.join(pattern));
+        if dir.join("Cargo.toml").is_file() {
+            out.push(dir);
+        } else {
+            report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(line),
+                format!("member '{pattern}' has no Cargo.toml"),
+            );
+        }
+    }
+}
+
+/// Every `Cargo.toml` under the workspace (outside `target/` and hidden folders) must be the root or a member, so
+/// no crate escapes the gates.
+fn find_stray_manifests(root: &Path, dir: &Path, members: &[PathBuf], report: &mut Report) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if path.is_dir() {
+            if name == "target" || name.starts_with('.') {
+                continue;
+            }
+            find_stray_manifests(root, &path, members, report);
+        } else if name == "Cargo.toml"
+            && dir != root
+            && !members.iter().any(|m| *m == normalize(dir))
+        {
+            report.add(
+                Rule::Manifest,
+                relative(root, &path),
+                None,
+                "is not a workspace member. Every crate under crossdb/ must be a member, so the gates check it.",
+            );
+        }
+    }
+}
+
+/// Collects the dependencies from every dependency table, including `[target.<cfg>.*]`.
+fn collect_dependencies(manifest: &Table) -> Vec<Dependency> {
+    let mut out = Vec::new();
+    for table_name in DEPENDENCY_TABLES {
+        if let Some(t) = manifest.get(table_name).and_then(|e| e.value.as_table()) {
+            push_dependencies(&format!("[{table_name}]"), t, &mut out);
+        }
+    }
+    if let Some(targets) = manifest.get("target").and_then(|e| e.value.as_table()) {
+        for (cfg, entry) in targets {
+            let Some(target) = entry.value.as_table() else {
+                continue;
+            };
+            for table_name in DEPENDENCY_TABLES {
+                if let Some(t) = target.get(table_name).and_then(|e| e.value.as_table()) {
+                    push_dependencies(&format!("[target.'{cfg}'.{table_name}]"), t, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_dependencies(table: &str, deps: &Table, out: &mut Vec<Dependency>) {
+    for (key, entry) in deps {
+        out.push(Dependency {
+            key: key.clone(),
+            table: table.to_string(),
+            line: entry.line,
+            spec: entry.value.clone(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_paths_lexically() {
+        assert_eq!(normalize(Path::new("a/b/../c/./d")), PathBuf::from("a/c/d"));
+        assert_eq!(normalize(Path::new("../x")), PathBuf::from("../x"));
+        assert_eq!(
+            relative(Path::new("/w"), Path::new("/w/crates/a")),
+            "crates/a"
+        );
+    }
+}

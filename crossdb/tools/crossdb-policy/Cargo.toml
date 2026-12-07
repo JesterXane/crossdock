@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-policy"
+description = "CrossDB CI tool: the std-only, crate-layering and SAFETY-comment gates (rules 12 and 15)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "tool"

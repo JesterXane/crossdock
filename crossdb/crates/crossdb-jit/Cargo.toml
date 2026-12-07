@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-jit"
+description = "CrossDB query: query compilation with our own machine-code backend (planned: DB 43)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "query"

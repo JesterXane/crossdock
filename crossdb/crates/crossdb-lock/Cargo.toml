@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-lock"
+description = "CrossDB transactions: lock manager and deadlock detection (planned: DB 30)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "transactions"
