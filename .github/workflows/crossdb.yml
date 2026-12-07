@@ -160,8 +160,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y -q fio
-          dpkg-query -W -f='fio package ${Version}
-' fio
+          dpkg-query -W -f='fio package ${Version}\n' fio
           fio --version
           echo "FIO=$(command -v fio)" >> "$GITHUB_ENV"
 
