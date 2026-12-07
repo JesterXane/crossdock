@@ -12,7 +12,7 @@
 //! - [`Port::cancel`] calls `CancelIoEx`; the packet still arrives and the buffer is released only then;
 //! - dropping a port cancels everything in flight and waits for every packet.
 //!
-//! `FlushFileBuffers` has no overlapped form, so [`Op::Flush`] runs on the port's helper thread, which posts the
+//! `FlushFileBuffers` takes no `OVERLAPPED` parameter, so [`Op::Flush`] runs on the port's helper thread, which posts the
 //! packet itself with `PostQueuedCompletionStatus`. A [`Notifier`] wakes a thread blocked on the port from any
 //! other thread.
 

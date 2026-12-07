@@ -527,7 +527,7 @@ The binary trace (fixed 32-byte records with their own CRC32C) is the stored gol
 
 1. Add a method to the `Runtime` trait (`crates/crossdb-rt/src/lib.rs`).
 2. Add an `IoOp` variant and its trace `kind_code` (`reactor/mod.rs`); the code is a new number, which the [trace format](CrossDB-Runtime-Trace-Format) must list before it is written (rule 14).
-3. Implement it in each reactor: an SQE in `uring.rs` (with a `crossdb-sys` binding and its opcode in the probe), a call in `iocp.rs` (on the helper thread if Windows has no overlapped form), a blocking call in `fallback.rs`.
+3. Implement it in each reactor: an SQE in `uring.rs` (with a `crossdb-sys` binding and its opcode in the probe), a call in `iocp.rs` (on the helper thread if the Windows call takes no `OVERLAPPED` parameter), a blocking call in `fallback.rs`.
 4. Implement it in `SimRuntime` (`sim/mod.rs`) with a seeded latency.
 5. Add a case to `sim/workloads.rs` or `tests/runtime_suite.rs`. Adding it to a golden workload changes its trace: that needs new golden files, not edited ones.
 6. Run `cargo test -p crossdb-rt` on Windows and Linux.

@@ -10,8 +10,9 @@
 | `f2x.c` (included by `xoshiro256starstar.c`) | https://prng.di.unimi.it/f2x.c | `62e9b22bd882c6dade29a57cabcd079abf83522218415e3e9a95a4e6086dac99` |
 
 The three files were downloaded on 2026-12-07 and are not committed. `driver.c` was compiled once with the MSVC
-compiler installed with Visual Studio 2022 (the toolchain Rust uses to link on Windows), from a Visual Studio x64
-developer prompt (`vcvars64.bat`):
+compiler installed with Visual Studio 2022 (the toolchain Rust uses to link on Windows), "Microsoft (R) C/C++
+Optimizing Compiler Version 19.41.34123 for x64" (MSVC tools 14.41.34120), from a Visual Studio x64 developer prompt
+(`vcvars64.bat`):
 
 ```
 cl /nologo /O2 /std:c11 driver.c /Fe:driver.exe

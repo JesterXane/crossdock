@@ -1,7 +1,7 @@
 //! The IOCP reactor (Windows): one I/O completion port per core.
 //!
 //! Files are opened with `FILE_FLAG_OVERLAPPED` and associated with the port when opened; sockets when created or
-//! accepted. `FlushFileBuffers` has no overlapped form, so the port runs flushes on its helper thread, which posts
+//! accepted. `FlushFileBuffers` takes no `OVERLAPPED` parameter, so the port runs flushes on its helper thread, which posts
 //! the result to the port as a completion packet. A write-then-flush is the write followed, on its completion, by
 //! the flush: Windows has no linked operations. Other threads wake the core with a `PostQueuedCompletionStatus`
 //! packet.
