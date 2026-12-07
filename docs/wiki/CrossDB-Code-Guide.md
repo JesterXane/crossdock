@@ -362,7 +362,7 @@ A database is only as durable as the storage under it. DB 2 is the layer of Cros
 
 Add to the 2-minute version:
 
-1. **The bindings.** Fourteen Linux calls and sixteen Windows calls, declared by hand from the man pages and Win32 docs, in two private files; everything public is safe. Struct layouts are tested against the kernel and Windows definitions; values Microsoft does not print, like the storage IOCTL code, are tested against the running system.
+1. **The bindings.** Fourteen Linux calls and seventeen Windows calls (sixteen in kernel32, `BCryptGenRandom` in bcrypt), declared by hand from the man pages and Win32 docs, in two private files; everything public is safe. Struct layouts are tested against the kernel and Windows definitions; values Microsoft does not print, like the storage IOCTL code, are tested against the running system.
 2. **Why direct I/O and alignment matter:** the engine will manage its own cache; going through the OS cache would double-buffer and hide when data really reached the device. Direct I/O has alignment rules that vary by device and file system, so the engine asks the OS and then proves the answer.
 3. **Network storage:** detected by the file-system magic number on Linux, and on Windows by the UNC path and the drive type, because an SMB share reports the server's own file system (NTFS).
 4. **fsyncgate:** PostgreSQL learned in 2018 that retrying `fsync` after an error can lose data silently. CrossDB treats a flush error as final: abort or poison, then recover from disk.
@@ -376,7 +376,7 @@ Add to the 2-minute version:
 2. **What if the kernel is older than 6.1 (no `STATX_DIOALIGN`)?** `statx` returns without that bit in `stx_mask`, the hint has no values, and the self-test finds the alignment by trial (`source=trial`).
 3. **Why is NFS refused, not just warned about?** Flush and locking semantics depend on the server and mount options; the engine cannot prove a flush reached stable storage. Warn mode exists for operators who accept that, and it emits an event on every open.
 4. **How do you know `O_DIRECT` is really applied?** A misaligned read must fail with `EINVAL` (Linux) or `ERROR_INVALID_PARAMETER` (Windows); tests check this on every CI leg, and the self-test records `half_rejected`.
-5. **Why does the self-test write 16 pages, not one?** More than one page exercises several aligned offsets and a multi-page flush. 16 pages of 4 KiB is 64 KiB, small enough to run on every open (about 16 to 23 ms on the local NTFS disk in the demo run).
+5. **Why does the self-test write 16 pages, not one?** More than one page exercises several aligned offsets and a multi-page flush. 16 pages of 4 KiB is 64 KiB, small enough to run on every open (each self-test took between 13 and 61 ms on the local NTFS disk in the two demo runs made for the JAM-729 proof; the `micros` field of `selftest.passed` reports it).
 6. **Why abort a server instead of poisoning it?** A restart runs recovery from disk, which is the one state that can be trusted after a failed flush; a poisoned server would sit unable to serve until someone restarted it anyway.
 7. **Can a retry ever be right?** Not for a flush whose error was reported: the dirty pages may already be gone. CrossDB's rule is that only recovery decides.
 8. **How is the abort tested without killing the test runner?** The test re-runs its own test binary as a child process with an environment variable, the child aborts, and the parent checks the exit status and the `flush.failed action=abort` line on stderr, then recovers.
