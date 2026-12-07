@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-rt"
+description = "CrossDB platform: own async runtime, io_uring, IOCP and a thread-per-core executor (planned: DB 3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "platform"

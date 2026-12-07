@@ -436,3 +436,6 @@ design-time.db-*
 
 # Messaging partition logs (Messaging:DataDirectory), resolved against the app's content root
 data/messaging/
+
+# CrossDB build output (crossdb/ Cargo workspace)
+crossdb/target/

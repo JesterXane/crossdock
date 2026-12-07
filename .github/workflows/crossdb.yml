@@ -1,0 +1,106 @@
+# CrossDB: the Rust workspace in crossdb/ (DB 1, JAM-728). A reusable workflow, called from ci.yml; the required
+# check "Build and test" needs it, so branch protection does not change.
+#
+# Each leg (Linux, and Windows for the Win32 and IOCP paths):
+#   1. installs the pinned toolchain with a pinned rustup-init, checked against its published SHA-256;
+#   2. compiles crossdb-policy with plain rustc and runs the std-only, crate-layering and unsafe gates, before any
+#      cargo command, so an external crate fails here before cargo could download it;
+#   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
+#   4. runs the tests through crossdb-testreport, which writes the results and durations to the run summary.
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: CrossDB
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  crossdb:
+    name: CrossDB (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rustup-target: x86_64-unknown-linux-gnu
+            rustup-init: rustup-init
+            rustup-sha256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+          - os: windows-latest
+            rustup-target: x86_64-pc-windows-msvc
+            rustup-init: rustup-init.exe
+            rustup-sha256: 38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    env:
+      RUSTUP_VERSION: 1.29.3
+      RUSTFLAGS: -D warnings
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # rustup-init is downloaded at a pinned version and checked against its published SHA-256, so no
+      # third-party action and no unpinned installer script runs. It installs the version in rust-toolchain.toml.
+      - name: Install the pinned Rust toolchain
+        env:
+          RUSTUP_TARGET: ${{ matrix.rustup-target }}
+          RUSTUP_INIT: ${{ matrix.rustup-init }}
+          RUSTUP_SHA256: ${{ matrix.rustup-sha256 }}
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/$RUSTUP_INIT" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_TARGET}/${RUSTUP_INIT}"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/$RUSTUP_INIT" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/$RUSTUP_INIT"
+          "$RUNNER_TEMP/$RUSTUP_INIT" -y --no-modify-path --profile minimal --default-toolchain "$toolchain" -c clippy -c rustfmt
+          # GITHUB_PATH takes a native path: on Windows, convert Git Bash's /c/... form.
+          if command -v cygpath > /dev/null; then cygpath -w "$HOME/.cargo/bin"; else echo "$HOME/.cargo/bin"; fi >> "$GITHUB_PATH"
+
+      - name: Toolchain versions
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+          cargo clippy --version
+          rustfmt --version
+
+      # Compiled with rustc alone: cargo would resolve (and try to download) an external crate before any
+      # cargo-built checker could run.
+      - name: Policy gates (std-only, layering, unsafe)
+        run: |
+          out="$RUNNER_TEMP/policy"
+          mkdir -p "$out"
+          rustc --edition 2024 -D warnings --crate-type lib --crate-name crossdb_policy tools/crossdb-policy/src/lib.rs --out-dir "$out"
+          rustc --edition 2024 -D warnings --crate-type bin --crate-name crossdb_policy tools/crossdb-policy/src/main.rs --extern crossdb_policy="$out/libcrossdb_policy.rlib" -o "$out/crossdb-policy"
+          "$out/crossdb-policy" check --github crossdb/
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Test
+        run: >
+          target/debug/crossdb-testreport run
+          --title "CrossDB tests (${{ matrix.os }})"
+          --summary "$GITHUB_STEP_SUMMARY"
+          --log "$RUNNER_TEMP/crossdb-test.log"
+          -- cargo test --workspace --locked
+
+      - name: Upload the test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossdb-test-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/crossdb-test.log
+          if-no-files-found: ignore

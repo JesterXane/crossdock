@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-fuzz"
+description = "CrossDB testing: std-only fuzzing and property testing (planned: DB 6)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"

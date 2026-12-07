@@ -1,0 +1,20 @@
+# The CrossDB Cargo workspace (DB 1, JAM-728).
+#
+# Rule 12: the Rust standard library only. Every dependency is a `path` dependency on a member of this workspace;
+# `crossdb-policy check` (run in CI before any cargo command) fails on anything else, and on a Cargo.lock entry
+# with a `source`.
+#
+# Every member declares its layer in `[package.metadata.crossdb]`. A crate may depend on crates in its own layer
+# or a lower one: platform < storage < transactions < catalog < query < autonomy < distribution < interfaces.
+# `test` crates may depend on any engine layer, `tool` crates on tools only, `demo` crates on anything.
+
+[workspace]
+resolver = "3"
+members = ["crates/*", "testing/*", "tools/*", "demos/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license-file = "../LICENSE"
+publish = false

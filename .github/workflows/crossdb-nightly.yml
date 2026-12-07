@@ -1,0 +1,81 @@
+# CrossDB nightly: Miri (rule 15). Miri is the Rust project's interpreter for detecting undefined behaviour; it
+# runs on a pinned nightly toolchain (https://github.com/rust-lang/miri). It tests the crates whose sources use
+# `unsafe`, as listed by `crossdb-policy unsafe-crates`; when there are none, the run says so and passes.
+#
+# Runs every night, on demand, and on any push that changes this file or the policy tool (scheduled and manual
+# runs only start from main, so the push trigger validates changes on their branch). Not a required check.
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: CrossDB nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC every day
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/workflows/crossdb-nightly.yml
+      - crossdb/tools/crossdb-policy/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crossdb-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    env:
+      RUSTUP_VERSION: 1.29.3
+      RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+      # The nightly that Miri runs on, pinned by date. Bump it deliberately, as rust-toolchain.toml is bumped.
+      MIRI_TOOLCHAIN: nightly-2026-12-06
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned stable and nightly toolchains
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          "$HOME/.cargo/bin/rustup" toolchain install "$MIRI_TOOLCHAIN" --profile minimal -c miri -c rust-src
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Find the crates that use unsafe
+        id: crates
+        run: |
+          out="$RUNNER_TEMP/policy"
+          mkdir -p "$out"
+          rustc --edition 2024 -D warnings --crate-type lib --crate-name crossdb_policy tools/crossdb-policy/src/lib.rs --out-dir "$out"
+          rustc --edition 2024 -D warnings --crate-type bin --crate-name crossdb_policy tools/crossdb-policy/src/main.rs --extern crossdb_policy="$out/libcrossdb_policy.rlib" -o "$out/crossdb-policy"
+          crates=$("$out/crossdb-policy" unsafe-crates | tr '\n' ' ')
+          echo "Crates that use unsafe: ${crates:-none}"
+          echo "list=${crates}" >> "$GITHUB_OUTPUT"
+
+      - name: Miri
+        env:
+          CRATES: ${{ steps.crates.outputs.list }}
+        run: |
+          cargo "+$MIRI_TOOLCHAIN" miri --version
+          if [ -z "${CRATES// }" ]; then
+            echo "No CrossDB crate uses \`unsafe\` yet, so Miri has nothing to test. (\`$MIRI_TOOLCHAIN\`)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          args=()
+          for c in $CRATES; do args+=(-p "$c"); done
+          cargo "+$MIRI_TOOLCHAIN" miri setup
+          started=$(date +%s)
+          cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
+          echo "Miri (\`$MIRI_TOOLCHAIN\`) passed for: $CRATES in $(( $(date +%s) - started )) s." | tee -a "$GITHUB_STEP_SUMMARY"
