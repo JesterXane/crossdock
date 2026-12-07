@@ -1,8 +1,8 @@
 # Messaging Storage Format
 
-_Last updated: 2026-12-07, after JAM-162 (MSG 7)._
+_Last updated: 2026-12-07, after JAM-163 (MSG 8)._
 
-This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic, the MSG 6 replay markers and shadow result topics, and the MSG 7 delay log and reserved TTL, lane and release headers. The engine is internal to the module. All integers are big-endian unless noted.
+This page describes how the Messaging module (`Crossdock.Messaging`) stores its topics on disk: one log per partition, as built in MSG 1, laid out by topic and partition as built in MSG 2, how MSG 3 exchanges store each message once and point to it from queues, how MSG 4 consumer groups store their acks in the `__consumer_offsets` topic, the MSG 6 replay markers and shadow result topics, the MSG 7 delay log and reserved TTL, lane and release headers, and the MSG 8 request/reply headers, reply inboxes, cancel log and wire codec. The engine is internal to the module. All integers are big-endian unless noted.
 
 ## Directory layout
 
@@ -116,9 +116,9 @@ Each record is a snapshot of one group's progress in one partition. The latest r
 | Offset | Size | Field | Value |
 | --: | --: | -- | -- |
 | 0 | 1 | key version | 1 |
-| 1 | 1 | record type | 1 = partition state; 2 = dead-letter queue (redrive) state (MSG 5); 3 = rewind pending, 4 = promotion (MSG 6 markers) |
-| 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order); type 4, the promoted shadow |
-| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order): type 1, a source partition; type 2, the partition of one of the group's DLQ topics; type 3, the rewound topic's `messaging_topics.Id`; type 4, the retired live group's id |
+| 1 | 1 | record type | 1 = partition state; 2 = dead-letter queue (redrive) state (MSG 5); 3 = rewind pending, 4 = promotion (MSG 6 markers); 5 = inbox read position (MSG 8) |
+| 2 | 16 | group id | `messaging_consumer_groups.Id` (UUID, RFC 4122 byte order); type 4, the promoted shadow; type 5, not a group: the reply inbox's `messaging_reply_inboxes.Id` |
+| 18 | 16 | partition id | `messaging_partitions.Id` (UUID, RFC 4122 byte order): type 1, a source partition; type 2, the partition of one of the group's DLQ topics; type 3, the rewound topic's `messaging_topics.Id`; type 4, the retired live group's id; type 5, the inbox topic's one partition |
 
 **Type 1 value, version 1** (MSG 4, 21 + 16 n bytes; still read after an upgrade, never written):
 
@@ -203,9 +203,18 @@ When a redrive is acked, the type 2 record is written before the type 1 record t
 | 8 | drain timeout | int64, ms |
 | 4 | leases revoked | int32 |
 
+**Type 5 value, version 2: inbox read position** (MSG 8). Not a group's record: a reply inbox's read position (`Groups/Offsets/OffsetRecord.cs`, `RequestReply/RequestReplyBroker.cs`). The value has type 1's version 2 layout, with the version byte 2: the committed offset is the inbox offset below which every reply was read (handed to its caller, or recorded as late), the commit time is when, and the range, retry and park counts are 0 (29 bytes). Version 1 is never written or read for type 5.
+
+- It is written after every read of the inbox, and the write is appended before the call that read goes on: before a reply's append returns to its responder, and before an attach that adopted a kept inbox returns. Its record version is the offset, so of two racing writes the higher offset wins.
+- At startup each kept inbox's reader starts from its read position, so a reply read before a restart is not read again (and not recorded as UNMATCHED or INBOX_EXPIRED) after it.
+- It is tombstoned when the inbox is deleted. At startup a read position whose inbox no longer exists (a crash between the deletion and the tombstone) is tombstoned too.
+- Group code ignores type 5: listing a group's keys, finding the groups with pending dead letters, and deleting a group never touch it, even if an inbox id were a group's id (`InboxTests.Group_code_ignores_an_inbox_read_position_even_one_whose_inbox_id_is_a_groups_id`).
+
+Golden bytes (`RequestReplyFormatTests.An_inbox_read_position_is_written_as_offsets_record_type_5_in_the_type_1_version_2_layout`): for inbox `01938c2e-aaaa-7bbb-8ccc-ddddeeeeffff`, partition `01938c2e-0000-7000-8000-0000000000ff`, offset 3 at 1,796,601,600,000 ms, the key is `01 05 01938C2EAAAA7BBB8CCCDDDDEEEEFFFF 01938C2E0000700080000000000000FF` and the value `02 0000000000000003 000001A24DCCD800 00000000 00000000 00000000` (spaces added).
+
 A marker holds no progress. At startup, before any group starts, the coordinator finishes every marker it finds (it writes the audit, or commits the promotion's database step, each idempotent), then tombstones it. So a crash at any point leaves the operation whole, audit included, or not started.
 
-**Tombstones.** A record with a null value removes its key: written for every partition (both record types) of a group when the group is deleted, and for a partition when it is retired (sealed, its log deleted) and fully committed by the group.
+**Tombstones.** A record with a null value removes its key: written for every partition (both record types) of a group when the group is deleted, for a partition when it is retired (sealed, its log deleted) and fully committed by the group, and (type 5) for an inbox when it is deleted.
 
 **Writes (group commit).** An ack appends the partition's new snapshot before it returns. Concurrent writes are merged: while one append is in progress the others wait, and the next append writes the newest pending snapshot of each key, all in one batch. A snapshot older than one already written is skipped.
 
@@ -273,6 +282,73 @@ All integers are big-endian.
 **Release.** For each batch of due messages (at most 512): (1) one intent per message, appended together; (2) the publish to each target, each message with `__delay.released-from`; (3) the released tombstones and the intent-done tombstones, appended together. The outcome tombstone carries what the audit needs, so the audit rows can be written again from the log.
 
 **Startup.** The log is read from the start of each partition: a schedule record with no later outcome is waiting and goes into the time index; an intent with no intent done is a release a crash interrupted. For each, the target's partitions are scanned from the intent's recorded ends for `__delay.released-from`. If it is found, the message was published: its released tombstone is written and it is not published again. If not, the message stays waiting and, being due, is released again at once. Either way the intent-done tombstone is written. A release that fails part-way in a running process (an I/O error after its intents were written) does the same search on its retry, from the ends in the intents it wrote: a message whose marker is found gets only its released and intent-done tombstones; a message whose marker is not found is published again, under its existing intent when its target is unchanged. The on-disk format is the same for both. Audit rows missing after a crash are then written to the database from the schedule and outcome records.
+
+## Request/reply (MSG 8)
+
+### Reserved `__rpc.` headers
+
+The broker adds these to a request or reply record, after the producer's headers (`RequestReply/RpcHeaders.cs`). Producers may not set a header that starts with `__rpc.` (the publish is refused with `ReservedHeader`). Version 1:
+
+| Header | On | Encoding |
+| -- | -- | -- |
+| `__rpc.version` | requests, replies | 1 byte: 1. A record with another version is not read as a request or a reply. |
+| `__rpc.correlation-id` | requests, replies, and the queue pointer of a request | 16 bytes: the request's UUIDv7 in RFC 9562 byte order (big-endian) |
+| `__rpc.reply-to` | requests | 16 bytes: the id of the requester's inbox (`messaging_reply_inboxes.Id`), big-endian |
+| `__rpc.replied-by` | replies | UTF-8: the responder's actor (`system` for the broker's own error reply) |
+| `__rpc.status` | replies | 1 byte: 0 = a reply (the value is the encoded reply); 1 = the request was dead-lettered (the value is the reason, UTF-8) |
+
+A request's deadline is its `__ttl.expires-at` (MSG 7), stamped with exactly the caller's deadline (the send time plus the timeout, on the broker's clock). Golden bytes: `RequestReplyFormatTests` (`tests/Crossdock.Messaging.Tests/RequestReply/RequestReplyFormatTests.cs`), for example the request headers `__rpc.version` = `01`, `__rpc.correlation-id` = `01938C2E111172228333444455556666`.
+
+### Reply inboxes (`__rpc.inbox.<id>`)
+
+One hidden topic per requester instance, named `__rpc.inbox.` and the inbox id (the `Guid` "D" format: lowercase, with hyphens). It has 1 partition (bounds 1 to 1, never split: replies are matched by correlation id, not by key), the DELETE policy, fsync before each acknowledgement, and retention and segment roll both at `Messaging:Rpc:MaxTimeout` twice (10 minutes by default: a reply is kept as long as its request could wait, plus the window in which an ended wait is remembered). Each record is a reply: the key is the correlation id (16 bytes, RFC 9562 order), then the value (the encoded reply, or the reason for status 1) and the `__rpc.` reply headers. The inbox's row in `messaging_reply_inboxes` is written in the same transaction as its topic; when the inbox expires the topic and the row are deleted together. How far the owner has read is stored in `__consumer_offsets` as record type 5 (above).
+
+### Cancel log (`__rpc.cancels`)
+
+The hidden topic `__rpc.cancels`: 1 partition (bounds 1 to 1), the COMPACT policy, unlimited retention, fsync before each acknowledgement, created on the first cancel (`RequestReply/RequestCancellations.cs:23-35`). Each record is keyed by the request's correlation id (16 bytes, RFC 9562 order), so compaction keeps only the latest record of each request, and has no headers. Value, version 1 (`RequestReply/CancelLog.cs:19-30`):
+
+| Offset | Size | Field |
+| --: | --: | -- |
+| 0 | 1 | version: 1 |
+| 1 | 8 | deadline: int64 Unix ms, the request's expiry |
+| 9 | 8 | cancelled at: int64 Unix ms, on the broker's clock |
+| 17 | 16 | the requester's inbox id (RFC 9562 order) |
+| 33 | 1 | target kind: 1 topic, 2 queue, 3 exchange |
+| 34 | 16 | target id: `messaging_topics.Id`, `messaging_queues.Id` or `messaging_exchanges.Id` |
+| 50 | 8 | timeout: int64 milliseconds |
+| 58 | n | actor: UTF-8, the rest of the value (who cancelled) |
+
+Once the request's deadline has passed, the broker appends a tombstone (no value) for the key. At startup the log is read from the start: every entry whose deadline has not passed goes back into the cancel set, and any entry without its CANCELLED row in `messaging_request_ends` gets one, so a crash between the append and the audit row loses nothing. Golden bytes: `RequestReplyFormatTests`, value `01 000001A24DCEACC0 000001A24DCCEB88 01938C2EAAAA7BBB8CCCDDDDEEEEFFFF 02 01938C2E00007000800000000000ABCD 000000000001D4C0 6F70733A78` (spaces added): deadline 1,796,601,720,000 ms, cancelled at 1,796,601,605,000 ms (Unix ms), a queue, a timeout of 120,000 ms, actor `ops:x`.
+
+### Wire codec (request and reply values)
+
+Request and reply bodies are encoded by the codec in `Crossdock.Infrastructure.Wire`, from the declarations in Contracts (`IWireMessage` with `WireName` and `WireVersion`, and `[WireField(ordinal)]` on each property). Format version 1 (`src/Crossdock.Infrastructure/Wire/WireSchema.cs:117-125`, `WireValueCodecs.cs:16-39`):
+
+```
+u8      format version   1
+varint  name length      unsigned LEB128, then the wire name in UTF-8 (lowercase letters and digits, parts joined by '.' or '-')
+u16     type version     big-endian
+...     fields           in ordinal order, with no tags: the type version fixes the layout
+```
+
+| Type | Encoding |
+| -- | -- |
+| bool | 1 byte: 0 or 1 |
+| byte, sbyte, int16, uint16, int32, uint32, int64 | zigzag LEB128 of the value as an int64 (decoding checks the type's range). uint64 is not supported. |
+| double | 8 bytes, IEEE 754, big-endian |
+| decimal | 16 bytes: the four int32 of `decimal.GetBits`, each big-endian |
+| string | unsigned LEB128 byte length, then strict UTF-8 |
+| Guid | 16 bytes, RFC 9562 order |
+| DateTimeOffset | zigzag LEB128 of the Unix time in ms (read back with offset +00:00) |
+| DateOnly | zigzag LEB128 of its day number |
+| TimeSpan | zigzag LEB128 of its ticks (100 ns) |
+| enum | its underlying integer, as above; an undefined value is refused |
+| byte[] | unsigned LEB128 length, then the bytes |
+| `T?` | 1 presence byte (0 absent, 1 present), then T |
+| `T[]`, `List<T>`, `IReadOnlyList<T>`, `IList<T>`, `IReadOnlyCollection<T>` | unsigned LEB128 count, then each item in enumeration order (an `IReadOnlyCollection<T>` decodes as a `List<T>`) |
+| a nested record of wire fields | its fields in ordinal order, inline |
+
+Decoding refuses, as a typed `WireError`, a wrong format version, a different name, a newer type version, truncated bytes, trailing bytes, a varint longer than 64 bits, a varint not in its shortest form (for example `80 00` for 0: every value has exactly one encoding), and a string that is not valid UTF-8. A message of an older type version is decoded with that version's layout and upgraded one version at a time through registered upgrades. Golden bytes: `WireCodecTests` (`tests/Crossdock.Messaging.Tests/RequestReply/WireCodecTests.cs:122`): `PriceQuery("SKU-1", 3)` as `test.price-query` v1 is `01 10 746573742E70726963652D7175657279 0001 05534B552D31 06`.
 
 ## Index files
 

@@ -91,7 +91,7 @@ internal enum SchedulingErrorCode
     /// <summary>A lane was given for a topic target: lanes belong to queues.</summary>
     LaneNotAllowed,
 
-    /// <summary>A header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>).</summary>
+    /// <summary>A header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>; MSG 8: <c>__rpc.</c>).</summary>
     ReservedHeader,
 
     /// <summary>The message does not fit a segment of the delay log.</summary>

@@ -293,6 +293,54 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-binding", "BindingId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.CancelledRequestSkip", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Offset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("PartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CorrelationId");
+
+                    b.HasIndex("GroupId", "PartitionId", "Offset")
+                        .IsUnique();
+
+                    b.ToTable("messaging_cancelled_request_skips", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_cancelled_request_skips_Offset", "\"Offset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:GroupId,PartitionId,Offset", "GroupId,PartitionId,Offset")
+                        .HasAnnotation("Crossdock:FunctionalDependency:GroupId,PartitionId,Offset", "Id")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "CorrelationId,GroupId,PartitionId,Offset,Actor,At")
+                        .HasAnnotation("Crossdock:QueryPath:by-correlation", "CorrelationId")
+                        .HasAnnotation("Crossdock:QueryPath:by-group", "GroupId")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-position", "GroupId,PartitionId,Offset");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.CleanupPolicyDefinition", b =>
                 {
                     b.Property<string>("Code")
@@ -1007,6 +1055,141 @@ namespace Crossdock.Messaging.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReply", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("InboxId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReasonCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CorrelationId");
+
+                    b.HasIndex("InboxId");
+
+                    b.HasIndex("ReasonCode");
+
+                    b.ToTable("messaging_late_replies", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "CorrelationId,ReasonCode,Actor,At,InboxId")
+                        .HasAnnotation("Crossdock:QueryPath:by-correlation", "CorrelationId")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-inbox", "InboxId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReplyPosition", b =>
+                {
+                    b.Property<Guid>("LateReplyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("InboxOffset")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid>("InboxPartitionId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("LateReplyId");
+
+                    b.HasIndex("InboxPartitionId", "InboxOffset")
+                        .IsUnique();
+
+                    b.ToTable("messaging_late_reply_positions", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_late_reply_positions_InboxOffset", "\"InboxOffset\" >= 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:InboxPartitionId,InboxOffset", "InboxPartitionId,InboxOffset")
+                        .HasAnnotation("Crossdock:FunctionalDependency:InboxPartitionId,InboxOffset", "LateReplyId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:LateReplyId", "InboxPartitionId,InboxOffset")
+                        .HasAnnotation("Crossdock:QueryPath:by-inbox-position", "InboxPartitionId,InboxOffset")
+                        .HasAnnotation("Crossdock:QueryPath:by-late-reply", "LateReplyId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReplyReason", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_late_reply_reasons", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "TIMED_OUT",
+                            Name = "The reply came after its caller had timed out"
+                        },
+                        new
+                        {
+                            Code = "CANCELLED",
+                            Name = "The reply came after its caller had cancelled the request"
+                        },
+                        new
+                        {
+                            Code = "DUPLICATE",
+                            Name = "A second reply to a request that already had one (a retried request answered twice)"
+                        },
+                        new
+                        {
+                            Code = "UNMATCHED",
+                            Name = "No caller waited for the reply, and none had ended within the keep window"
+                        },
+                        new
+                        {
+                            Code = "INBOX_EXPIRED",
+                            Name = "The reply's inbox expired before the reply was read"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReplyResponder", b =>
+                {
+                    b.Property<Guid>("LateReplyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RepliedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("LateReplyId");
+
+                    b.ToTable("messaging_late_reply_responders", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:LateReplyId", "RepliedBy")
+                        .HasAnnotation("Crossdock:QueryPath:by-late-reply", "LateReplyId");
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Partition", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1356,6 +1539,161 @@ namespace Crossdock.Messaging.Data.Migrations
                     b
                         .HasAnnotation("Crossdock:QueryPath:by-dead-letter", "DeadLetterActionId")
                         .HasAnnotation("Crossdock:QueryPath:by-redrive", "RedriveActionId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ReplyInboxRow", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InstanceId")
+                        .IsRequired()
+                        .HasMaxLength(249)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TopicId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstanceId")
+                        .IsUnique();
+
+                    b.HasIndex("TopicId")
+                        .IsUnique();
+
+                    b.ToTable("messaging_reply_inboxes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:InstanceId", "InstanceId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:Id", "TopicId,InstanceId,CreatedAt")
+                        .HasAnnotation("Crossdock:FunctionalDependency:InstanceId", "Id")
+                        .HasAnnotation("Crossdock:FunctionalDependency:TopicId", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-id", "Id")
+                        .HasAnnotation("Crossdock:QueryPath:by-instance", "InstanceId")
+                        .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RequestEnd", b =>
+                {
+                    b.Property<Guid>("CorrelationId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EndCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("InboxId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TargetKindCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("TimeoutMs")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("CorrelationId");
+
+                    b.HasIndex("EndCode");
+
+                    b.HasIndex("InboxId");
+
+                    b.HasIndex("TargetKindCode", "TargetId");
+
+                    b.ToTable("messaging_request_ends", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_messaging_request_ends_TimeoutMs", "\"TimeoutMs\" > 0");
+                        });
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:CorrelationId", "EndCode,Actor,At,InboxId,TargetKindCode,TargetId,TimeoutMs")
+                        .HasAnnotation("Crossdock:QueryPath:by-correlation", "CorrelationId")
+                        .HasAnnotation("Crossdock:QueryPath:by-inbox", "InboxId")
+                        .HasAnnotation("Crossdock:QueryPath:by-target", "TargetKindCode,TargetId");
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RequestEndCode", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_request_end_codes", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "TIMED_OUT",
+                            Name = "No reply arrived before the request's timeout"
+                        },
+                        new
+                        {
+                            Code = "CANCELLED",
+                            Name = "The request was cancelled before a reply arrived"
+                        });
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RequestTargetKind", b =>
+                {
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Code");
+
+                    b.ToTable("messaging_request_target_kinds", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:FunctionalDependency:Code", "Name")
+                        .HasAnnotation("Crossdock:QueryPath:by-code", "Code");
+
+                    b.HasData(
+                        new
+                        {
+                            Code = "TOPIC",
+                            Name = "A topic"
+                        },
+                        new
+                        {
+                            Code = "QUEUE",
+                            Name = "A queue (through the default exchange)"
+                        },
+                        new
+                        {
+                            Code = "EXCHANGE",
+                            Name = "An exchange, routed by its bindings"
+                        });
                 });
 
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ResultSink", b =>
@@ -2170,6 +2508,41 @@ namespace Crossdock.Messaging.Data.Migrations
                         .HasAnnotation("Crossdock:QueryPath:by-topic", "TopicId");
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.UnstoredLateReply", b =>
+                {
+                    b.Property<Guid>("LateReplyId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("TEXT")
+                        .HasAnnotation("Crossdock:CopyReason", "A copy of messaging_late_replies.CorrelationId of the same LateReplyId, so one unique index covers the natural key (CorrelationId, ReasonCode, RepliedBy) of a reply that was never stored; MessagingDbContext refuses a save where it differs.");
+
+                    b.Property<string>("ReasonCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT")
+                        .HasAnnotation("Crossdock:CopyReason", "A copy of messaging_late_replies.ReasonCode of the same LateReplyId, for the same unique index; MessagingDbContext refuses a save where it differs.");
+
+                    b.Property<string>("RepliedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("LateReplyId");
+
+                    b.HasIndex("CorrelationId", "ReasonCode", "RepliedBy")
+                        .IsUnique();
+
+                    b.ToTable("messaging_unstored_late_replies", (string)null);
+
+                    b
+                        .HasAnnotation("Crossdock:BusinessKey:CorrelationId,ReasonCode,RepliedBy", "CorrelationId,ReasonCode,RepliedBy")
+                        .HasAnnotation("Crossdock:FunctionalDependency:CorrelationId,ReasonCode,RepliedBy", "LateReplyId")
+                        .HasAnnotation("Crossdock:FunctionalDependency:LateReplyId", "CorrelationId,ReasonCode,RepliedBy")
+                        .HasAnnotation("Crossdock:QueryPath:by-late-reply", "LateReplyId")
+                        .HasAnnotation("Crossdock:QueryPath:by-natural-key", "CorrelationId,ReasonCode,RepliedBy");
+                });
+
             modelBuilder.Entity("Crossdock.Infrastructure.ChangeLog.Change", b =>
                 {
                     b.HasOne("Crossdock.Infrastructure.ChangeLog.ChangeSet", null)
@@ -2497,6 +2870,33 @@ namespace Crossdock.Messaging.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReply", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.LateReplyReason", null)
+                        .WithMany()
+                        .HasForeignKey("ReasonCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReplyPosition", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.LateReply", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.LateReplyPosition", "LateReplyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.LateReplyResponder", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.LateReply", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.LateReplyResponder", "LateReplyId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Crossdock.Messaging.Data.Entities.Partition", b =>
                 {
                     b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
@@ -2641,6 +3041,30 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithMany()
                         .HasForeignKey("RedriveActionId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.ReplyInboxRow", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.Topic", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.ReplyInboxRow", "TopicId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.RequestEnd", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.RequestEndCode", null)
+                        .WithMany()
+                        .HasForeignKey("EndCode")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Crossdock.Messaging.Data.Entities.RequestTargetKind", null)
+                        .WithMany()
+                        .HasForeignKey("TargetKindCode")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 
@@ -2899,6 +3323,15 @@ namespace Crossdock.Messaging.Data.Migrations
                         .WithOne()
                         .HasForeignKey("Crossdock.Messaging.Data.Entities.TopicTtl", "TopicId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Crossdock.Messaging.Data.Entities.UnstoredLateReply", b =>
+                {
+                    b.HasOne("Crossdock.Messaging.Data.Entities.LateReply", null)
+                        .WithOne()
+                        .HasForeignKey("Crossdock.Messaging.Data.Entities.UnstoredLateReply", "LateReplyId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 #pragma warning restore 612, 618
