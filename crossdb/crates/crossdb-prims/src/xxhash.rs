@@ -69,7 +69,7 @@ fn xxh64_init(seed: u64) -> [u64; 4] {
 }
 
 fn xxh64_stripes(acc: &mut [u64; 4], stripes: &[u8]) {
-    for stripe in stripes.chunks_exact(32) {
+    for stripe in stripes.as_chunks::<32>().0 {
         for (lane, a) in acc.iter_mut().enumerate() {
             *a = xxh64_round(*a, read64(stripe, lane * 8));
         }
@@ -569,11 +569,9 @@ impl Xxh3 {
     /// The final 64 bytes of the input and the number of complete normal stripes still in the buffer.
     fn finish_long(&self) -> Long {
         let mut long = self.long.clone();
-        let mut index = self.stripes;
         let normal = (self.buffered - 1) / STRIPE;
-        for k in 0..normal {
+        for (k, index) in (0..normal).zip(self.stripes..) {
             long.stripe(&self.buffer[k * STRIPE..(k + 1) * STRIPE], index);
-            index += 1;
         }
         let mut last = [0u8; STRIPE];
         if self.buffered >= STRIPE {

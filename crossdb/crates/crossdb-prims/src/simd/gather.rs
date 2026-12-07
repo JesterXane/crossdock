@@ -1,0 +1,125 @@
+//! Gather: the values at given row numbers. The checked form verifies every row number first; the unchecked form
+//! is `unsafe` and leaves that to the caller. 4- and 8-byte elements use the hardware gather on AVX2
+//! (`vpgatherdd`, `vpgatherdq`) and AVX-512; the other tiers and element widths load one value at a time.
+
+use super::{Element, KernelError, Tier, check_len};
+
+/// Every row number is below `len`; otherwise the first one that is not.
+pub(crate) fn check_rows(len: usize, rows: &[u32]) -> Result<(), KernelError> {
+    // A branch-free maximum first (the common case passes), then the exact position only on failure.
+    let max = rows.iter().copied().max().unwrap_or(0);
+    if rows.is_empty() || (max as usize) < len {
+        return Ok(());
+    }
+    let position = rows
+        .iter()
+        .position(|&r| r as usize >= len)
+        .expect("the maximum is out of range");
+    Err(KernelError::Index {
+        position,
+        index: rows[position],
+        len,
+    })
+}
+
+/// `out[i] = values[rows[i]]`, on the fastest tier, after checking every row number.
+pub fn gather<T: Element>(values: &[T], rows: &[u32], out: &mut [T]) -> Result<(), KernelError> {
+    gather_with(Tier::best(), values, rows, out)
+}
+
+/// [`gather`] on an explicit tier.
+pub fn gather_with<T: Element>(
+    tier: Tier,
+    values: &[T],
+    rows: &[u32],
+    out: &mut [T],
+) -> Result<(), KernelError> {
+    let tier = tier.require()?;
+    check_len("the output", rows.len(), out.len())?;
+    check_rows(values.len(), rows)?;
+    // SAFETY: the tier is available and every row number was checked above.
+    unsafe { T::gather_on(tier, values, rows, out) };
+    Ok(())
+}
+
+/// `out[i] = values[rows[i]]` without checking the row numbers, on the fastest tier.
+///
+/// # Safety
+///
+/// Every row number is below `values.len()`. Lengths are still checked: `rows.len() == out.len()` or it panics.
+pub unsafe fn gather_unchecked<T: Element>(values: &[T], rows: &[u32], out: &mut [T]) {
+    assert_eq!(
+        rows.len(),
+        out.len(),
+        "gather_unchecked needs one output per row number"
+    );
+    // SAFETY: `best` is available; the caller guarantees the row numbers.
+    unsafe { T::gather_on(Tier::best(), values, rows, out) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
+    use crate::simd::compare::tests::{LENGTHS, column};
+
+    fn check<T: Element + PartialEq>(seed: u64) {
+        let mut rng = SplitMix64::new(seed);
+        for tier in Tier::available() {
+            for &n in LENGTHS {
+                let values: Vec<T> = column(&mut rng, 300);
+                let rows: Vec<u32> = (0..n).map(|_| (rng.next_u64() % 300) as u32).collect();
+                let mut out = vec![T::default(); n];
+                gather_with(tier, &values, &rows, &mut out).unwrap();
+                for (i, &r) in rows.iter().enumerate() {
+                    // Compare bits, so NaN payloads are checked too.
+                    assert_eq!(
+                        format!("{:?}", out[i]),
+                        format!("{:?}", values[r as usize]),
+                        "{} {tier}",
+                        T::NAME
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_tier_gathers_every_type() {
+        check::<i8>(31);
+        check::<u16>(32);
+        check::<i32>(33);
+        check::<u32>(34);
+        check::<f32>(35);
+        check::<i64>(36);
+        check::<u64>(37);
+        check::<f64>(38);
+        let v = [10u64, 20, 30];
+        let mut out = [0u64; 4];
+        // SAFETY: every row number is below 3.
+        unsafe { gather_unchecked(&v, &[2, 0, 1, 2], &mut out) };
+        assert_eq!(out, [30, 10, 20, 30]);
+    }
+
+    #[test]
+    fn bad_rows_and_lengths_are_refused() {
+        let mut out = [0u32; 3];
+        assert_eq!(
+            gather(&[1u32, 2], &[0, 1, 5], &mut out),
+            Err(KernelError::Index {
+                position: 2,
+                index: 5,
+                len: 2
+            })
+        );
+        assert_eq!(
+            gather(&[1u32, 2], &[0, 1], &mut out),
+            Err(KernelError::Length {
+                what: "the output",
+                expected: 2,
+                actual: 3
+            })
+        );
+        assert_eq!(gather::<u32>(&[], &[], &mut []), Ok(()));
+    }
+}
