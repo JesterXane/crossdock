@@ -9,6 +9,12 @@ internal interface ISchedulingProbe
     /// <summary>The release intents are in the delay log; nothing is published yet.</summary>
     public const string ReleaseIntended = "release-intended";
 
+    /// <summary>
+    /// Before each publish to an exchange (a queue or an exchange target) in a release batch: the batch's topic targets may
+    /// already be published.
+    /// </summary>
+    public const string ReleaseExchangePublishing = "release-exchange-publishing";
+
     /// <summary>The batch is published to its targets (with the release marker); the tombstones are not written yet.</summary>
     public const string ReleasePublished = "release-published";
 

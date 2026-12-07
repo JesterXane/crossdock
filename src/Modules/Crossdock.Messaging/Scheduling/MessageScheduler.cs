@@ -36,10 +36,12 @@ internal sealed record PendingSchedule(
 /// </list>
 /// <para>
 /// After a crash, a message with an intent but no tombstone is looked for in its target from the intent's ends: found, it
-/// was published, and only its tombstone is written; not found, it is released again. So it is delivered once, at or after
-/// its time. A cancel writes a cancelled tombstone; releases and cancels hold one gate, so a message is either released or
-/// cancelled, never both. The audit (messaging_schedule_actions) follows the log, batched; startup writes any row a crash
-/// lost, and an outcome known only in memory answers cancel until its row is written.
+/// was published, and only its tombstone is written; not found, it is released again. The same search runs when a release
+/// that failed part-way (an I/O error after its intents were written) is retried in the same process: the intents written
+/// are kept in memory until their tombstones are, and a message whose marker is found is not published again. So it is
+/// delivered once, at or after its time. A cancel writes a cancelled tombstone; releases and cancels hold one gate, so a
+/// message is either released or cancelled, never both. The audit (messaging_schedule_actions) follows the log, batched;
+/// startup writes any row a crash lost, and an outcome known only in memory answers cancel until its row is written.
 /// </para>
 /// </remarks>
 internal sealed partial class MessageScheduler : IAsyncDisposable
@@ -80,6 +82,12 @@ internal sealed partial class MessageScheduler : IAsyncDisposable
     private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
     private readonly CancellationTokenSource _stop = new();
     private readonly ConcurrentDictionary<Guid, DelayOutcome> _recent = new();
+
+    /// <summary>
+    /// Release intents written by this process whose tombstones are not written yet (a release failed after step 1), by
+    /// schedule id. A retry searches the target for the marker before it publishes again. Read and written under the gate.
+    /// </summary>
+    private readonly Dictionary<Guid, ReleaseIntent> _outstanding = [];
     private readonly ConcurrentDictionary<Guid, string> _topicNames = new();
     private readonly DueTimer _timer;
 
@@ -373,8 +381,15 @@ internal sealed partial class MessageScheduler : IAsyncDisposable
                 };
             }
 
+            // A release that failed part-way may have published it already: then it is released (its tombstone follows on
+            // the retry), and the cancel is refused. Otherwise the cancel also closes the outstanding intent.
+            var outstanding = _outstanding.TryGetValue(id, out var intent);
+            if (outstanding && await FindMarkerAsync(intent!, entry, cancellationToken))
+                return Fail(SchedulingErrorCode.AlreadyReleased, $"Scheduled message {id} was already released.");
+
             outcome = Outcome(entry, DelayRecordType.Cancelled, actor, NowMs, null);
-            await AppendAsync(_log!, [DelayFormat.Outcome(outcome)]);
+            await AppendAsync(_log!, outstanding ? [DelayFormat.Outcome(outcome), DelayFormat.IntentDone(id)] : [DelayFormat.Outcome(outcome)]);
+            _outstanding.Remove(id);
             _index.Remove(id);
             _recent[id] = outcome;
             Interlocked.Increment(ref _cancelled);
@@ -532,6 +547,9 @@ internal sealed partial class MessageScheduler : IAsyncDisposable
         public string RoutingKey { get; set; } = "";
         public TopicLog? MarkerLog { get; set; }
         public string? Failure { get; set; }
+
+        /// <summary>An earlier attempt in this process published it: its marker is in the target, so only its tombstones are written.</summary>
+        public bool AlreadyPublished { get; set; }
     }
 
     private async Task ReleaseBatchAsync(IReadOnlyList<PendingSchedule> due)
@@ -550,29 +568,57 @@ internal sealed partial class MessageScheduler : IAsyncDisposable
             releases.Add(release);
         }
 
+        // 0. A retry after a release failed part-way: a message whose intent is outstanding may be published already. The
+        //    same marker search as startup recovery decides; an outstanding intent for the same target is kept as it is.
+        var kept = new HashSet<Guid>();
+        foreach (var release in releases)
+        {
+            if (!_outstanding.TryGetValue(release.Entry.Id, out var outstanding))
+                continue;
+            if (await FindMarkerAsync(outstanding, release.Entry, CancellationToken.None))
+            {
+                release.AlreadyPublished = true;
+                release.Failure = null;
+                Interlocked.Increment(ref _recoveredFromMarker);
+                LogRecoveredFromMarker(_logger, release.Entry.Id);
+            }
+
+            if (release.MarkerLog is { } current && current.Id == outstanding.TargetTopicId)
+                kept.Add(release.Entry.Id);
+        }
+
         // 1. Intents: where each target ends now, so recovery knows where to look for the marker.
         var ends = new Dictionary<Guid, IReadOnlyList<PartitionEnd>>();
         var intents = new List<AppendRecord>();
+        var written = new List<ReleaseIntent>();
         foreach (var release in releases)
         {
-            if (release.MarkerLog is not { } target)
+            if (release.MarkerLog is not { } target || release.AlreadyPublished || kept.Contains(release.Entry.Id))
                 continue;
             if (!ends.TryGetValue(target.Id, out var targetEnds))
                 ends[target.Id] = targetEnds = [.. target.Handles.Where(h => h.Log is not null).Select(h => new PartitionEnd(h.Id, h.Log!.LogEndOffset))];
-            intents.Add(DelayFormat.Intent(new ReleaseIntent(release.Entry.Id, target.Id, targetEnds)));
+            var intent = new ReleaseIntent(release.Entry.Id, target.Id, targetEnds);
+            written.Add(intent);
+            intents.Add(DelayFormat.Intent(intent));
         }
 
         if (intents.Count > 0)
         {
             await AppendAsync(log, intents);
+            foreach (var intent in written)
+                _outstanding[intent.ScheduleId] = intent;
             await _probe.ReachedAsync(ISchedulingProbe.ReleaseIntended);
         }
 
-        // 2. Publish, with the release marker.
-        foreach (var group in releases.Where(r => r.Failure is null && r.Topic is not null).GroupBy(r => r.Topic!))
+        // 2. Publish, with the release marker (not again where an earlier attempt's marker was found).
+        foreach (var group in releases.Where(r => r.Failure is null && !r.AlreadyPublished && r.Topic is not null).GroupBy(r => r.Topic!))
             await PublishToTopicAsync(group.Key, [.. group]);
-        foreach (var release in releases.Where(r => r.Failure is null && r.Exchange is not null))
+        foreach (var release in releases.Where(r => r.Failure is null && !r.AlreadyPublished && r.Exchange is not null))
+        {
+            await _probe.ReachedAsync(ISchedulingProbe.ReleaseExchangePublishing);
             await PublishToExchangeAsync(release);
+        }
+
         await _probe.ReachedAsync(ISchedulingProbe.ReleasePublished);
 
         // 3. Tombstones: released (with the failure when the publish failed), and the intents done.
@@ -584,13 +630,14 @@ internal sealed partial class MessageScheduler : IAsyncDisposable
             var outcome = Outcome(release.Entry, DelayRecordType.Released, Actor, now, release.Failure);
             outcomes.Add(outcome);
             tombstones.Add(DelayFormat.Outcome(outcome));
-            if (release.MarkerLog is not null)
+            if (release.MarkerLog is not null || _outstanding.ContainsKey(release.Entry.Id))
                 tombstones.Add(DelayFormat.IntentDone(release.Entry.Id));
         }
 
         await AppendAsync(log, tombstones);
         foreach (var outcome in outcomes)
         {
+            _outstanding.Remove(outcome.Id);
             _index.Remove(outcome.Id);
             _recent[outcome.Id] = outcome;
             Interlocked.Increment(ref _released);

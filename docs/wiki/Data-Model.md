@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-07, after JAM-162 (MSG 7)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRetriesAndDeadLetters`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingDelayedTtlAndPriority`). Both are SQLite, accessed through EF Core.
 
 ## Rules every table follows
 
@@ -680,8 +680,8 @@ erDiagram
 | `messaging_schedule_action_codes` | `Code` | Code → Name | BCNF. Seeded: SCHEDULED, RELEASED, CANCELLED. |
 | `messaging_schedule_target_kinds` | `Code` | Code → Name | BCNF. Seeded: TOPIC, QUEUE, EXCHANGE. |
 | `messaging_schedule_actions` | `Id` (UUIDv7); unique (`ScheduleId`, `ActionCode`); FK ActionCode (restrict, indexed) | Id → ScheduleId, ActionCode, Actor, At; (ScheduleId, ActionCode) → Id | BCNF: both determinants are candidate keys. One row per action, the supertype. A message has at most one action of each code (SCHEDULED, then RELEASED or CANCELLED), so a crash and the startup reconciliation never write one twice. |
-| `messaging_scheduled_messages` | `ActionId` (FK to its SCHEDULED action, cascade); unique (`DelayPartitionId`, `DelayOffset`); FK TargetKindCode (restrict) | ActionId → TargetKindCode, TargetId, DueAt, DelayPartitionId, DelayOffset; (DelayPartitionId, DelayOffset) → ActionId | BCNF: both determinants are candidate keys. TargetId has no FK (the audit outlives a deleted topic, queue or exchange; which table it names depends on the kind); indexed on (TargetKindCode, TargetId). Check: DelayOffset at least 0. |
-| `messaging_schedule_release_failures` | `ActionId` (FK to its RELEASED action, cascade) | ActionId → Reason | BCNF. Optional fact: why a release failed (its target was deleted or did not route it). No row means the message was published. |
+| `messaging_scheduled_messages` | `ActionId` (FK to `messaging_schedule_actions`, cascade; the broker writes it only for a SCHEDULED action); unique (`DelayPartitionId`, `DelayOffset`); FK TargetKindCode (restrict) | ActionId → TargetKindCode, TargetId, DueAt, DelayPartitionId, DelayOffset; (DelayPartitionId, DelayOffset) → ActionId | BCNF: both determinants are candidate keys. TargetId has no FK (the audit outlives a deleted topic, queue or exchange; which table it names depends on the kind); indexed on (TargetKindCode, TargetId). Check: DelayOffset at least 0. |
+| `messaging_schedule_release_failures` | `ActionId` (FK to `messaging_schedule_actions`, cascade; the broker writes it only for a RELEASED action) | ActionId → Reason | BCNF. Optional fact: why a release failed (its target was deleted or did not route it). No row means the message was published. |
 
 **4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a topic's TTL, a queue's lanes, a schedule's details, a release failure) is a subtype table.
 
