@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-bench"
-description = "CrossDB testing: benchmark harness and performance regression gate (planned: DB 9)."
+description = "CrossDB testing: benchmarks. DB 3: the 4 KiB random-read benchmark of the runtime and its fio gate. Planned (DB 9): the full harness and regression gate."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,8 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "test"
+
+[dependencies]
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-rt = { path = "../../crates/crossdb-rt" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }

@@ -1247,13 +1247,13 @@ impl Runtime for RealRuntime {
     fn open(&self, path: &Path, options: &OpenOptions) -> io::Result<RealFile> {
         #[allow(unused_mut)]
         let mut options = options.clone();
+        // Overlapped on every Windows reactor: IOCP needs it, and the fallback's workers need it too, because
+        // Windows serializes every request on a file object opened for synchronous I/O, so 32 workers sharing a
+        // synchronous handle would read one at a time. A blocking call on an overlapped handle waits on its own
+        // event (`crossdb_sys::WindowsIo::Overlapped`), so the workers' reads overlap.
         #[cfg(windows)]
         {
-            options.windows_io = if self.ctx.shared.kind == ReactorKind::Iocp {
-                crossdb_sys::WindowsIo::Overlapped
-            } else {
-                crossdb_sys::WindowsIo::Synchronous
-            };
+            options.windows_io = crossdb_sys::WindowsIo::Overlapped;
         }
         let file = Arc::new(DirectFile::open(path, &options)?);
         let slot = self.ctx.reactor.borrow_mut().prepare_file(&file)?;
