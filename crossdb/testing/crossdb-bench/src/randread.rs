@@ -145,9 +145,11 @@ mod tests {
     fn a_short_run_reads_and_counts() {
         let path = std::env::temp_dir().join("crossdb-bench-randread");
         crate::prepare_file(&path, 4 << 20).unwrap();
+        // No ramp and a whole second: on a cold cloud disk the first direct reads after the file is written can
+        // take long enough to miss a short window (seen on the GitHub Windows runner).
         let job = RandRead {
-            ramp: Duration::from_millis(50),
-            runtime: Duration::from_millis(200),
+            ramp: Duration::ZERO,
+            runtime: Duration::from_secs(1),
             depth: 4,
             ..RandRead::new(path.clone())
         };
