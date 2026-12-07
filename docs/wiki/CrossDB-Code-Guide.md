@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-07, after JAM-729 (DB 2)._
+_Last updated: 2026-12-07, during JAM-730 (DB 3)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -15,12 +15,15 @@ crossdb/
   rust-toolchain.toml     Rust 1.100.1 + clippy + rustfmt
   .cargo/config.toml      -D warnings for every build
   crates/crossdb-*        31 engine crates, each with a layer; crossdb-sys, crossdb-prims (CRC32C) and
-                          crossdb-io are built (DB 2), the rest are empty shells
-  testing/crossdb-*       6 test crates; crossdb-probe is built (DB 2), the rest are empty shells
+                          crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3; the rest are
+                          empty shells
+  testing/crossdb-*       6 test crates; crossdb-probe (DB 2) and the first part of crossdb-bench (DB 3)
+                          are built, the rest are empty shells
   tools/crossdb-policy    the std-only, layering and unsafe gates (built)
   tools/crossdb-testreport  test results and durations for the CI run summary (built)
   demos/crossdb-gates-demo  the DB 1 visual demo (built)
   demos/crossdb-durability-demo  the DB 2 visual demo (built)
+  demos/crossdb-runtime-demo  the DB 3 visual demo (built)
 ```
 
 The engine crates not yet built are empty: each `src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`. The two interface binaries, `crossdb-server` and `crossdb-cli`, also have a `src/main.rs` with an empty `main`.
@@ -420,3 +423,179 @@ Add to the 2-minute version:
 5. **Break a CRC vector.** In `crates/crossdb-prims/src/crc32c.rs`, change `0xE306_9283` to `0xE306_9284` and run `cargo test -p crossdb-prims`. *Answer:* the three vector tests fail on `"123456789"` (software, dispatcher, and hardware where present). Revert.
 6. **Run Miri both ways.** `cargo +nightly-2026-12-06 miri test -p crossdb-prims`, then the same with `RUSTFLAGS="-C target-feature=+sse4.2"` on x86_64. *Answer:* 5 tests pass both times. The first run has no hardware path (`hardware_available()` is false under Miri), the second interprets the SSE4.2 instructions.
 7. **Refuse a share on Windows.** If you can reach the administrative share of your own machine, run `cargo test -p crossdb-io --test storage network -- --nocapture` with `CROSSDB_TEST_NETWORK_DIR` set to a folder under `\\localhost\C$\...` (in PowerShell: `$env:CROSSDB_TEST_NETWORK_DIR = '\\localhost\C$\...'`). *Answer:* the test passes and prints `event=selftest.failed ... problems=network-file-system,...`, with `remote_signals="UNC path,DRIVE_REMOTE"` on `storage.detected`, while `fs_name=NTFS`.
+
+## DB 3: the async runtime (io_uring, IOCP, thread-per-core and deterministic simulation)
+
+DB 3 (JAM-730) built `crates/crossdb-rt`, the runtime every later CrossDB layer runs on; the completion-I/O bindings it needs in `crates/crossdb-sys` (`uring/`, `iocp.rs`, `net/`, `thread.rs`, `iobuf.rs`); the seeded generator and the SPSC ring in `crates/crossdb-prims`; the random-read benchmark and fio gate in `testing/crossdb-bench`; and the demo in `demos/crossdb-runtime-demo`.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| Read | Why |
+| -- | -- |
+| `crates/crossdb-rt/src/lib.rs:48` | The `Runtime` trait: everything a CrossDB component may ask of a runtime. |
+| `crates/crossdb-rt/src/sim/workloads.rs` | Two workloads written once against the trait and run on every runtime. The best "how do I use it" example. |
+| `crates/crossdb-rt/src/real.rs:516` (`block_on`) and `:720` (`run`) | How the real runtime starts its cores and what each core does in a loop. |
+| `crates/crossdb-rt/src/reactor/mod.rs:40` (`IoOp`) and `:150` (`trait Reactor`) | The boundary between the executor and the three reactors. |
+| `crates/crossdb-rt/src/reactor/uring.rs`, `iocp.rs`, `fallback.rs` | One reactor each. |
+| `crates/crossdb-rt/src/task.rs:30` (`WakeQueue`) | How a waker on another thread reaches a sleeping core. |
+| `crates/crossdb-rt/src/sim/mod.rs:771` (`run_loop`) | The deterministic scheduler. |
+| `crates/crossdb-rt/src/trace.rs` and [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format) | The record of a simulated run. |
+| `crates/crossdb-rt/src/wheel.rs:157` (`insert`) and `:294` (`advance`) | The timing wheel. |
+
+#### Flow 1: one `read_at` on the real runtime
+
+1. A task calls `rt.read_at(&file, buf, offset)` (`real.rs`, the `Runtime` impl from `:1158`). It returns an `IoFuture` (`real.rs:993`) holding the `IoOp::Read`. Nothing is submitted yet.
+2. The first poll (`real.rs:1011`) calls `CoreCtx::submit` (`real.rs:955`): it takes an operation id in the core's `OpTable`, records the task's waker, and passes the op to the reactor.
+3. io_uring (`reactor/uring.rs:398`): the op becomes an SQE: `READ_FIXED` if the buffer came from the registered pool, plus the fixed-file index if the file is in the file table. The buffer is moved into the reactor's `tokens` map, so it stays alive until the kernel answers. IOCP (`reactor/iocp.rs:162`): an overlapped `ReadFile` on the port-associated handle. Fallback (`reactor/fallback.rs`): a job on the pool's queue; a worker thread runs a blocking read.
+4. The core's loop (`real.rs:720`) eventually waits in the reactor. Completions come back as `IoCompletion { id, result, buf }`; `CoreCtx::complete` (`real.rs:962`) stores the result and buffer in the op slot and wakes the task.
+5. The task is polled again; `IoFuture` takes `(result, buf)` out of the slot and returns them.
+
+If the task drops the future before step 4 (`real.rs:1045`), the slot is marked abandoned and the reactor is asked to cancel (`ASYNC_CANCEL`, `CancelIoEx`, or the worker's cancel flag). The buffer is only released when the completion arrives.
+
+#### Flow 2: a wake from another thread
+
+A fallback worker finishes a read, or core 2 sends core 0 a message. The sender publishes the work (a ring entry, or a task id in core 0's inbox, `task.rs:47`), then calls `WakeQueue::notify` (`task.rs:55`): a `SeqCst` fence, then `parked.swap(false)`. If core 0 had marked itself parked (`task.rs:70`), the sender nudges it: writes its eventfd (io_uring keeps a read of it armed), posts a completion packet (IOCP), or `Thread::unpark` (fallback). Core 0, before blocking, set `parked`, fenced, and re-checked every source of work (`real.rs:750`ff). The two fences guarantee that at least one side sees the other: either core 0 sees the work, or the sender sees `parked` and nudges.
+
+#### Flow 3: one step of the simulator
+
+`SimRuntime::run` (`sim/mod.rs:666`) calls `run_loop` (`:771`), which repeats: if an event is due at the current virtual time (an I/O completion, a timer, a message), process it; else, if tasks are ready, draw an index in the ready list from the seeded generator (`:809`), poll that task, and charge a seeded poll cost; else jump virtual time to the next event; else, with live tasks and nothing pending, stop with `SimError::Deadlock` (`:825`). Every step is appended to the trace.
+
+### 2. Designs and why
+
+#### One trait, two runtimes (the seam)
+
+*Problem:* DB 5's simulation testing must run the real engine code under a seeded scheduler. *Design:* engine code is generic over `R: Runtime`; `RealRuntime` and `SimRuntime` both implement it, and both are always compiled. *Rejected:* a Cargo feature that swaps the implementation (two builds, and a feature can be forgotten); a global runtime (cannot run two simulations side by side). *Trade-off:* engine code carries a type parameter.
+
+#### Owned buffers in, buffers out
+
+*Problem:* with completion-based I/O the kernel writes into the buffer after submission; if a caller lent a `&mut [u8]` and dropped the future, the kernel would write into freed memory. *Design:* every I/O method takes `Buf` by value and returns it with the result; a cancelled operation keeps its buffer in the reactor until the completion arrives. *Rejected:* borrowed buffers (unsound with cancellation) and copying through an internal buffer (an extra copy per I/O).
+
+#### Thread-per-core, `!Send` tasks, messages between cores
+
+*Problem:* shared run queues and work stealing need atomics and locks on every task switch, and move a task's data between CPU caches. *Design:* Seastar's shared-nothing model, which "runs one application thread per core, and depends on explicit message passing" ([seastar.io/shared-nothing](https://seastar.io/shared-nothing/)): one pinned thread per core, tasks that never move, and an SPSC ring per ordered pair of cores. *Trade-off:* an unbalanced load is not rebalanced automatically; work is placed by sending it to a core (`submit_to`).
+
+#### The overflow queue and the overflow wake
+
+A full ring would make a sender either block (a deadlock if two cores fill each other's rings) or drop a message. Instead, the sender keeps the message in a local overflow queue and flushes it when the ring has room (`Producer::has_room`). A receiver that drains a ring notifies the sender, and a parked core treats "my overflow can flush" as work (`real.rs`, `overflow_can_flush`). Without that, `many_messages_overflow_the_rings_and_all_arrive` hung: both cores parked with full overflow queues.
+
+#### Three reactors behind one trait
+
+io_uring and IOCP are both completion-based (submit, then collect results), so one `Reactor` trait fits both and the fallback. The probe picks at start-up and reports the result as events; a forced choice the OS lacks is an error, not a silent fallback.
+
+#### Linked write-then-flush
+
+A durable write is a write followed by a flush. On io_uring the two are one linked chain: "That next SQE will not be started before the previous request completes", and an error breaks the chain ([io_uring_enter(2)](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)). Windows has no linked operations and `FlushFileBuffers` takes no `OVERLAPPED` parameter ([FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)), so the IOCP reactor runs the flush on a helper thread after the write completes and posts the result to the port.
+
+#### Registered buffers and files
+
+`io_uring_register(2)` lets a ring pin buffers once, used with `IORING_OP_READ_FIXED`/`WRITE_FIXED`, and a file table that "may be sparse" (entries set to -1) ([io_uring_register(2)](https://man7.org/linux/man-pages/man2/io_uring_register.2.html)). Each core registers a pool (default 32 × 16 KiB) and a sparse table (1024 slots) and fills a slot on open. If the kernel refuses (for example a low locked-memory limit), the runtime emits `runtime.registration_skipped` and uses plain ops.
+
+#### Overlapped handles for the Windows fallback
+
+Found by the benchmark: the fallback read at 12k IOPS on Windows against 274k after the change. `CreateFileW` says that without `FILE_FLAG_OVERLAPPED` "I/O operations are serialized" ([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)), so 32 workers sharing one synchronous handle read one at a time. `crossdb_sys`'s blocking calls on an overlapped handle wait on their own event, so every Windows reactor now opens files overlapped (`real.rs`, `open`).
+
+#### A hierarchical timing wheel
+
+A heap costs O(log n) per insert; a wheel costs O(1). Level *k* has 64 slots of 64^*k* ticks each. A timer goes in the level of the highest base-64 digit in which its deadline differs from the current tick, in the slot given by that digit, and is placed again (one level lower or due) when that slot comes round (`wheel.rs`, `place`), after Varghese and Lauck ([doi:10.1145/37499.37504](https://doi.org/10.1145/37499.37504)). With 1 ms ticks, 6 levels cover 64^6 ms (about 2.2 years); a later deadline is placed at the end of that range and placed again from there.
+
+#### The simulator: an ordered event map and a seeded pick
+
+`BTreeMap<(time, seq), Event>` gives "the earliest event, ties broken by insertion order" without a hash or pointer anywhere in the order, which is what makes the same seed produce the same run on every OS. Only two things are random, and both come from the one generator: which ready task runs, and how long each simulated operation takes.
+
+#### Two trace forms
+
+The binary trace (fixed 32-byte records with their own CRC32C) is the stored golden form; the text rendering is committed beside it so a reader can diff two runs with any text tool. The user chose both on 2026-12-07. The binary digest leaves the checksum fields out: a CRC over a block followed by its own CRC ends in a constant register value, so a whole-file CRC would only reflect the length (`trace.rs`, `a_whole_file_crc_would_only_see_the_length`).
+
+### 3. Stack concepts
+
+- **`Future`, `Poll` and `Waker`.** A future is polled; `Poll::Pending` means "wake me later", and the executor polls again after the waker is called. The runtime's waker is the std `Wake` trait, "the implementation of waking a task on an executor" ([std::task::Wake](https://doc.rust-lang.org/std/task/trait.Wake.html)).
+- **`impl Future` in trait methods (RPITIT).** The `Runtime` trait's I/O methods return `impl Future<Output = …> + 'static`, stable since Rust 1.75 ([announcement](https://blog.rust-lang.org/2023/12/21/async-fn-rpit-in-traits/)).
+- **Scoped threads.** `block_on` starts the core threads in `std::thread::scope`, so they can borrow the configuration and are all joined before it returns ([std::thread::scope](https://doc.rust-lang.org/std/thread/fn.scope.html)).
+- **Park and unpark.** "unpark followed by park will result in the second call returning immediately" ([std::thread::park](https://doc.rust-lang.org/std/thread/fn.park.html)), so the fallback's nudge cannot be lost; `park` can also return spuriously, so the loop always re-checks.
+- **Atomics and fences.** `SeqCst` fences on both sides of the parked flag (`task.rs:55`, `:70`) make the "publish, then check" handshake of Flow 2 safe.
+- **io_uring.** `IORING_SETUP_SINGLE_ISSUER` (Linux 6.0) and `IORING_SETUP_DEFER_TASKRUN` (6.1, which "requires the IORING_SETUP_SINGLE_ISSUER flag") are why 6.1 is the minimum ([io_uring_setup(2)](https://man7.org/linux/man-pages/man2/io_uring_setup.2.html)). `IORING_OP_ASYNC_CANCEL` cancels by `user_data` ([io_uring_enter(2)](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)). The probe uses `IORING_REGISTER_PROBE` ([io_uring_register(2)](https://man7.org/linux/man-pages/man2/io_uring_register.2.html)).
+- **eventfd.** Writing "adds the 8-byte integer value … to the counter"; reading resets it to zero ([eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html)). A read kept armed in the ring turns a write from another thread into a completion.
+- **IOCP.** `GetQueuedCompletionStatusEx` "retrieves multiple completion port entries simultaneously" ([docs](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getqueuedcompletionstatusex)); `PostQueuedCompletionStatus` queues a packet of our own ([I/O Completion Ports](https://learn.microsoft.com/en-us/windows/win32/fileio/i-o-completion-ports)). `AcceptEx` and `ConnectEx` are obtained at run time through `WSAIoctl` ([AcceptEx](https://learn.microsoft.com/en-us/windows/win32/api/mswsock/nf-mswsock-acceptex), [ConnectEx](https://learn.microsoft.com/en-us/windows/win32/api/mswsock/nc-mswsock-lpfn_connectex)).
+- **xoshiro256\*\* and SplitMix64.** The authors "suggest to use SplitMix to initialize the state of a generator starting from a 64-bit seed" ([prng.di.unimi.it](https://prng.di.unimi.it/)).
+- **fio.** The gate parses fio's terse output version 3, whose fields begin `terse_version_3;fio_version;jobname;groupid;error;read_kb;read_bandwidth_kb;read_iops;read_runtime_ms` ([fio documentation, "Terse output"](https://fio.readthedocs.io/en/latest/fio_doc.html)); `windowsaio` is "Windows native asynchronous I/O".
+
+### 4. Change it yourself
+
+#### A. Add an I/O operation (say, `truncate`)
+
+1. Add a method to the `Runtime` trait (`crates/crossdb-rt/src/lib.rs`).
+2. Add an `IoOp` variant and its trace `kind_code` (`reactor/mod.rs`); the code is a new number, which the [trace format](CrossDB-Runtime-Trace-Format) must list before it is written (rule 14).
+3. Implement it in each reactor: an SQE in `uring.rs` (with a `crossdb-sys` binding and its opcode in the probe), a call in `iocp.rs` (on the helper thread if Windows has no overlapped form), a blocking call in `fallback.rs`.
+4. Implement it in `SimRuntime` (`sim/mod.rs`) with a seeded latency.
+5. Add a case to `sim/workloads.rs` or `tests/runtime_suite.rs`. Adding it to a golden workload changes its trace: that needs new golden files, not edited ones.
+6. Run `cargo test -p crossdb-rt` on Windows and Linux.
+
+#### B. Change a default (ring size, pool size, wheel)
+
+`RuntimeConfig::default` (`real.rs:95`), `SimConfig::default` (`sim/mod.rs`), `WheelConfig::default` (`wheel.rs`). The simulator's defaults are part of the golden traces: change one and `trace_golden` fails. That is intended.
+
+#### C. Add a metric
+
+Add an atomic or a `Histogram` to `CoreMetrics` (`metrics.rs`), to `CoreSnapshot`, to `MetricsSnapshot::total` and `kv_lines`, then update it where it happens (`real.rs`, and `sim/mod.rs` so both runtimes report it). Extend the metrics test in `metrics.rs`.
+
+#### D. Make another golden trace
+
+Add `(name, seed, cores)` to `GOLDEN` (`sim/workloads.rs`), then run `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden` once. It writes the two new files and the new `DIGESTS` lines and never overwrites existing files. Commit them, and check that Linux makes the same bytes (`crossdb-runtime-demo digests` on both).
+
+### 5. Explain it
+
+#### 2-minute version
+
+CrossDB has its own async runtime, written with the Rust standard library only. Each CPU core gets one pinned thread with its own tasks, timers and I/O queue; cores never share tasks and talk only through message rings. On Linux it does I/O through io_uring, a pair of rings shared with the kernel; on Windows through I/O completion ports; and where neither works, through a pool of blocking threads. Every operation takes ownership of its buffer and gives it back, so cancelling is always safe. On the CI runners, its random reads must reach at least 80% of fio's on the same job; in WSL2 on the development machine it reached 99%. The same code also runs on a simulated runtime: one thread, virtual time, and one random seed deciding every scheduling choice. Run a seed twice, on Windows or Linux, and you get the same trace byte for byte. That is what later simulation testing builds on.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **The trait seam.** Engine code is generic over `Runtime`; the real and simulated runtimes are both always compiled, so a simulation runs the exact engine code.
+2. **The core loop** (`real.rs:720`): messages, up to 128 polls, due timers, then one wait in the reactor whose timeout is zero if anything is ready, otherwise the next timer.
+3. **Waking a sleeping core** safely from another thread: publish, fence, check the parked flag; nudge through the reactor's own wake path.
+4. **io_uring details:** single-issuer rings with deferred task running, registered buffers and files, linked write-then-flush, cancellation by `user_data`, and a probe that reports the kernel and opcodes as an event.
+5. **IOCP details:** batched dequeues, a helper thread for the flush, `AcceptEx`/`ConnectEx`, and the Windows serialization of synchronous handles that the benchmark exposed.
+6. **The simulator:** an ordered event map, two seeded choices (which task, how long), deadlock and runaway detection, and the trace with its golden files on three CI legs.
+
+### 6. Q&A drill
+
+- **Why thread-per-core instead of a work-stealing pool?** No locks or atomics on the task path and no cache migration; the cost is no automatic load balancing. Work is placed with `submit_to`.
+- **How do you make cancellation safe with io_uring?** The future owns nothing the kernel uses: the buffer moves into the reactor at submission. Dropping the future submits `ASYNC_CANCEL` and the buffer is freed only when the (cancelled or finished) completion arrives.
+- **What stops a lost wake-up?** The `SeqCst` fence handshake in `WakeQueue` (`task.rs:55`, `:70`) and the core re-checking every source of work after marking itself parked.
+- **Why is 6.1 the minimum kernel?** `IORING_SETUP_DEFER_TASKRUN` arrived in 6.1 and requires `SINGLE_ISSUER` (6.0). Older kernels get the fallback.
+- **How is the benchmark fair to fio?** Same file, same job (4 KiB `randread`, `direct=1`, depth 32, one job), same runner, back to back, fio first. Our side uses one pinned core, as fio uses one job.
+- **Why are traces identical across OSes?** Nothing OS-dependent enters them: virtual time, task and op numbers, portable error codes, and an ordered map. CI checks the three legs' files against the golden files.
+- **What did the benchmark teach you?** That the Windows fallback was serialized by synchronous handles (12k to 274k IOPS once opened overlapped).
+- **What would you do next?** DB 5 drives the simulator with fault injection; DB 9 grows the benchmark harness.
+
+### 7. Glossary
+
+- **Reactor:** the part of the runtime that submits I/O to the OS and collects completions.
+- **Executor:** the part that keeps tasks and polls them.
+- **io_uring:** Linux's interface of two rings shared with the kernel: submission queue entries (SQEs) in, completion queue entries (CQEs) out.
+- **IOCP (I/O completion port):** Windows' queue of completion packets for overlapped I/O.
+- **Overlapped I/O:** Windows' asynchronous I/O on a handle opened with `FILE_FLAG_OVERLAPPED`.
+- **Registered (fixed) buffer / file:** memory or a file descriptor registered with the ring once, then referred to by index.
+- **Linked SQE:** an SQE marked `IOSQE_IO_LINK`, so the next one starts only after it completes.
+- **Thread-per-core:** one pinned thread per CPU core, with no sharing of tasks between them.
+- **SPSC ring:** a bounded queue with exactly one producer and one consumer, needing no locks.
+- **Nudge:** the reactor-specific way to wake a parked core (eventfd write, posted packet, unpark).
+- **Timing wheel:** an array of time slots; hierarchical wheels stack coarser wheels for longer timers.
+- **Deterministic simulation:** running the program with simulated time, I/O and scheduling driven by one seed, so a run can be replayed exactly.
+- **Golden trace:** a committed trace that every later version must reproduce and read.
+- **Digest:** the length and CRC32C that identify a trace.
+- **fio:** the Flexible I/O tester, the reference tool for the benchmark gate.
+- **IOPS:** I/O operations completed per second.
+
+### 8. Exercises (with answers)
+
+1. **Run the demo.** `cargo run --release -p crossdb-runtime-demo -- --runtime 3`. *Answer:* four parts pass; on Windows without fio, part 2 says fio is not installed and still passes.
+2. **Break determinism.** In `crates/crossdb-rt/src/sim/mod.rs`, change the default `poll_cost` from `(1_000, 10_000)` to `(1_000, 10_001)` and run `cargo test -p crossdb-rt --test trace_golden`. *Answer:* `timers-seed1-cores1.cdbtrace: this build schedules differently from the golden trace (trace v1 len=1824 crc32c=24e2efaa vs trace v1 len=1824 crc32c=4bce0f8f)`. Same length, different bytes: only timings moved. Revert.
+3. **Take the scheduler's choice away.** In `run_loop` (`sim/mod.rs:809`), replace the drawn index with `{ let _ = self.rng.borrow_mut().below(len as u64); 0 }`. Run `cargo test -p crossdb-rt --test sim`, then `--test trace_golden`. *Answer:* `tests/sim.rs` still passes (the seeded latencies still separate the seeds), but the golden test fails (`len=1792`, a different schedule). Only the golden files catch it. Revert.
+4. **See the Windows serialization.** In `real.rs`, `open`, set `options.windows_io = crossdb_sys::WindowsIo::Synchronous;` for the fallback, then `cargo run --release -p crossdb-bench -- randread --file <path> --reactor fallback --ramp 2 --runtime 10`. *Answer:* on the development machine 12,071 IOPS against 274,141 with overlapped handles. Revert.
+5. **Compare digests across OSes.** Run `cargo run -q -p crossdb-runtime-demo -- digests` on Windows and in Linux. *Answer:* the same six lines on both, equal to `crates/crossdb-rt/golden/trace/v1/DIGESTS`.
+6. **Watch the gate.** With fio installed on Linux: `cargo run --release -p crossdb-bench -- gate --file <path> --ramp 2 --runtime 10`. *Answer:* a `gate=randread … result=pass` line; in WSL2 on the development machine the ratio was 0.917 (116,823 vs 127,381 IOPS).
