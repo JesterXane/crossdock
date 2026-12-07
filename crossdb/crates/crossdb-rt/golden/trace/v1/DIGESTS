@@ -1,0 +1,6 @@
+timers-seed1-cores1.cdbtrace trace v1 len=1824 crc32c=24e2efaa
+timers-seed1-cores1.cdbtrace.txt text v1 len=2480 crc32c=da3f7f60
+mixed-seed7-cores2.cdbtrace trace v1 len=3520 crc32c=d12b73f8
+mixed-seed7-cores2.cdbtrace.txt text v1 len=5201 crc32c=1764ea5f
+mixed-seed8-cores4.cdbtrace trace v1 len=3744 crc32c=237d75bb
+mixed-seed8-cores4.cdbtrace.txt text v1 len=5503 crc32c=25bc7cbe

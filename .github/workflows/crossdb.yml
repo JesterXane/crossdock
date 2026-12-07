@@ -9,7 +9,11 @@
 #   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
 #   5. runs the tests through crossdb-testreport, which writes the results and durations to the run summary, and
-#      runs the DB 2 demo against the network storage so the refusal shows in the log.
+#      runs the DB 2 demo against the network storage so the refusal shows in the log;
+#   6. installs fio (DB 3, JAM-730) and runs the random-read gate: CrossDB must reach 80% of fio's IOPS on the
+#      same runner; then runs the DB 3 runtime demo;
+#   7. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
+#      all three legs made byte-identical traces, equal to the committed golden files.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB
@@ -150,6 +154,63 @@ jobs:
           --network "$CROSSDB_TEST_NETWORK_DIR"
           --network-label "$CROSSDB_NETWORK_LABEL"
 
+      # fio is a CrossDB test-only reference tool (CLAUDE.md rule 12); it never ships. On Linux it comes from the
+      # Ubuntu package (version logged); on Windows from the official axboe/fio MSI, pinned by version and SHA-256.
+      - name: Install fio (Linux, Ubuntu package)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q fio
+          dpkg-query -W -f='fio package ${Version}\n' fio
+          fio --version
+          echo "FIO=$(command -v fio)" >> "$GITHUB_ENV"
+
+      - name: Install fio (Windows, official MSI)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FIO_VERSION: "3.43"
+          FIO_MSI_SHA256: 8299e6e6fbc024d3b74aa1ce62fb94ef6960b45629fbfa678b720834b6eb34aa
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "fio-$env:FIO_VERSION-x64.msi"
+          Invoke-WebRequest -Uri "https://github.com/axboe/fio/releases/download/fio-$env:FIO_VERSION/fio-$env:FIO_VERSION-x64.msi" -OutFile $msi
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $msi).Hash.ToLowerInvariant()
+          if ($hash -ne $env:FIO_MSI_SHA256) { throw "the fio MSI's SHA-256 is $hash, expected $env:FIO_MSI_SHA256" }
+          $log = Join-Path $env:RUNNER_TEMP "fio-install.log"
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec exited with $($p.ExitCode)" }
+          $fio = Get-ChildItem -Path $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter fio.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $fio) { throw "fio.exe was not found after the install" }
+          & $fio.FullName --version
+          "FIO=$($fio.FullName)" >> $env:GITHUB_ENV
+
+      # The DB 3 done-when: CrossDB's 4 KiB random reads (one pinned core, 32 in flight, direct I/O) reach at least
+      # 80% of fio's IOPS for the same job, run back to back on this runner. The figures go to the run summary.
+      - name: Random-read gate against fio
+        run: >
+          cargo run -q --release -p crossdb-bench --locked --
+          gate --file "$RUNNER_TEMP/crossdb-randread.dat" --fio "$FIO" --summary "$GITHUB_STEP_SUMMARY"
+
+      # The DB 3 visual demo, in this runner's log: probe, random reads against fio, replay, metrics.
+      - name: Runtime demo
+        run: >
+          cargo run -q --release -p crossdb-runtime-demo --locked --
+          --work "$RUNNER_TEMP/runtime-demo" --fio "$FIO"
+
+      # The deterministic traces of the golden workloads, made on this leg; the traces job compares the legs.
+      - name: Deterministic traces of this leg
+        run: |
+          mkdir -p "$RUNNER_TEMP/traces"
+          cargo run -q -p crossdb-runtime-demo --locked -- traces --out "$RUNNER_TEMP/traces" > "$RUNNER_TEMP/traces.digests"
+          mv "$RUNNER_TEMP/traces.digests" "$RUNNER_TEMP/traces/DIGESTS"
+          cat "$RUNNER_TEMP/traces/DIGESTS"
+
+      - name: Upload this leg's traces
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossdb-traces-${{ matrix.os }}
+          path: ${{ runner.temp }}/traces
+          if-no-files-found: error
+
       - name: Upload the test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -157,3 +218,48 @@ jobs:
           name: crossdb-test-log-${{ matrix.os }}
           path: ${{ runner.temp }}/crossdb-test.log
           if-no-files-found: ignore
+
+  # The same seed gives byte-identical traces across operating systems (DB 3 done-when): every leg's traces, made
+  # on its own OS and CPU, must equal each other and the committed golden files, byte for byte.
+  traces:
+    name: CrossDB traces agree across OSes
+    needs: crossdb
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download every leg's traces
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crossdb-traces-*
+          path: legs
+
+      - name: Compare byte for byte
+        shell: bash
+        run: |
+          golden=crossdb/crates/crossdb-rt/golden/trace/v1
+          legs=(legs/crossdb-traces-*)
+          if [ "${#legs[@]}" -ne 3 ]; then echo "expected 3 legs, found ${#legs[@]}: ${legs[*]}"; exit 1; fi
+          status=0
+          for f in $(cd "$golden" && ls); do
+            for leg in "${legs[@]}"; do
+              if cmp -s "$golden/$f" "$leg/$f"; then
+                echo "same  ${leg##*/}/$f"
+              else
+                echo "DIFF  ${leg##*/}/$f"; status=1
+              fi
+            done
+          done
+          {
+            echo "### Deterministic traces across operating systems"
+            echo
+            echo "Each leg ran the golden workloads with their seeds and wrote the traces; each file is compared with the committed golden file."
+            echo
+            echo '```'
+            cat "$golden/DIGESTS"
+            echo '```'
+            echo
+            if [ "$status" -eq 0 ]; then echo "All ${#legs[@]} legs: **byte-identical** to the golden files and to each other."; else echo "**Some files differ** (see the log)."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
