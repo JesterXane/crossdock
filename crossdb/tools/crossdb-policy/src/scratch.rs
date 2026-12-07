@@ -60,9 +60,16 @@ impl Scratch {
         self.write(rel, &content);
     }
 
-    /// Replaces the only occurrence of `from` in the file. Panics if it occurs zero or several times.
+    /// Replaces the only occurrence of `from` in the file. Panics if it occurs zero or several times. In a file
+    /// with CRLF line endings (a Windows checkout with `core.autocrlf`), `\n` in `from` and `to` means `\r\n`.
     pub fn replace(&self, rel: &str, from: &str, to: &str) {
         let content = self.read(rel);
+        let (from, to) = if content.contains("\r\n") {
+            (from.replace('\n', "\r\n"), to.replace('\n', "\r\n"))
+        } else {
+            (from.to_string(), to.to_string())
+        };
+        let (from, to) = (from.as_str(), to.as_str());
         assert_eq!(
             content.matches(from).count(),
             1,
