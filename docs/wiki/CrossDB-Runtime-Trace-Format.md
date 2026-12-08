@@ -4,7 +4,7 @@ _Last updated: 2026-12-07, during JAM-730 (DB 3)._
 
 The runtime trace is the record of one run of CrossDB's **deterministic runtime** (`SimRuntime`, in `crossdb/crates/crossdb-rt`). Every scheduling decision, timer and simulated I/O operation of the run is written as one fixed-size record. Two runs with the same seed and the same workload must produce the same trace, byte for byte, on every operating system and CPU. The trace is how that is checked: a test compares a fresh trace with a committed golden one, and a CI job compares the traces made on Linux and on Windows.
 
-The trace is a CrossDB format, so rule 14 applies: it is specified here before it was written, it is versioned, and golden files in `crossdb/crates/crossdb-rt/golden/trace/v1/` must be read by every later version. The trace has two forms. The **binary trace** (`.cdbtrace`, below) is the stored form. The **text rendering** (`.cdbtrace.txt`, see [Text rendering](#text-rendering)) is generated from it, one line per record, so the same facts can be read and compared with any text tool. The user's 2026-12-07 decision was a text trace versioned by a header line; when the binary layout built in JAM-730 was put to the user, the user chose on 2026-12-07 to keep both: the binary trace as the stored golden form and the text rendering committed beside it, both covered by rule 14.
+The trace is a CrossDB format, so rule 14 applies: it is specified here before it was written, it is versioned, and golden files in `crossdb/crates/crossdb-rt/golden/runtime-trace/v1/` must be read by every later version. The trace has two forms. The **binary trace** (`.cdbtrace`, below) is the stored form. The **text rendering** (`.cdbtrace.txt`, see [Text rendering](#text-rendering)) is generated from it, one line per record, so the same facts can be read and compared with any text tool. The user's 2026-12-07 decision was a text trace versioned by a header line; when the binary layout built in JAM-730 was put to the user, the user chose on 2026-12-07 to keep both: the binary trace as the stored golden form and the text rendering committed beside it, both covered by rule 14.
 
 The real runtime (`RealRuntime`) does not write traces. Its order of events depends on the OS and is not reproducible.
 
@@ -117,12 +117,12 @@ A version-1 reader (`crossdb_rt::trace::read`):
 
 ## Golden files
 
-`crossdb/crates/crossdb-rt/golden/trace/v1/`, checked by the tests in `crossdb/crates/crossdb-rt/tests/trace_golden.rs`. Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted. Each golden workload (a named workload in `crossdb_rt::sim::workloads`, run with a fixed seed) has two files: `<name>-seed<seed>-cores<cores>.cdbtrace` and its text rendering `<name>-seed<seed>-cores<cores>.cdbtrace.txt`. The tests check that:
+`crossdb/crates/crossdb-rt/golden/runtime-trace/v1/`, checked by the tests in `crossdb/crates/crossdb-rt/tests/trace_golden.rs`. Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted. Each golden workload (a named workload in `crossdb_rt::sim::workloads`, run with a fixed seed) has two files: `<name>-seed<seed>-cores<cores>.cdbtrace` and its text rendering `<name>-seed<seed>-cores<cores>.cdbtrace.txt`. The tests check that:
 
 - every binary golden file is read without error by the version-1 reader;
 - running its workload again with its seed produces both files byte for byte;
 - the text file is exactly the rendering of the binary file;
-- both digests match the ones recorded in `crossdb/crates/crossdb-rt/golden/trace/v1/DIGESTS`, one `<file> <digest>` line per file.
+- both digests match the ones recorded in `crossdb/crates/crossdb-rt/golden/runtime-trace/v1/DIGESTS`, one `<file> <digest>` line per file.
 
 A missing golden file is written only when `CROSSDB_WRITE_GOLDEN=1` is set, and an existing one is never overwritten. CI also runs `crossdb-runtime-demo digests` on every leg (x86_64 Linux, Arm Linux, Windows) and a final job checks that the three outputs are identical to each other and to `DIGESTS`.
 

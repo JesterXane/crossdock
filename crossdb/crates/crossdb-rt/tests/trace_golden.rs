@@ -1,5 +1,5 @@
 //! Rule 14 for the runtime trace (DB 3, JAM-730). Each golden workload has two committed files in
-//! `golden/trace/v1/`: the binary trace (`.cdbtrace`) and its text rendering (`.cdbtrace.txt`). Both are read, both
+//! `golden/runtime-trace/v1/`: the binary trace (`.cdbtrace`) and its text rendering (`.cdbtrace.txt`). Both are read, both
 //! are reproduced byte for byte by running the workload again, the text is the rendering of the binary, and both
 //! match the digests recorded in `DIGESTS`.
 //!
@@ -13,18 +13,24 @@ use crossdb_rt::sim::workloads::{self, GOLDEN};
 use crossdb_rt::trace;
 
 fn golden_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden/trace/v1")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden/runtime-trace/v1")
 }
 
 fn writing() -> bool {
     std::env::var("CROSSDB_WRITE_GOLDEN").as_deref() == Ok("1")
 }
 
-/// `DIGESTS`: one `<file> <digest>` line per golden file.
+/// The format policy's own `DIGESTS` lines (`<file> len=<n> xxh64=<hex>`, DB 10) are checked by
+/// `crossdb-policy formats`, not here.
+fn is_policy_line(line: &str) -> bool {
+    line.contains(" xxh64=")
+}
+
+/// `DIGESTS`: one `<file> <digest>` line per golden file, the trace's own digests.
 fn recorded_digests() -> Vec<(String, String)> {
     let text = std::fs::read_to_string(golden_dir().join("DIGESTS")).unwrap_or_default();
     text.lines()
-        .filter(|l| !l.trim().is_empty())
+        .filter(|l| !l.trim().is_empty() && !is_policy_line(l))
         .map(|l| {
             let (file, digest) = l.split_once(' ').expect("`<file> <digest>`");
             (file.to_string(), digest.to_string())

@@ -6,7 +6,7 @@
 //! # Format, version 1
 //!
 //! All integers are little-endian; every checksum is CRC32C ([`crossdb_prims::crc32c`]). The format is specified on
-//! the wiki page `CrossDB-Probe-Journal-Format`, and `golden/v1/` holds files every later version must read
+//! the wiki page `CrossDB-Probe-Journal-Format`, and `golden/probe-journal/v1/` holds files every later version must read
 //! (rule 14).
 //!
 //! | Offset | Size | Content |

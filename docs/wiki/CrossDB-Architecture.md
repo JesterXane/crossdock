@@ -19,7 +19,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/crates/` | The 31 engine crates. |
 | `crossdb/testing/` | The 6 test crates. |
 | `crossdb/tools/` | CI tools that never ship: `crossdb-policy` and `crossdb-testreport`. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3) and `crossdb-prims-demo` (DB 4). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4) and `crossdb-format-demo` (DB 10). |
 
 ## Layers
 
@@ -42,9 +42,9 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2) | DB 5, DB 6, DB 8, DB 12, DB 9 |
+| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2), `crossdb-golden` (built, DB 10) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport` | built (DB 1) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo` | built (DB 1 to DB 4) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo` | built (DB 1 to DB 4, DB 10) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -70,6 +70,8 @@ This is the CrossDB counterpart of the .NET `ModuleBoundaryTests`; it does not r
    | any other use of `unsafe` | fails as an unrecognized form |
 
    A crate with no `unsafe` at all must declare `#![forbid(unsafe_code)]` in every crate root, so the compiler keeps it that way ([lint levels](https://doc.rust-lang.org/rustc/lints/levels.html)). Every crate does today except the two that use `unsafe` since DB 2: `crossdb-prims` (the hardware CRC32C path) and `crossdb-sys` (the OS bindings).
+
+A fourth gate, **formats (rule 14, DB 10)**, is its own command, `crossdb-policy formats`, described under [Formats (DB 10)](#formats-db-10).
 
 The gates fail closed: a manifest the policy tool's TOML reader cannot fully parse, a `Cargo.toml` under `crossdb/` that is not a workspace member, or an unsupported `workspace.members` pattern is itself a finding.
 
@@ -229,12 +231,29 @@ event=prims.dispatch arch=x86_64 features=sse4.2,popcnt,avx2,bmi1,bmi2 missing=a
 
 `crossdb-bench prims` measures every hot path against its hardware limit (L1 to DRAM read bandwidth, the `crc32` instruction's throughput, a cross-core ping-pong). `benchmarks/crossdb-rivals` (outside the workspace, test-only, never shipped) runs the same cases against the approved rivals in one process, after checking that every rival returns the same output. The results and gaps are in the JAM-731 proof of done.
 
+## Formats (DB 10)
+
+Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The policy itself (versions, prefixes, byte conventions, checksums, write epochs, golden files, decoders) is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Format#format-policy). The code that carries it:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 12 format versions are registered. |
+| Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
+| Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
+| Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
+| Benchmark | `crossdb-bench format` | The page header check against the CRC32C of the same bytes, at 4 KiB to 64 KiB, with a 99% interval for the overhead. |
+| Demo | `crossdb/demos/crossdb-format-demo` | The registry and golden corpus passing, with the counters; a broken decoder caught; an edited golden file rejected. |
+
+`PagePrefix::read` (the check every page read will run) is a fast path: it reads the prefix as two words, checks every field with one combined branch, then compares the checksum. A page that fails goes to `PagePrefix::read_reference`, the field-by-field reader, which builds the error. The test `the_fast_page_read_agrees_with_the_reference` checks that both readers give the same result on 20,000 random and damaged pages. Its measured cost is in the JAM-737 proof of done. The remaining gap at 4–16 KiB is tech-debt ticket JAM-941.
+
+The pull request template (`.github/pull_request_template.md`) holds the format-change checklist. The wire protocol's version rules are on [CrossDB Wire Protocol](CrossDB-Wire-Protocol); the protocol itself is planned (DB 51).
+
 ## CI
 
 ```
 ci.yml
   CrossDB  (uses crossdb.yml, a reusable workflow)
-    CrossDB (ubuntu-latest)     ┐  each: install pinned toolchain -> policy gates (rustc only)
+    CrossDB (ubuntu-latest)     ┐  each: install pinned toolchain -> policy gates (rustc only) -> format gate
     CrossDB (ubuntu-24.04-arm)  │        -> build --locked --all-features -> clippy (with and without
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> SIMD differential tests
@@ -259,8 +278,9 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **The random-read gate (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. `crossdb-bench gate` then runs fio and CrossDB back to back on the same file and writes both figures and the ratio to the run summary; the step fails below 80%.
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
 - **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.
+- **Format gate (DB 10).** After the policy gates, each leg runs the rustc-built `crossdb-policy formats --github crossdb/`. On a pull request it first fetches the base commit (depth 1) and deepens the head by the PR's commit count, then passes `--base <base sha>`, so it compares with the base and reads the branch's commit trailers. Checkout stays at depth 1. On a push it runs the static checks only; the pull request is the merge gate.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); the engine's own storage formats follow from DB 10.
+Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.

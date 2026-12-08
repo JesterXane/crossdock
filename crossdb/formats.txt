@@ -1,0 +1,27 @@
+# CrossDB format registry (rule 14; DB 10, JAM-737). Specified on the wiki page CrossDB-Storage-Format,
+# section "Format registry". Checked by `crossdb-policy formats` and walked by crossdb-golden.
+#
+# One format version per line, seven fields separated by single spaces:
+#   <id> <version> <crate> <wiki-page>[#<anchor>] <golden-dir> <source>[,<source>...] <fuzz-target>
+# - id: lowercase letters, digits and '-'; version: a decimal integer from 1.
+# - crate: the workspace member that owns the format.
+# - wiki-page: a page in docs/wiki/ (without .md), optionally with the section anchor.
+# - golden-dir: the directory of golden or reference files, relative to crossdb/; it holds a DIGESTS file.
+# - sources: the files that define the format's bytes, relative to crossdb/. A change to any of them needs a change
+#   to the wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer.
+# - fuzz-target: the name of the format's fuzz target in crossdb-fuzz's registry (rule 13; required, no opt-out;
+#   approved by the user 2026-12-08 in DB 6). DB 6 (JAM-733) adds the check that each named target exists.
+# Lines starting with '#' and empty lines are ignored.
+
+crc32c 1 crossdb-prims CrossDB-Storage-Format#crc32c1 vectors crates/crossdb-prims/src/crc32c.rs hashes
+xxh64 1 crossdb-prims CrossDB-Storage-Format#xxh641 vectors crates/crossdb-prims/src/xxhash.rs hashes
+xxh3-64 1 crossdb-prims CrossDB-Storage-Format#xxh3-641-and-xxh3-1281 vectors crates/crossdb-prims/src/xxhash.rs hashes
+xxh3-128 1 crossdb-prims CrossDB-Storage-Format#xxh3-641-and-xxh3-1281 vectors crates/crossdb-prims/src/xxhash.rs hashes
+siphash-c-d 1 crossdb-prims CrossDB-Storage-Format#siphash-c-d1 crates/crossdb-prims/testdata/siphash crates/crossdb-prims/src/siphash.rs hashes
+leb128 1 crossdb-prims CrossDB-Storage-Format#leb1281 vectors crates/crossdb-prims/src/varint.rs varint
+zigzag 1 crossdb-prims CrossDB-Storage-Format#zigzag1 crates/crossdb-prims/golden/zigzag/v1 crates/crossdb-prims/src/varint.rs varint
+fastlanes-pack 1 crossdb-prims CrossDB-Storage-Format#fastlanes-pack1 crates/crossdb-prims/golden/fastlanes-pack/v1 crates/crossdb-prims/src/bitpack/fastlanes.rs bitpack
+fastlanes-transpose 1 crossdb-prims CrossDB-Storage-Format#fastlanes-transpose1 crates/crossdb-prims/golden/fastlanes-transpose/v1 crates/crossdb-prims/src/bitpack/fastlanes.rs bitpack
+seq-pack 1 crossdb-prims CrossDB-Storage-Format#seq-pack1 crates/crossdb-prims/golden/seq-pack/v1 crates/crossdb-prims/src/bitpack/seq.rs bitpack
+runtime-trace 1 crossdb-rt CrossDB-Runtime-Trace-Format crates/crossdb-rt/golden/runtime-trace/v1 crates/crossdb-rt/src/trace.rs runtime-trace
+probe-journal 1 crossdb-probe CrossDB-Probe-Journal-Format testing/crossdb-probe/golden/probe-journal/v1 testing/crossdb-probe/src/lib.rs probe-journal

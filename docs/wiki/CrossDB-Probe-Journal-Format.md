@@ -4,7 +4,7 @@ _Last updated: 2026-12-07, after JAM-729 (DB 2)._
 
 The probe journal is CrossDB's first on-disk format. It is **test-only**: the crate that writes it, `crossdb-probe` (`crossdb/testing/crossdb-probe`), is in the `test` layer and never ships. Its job is to prove that when a flush fails, the platform layer loses no acknowledged record and keeps no torn one ([CrossDB Architecture](CrossDB-Architecture#the-durability-self-test-and-flush-failures)). The engine's real write-ahead log is planned (`crossdb-wal`, in the storage layer).
 
-Rule 14 still applies: the format was specified here before it was written, it is versioned, and golden files in `crossdb/testing/crossdb-probe/golden/v1/` must be read by every later version. The format was approved by the user on 2026-12-07.
+Rule 14 still applies: the format was specified here before it was written, it is versioned, and golden files in `crossdb/testing/crossdb-probe/golden/probe-journal/v1/` must be read by every later version. The format was approved by the user on 2026-12-07.
 
 ## Conventions
 
@@ -83,7 +83,7 @@ If any step fails, `append` returns the error and no record of the batch is ackn
 
 ## Golden files
 
-`crossdb/testing/crossdb-probe/golden/v1/`, checked by `version_1_golden_files_recover_exactly` (`crossdb/testing/crossdb-probe/tests/golden.rs`). Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted.
+`crossdb/testing/crossdb-probe/golden/probe-journal/v1/`, checked by `version_1_golden_files_recover_exactly` (`crossdb/testing/crossdb-probe/tests/golden.rs`). Git treats them as binary (`.gitattributes`: `crossdb/**/golden/** binary`), so line endings are never converted.
 
 | File | Bytes | Recovers to |
 | -- | -- | -- |

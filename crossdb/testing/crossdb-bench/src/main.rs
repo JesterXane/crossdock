@@ -5,7 +5,11 @@
 //!                    [--summary <markdown file to append>]
 //! crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
 //! crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <markdown file to append>]
+//! crossdb-bench format [--cpu 0] [--quick] [--summary <markdown file to append>]
 //! ```
+//!
+//! `format` runs the DB 10 header-check benchmark (`crossdb_bench::format`) and prints, per page size, each check's
+//! overhead over the CRC32C limit with its 99% interval.
 //!
 //! `prims` runs the DB 4 primitive benchmarks and the hardware-limit probes on one pinned CPU and prints one
 //! `bench:` line per result.
@@ -37,7 +41,8 @@ struct Args {
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
-  crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]"
+  crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]
+  crossdb-bench format [--cpu 0] [--quick] [--summary <file>]"
     );
     ExitCode::from(2)
 }
@@ -221,10 +226,121 @@ fn prims_main(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `crossdb-bench format`: see `crossdb_bench::format`.
+fn format_main(args: &[String]) -> ExitCode {
+    use crossdb_bench::{format, prims};
+    let mut cpu = 0;
+    let mut quick = false;
+    let mut summary = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.clone().next()) {
+            ("--cpu", Some(v)) if v.parse::<usize>().is_ok() => {
+                cpu = v.parse().unwrap();
+                it.next();
+            }
+            ("--summary", Some(v)) => {
+                summary = Some(PathBuf::from(v));
+                it.next();
+            }
+            ("--quick", _) => quick = true,
+            _ => return usage(),
+        }
+    }
+    if let Err(e) = crossdb_sys::thread::pin_current_thread(cpu) {
+        eprintln!("cannot pin to CPU {cpu}: {e}");
+        return ExitCode::FAILURE;
+    }
+    // 31 rounds: enough for a 99% order-statistic interval that is not the whole range (crossdb_bench::format).
+    let cfg = prims::Config {
+        sample: Duration::from_millis(if quick { 1 } else { 10 }),
+        rounds: if quick { 11 } else { 31 },
+    };
+    println!(
+        "pinned to cpu {cpu}; {} rounds of ~{:?} per case, interleaved",
+        cfg.rounds, cfg.sample
+    );
+    let samples = prims::run(format::cases(), cfg);
+    for s in &samples {
+        println!("{}", s.line());
+    }
+    let mut md = String::from(
+        "### Format header check (DB 10)
+
+| page | case | median ns | GB/s | overhead over crc32c, median ns | 99% interval ns | within noise |
+|---|---|---|---|---|---|---|
+",
+    );
+    for &(size, _) in &format::PAGE_SIZES {
+        let at = |name: &str| {
+            samples
+                .iter()
+                .find(|s| s.size == size && s.name == name)
+                .unwrap()
+        };
+        let crc = at("crc32c only");
+        md.push_str(&format!(
+            "| {size} | crc32c only (limit) | {:.1} | {:.2} | - | - | - |
+",
+            crc.median_ns,
+            crc.gb_per_s()
+        ));
+        for name in [
+            "reference check + match",
+            "check + match",
+            "check + table",
+            "check + match + counter",
+        ] {
+            let s = at(name);
+            let o = format::overhead(s, crc);
+            println!(
+                "overhead: size={size} case=\"{name}\" median_ns={:.2} low_ns={:.2} high_ns={:.2} coverage={:.4} within_noise={}",
+                o.median_ns,
+                o.low_ns,
+                o.high_ns,
+                o.coverage,
+                o.within_noise()
+            );
+            md.push_str(&format!(
+                "| {size} | {name} | {:.1} | {:.2} | {:.2} | [{:.2}, {:.2}] | {} |
+",
+                s.median_ns,
+                s.gb_per_s(),
+                o.median_ns,
+                o.low_ns,
+                o.high_ns,
+                if o.within_noise() { "yes" } else { "no" }
+            ));
+        }
+    }
+    if let Some(c) = samples.iter().find(|s| s.name == "counter") {
+        md.push_str(&format!(
+            "
+One `format::count`: {:.2} ns (median).
+",
+            c.median_ns
+        ));
+    }
+    if let Some(path) = summary
+        && let Err(e) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(md.as_bytes()))
+    {
+        eprintln!("cannot write {}: {e}", path.display());
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("prims") {
         return prims_main(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("format") {
+        return format_main(&raw[1..]);
     }
     let Some(a) = parse() else {
         return usage();

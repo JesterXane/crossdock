@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-08, after JAM-731 (DB 4) and JAM-164 (MSG 9)._
+_Last updated: 2026-12-08, during JAM-737 (DB 10)._
 
 ## Prerequisites
 
@@ -36,10 +36,11 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 
 ## CrossDB
 
-CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C, then the rest of the primitives in DB 4), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3); and the primitives (hashes, SIMD kernels, varints, bit packing, bitsets, arena, epoch reclamation), their benchmarks and the primitives demo (DB 4). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
+CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C, then the rest of the primitives in DB 4), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3); and the primitives (hashes, SIMD kernels, varints, bit packing, bitsets, arena, epoch reclamation), their benchmarks and the primitives demo (DB 4); and the format policy's registry (`crossdb/formats.txt`), framing module (`crossdb-prims::format`), golden-file harness (`crossdb-golden`), format gate, header-check benchmark and format demo (DB 10). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
 
 ```
 cargo run -p crossdb-policy -- check                              # std-only, crate-layering and unsafe gates
+cargo run -p crossdb-policy -- formats [--base origin/main]       # the format gate (rule 14, DB 10; see below)
 cargo build --workspace --all-targets --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings   # without fault injection
@@ -53,11 +54,14 @@ cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 ra
 cargo run --release -p crossdb-prims-demo                          # the DB 4 demo (see below)
 cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
 cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
+cargo run --release -p crossdb-bench -- format [--cpu 0] [--quick] [--summary <file>]        # DB 10 page header check against CRC32C
+cargo test -p crossdb-golden                                        # every registered format version reads its golden files
+cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
 
-Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 43 crates and 136 Rust source files pass ...`, and the tests report 256 passed, 0 failed, 9 ignored on Windows, 259 passed on x86_64 Linux and 258 on aarch64 Linux (0 failed, 9 ignored), as in the CI run for JAM-731. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 45 crates and 144 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, and the tests report 287 passed, 0 failed, 9 ignored on Windows (local run for JAM-737); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
 
 To run Miri the way the nightly workflow does: `cargo run -p crossdb-policy -- unsafe-crates` lists the crates that use `unsafe` (`crossdb-prims` and `crossdb-sys` since DB 2; DB 3's new `unsafe` code, the io_uring, IOCP and socket bindings and the SPSC ring, is in those two crates); for each, `cargo +nightly-2026-12-06 miri test -p <crate>`. The workflow then runs them a second time with `RUSTFLAGS="-C target-feature=+sse4.2"`, so Miri also interprets the SSE4.2 CRC32C path. Tests that call the OS are skipped under Miri, which cannot call foreign functions.
 
@@ -94,7 +98,20 @@ It exits 0 only if every part behaved as expected. It needs the fault-injection 
 
 `cargo run --release -p crossdb-bench -- gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]` creates the file with random data if needed, runs fio (`randread`, 4 KiB, `direct=1`, `iodepth=32`, `numjobs=1`; `io_uring` on Linux, `windowsaio` on Windows), then CrossDB's benchmark, and exits 1 below the threshold. `crossdb-bench randread --file <path> [--reactor auto|io_uring|iocp|fallback]` runs CrossDB's side alone. fio is a test-only reference tool (CLAUDE.md rule 12): on Ubuntu `sudo apt-get install fio`; on Windows the official MSI from the [axboe/fio releases](https://github.com/axboe/fio/releases). The file must be on a local disk that supports direct I/O.
 
-Golden traces live in `crossdb/crates/crossdb-rt/golden/trace/v1/`. A missing one is written only by `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden`; existing files are never overwritten.
+Golden traces live in `crossdb/crates/crossdb-rt/golden/runtime-trace/v1/`. A missing one is written only by `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden`; existing files are never overwritten.
+
+### Formats: the registry, golden files and the format gate (DB 10)
+
+The policy is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Format#format-policy). From `crossdb/`:
+
+- `cargo run -p crossdb-policy -- formats` runs the static checks: every line of `formats.txt`, its crate, wiki page and anchor, golden directory and source files, every golden directory's `DIGESTS`, and golden files outside a registered directory. `--root <dir>` points at another workspace, and `--github` adds GitHub annotations.
+- `--base <commit>` (for example `--base origin/main`) also compares with that commit through `git`. A changed or deleted golden file fails; a moved one with the same bytes passes, and so does a `DIGESTS` file that only grew. A change to a format's source files fails unless the wiki page and the golden directory change too, or a commit since the base carries the trailer `Format-unchanged: <id>/<version> <reason>`. CI runs it with the PR's base commit.
+- `--write-digests` appends a `<file> len=<n> xxh64=<hex>` line to `DIGESTS` for every golden file that has none. It never rewrites an existing line.
+- `cargo test -p crossdb-golden` decodes every registered format version's golden files.
+- `cargo run --release -p crossdb-bench -- format` times the page header check (`PagePrefix::read` and the version dispatch) and the CRC32C of the same bytes at 4–64 KiB, in 31 interleaved rounds on a pinned CPU. For each case it prints the overhead over the CRC32C with a 99% interval (`overhead: ...` lines). `--summary <file>` appends a markdown table.
+- `cargo run --release -p crossdb-format-demo` runs three parts and exits 1 if one does not behave as expected: the registry and corpus with the per-version counters; a deliberately broken `seq-pack/1` decoder, caught with its file, offset and field; and an edit to a committed golden file, rejected by the gate. The edit is made in a temporary `git worktree` in the system temp folder, which is removed afterwards. The demo needs `git` on the `PATH`.
+
+The pull request template (`.github/pull_request_template.md`) has the format-change checklist.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 
@@ -577,6 +594,13 @@ The JAM-728 (DB 1) media were made the same way, after `dotnet build tools/Cross
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/gates --title "Crossdock DB 1: the CrossDB build gates" --cols 150 --rows 46 --cwd crossdb --command "cargo run -q -p crossdb-gates-demo"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/tests --title "Crossdock DB 1: CrossDB gates, lints and tests" --cols 150 --rows 40 --cwd crossdb --command "cargo run -q -p crossdb-policy -- check" --command "cargo clippy -q --workspace --all-targets --locked -- -D warnings" --command "cargo fmt --all --check" --command "cargo run -q -p crossdb-testreport -- run --title \"CrossDB tests (local)\" -- cargo test --workspace --locked"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-728/miri --title "Crossdock DB 1: Miri catches an out-of-bounds read under a SAFETY comment" --cols 200 --rows 34 --cwd <scratch> --allow-failure --command "git diff --no-index --no-color ../prims/lib.rs crates/crossdb-prims/src/lib.rs" --command "cargo +nightly-2026-12-06 miri test -p crossdb-prims --lib"
+```
+
+The JAM-737 (DB 10) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`. `format-bench-run3-fused.md` was written by `cargo run -q -r -p crossdb-bench -- format --cpu 0 --summary <file>`.
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-737/format-demo --title "Crossdock DB 10: formats are forever (rule 14)" --cols 190 --rows 52 --cwd crossdb --command "cargo run -q --release -p crossdb-format-demo --locked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-737/format-bench --title "Crossdock DB 10: page header check against the CRC32C limit (run 3, Windows, cpu 0)" --markdown docs/proof/media/JAM-737/format-bench-run3-fused.md
 ```
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.

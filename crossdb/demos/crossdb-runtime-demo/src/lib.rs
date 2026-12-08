@@ -21,9 +21,9 @@ use crossdb_rt::trace::{self, Digest, Record};
 use crossdb_rt::{MetricsSnapshot, RealRuntime, Runtime, RuntimeConfig};
 use crossdb_sys::events::{Event, EventSink};
 
-/// The committed golden traces (`crossdb-rt/golden/trace/v1`).
+/// The committed golden traces (`crossdb-rt/golden/runtime-trace/v1`).
 pub fn golden_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/crossdb-rt/golden/trace/v1")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/crossdb-rt/golden/runtime-trace/v1")
 }
 
 /// `<golden file> <digest>` for every golden workload's binary trace and text rendering, run now. The same on every
@@ -131,7 +131,18 @@ mod tests {
 
     #[test]
     fn the_digests_match_the_committed_file() {
-        let committed = std::fs::read_to_string(golden_dir().join("DIGESTS")).unwrap();
+        // The trace's own lines; the format policy's `xxh64=` lines (DB 10) are checked by `crossdb-policy formats`.
+        let committed: String = std::fs::read_to_string(golden_dir().join("DIGESTS"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.contains(" xxh64="))
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
         let fresh: String = digest_lines().iter().map(|l| format!("{l}\n")).collect();
         assert_eq!(committed, fresh);
     }

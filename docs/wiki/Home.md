@@ -13,6 +13,8 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [Messaging Storage Format](Messaging-Storage-Format): how the message broker stores its logs on disk, byte by byte
 - [Messaging Code Guide](Messaging-Code-Guide): how the message broker's code is organized, and a chapter per ticket that teaches it
 - [CrossDB Architecture](CrossDB-Architecture): CrossDB, Crossdock's own database engine in Rust: its workspace, layers, build gates, CI, the platform layer with its durability self-test, and the async runtime (most of the engine is planned)
+- [CrossDB Storage Format](CrossDB-Storage-Format): the format policy every CrossDB format follows (versions, prefixes, checksums, write epochs, golden files), the format registry, and the primitives' formats, byte by byte
+- [CrossDB Wire Protocol](CrossDB-Wire-Protocol): the client protocol's byte conventions and version rules (the protocol itself is planned, DB 51)
 - [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format): the test-only probe journal that proves flush-failure recovery, byte by byte
 - [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format): the trace of a deterministic runtime run, binary and text, byte by byte
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it

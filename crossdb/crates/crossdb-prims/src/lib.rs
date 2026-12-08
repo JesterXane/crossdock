@@ -9,7 +9,9 @@
 //!   (SipHash-c-d), [`varint`] (LEB128 and zigzag), [`bitpack`] (the FastLanes and sequential layouts), [`simd`]
 //!   (compare, BETWEEN, selection vectors, filters, gather, prefix sums, with measured per-kernel dispatch),
 //!   [`bitset`] (with a rank9 rank/select index), [`arena`] (a bump arena) and [`epoch`] (epoch-based memory
-//!   reclamation).
+//!   reclamation);
+//! - DB 10 (JAM-737): [`format`], the format policy's shared framing (file and page prefixes, checksum slots,
+//!   write epochs, version dispatch and per-format counters).
 //!
 //! The formats these define are on the wiki page CrossDB-Storage-Format (rule 14).
 
@@ -18,6 +20,7 @@ pub mod bitpack;
 pub mod bitset;
 pub mod crc32c;
 pub mod epoch;
+pub mod format;
 pub mod rng;
 pub mod simd;
 pub mod siphash;

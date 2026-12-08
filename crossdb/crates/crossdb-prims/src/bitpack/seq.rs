@@ -462,7 +462,7 @@ pub fn golden_values(width: u32) -> Vec<u64> {
     (0..1000).map(|_| rng.next_u64() & mask(width)).collect()
 }
 
-/// The whole golden file `golden/seq-pack/seq-pack.bin`: the runs for widths 0 to 64, one after another.
+/// The whole golden file `golden/seq-pack/v1/seq-pack.bin`: the runs for widths 0 to 64, one after another.
 pub fn golden_file() -> Vec<u8> {
     let mut out = Vec::new();
     for width in 0..=64 {

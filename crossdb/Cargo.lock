@@ -73,6 +73,15 @@ name = "crossdb-ffi"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-format-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-golden",
+ "crossdb-policy",
+ "crossdb-prims",
+]
+
+[[package]]
 name = "crossdb-fuzz"
 version = "0.1.0"
 
@@ -81,6 +90,16 @@ name = "crossdb-gates-demo"
 version = "0.1.0"
 dependencies = [
  "crossdb-policy",
+]
+
+[[package]]
+name = "crossdb-golden"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-probe",
+ "crossdb-rt",
+ "crossdb-sys",
 ]
 
 [[package]]

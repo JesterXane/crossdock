@@ -12,10 +12,13 @@
 //! DB 4 (JAM-731) added [`prims`]: the benchmarks of the primitives and the hardware limits that bound them
 //! (CLAUDE.md rule 17).
 //!
+//! DB 10 (JAM-737) added [`format`]: the header check of every page read against the CRC32C limit.
+//!
 //! The full benchmark harness and regression gate are planned for DB 9.
 #![forbid(unsafe_code)]
 
 pub mod fio;
+pub mod format;
 pub mod gate;
 pub mod prims;
 pub mod randread;

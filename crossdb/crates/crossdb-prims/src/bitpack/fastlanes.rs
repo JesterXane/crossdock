@@ -8,7 +8,7 @@
 //! the shape the FastLanes paper designed for vectorization. Unpacking is compiled once per [`Tier`] with
 //! `#[target_feature]` and dispatched at run time; packing runs once per write and uses the best tier too.
 //!
-//! Golden files: `golden/fastlanes/` (the authors' kernels' output; see `testdata/fastlanes/README.md`).
+//! Golden files: `golden/fastlanes-pack/v1/` and `golden/fastlanes-transpose/v1/` (the authors' kernels' output; see `testdata/fastlanes/README.md`).
 
 use crate::simd::calibrate::{Kernel, tier_for};
 use std::ops::{BitAnd, BitOr, Shl, Shr};
@@ -606,8 +606,9 @@ mod tests {
     use super::*;
     use crate::rng::SplitMix64;
 
-    const GOLDEN_PACK: &[u8] = include_bytes!("../../golden/fastlanes/fastlanes-pack.bin");
-    const GOLDEN_TRANSPOSE: &str = include_str!("../../golden/fastlanes/fastlanes-transpose.txt");
+    const GOLDEN_PACK: &[u8] = include_bytes!("../../golden/fastlanes-pack/v1/fastlanes-pack.bin");
+    const GOLDEN_TRANSPOSE: &str =
+        include_str!("../../golden/fastlanes-transpose/v1/fastlanes-transpose.txt");
 
     /// The driver's inputs: value i of vector (T, W) is output i of SplitMix64 seeded with T * 1000 + W, masked.
     fn input<T: Word>(width: u32) -> [T; VECTOR] {
