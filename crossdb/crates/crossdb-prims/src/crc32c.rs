@@ -167,7 +167,8 @@ mod hardware {
     }
 
     /// Every x86_64 hardware path this CPU has, by name, for tests that check each one whatever [`append`] picks.
-    #[cfg(test)]
+    /// Not under Miri, where the test that calls it checks only the dispatched path.
+    #[cfg(all(test, not(miri)))]
     pub fn every_path(crc: u32, data: &[u8]) -> Vec<(&'static str, u32)> {
         let mut out = Vec::new();
         if !available() {
@@ -186,7 +187,7 @@ mod hardware {
         out
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(miri)))]
     #[target_feature(enable = "sse4.2")]
     fn one_chain(state: u32, data: &[u8]) -> u32 {
         chain(state, data)
