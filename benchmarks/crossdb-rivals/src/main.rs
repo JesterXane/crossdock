@@ -22,7 +22,7 @@ use crossdb_prims::bitpack::fastlanes;
 use crossdb_prims::bitset::Bitset;
 use crossdb_prims::epoch::Collector;
 use crossdb_prims::rng::SplitMix64;
-use crossdb_prims::simd::{FloatOrder, Op, compare, gather, select};
+use crossdb_prims::simd::{FloatOrder, Op, Tier, compare, gather, select};
 use crossdb_prims::siphash::{SipHasher13, SipHasher24};
 use crossdb_prims::{crc32c, varint, xxhash};
 
@@ -120,6 +120,20 @@ fn fastlanes_unpack(cases: &mut Vec<Case>, quick: bool) {
             let elements = vectors * fastlanes::VECTOR;
             let bytes = packed.len() * 4;
             let name = format!("fastlanes u32 w={w}");
+            // Each CrossDB tier on its own too ("crossdb@<tier>", not rivals), to tell a slow kernel from a wrong
+            // choice by the measured dispatch.
+            for tier in Tier::available() {
+                let p = packed.clone();
+                let mut out = Box::new([0u32; fastlanes::VECTOR]);
+                let label: &'static str = Box::leak(format!("{OURS}@{tier}").into_boxed_str());
+                cases.push(Case::new("unpack", name.clone(), label, size, elements, bytes, move || {
+                    for v in 0..vectors {
+                        let src = &p[v * per..(v + 1) * per];
+                        fastlanes::unpack_with(tier, black_box(src), w, &mut out).unwrap().unwrap();
+                        black_box(&out);
+                    }
+                }));
+            }
             for who in [OURS, "fastlanes-scalar", "fastlanes-avx2"] {
                 let p = packed.clone();
                 let mut out = Box::new([0u32; fastlanes::VECTOR]);
@@ -571,12 +585,23 @@ fn main() {
     );
     for ((g, n, z), ss) in &rows {
         let ours = ss.iter().find(|s| s.tier == OURS);
-        let best = ss.iter().filter(|s| s.tier != OURS).min_by(|a, b| a.median_ns.total_cmp(&b.median_ns));
+        let best = ss
+            .iter()
+            .filter(|s| !s.tier.starts_with(OURS))
+            .min_by(|a, b| a.median_ns.total_cmp(&b.median_ns));
         match (ours, best) {
-            (Some(o), Some(b)) => md.push_str(&format!(
-                "| {g} | {n} | {z} | {:.1} | {} | {:.1} | {:.2}x |\n",
-                o.median_ns, b.tier, b.median_ns, b.median_ns / o.median_ns
-            )),
+            (Some(o), Some(b)) => {
+                md.push_str(&format!(
+                    "| {g} | {n} | {z} | {:.1} | {} | {:.1} | {:.2}x |\n",
+                    o.median_ns, b.tier, b.median_ns, b.median_ns / o.median_ns
+                ));
+                for t in ss.iter().filter(|s| s.tier.starts_with(OURS) && s.tier != OURS) {
+                    md.push_str(&format!(
+                        "| {g} | {n} | {z} | {:.1} ({}) | {} | {:.1} | {:.2}x |\n",
+                        t.median_ns, t.tier, b.tier, b.median_ns, b.median_ns / t.median_ns
+                    ));
+                }
+            }
             (None, Some(b)) => md.push_str(&format!("| {g} | {n} | {z} | - | {} | {:.1} | - |\n", b.tier, b.median_ns)),
             _ => {}
         }
