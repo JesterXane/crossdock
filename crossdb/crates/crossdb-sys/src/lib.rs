@@ -7,7 +7,8 @@
 //!   preallocation, the file system's type and network signals, and direct-I/O alignment.
 //! - [`sync_dir`]: makes directory entries durable.
 //! - [`AlignedBuf`]: heap buffers aligned for direct I/O.
-//! - [`Mapping`]: anonymous memory straight from the OS.
+//! - [`Mapping`]: anonymous memory straight from the OS; [`SharedFileMapping`] (DB 6): a file shared between
+//!   processes, seen as atomic words.
 //! - [`random_bytes`]: the OS's cryptographic random source.
 //! - [`fault`]: the [`FileIo`] trait, the fault-injecting [`fault::FaultyFile`], and (with the `fault-injection`
 //!   feature) a hook in the real calls.
@@ -75,6 +76,6 @@ pub use aligned::{AlignError, AlignedBuf};
 pub use fault::FileIo;
 pub use file::{AlignmentHint, Create, DirectFile, OpenOptions, WindowsIo, random_bytes, sync_dir};
 pub use iobuf::IoBuf;
-pub use mapping::Mapping;
 #[cfg(target_os = "linux")]
 pub use mapping::{Advice, ReadOnlyMapping};
+pub use mapping::{Mapping, SharedFileMapping};
