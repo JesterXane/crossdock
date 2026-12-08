@@ -26,18 +26,24 @@ fn check_rows(rows: usize) -> Result<(), KernelError> {
     }
 }
 
-/// Appends to `out` the elements of `src` whose bit is set in `mask`. `out` gets 64 elements of slack while it
-/// runs, because the vector tiers write whole vectors; the slack is cut off before returning.
+/// Appends to `out` the elements of `src` whose bit is set in `mask`. The vector tiers write whole vectors into
+/// `out`'s spare capacity, past the elements kept; only the kept ones become part of `out`.
+#[inline]
 fn compress_block(tier: Tier, src: &[u32; 64], mask: u64, out: &mut Vec<u32>) {
     match mask {
         0 => {}
         u64::MAX => out.extend_from_slice(src),
         _ => {
-            let at = out.len();
-            out.resize(at + 64, 0);
-            // SAFETY: `tier` was confirmed available by the public function that called this one.
-            let end = unsafe { dispatch::compress(tier, src, mask, out, at) };
-            out.truncate(end);
+            // At most 63 kept elements plus the slack.
+            out.reserve(64 + dispatch::SLACK);
+            let len = out.len();
+            // SAFETY: `tier` was confirmed available by the public function that called this one, and the
+            // reserve above leaves room for every kept element plus SLACK in the spare capacity after `len`. The
+            // kernel initializes the `n` elements it reports, so `len + n` elements are initialized.
+            unsafe {
+                let n = dispatch::compress(tier, src, mask, out.as_mut_ptr().add(len));
+                out.set_len(len + n);
+            }
         }
     }
 }
@@ -58,17 +64,26 @@ pub fn select_with(
     let tier = tier.require()?;
     check_rows(rows)?;
     check_len("the bitmask", mask_words(rows), mask.len())?;
-    out.reserve(mask.iter().map(|w| w.count_ones() as usize).sum());
-    for (w, &word) in mask.iter().enumerate() {
-        let left = rows - w * 64;
-        let word = if left < 64 {
-            word & ((1u64 << left) - 1)
-        } else {
-            word
-        };
-        let base = (w * 64) as u32;
-        let src: [u32; 64] = std::array::from_fn(|k| base.wrapping_add(k as u32));
-        compress_block(tier, &src, word, out);
+    // The whole words, then the last partial word with the bits past `rows` cleared.
+    let full = rows / 64;
+    let tail = (!rows.is_multiple_of(64)).then(|| [mask[full] & ((1u64 << (rows % 64)) - 1)]);
+    let tail: &[u64] = tail.as_ref().map_or(&[], |t| t.as_slice());
+    let total = mask[..full]
+        .iter()
+        .chain(tail)
+        .map(|w| w.count_ones() as usize)
+        .sum::<usize>();
+    out.reserve(total + dispatch::SLACK);
+    let len = out.len();
+    // SAFETY: `tier` is available (checked above), and the reserve leaves room for all `total` positions plus
+    // SLACK in the spare capacity after `len`. The kernels initialize the positions they report, `total` in all, so
+    // `len + total` elements are initialized.
+    unsafe {
+        let dst = out.as_mut_ptr().add(len);
+        let n = dispatch::positions(tier, &mask[..full], 0, dst);
+        let n = n + dispatch::positions(tier, tail, (full * 64) as u32, dst.add(n));
+        debug_assert_eq!(n, total);
+        out.set_len(len + n);
     }
     Ok(())
 }
@@ -127,7 +142,12 @@ pub fn filter_between_with<T: Element>(
     })
 }
 
-/// Gathers the selected values 64 at a time, compares them into one mask word and compresses the selection by it.
+/// Rows per batch of a filter: one gather and one compare call per batch, then one compress per 64 rows. 1024
+/// rows of 8-byte values are 8 KiB, which stays in L1 next to the column's cache lines.
+const BATCH: usize = 1024;
+
+/// Gathers the selected values a batch at a time, compares them into mask words and compresses the selection by
+/// each word.
 fn filter<T: Element>(
     tier: Tier,
     col: &[T],
@@ -137,23 +157,24 @@ fn filter<T: Element>(
 ) -> Result<(), KernelError> {
     let tier = tier.require()?;
     gather::check_rows(col.len(), sel)?;
-    let mut vals = [T::default(); 64];
-    let mut mask = [0u64; 1];
-    let (blocks, tail) = sel.as_chunks::<64>();
-    for block in blocks {
+    // Room for every row passing, so `compress_block`'s own reserve never reallocates.
+    out.reserve(sel.len() + 64 + dispatch::SLACK);
+    let mut vals = [T::default(); BATCH];
+    let mut mask = [0u64; BATCH / 64];
+    for batch in sel.chunks(BATCH) {
+        let n = batch.len();
         // SAFETY: every row number was checked against `col.len()` above and the tier is available.
-        unsafe { T::gather_on(tier, col, block, &mut vals) };
-        cmp(tier, &vals, &mut mask)?;
-        compress_block(tier, block, mask[0], out);
-    }
-    if !tail.is_empty() {
-        let n = tail.len();
-        // SAFETY: as above.
-        unsafe { T::gather_on(tier, col, tail, &mut vals[..n]) };
-        cmp(tier, &vals[..n], &mut mask)?;
-        let mut src = [0u32; 64];
-        src[..n].copy_from_slice(tail);
-        compress_block(tier, &src, mask[0], out);
+        unsafe { T::gather_on(tier, col, batch, &mut vals[..n]) };
+        cmp(tier, &vals[..n], &mut mask[..mask_words(n)])?;
+        let (blocks, tail) = batch.as_chunks::<64>();
+        for (block, &m) in blocks.iter().zip(&mask) {
+            compress_block(tier, block, m, out);
+        }
+        if !tail.is_empty() {
+            let mut src = [0u32; 64];
+            src[..tail.len()].copy_from_slice(tail);
+            compress_block(tier, &src, mask[blocks.len()], out);
+        }
     }
     Ok(())
 }
@@ -206,8 +227,10 @@ mod tests {
 
     fn check_filters<T: Element>(seed: u64) {
         let mut rng = SplitMix64::new(seed);
+        // Past one batch too: 1024 rows per batch, plus a partial batch with a partial block.
+        let lengths = LENGTHS.iter().copied().chain([1024, 1025, 3000]);
         for tier in Tier::available() {
-            for &n in LENGTHS {
+            for n in lengths.clone() {
                 let col: Vec<T> = column(&mut rng, n.max(1));
                 let sel: Vec<u32> = (0..n)
                     .map(|_| (rng.next_u64() % col.len() as u64) as u32)

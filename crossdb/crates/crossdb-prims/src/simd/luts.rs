@@ -1,8 +1,12 @@
 //! Selection-vector compression tables, built at compile time and shared by the tiers that compress with a
-//! shuffle (SSE4.2 and NEON use [`LUT4`], AVX2 uses [`LUT8`]).
+//! shuffle (SSE4.2 and NEON use [`LUT4`], AVX2 uses [`LUT8`]), and by the bitmask-to-positions kernels (the first
+//! 4 lanes of [`LUT8`] list the set bits of a nibble).
 
 /// `LUT8[m]`: the positions of the set bits of `m`, then zeros: a `vpermd` control for 8 `u32` lanes.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 pub static LUT8: [[u32; 8]; 256] = {
     let mut t = [[0u32; 8]; 256];
     let mut m = 0;

@@ -315,26 +315,57 @@ pub mod sse {
         bits64
     );
 
-    /// Appends the elements of `src` whose bit in `mask` is set to `out` at `at`; returns the new `at`. Writes
-    /// whole 4-lane vectors, so `out` must have room for `at + 64` elements (checked).
+    /// Writes the elements of `src` whose bit in `mask` is set to `dst`, in order; returns how many.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is valid for `mask.count_ones() + SLACK` `u32` writes: whole 4-lane vectors are stored, so up to 4
+    /// lanes past the last kept element are written (with garbage).
     #[target_feature(enable = "sse4.2")]
-    pub fn compress(src: &[u32; 64], mask: u64, out: &mut [u32], mut at: usize) -> usize {
-        assert!(
-            out.len() >= at + 64,
-            "compress needs room for 64 more elements"
-        );
-        let start = at;
+    pub unsafe fn compress(src: &[u32; 64], mask: u64, dst: *mut u32) -> usize {
+        let mut at = 0;
         for (k, part) in src.as_chunks::<4>().0.iter().enumerate() {
             let m = ((mask >> (4 * k)) & 0xF) as usize;
-            debug_assert!(at + 4 <= start + 64);
-            // SAFETY: `part` and `LUT4[m]` are 16 readable bytes. `at` grows by at most 4 per step, so before
-            // step k it is at most `start + 4k` and the 16-byte store ends at or before `start + 64 <= out.len()`.
+            // SAFETY: `part` and `LUT4[m]` are 16 readable bytes. `at` counts the elements kept before this step,
+            // so the 4-lane store ends at most 4 lanes past the last kept element, inside the caller's room.
             unsafe {
                 let v = _mm_loadu_si128(part.as_ptr().cast());
                 let c = _mm_loadu_si128(super::luts::LUT4[m].as_ptr().cast());
-                _mm_storeu_si128(out.as_mut_ptr().add(at).cast(), _mm_shuffle_epi8(v, c));
+                _mm_storeu_si128(dst.add(at).cast(), _mm_shuffle_epi8(v, c));
             }
             at += m.count_ones() as usize;
+        }
+        at
+    }
+
+    /// Writes `first + i` for every set bit `i` of the bitmask `words` to `dst`, in order; returns how many. Each
+    /// nibble adds its in-nibble positions (the first 4 lanes of `LUT8`) to a running base.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is valid for (the number of set bits) + `SLACK` `u32` writes.
+    #[target_feature(enable = "sse4.2")]
+    pub unsafe fn positions(words: &[u64], first: u32, dst: *mut u32) -> usize {
+        let mut at = 0;
+        let mut base = _mm_set1_epi32(first as i32);
+        let four = _mm_set1_epi32(4);
+        let sixty_four = _mm_set1_epi32(64);
+        for &w in words {
+            if w == 0 {
+                base = _mm_add_epi32(base, sixty_four);
+                continue;
+            }
+            for k in 0..16 {
+                let m = ((w >> (4 * k)) & 0xF) as usize;
+                // SAFETY: `LUT8[m]` is 32 readable bytes; the 4-lane store ends at most 4 lanes past the last
+                // position written, inside the caller's room.
+                unsafe {
+                    let idx = _mm_loadu_si128(super::luts::LUT8[m].as_ptr().cast());
+                    _mm_storeu_si128(dst.add(at).cast(), _mm_add_epi32(idx, base));
+                }
+                at += m.count_ones() as usize;
+                base = _mm_add_epi32(base, four);
+            }
         }
         at
     }
@@ -659,25 +690,54 @@ pub mod avx2 {
     );
 
     /// As `sse::compress`, 8 lanes at a time with `vpermd`.
+    ///
+    /// # Safety
+    ///
+    /// As `sse::compress` (up to 8 lanes written past the last kept element).
     #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
-    pub fn compress(src: &[u32; 64], mask: u64, out: &mut [u32], mut at: usize) -> usize {
-        assert!(
-            out.len() >= at + 64,
-            "compress needs room for 64 more elements"
-        );
+    pub unsafe fn compress(src: &[u32; 64], mask: u64, dst: *mut u32) -> usize {
+        let mut at = 0;
         for (k, part) in src.as_chunks::<8>().0.iter().enumerate() {
             let m = ((mask >> (8 * k)) & 0xFF) as usize;
-            // SAFETY: `part` and `LUT8[m]` are 32 readable bytes. `at` grows by at most 8 per step, so before step
-            // k it is at most `start + 8k` and the 32-byte store ends at or before `start + 64 <= out.len()`.
+            // SAFETY: `part` and `LUT8[m]` are 32 readable bytes; the 8-lane store ends at most 8 lanes past the
+            // last kept element, inside the caller's room.
             unsafe {
                 let v = _mm256_loadu_si256(part.as_ptr().cast());
                 let c = _mm256_loadu_si256(super::luts::LUT8[m].as_ptr().cast());
-                _mm256_storeu_si256(
-                    out.as_mut_ptr().add(at).cast(),
-                    _mm256_permutevar8x32_epi32(v, c),
-                );
+                _mm256_storeu_si256(dst.add(at).cast(), _mm256_permutevar8x32_epi32(v, c));
             }
             at += m.count_ones() as usize;
+        }
+        at
+    }
+
+    /// As `sse::positions`, a byte at a time: `LUT8[byte]` plus the running base.
+    ///
+    /// # Safety
+    ///
+    /// As `sse::positions`.
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    pub unsafe fn positions(words: &[u64], first: u32, dst: *mut u32) -> usize {
+        let mut at = 0;
+        let mut base = _mm256_set1_epi32(first as i32);
+        let eight = _mm256_set1_epi32(8);
+        let sixty_four = _mm256_set1_epi32(64);
+        for &w in words {
+            if w == 0 {
+                base = _mm256_add_epi32(base, sixty_four);
+                continue;
+            }
+            for k in 0..8 {
+                let m = ((w >> (8 * k)) & 0xFF) as usize;
+                // SAFETY: `LUT8[m]` is 32 readable bytes; the 8-lane store ends at most 8 lanes past the last
+                // position written, inside the caller's room.
+                unsafe {
+                    let idx = _mm256_loadu_si256(super::luts::LUT8[m].as_ptr().cast());
+                    _mm256_storeu_si256(dst.add(at).cast(), _mm256_add_epi32(idx, base));
+                }
+                at += m.count_ones() as usize;
+                base = _mm256_add_epi32(base, eight);
+            }
         }
         at
     }
@@ -1020,24 +1080,55 @@ pub mod avx512 {
     );
 
     /// As `sse::compress`, 16 lanes at a time with `vpcompressd`.
+    ///
+    /// # Safety
+    ///
+    /// As `sse::compress` (up to 16 lanes written past the last kept element).
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx2,bmi1,bmi2,popcnt")]
-    pub fn compress(src: &[u32; 64], mask: u64, out: &mut [u32], mut at: usize) -> usize {
-        assert!(
-            out.len() >= at + 64,
-            "compress needs room for 64 more elements"
-        );
+    pub unsafe fn compress(src: &[u32; 64], mask: u64, dst: *mut u32) -> usize {
+        let mut at = 0;
         for (k, part) in src.as_chunks::<16>().0.iter().enumerate() {
             let m = ((mask >> (16 * k)) & 0xFFFF) as u16;
-            // SAFETY: `part` is 64 readable bytes. `at` grows by at most 16 per step, so before step k it is at
-            // most `start + 16k` and the 64-byte store ends at or before `start + 64 <= out.len()`.
+            // SAFETY: `part` is 64 readable bytes; the 16-lane store ends at most 16 lanes past the last kept
+            // element, inside the caller's room.
             unsafe {
                 let v = _mm512_loadu_si512(part.as_ptr().cast());
-                _mm512_storeu_si512(
-                    out.as_mut_ptr().add(at).cast(),
-                    _mm512_maskz_compress_epi32(m, v),
-                );
+                _mm512_storeu_si512(dst.add(at).cast(), _mm512_maskz_compress_epi32(m, v));
             }
             at += m.count_ones() as usize;
+        }
+        at
+    }
+
+    /// As `sse::positions`, 16 bits at a time: the lane numbers plus the running base, compressed by the bits.
+    ///
+    /// # Safety
+    ///
+    /// As `sse::positions`.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx2,bmi1,bmi2,popcnt")]
+    pub unsafe fn positions(words: &[u64], first: u32, dst: *mut u32) -> usize {
+        let mut at = 0;
+        let mut base = _mm512_add_epi32(
+            _mm512_set1_epi32(first as i32),
+            _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+        );
+        let sixteen = _mm512_set1_epi32(16);
+        let sixty_four = _mm512_set1_epi32(64);
+        for &w in words {
+            if w == 0 {
+                base = _mm512_add_epi32(base, sixty_four);
+                continue;
+            }
+            for k in 0..4 {
+                let m = ((w >> (16 * k)) & 0xFFFF) as u16;
+                // SAFETY: the 16-lane store ends at most 16 lanes past the last position written, inside the
+                // caller's room.
+                unsafe {
+                    _mm512_storeu_si512(dst.add(at).cast(), _mm512_maskz_compress_epi32(m, base));
+                }
+                at += m.count_ones() as usize;
+                base = _mm512_add_epi32(base, sixteen);
+            }
         }
         at
     }

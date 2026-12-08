@@ -266,6 +266,26 @@ impl std::fmt::Debug for Bitset {
 #[inline]
 pub fn select_in_word(word: u64, k: u32) -> u32 {
     debug_assert!(k < word.count_ones());
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if std::arch::is_x86_feature_detected!("bmi2") {
+        // SAFETY: BMI2 was just detected.
+        return unsafe { select_in_word_bmi2(word, k) };
+    }
+    select_in_word_portable(word, k)
+}
+
+/// [`select_in_word`] with BMI2: `pdep` deposits the single bit `1 << k` at the position of the `k`-th set bit of
+/// `word`, and `tzcnt` reads that position.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[target_feature(enable = "bmi1,bmi2")]
+fn select_in_word_bmi2(word: u64, k: u32) -> u32 {
+    core::arch::x86_64::_pdep_u64(1u64 << k, word).trailing_zeros()
+}
+
+/// [`select_in_word`] without BMI2.
+#[inline]
+pub fn select_in_word_portable(word: u64, k: u32) -> u32 {
+    debug_assert!(k < word.count_ones());
     let mut w = word;
     let mut k = k;
     let mut pos = 0;
@@ -304,27 +324,65 @@ impl Iterator for Ones<'_> {
     }
 }
 
-/// Bits per block of the rank index: 8 words, so one `u64` count per 512 bits (12.5% overhead).
+/// Bits per block of the rank index: 8 words.
 pub const BLOCK_BITS: usize = 512;
 const BLOCK_WORDS: usize = BLOCK_BITS / 64;
+/// One select hint per this many ones.
+pub const SELECT_SAMPLE: usize = 4096;
 
-/// The rank/select index of a [`Bitset`]: the number of ones before each 512-bit block.
+/// The rank/select index of a [`Bitset`], 25% of the bitset's size plus the select hints:
+///
+/// - **counts** (the layout of Vigna's rank9, "Broadword implementation of rank/select queries", 2008): per 512-bit
+///   block, the ones before the block (`u64`) and, packed in a second `u64`, seven 9-bit counts of the ones in the
+///   block before each of its words 1 to 7. A rank reads one 16-byte entry and popcounts one word.
+/// - **select hints:** the block holding every 4096th one, so a select searches only the blocks between two hints
+///   instead of the whole index.
 pub struct RankSelect<'a> {
     bits: &'a Bitset,
-    /// `before[b]` = ones before block `b`; one extra entry holds the total.
-    before: Vec<u64>,
+    /// `counts[2b]` = ones before block `b`; `counts[2b + 1]` = the 9-bit in-block counts. Two extra entries hold the
+    /// total.
+    counts: Vec<u64>,
+    /// `hints[j]` = the block holding the one with rank `j * SELECT_SAMPLE`.
+    hints: Vec<u32>,
 }
 
 impl<'a> RankSelect<'a> {
     fn new(bits: &'a Bitset) -> Self {
-        let mut before = Vec::with_capacity(bits.words.len().div_ceil(BLOCK_WORDS) + 1);
+        let blocks = bits.words.len().div_ceil(BLOCK_WORDS);
+        assert!(blocks < u32::MAX as usize, "a bitset of at most 2^41 bits");
+        let mut counts = Vec::with_capacity(2 * blocks + 2);
+        let mut hints = Vec::new();
         let mut acc = 0u64;
-        for block in bits.words.chunks(BLOCK_WORDS) {
-            before.push(acc);
-            acc += block.iter().map(|w| u64::from(w.count_ones())).sum::<u64>();
+        for (b, block) in bits.words.chunks(BLOCK_WORDS).enumerate() {
+            counts.push(acc);
+            let mut inner = 0u64;
+            let mut rel = 0u64;
+            for (j, w) in block.iter().enumerate() {
+                if j > 0 {
+                    rel |= inner << (9 * (j - 1));
+                }
+                inner += u64::from(w.count_ones());
+            }
+            // Words missing from a short last block count as empty: their fields repeat the block's total.
+            for j in block.len().max(1)..BLOCK_WORDS {
+                rel |= inner << (9 * (j - 1));
+            }
+            counts.push(rel);
+            // Every multiple of SELECT_SAMPLE in [acc, acc + inner) has its one in this block.
+            let mut next = (hints.len() * SELECT_SAMPLE) as u64;
+            while next < acc + inner {
+                hints.push(b as u32);
+                next += SELECT_SAMPLE as u64;
+            }
+            acc += inner;
         }
-        before.push(acc);
-        RankSelect { bits, before }
+        counts.push(acc);
+        counts.push(0);
+        RankSelect {
+            bits,
+            counts,
+            hints,
+        }
     }
 
     /// The bitset this index is over.
@@ -334,10 +392,10 @@ impl<'a> RankSelect<'a> {
 
     /// The number of set bits.
     pub fn count(&self) -> usize {
-        *self.before.last().expect("the total is always present") as usize
+        self.counts[self.counts.len() - 2] as usize
     }
 
-    /// The number of set bits before position `i` (`i <= len`): one block count plus at most 8 popcounts.
+    /// The number of set bits before position `i` (`i <= len`): one count entry and one popcount.
     #[track_caller]
     pub fn rank(&self, i: usize) -> usize {
         assert!(
@@ -347,35 +405,56 @@ impl<'a> RankSelect<'a> {
         );
         let w = i / 64;
         let block = w / BLOCK_WORDS;
-        let mut r = self.before[block] as usize;
-        for word in &self.bits.words[block * BLOCK_WORDS..w] {
-            r += word.count_ones() as usize;
+        let j = w % BLOCK_WORDS;
+        let mut r = self.counts[2 * block];
+        if j > 0 {
+            r += (self.counts[2 * block + 1] >> (9 * (j - 1))) & 0x1FF;
         }
         if !i.is_multiple_of(64) {
-            r += (self.bits.words[w] & ((1u64 << (i % 64)) - 1)).count_ones() as usize;
+            r += u64::from((self.bits.words[w] & ((1u64 << (i % 64)) - 1)).count_ones());
         }
-        r
+        r as usize
     }
 
-    /// The position of the set bit with rank `k`: a binary search over the block counts, then at most 8 words.
+    /// The position of the set bit with rank `k`: the hints bound the block, a search over the counts between them
+    /// finds it, the in-block counts find the word, and [`select_in_word`] the bit.
     pub fn select(&self, k: usize) -> Option<usize> {
         if k >= self.count() {
             return None;
         }
-        let k = k as u64;
-        // The last block whose count-before is <= k.
-        let block = self.before.partition_point(|&b| b <= k) - 1;
-        let mut left = k - self.before[block];
-        for (j, &word) in self.bits.words[block * BLOCK_WORDS..].iter().enumerate() {
-            let c = u64::from(word.count_ones());
-            if left < c {
-                return Some(
-                    (block * BLOCK_WORDS + j) * 64 + select_in_word(word, left as u32) as usize,
-                );
+        let kk = k as u64;
+        let h = k / SELECT_SAMPLE;
+        let lo = self.hints[h] as usize;
+        let hi = match self.hints.get(h + 1) {
+            Some(&b) => b as usize,
+            None => self.counts.len() / 2 - 2,
+        };
+        // The last block in lo..=hi whose count-before is <= k (block `lo` qualifies by construction).
+        let mut a = lo;
+        let mut z = hi;
+        while a < z {
+            let mid = (a + z).div_ceil(2);
+            if self.counts[2 * mid] <= kk {
+                a = mid;
+            } else {
+                z = mid - 1;
             }
-            left -= c;
         }
-        unreachable!("the block counts say the bit is in this block")
+        let block = a;
+        let left = kk - self.counts[2 * block];
+        let rel = self.counts[2 * block + 1];
+        // The last word j whose in-block count-before is <= left (word 0's is 0).
+        let mut j = 0;
+        while j < BLOCK_WORDS - 1 && (rel >> (9 * j)) & 0x1FF <= left {
+            j += 1;
+        }
+        let before = if j == 0 {
+            0
+        } else {
+            (rel >> (9 * (j - 1))) & 0x1FF
+        };
+        let w = block * BLOCK_WORDS + j;
+        Some(w * 64 + select_in_word(self.bits.words[w], (left - before) as u32) as usize)
     }
 }
 
@@ -471,6 +550,7 @@ mod tests {
             let ones: Vec<u32> = (0..64).filter(|b| w >> b & 1 == 1).collect();
             for (k, &p) in ones.iter().enumerate() {
                 assert_eq!(select_in_word(w, k as u32), p);
+                assert_eq!(select_in_word_portable(w, k as u32), p);
             }
         }
         assert_eq!(select_in_word(u64::MAX, 63), 63);
@@ -483,7 +563,7 @@ mod tests {
         let lens: &[usize] = if cfg!(miri) {
             &[0, 1, 600]
         } else {
-            &[0, 1, 63, 64, 511, 512, 513, 5000]
+            &[0, 1, 63, 64, 511, 512, 513, 5000, 70_001, 200_003]
         };
         for &len in lens {
             for density in [0, 1, 4, 8] {
@@ -491,13 +571,17 @@ mod tests {
                 let rs = b.rank_select();
                 assert_eq!(rs.count(), b.count());
                 let ones: Vec<usize> = b.iter_ones().collect();
-                for i in 0..=len {
+                // The scanning rank and select are quadratic over a whole bitset: long ones check every 97th.
+                let step = if len > 5000 { 97 } else { 1 };
+                for i in (0..=len).step_by(step) {
                     assert_eq!(rs.rank(i), b.rank(i), "len {len} rank {i}");
                 }
                 for (k, &p) in ones.iter().enumerate() {
-                    assert_eq!(rs.select(k), Some(p));
-                    assert_eq!(b.select(k), Some(p));
+                    assert_eq!(rs.select(k), Some(p), "len {len} select {k}");
                     assert_eq!(rs.rank(p), k);
+                    if k % step == 0 {
+                        assert_eq!(b.select(k), Some(p));
+                    }
                 }
                 assert_eq!(rs.select(ones.len()), None);
                 assert_eq!(b.select(ones.len()), None);

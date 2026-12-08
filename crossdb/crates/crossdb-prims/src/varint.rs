@@ -40,8 +40,38 @@ pub const fn encoded_len(value: u64) -> usize {
     bits.div_ceil(7)
 }
 
-/// Writes `value` into `out` and returns how many bytes it took (1 to 10).
-pub fn encode(mut value: u64, out: &mut [u8; MAX_LEN]) -> usize {
+/// The continuation bit of every byte of a word.
+const HIGH: u64 = 0x8080_8080_8080_8080;
+
+/// Spreads the low 56 bits of `value` into 8 bytes of 7 bits each (byte `k` holds bits `7k..7k+7`), with no
+/// continuation bits: three shift-and-mask steps instead of a loop over bytes.
+#[inline(always)]
+const fn spread7(value: u64) -> u64 {
+    let mut x = (value & 0x0FFF_FFFF) | ((value & 0x00FF_FFFF_F000_0000) << 4);
+    x = (x & 0x0000_3FFF_0000_3FFF) | ((x & 0x0FFF_C000_0FFF_C000) << 2);
+    (x & 0x007F_007F_007F_007F) | ((x & 0x3F80_3F80_3F80_3F80) << 1)
+}
+
+/// The inverse of [`spread7`]: joins the 7-bit groups of 8 bytes (continuation bits already cleared) into 56 bits.
+#[inline(always)]
+const fn compact7(x: u64) -> u64 {
+    let x = (x & 0x007F_007F_007F_007F) | ((x & 0x7F00_7F00_7F00_7F00) >> 1);
+    let x = (x & 0x0000_3FFF_0000_3FFF) | ((x & 0x3FFF_0000_3FFF_0000) >> 2);
+    (x & 0x0FFF_FFFF) | ((x & 0x0FFF_FFFF_0000_0000) >> 4)
+}
+
+/// Writes `value` into `out` and returns how many bytes it took (1 to 10). Values below 2^56 (up to 8 bytes) are
+/// encoded branch-free: [`spread7`] plus the continuation bits of all but the last byte, stored as one word.
+#[inline]
+pub fn encode(value: u64, out: &mut [u8; MAX_LEN]) -> usize {
+    if value < 1 << 56 {
+        let len = encoded_len(value);
+        // Continuation bits on bytes 0..len-1: the high bits below byte len-1.
+        let cont = HIGH & ((1u64 << (8 * (len - 1))) - 1);
+        out[..8].copy_from_slice(&(spread7(value) | cont).to_le_bytes());
+        return len;
+    }
+    let mut value = value;
     let mut i = 0;
     while value > 0x7F {
         out[i] = (value as u8) | 0x80;
@@ -53,14 +83,46 @@ pub fn encode(mut value: u64, out: &mut [u8; MAX_LEN]) -> usize {
 }
 
 /// Appends the encoding of `value` to `out`.
+#[inline]
 pub fn encode_to_vec(value: u64, out: &mut Vec<u8>) {
     let mut buf = [0u8; MAX_LEN];
     let n = encode(value, &mut buf);
-    out.extend_from_slice(&buf[..n]);
+    // A fixed-size copy and a truncate are cheaper than a copy of variable length.
+    let len = out.len();
+    out.extend_from_slice(&buf);
+    out.truncate(len + n);
+}
+
+/// Appends the encodings of `values` to `out`, in order.
+pub fn encode_batch(values: &[u64], out: &mut Vec<u8>) {
+    out.reserve(values.len() * MAX_LEN);
+    for &v in values {
+        encode_to_vec(v, out);
+    }
 }
 
 /// Decodes one value from the start of `input` and returns it with the number of bytes read.
+#[inline]
 pub fn decode(input: &[u8]) -> Result<(u64, usize), VarintError> {
+    if let Some(word) = input.first_chunk::<8>() {
+        let w = u64::from_le_bytes(*word);
+        let term = !w & HIGH;
+        if term != 0 {
+            // The high bit of the first byte with a clear continuation bit is bit `end` = 8 len - 1.
+            let end = term.trailing_zeros();
+            let len = (end / 8 + 1) as usize;
+            if len > 1 && (w >> (end - 7)) & 0xFF == 0 {
+                return Err(VarintError::NonCanonical { offset: len - 1 });
+            }
+            let mine = w & !HIGH & (u64::MAX >> (63 - end));
+            return Ok((compact7(mine), len));
+        }
+    }
+    decode_slow(input)
+}
+
+/// [`decode`] a byte at a time: inputs shorter than 8 bytes, and values longer than 8 bytes.
+fn decode_slow(input: &[u8]) -> Result<(u64, usize), VarintError> {
     let mut value = 0u64;
     for i in 0..MAX_LEN {
         let Some(&byte) = input.get(i) else {
@@ -80,6 +142,88 @@ pub fn decode(input: &[u8]) -> Result<(u64, usize), VarintError> {
         }
     }
     unreachable!("the 10th byte either ends the value or is rejected above")
+}
+
+/// Decodes `out.len()` consecutive values from the start of `input` into `out` and returns the number of bytes
+/// read. The same values and errors as calling [`decode`] repeatedly; error offsets are indexes into `input`.
+///
+/// Two fast paths, no `unsafe`:
+///
+/// - 16 bytes with no continuation bit are 16 one-byte values, widened at once (the compiler vectorizes the
+///   fixed-size loop).
+/// - Otherwise one 8-byte load yields every value that ends inside it: each terminator byte (continuation bit
+///   clear) ends a value, whose bytes are masked out of the word and joined by [`compact7`]. The loop-carried work
+///   between values is a trailing-zero count and a clear-lowest-bit on the terminator mask, not a load.
+pub fn decode_batch(input: &[u8], out: &mut [u64]) -> Result<usize, VarintError> {
+    let n = out.len();
+    let mut at = 0;
+    let mut i = 0;
+    while i < n {
+        let Some(block) = input.get(at..).and_then(|r| r.first_chunk::<16>()) else {
+            break;
+        };
+        let lo = u64::from_le_bytes(block[..8].try_into().expect("8 bytes"));
+        let hi = u64::from_le_bytes(block[8..].try_into().expect("8 bytes"));
+        if (lo | hi) & HIGH == 0
+            && let Some(dst) = out.get_mut(i..).and_then(|o| o.first_chunk_mut::<16>())
+        {
+            for (d, &b) in dst.iter_mut().zip(block) {
+                *d = u64::from(b);
+            }
+            i += 16;
+            at += 16;
+            continue;
+        }
+        let mut term = !lo & HIGH;
+        if term == 0 {
+            // A value longer than 8 bytes.
+            let (v, len) = decode_slow(&input[at..]).map_err(|e| shift(e, at))?;
+            out[i] = v;
+            i += 1;
+            at += len;
+            continue;
+        }
+        // `start` = the first bit of the next value in `lo`.
+        let mut start = 0u32;
+        while term != 0 && i < n {
+            let end = term.trailing_zeros();
+            if end - 7 != start && (lo >> (end - 7)) & 0xFF == 0 {
+                return Err(VarintError::NonCanonical {
+                    offset: at + (end / 8) as usize,
+                });
+            }
+            // Bits start..=end of the word, continuation bits cleared, shifted down to bit 0.
+            let mine = (lo & !HIGH & (u64::MAX >> (63 - end))) >> start;
+            out[i] = compact7(mine);
+            i += 1;
+            start = end + 1;
+            term &= term - 1;
+        }
+        at += (start / 8) as usize;
+    }
+    // The last values, with fewer than 16 bytes left.
+    while i < n {
+        let (v, len) = decode(&input[at..]).map_err(|e| shift(e, at))?;
+        out[i] = v;
+        i += 1;
+        at += len;
+    }
+    Ok(at)
+}
+
+/// `e` with its offset moved by `by` (from a sub-slice to the whole input).
+fn shift(e: VarintError, by: usize) -> VarintError {
+    match e {
+        VarintError::Truncated { offset } => VarintError::Truncated {
+            offset: offset + by,
+        },
+        VarintError::Overflow { offset } => VarintError::Overflow {
+            offset: offset + by,
+        },
+        VarintError::NonCanonical { offset } => VarintError::NonCanonical {
+            offset: offset + by,
+        },
+    }
 }
 
 /// `zigzag/1` encode: 0, -1, 1, -2, 2 ... become 0, 1, 2, 3, 4 ...
@@ -197,6 +341,111 @@ mod tests {
             let mut out = Vec::new();
             encode_signed_to_vec(signed, &mut out);
             assert_eq!(decode_signed(&out), Ok((signed, out.len())));
+        }
+    }
+
+    /// The word-at-a-time decoder against the byte-at-a-time one, on random bytes biased towards short values,
+    /// zero bytes and long runs of continuation bits, so every error and every length 1 to 10 occurs.
+    #[test]
+    fn the_word_decoder_matches_the_byte_decoder() {
+        let mut rng = crate::rng::SplitMix64::new(40);
+        let count = if cfg!(miri) { 300 } else { 300_000 };
+        for _ in 0..count {
+            let mut bytes = [0u8; 12];
+            for b in &mut bytes {
+                let r = rng.next_u64();
+                *b = match r % 4 {
+                    0 => 0,
+                    1 => 0x80 | (r >> 8) as u8,
+                    2 => 0xFF,
+                    _ => (r >> 8) as u8,
+                };
+            }
+            let len = (rng.next_u64() % 13) as usize;
+            assert_eq!(
+                decode(&bytes[..len]),
+                decode_slow(&bytes[..len]),
+                "{:02x?}",
+                &bytes[..len]
+            );
+        }
+    }
+
+    #[test]
+    fn the_branch_free_encoder_matches_the_byte_loop() {
+        let mut rng = crate::rng::SplitMix64::new(41);
+        let count = if cfg!(miri) { 300 } else { 300_000 };
+        for k in 0..count {
+            let raw = rng.next_u64();
+            let value = if k < 64 { 1u64 << k } else { raw >> (raw % 64) };
+            let mut fast = [0u8; MAX_LEN];
+            let n = encode(value, &mut fast);
+            let mut want = Vec::new();
+            let mut v = value;
+            while v > 0x7F {
+                want.push((v as u8) | 0x80);
+                v >>= 7;
+            }
+            want.push(v as u8);
+            assert_eq!(&fast[..n], &want[..], "{value:#x}");
+        }
+    }
+
+    /// `decode_batch` returns what repeated `decode` calls return: the same values, bytes read and errors.
+    #[test]
+    fn batch_decoding_matches_one_at_a_time() {
+        let mut rng = crate::rng::SplitMix64::new(42);
+        let streams = if cfg!(miri) { 20 } else { 3_000 };
+        for s in 0..streams {
+            // Runs of one-byte values (the 16-at-once path), mixed lengths, and long values.
+            let n = (rng.next_u64() % 200) as usize;
+            let values: Vec<u64> = (0..n)
+                .map(|_| {
+                    let r = rng.next_u64();
+                    match (s + (r % 3) as usize) % 3 {
+                        0 => r % 128,
+                        1 => r >> (r % 64),
+                        _ => r,
+                    }
+                })
+                .collect();
+            let mut bytes = Vec::new();
+            encode_batch(&values, &mut bytes);
+            // Sometimes corrupt one byte or cut the input short, so the errors are compared too.
+            match rng.next_u64() % 4 {
+                0 if !bytes.is_empty() => {
+                    let at = (rng.next_u64() % bytes.len() as u64) as usize;
+                    bytes[at] = [0x00, 0x80, 0xFF][(rng.next_u64() % 3) as usize];
+                }
+                1 => {
+                    let keep = (rng.next_u64() % (bytes.len() as u64 + 1)) as usize;
+                    bytes.truncate(keep);
+                }
+                _ => {}
+            }
+            let mut want = Vec::new();
+            let mut at = 0;
+            let mut want_err = None;
+            for _ in 0..n {
+                match decode(&bytes[at..]) {
+                    Ok((v, len)) => {
+                        want.push(v);
+                        at += len;
+                    }
+                    Err(e) => {
+                        want_err = Some(shift(e, at));
+                        break;
+                    }
+                }
+            }
+            let mut out = vec![0u64; n];
+            match (decode_batch(&bytes, &mut out), want_err) {
+                (Ok(read), None) => {
+                    assert_eq!(read, at);
+                    assert_eq!(out, want);
+                }
+                (got, want_err) => assert_eq!(got.err(), want_err, "stream {s}"),
+            }
         }
     }
 

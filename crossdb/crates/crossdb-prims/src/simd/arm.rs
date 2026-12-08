@@ -310,24 +310,57 @@ pub mod neon {
         float = true
     );
 
-    /// Appends the elements of `src` whose bit in `mask` is set to `out` at `at`; returns the new `at`. Writes
-    /// whole 4-lane vectors, so `out` must have room for `at + 64` elements (checked).
+    /// Writes the elements of `src` whose bit in `mask` is set to `dst`, in order; returns how many.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is valid for `mask.count_ones() + SLACK` `u32` writes (up to 4 lanes past the last kept element are
+    /// written).
     #[target_feature(enable = "neon")]
-    pub fn compress(src: &[u32; 64], mask: u64, out: &mut [u32], mut at: usize) -> usize {
-        assert!(
-            out.len() >= at + 64,
-            "compress needs room for 64 more elements"
-        );
+    pub unsafe fn compress(src: &[u32; 64], mask: u64, dst: *mut u32) -> usize {
+        let mut at = 0;
         for (k, part) in src.as_chunks::<4>().0.iter().enumerate() {
             let m = ((mask >> (4 * k)) & 0xF) as usize;
-            // SAFETY: `part` and `LUT4[m]` are 16 readable bytes. `at` grows by at most 4 per step, so before
-            // step k it is at most `start + 4k` and the 16-byte store ends at or before `start + 64 <= out.len()`.
+            // SAFETY: `part` and `LUT4[m]` are 16 readable bytes; the 4-lane store ends at most 4 lanes past the
+            // last kept element, inside the caller's room.
             unsafe {
                 let v = vld1q_u8(part.as_ptr().cast());
                 let c = vld1q_u8(crate::simd::luts::LUT4[m].as_ptr());
-                vst1q_u8(out.as_mut_ptr().add(at).cast(), vqtbl1q_u8(v, c));
+                vst1q_u8(dst.add(at).cast(), vqtbl1q_u8(v, c));
             }
             at += m.count_ones() as usize;
+        }
+        at
+    }
+
+    /// Writes `first + i` for every set bit `i` of the bitmask `words` to `dst`, in order; returns how many: each
+    /// nibble's in-nibble positions (the first 4 lanes of `LUT8`) plus a running base.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is valid for (the number of set bits) + `SLACK` `u32` writes.
+    #[target_feature(enable = "neon")]
+    pub unsafe fn positions(words: &[u64], first: u32, dst: *mut u32) -> usize {
+        let mut at = 0;
+        let mut base = vdupq_n_u32(first);
+        let four = vdupq_n_u32(4);
+        let sixty_four = vdupq_n_u32(64);
+        for &w in words {
+            if w == 0 {
+                base = vaddq_u32(base, sixty_four);
+                continue;
+            }
+            for k in 0..16 {
+                let m = ((w >> (4 * k)) & 0xF) as usize;
+                // SAFETY: `LUT8[m]` is 32 readable bytes; the 4-lane store ends at most 4 lanes past the last
+                // position written, inside the caller's room.
+                unsafe {
+                    let idx = vld1q_u32(crate::simd::luts::LUT8[m].as_ptr());
+                    vst1q_u32(dst.add(at), vaddq_u32(idx, base));
+                }
+                at += m.count_ones() as usize;
+                base = vaddq_u32(base, four);
+            }
         }
         at
     }

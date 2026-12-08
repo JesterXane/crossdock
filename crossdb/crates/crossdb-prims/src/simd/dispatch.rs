@@ -33,11 +33,34 @@ pub(crate) mod scalar {
     }
 
     /// Appends the elements of `src` whose bit in `mask` is set to `out` at `at`; returns the new `at`.
-    pub fn compress(src: &[u32; 64], mut mask: u64, out: &mut [u32], mut at: usize) -> usize {
+    /// # Safety
+    ///
+    /// `dst` is valid for `mask.count_ones()` writes.
+    pub unsafe fn compress(src: &[u32; 64], mut mask: u64, dst: *mut u32) -> usize {
+        let mut at = 0;
         while mask != 0 {
-            out[at] = src[mask.trailing_zeros() as usize];
+            // SAFETY: one write per set bit, inside the caller's room.
+            unsafe { dst.add(at).write(src[mask.trailing_zeros() as usize]) };
             at += 1;
             mask &= mask - 1;
+        }
+        at
+    }
+
+    /// # Safety
+    ///
+    /// `dst` is valid for (the number of set bits in `words`) writes.
+    pub unsafe fn positions(words: &[u64], first: u32, dst: *mut u32) -> usize {
+        let mut at = 0;
+        for (i, &w) in words.iter().enumerate() {
+            let base = first.wrapping_add((i * 64) as u32);
+            let mut m = w;
+            while m != 0 {
+                // SAFETY: one write per set bit, inside the caller's room.
+                unsafe { dst.add(at).write(base.wrapping_add(m.trailing_zeros())) };
+                at += 1;
+                m &= m - 1;
+            }
         }
         at
     }
@@ -110,29 +133,52 @@ unsafe fn view_mut<A, B>(s: &mut [A]) -> &mut [B] {
 /// # Safety
 ///
 /// `tier` is available on this CPU.
-pub(crate) unsafe fn compress(
-    tier: Tier,
-    src: &[u32; 64],
-    mask: u64,
-    out: &mut [u32],
-    at: usize,
-) -> usize {
+pub(crate) unsafe fn compress(tier: Tier, src: &[u32; 64], mask: u64, dst: *mut u32) -> usize {
     match tier {
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees this CPU has SSE4.2.
-        Tier::Sse42 => unsafe { super::x86::sse::compress(src, mask, out, at) },
+        // SAFETY: the caller guarantees this CPU has SSE4.2 and the room in `dst`.
+        Tier::Sse42 => unsafe { super::x86::sse::compress(src, mask, dst) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees this CPU has AVX2, BMI1, BMI2 and POPCNT.
-        Tier::Avx2 => unsafe { super::x86::avx2::compress(src, mask, out, at) },
+        // SAFETY: the caller guarantees this CPU has AVX2, BMI1, BMI2 and POPCNT, and the room in `dst`.
+        Tier::Avx2 => unsafe { super::x86::avx2::compress(src, mask, dst) },
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: the caller guarantees this CPU has AVX-512 F, BW, VL and AVX2.
-        Tier::Avx512 => unsafe { super::x86::avx512::compress(src, mask, out, at) },
+        // SAFETY: the caller guarantees this CPU has AVX-512 F, BW, VL and AVX2, and the room in `dst`.
+        Tier::Avx512 => unsafe { super::x86::avx512::compress(src, mask, dst) },
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: NEON is part of the aarch64 base architecture.
-        Tier::Neon => unsafe { super::arm::neon::compress(src, mask, out, at) },
-        _ => scalar::compress(src, mask, out, at),
+        // SAFETY: NEON is part of the aarch64 base architecture; the caller guarantees the room in `dst`.
+        Tier::Neon => unsafe { super::arm::neon::compress(src, mask, dst) },
+        // SAFETY: the caller guarantees the room in `dst`.
+        _ => unsafe { scalar::compress(src, mask, dst) },
     }
 }
+
+/// Writes the positions of the set bits of `words`, plus `first`, to `dst` on `tier`; returns how many.
+///
+/// # Safety
+///
+/// `tier` is available on this CPU, and `dst` is valid for (the number of set bits) + [`SLACK`] `u32` writes.
+pub(crate) unsafe fn positions(tier: Tier, words: &[u64], first: u32, dst: *mut u32) -> usize {
+    match tier {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as for `compress`.
+        Tier::Sse42 => unsafe { super::x86::sse::positions(words, first, dst) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as for `compress`.
+        Tier::Avx2 => unsafe { super::x86::avx2::positions(words, first, dst) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as for `compress`.
+        Tier::Avx512 => unsafe { super::x86::avx512::positions(words, first, dst) },
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: as for `compress`.
+        Tier::Neon => unsafe { super::arm::neon::positions(words, first, dst) },
+        // SAFETY: the caller guarantees the room in `dst`.
+        _ => unsafe { scalar::positions(words, first, dst) },
+    }
+}
+
+/// How many `u32` lanes past the last kept element the vector `compress` and `positions` kernels may write: the
+/// widest vector, 16 lanes of AVX-512.
+pub(crate) const SLACK: usize = 16;
 
 /// The compare kernels of one element type on every tier.
 macro_rules! cmp_dispatch {

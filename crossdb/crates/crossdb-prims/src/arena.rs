@@ -70,6 +70,10 @@ pub struct Arena {
     /// The chunk being filled and the offset of its first free byte.
     current: Cell<usize>,
     offset: Cell<usize>,
+    /// The current chunk's start and size, copied out of `chunks` so an allocation that fits (the fast path) reads
+    /// two `Cell`s instead of borrowing the chunk list. `base` is null until the first chunk exists.
+    base: Cell<*mut u8>,
+    cap: Cell<usize>,
     drops: RefCell<Vec<PendingDrop>>,
     allocated: Cell<usize>,
 }
@@ -87,6 +91,8 @@ impl Arena {
             chunks: RefCell::new(Vec::new()),
             current: Cell::new(0),
             offset: Cell::new(0),
+            base: Cell::new(std::ptr::null_mut()),
+            cap: Cell::new(0),
             drops: RefCell::new(Vec::new()),
             allocated: Cell::new(0),
         }
@@ -94,6 +100,7 @@ impl Arena {
 
     /// Room for `layout`: a pointer to `layout.size()` writable bytes at `layout.align()`, never handed out before
     /// (since the last reset).
+    #[inline]
     fn bump(&self, layout: Layout) -> NonNull<u8> {
         if layout.size() == 0 {
             // A dangling pointer is valid for zero-sized values; its address is the alignment, so it is aligned.
@@ -101,6 +108,26 @@ impl Arena {
                 std::num::NonZeroUsize::new(layout.align()).expect("align is not 0"),
             );
         }
+        let base = self.base.get();
+        if !base.is_null() {
+            let addr = base.addr();
+            let start = (addr + self.offset.get()).next_multiple_of(layout.align()) - addr;
+            if let Some(end) = start.checked_add(layout.size())
+                && end <= self.cap.get()
+            {
+                self.offset.set(end);
+                self.allocated.set(self.allocated.get() + layout.size());
+                // SAFETY: `start + size <= cap`, so the pointer stays inside the current chunk's allocation, which
+                // `base` points to.
+                return unsafe { NonNull::new_unchecked(base.add(start)) };
+            }
+        }
+        self.bump_slow(layout)
+    }
+
+    /// [`Self::bump`] when the current chunk has no room: moves to the next chunk, kept from before a reset or new.
+    #[cold]
+    fn bump_slow(&self, layout: Layout) -> NonNull<u8> {
         let mut chunks = self.chunks.borrow_mut();
         loop {
             if let Some(chunk) = chunks.get(self.current.get()) {
@@ -111,6 +138,8 @@ impl Arena {
                 {
                     self.offset.set(end);
                     self.allocated.set(self.allocated.get() + layout.size());
+                    self.base.set(chunk.ptr.as_ptr());
+                    self.cap.set(chunk.cap);
                     // SAFETY: `start + size <= cap`, so the pointer stays inside the chunk's allocation.
                     return unsafe { NonNull::new_unchecked(chunk.ptr.as_ptr().add(start)) };
                 }
@@ -185,6 +214,14 @@ impl Arena {
         self.current.set(0);
         self.offset.set(0);
         self.allocated.set(0);
+        let first = self
+            .chunks
+            .get_mut()
+            .first()
+            .map(|c| (c.ptr.as_ptr(), c.cap));
+        let (base, cap) = first.unwrap_or((std::ptr::null_mut(), 0));
+        self.base.set(base);
+        self.cap.set(cap);
     }
 
     fn run_drops(&mut self) {

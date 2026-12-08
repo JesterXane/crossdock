@@ -61,7 +61,8 @@ impl Kernel {
     }
 }
 
-/// One tier's measured time for one family: the minimum over the rounds, in nanoseconds per run of the workload.
+/// One tier's measured time for one family: the minimum over the rounds of the mean time of one run of the workload,
+/// in nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measurement {
     pub kernel: Kernel,
@@ -83,8 +84,11 @@ impl Calibration {
     }
 }
 
-/// Rounds per family; each round runs every tier once, starting at a rotating tier.
-const ROUNDS: usize = 9;
+/// Rounds per family; each round takes one sample of every tier, starting at a rotating tier.
+const ROUNDS: usize = 7;
+/// The target length of one sample, in nanoseconds. With 9 families, 7 rounds and up to 4 tiers, the whole
+/// calibration takes about 9 * 7 * 4 * 20 us = 5 ms, once per process.
+const SAMPLE_NS: f64 = 20_000.0;
 /// Elements in each workload: 16 KiB of `u32`, resident in L1.
 const ROWS: usize = 4096;
 
@@ -111,13 +115,24 @@ fn measure() -> Calibration {
     let w = Workloads::new();
     let tiers = Tier::available();
     for kernel in Kernel::ALL {
+        // Repetitions per sample, so one sample of the scalar tier (usually the slowest) takes about SAMPLE_NS: a
+        // single run of a microsecond is too short to time reliably, above all inside a virtual machine.
+        w.run(kernel, Tier::Scalar);
+        let start = Instant::now();
+        for _ in 0..3 {
+            w.run(kernel, Tier::Scalar);
+        }
+        let one = (start.elapsed().as_nanos() as f64 / 3.0).max(1.0);
+        let reps = ((SAMPLE_NS / one) as usize).clamp(1, 1000);
         let mut best = vec![f64::INFINITY; tiers.len()];
         for round in 0..ROUNDS {
             for k in 0..tiers.len() {
                 let i = (round + k) % tiers.len();
                 let start = Instant::now();
-                w.run(kernel, tiers[i]);
-                best[i] = best[i].min(start.elapsed().as_nanos() as f64);
+                for _ in 0..reps {
+                    w.run(kernel, tiers[i]);
+                }
+                best[i] = best[i].min(start.elapsed().as_nanos() as f64 / reps as f64);
             }
         }
         let fastest = (0..tiers.len())
