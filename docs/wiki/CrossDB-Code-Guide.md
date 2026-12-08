@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-07, during JAM-730 (DB 3)._
+_Last updated: 2026-12-08, during JAM-731 (DB 4)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -15,16 +15,21 @@ crossdb/
   rust-toolchain.toml     Rust 1.100.1 + clippy + rustfmt
   .cargo/config.toml      -D warnings for every build
   crates/crossdb-*        31 engine crates, each with a layer; crossdb-sys, crossdb-prims (CRC32C) and
-                          crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3; the rest are
-                          empty shells
-  testing/crossdb-*       6 test crates; crossdb-probe (DB 2) and the first part of crossdb-bench (DB 3)
-                          are built, the rest are empty shells
+                          crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3, the rest of
+                          crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
+                          DB 4; the rest are empty shells
+  testing/crossdb-*       6 test crates; crossdb-probe (DB 2) and crossdb-bench (the random-read gate,
+                          DB 3; the primitive benchmarks, DB 4) are built, the rest are empty shells
+  vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
   tools/crossdb-policy    the std-only, layering and unsafe gates (built)
   tools/crossdb-testreport  test results and durations for the CI run summary (built)
   demos/crossdb-gates-demo  the DB 1 visual demo (built)
   demos/crossdb-durability-demo  the DB 2 visual demo (built)
   demos/crossdb-runtime-demo  the DB 3 visual demo (built)
+  demos/crossdb-prims-demo  the DB 4 visual demo (built)
 ```
+
+Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
 
 The engine crates not yet built are empty: each `src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`. The two interface binaries, `crossdb-server` and `crossdb-cli`, also have a `src/main.rs` with an empty `main`.
 
@@ -599,3 +604,177 @@ Add to the 2-minute version:
 4. **See the Windows serialization.** In `real.rs`, `open`, set `options.windows_io = crossdb_sys::WindowsIo::Synchronous;` for the fallback, then `cargo run --release -p crossdb-bench -- randread --file <path> --reactor fallback --ramp 2 --runtime 10`. *Answer:* on the development machine 12,071 IOPS against 274,141 with overlapped handles. Revert.
 5. **Compare digests across OSes.** Run `cargo run -q -p crossdb-runtime-demo -- digests` on Windows and in Linux. *Answer:* the same six lines on both, equal to `crates/crossdb-rt/golden/trace/v1/DIGESTS`.
 6. **Watch the gate.** With fio installed on Linux: `cargo run --release -p crossdb-bench -- gate --file <path> --ramp 2 --runtime 10`. *Answer:* a `gate=randread … result=pass` line; in WSL2 on the development machine the ratio was 0.917 (116,823 vs 127,381 IOPS).
+
+
+## DB 4: primitives (hashing, SIMD, varints, memory reclamation)
+
+DB 4 (JAM-731) built the rest of `crates/crossdb-prims`: the building blocks every later crate uses. It adds checksums and hashes (`crc32c`, `xxhash`, `siphash`), SIMD column kernels with run-time dispatch (`simd/`), bit packing (`bitpack/`), varints (`varint`), bitsets with a rank/select index (`bitset`), a bump arena (`arena`) and epoch-based memory reclamation (`epoch`). It also adds the `prims.dispatch` event in `crates/crossdb-sys/src/events.rs`, the `prims` benchmarks in `testing/crossdb-bench/src/prims.rs`, the 10^8-input differential tests in `crates/crossdb-prims/tests/differential.rs`, the demo in `demos/crossdb-prims-demo`, and, outside the workspace, the rival harness `benchmarks/crossdb-rivals`. The byte formats are on [CrossDB Storage Format](CrossDB-Storage-Format); the design as built is on [CrossDB Architecture](CrossDB-Architecture#the-primitives-db-4).
+
+Paths below are relative to `crossdb/crates/crossdb-prims/` unless they say otherwise.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| Read | Why |
+| -- | -- |
+| `src/lib.rs` | The module list and what each one is. |
+| `src/simd/mod.rs:42` (`Tier`) and `:281` (`dispatch_report`) | The tiers (scalar, SSE4.2, AVX2, AVX-512, NEON) and the report the runtime emits as `prims.dispatch`. |
+| `src/simd/calibrate.rs:106` (`measure`) | How each kernel family's tier is chosen by timing. |
+| `src/simd/compare.rs:21` (`compare_const`) | The shape of every public kernel: a dispatched function and a `_with(tier, …)` twin that tests and benchmarks call. |
+| `src/simd/select.rs:58` (`select_with`) and `:151` (`filter`) | Bitmask to selection vector, and filters that chain on selection vectors. |
+| `src/simd/x86.rs`, `src/simd/arm.rs` | The hand-written `std::arch` kernels, one module per tier. |
+| `src/bitpack/fastlanes.rs:138` (`unpack_kernel`) and `:435` (`tiered!`) | One branch-free kernel per bit width, compiled once per tier with `#[target_feature]`. |
+| `src/crc32c.rs:145` (`append_sse42`) | The choice among the CRC32C paths. |
+| `src/xxhash.rs:860` (`xxh3_64`) and `:798` (`long_acc`) | XXH3's length bands and the vectorized long-input loop. |
+| `src/varint.rs:176` (`decode`) and `:232` (`decode_batch`) | LEB128 decoding, one value and many at once. |
+| `src/bitset.rs:375` (`RankSelect`) and `:474` (`select`) | The rank9 index. |
+| `src/epoch.rs:217` (`pin`), `:308` (`retire`), `:84` (`try_advance`) | Epoch-based reclamation. |
+| `src/arena.rs:104` (`bump`) | The arena's fast path. |
+| `tests/differential.rs` | Every tier against the scalar tier on random inputs. |
+
+#### Flow 1: one filter call
+
+`filter_const(col, sel, Op::Ge, c, order, &mut out)` (`src/simd/select.rs:92`):
+
+1. `tier_for(Kernel::Filter)` (`src/simd/calibrate.rs:102`) returns the tier measured fastest. The first call in the process runs `measure()` once (a `OnceLock`); every later call is a load.
+2. `filter` (`select.rs:151`) checks every row number in `sel` against `col.len()` once, then works in batches of 1,024 rows (`BATCH`, `:147`).
+3. Per batch: `T::gather_on` copies the selected values into a stack buffer (the AVX2 tier uses `vpgatherdd` for 4-byte values); the comparison kernel writes one bit per row into a `u64` mask; `compress_block` turns each 64-bit mask word into the passing row numbers.
+4. `compress_block` (`select.rs:32`) calls the tier's `compress` (`src/simd/dispatch.rs:39`). On AVX2 a 256-entry table (`src/simd/luts.rs`, `LUT8`) gives, for each mask byte, the positions of its set bits; one shuffle writes up to 8 row numbers. On AVX-512, `vpcompressd` does it in one instruction. Whole vectors are stored, so the output has `SLACK` (16) spare slots reserved.
+
+#### Flow 2: one CRC32C of 1 MiB
+
+`crc32c(data)` (`src/crc32c.rs:28`) calls `append(0, data)`. On x86_64 `hardware::append` (`:135`) runs `append_sse42` (`:145`), compiled with SSE4.2 and PCLMULQDQ:
+
+1. Below 3 x 32 bytes, one chain of `crc32 r64` instructions.
+2. With AVX2 and VPCLMULQDQ (`wide()`, `:197`): `streams_wide` (`:272`) runs `fused_wide` (`:368`). Each iteration takes 200 bytes: 128 bytes into four 256-bit lanes folded forward with `_mm256_clmulepi64_epi128` (two 64-bit carry-less multiplies per instruction), and 3 x 24 bytes into three `crc32` chains. Both units work at once.
+3. At the end of a superblock the lanes are reduced to one 32-bit CRC (`reduce_wide`, `:323`), and the four partial CRCs are joined: each is shifted forward by the length that follows it (`shift`, `:224`: a carry-less multiply by `x^k mod P`, then one `crc32`), and XORed.
+4. What is left goes through smaller steps (`fold_rows_wide`, then 128-byte and 32-byte three-chain blocks, then one chain).
+
+#### Flow 3: one retire and its free
+
+1. A writer swaps a node out of an `AtomicPtr` while pinned (`handle.pin()`, `src/epoch.rs:217`: store the global epoch in the handle's slot with the pinned bit, then a `SeqCst` fence).
+2. `guard.retire(old)` (`:308`) pushes the pointer and its drop function into the handle's local bag. Nothing is freed yet.
+3. When the guard drops (unpin), every 128th unpin (`COLLECT_EVERY`) or once the bag holds 64 objects (`BAG_SIZE`), or when the caller calls `collect()` (`:249`), the bag is sealed with the current global epoch (`seal`, `:259`), and `try_advance` (`:84`) tries to move the epoch from `e` to `e + 1`: it fails if any pinned participant recorded another epoch.
+4. `free_expired` frees every bag tagged `t` once the epoch is at least `t + 2`: every reader that could still see the node was pinned at `t` or earlier and has unpinned since.
+
+### 2. Designs and why
+
+#### Hand-written intrinsics for kernels, one generic kernel for unpacking
+
+*Problem:* every SIMD kernel needs a version per instruction set, tested against a reference. *Design (approved by the user on 2026-12-07):* compare, BETWEEN, bitmask to selection, gather and integer prefix sums are written by hand with `std::arch` intrinsics per tier (`src/simd/x86.rs`, `src/simd/arm.rs`); the FastLanes and sequential unpack kernels are plain Rust written so the compiler vectorizes them, compiled once per tier with `#[target_feature(enable = "…")]` (`src/bitpack/fastlanes.rs:435`), the method the FastLanes paper measures ([Afroozeh and Boncz, PVLDB 16(9), 2023](https://www.vldb.org/pvldb/vol16/p2132-afroozeh.pdf)). *Rejected:* `std::simd`, which needs a nightly compiler ([portable_simd tracking issue](https://github.com/rust-lang/rust/issues/86656)); auto-vectorization everywhere, because a compare-to-bitmask loop does not reliably become `movemask`. *Trade-off:* more code per tier, all of it covered by the differential tests.
+
+#### Measured dispatch
+
+*Problem:* the widest instruction set is not always the fastest; on the development machine the AVX2 hardware gather and some 256-bit kernels lose to narrower ones. *Design:* `measure()` (`src/simd/calibrate.rs:106`) times every tier of every family on a cache-resident workload, interleaving tiers round by round (7 rounds, each sample about 20 µs), and keeps the lowest minimum. *Rejected:* a fixed "widest wins" rule. *Trade-off:* about 5 ms once per process, and close tiers can be chosen differently from run to run (tech-debt ticket JAM-930).
+
+#### Full speed in the shipped build
+
+*Problem:* CrossDB ships one build for the baseline x86-64 CPU (approved 2026-12-07), which has SSE2 only: no POPCNT, no `pmaxud`, no AVX2. Code that is not inside a `#[target_feature]` function is compiled for that CPU. Benchmarks built with `-C target-cpu=native` hide the difference. Measured with `crossdb-bench prims` built both ways: CRC32C of 1 MiB took 37.3 µs instead of 11.9 µs (closures in plain helpers, see Stack concepts), the checked gather of 4,096 rows in L1 541 ns instead of 269 ns (the row-number check ran one row at a time), rank 2,337 ns instead of 1,610 ns per 1,024 queries (software popcount). *Design:* every hot loop runs inside a function compiled with the features it needs, chosen at run time: the CRC32C helpers carry their own features (`src/crc32c.rs`), the gather's row check runs an AVX2 or SSE4.1 copy (`max_row`, `src/simd/gather.rs`), rank and select a POPCNT/BMI1/BMI2 copy (`fast_bits`, `src/bitset.rs`), and the varint batch functions an AVX2 copy (`fast_batch`, `src/varint.rs`). The pattern is one `#[inline(always)]` body and thin wrappers with `#[target_feature]`, so the compiler generates one copy per feature set. The rival harness builds CrossDB for the baseline CPU, as it ships. *Rejected:* shipping an `x86-64-v3` build (it would not run on CPUs without AVX2, against the approved baseline). *Trade-off:* a feature check per call (a cached load); for single rank queries it still costs about 1.2x against a native build (tech-debt ticket JAM-926).
+
+#### The fused CRC32C superblock
+
+*Problem:* the `crc32` instruction has a latency of 3 cycles and a throughput of 1 per cycle ([uops.info](https://uops.info/table.html), `CRC32 (R64, R64)`), so one chain uses a third of it; folding with carry-less multiplies uses a different execution port. *Design:* each superblock feeds both at once (Flow 2), the approach of corsix's fast-crc32 generator ([github.com/corsix/fast-crc32](https://github.com/corsix/fast-crc32)), with a variant chosen by a sweep on this machine (`benchmarks/crossdb-rivals/crc32-variant.txt`). *Rejected:* chains only (bounded by the CRC unit), folding only (bounded by the multiplier). *Trade-off:* a fixed cost for the final combine, so short inputs take simpler paths (tech-debt ticket JAM-920).
+
+#### A compiler guard in XXH64
+
+*Problem:* LLVM vectorized XXH64's four independent lanes into AVX2 code, which emulates the 64-bit multiply with three `vpmuludq`, and ran at about 0.54x of the xxHash library on 1 MiB. *Design:* an empty inline `asm!` that takes each lane as an `inout` register (`scalar_guard`, `src/xxhash.rs:76`), so the compiler keeps the lanes scalar; xxHash does the same with `XXH_COMPILER_GUARD` ([xxhash.h](https://github.com/Cyan4973/xxHash/blob/dev/xxhash.h)). Under Miri the guard is compiled out. *Trade-off:* an `asm!` block, which the `unsafe` policy treats like any other unsafe code (a `SAFETY:` comment).
+
+#### rank9 with select hints
+
+*Problem:* rank and select over large bitsets in constant or near-constant time with a small index. *Design:* Vigna's rank9 ([Vigna, "Broadword Implementation of Rank/Select Queries", WEA 2008](https://vigna.di.unimi.it/papers.php#VigBIRSQ)): per 512-bit block, the ones before the block and seven 9-bit counts packed in one `u64`, so rank is one index read and one popcount (`rank_in`, `src/bitset.rs:458`). Select uses a hint every 512 ones, a binary search over the blocks, the broadword comparison `uleq_step_9` (`:363`) to find the word, and `pdep`+`tzcnt` to find the bit when BMI2 is present (`select_in_word_bmi2`, `:302`). *Rejected:* scanning select (linear). *Trade-off:* 25% index overhead (128 bits per 512); select is slower than sux's direct inventory on large bitsets (tech-debt ticket JAM-926).
+
+#### Epochs tagged per bag
+
+*Problem:* free a node only when no thread can still read it, without reference counting on every read. *Design:* Fraser's epoch-based reclamation ([Fraser, *Practical lock-freedom*, UCAM-CL-TR-579, 2004, §5.2.3](https://www.cl.cam.ac.uk/techreports/UCAM-CL-TR-579.pdf)), with each sealed bag tagged by its epoch instead of three global limbo lists (the same rule, written for per-thread bags; module doc, `src/epoch.rs:1`). *Rejected:* hazard pointers (a store and fence per pointer read). *Trade-off:* a thread that stays pinned stops all reclamation.
+
+#### An arena that runs destructors
+
+*Problem:* many short-lived values per query, freed together. *Design:* bump allocation in chunks that at least double (`src/arena.rs:130`); values that need dropping (`std::mem::needs_drop::<T>()`, a compile-time constant, `:173`) are recorded and dropped newest first at reset; `reset` takes `&mut self`, so the borrow checker proves no reference survives. *Rejected:* bumpalo's model (no destructors), which would leak values that own heap memory. *Trade-off:* 0.33–0.34x of bumpalo's speed today (tech-debt ticket JAM-928).
+
+### 3. Stack concepts
+
+- **`std::arch` and `#[target_feature]`.** Intrinsics map one to one to CPU instructions. A function marked `#[target_feature(enable = "avx2")]` may use them, and calling it is `unsafe` unless the caller has the same features, because running it on a CPU without them is undefined behaviour ([target_feature](https://doc.rust-lang.org/reference/attributes/codegen.html#the-target_feature-attribute)). Closures defined inside such a function inherit its features. A plain helper does not: a closure defined in an `#[inline(always)]` helper without the attribute is compiled for the baseline CPU, so the intrinsics it calls become real function calls. Give each helper its own `#[target_feature]` and `#[inline]` instead; since Rust 1.86 a safe function can carry `#[target_feature]` and calling it from a function with the same features needs no `unsafe` ([Rust 1.86.0 release notes](https://blog.rust-lang.org/2025/04/03/Rust-1.86.0/), [RFC 2396](https://rust-lang.github.io/rfcs/2396-target-feature-1.1.html)), and since Rust 1.87 the intrinsics that take no pointers are safe inside such a function ([Rust 1.87.0 release notes](https://blog.rust-lang.org/2025/05/15/Rust-1.87.0/)); loads and stores through pointers stay `unsafe`. A function with more features can inline a function with fewer, never the reverse.
+- **Run-time detection.** `is_x86_feature_detected!("avx2")` reads CPUID once and caches it ([std docs](https://doc.rust-lang.org/std/arch/macro.is_x86_feature_detected.html)); on aarch64, NEON is part of the base target.
+- **Const generics.** `unpack_kernel::<T, W>` is one function per width `W`; the `by_width!` macro (`src/bitpack/fastlanes.rs:167`) turns a run-time width into a call to the right instance, so shifts and masks are constants ([const generics](https://doc.rust-lang.org/reference/items/generics.html#const-generics)).
+- **`Cell` and interior mutability.** The arena allocates through `&self` by keeping its bump pointer in `Cell`s; that is why it is not `Sync` ([Cell](https://doc.rust-lang.org/std/cell/struct.Cell.html)).
+- **Memory ordering.** Epoch pinning and advancing each issue a `SeqCst` fence; of two `SeqCst` fences one comes first in a single total order, so one side sees the other ([fence](https://doc.rust-lang.org/std/sync/atomic/fn.fence.html)).
+- **Inline assembly.** `asm!` with `options(pure, nomem, nostack)` tells the compiler the block reads and writes only its operands ([asm!](https://doc.rust-lang.org/reference/inline-assembly.html)).
+- **Miri.** Interprets the scalar tier of everything and the SSE4.2 paths when compiled with that feature; it reports out-of-bounds and use-after-free ([Miri](https://github.com/rust-lang/miri)). Calibration is skipped under Miri (`cfg!(miri)`), so every family uses the scalar tier.
+
+### 4. Change it yourself
+
+#### A. Add a comparison operator
+
+1. Add the variant to `Op` (`src/simd/element.rs:19`) and to `ALL_OPS` (`:28`), and its meaning to `scalar_cmp` (`:254`).
+2. Add it to the per-tier kernels in `src/simd/x86.rs` and `src/simd/arm.rs` (search for `Op::Ge`).
+3. Run `cargo test -p crossdb-prims`: every tier is compared with `scalar_cmp` for every operator and type. Then `cargo test --release -p crossdb-prims --test differential -- --ignored` for the 10^8 inputs.
+
+#### B. Add a tier to a kernel family
+
+1. Write the kernel in the tier's module with `#[target_feature]`.
+2. Route it in `src/simd/dispatch.rs`.
+3. The calibration picks it up through `Tier::available()`; check the choice with `cargo run -p crossdb-prims-demo`.
+
+#### C. Change a format
+
+Do not. A format ID (`crc32c/1`, `fastlanes-pack/1`, …) never changes; a change is a new version on [CrossDB Storage Format](CrossDB-Storage-Format) (rule 14), and the golden files of the old one must still read.
+
+#### D. Compare with a rival
+
+Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12).
+
+### 5. Explain it
+
+#### 2-minute version
+
+Every database spends its time on a few small operations: checksumming pages, hashing keys, comparing a column with a constant, decoding packed integers, and freeing memory safely between threads. DB 4 built those for CrossDB in Rust's standard library only. Each SIMD kernel exists in up to five versions (plain code, SSE4.2, AVX2, AVX-512, ARM NEON), and at start-up CrossDB times them on the actual machine and keeps the fastest. The plain version is the reference: in CI, 10^8 random inputs per kernel check every other version against it. Hashes match .NET's `System.IO.Hashing` on a shared file of vectors, so the broker and the database route the same key the same way. Against the fastest libraries on the same laptop, CRC32C is 1.15–1.22x faster than Intel ISA-L on 4 KiB and 1 MiB, and bitmask-to-selection is 1.24–2.79x faster than Google Highway in L1; the gaps that remain have their own tickets.
+
+#### 10-minute version
+
+Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather case); how the CRC superblock keeps two execution units busy; why XXH64 needed a compiler guard; how rank9 packs seven counts into one word; why an epoch needs to advance twice before a free; and how the benchmark harness checks that every rival returns the same answer before timing it, so a faster number can never come from doing less work.
+
+### 6. Q&A drill
+
+1. **Why keep a scalar tier when every x86-64 CPU sold today has SSE4.2?** It is the reference for the differential tests, it runs under Miri, and the baseline is plain x86-64 (approved 2026-12-07).
+2. **Why not trust `is_x86_feature_detected!` alone to pick the tier?** It says what the CPU can run, not what is fastest; the calibration measured the AVX2 gather slower than scalar on this machine.
+3. **How do you know the SIMD versions are right?** `tests/differential.rs` compares every tier with the scalar tier: a sample in every test run, 10^8 inputs per kernel, type and tier in CI.
+4. **What stops XXH3 drifting from .NET?** The shared vector file `crossdb/vectors/hashes-v1.txt`, written by a .NET test and read by both the Rust and .NET tests.
+5. **Why SipHash-1-3 and not XXH3 for hash tables?** SipHash is keyed: without the key, an attacker cannot build many keys that collide.
+6. **What happens if a reader stays pinned forever?** The epoch cannot pass the reader's epoch plus one, so nothing retired after it is freed; memory grows. That is the scheme's known weakness.
+7. **Why are FastLanes vectors always 1,024 values?** So one branch-free kernel handles every vector; the last one is padded with zeros and the containing format stores the row count.
+8. **How did you show CrossDB is faster than ISA-L?** Same machine, same process, outputs checked equal, interleaved rounds, 3 full runs; numbers are in the JAM-731 proof's Performance section.
+9. **Why did the benchmark against the rivals change during the ticket?** The first runs built CrossDB with `-C target-cpu=native`, which is not the build that ships. Built for the baseline CPU, CRC32C was 3.3x slower at 1 MiB because closures in helper functions did not inherit the CPU features. The fix gave every hot loop a function compiled with its features, chosen at run time, and the harness now builds CrossDB as it ships.
+
+### 7. Glossary
+
+- **Tier:** one instruction-set version of a kernel (scalar, SSE4.2, AVX2, AVX-512, NEON).
+- **Measured dispatch (calibration):** choosing each kernel family's tier by timing at first use.
+- **Bitmask:** one bit per row in `u64` words; bit `i` is bit `i % 64` of word `i / 64`.
+- **Selection vector:** the `u32` row numbers that are still selected.
+- **Gather:** reading values at given row numbers.
+- **Prefix sum:** each output is the sum of the inputs up to it (inclusive) or before it (exclusive).
+- **Carry-less multiply (CLMUL):** multiplication of polynomials over GF(2); used to move a CRC forward over bytes without reading them.
+- **Folding:** combining 128 or 256 bits of CRC state with the next input through a carry-less multiply.
+- **LEB128 / varint:** 7 data bits per byte, high bit set when more bytes follow.
+- **Zigzag:** maps signed integers to unsigned ones so small magnitudes stay small (0, −1, 1, −2 → 0, 1, 2, 3).
+- **FastLanes:** a layout of 1,024 bit-packed values in which every SIMD lane decodes its own values with the same shifts.
+- **Rank / select:** ones before a position / position of the k-th one.
+- **rank9:** Vigna's rank index with seven 9-bit counts per 512-bit block.
+- **Epoch / pin / retire:** the global counter; marking a thread as reading; handing an unlinked node over for a later free.
+- **Arena:** an allocator that bumps a pointer and frees everything at reset.
+- **Baseline build:** the one build CrossDB ships for x86-64, for the plain x86-64 CPU (SSE2); faster instructions are used only inside functions compiled with `#[target_feature]` and chosen at run time.
+- **Rival harness:** `benchmarks/crossdb-rivals`, the test-only program that times CrossDB and the approved rivals in one process.
+
+### 8. Exercises (with answers)
+
+1. **Break a CRC32C constant.** In `src/crc32c.rs`, change `const TINY_K1: u32 = shift_constant(TINY);` to `shift_constant(TINY + 1)` and run `cargo test -p crossdb-prims --lib crc32c` from `crossdb/`. Which tests fail, and at which length does the first one fail?
+   *Answer:* three fail: `hardware_matches_software_at_every_length_up_to_20000` (first at `len=96`), `both_paths_match_the_bitwise_reference_at_every_length_and_alignment` and `every_crc32c_line_of_the_shared_vector_file_matches_dotnet`. 96 bytes (3 x 32) is the shortest input that takes the three-chain path, whose 32-byte blocks are joined with `TINY_K1`; shorter inputs use one chain and still pass. Undo the change.
+2. **Read the per-tier rows.** Open `docs/proof/media/JAM-731/rivals-run1.md` and find `fastlanes u32 w=21`, L1. Which CrossDB tier is fastest, and which tier did the measured dispatch choose in that run (the `prims.dispatch` line at the top of `rivals-run1.txt`)?
+   *Answer:* `crossdb@avx2` at 821.5 ns, against 2,444.6 ns for scalar and 3,148.3 ns for SSE4.2; the dispatch line says `fastlanes_unpack:avx2`, so the unlabelled row (848.7 ns) ran on AVX2. The authors' kernel took 695.8 ns, so CrossDB is 0.82x there (tech-debt ticket JAM-929).
+3. **Decode a non-canonical varint.** Write a test that prints `varint::decode(&[0x80, 0x00])` and `varint::decode(&[0x80, 0x01])`.
+   *Answer:* `Err(NonCanonical { offset: 1 })` and `Ok((128, 2))`. `0x80 0x00` would mean 0 in two bytes, but 0 has the one-byte encoding `0x00`, so the redundant zero group at offset 1 is rejected: every value has exactly one encoding. `decode_batch` reports the offset in the whole input: after a valid first value `0x05`, the same two bytes give `NonCanonical { offset: 2 }`.
+4. **Free too early.** In `src/epoch.rs`, `free_expired`, change `if tag + 2 <= epoch` to `if tag + 1 <= epoch` and run `cargo test -p crossdb-prims --lib epoch`. What fails, and why?
+   *Answer:* `a_pinned_reader_blocks_reclamation_until_it_unpins` fails its count assertion. A bag sealed at epoch `t` may hold a node that a reader pinned at `t` still sees; the epoch can reach `t + 1` while that reader is pinned (it was pinned at `t`, and the epoch only waits for readers pinned at an older epoch), so freeing at `t + 1` frees a node that may still be read. Two epochs guarantee every reader of epoch `t` has unpinned. Undo the change.
+5. **See the cost of the baseline build.** From `crossdb/`, run `cargo run --release -p crossdb-bench -- prims --cpu 0 --only bitset`, then the same with `RUSTFLAGS="-C target-cpu=native"` and `CARGO_TARGET_DIR=target-native` (on Linux, or in WSL). Compare `rank (1024 random queries)` at 64 Kib.
+   *Answer:* on the development machine 2,221 ns against 1,870 ns (1.19x). Both builds use POPCNT for the popcount itself (the baseline build switches to a POPCNT copy at run time, `fast_bits` in `src/bitset.rs`); the difference is the per-call check and call, which the native build does not need because it inlines everything. Tech-debt ticket JAM-926 proposes choosing the function once per index.
