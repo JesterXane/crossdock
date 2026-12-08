@@ -1,0 +1,16 @@
+[package]
+name = "crossdb-format-demo"
+description = "CrossDB demo: the format registry and golden corpus passing with per-version counters, an incompatible decoder change failing with file, offset and field, and the format gate rejecting an edited golden file (DB 10 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-golden = { path = "../../testing/crossdb-golden" }
+crossdb-policy = { path = "../../tools/crossdb-policy" }
+crossdb-prims = { path = "../../crates/crossdb-prims" }
