@@ -68,9 +68,29 @@ fn xxh64_init(seed: u64) -> [u64; 4] {
     ]
 }
 
+/// Keeps `x` in a general-purpose register across this point, so LLVM cannot pack the four XXH64 lanes into one
+/// vector register. With AVX2 enabled it otherwise does, and the 64-bit multiplies become three `vpmuludq` plus
+/// shifts and adds each, about twice as slow as four scalar `imul` chains (measured in this ticket's rival
+/// harness: 0.54x of the xxHash library before the guard). The xxHash library does the same (`XXH_COMPILER_GUARD`).
+#[inline(always)]
+fn scalar_guard(x: &mut u64) {
+    #[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), not(miri)))]
+    // SAFETY: the assembly is empty: it reads and writes `x` in place without changing it, touches no memory,
+    // stack or flags.
+    unsafe {
+        std::arch::asm!(
+            "/* {0} */",
+            inout(reg) * x,
+            options(pure, nomem, nostack, preserves_flags)
+        );
+    }
+    #[cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), not(miri))))]
+    let _ = x;
+}
+
 /// The four lanes over every whole 32-byte stripe. The accumulators live in locals, not behind `acc`, so each
 /// lane's dependency chain is the round itself (two multiplies, an add and a rotate) and not also a store and a
-/// reload per stripe.
+/// reload per stripe; [`scalar_guard`] keeps them scalar.
 #[inline]
 fn xxh64_stripes(acc: &mut [u64; 4], stripes: &[u8]) {
     let [mut a0, mut a1, mut a2, mut a3] = *acc;
@@ -80,6 +100,10 @@ fn xxh64_stripes(acc: &mut [u64; 4], stripes: &[u8]) {
         a1 = xxh64_round(a1, u64::from_le_bytes(w[1]));
         a2 = xxh64_round(a2, u64::from_le_bytes(w[2]));
         a3 = xxh64_round(a3, u64::from_le_bytes(w[3]));
+        scalar_guard(&mut a0);
+        scalar_guard(&mut a1);
+        scalar_guard(&mut a2);
+        scalar_guard(&mut a3);
     }
     *acc = [a0, a1, a2, a3];
 }
@@ -975,18 +999,12 @@ mod tests {
                 #[cfg(all(target_arch = "x86_64", not(miri)))]
                 {
                     // SAFETY: SSE2 is part of the x86-64 baseline.
-                    assert_eq!(
-                        unsafe { vector::long_sse2(&data[..n], &secret) },
-                        want,
-                        "sse2 n={n}"
-                    );
+                    let sse2 = unsafe { vector::long_sse2(&data[..n], &secret) };
+                    assert_eq!(sse2, want, "sse2 n={n}");
                     if std::arch::is_x86_feature_detected!("avx2") {
                         // SAFETY: AVX2 was just detected.
-                        assert_eq!(
-                            unsafe { vector::long_avx2(&data[..n], &secret) },
-                            want,
-                            "avx2 n={n}"
-                        );
+                        let avx2 = unsafe { vector::long_avx2(&data[..n], &secret) };
+                        assert_eq!(avx2, want, "avx2 n={n}");
                     }
                 }
                 assert_eq!(long_acc(&data[..n], seed).0, want, "dispatched n={n}");
