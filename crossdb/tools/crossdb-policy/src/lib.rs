@@ -7,12 +7,16 @@
 //! - **unsafe** (rule 15): every `unsafe` block, `unsafe impl`, `unsafe extern` block and `#[unsafe(...)]`
 //!   attribute has a `// SAFETY:` comment directly above it; every `unsafe fn` and `unsafe trait` has a
 //!   `# Safety` doc section; a crate with no `unsafe` declares `#![forbid(unsafe_code)]` in every crate root.
+//! - **formats** (rule 14, `crossdb-policy formats`): the format registry `formats.txt`, the golden directories and
+//!   their `DIGESTS`, and, against a base commit, frozen golden files and the format-change checklist (see
+//!   [`formats`]).
 //!
 //! CI compiles this crate with plain `rustc` and runs `crossdb-policy check` before any cargo command, so an
 //! external crate fails the build before cargo can download it (`.github/workflows/crossdb.yml`).
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod formats;
 pub mod layering;
 pub mod report;
 pub mod safety;

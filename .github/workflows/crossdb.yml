@@ -259,13 +259,18 @@ jobs:
       - name: Compare byte for byte
         shell: bash
         run: |
-          golden=crossdb/crates/crossdb-rt/golden/trace/v1
+          golden=crossdb/crates/crossdb-rt/golden/runtime-trace/v1
           legs=(legs/crossdb-traces-*)
           if [ "${#legs[@]}" -ne 3 ]; then echo "expected 3 legs, found ${#legs[@]}: ${legs[*]}"; exit 1; fi
           status=0
+          # DIGESTS holds the trace's own digest lines, then the format policy's `xxh64=` lines (DB 10), which the
+          # legs don't write: compare the trace's lines only.
+          grep -v ' xxh64=' "$golden/DIGESTS" > "$RUNNER_TEMP/trace-digests"
           for f in $(cd "$golden" && ls); do
+            want="$golden/$f"
+            if [ "$f" = DIGESTS ]; then want="$RUNNER_TEMP/trace-digests"; fi
             for leg in "${legs[@]}"; do
-              if cmp -s "$golden/$f" "$leg/$f"; then
+              if cmp -s "$want" "$leg/$f"; then
                 echo "same  ${leg##*/}/$f"
               else
                 echo "DIFF  ${leg##*/}/$f"; status=1

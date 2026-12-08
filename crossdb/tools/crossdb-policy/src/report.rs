@@ -13,6 +13,8 @@ pub enum Rule {
     Layering,
     /// Rule 15: `unsafe` without its `SAFETY:` justification.
     Safety,
+    /// Rule 14: the format registry, golden files and format-change checklist.
+    Format,
 }
 
 impl Rule {
@@ -22,6 +24,7 @@ impl Rule {
             Rule::StdOnly => "std-only",
             Rule::Layering => "layering",
             Rule::Safety => "unsafe",
+            Rule::Format => "format",
         }
     }
 
@@ -31,6 +34,7 @@ impl Rule {
             Rule::StdOnly => "CrossDB rule 12: std-only",
             Rule::Layering => "CrossDB crate layering",
             Rule::Safety => "CrossDB rule 15: unsafe needs SAFETY",
+            Rule::Format => "CrossDB rule 14: formats are forever",
         }
     }
 }
@@ -68,6 +72,8 @@ pub struct Report {
     pub crates: usize,
     /// Rust source files scanned for `unsafe`.
     pub source_files: usize,
+    /// Format versions in `formats.txt` (the format gate).
+    pub formats: usize,
 }
 
 impl Report {

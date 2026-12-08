@@ -358,7 +358,7 @@ Follow `DurableFile::sync_data` (`storage.rs:333`): check health first, then `ma
 
 #### D. Change the probe journal
 
-Never change version 1's bytes. Write version 2 (a new `VERSION`, a reader that accepts both), keep `golden/v1/` and its test, and add `golden/v2/`. Update [the format page](CrossDB-Probe-Journal-Format) first (rule 14).
+Never change version 1's bytes. Write version 2 (a new `VERSION`, a reader that accepts both), keep `golden/probe-journal/v1/` and its test, and add `golden/probe-journal/v2/`. Update [the format page](CrossDB-Probe-Journal-Format) first (rule 14).
 
 ### 5. Explain it
 
@@ -602,7 +602,7 @@ Add to the 2-minute version:
 2. **Break determinism.** In `crates/crossdb-rt/src/sim/mod.rs`, change the default `poll_cost` from `(1_000, 10_000)` to `(1_000, 10_001)` and run `cargo test -p crossdb-rt --test trace_golden`. *Answer:* `timers-seed1-cores1.cdbtrace: this build schedules differently from the golden trace (trace v1 len=1824 crc32c=24e2efaa vs trace v1 len=1824 crc32c=4bce0f8f)`. Same length, different bytes: only timings moved. Revert.
 3. **Take the scheduler's choice away.** In `run_loop` (`sim/mod.rs:809`), replace the drawn index with `{ let _ = self.rng.borrow_mut().below(len as u64); 0 }`. Run `cargo test -p crossdb-rt --test sim`, then `--test trace_golden`. *Answer:* `tests/sim.rs` still passes (the seeded latencies still separate the seeds), but the golden test fails (`len=1792`, a different schedule). Only the golden files catch it. Revert.
 4. **See the Windows serialization.** In `real.rs`, `open`, set `options.windows_io = crossdb_sys::WindowsIo::Synchronous;` for the fallback, then `cargo run --release -p crossdb-bench -- randread --file <path> --reactor fallback --ramp 2 --runtime 10`. *Answer:* on the development machine 12,071 IOPS against 274,141 with overlapped handles. Revert.
-5. **Compare digests across OSes.** Run `cargo run -q -p crossdb-runtime-demo -- digests` on Windows and in Linux. *Answer:* the same six lines on both, equal to `crates/crossdb-rt/golden/trace/v1/DIGESTS`.
+5. **Compare digests across OSes.** Run `cargo run -q -p crossdb-runtime-demo -- digests` on Windows and in Linux. *Answer:* the same six lines on both, equal to `crates/crossdb-rt/golden/runtime-trace/v1/DIGESTS`.
 6. **Watch the gate.** With fio installed on Linux: `cargo run --release -p crossdb-bench -- gate --file <path> --ramp 2 --runtime 10`. *Answer:* a `gate=randread … result=pass` line; in WSL2 on the development machine the ratio was 0.917 (116,823 vs 127,381 IOPS).
 
 

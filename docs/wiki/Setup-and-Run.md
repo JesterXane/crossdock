@@ -94,7 +94,7 @@ It exits 0 only if every part behaved as expected. It needs the fault-injection 
 
 `cargo run --release -p crossdb-bench -- gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]` creates the file with random data if needed, runs fio (`randread`, 4 KiB, `direct=1`, `iodepth=32`, `numjobs=1`; `io_uring` on Linux, `windowsaio` on Windows), then CrossDB's benchmark, and exits 1 below the threshold. `crossdb-bench randread --file <path> [--reactor auto|io_uring|iocp|fallback]` runs CrossDB's side alone. fio is a test-only reference tool (CLAUDE.md rule 12): on Ubuntu `sudo apt-get install fio`; on Windows the official MSI from the [axboe/fio releases](https://github.com/axboe/fio/releases). The file must be on a local disk that supports direct I/O.
 
-Golden traces live in `crossdb/crates/crossdb-rt/golden/trace/v1/`. A missing one is written only by `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden`; existing files are never overwritten.
+Golden traces live in `crossdb/crates/crossdb-rt/golden/runtime-trace/v1/`. A missing one is written only by `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden`; existing files are never overwritten.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 

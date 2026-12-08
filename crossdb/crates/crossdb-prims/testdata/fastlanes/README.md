@@ -1,6 +1,6 @@
 # FastLanes reference output
 
-`crossdb/crates/crossdb-prims/golden/fastlanes/fastlanes-pack.bin` and `fastlanes-transpose.txt` are the output of
+`crossdb/crates/crossdb-prims/golden/fastlanes-pack/v1/fastlanes-pack.bin` and `golden/fastlanes-transpose/v1/fastlanes-transpose.txt` are the output of
 `driver.cpp`, which compiles in the FastLanes authors' generated scalar kernels unmodified (MIT licence, by Azim
 Afroozeh and Peter Boncz, CWI), from commit `916286313e0c0a43ee6f990a098b1727b36e1a76` of the `dev` branch of
 https://github.com/cwida/FastLanes, folder `src/primitives/fls_generated/fallback/scalar_aav_uf1/`:

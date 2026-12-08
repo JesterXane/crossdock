@@ -4,3 +4,9 @@ mixed-seed7-cores2.cdbtrace trace v1 len=3520 crc32c=d12b73f8
 mixed-seed7-cores2.cdbtrace.txt text v1 len=5201 crc32c=1764ea5f
 mixed-seed8-cores4.cdbtrace trace v1 len=3744 crc32c=237d75bb
 mixed-seed8-cores4.cdbtrace.txt text v1 len=5503 crc32c=25bc7cbe
+mixed-seed7-cores2.cdbtrace len=3520 xxh64=cf08b4dc6269dfa9
+mixed-seed7-cores2.cdbtrace.txt len=5201 xxh64=8fe5ae0b59c3a8eb
+mixed-seed8-cores4.cdbtrace len=3744 xxh64=89666873d001a842
+mixed-seed8-cores4.cdbtrace.txt len=5503 xxh64=9f513f5b72c92cac
+timers-seed1-cores1.cdbtrace len=1824 xxh64=c4b36a78562414cb
+timers-seed1-cores1.cdbtrace.txt len=2480 xxh64=31e2986352cd47d0

@@ -1,14 +1,151 @@
 # CrossDB Storage Format
 
-_Last updated: 2026-12-07, during JAM-731 (DB 4)._
+_Last updated: 2026-12-08, during JAM-737 (DB 10)._
 
-This page defines the **primitive formats** that CrossDB's on-disk and wire formats are built from: checksums, hashes, variable-length integers and bit-packed integer layouts. A file or message format names the primitives it uses by their format IDs below. The primitives are implemented in `crossdb/crates/crossdb-prims` (DB 4, JAM-731).
+This page has three parts:
 
-Rule 14 applies: every primitive is specified here before it is written, is versioned, and is covered by golden or reference files that every later version must read. A primitive is never changed in place. A change makes a new version with a new ID, and the old version stays readable.
+1. The **[format policy](#format-policy)** (DB 10, JAM-737): the rules every byte CrossDB writes, to disk or to the wire, follows. These include versioning, compatibility, byte conventions, checksums, golden files and the checks that enforce them.
+2. The **[format registry](#format-registry)**: every CrossDB format in use, with its version, owner, specification and golden files.
+3. The **primitive formats** (DB 4, JAM-731), from [Primitive format IDs](#primitive-format-ids) on. These are the checksums, hashes, variable-length integers and bit-packed integer layouts that other formats are built from. A file or message format names the primitives it uses by their format IDs.
 
-Larger structures (pages, logs, files) get their own sections or pages as later tickets build them. Two CrossDB formats already exist: [CrossDB-Runtime-Trace-Format](CrossDB-Runtime-Trace-Format) and [CrossDB-Probe-Journal-Format](CrossDB-Probe-Journal-Format). Both use `crc32c/1`.
+Rule 14 (CLAUDE.md) applies to all of them. Every format is specified on the wiki before it is written, is versioned, and is covered by golden files that every later version must read. The wire protocol has its own page, [CrossDB Wire Protocol](CrossDB-Wire-Protocol) (planned, DB 51), and follows the same policy.
 
-## Format IDs
+## Format policy
+
+Approved by the user on 2026-12-08 (JAM-737; the decisions are in `docs/proof/JAM-737.md`).
+
+### Format IDs and versions
+
+- A format is named by an **ID and a version**, written `<id>/<version>`, for example `crc32c/1` or `probe-journal/1`. A format is never changed in place. A change makes a new version, and every earlier version stays readable forever.
+- Versions are kept at three levels:
+  - **File:** every CrossDB file starts with the [file prefix](#file-prefix). It holds an 8-byte magic that names the file type and a `u16` file-format version.
+  - **Page:** every page starts with the [page prefix](#page-prefix). It holds a `u16` page type ID and a `u16` page version, so each page type evolves on its own.
+  - **Record:** every record header carries a `u8` record-type version, at a fixed offset that its page type's format page states. A record type that needs more than 255 versions gets a new record type ID.
+- Each version of each structure has its own section or `<Name>-Format` page, written and approved before the code that writes it.
+
+### File prefix
+
+The first 32 bytes of every CrossDB file:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | magic | 8 ASCII bytes, one value per file type, listed in the [registry](#format-registry) |
+| 8..16 | checksum | of header bytes `0..header_len` with this field excluded (see [Checksums](#checksums)) |
+| 16..18 | file version | `u16`, from 1 |
+| 18..20 | header_len | `u16`: the length of the whole header, a multiple of 8, at least 32 |
+| 20..24 | write epoch | `u32`, from 1 (see [Compatibility](#compatibility-write-epochs-and-finalize)) |
+| 24..32 | reserved | zero |
+| 32..header_len | | fields of the file type, defined on its format page |
+
+### Page prefix
+
+The first 16 bytes of every page:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | of page bytes `0..page_len` with this field excluded |
+| 8..10 | page type ID | `u16`, listed in the [registry](#format-registry) |
+| 10..12 | page version | `u16`, from 1 |
+| 12..16 | page_len | `u32`: the length of the page in bytes |
+| 16..page_len | | fields of the page type, defined on its format page (DB 13 onward) |
+
+Log batches (DB 16) follow the same rule: a checksum at a fixed offset in their header, covering the whole batch except the checksum field.
+
+### Byte conventions
+
+These apply to every format, unless a primitive's own definition says otherwise (for example the canonical big-endian bytes of `xxh64/1`).
+
+- Integers are **little-endian**.
+- Every field is **naturally aligned** within its structure: an `n`-byte integer starts at a multiple of `n`. Structures are padded to a multiple of 8 bytes.
+- **Reserved bytes** are written as zero. A reader of that version rejects a non-zero reserved byte. A later version that uses them is a new version.
+- Each file type has an **8-byte ASCII magic**. Each page type has a `u16` page type ID.
+
+### Checksums
+
+- Every file header, page and log batch carries a checksum in an 8-byte slot at a fixed offset in its header. The checksum covers every byte of the unit except the slot itself, and is computed with the slot's bytes left out (not zeroed).
+- The default algorithm is [`crc32c/1`](#crc32c1), stored as a little-endian `u32` in the slot's low 4 bytes, with the high 4 bytes zero. A reader rejects a non-zero high half.
+- A format may use [`xxh3-64/1`](#xxh3-641-and-xxh3-1281) instead, stored as a little-endian `u64` in all 8 bytes, with the reason written on its format page (for example a unit large enough that a 64-bit checksum's lower collision odds are wanted). The algorithm is part of the format version: it never changes within a version.
+- Formats written before this policy keep their own layouts (the runtime trace and the probe journal: a 32-bit CRC32C in their own positions). They are registered and frozen as they are.
+
+### Compatibility: write epochs and finalize
+
+- **Backward compatibility is mandatory.** Every binary reads every version of every format that was ever registered.
+- A **write epoch** is a numbered set of writable versions, one per format. The table of epochs is a constant in `crossdb-prims::format` (`EPOCHS`), shown in the [registry](#epochs). A binary knows the epochs up to its own, `E_bin`.
+- **Forward compatibility is one release back.** A binary of epoch `E_bin` writes every unit of a file in the versions of that file's write epoch, not its own newest versions, as long as the file's epoch is `E_bin` or `E_bin − 1`. A file that the new binary has written can therefore still be opened by the previous release, until the operator **finalizes** the upgrade.
+- **Finalize** is an explicit, logged operator command. It raises a file's write epoch to `E_bin` (and is written to the WAL once DB 16 exists). After it, an older binary refuses the file cleanly, with an error that names the file's epoch and its own.
+- A binary opens a file whose epoch is older than `E_bin − 1` read-only, until it is finalized. It refuses any file whose epoch is newer than `E_bin`.
+- **Upgrade-on-write:** after finalize, every unit written is written in the new epoch's versions. Units that aren't written keep their old version and are read by that version's decoder.
+- **Background rewriter** (planned, DB 17): right after finalize, a throttled background task rewrites every unit still in an older version. An I/O budget protects foreground latency; it is a fixed default until the resource governor (DB 48) sets it. Every run is written to the decision log (rule 16) and can be paused or stopped. Rule 16 asks that automatic physical changes can be undone. For an upgrade, undo means pausing or stopping a run. The rewritten units are not converted back, because after finalize no older binary may read the file anyway.
+
+### Golden files
+
+- Every registered format has a **golden directory**: `<crate>/golden/<id>/v<version>/` in the crate that owns the format. Formats checked against third-party **reference files** (see [Conventions](#conventions)) point at those files' directory instead.
+- A golden set is **frozen when its version first merges to `main`**. From then on it is append-only: files may be added, but none may be changed or deleted. Every later commit must read it.
+- Every golden directory has a `DIGESTS` file, with one line per other file in the directory: `<file> [<note> ...] len=<bytes> crc32c=<8 lowercase hex digits>`. The notes are free text and are not checked. `crossdb-policy` checks every line against the file's bytes.
+- Golden files are written only by a test run with `CROSSDB_WRITE_GOLDEN=1`, and only when they are missing. No test overwrites one.
+- The format's tests decode every golden file of every version. Where the writer is deterministic, they also reproduce the current version's files byte for byte. The shared harness `crossdb-golden` (`crossdb/testing/crossdb-golden`) walks the registry and checks every directory.
+
+### Decoders (rule 19)
+
+Bytes read from disk or the wire may be corrupt or hostile, so every decoder:
+
+- rejects bad input with an error that names the byte offset and the field, and never panics;
+- uses memory bounded by the input it was given;
+- has a robustness fuzz target (no crash or hang, bounded memory, every input either rejected or round-tripped) plus its golden files. The fuzz targets arrive with DB 6's fuzzer (JAM-733) and each format's own ticket. Until then, unit tests cover the framing code's rejections.
+
+### Observability
+
+`crossdb-prims::format` counts, in process, the units read and written per format ID and version, and every upgrade-on-write. `format::count(format, version, event)` adds one. Each thread has its own block of counters and is its only writer, so a count is a plain load and store, with no locked instruction. A block outlives its thread, so no count is lost. `format::stats()` sums every block into a snapshot, and `FormatStats::kv_line` prints it as `key=value` pairs, like the runtime's metrics. Versions 1 to 14 are counted on their own; version 15 and later share one slot, shown as `15+`. A store that holds several versions at once shows up in these counts. Exporting them to OBS comes with DB 11 (JAM-738).
+
+### The format-change checklist
+
+Every engine PR that adds or changes a format:
+
+1. Writes or updates the format's section or `<Name>-Format` page **before** the code. A new version gets a new section; old versions stay documented.
+2. Adds or updates its line in [`crossdb/formats.txt`](#format-registry) and, for a new version, adds it to a new write epoch in `crossdb-prims::format::EPOCHS`.
+3. Adds the new version's golden directory, with `DIGESTS`, and changes no existing golden file.
+4. Adds or updates the decoder's fuzz target (rule 13) in crossdb-fuzz, names it in the registry line, and adds rejection tests.
+
+`crossdb-policy formats` enforces what a machine can check (`.github/workflows/crossdb.yml`). It fails:
+
+- a registry line that doesn't parse, or that names a crate, wiki page, golden directory or source file that doesn't exist;
+- a golden directory with no `DIGESTS`, a `DIGESTS` line that doesn't match its file, or a file the `DIGESTS` file doesn't list;
+- a golden directory, `golden/<id>/v<N>/` anywhere in the workspace, that no registry line names;
+- when run with `--base <commit>`: any change to or deletion of a committed golden file since that commit (a move that keeps the bytes is allowed);
+- when run with `--base <commit>`: a change to a registered format's source files without a change to its wiki page and golden directory, unless a commit since the base carries the trailer `Format-unchanged: <id>/<version> <reason>` for that format, for example a speed-up that leaves the bytes the same.
+
+The pull request template (`.github/pull_request_template.md`) carries the same checklist for review.
+
+## Format registry
+
+The registry's source is `crossdb/formats.txt`, one format version per line, and `crossdb-policy` checks it. Each line has seven fields: the format ID, the version, the owning crate, the wiki page (with an optional anchor), the golden directory, the source files that define its bytes, and the format's **fuzz target** in crossdb-fuzz's registry. The fuzz target is required for every format, with no opt-out (rule 13; approved by the user on 2026-12-08 in DB 6). DB 6 (JAM-733) adds the check that each named target exists. This table shows the same lines.
+
+| Format | Crate | Specification | Golden or reference files (under `crossdb/`) | Fuzz target |
+| -- | -- | -- | -- | -- |
+| `crc32c/1` | crossdb-prims | [CRC32C](#crc32c1) | `vectors/` (shared vector file) | `hashes` |
+| `xxh64/1` | crossdb-prims | [xxHash64](#xxh641) | `vectors/` | `hashes` |
+| `xxh3-64/1` | crossdb-prims | [XXH3](#xxh3-641-and-xxh3-1281) | `vectors/` | `hashes` |
+| `xxh3-128/1` | crossdb-prims | [XXH3](#xxh3-641-and-xxh3-1281) | `vectors/` | `hashes` |
+| `siphash-c-d/1` | crossdb-prims | [SipHash](#siphash-c-d1) | `crates/crossdb-prims/testdata/siphash/` (reference files) | `hashes` |
+| `leb128/1` | crossdb-prims | [LEB128](#leb1281) | `vectors/` | `varint` |
+| `zigzag/1` | crossdb-prims | [Zigzag](#zigzag1) | `crates/crossdb-prims/golden/zigzag/v1/` | `varint` |
+| `fastlanes-pack/1` | crossdb-prims | [FastLanes bit-packing](#fastlanes-pack1) | `crates/crossdb-prims/golden/fastlanes-pack/v1/` | `bitpack` |
+| `fastlanes-transpose/1` | crossdb-prims | [FastLanes transposition](#fastlanes-transpose1) | `crates/crossdb-prims/golden/fastlanes-transpose/v1/` | `bitpack` |
+| `seq-pack/1` | crossdb-prims | [Sequential bit-packing](#seq-pack1) | `crates/crossdb-prims/golden/seq-pack/v1/` | `bitpack` |
+| `runtime-trace/1` | crossdb-rt | [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format) | `crates/crossdb-rt/golden/runtime-trace/v1/` | `runtime-trace` |
+| `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
+
+The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
+
+**Magics and page type IDs.** There are none yet: no engine file or page type exists until DB 13. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+
+### Epochs
+
+| Epoch | Writable versions | Since |
+| -- | -- | -- |
+| 1 | every format above at version 1 | DB 10 (JAM-737) |
+
+## Primitive format IDs
 
 | ID | What it is | Defined in | Checked against |
 | -- | -- | -- | -- |
@@ -100,6 +237,7 @@ Maps a signed 64-bit integer to an unsigned one so that values near zero, positi
 
 - Encode: `(n << 1) ^ (n >> 63)`, where `>> 63` is an arithmetic shift (it copies the sign bit), and the result is read as unsigned.
 - Decode: `(u >> 1) ^ (0 − (u & 1))`, read as signed.
+- Golden file (added by DB 10): `crossdb/crates/crossdb-prims/golden/zigzag/v1/zigzag.txt`, UTF-8 text with LF line endings, one line per value: `<n> <u>`, where `n` is the signed value in decimal and `u` its encoding as 16 lowercase hexadecimal digits. The values are every `n` from −64 to 64, then for k = 1 to 62 the values `2^k − 1`, `2^k`, `−2^k` and `−2^k − 1`, then `i64::MAX` and `i64::MIN`, in that order. Encoding each `n` must give `u`, and decoding each `u` must give `n`.
 - A signed integer stored as a varint is `leb128/1` of `zigzag/1`. .NET's `Write7BitEncodedInt64` does **not** apply zigzag; Crossdock code that must match CrossDB's signed varints applies it first.
 
 ## fastlanes-pack/1
@@ -118,7 +256,7 @@ A **vector** is 1024 unsigned integers of width T bits, T ∈ {8, 16, 32, 64}, e
 
 Example (the paper's Listing 2, T = 8, W = 3): there are 128 lanes, and lane `ℓ` holds values `ℓ, ℓ+128, …, ℓ+896` in 24 bits. Packed word 0 of the lane holds rows 0 and 1 and the low 2 bits of row 2. Word 1 holds the high bit of row 2, rows 3 and 4 and the low bit of row 5. Word 2 holds the remaining 2 bits of row 5 and rows 6 and 7.
 
-Golden file: `crossdb/crates/crossdb-prims/golden/fastlanes/fastlanes-pack.bin`, the authors' kernels' output for one vector per (T, W) pair, 236 vectors. The layout of the file and how it was made are in `crossdb/crates/crossdb-prims/testdata/fastlanes/README.md` and `driver.cpp`.
+Golden file: `crossdb/crates/crossdb-prims/golden/fastlanes-pack/v1/fastlanes-pack.bin`, the authors' kernels' output for one vector per (T, W) pair, 236 vectors. The layout of the file and how it was made are in `crossdb/crates/crossdb-prims/testdata/fastlanes/README.md` and `driver.cpp`.
 
 ## fastlanes-transpose/1
 
@@ -129,7 +267,7 @@ The **Unified Transposed Layout** of FastLanes (paper, §2.3 and §2.4, Figures 
 - The order is the same for every value width T. That is the "unified" property the paper describes; the golden file checks it for all four widths.
 - Untransposing is the inverse permutation: original value `perm(k)` is transposed value `k`.
 
-Golden file: `crossdb/crates/crossdb-prims/golden/fastlanes/fastlanes-transpose.txt`, the permutation computed by the authors' `transpose_i` kernels for T = 8, 16, 32 and 64.
+Golden file: `crossdb/crates/crossdb-prims/golden/fastlanes-transpose/v1/fastlanes-transpose.txt`, the permutation computed by the authors' `transpose_i` kernels for T = 8, 16, 32 and 64.
 
 ## seq-pack/1
 
@@ -141,7 +279,7 @@ Values packed one after another in a byte stream, the bit order of the bit-packe
 - Values must fit in W bits, as for `fastlanes-pack/1`.
 - Example (Parquet's own): the values 0 to 7 at W = 3 are the bytes `0x88 0xC6 0xFA`.
 
-Golden file: `crossdb/crates/crossdb-prims/golden/seq-pack/seq-pack.bin`, written by CrossDB's own code from this definition (the format is CrossDB's; the Parquet example is the external check). The file holds one run of 1000 values for each W from 0 to 64. Value `j` of run W is output `j` of SplitMix64 seeded with `W`, masked to W bits. The runs follow one another with no separators.
+Golden file: `crossdb/crates/crossdb-prims/golden/seq-pack/v1/seq-pack.bin`, written by CrossDB's own code from this definition (the format is CrossDB's; the Parquet example is the external check). The file holds one run of 1000 values for each W from 0 to 64. Value `j` of run W is output `j` of SplitMix64 seeded with `W`, masked to W bits. The runs follow one another with no separators.
 
 ## Shared vector file
 

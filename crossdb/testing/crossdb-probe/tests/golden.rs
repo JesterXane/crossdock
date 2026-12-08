@@ -12,6 +12,7 @@ use crossdb_sys::{Create, DirectFile, FileIo, OpenOptions};
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("golden")
+        .join("probe-journal")
         .join("v1")
 }
 

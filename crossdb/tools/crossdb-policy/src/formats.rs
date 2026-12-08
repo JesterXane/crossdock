@@ -1,0 +1,953 @@
+//! The format gate (rule 14; DB 10, JAM-737). Specified on the wiki page CrossDB-Storage-Format, sections "Format
+//! policy" and "Format registry".
+//!
+//! [`check`] needs only the files:
+//! - every line of `formats.txt` parses and names a workspace crate, a wiki page (and section), a golden directory
+//!   and source files that exist;
+//! - every golden directory has a `DIGESTS` file whose lines match their files' lengths and CRC-32C, and that lists
+//!   every other file in the directory;
+//! - every `golden/<id>/v<N>/` directory in the workspace is registered, and no file sits in a `golden` folder
+//!   outside a registered directory.
+//!
+//! [`check_changes`] compares with a base commit through `git`:
+//! - no committed golden file (or `DIGESTS` line) is changed or deleted; a move that keeps the bytes is allowed, and
+//!   a `DIGESTS` file may only grow at its end;
+//! - a change to a format's source files comes with a change to its wiki page and golden directory, or a commit
+//!   since the base carries `Format-unchanged: <id>/<version> <reason>`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::report::{Report, Rule};
+use crate::workspace::Workspace;
+
+/// The registry file, relative to the workspace root.
+pub const REGISTRY: &str = "formats.txt";
+/// The digest file of every golden directory.
+pub const DIGESTS: &str = "DIGESTS";
+/// The commit trailer that declares a source change leaves a format's bytes unchanged.
+pub const TRAILER: &str = "Format-unchanged:";
+
+/// One line of `formats.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub version: u32,
+    pub krate: String,
+    pub wiki_page: String,
+    pub wiki_anchor: Option<String>,
+    /// Relative to the workspace root, with `/`.
+    pub golden: String,
+    /// Relative to the workspace root, with `/`.
+    pub sources: Vec<String>,
+    /// The format's fuzz target in crossdb-fuzz's registry (rule 13). DB 6 checks that it exists.
+    pub fuzz_target: String,
+    /// 1-based line in `formats.txt`.
+    pub line: usize,
+}
+
+impl Entry {
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.id, self.version)
+    }
+}
+
+fn is_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_rel_path(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('/')
+        && !s.contains('\\')
+        && !s.contains(':')
+        && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// Parses the registry text. Problems are added to `report` against `formats.txt`.
+pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = i + 1;
+        if raw.is_empty() || raw.starts_with('#') {
+            continue;
+        }
+        let mut bad = |msg: String| report.add(Rule::Format, REGISTRY, Some(line), msg);
+        let f: Vec<&str> = raw.split(' ').collect();
+        if f.len() != 7 || f.iter().any(|x| x.is_empty()) {
+            bad(format!(
+                "expected 7 fields separated by single spaces (<id> <version> <crate> <wiki-page> <golden-dir> <sources> <fuzz-target>), found {}",
+                f.len()
+            ));
+            continue;
+        }
+        if !is_id(f[0]) {
+            bad(format!("format ID '{}' must be lowercase letters, digits and '-'", f[0]));
+            continue;
+        }
+        let version = match f[1].parse::<u32>() {
+            Ok(v) if v >= 1 && !f[1].starts_with('0') => v,
+            _ => {
+                bad(format!("version '{}' must be a decimal integer from 1", f[1]));
+                continue;
+            }
+        };
+        let (page, anchor) = match f[3].split_once('#') {
+            Some((p, a)) => (p, Some(a.to_string())),
+            None => (f[3], None),
+        };
+        let sources: Vec<String> = f[5].split(',').map(str::to_string).collect();
+        if !is_rel_path(f[4]) || sources.iter().any(|s| !is_rel_path(s)) {
+            bad("golden directory and sources must be relative paths inside the workspace, with '/'".into());
+            continue;
+        }
+        if !is_id(f[6]) {
+            bad(format!("fuzz target '{}' must be lowercase letters, digits and '-'", f[6]));
+            continue;
+        }
+        if out.iter().any(|e| e.id == f[0] && e.version == version) {
+            bad(format!("{}/{version} is registered twice", f[0]));
+            continue;
+        }
+        out.push(Entry {
+            id: f[0].to_string(),
+            version,
+            krate: f[2].to_string(),
+            wiki_page: page.to_string(),
+            wiki_anchor: anchor,
+            golden: f[4].trim_end_matches('/').to_string(),
+            sources,
+            fuzz_target: f[6].to_string(),
+            line,
+        });
+    }
+    let mut ids: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for e in &out {
+        ids.entry(&e.id).or_default().push(e.version);
+    }
+    for (id, mut versions) in ids {
+        versions.sort();
+        if versions.iter().enumerate().any(|(i, &v)| v as usize != i + 1) {
+            report.add(
+                Rule::Format,
+                REGISTRY,
+                None,
+                format!("{id}'s versions must run from 1 without gaps, found {versions:?}"),
+            );
+        }
+    }
+    out
+}
+
+/// Reads and parses `formats.txt` in `root`.
+pub fn load(root: &Path, report: &mut Report) -> Vec<Entry> {
+    match fs::read_to_string(root.join(REGISTRY)) {
+        Ok(text) => parse(&text, report),
+        Err(e) => {
+            report.add(Rule::Format, REGISTRY, None, format!("cannot read the format registry: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// The anchor GitHub gives a Markdown heading: lowercase, spaces become '-', and every character other than letters,
+/// digits, '-' and '_' is dropped.
+pub fn anchor_of(heading: &str) -> String {
+    heading
+        .trim()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn headings(markdown: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut fenced = false;
+    for line in markdown.lines() {
+        if line.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with('#') {
+            let text = line.trim_start_matches('#');
+            if text.starts_with(' ') {
+                out.insert(anchor_of(&text.replace('`', "")));
+            }
+        }
+    }
+    out
+}
+
+const P1: u64 = 0x9E37_79B1_85EB_CA87;
+const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+const P3: u64 = 0x1656_67B1_9E37_79F9;
+const P4: u64 = 0x85EB_CA77_C2B2_AE63;
+const P5: u64 = 0x27D4_EB2F_1656_67C5;
+
+fn round(acc: u64, lane: u64) -> u64 {
+    acc.wrapping_add(lane.wrapping_mul(P2))
+        .rotate_left(31)
+        .wrapping_mul(P1)
+}
+
+fn merge(acc: u64, v: u64) -> u64 {
+    (acc ^ round(0, v)).wrapping_mul(P1).wrapping_add(P4)
+}
+
+fn le64(b: &[u8]) -> u64 {
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&b[..8]);
+    u64::from_le_bytes(w)
+}
+
+/// XXH64 (`xxh64/1`), as specified in the xxHash specification v0.2.0, section "XXH64 Algorithm Description"
+/// (wiki: CrossDB-Storage-Format, "xxh64/1"). The policy tool has no dependency, so it carries its own copy; a test
+/// checks it against the shared vector file `vectors/hashes-v1.txt`. Golden files are small, so it is not tuned.
+pub fn xxh64(data: &[u8], seed: u64) -> u64 {
+    let mut rest = data;
+    let mut acc = if data.len() >= 32 {
+        let mut v = [
+            seed.wrapping_add(P1).wrapping_add(P2),
+            seed.wrapping_add(P2),
+            seed,
+            seed.wrapping_sub(P1),
+        ];
+        while rest.len() >= 32 {
+            for (i, lane) in v.iter_mut().enumerate() {
+                *lane = round(*lane, le64(&rest[i * 8..]));
+            }
+            rest = &rest[32..];
+        }
+        let mut acc = v[0]
+            .rotate_left(1)
+            .wrapping_add(v[1].rotate_left(7))
+            .wrapping_add(v[2].rotate_left(12))
+            .wrapping_add(v[3].rotate_left(18));
+        for lane in v {
+            acc = merge(acc, lane);
+        }
+        acc
+    } else {
+        seed.wrapping_add(P5)
+    };
+    acc = acc.wrapping_add(data.len() as u64);
+    while rest.len() >= 8 {
+        acc = (acc ^ round(0, le64(rest)))
+            .rotate_left(27)
+            .wrapping_mul(P1)
+            .wrapping_add(P4);
+        rest = &rest[8..];
+    }
+    if rest.len() >= 4 {
+        let lane = u64::from(u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]));
+        acc = (acc ^ lane.wrapping_mul(P1))
+            .rotate_left(23)
+            .wrapping_mul(P2)
+            .wrapping_add(P3);
+        rest = &rest[4..];
+    }
+    for &b in rest {
+        acc = (acc ^ u64::from(b).wrapping_mul(P5))
+            .rotate_left(11)
+            .wrapping_mul(P1);
+    }
+    acc ^= acc >> 33;
+    acc = acc.wrapping_mul(P2);
+    acc ^= acc >> 29;
+    acc = acc.wrapping_mul(P3);
+    acc ^ (acc >> 32)
+}
+
+/// The `DIGESTS` line for a file: `<file> len=<bytes> xxh64=<16 lowercase hex digits>`, XXH64 with seed 0 over the
+/// whole file. (A whole-file CRC-32C would not do: over a file of blocks that each end in their own CRC, it depends
+/// only on the length.)
+pub fn digest_line(name: &str, bytes: &[u8]) -> String {
+    format!("{name} len={} xxh64={:016x}", bytes.len(), xxh64(bytes, 0))
+}
+
+/// One parsed `DIGESTS` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Digest {
+    pub file: String,
+    pub len: u64,
+    /// The whole-file XXH64, on the policy's lines. `None` on a format's own digest line (for example the runtime
+    /// trace's `crc32c=` lines), which the format's tests check and the policy only reads for the file name.
+    pub xxh64: Option<u64>,
+}
+
+/// Parses a `DIGESTS` line: `<file> [<note> ...] len=<n> xxh64=<16 hex digits>` (the policy's), or a format's own
+/// `<file> [<note> ...] len=<n> <name>=<hex>`.
+pub fn parse_digest(line: &str) -> Option<Digest> {
+    let f: Vec<&str> = line.split(' ').collect();
+    if f.len() < 3 {
+        return None;
+    }
+    let len = f[f.len() - 2].strip_prefix("len=")?.parse().ok()?;
+    let (name, hex) = f[f.len() - 1].split_once('=')?;
+    let lower_hex = |h: &str| !h.is_empty() && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !lower_hex(hex) || name.is_empty() {
+        return None;
+    }
+    let xxh64 = match name {
+        "xxh64" if hex.len() == 16 => Some(u64::from_str_radix(hex, 16).ok()?),
+        "xxh64" => return None,
+        _ => None,
+    };
+    Some(Digest {
+        file: f[0].to_string(),
+        len,
+        xxh64,
+    })
+}
+
+fn files_in(dir: &Path) -> Result<Vec<(String, bool)>, std::io::Error> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        out.push((e.file_name().to_string_lossy().into_owned(), e.file_type()?.is_dir()));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Checks one golden directory's `DIGESTS`: every other file in the directory has exactly one `xxh64=` line, which
+/// matches its bytes. With `write`, appends a line for every file without one (it never changes a line); returns the
+/// number of lines written.
+pub fn check_digests(root: &Path, golden: &str, write: bool, report: &mut Report) -> usize {
+    let dir = root.join(golden);
+    let digests_rel = format!("{golden}/{DIGESTS}");
+    let files = match files_in(&dir) {
+        Ok(f) => f,
+        Err(e) => {
+            report.add(Rule::Format, golden, None, format!("golden directory cannot be read: {e}"));
+            return 0;
+        }
+    };
+    let text = fs::read_to_string(dir.join(DIGESTS)).unwrap_or_default();
+    let mut listed = BTreeSet::new();
+    for (i, line) in text.lines().enumerate() {
+        let Some(d) = parse_digest(line) else {
+            report.add(
+                Rule::Format,
+                &digests_rel,
+                Some(i + 1),
+                "expected `<file> [<note> ...] len=<bytes> xxh64=<16 lowercase hex digits>`",
+            );
+            continue;
+        };
+        let Ok(bytes) = fs::read(dir.join(&d.file)) else {
+            report.add(
+                Rule::Format,
+                &digests_rel,
+                Some(i + 1),
+                format!("{} is listed but missing: a golden file was deleted", d.file),
+            );
+            continue;
+        };
+        let Some(want) = d.xxh64 else {
+            continue;
+        };
+        if !listed.insert(d.file.clone()) {
+            report.add(Rule::Format, &digests_rel, Some(i + 1), format!("{} has two xxh64 lines", d.file));
+            continue;
+        }
+        let (got_len, got) = (bytes.len() as u64, xxh64(&bytes, 0));
+        if (got_len, got) != (d.len, want) {
+            report.add(
+                Rule::Format,
+                &digests_rel,
+                Some(i + 1),
+                format!(
+                    "{} is len={got_len} xxh64={got:016x}, DIGESTS says len={} xxh64={want:016x}: a golden file was changed",
+                    d.file, d.len
+                ),
+            );
+        }
+    }
+    let mut missing = Vec::new();
+    for (name, is_dir) in &files {
+        if name == DIGESTS {
+            continue;
+        }
+        if *is_dir {
+            report.add(Rule::Format, format!("{golden}/{name}"), None, "a golden directory holds files only");
+        } else if !listed.contains(name) {
+            missing.push(name.clone());
+        }
+    }
+    if write && !missing.is_empty() {
+        let mut new = text.clone();
+        if !new.is_empty() && !new.ends_with('\n') {
+            new.push('\n');
+        }
+        for name in &missing {
+            let bytes = fs::read(dir.join(name)).unwrap_or_default();
+            new.push_str(&digest_line(name, &bytes));
+            new.push('\n');
+        }
+        if let Err(e) = fs::write(dir.join(DIGESTS), new) {
+            report.add(Rule::Format, &digests_rel, None, format!("cannot write: {e}"));
+        }
+        return missing.len();
+    }
+    if !dir.join(DIGESTS).exists() {
+        report.add(Rule::Format, &digests_rel, None, "missing: every golden directory has a DIGESTS file");
+    }
+    for name in missing {
+        report.add(
+            Rule::Format,
+            format!("{golden}/{name}"),
+            None,
+            "has no xxh64 line in DIGESTS (run `crossdb-policy formats --write-digests` to add it)",
+        );
+    }
+    0
+}
+
+/// Every `golden` folder under the workspace members' directories, relative to the root.
+fn golden_folders(ws: &Workspace) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in &ws.members {
+        let g = m.dir.join("golden");
+        if g.is_dir() {
+            out.push(format!("{}/golden", m.rel_dir));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn walk_files(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let Ok(entries) = files_in(&root.join(rel)) else {
+        return;
+    };
+    for (name, is_dir) in entries {
+        let child = format!("{rel}/{name}");
+        if is_dir {
+            walk_files(root, &child, out);
+        } else {
+            out.push(child);
+        }
+    }
+}
+
+/// The static checks. `wiki` is the folder of the wiki pages (`docs/wiki/`). With `write_digests`, missing
+/// `DIGESTS` lines are written first.
+pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Report) -> Vec<Entry> {
+    let root = &ws.root;
+    let entries = load(root, report);
+    let crates: BTreeSet<&str> = ws.members.iter().map(|m| m.name.as_str()).collect();
+    let mut golden_dirs = BTreeSet::new();
+    for e in &entries {
+        let mut bad = |msg: String| report.add(Rule::Format, REGISTRY, Some(e.line), format!("{}: {msg}", e.name()));
+        if !crates.contains(e.krate.as_str()) {
+            bad(format!("crate '{}' is not a workspace member", e.krate));
+        }
+        match fs::read_to_string(wiki.join(format!("{}.md", e.wiki_page))) {
+            Ok(md) => {
+                if let Some(a) = &e.wiki_anchor
+                    && !headings(&md).contains(a)
+                {
+                    bad(format!("wiki page {} has no section with anchor #{a}", e.wiki_page));
+                }
+            }
+            Err(_) => bad(format!("wiki page docs/wiki/{}.md does not exist", e.wiki_page)),
+        }
+        if !root.join(&e.golden).is_dir() {
+            bad(format!("golden directory '{}' does not exist", e.golden));
+        }
+        for s in &e.sources {
+            if !root.join(s).is_file() {
+                bad(format!("source file '{s}' does not exist"));
+            }
+        }
+        golden_dirs.insert(e.golden.clone());
+    }
+    for g in &golden_dirs {
+        if root.join(g).is_dir() {
+            check_digests(root, g, write_digests, report);
+        }
+    }
+    for folder in golden_folders(ws) {
+        let mut files = Vec::new();
+        walk_files(root, &folder, &mut files);
+        for f in files {
+            let registered = golden_dirs.iter().any(|g| f.starts_with(&format!("{g}/")));
+            if !registered {
+                report.add(
+                    Rule::Format,
+                    &f,
+                    None,
+                    "golden file outside every registered golden directory: register its format in formats.txt, in golden/<id>/v<N>/",
+                );
+            }
+        }
+    }
+    entries
+}
+
+/// One changed path between the base and `HEAD`, relative to the repository root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Added(String),
+    Modified(String),
+    Deleted(String),
+    /// From, to, and whether the bytes are identical.
+    Renamed(String, String, bool),
+}
+
+/// Parses `git diff --name-status -z -M` output.
+pub fn parse_name_status(z: &str) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut it = z.split('\0').filter(|s| !s.is_empty());
+    while let Some(status) = it.next() {
+        let path = |it: &mut dyn Iterator<Item = &str>| it.next().unwrap_or_default().to_string();
+        match status.as_bytes().first() {
+            Some(b'A') | Some(b'C') => {
+                if status.starts_with('C') {
+                    path(&mut it);
+                }
+                out.push(Change::Added(path(&mut it)));
+            }
+            Some(b'D') => out.push(Change::Deleted(path(&mut it))),
+            Some(b'R') => {
+                let from = path(&mut it);
+                let to = path(&mut it);
+                out.push(Change::Renamed(from, to, status == "R100"));
+            }
+            _ => out.push(Change::Modified(path(&mut it))),
+        }
+    }
+    out
+}
+
+/// What the change check needs from git; a trait so the tests can supply it.
+pub trait History {
+    /// The changes from `base` to `HEAD`.
+    fn changes(&self, base: &str) -> Result<Vec<Change>, String>;
+    /// A file's bytes at `base`, by repository-relative path.
+    fn file_at(&self, base: &str, path: &str) -> Option<Vec<u8>>;
+    /// The full messages of the commits in `base..HEAD`.
+    fn messages(&self, base: &str) -> Result<String, String>;
+    /// A file's bytes in the working tree, by repository-relative path.
+    fn current(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+/// [`History`] through the `git` command, run in the repository at `repo`.
+pub struct Git {
+    pub repo: PathBuf,
+}
+
+impl Git {
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
+}
+
+impl History for Git {
+    fn changes(&self, base: &str) -> Result<Vec<Change>, String> {
+        let out = self.run(&["diff", "--name-status", "-z", "-M", base, "HEAD", "--"])?;
+        Ok(parse_name_status(&String::from_utf8_lossy(&out)))
+    }
+    fn file_at(&self, base: &str, path: &str) -> Option<Vec<u8>> {
+        self.run(&["show", &format!("{base}:{path}")]).ok()
+    }
+    fn messages(&self, base: &str) -> Result<String, String> {
+        let out = self.run(&["log", "--format=%B%x00", &format!("{base}..HEAD")])?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+    fn current(&self, path: &str) -> Option<Vec<u8>> {
+        fs::read(self.repo.join(path)).ok()
+    }
+}
+
+/// The `Format-unchanged` trailers in commit messages: the `<id>/<version>` each one names.
+pub fn trailers(messages: &str) -> BTreeSet<String> {
+    messages
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(TRAILER))
+        .filter_map(|rest| {
+            let mut parts = rest.split_whitespace();
+            let name = parts.next()?;
+            // A reason is required.
+            parts.next()?;
+            Some(name.to_string())
+        })
+        .collect()
+}
+
+/// Whether `to` is a `DIGESTS` file whose bytes at `base` (as `from`) are a prefix of its bytes now: lines were
+/// only appended.
+fn digests_grew(history: &dyn History, base: &str, from: &str, to: &str) -> bool {
+    to.ends_with(&format!("/{DIGESTS}"))
+        && history
+            .file_at(base, from)
+            .zip(history.current(to))
+            .is_some_and(|(old, new)| new.len() > old.len() && new.starts_with(&old))
+}
+
+/// The checks against a base commit. `prefix` is the workspace's path in the repository (for example `crossdb/`),
+/// `wiki_prefix` the wiki folder's (`docs/wiki/`).
+pub fn check_changes(
+    entries: &[Entry],
+    history: &dyn History,
+    base: &str,
+    prefix: &str,
+    wiki_prefix: &str,
+    report: &mut Report,
+) {
+    let changes = match history.changes(base) {
+        Ok(c) => c,
+        Err(e) => {
+            report.add(Rule::Format, REGISTRY, None, format!("cannot compare with {base}: {e}"));
+            return;
+        }
+    };
+    let rel = |p: &str| p.strip_prefix(prefix).map(str::to_string);
+    let golden_dirs: Vec<String> = entries.iter().map(|e| format!("{}{}/", prefix, e.golden)).collect();
+    let is_golden = |p: &str| {
+        golden_dirs.iter().any(|g| p.starts_with(g.as_str()))
+            || (p.starts_with(prefix) && p.split('/').any(|c| c == "golden"))
+    };
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    for c in &changes {
+        match c {
+            Change::Added(p) => {
+                touched.insert(p.clone());
+            }
+            Change::Modified(p) => {
+                touched.insert(p.clone());
+                if is_golden(p) {
+                    if !digests_grew(history, base, p, p) {
+                        report.add(
+                            Rule::Format,
+                            rel(p).unwrap_or(p.clone()),
+                            None,
+                            format!("a committed golden file was changed since {base}; golden files are frozen (add a new version instead)"),
+                        );
+                    }
+                }
+            }
+            Change::Deleted(p) => {
+                touched.insert(p.clone());
+                if is_golden(p) {
+                    report.add(
+                        Rule::Format,
+                        rel(p).unwrap_or(p.clone()),
+                        None,
+                        format!("a committed golden file was deleted since {base}; golden files are frozen"),
+                    );
+                }
+            }
+            Change::Renamed(from, to, same) => {
+                touched.insert(from.clone());
+                touched.insert(to.clone());
+                if is_golden(from) && !same && !digests_grew(history, base, from, to) {
+                    report.add(
+                        Rule::Format,
+                        rel(to).unwrap_or(to.clone()),
+                        None,
+                        format!("a committed golden file ({from}) was moved with its bytes changed; golden files are frozen"),
+                    );
+                }
+            }
+        }
+    }
+    let declared = match history.messages(base) {
+        Ok(m) => trailers(&m),
+        Err(e) => {
+            report.add(Rule::Format, REGISTRY, None, format!("cannot read the commit messages since {base}: {e}"));
+            BTreeSet::new()
+        }
+    };
+    for e in entries {
+        let changed_sources: Vec<&String> = e
+            .sources
+            .iter()
+            .filter(|s| touched.contains(&format!("{prefix}{s}")))
+            .collect();
+        if changed_sources.is_empty() || declared.contains(&e.name()) {
+            continue;
+        }
+        let wiki = touched.contains(&format!("{wiki_prefix}{}.md", e.wiki_page));
+        let golden_dir = format!("{prefix}{}/", e.golden);
+        let golden = touched.iter().any(|p| p.starts_with(&golden_dir));
+        if !(wiki && golden) {
+            let missing = match (wiki, golden) {
+                (false, false) => "its wiki page and golden directory",
+                (false, true) => "its wiki page",
+                _ => "its golden directory",
+            };
+            report.add(
+                Rule::Format,
+                changed_sources[0].as_str(),
+                None,
+                format!(
+                    "{} source changed without {missing}. If the bytes are unchanged, add the commit trailer `{TRAILER} {} <reason>`",
+                    e.name(),
+                    e.name()
+                ),
+            );
+        }
+    }
+}
+
+/// Runs the static checks and, with `base`, the change checks. `root` is the workspace root; the repository root is
+/// its parent.
+pub fn run(root: &Path, base: Option<&str>, write_digests: bool) -> Report {
+    let mut report = Report::default();
+    let Some(ws) = crate::workspace::load(root, &mut report) else {
+        return report;
+    };
+    report.crates = ws.members.len();
+    let repo = crate::workspace::normalize(&root.join(".."));
+    let entries = check(&ws, &repo.join("docs").join("wiki"), write_digests, &mut report);
+    report.formats = entries.len();
+    if let Some(base) = base {
+        let git = Git { repo: repo.clone() };
+        let prefix = format!("{}/", crate::workspace::relative(&repo, &ws.root));
+        check_changes(&entries, &git, base, &prefix, "docs/wiki/", &mut report);
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = "seq-pack 1 crossdb-prims CrossDB-Storage-Format#seq-pack1 crates/p/golden/seq-pack/v1 crates/p/src/seq.rs bitpack";
+
+    #[test]
+    fn parses_lines_and_rejects_bad_ones() {
+        let mut r = Report::default();
+        let e = parse(&format!("# c\n\n{LINE}\n"), &mut r);
+        assert!(r.is_clean(), "{:?}", r.findings);
+        assert_eq!(e[0].name(), "seq-pack/1");
+        assert_eq!(e[0].wiki_anchor.as_deref(), Some("seq-pack1"));
+        assert_eq!(e[0].fuzz_target, "bitpack");
+        assert_eq!(e[0].line, 3);
+
+        for bad in [
+            "seq-pack 1 crossdb-prims W g s",
+            "Seq 1 c W g s f",
+            "seq 0 c W g s f",
+            "seq 01 c W g s f",
+            "seq 1 c W ../g s f",
+            "seq 1 c W g C:\\s f",
+            "seq 1 c W g s F!",
+            "seq 1 c W g s  f",
+        ] {
+            let mut r = Report::default();
+            assert!(parse(bad, &mut r).is_empty(), "{bad}");
+            assert_eq!(r.findings.len(), 1, "{bad}");
+        }
+        let mut r = Report::default();
+        parse("a 1 c W g s f\na 1 c W g s f\nb 2 c W g s f", &mut r);
+        assert_eq!(r.findings.len(), 2, "{:?}", r.findings);
+    }
+
+    #[test]
+    fn anchors_follow_github() {
+        assert_eq!(anchor_of("xxh3-64/1 and xxh3-128/1"), "xxh3-641-and-xxh3-1281");
+        assert_eq!(anchor_of("crc32c/1"), "crc32c1");
+        assert_eq!(anchor_of("Compatibility: write epochs and finalize"), "compatibility-write-epochs-and-finalize");
+        let h = headings("# A\n```\n# not\n```\n## `seq-pack/1`\n#no");
+        assert_eq!(h, BTreeSet::from(["a".to_string(), "seq-pack1".to_string()]));
+    }
+
+    fn splitmix_bytes(n: usize) -> Vec<u8> {
+        let mut state = n as u64;
+        let mut out = Vec::new();
+        while out.len() < n {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            out.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+        }
+        out.truncate(n);
+        out
+    }
+
+    #[test]
+    fn xxh64_matches_the_shared_vector_file() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/hashes-v1.txt");
+        let text = fs::read_to_string(path).unwrap();
+        let mut checked = 0;
+        for line in text.lines().filter(|l| l.starts_with("xxh64 ")) {
+            let f: Vec<&str> = line.split(' ').collect();
+            let seed = u64::from_str_radix(f[1], 16).unwrap();
+            let n: usize = f[2].strip_prefix("sm:").unwrap().parse().unwrap();
+            let want = u64::from_str_radix(f[3], 16).unwrap();
+            assert_eq!(xxh64(&splitmix_bytes(n), seed), want, "{line}");
+            checked += 1;
+        }
+        assert!(checked > 1000, "{checked} vectors");
+    }
+
+    #[test]
+    fn digest_lines_parse() {
+        assert_eq!(digest_line("x", b""), "x len=0 xxh64=ef46db3751d8e999");
+        let d = parse_digest("a.bin len=9 xxh64=00000000000000ff").unwrap();
+        assert_eq!((d.file.as_str(), d.len, d.xxh64), ("a.bin", 9, Some(255)));
+        let d = parse_digest("a.bin trace v1 len=9 crc32c=e3069283").unwrap();
+        assert_eq!((d.len, d.xxh64), (9, None), "a format's own digest line is read for its file only");
+        assert_eq!(parse_digest("a.bin len=9 xxh64=FF"), None);
+        assert_eq!(parse_digest("a.bin len=9 xxh64=ff"), None);
+        assert_eq!(parse_digest("a.bin 9 e3069283"), None);
+    }
+
+    #[test]
+    fn digests_are_checked_and_only_ever_appended() {
+        let s = crate::scratch::Scratch::empty("formats-digests").unwrap();
+        s.write("g/a.bin", "hello");
+        s.write("g/b.bin", "world");
+        let mut r = Report::default();
+        check_digests(&s.root, "g", false, &mut r);
+        assert_eq!(r.findings.len(), 3, "{:?}", r.findings); // no DIGESTS, two unlisted files
+        s.write("g/DIGESTS", "a.bin note len=5 crc32c=00000000\n");
+        let mut r = Report::default();
+        check_digests(&s.root, "g", false, &mut r);
+        assert_eq!(r.findings.len(), 2, "a format's own line doesn't count: {:?}", r.findings);
+        s.remove("g/DIGESTS");
+
+        let mut r = Report::default();
+        assert_eq!(check_digests(&s.root, "g", true, &mut r), 2);
+        assert!(r.is_clean());
+        assert_eq!(s.read("g/DIGESTS"), format!("{}\n{}\n", digest_line("a.bin", b"hello"), digest_line("b.bin", b"world")));
+
+        s.write("g/a.bin", "HELLO");
+        s.remove("g/b.bin");
+        s.write("g/c.bin", "new");
+        let mut r = Report::default();
+        assert_eq!(check_digests(&s.root, "g", true, &mut r), 1);
+        let msgs: Vec<String> = r.findings.iter().map(|f| f.message.clone()).collect();
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(msgs[0].contains("a golden file was changed"), "{msgs:?}");
+        assert!(msgs[1].contains("deleted"), "{msgs:?}");
+        assert!(s.read("g/DIGESTS").starts_with(&digest_line("a.bin", b"hello")), "existing lines are never rewritten");
+    }
+
+    #[test]
+    fn name_status_and_trailers_parse() {
+        let z = "M\0crossdb/a\0D\0crossdb/b\0R100\0x/old\0x/new\0R087\0y/old\0y/new\0A\0z\0";
+        assert_eq!(
+            parse_name_status(z),
+            vec![
+                Change::Modified("crossdb/a".into()),
+                Change::Deleted("crossdb/b".into()),
+                Change::Renamed("x/old".into(), "x/new".into(), true),
+                Change::Renamed("y/old".into(), "y/new".into(), false),
+                Change::Added("z".into()),
+            ]
+        );
+        let t = trailers("JAM-1: x\n\nFormat-unchanged: crc32c/1 speed-up only\n\0Format-unchanged: seq-pack/1\n");
+        assert_eq!(t, BTreeSet::from(["crc32c/1".to_string()]), "a trailer needs a reason");
+    }
+
+    struct Fake {
+        changes: Vec<Change>,
+        messages: String,
+        old: Option<Vec<u8>>,
+        new: Option<Vec<u8>>,
+    }
+    impl History for Fake {
+        fn changes(&self, _: &str) -> Result<Vec<Change>, String> {
+            Ok(self.changes.clone())
+        }
+        fn file_at(&self, _: &str, _: &str) -> Option<Vec<u8>> {
+            self.old.clone()
+        }
+        fn messages(&self, _: &str) -> Result<String, String> {
+            Ok(self.messages.clone())
+        }
+        fn current(&self, _: &str) -> Option<Vec<u8>> {
+            self.new.clone()
+        }
+    }
+
+    fn entries() -> Vec<Entry> {
+        let mut r = Report::default();
+        parse(LINE, &mut r)
+    }
+
+    fn run_fake(changes: Vec<Change>, messages: &str) -> Vec<String> {
+        run_fake_files(changes, messages, None, None)
+    }
+
+    fn run_fake_files(changes: Vec<Change>, messages: &str, old: Option<&str>, new: Option<&str>) -> Vec<String> {
+        let mut r = Report::default();
+        let fake = Fake {
+            changes,
+            messages: messages.into(),
+            old: old.map(|s| s.as_bytes().to_vec()),
+            new: new.map(|s| s.as_bytes().to_vec()),
+        };
+        check_changes(&entries(), &fake, "base", "crossdb/", "docs/wiki/", &mut r);
+        r.findings.iter().map(|f| format!("{}: {}", f.file, f.message)).collect()
+    }
+
+    #[test]
+    fn frozen_golden_files_and_moves() {
+        let g = "crossdb/crates/p/golden/seq-pack/v1/seq.bin".to_string();
+        assert!(run_fake(vec![Change::Modified(g.clone())], "")[0].contains("was changed"));
+        assert!(run_fake(vec![Change::Deleted(g.clone())], "")[0].contains("was deleted"));
+        assert!(run_fake(vec![Change::Deleted("crossdb/crates/q/golden/old/v1/x".into())], "")[0].contains("deleted"));
+        assert!(run_fake(vec![Change::Renamed("crossdb/crates/p/golden/seq.bin".into(), g.clone(), true)], "").is_empty());
+        assert!(run_fake(vec![Change::Renamed("crossdb/crates/p/golden/seq.bin".into(), g.clone(), false)], "")[0].contains("bytes changed"));
+        assert!(run_fake(vec![Change::Added(g)], "").is_empty());
+        let d = "crossdb/crates/p/golden/seq-pack/v1/DIGESTS".to_string();
+        let moved = || vec![Change::Renamed("crossdb/crates/p/golden/x/DIGESTS".into(), d.clone(), false)];
+        assert!(run_fake_files(moved(), "", Some("a
+"), Some("a
+b
+")).is_empty(), "appended");
+        assert_eq!(run_fake_files(moved(), "", Some("a
+"), Some("c
+b
+")).len(), 1, "rewritten");
+        assert!(run_fake_files(vec![Change::Modified(d.clone())], "", Some("a
+"), Some("a
+b
+")).is_empty());
+        assert_eq!(run_fake_files(vec![Change::Modified(d)], "", Some("a
+b
+"), Some("a
+")).len(), 1, "shrunk");
+        assert!(run_fake(vec![Change::Modified("crossdb/crates/p/src/other.rs".into())], "").is_empty());
+    }
+
+    #[test]
+    fn source_changes_need_wiki_and_golden_or_a_trailer() {
+        let src = Change::Modified("crossdb/crates/p/src/seq.rs".into());
+        let wiki = Change::Modified("docs/wiki/CrossDB-Storage-Format.md".into());
+        let golden = Change::Added("crossdb/crates/p/golden/seq-pack/v1/more.bin".into());
+        let f = run_fake(vec![src.clone()], "");
+        assert_eq!(f.len(), 1);
+        assert!(f[0].contains("seq-pack/1 source changed without its wiki page and golden directory"), "{f:?}");
+        assert!(run_fake(vec![src.clone(), wiki.clone()], "")[0].contains("without its golden directory"));
+        assert!(run_fake(vec![src.clone(), golden.clone()], "")[0].contains("without its wiki page"));
+        assert!(run_fake(vec![src.clone(), wiki, golden], "").is_empty());
+        assert!(run_fake(vec![src.clone()], "x\n\nFormat-unchanged: seq-pack/1 doc comment only\n").is_empty());
+        assert_eq!(run_fake(vec![src], "Format-unchanged: crc32c/1 other format\n").len(), 1);
+    }
+}
