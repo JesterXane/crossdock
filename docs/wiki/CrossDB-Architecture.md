@@ -1,8 +1,8 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-07, during JAM-730 (DB 3)._
+_Last updated: 2026-12-08, during JAM-731 (DB 4)._
 
-CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait. This page describes that as built, and marks everything else as planned.
+CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation. This page describes that as built, and marks everything else as planned.
 
 For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and test it, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -19,7 +19,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/crates/` | The 31 engine crates. |
 | `crossdb/testing/` | The 6 test crates. |
 | `crossdb/tools/` | CI tools that never ship: `crossdb-policy` and `crossdb-testreport`. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2) and `crossdb-runtime-demo` (DB 3). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3) and `crossdb-prims-demo` (DB 4). |
 
 ## Layers
 
@@ -34,7 +34,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
-| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (CRC32C built in DB 2; the rest DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
+| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access` | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
@@ -44,7 +44,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport` | built (DB 1) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo` | built (DB 1, DB 2) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo` | built (DB 1 to DB 4) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -193,6 +193,42 @@ Per core: queue depth, tasks spawned and completed, polls, poll time, operations
 
 `crossdb/testing/crossdb-bench` measures 4 KiB direct random reads with one pinned core and 32 reads in flight, then runs fio with the same job (`randread`, `direct=1`, `iodepth=32`, `numjobs=1`, a 1 GiB file, 30 s after a 5 s ramp; engine `io_uring` on Linux, `windowsaio` on Windows) on the same runner. CrossDB must reach at least 80% of fio's IOPS. fio is a test-only reference tool (CLAUDE.md rule 12).
 
+## The primitives (DB 4)
+
+`crossdb/crates/crossdb-prims` holds the building blocks every later crate uses. Each byte format they define (checksums, hashes, varints, bit-packing layouts) has a format ID and is specified on [CrossDB Storage Format](CrossDB-Storage-Format) (rule 14). The code is walked through in the [Code Guide](CrossDB-Code-Guide#db-4-primitives-hashing-simd-varints-memory-reclamation).
+
+| Module | What it is | Tested against |
+| -- | -- | -- |
+| `crc32c` | CRC-32C (`crc32c/1`). Hardware paths, fastest first: 256-bit carry-less folding (VPCLMULQDQ) fused with three `crc32` instruction chains; the same with 128-bit folding (PCLMULQDQ); three `crc32` chains joined by a carry-less multiply; one chain; the ARMv8 CRC32C instructions; a slicing-by-8 table | RFC 3720 appendix B.4 vectors; Crossdock.Messaging's CRC32C (shared vector file); every path against the software path at every length to 20,000 bytes |
+| `xxhash` | XXH64 (`xxh64/1`), XXH3-64 and XXH3-128 (`xxh3-64/1`, `xxh3-128/1`), seeded, one-shot and streaming. The long-input loop runs on AVX2 or SSE2 vectors | .NET `System.IO.Hashing` (`XxHash64`, `XxHash3`, `XxHash128`) on the shared vector file |
+| `siphash` | SipHash-c-d (`siphash-c-d/1`), 64- and 128-bit output; CrossDB uses SipHash-1-3 for hash tables keyed by user data; `RandomSipState` keys it from the OS random source | the authors' published SipHash-2-4 vectors; SipHash-1-3 output of the authors' reference C code |
+| `varint` | LEB128 (`leb128/1`) and zigzag (`zigzag/1`), canonical encodings only; one-value and batch encode and decode | .NET `BinaryWriter.Write7BitEncodedInt64` (shared vector file); a byte-at-a-time reference on random and corrupted inputs |
+| `bitpack` | The FastLanes 1024-value interleaved layout (`fastlanes-pack/1`) and its transpose (`fastlanes-transpose/1`), and the sequential Parquet-order layout (`seq-pack/1`); one branch-free kernel per bit width | golden files from the FastLanes authors' kernels; round trips at every width |
+| `simd` | Compare (six operators and BETWEEN, against a constant or a column, IEEE or total float order) to bitmasks; bitmask to selection vector; filters that chain on selection vectors; gather (checked and unchecked); prefix sums. Element types: 8- to 64-bit integers, `f32`, `f64` | every tier against the scalar tier: a sample in every test run, 10^8 inputs per kernel, type and tier in CI |
+| `bitset` | Fixed-length bitset in `u64` words (the bitmask layout of `simd`); `RankSelect`, a rank9 index (Vigna, 2008) with select hints | scanning rank and select |
+| `arena` | A bump arena in growing chunks; values with destructors are dropped at reset or drop; reset keeps the chunks | Miri; drop-order and alignment tests |
+| `epoch` | Epoch-based reclamation (Fraser, 2004): pinned guards, retired objects freed two epochs later | Miri; a pinned reader blocking reclamation; concurrent readers and writers never reading freed memory |
+
+### SIMD tiers and measured dispatch
+
+CrossDB requires only plain x86-64 (or aarch64). SSE4.2, AVX2 and AVX-512 are detected at run time on x86-64 ([is_x86_feature_detected](https://doc.rust-lang.org/std/arch/macro.is_x86_feature_detected.html)); NEON is part of aarch64 and always used. Every kernel has a scalar tier, which runs anywhere, runs under Miri, and is the reference the other tiers are tested against. Kernels use stable `std::arch` intrinsics; `std::simd` is nightly-only and not used.
+
+The widest tier is not always the fastest, so each kernel family runs on the tier **measured** fastest on the machine (`crates/crossdb-prims/src/simd/calibrate.rs`). On first use, every available tier of every family runs a small L1-resident workload in interleaved rounds, and the tier with the lowest time wins (about 5 ms, once per process). Results never depend on the tier, so the choice changes only speed.
+
+CrossDB ships one build for the baseline CPU, so only code inside a function compiled with `#[target_feature]` uses the faster instructions. Every hot loop therefore runs in such a function, chosen at run time: the SIMD kernels per tier, the CRC32C helpers, the gather's row-number check (AVX2 or SSE4.1), rank and select (POPCNT, BMI1, BMI2) and the varint batch functions (AVX2). Benchmarks against rivals use this same build ([CrossDB Code Guide](CrossDB-Code-Guide#full-speed-in-the-shipped-build)).
+
+### Observability (rule 8)
+
+`crossdb_prims::simd::dispatch_report()` lists the CPU features found and missing, the tiers available and the path each primitive uses. The runtime emits it at start as the typed `prims.dispatch` event, after `runtime.probe` (`crates/crossdb-rt/src/real.rs`), for example:
+
+```
+event=prims.dispatch arch=x86_64 features=sse4.2,popcnt,avx2,bmi1,bmi2 missing=avx512f,avx512bw,avx512vl tiers=scalar,sse4.2,avx2 kernels=crc32c:sse4.2+vpclmulqdq,xxh3_long:avx2,compare:avx2,...
+```
+
+### Benchmarks (rule 17)
+
+`crossdb-bench prims` measures every hot path against its hardware limit (L1 to DRAM read bandwidth, the `crc32` instruction's throughput, a cross-core ping-pong). `benchmarks/crossdb-rivals` (outside the workspace, test-only, never shipped) runs the same cases against the approved rivals in one process, after checking that every rival returns the same output. The results and gaps are in the JAM-731 proof of done.
+
 ## CI
 
 ```
@@ -201,7 +237,8 @@ ci.yml
     CrossDB (ubuntu-latest)     ┐  each: install pinned toolchain -> policy gates (rustc only)
     CrossDB (ubuntu-24.04-arm)  │        -> build --locked --all-features -> clippy (with and without
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
-                                            loopback) -> tests + run summary -> demo against the share
+                                            loopback) -> tests + run summary -> SIMD differential tests
+                                            (10^8 inputs) -> primitives demo -> demo against the share
                                             -> install fio -> random-read gate (80% of fio) -> runtime demo
                                             -> deterministic traces of the golden workloads (uploaded)
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
@@ -218,11 +255,12 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **Test results and durations (rule 8).** `crossdb-testreport` runs `cargo test --workspace --locked`, streams the output, and writes a table per test binary (passed, failed, ignored, time) and the failed test names to the run summary. The full log is uploaded as the `crossdb-test-log-<os>` artifact. Stable Rust's test runner prints text only: its JSON output and `--report-time` need `-Z unstable-options` ([libtest](https://doc.rust-lang.org/rustc/tests/index.html)), so the tool reads the text.
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
-- **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2. It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
+- **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2, and `crossdb-prims-demo` since DB 4 (it retires raw pointers as a lock-free structure does). It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
 - **The random-read gate (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. `crossdb-bench gate` then runs fio and CrossDB back to back on the same file and writes both figures and the ratio to the run summary; the step fails below 80%.
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
+- **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: the rest of the primitives (DB 4), storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); the engine's own storage formats follow from DB 10.
+Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); the engine's own storage formats follow from DB 10.

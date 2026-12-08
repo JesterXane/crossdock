@@ -1,9 +1,28 @@
 //! CrossDB platform: primitives, hashing, SIMD, varints and memory reclamation.
 //!
-//! Layer: platform. Built so far: [`crc32c`] (DB 2, JAM-729); [`rng`], the seeded generators of the deterministic
-//! runtime, and [`spsc`], the cross-core message ring (DB 3, JAM-730). Varints, SIMD helpers and memory reclamation
-//! are planned for DB 4.
+//! Layer: platform. Built so far:
+//!
+//! - DB 2 (JAM-729): [`crc32c`], first version;
+//! - DB 3 (JAM-730): [`rng`], the seeded generators of the deterministic runtime, and [`spsc`], the cross-core
+//!   message ring;
+//! - DB 4 (JAM-731): [`crc32c`] fused with carry-less folding, [`xxhash`] (XXH64, XXH3-64, XXH3-128), [`siphash`]
+//!   (SipHash-c-d), [`varint`] (LEB128 and zigzag), [`bitpack`] (the FastLanes and sequential layouts), [`simd`]
+//!   (compare, BETWEEN, selection vectors, filters, gather, prefix sums, with measured per-kernel dispatch),
+//!   [`bitset`] (with a rank9 rank/select index), [`arena`] (a bump arena) and [`epoch`] (epoch-based memory
+//!   reclamation).
+//!
+//! The formats these define are on the wiki page CrossDB-Storage-Format (rule 14).
 
+pub mod arena;
+pub mod bitpack;
+pub mod bitset;
 pub mod crc32c;
+pub mod epoch;
 pub mod rng;
+pub mod simd;
+pub mod siphash;
 pub mod spsc;
+pub mod varint;
+#[cfg(test)]
+mod vectors;
+pub mod xxhash;

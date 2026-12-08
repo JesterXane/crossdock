@@ -130,6 +130,7 @@ fn events_report_the_probe_and_the_choice() {
     assert!(names.contains(&"runtime.reactor"), "{names:?}");
     #[cfg(any(target_os = "linux", windows))]
     assert_eq!(names[0], "runtime.probe");
+    assert!(names.contains(&"prims.dispatch"), "{names:?}");
     let line = sink
         .events()
         .into_iter()
@@ -146,11 +147,12 @@ fn events_report_the_probe_and_the_choice() {
     RealRuntime::block_on(cfg, |_| async {}).unwrap();
     assert_eq!(
         sink.names(),
-        ["runtime.reactor"],
-        "a forced fallback probes nothing"
+        ["prims.dispatch", "runtime.reactor"],
+        "a forced fallback probes no I/O interface; the SIMD dispatch is still reported"
     );
     let probe_sink = RecordingSink::new();
     let (kind, _) = RealRuntime::probe(&probe_sink);
+    assert!(probe_sink.names().contains(&"prims.dispatch"));
     assert_ne!(kind, ReactorKind::Simulated);
 }
 

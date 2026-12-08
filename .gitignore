@@ -439,3 +439,8 @@ data/messaging/
 
 # CrossDB build output (crossdb/ Cargo workspace)
 crossdb/target/
+
+# JAM-731: rival sources for the rule 17 benchmarks, fetched by benchmarks/crossdb-rivals/fetch.sh, never committed
+benchmarks/crossdb-rivals/vendor/
+benchmarks/crossdb-rivals/target/
+benchmarks/crossdb-rivals/build/

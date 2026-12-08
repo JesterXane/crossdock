@@ -1,0 +1,20 @@
+# The DB 4 (JAM-731) rival harness: runs CrossDB's primitives and their rivals in one process, on the same inputs,
+# interleaved, with crossdb-bench's method (CLAUDE.md rule 17). Outside the std-only crossdb workspace on purpose:
+# it links C/C++ rivals (build.sh) and depends on crates.io rivals. Test-only, never shipped (rule 12).
+[package]
+name = "crossdb-rivals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so cargo never treats it as part of another.
+[workspace]
+
+[dependencies]
+bumpalo = "3.20.4"
+crossbeam-epoch = "0.9.21"
+crossdb-bench = { path = "../../crossdb/testing/crossdb-bench" }
+crossdb-prims = { path = "../../crossdb/crates/crossdb-prims" }
+crossdb-sys = { path = "../../crossdb/crates/crossdb-sys" }
+seize = "0.5.1"
+varint-simd = "0.4.1"
