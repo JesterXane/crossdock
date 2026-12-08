@@ -20,7 +20,7 @@ CrossDB is Crossdock's own multi-model database engine, written in Rust with the
 - `crossdb/crates/crossdb-*`: engine crates. Each declares its layer in `[package.metadata.crossdb] layer` (platform < storage < transactions < catalog < query < autonomy < distribution < interfaces) and depends only on its own or lower layers.
 - `crossdb/testing/`: test crates (simulation, fuzzing, Jepsen, certification, benchmarks). They may depend on any engine layer.
 - `crossdb/tools/`: CI tools that never ship.
-  - `crossdb-policy`: the std-only, crate-layering and `unsafe` gates; the counterpart of `ModuleBoundaryTests`.
+  - `crossdb-policy`: the std-only, crate-layering and `unsafe` gates, the counterpart of `ModuleBoundaryTests`; and the format gate (`formats`, rule 14, DB 10).
   - `crossdb-testreport`: test results and durations for the run summary.
 - `crossdb/demos/`: demo programs for visual demos, for example `crossdb-gates-demo`.
 - CI:
@@ -33,6 +33,7 @@ Run from `crossdb/`. Warnings are errors through `crossdb/.cargo/config.toml`. T
 
 ```
 cargo run -p crossdb-policy -- check
+cargo run -p crossdb-policy -- formats --base origin/main
 cargo build --workspace --all-targets --all-features --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings   # without fault injection
@@ -52,8 +53,9 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
     - fuzzing of every new format.
 
     A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
-14. **Formats are forever.** [process] Every CrossDB on-disk and wire format:
-    - is specified on the wiki (a `<Name>-Format` page) before it is written;
+14. **Formats are forever.** [CI: `crossdb-policy formats`, `crossdb-golden`; process] Every CrossDB on-disk and wire format:
+    - is specified on the wiki (a `<Name>-Format` page, or its section of CrossDB-Storage-Format) before it is written;
+    - is registered in `crossdb/formats.txt` and follows the format policy on the wiki page CrossDB-Storage-Format;
     - is versioned;
     - is covered by golden files that every later version must read.
 15. **`unsafe` is justified.** [CI: `crossdb-policy`] Every Rust `unsafe` block has a `SAFETY:` comment and is covered by tests, and by Miri where possible.
