@@ -9,6 +9,10 @@ crossdb/**/golden/** binary
 # of one file on purpose.
 arch/**/golden/** binary
 
+# Fuzz corpus and regression inputs (DB 6) are exact bytes named by their hash: never convert line endings.
+crossdb/testing/crossdb-fuzz/corpus/** binary
+crossdb/testing/crossdb-fuzz/regressions/** binary
+
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
 crossdb/**/testdata/** text eol=lf

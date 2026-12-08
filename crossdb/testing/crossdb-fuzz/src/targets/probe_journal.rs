@@ -32,9 +32,9 @@ pub const TARGET: Target = Target {
 
 /// The golden files of version 1 (rule 14), used as seeds.
 pub const GOLDEN: [&[u8]; 3] = [
-    include_bytes!("../../../crossdb-probe/golden/v1/empty.journal"),
-    include_bytes!("../../../crossdb-probe/golden/v1/three-records.journal"),
-    include_bytes!("../../../crossdb-probe/golden/v1/torn-tail.journal"),
+    include_bytes!("../../../crossdb-probe/golden/probe-journal/v1/empty.journal"),
+    include_bytes!("../../../crossdb-probe/golden/probe-journal/v1/three-records.journal"),
+    include_bytes!("../../../crossdb-probe/golden/probe-journal/v1/torn-tail.journal"),
 ];
 
 fn seeds() -> Vec<Vec<u8>> {

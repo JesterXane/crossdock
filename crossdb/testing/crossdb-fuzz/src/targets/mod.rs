@@ -86,6 +86,14 @@ mod tests {
             let regressions = files(&regressions_root().join(t.name));
             for f in corpus.iter().chain(&regressions) {
                 let data = std::fs::read(f).unwrap();
+                let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name != corpus::file_name(corpus::input_hash(&data)) {
+                    failures.push(format!(
+                        "{}: {} is not named by its hash",
+                        t.name,
+                        f.display()
+                    ));
+                }
                 let run = t.run;
                 // The planted bug is never fixed, so its regressions are expected to crash.
                 let crashed = quietly(|| run(&data)).is_err();

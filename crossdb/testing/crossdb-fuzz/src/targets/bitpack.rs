@@ -164,7 +164,7 @@ mod tests {
     fn the_seeds_run_and_match_the_golden_file() {
         let golden = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/crossdb-prims/golden/seq-pack/seq-pack.bin"
+            "/../../crates/crossdb-prims/golden/seq-pack/v1/seq-pack.bin"
         ))
         .unwrap();
         assert_eq!(seq_golden_offset(65), golden.len());

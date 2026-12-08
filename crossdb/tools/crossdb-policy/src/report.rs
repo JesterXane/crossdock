@@ -15,6 +15,8 @@ pub enum Rule {
     Safety,
     /// Rule 14: the format registry, golden files and format-change checklist.
     Format,
+    /// Rule 13: every registered format names a fuzz target that exists (DB 6).
+    Fuzz,
 }
 
 impl Rule {
@@ -25,6 +27,7 @@ impl Rule {
             Rule::Layering => "layering",
             Rule::Safety => "unsafe",
             Rule::Format => "format",
+            Rule::Fuzz => "fuzz",
         }
     }
 
@@ -35,6 +38,7 @@ impl Rule {
             Rule::Layering => "CrossDB crate layering",
             Rule::Safety => "CrossDB rule 15: unsafe needs SAFETY",
             Rule::Format => "CrossDB rule 14: formats are forever",
+            Rule::Fuzz => "CrossDB rule 13: every format is fuzzed",
         }
     }
 }

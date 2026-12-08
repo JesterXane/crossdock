@@ -24,9 +24,15 @@ pub const TARGET: Target = Target {
 
 /// The golden files of version 1 (rule 14), used as seeds.
 pub const GOLDEN: [&[u8]; 3] = [
-    include_bytes!("../../../../crates/crossdb-rt/golden/trace/v1/mixed-seed7-cores2.cdbtrace"),
-    include_bytes!("../../../../crates/crossdb-rt/golden/trace/v1/mixed-seed8-cores4.cdbtrace"),
-    include_bytes!("../../../../crates/crossdb-rt/golden/trace/v1/timers-seed1-cores1.cdbtrace"),
+    include_bytes!(
+        "../../../../crates/crossdb-rt/golden/runtime-trace/v1/mixed-seed7-cores2.cdbtrace"
+    ),
+    include_bytes!(
+        "../../../../crates/crossdb-rt/golden/runtime-trace/v1/mixed-seed8-cores4.cdbtrace"
+    ),
+    include_bytes!(
+        "../../../../crates/crossdb-rt/golden/runtime-trace/v1/timers-seed1-cores1.cdbtrace"
+    ),
 ];
 
 fn seeds() -> Vec<Vec<u8>> {

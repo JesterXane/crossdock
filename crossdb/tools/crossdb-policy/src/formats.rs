@@ -9,6 +9,10 @@
 //! - every `golden/<id>/v<N>/` directory in the workspace is registered, and no file sits in a `golden` folder
 //!   outside a registered directory.
 //!
+//! [`check_fuzz_targets`] is rule 13's fuzz gate (DB 6, JAM-733): every format's fuzz target (field 7) has its file
+//! `testing/crossdb-fuzz/src/targets/<module>.rs` (the name with `-` read as `_`), that file declares the target
+//! under that name, and the registry `targets/mod.rs` lists it. There is no opt-out.
+//!
 //! [`check_changes`] compares with a base commit through `git`:
 //! - no committed golden file (or `DIGESTS` line) is changed or deleted; a move that keeps the bytes is allowed, and
 //!   a `DIGESTS` file may only grow at its end;
@@ -537,6 +541,7 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
             check_digests(root, g, write_digests, report);
         }
     }
+    check_fuzz_targets(root, &entries, report);
     for folder in golden_folders(ws) {
         let mut files = Vec::new();
         walk_files(root, &folder, &mut files);
@@ -553,6 +558,43 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
         }
     }
     entries
+}
+
+/// Where the fuzz targets live, relative to the workspace root.
+pub const FUZZ_TARGETS: &str = "testing/crossdb-fuzz/src/targets";
+
+/// Rule 13's fuzz gate: every format names a fuzz target that exists and is registered.
+pub fn check_fuzz_targets(root: &Path, entries: &[Entry], report: &mut Report) {
+    let registry = fs::read_to_string(root.join(FUZZ_TARGETS).join("mod.rs")).unwrap_or_default();
+    for e in entries {
+        let module = e.fuzz_target.replace('-', "_");
+        let file = format!("{FUZZ_TARGETS}/{module}.rs");
+        let mut bad = |msg: String| {
+            report.add(
+                Rule::Fuzz,
+                REGISTRY,
+                Some(e.line),
+                format!("{}: fuzz target '{}' {msg}", e.name(), e.fuzz_target),
+            )
+        };
+        let Ok(source) = fs::read_to_string(root.join(&file)) else {
+            bad(format!(
+                "has no file {file}. Add the target before the format ships (rule 13)."
+            ));
+            continue;
+        };
+        if !source.contains(&format!("name: \"{}\"", e.fuzz_target)) {
+            bad(format!(
+                "is not declared in {file} (expected `name: \"{}\"`)",
+                e.fuzz_target
+            ));
+        }
+        if !registry.contains(&format!("{module}::TARGET")) {
+            bad(format!(
+                "is not listed in {FUZZ_TARGETS}/mod.rs (expected `{module}::TARGET` in `ALL`)"
+            ));
+        }
+    }
 }
 
 /// One changed path between the base and `HEAD`, relative to the repository root.
@@ -869,6 +911,67 @@ mod tests {
         let mut r = Report::default();
         parse("a 1 c W g s f\na 1 c W g s f\nb 2 c W g s f", &mut r);
         assert_eq!(r.findings.len(), 2, "{:?}", r.findings);
+    }
+
+    #[test]
+    fn every_format_needs_a_registered_fuzz_target() {
+        let s = crate::scratch::Scratch::empty("formats-fuzz").unwrap();
+        let mut r = Report::default();
+        let e = parse(
+            &format!(
+                "{LINE}
+zigzag 1 c W g s varint
+rt 1 c W g s runtime-trace"
+            ),
+            &mut r,
+        );
+        s.write(
+            &format!("{FUZZ_TARGETS}/mod.rs"),
+            "pub const ALL: &[Target] = &[bitpack::TARGET, runtime_trace::TARGET];
+",
+        );
+        s.write(
+            &format!("{FUZZ_TARGETS}/bitpack.rs"),
+            "pub const TARGET: Target = Target { name: \"bitpack\" };
+",
+        );
+        s.write(
+            &format!("{FUZZ_TARGETS}/runtime_trace.rs"),
+            "pub const TARGET: Target = Target { name: \"rt\" };
+",
+        );
+        check_fuzz_targets(&s.path(""), &e, &mut r);
+        let got: Vec<(Rule, Option<usize>, bool)> = r
+            .findings
+            .iter()
+            .map(|f| (f.rule, f.line, f.message.contains("has no file")))
+            .collect();
+        // bitpack passes; varint has no file; runtime-trace's file declares another name.
+        assert_eq!(
+            got,
+            vec![(Rule::Fuzz, Some(2), true), (Rule::Fuzz, Some(3), false)],
+            "{:#?}",
+            r.findings
+        );
+        assert!(
+            r.findings[1].message.contains("is not declared"),
+            "{}",
+            r.findings[1]
+        );
+
+        let mut r = Report::default();
+        s.write(
+            &format!("{FUZZ_TARGETS}/mod.rs"),
+            "pub const ALL: &[Target] = &[];
+",
+        );
+        check_fuzz_targets(&s.path(""), &e[..1], &mut r);
+        assert_eq!(r.findings.len(), 1);
+        assert!(
+            r.findings[0].message.contains("is not listed"),
+            "{}",
+            r.findings[0]
+        );
     }
 
     #[test]
