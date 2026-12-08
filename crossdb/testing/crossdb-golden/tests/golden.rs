@@ -110,3 +110,21 @@ fn a_changed_golden_file_fails_its_digest() {
     assert_eq!(e.field, "zigzag.txt");
     assert!(e.message.contains("DIGESTS says"), "{e}");
 }
+
+/// Why `DIGESTS` uses XXH64 (wiki: CrossDB-Storage-Format, "Golden files"): a block that ends with its own CRC32C
+/// (little-endian) leaves the CRC register in the same state whatever its contents, so a whole-file CRC32C over such
+/// blocks is the same for every file of the same block lengths. XXH64 tells them apart.
+#[test]
+fn a_whole_file_crc32c_cannot_see_changes_to_self_checksummed_blocks() {
+    let block = |seed: u8| {
+        let mut b: Vec<u8> = (0..60u8).map(|i| i.wrapping_mul(31).wrapping_add(seed)).collect();
+        let crc = crossdb_prims::crc32c::crc32c(&b);
+        b.extend_from_slice(&crc.to_le_bytes());
+        b
+    };
+    let file = |a: u8, b: u8| [block(a), block(b)].concat();
+    let (one, two) = (file(1, 2), file(7, 9));
+    assert_ne!(one, two);
+    assert_eq!(crossdb_prims::crc32c::crc32c(&one), crossdb_prims::crc32c::crc32c(&two));
+    assert_ne!(crossdb_prims::xxhash::xxh64(&one, 0), crossdb_prims::xxhash::xxh64(&two, 0));
+}
