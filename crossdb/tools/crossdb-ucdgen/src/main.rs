@@ -9,7 +9,9 @@
 //! out for speed is decided by the spike JAM-942 (rule 18); until then nothing here is a performance claim.
 #![forbid(unsafe_code)]
 
+mod cldr;
 mod emit;
+mod rules;
 mod ucd;
 
 use std::path::{Path, PathBuf};

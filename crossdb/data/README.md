@@ -45,11 +45,13 @@ Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://
 - `common/collation/`: the tailorings that ship (DB 24: de, da, nb, no, sv, fr, es, pl, cs, tr) and `root.xml`. `nb` has no rules of its own; its parent locale is `no` (`common/supplemental/supplementalData.xml`, `<parentLocale parent="no" locales="nb nn no_NO"/>`).
 - `common/uca/`: CLDR root collation (`allkeys_CLDR.txt`) and its conformance files.
 - `common/main/`: locale data, used only for its exemplar characters, by the benchmark workload generator.
+- `common/bcp47/collation.xml`: the valid values of the BCP 47 `-u-` collation keys (`co`, `ka`, `kb`, `kc`, `kf`, `kh`, `kk`, `kn`, `kr`, `ks`, `kv`, `vt`), used to validate collation names.
 - `common/supplemental/supplementalData.xml`: parent locales.
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
 | `cldr/49/LICENSE` | 3193 | `65eb33419e22a297550a811b5b535f5e532f9a7e0114b516c0ea18afd53c3804` |
+| `cldr/49/common/bcp47/collation.xml` | 7513 | `2fa8fef733069c4651a5c60c85cb38ba09a07151d71b9b148d9372eff28a4d42` |
 | `cldr/49/common/collation/cs.xml` | 911 | `2363aadf2c327e185feb53f0fba142a9ba0f4283b311cb10c1bf561fe72e9df4` |
 | `cldr/49/common/collation/da.xml` | 914 | `80894c9e6343878d55d4eb710a71d32c8fcbaa9245f731235f5e9cc09dcfd780` |
 | `cldr/49/common/collation/de.xml` | 3557 | `81c4992984f284f771c449a761926bf15e90e1f133b47a1a695df8096cb7871e` |

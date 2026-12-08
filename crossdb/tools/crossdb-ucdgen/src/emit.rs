@@ -39,6 +39,7 @@ pub fn generate(data: &Path) -> Result<Vec<(String, String)>, String> {
             ucd_dir.display()
         ));
     }
+    crate::cldr::check_tailorings(data)?;
     let mut files = vec![("mod.rs".to_string(), module_file())];
     files.push(("props.rs".to_string(), props_file(&ucd_dir)?));
     files.push(("case.rs".to_string(), case_file(&ucd_dir)?));
