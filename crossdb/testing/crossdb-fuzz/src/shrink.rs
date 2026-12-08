@@ -228,6 +228,73 @@ pub fn shrink(failing: &[u8], budget: u64, test: impl FnMut(&mut Choices) -> boo
     }
 }
 
+/// Shrinks a raw input (bytes a target reads directly, not through a [`Choices`]) on which `fails` returns true,
+/// spending at most `budget` calls. Passes, repeated until none helps: delete chunks of halving size (as delta
+/// debugging does: Zeller and Hildebrandt, "Simplifying and Isolating Failure-Inducing Input", IEEE TSE 2002), then
+/// lower each byte by binary search. Every accepted step is shortlex-smaller, so it terminates.
+pub fn shrink_bytes(failing: &[u8], budget: u64, mut fails: impl FnMut(&[u8]) -> bool) -> Shrunk {
+    let mut best = failing.to_vec();
+    let (mut runs, mut improvements) = (0u64, 0u64);
+    let mut attempt = |candidate: &[u8], best: &mut Vec<u8>, runs: &mut u64| {
+        if *runs >= budget || !shortlex_less(candidate, best) {
+            return false;
+        }
+        *runs += 1;
+        if fails(candidate) {
+            *best = candidate.to_vec();
+            true
+        } else {
+            false
+        }
+    };
+    loop {
+        let mut changed = false;
+        let mut chunk = best.len().div_ceil(2).max(1);
+        loop {
+            let mut at = 0;
+            while at < best.len() && runs < budget {
+                let end = (at + chunk).min(best.len());
+                let mut c = Vec::with_capacity(best.len());
+                c.extend_from_slice(&best[..at]);
+                c.extend_from_slice(&best[end..]);
+                if attempt(&c, &mut best, &mut runs) {
+                    changed = true;
+                    improvements += 1;
+                } else {
+                    at += chunk;
+                }
+            }
+            if chunk == 1 {
+                break;
+            }
+            chunk = chunk.div_ceil(2);
+        }
+        for i in 0..best.len() {
+            let (mut lo, mut hi) = (0u8, best[i]);
+            while lo < hi && runs < budget {
+                let mid = lo + (hi - lo) / 2;
+                let mut c = best.clone();
+                c[i] = mid;
+                if attempt(&c, &mut best, &mut runs) {
+                    changed = true;
+                    improvements += 1;
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+        }
+        if !changed || runs >= budget {
+            break;
+        }
+    }
+    Shrunk {
+        buf: best,
+        runs,
+        improvements,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +350,21 @@ mod tests {
         let v = r.list(0, 50, 6, |c| c.int_in(0, 100));
         assert_eq!(v.len(), 2, "{v:?}");
         assert_eq!(v[0] + v[1], 101, "{v:?}");
+    }
+
+    #[test]
+    fn raw_bytes_shrink_to_the_bytes_that_matter() {
+        let fails = |d: &[u8]| d.windows(2).any(|w| w == [0x41, 0x42]) && d.len() >= 3;
+        let input = b"xxxxxxABxxxxxxxxxxxxxxxxxxxxxxxx".to_vec();
+        let s = shrink_bytes(&input, 10_000, fails);
+        assert_eq!(s.buf.len(), 3);
+        assert!(fails(&s.buf));
+        // The third byte was lowered to zero; which side it sits on depends on which chunk deletion succeeded.
+        assert!(
+            s.buf == [0x00, 0x41, 0x42] || s.buf == [0x41, 0x42, 0x00],
+            "{:?}",
+            s.buf
+        );
     }
 
     #[test]

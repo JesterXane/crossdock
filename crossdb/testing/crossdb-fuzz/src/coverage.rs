@@ -207,6 +207,45 @@ impl CounterMap {
         }
     }
 
+    /// Zeroes the compiler's counters that are non-zero, without recording them. The engine calls it right before
+    /// each target run: the engine itself calls instrumented crates (`crossdb-prims` for random numbers and hashes,
+    /// `crossdb-sys` for events and the shared slot), and their counts must not be credited to the input. The scan is
+    /// the same sparse one as [`CounterMap::collect`], so it costs little when few counters are set.
+    pub fn discard(&mut self) {
+        if let Some((start, len)) = self.compiler {
+            let head = start.align_offset(8).min(len);
+            let words = (len - head) / 8;
+            for i in (0..head).chain(head + words * 8..len) {
+                // SAFETY: `i` lies inside the registered counter section; only this thread touches it while the
+                // fuzzer runs.
+                unsafe { start.add(i).write(0) };
+            }
+            let mut w = 0;
+            #[cfg(target_arch = "x86_64")]
+            if self.simd {
+                while w + 4 <= words {
+                    let at = head + w * 8;
+                    // SAFETY: the 32 bytes lie inside the section (`w + 4 <= words`) and AVX2 was detected.
+                    if !unsafe { avx2::all_zero_32(start.add(at)) } {
+                        // SAFETY: as above; 32 writable bytes.
+                        unsafe { std::ptr::write_bytes(start.add(at), 0, 32) };
+                    }
+                    w += 4;
+                }
+            }
+            while w < words {
+                let at = head + w * 8;
+                // SAFETY: `at..at + 8` lies inside the section and is 8-byte aligned.
+                unsafe {
+                    if start.add(at).cast::<u64>().read() != 0 {
+                        start.add(at).cast::<u64>().write(0);
+                    }
+                }
+                w += 1;
+            }
+        }
+    }
+
     /// Like [`CounterMap::collect`], but does not mark anything seen: for checking an input without learning from it.
     pub fn peek(&mut self, hits: &mut Hits) {
         let saved_seen = self.seen.clone();

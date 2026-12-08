@@ -22,7 +22,7 @@
 //! - `CROSSDB_PROP_SEED`: the base seed for every property (nightly runs set a fresh one).
 //! - `CROSSDB_PROP_REPLAY`: a hex buffer from a failure report; the property runs on it alone.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Once;
 
@@ -56,15 +56,20 @@ impl Default for Config {
 
 thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    static LOCATION: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Installs, once per process, a panic hook that stays silent while this thread runs a property case quietly (during
-/// the search and the shrink) and otherwise defers to the previous hook.
-pub(crate) fn install_quiet_hook() {
+/// Installs, once per process, a panic hook that records where each panic happened ([`last_panic_location`]), stays
+/// silent while this thread runs code [`quietly`], and otherwise defers to the previous hook.
+pub fn install_quiet_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
+            let at = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            LOCATION.with(|l| *l.borrow_mut() = at);
             if !QUIET.with(Cell::get) {
                 previous(info);
             }
@@ -72,9 +77,15 @@ pub(crate) fn install_quiet_hook() {
     });
 }
 
+/// Where the last panic on this thread happened (`file:line:column`), if the hook saw one.
+pub fn last_panic_location() -> Option<String> {
+    LOCATION.with(|l| l.borrow().clone())
+}
+
 /// Runs `f` with this thread's panic output silenced; a panic becomes `Err` with its message.
-pub(crate) fn quietly<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+pub fn quietly<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     install_quiet_hook();
+    LOCATION.with(|l| *l.borrow_mut() = None);
     let was = QUIET.with(|q| q.replace(true));
     let result = panic::catch_unwind(AssertUnwindSafe(f));
     QUIET.with(|q| q.set(was));

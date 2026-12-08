@@ -141,6 +141,8 @@ impl<'a> Fuzzer<'a> {
         if let Some(hook) = self.before_exec {
             hook(data);
         }
+        // Counters the engine's own calls into instrumented crates bumped since the last run are not the input's.
+        self.map.discard();
         let run = self.target.run;
         let result = if self.options.catch_panics {
             quietly(|| run(data))
