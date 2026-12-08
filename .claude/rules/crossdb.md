@@ -1,6 +1,8 @@
 ---
 paths:
   - "crossdb/**"
+  - "msg/**"
+  - "arch/**"
   - ".github/workflows/crossdb*.yml"
   - "docs/wiki/CrossDB-*.md"
   - "docs/wiki/*-Format.md"
@@ -41,6 +43,8 @@ cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features 
 For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
 
 ## Rules
+
+Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`msg/`) and the ARCH services (`arch/`) (JAM-940, 2026-12-08). Where they say "CrossDB", read the Rust component the change touches.
 
 13. **CrossDB correctness gates.** [process] No CrossDB feature that stores, replicates or recovers data ships unless it passes:
     - deterministic simulation within the seed budget;

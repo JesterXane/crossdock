@@ -6,7 +6,7 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 
 - The .NET shared frameworks and EF Core.
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
-- For CrossDB, the Rust standard library only, with no crates.
+- For CrossDB, MSG (the broker) and ARCH, the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
