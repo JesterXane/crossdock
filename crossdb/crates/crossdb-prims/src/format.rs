@@ -360,7 +360,61 @@ impl PagePrefix {
 
     /// Reads and checks the prefix of a page that starts at byte `base` of its file. `bytes` holds at least the whole
     /// page; the checksum covers `bytes[..len]`.
+    ///
+    /// The fast path reads the prefix as two words, checks every field with one combined branch and compares the
+    /// checksum. Only a page that fails goes to [`PagePrefix::read_reference`], which finds the first problem and
+    /// builds its error, so the result is always the reference's (tested against it on random and damaged pages).
+    #[inline]
     pub fn read(bytes: &[u8], checksum: Checksum, base: u64) -> Result<PagePrefix, FormatError> {
+        match Self::read_fast(bytes, checksum) {
+            Some(prefix) => Ok(prefix),
+            None => Self::read_reference(bytes, checksum, base),
+        }
+    }
+
+    #[inline(always)]
+    fn read_fast(bytes: &[u8], checksum: Checksum) -> Option<PagePrefix> {
+        let head = bytes.first_chunk::<PAGE_PREFIX_LEN>()?;
+        let stored = u64_at(head, 0);
+        let fields = u64_at(head, 8);
+        let (page_type, version, len) =
+            (fields as u16, (fields >> 16) as u16, (fields >> 32) as u32);
+        // `|` on bools does not short-circuit: one branch for every field check.
+        let bad = (version == 0)
+            | (len < PAGE_PREFIX_LEN as u32)
+            | (len & 7 != 0)
+            | (len as usize > bytes.len());
+        if bad {
+            return None;
+        }
+        // A `crc32c/1` slot with a non-zero high half never equals the zero-extended CRC, so it fails here too.
+        // When `bytes` is exactly the page (a buffer pool's frame), the CRC's length comes from the slice, not from
+        // the loaded `page_len`, so the CRC need not wait for that load; the branch is predicted.
+        let page = if len as usize == bytes.len() {
+            bytes
+        } else {
+            &bytes[..len as usize]
+        };
+        let computed = match checksum {
+            Checksum::Crc32c => u64::from(crc32c::crc32c(&page[CHECKSUM_LEN..])),
+            Checksum::Xxh3_64 => checksum.compute(page, PAGE_CHECKSUM_AT),
+        };
+        (stored == computed).then_some(PagePrefix {
+            page_type,
+            version,
+            len,
+        })
+    }
+
+    /// The reference reader: checks each field in order and returns the first problem with its offset and field.
+    /// [`PagePrefix::read`] gives the same result; it calls this only for a page that fails.
+    #[cold]
+    #[inline(never)]
+    pub fn read_reference(
+        bytes: &[u8],
+        checksum: Checksum,
+        base: u64,
+    ) -> Result<PagePrefix, FormatError> {
         need(bytes, PAGE_PREFIX_LEN, base, "page prefix")?;
         let page_type = u16_at(bytes, 8);
         let version = u16_at(bytes, 10);
@@ -672,6 +726,62 @@ pub fn stats() -> Vec<FormatStats> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read` (fast path, then the reference on failure) and `read_reference` agree on random pages and on pages
+    /// with damaged prefixes, bodies, slots and lengths.
+    #[test]
+    fn the_fast_page_read_agrees_with_the_reference() {
+        let mut rng = crate::rng::SplitMix64::new(0xDB10);
+        let mut fails = 0;
+        for i in 0..20_000u32 {
+            let checksum = if i % 2 == 0 {
+                Checksum::Crc32c
+            } else {
+                Checksum::Xxh3_64
+            };
+            let len = 16 + 8 * (rng.next_u64() % 64) as usize;
+            let mut page = vec![0u8; len];
+            for b in &mut page[16..] {
+                *b = rng.next_u64() as u8;
+            }
+            PagePrefix {
+                page_type: rng.next_u64() as u16,
+                version: 1 + (rng.next_u64() % 3) as u16,
+                len: len as u32,
+            }
+            .write(&mut page, checksum);
+            let mut bytes = page.clone();
+            match rng.next_u64() % 6 {
+                0 => {}
+                1 => {
+                    let at = (rng.next_u64() % 16) as usize;
+                    bytes[at] ^= 1 << (rng.next_u64() % 8);
+                }
+                2 => {
+                    let at = (rng.next_u64() % len as u64) as usize;
+                    bytes[at] ^= 1 << (rng.next_u64() % 8);
+                }
+                3 => bytes.truncate((rng.next_u64() % (len as u64 + 1)) as usize),
+                4 => bytes.extend_from_slice(&[0xAB; 24]),
+                _ => {
+                    let v = rng.next_u64() as u32;
+                    bytes[12..16].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            let base = rng.next_u64() % 1_000_000;
+            let fast = PagePrefix::read(&bytes, checksum, base);
+            assert_eq!(
+                fast,
+                PagePrefix::read_reference(&bytes, checksum, base),
+                "case {i}"
+            );
+            fails += usize::from(fast.is_err());
+        }
+        assert!(
+            fails > 5_000,
+            "the damage reaches both paths: {fails} failures"
+        );
+    }
 
     const MAGIC: [u8; 8] = *b"CDBTEST1";
 

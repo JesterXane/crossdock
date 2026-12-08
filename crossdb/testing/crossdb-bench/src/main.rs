@@ -285,7 +285,12 @@ fn format_main(args: &[String]) -> ExitCode {
             crc.median_ns,
             crc.gb_per_s()
         ));
-        for name in ["check + match", "check + table", "check + match + counter"] {
+        for name in [
+            "reference check + match",
+            "check + match",
+            "check + table",
+            "check + match + counter",
+        ] {
             let s = at(name);
             let o = format::overhead(s, crc);
             println!(

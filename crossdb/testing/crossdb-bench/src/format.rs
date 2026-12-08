@@ -8,6 +8,8 @@
 //!
 //! - `crc32c only` (the limit): the CRC32C of the bytes the check covers, `page[8..len]`;
 //! - `check + match`: [`PagePrefix::read`], then a `match` on the version that calls the version's decoder;
+//! - `reference check + match`: the same through [`PagePrefix::read_reference`], the field-by-field reader that
+//!   [`PagePrefix::read`]'s fused fast path replaced (the Invent step: both run in the same pass);
 //! - `check + table`: [`PagePrefix::read`], then [`VersionTable::decode`];
 //! - `check + match + counter`: `check + match` and a [`format::count`] of the read.
 //!
@@ -55,6 +57,15 @@ const KEY: FormatKey = FormatKey::of("seq-pack");
 
 fn check_match(page: &[u8]) -> Result<u16, FormatError> {
     let prefix = PagePrefix::read(page, Checksum::Crc32c, 0)?;
+    match prefix.version {
+        1 => decode_v1(page, 0),
+        _ => TABLE.decode(prefix.version, page, 0, 10),
+    }
+}
+
+/// `check + match` through the reference reader (the DB 10 code before the fused fast path).
+fn check_reference_match(page: &[u8]) -> Result<u16, FormatError> {
+    let prefix = PagePrefix::read_reference(page, Checksum::Crc32c, 0)?;
     match prefix.version {
         1 => decode_v1(page, 0),
         _ => TABLE.decode(prefix.version, page, 0, 10),
@@ -115,6 +126,18 @@ pub fn cases() -> Vec<Case> {
             len,
             move || {
                 black_box(check_match(black_box(&p)).unwrap());
+            },
+        ));
+        let p = page.clone();
+        cases.push(Case::new(
+            "format",
+            "reference check + match",
+            hw,
+            size,
+            1,
+            len,
+            move || {
+                black_box(check_reference_match(black_box(&p)).unwrap());
             },
         ));
         let p = page.clone();
@@ -223,6 +246,7 @@ mod tests {
             let page = sealed_page(len);
             assert_eq!(check_match(&page), Ok(7));
             assert_eq!(check_table(&page), Ok(7));
+            assert_eq!(check_reference_match(&page), Ok(7));
         }
     }
 
