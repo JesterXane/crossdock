@@ -1,6 +1,7 @@
 //! Prefix sums. Integers add with two's-complement wrapping, scanned in SIMD registers (a log-step scan inside
 //! each vector, then the running carry); floats add sequentially, left to right, on every tier, so a float prefix
-//! sum gives the same bits whatever CPU runs it.
+//! sum gives the same bits whatever CPU runs it, except the payload of a NaN, which Rust leaves unspecified
+//! (<https://doc.rust-lang.org/std/primitive.f64.html#nan-bit-patterns>): a NaN result is a NaN on every tier.
 //!
 //! Inclusive: `out[i] = x[0] + ... + x[i]`. Exclusive: `out[i] = x[0] + ... + x[i-1]`, and `out[0] = 0`.
 
@@ -81,7 +82,7 @@ mod tests {
             assert!(
                 out.iter()
                     .zip(&reference)
-                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
                 "{tier}"
             );
         }

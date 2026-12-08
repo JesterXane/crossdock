@@ -340,7 +340,7 @@ macro_rules! prefix_int {
     };
 }
 
-/// Float prefix sums are sequential on every tier, so every tier gives bit-identical results.
+/// Float prefix sums are sequential on every tier, so every tier gives bit-identical results (a NaN's payload aside).
 macro_rules! prefix_float {
     ($t:ident, $k:ident) => {
         /// # Safety
