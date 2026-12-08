@@ -1,10 +1,27 @@
 # Architecture
 
-_Last updated: 2026-12-07, after JAM-164 (MSG 9)._
+_Last updated: 2026-12-08, after JAM-940 (the stack review)._
+
+## Languages
+
+The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech Stack Review](Tech-Stack-Review).
+
+| Area | Language | State |
+| -- | -- | -- |
+| The app and its modules (`src/`) | C# on .NET 10 | Built |
+| CrossDB (`crossdb/`) | Rust, standard library only | In progress |
+| MSG, the broker | C# today (`src/Modules/Crossdock.Messaging`). Rust, standard library only, after the rewrite | Rewrite planned (JAM-910) |
+| ARCH services | Rust, standard library only | Planned |
+| Every other epic | C# on .NET until the epic decides at its start | Decided at epic start |
+| Frontends | Each gets its own stack review when built | Not chosen |
+
+- **Planned workspaces.** `msg/` (the Rust broker) and `arch/` (the Rust ARCH services) will be Cargo workspaces next to `crossdb/`, on the same pinned toolchain. Each will have its own CI job reusing `crossdb-policy`'s std-only and `unsafe` checks. MSG will depend on CrossDB crates by path. Neither exists yet.
+- **MSG's rewrite.** JAM-910 ("MSG on CrossDB", with JAM-911 to JAM-919) rewrites the C# broker in Rust, on CrossDB. C# modules keep a thin C# side: the outbox and inbox in `Crossdock.Eventing`, plus a client over the C ABI or the wire. Until the rewrite lands, the C# broker described below stays.
+- **Outside the module graph.** MSG and ARCH, once in Rust, are not C# modules. C# modules reach them only through their client in `Crossdock.Contracts` and `Crossdock.Eventing` (rule 1).
 
 ## Shape: a modular monolith
 
-Crossdock is one deployable app made of separate modules. Each business area is its own class library. The modules are combined in one ASP.NET Core host.
+Crossdock's C# app is one deployable app made of separate modules. Each business area is its own class library. The modules are combined in one ASP.NET Core host.
 
 ```
 Crossdock.App  (ASP.NET Core host)
@@ -24,7 +41,7 @@ Crossdock.App  (ASP.NET Core host)
 | `Crossdock.Infrastructure` | `src/Crossdock.Infrastructure` | Cross-cutting technical code: change log, UUIDv7 keys, normalization annotations and (MSG 8) the binary wire codec (`Crossdock.Infrastructure.Wire`). No business logic. References no project. |
 | `Crossdock.Eventing` | `src/Crossdock.Eventing` | MSG 9: the transactional outbox and inbox, shared by the modules: the opt-in tables (`ApplyOutbox`, `ApplyInbox`, `OutboxEvent<TEvent>`, and `OutboxEventDraining<TEvent>` for an older event version still in the outbox), the outbox writer, the commit signal, the hosted outbox dispatcher, the hosted handler runner with its inbox and pruning, their settings and DI (`AddOutbox`, `AddEventHandler`), and `WireMessages`, the registry of wire layouts and upgrades (moved here from Messaging). It references `Crossdock.Contracts` and `Crossdock.Infrastructure` only, plus the ASP.NET Core shared framework for hosting, configuration and logging; it is not a module and references none. Messaging references it; no other module uses it yet. See [Messaging Code Guide](Messaging-Code-Guide#msg-9-transactional-outbox-and-inbox). |
 | `Crossdock.Pim` | `src/Modules/Crossdock.Pim` | Product information management: items, units of measure, pack levels, GTINs, conversions |
-| `Crossdock.Messaging` | `src/Modules/Crossdock.Messaging` | Message broker. So far: the segmented log storage engine (files on disk), topics split into hash-range partitions with live split and merge, a lineage-aware reader, a partition auto-scaler, a hosted log cleaner, and the topic and partition metadata tables. See [Messaging Storage Format](Messaging-Storage-Format). Since MSG 9 it is also the broker side of the outbox and inbox: `EventBus` (`Events/`) implements `IEventPublisher` and `IEventSubscriber`, with one direct exchange per producing module and one queue and consumer group per handler. |
+| `Crossdock.Messaging` | `src/Modules/Crossdock.Messaging` | Message broker, in C# until its planned rewrite in Rust (JAM-910). So far: the segmented log storage engine (files on disk), topics split into hash-range partitions with live split and merge, a lineage-aware reader, a partition auto-scaler, a hosted log cleaner, and the topic and partition metadata tables. See [Messaging Storage Format](Messaging-Storage-Format). Since MSG 9 it is also the broker side of the outbox and inbox: `EventBus` (`Events/`) implements `IEventPublisher` and `IEventSubscriber`, with one direct exchange per producing module and one queue and consumer group per handler. |
 | `Crossdock.Orders` | `src/Modules/Crossdock.Orders` | Orders module (empty) |
 | `Crossdock.Warehouse` | `src/Modules/Crossdock.Warehouse` | Warehouse module (empty) |
 | `Crossdock.Billing` | `src/Modules/Crossdock.Billing` | Billing module (empty) |
@@ -229,19 +246,21 @@ Tickets that change nothing in the repo, such as LinkedIn work, skip the branch 
 
 Each step is idempotent, and Done is always last. If any step fails, the ticket stays in In Review.
 
-The instructions for coding agents are split so that each session loads only what it needs. `CLAUDE.md` holds the rules and the work-tracking process. Two project skills hold procedures: `.claude/skills/design-round` (rule 17's performance steps and rule 18's spike procedure) and `.claude/skills/ticket-wrap-up` (the proof of done, the wiki and the end-of-ticket order). Path-scoped rules in `.claude/rules/` load only when matching files are touched: `crossdb.md` (CrossDB layout, commands and rules 13 to 16), `wiki.md` (the wiki's rules and page list) and `dependencies.md` (points to rule 12's allowlist, `docs/allowed-dependencies.md`).
+The instructions for coding agents are split so that each session loads only what it needs. `CLAUDE.md` holds the rules and the work-tracking process. Two project skills hold procedures: `.claude/skills/design-round` (rule 17's performance steps and rule 18's spike procedure) and `.claude/skills/ticket-wrap-up` (the proof of done, the wiki and the end-of-ticket order). Path-scoped rules in `.claude/rules/` load only when matching files are touched: `crossdb.md` (CrossDB layout, commands and rules 13 to 16; since JAM-940 it also loads for the planned `msg/` and `arch/` workspaces), `wiki.md` (the wiki's rules and page list) and `dependencies.md` (points to rule 12's allowlist, `docs/allowed-dependencies.md`).
 
 Each ticket's proof of done also carries a visual demo where one can be made. Terminal demos are recorded with `tools/Crossdock.TermRecord`, which runs the commands and writes an animated SVG and a last-frame PNG; ticket demos that need code of their own live in `demos/` and reach module internals the way tests do (`InternalsVisibleTo`). The media go in `docs/proof/media/JAM-N/`, stored in Git LFS. Every proof also has a "How to read the proof" section, a guide to each attachment and where its key moment is. It also has a "LinkedIn demo" section with a hook, the key result, the media to post and a draft post.
 
 ## Rules
 
-1. **Modules reference `Contracts`, `Infrastructure` and `Eventing` only.** A module never references another module. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations, the wire codec); it references no project and holds no business logic. `Crossdock.Eventing` holds the outbox and inbox that carry events between modules; it references `Contracts` and `Infrastructure` only and holds no business logic. `ModuleBoundaryTests` reads every module's `.csproj` and fails on any other `ProjectReference`. It also checks that `Crossdock.Eventing` references only `Contracts` and `Infrastructure`, and that `Crossdock.Infrastructure` references no project.
+1. **Modules reference `Contracts`, `Infrastructure` and `Eventing` only.** A module never references another module. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations, the wire codec); it references no project and holds no business logic. `Crossdock.Eventing` holds the outbox and inbox that carry events between modules; it references `Contracts` and `Infrastructure` only and holds no business logic. `ModuleBoundaryTests` reads every module's `.csproj` and fails on any other `ProjectReference`. It also checks that `Crossdock.Eventing` references only `Contracts` and `Infrastructure`, and that `Crossdock.Infrastructure` references no project. MSG and ARCH are Rust, outside the C# module graph; C# modules reach them only through their client in Contracts and Eventing (since JAM-940).
 2. **Every feature ships with a test.**
 3. **Model calls live in one module.** The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module is named when the agent work starts; until then, no code calls a model.
 4. **Event handlers are idempotent.**
 5. **Every relational table is normalized** (BCNF at least; optional facts in subtype tables; every foreign key, business key and query path indexed). Checked by `NormalizationTests` and `DeclaredQueryPathPlanTests` for every module's `DbContext`, by each module's API query-plan test, and documented on the [Data Model](Data-Model) page. The broker's file-based segment logs are not relational tables, so these rules don't apply to them; the broker's metadata tables follow them.
 6. **No database code**: no stored procedures, triggers, views or user-defined functions. `NoDatabaseCodeTests` scans every module's migration and create scripts, its EF model and the source code.
 7. **Change tracking is always on**, through the EF Core interceptor described above, from startup on; migration seed data is recorded by the committed migration itself. `ChangeLogRuleTests` checks that every module `DbContext` maps the change log. The broker's file-based logs are immutable records of their own history and are not change-logged; its metadata tables are.
+12. **Build from scratch** (`CLAUDE.md` rule 12). Nothing that ships uses a third-party open-source library or tool. CrossDB, MSG and ARCH use the Rust standard library only, with no crates; everything else in the app is C# on .NET (JAM-940). The allowlist is [`docs/allowed-dependencies.md`](https://github.com/JesterXane/crossdock/blob/main/docs/allowed-dependencies.md).
+13. to 16. **Rust rules** (`CLAUDE.md` rules 13 to 16): correctness gates, formats that are forever, a justification for every `unsafe` block, and logged, reversible self-tuning. Since JAM-940 they apply to all Rust code: CrossDB, MSG and ARCH. See [CrossDB Architecture](CrossDB-Architecture).
 17. **Performance is a feature** (`CLAUDE.md` rule 17, from JAM-164 on). For what each ticket builds, the aim is to be measurably faster than the fastest product on the market and as close as possible to the hardware's limit. Each ticket benchmarks its hot paths against the measured hardware limit and reports the results and gaps in the proof's "Performance" section. Same-machine comparisons with competitors, and every idea that could close a gap, become "Tech debt" + "Performance" tickets that a parallel session works beside feature development.
 18. **Novel-solution spikes** (`CLAUDE.md` rule 18). For a component on the spike list ([`docs/spikes/README.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/README.md), empty so far), no design is adopted until a spike has benchmarked the best proven design, built from scratch (and the .NET platform's own implementation, where one exists), against at least three new designs of our own. A new design is recommended only if it wins by at least 10% on the component's primary metric with non-overlapping 99% confidence intervals; the owner decides.
 19. **Higher bar for security- and correctness-critical code** (`CLAUDE.md` rule 19). Cryptography, authentication, TLS, parsers for untrusted input, all date and time code, and Unicode ship only if they implement a proven design or published standard, pass the official conformance or test-vector suites where they exist, are fuzzed in a nightly workflow, and (where security-sensitive) are constant-time where required and reviewed by an independent agent before the owner approves. Code shipped before the rule, including MSG 9 (JAM-164), is brought up to it by tech-debt tickets.
@@ -269,10 +288,11 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 
 ## Planned (not built yet)
 
-- Messaging: security (MSG 16), replication (MSG 12), a Kafka-protocol endpoint and network clients (MSG 19)
+- Messaging: the rewrite of the broker in Rust, on CrossDB, in the `msg/` workspace (JAM-910, with JAM-911 to JAM-919); then security (MSG 16), replication (MSG 12), a Kafka-protocol endpoint and network clients (MSG 19), built on the Rust broker
+- ARCH: the Rust services in the `arch/` workspace, starting with the ARCH lane of the CrossDB-first order (ARCH 1, 2, 4, 5, 7, 8, 9, 11, 12, 13, 18, 19, 20, 22, 58 and 59)
 - Outbox event bus connecting the modules (JAM-20)
 - CrossDB, the rest of the database engine (DB 3 onwards; see [CrossDB Architecture](CrossDB-Architecture#planned-not-built-yet))
 - MCP server exposing read tools and proposal-creating action tools (milestone 2)
 - Agent loop, exception desk and scorecard (milestone 3)
 - TypeScript canvas front end for the live warehouse view (JAM-21)
-- Hosting on a provider-neutral Linux machine with our own deployer: SSH, a systemd service and our own reverse proxy with TLS (JAM-40); later our own orchestrator and process runner (ARCH 58 and 59)
+- Hosting on a provider-neutral Linux machine with our own deployer: SSH, a systemd service and our own reverse proxy with TLS (JAM-40); later our own orchestrator and process runner (ARCH 58 and 59), in Rust

@@ -7,6 +7,7 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 ## Pages
 
 - [Architecture](Architecture): how the code is laid out and the rules it follows
+- [Tech Stack Review](Tech-Stack-Review): which language each epic is built in (Rust for CrossDB, MSG and ARCH; C# for the rest until each epic decides), and why
 - [Domain Guide](Domain-Guide): the supply chain concepts the simulator models
 - [Data Model](Data-Model): every database table, its keys and why it is normalized
 - [Messaging Storage Format](Messaging-Storage-Format): how the message broker stores its logs on disk, byte by byte

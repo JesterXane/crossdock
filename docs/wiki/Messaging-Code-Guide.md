@@ -4,6 +4,8 @@ _Last updated: 2026-12-07, after JAM-164 (MSG 9)._
 
 This page teaches the code of the Messaging module (`src/Modules/Crossdock.Messaging`), the broker Crossdock builds from scratch. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ticket from MSG 7 on adds its chapter here as it is built. The module overview below describes the code as it is now. Since MSG 9 it also teaches `src/Crossdock.Eventing`, the shared project that holds the transactional outbox and inbox: it is not part of the module, but the module's event bus is its broker side.
 
+**Planned rewrite.** This C# broker will be replaced by a Rust broker, built on CrossDB with the Rust standard library only, in "MSG on CrossDB" (JAM-910, with JAM-911 to JAM-919). The decision was made in the stack review (JAM-940, 2026-12-08; see [Tech Stack Review](Tech-Stack-Review)). The Rust broker will live in its own `msg/` workspace. C# modules will keep a thin C# side: the outbox and inbox in `src/Crossdock.Eventing`, plus a client over the C ABI or the wire. Until the rewrite lands, this page teaches the C# code as it is.
+
 Every claim about the code points to a file, a `file:line` or a test. Paths are relative to `src/Modules/Crossdock.Messaging/` unless they start with `src/`, `tests/`, `demos/` or `benchmarks/`. For the bytes on disk see [Messaging Storage Format](Messaging-Storage-Format); for the tables see [Data Model](Data-Model); for the behaviour as built see [Architecture](Architecture).
 
 ## Module overview

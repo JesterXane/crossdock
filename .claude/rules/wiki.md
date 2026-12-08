@@ -16,6 +16,7 @@ The pages:
 
 - **Home:** what the project is, and links to the other pages.
 - **Architecture:** modules, the Contracts rule, the event bus and data flow, as built.
+- **Tech-Stack-Review:** the language decision per epic (JAM-940) and the open stack questions; updated when an epic makes its language decision at its start.
 - **Domain-Guide:** order to cash, warehouse and EDI terms (850, 856, 810, 820), as the simulator implements them.
 - **Data-Model:** every relational table as built, and how each follows rule 5 (rule 5 relies on this page).
 - **Setup-and-Run:** prerequisites, build, test, run and deploy.
