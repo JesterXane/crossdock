@@ -327,16 +327,30 @@ impl Iterator for Ones<'_> {
 /// Bits per block of the rank index: 8 words.
 pub const BLOCK_BITS: usize = 512;
 const BLOCK_WORDS: usize = BLOCK_BITS / 64;
-/// One select hint per this many ones.
-pub const SELECT_SAMPLE: usize = 4096;
+/// One select hint per this many ones: with dense bits the blocks between two hints are one or two, so the search
+/// between them is a step or none.
+pub const SELECT_SAMPLE: usize = 512;
+
+/// A 1 in the low bit of each of the seven 9-bit fields of a rank9 in-block count word.
+const ONES_STEP_9: u64 = 1 | 1 << 9 | 1 << 18 | 1 << 27 | 1 << 36 | 1 << 45 | 1 << 54;
+/// The high bit of each of the seven 9-bit fields.
+const MSBS_STEP_9: u64 = ONES_STEP_9 << 8;
+
+/// For each 9-bit field, its low bit is set when the field of `x` is at most the field of `y` (Vigna's
+/// `ULEQ_STEP_9`, "Broadword implementation of rank/select queries", 2008).
+#[inline]
+const fn uleq_step_9(x: u64, y: u64) -> u64 {
+    (((((y | MSBS_STEP_9).wrapping_sub(x & !MSBS_STEP_9)) | (x ^ y)) ^ (x & !y)) & MSBS_STEP_9) >> 8
+}
 
 /// The rank/select index of a [`Bitset`], 25% of the bitset's size plus the select hints:
 ///
 /// - **counts** (the layout of Vigna's rank9, "Broadword implementation of rank/select queries", 2008): per 512-bit
 ///   block, the ones before the block (`u64`) and, packed in a second `u64`, seven 9-bit counts of the ones in the
 ///   block before each of its words 1 to 7. A rank reads one 16-byte entry and popcounts one word.
-/// - **select hints:** the block holding every 4096th one, so a select searches only the blocks between two hints
-///   instead of the whole index.
+/// - **select hints:** the block holding every 512th one, so a select searches only the blocks between two hints
+///   instead of the whole index; inside the block, one broadword comparison of all seven in-block counts finds the
+///   word, with no loop.
 pub struct RankSelect<'a> {
     bits: &'a Bitset,
     /// `counts[2b]` = ones before block `b`; `counts[2b + 1]` = the 9-bit in-block counts. Two extra entries hold the
@@ -443,11 +457,10 @@ impl<'a> RankSelect<'a> {
         let block = a;
         let left = kk - self.counts[2 * block];
         let rel = self.counts[2 * block + 1];
-        // The last word j whose in-block count-before is <= left (word 0's is 0).
-        let mut j = 0;
-        while j < BLOCK_WORDS - 1 && (rel >> (9 * j)) & 0x1FF <= left {
-            j += 1;
-        }
+        // The word: how many of the seven in-block counts (before words 1 to 7) are at most `left`. Multiplying the
+        // flags by ONES_STEP_9 sums them into the top field.
+        let j =
+            ((uleq_step_9(rel, left * ONES_STEP_9).wrapping_mul(ONES_STEP_9) >> 54) & 7) as usize;
         let before = if j == 0 {
             0
         } else {

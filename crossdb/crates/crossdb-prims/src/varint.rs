@@ -93,12 +93,53 @@ pub fn encode_to_vec(value: u64, out: &mut Vec<u8>) {
     out.truncate(len + n);
 }
 
-/// Appends the encodings of `values` to `out`, in order.
+/// Appends the encodings of `values` to `out`, in order. Writes into the spare capacity directly: 16 values
+/// below 128 are narrowed to 16 bytes at once, every other value below 2^56 is one unaligned 8-byte store of
+/// [`spread7`] plus its continuation bits, and longer values go through [`encode`].
 pub fn encode_batch(values: &[u64], out: &mut Vec<u8>) {
-    out.reserve(values.len() * MAX_LEN);
-    for &v in values {
-        encode_to_vec(v, out);
+    // Room for every value at its longest (10 bytes) plus 8, so every whole-word store below fits.
+    out.reserve(values.len() * MAX_LEN + 8);
+    let start = out.len();
+    let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+    let mut at = 0;
+    let (blocks, tail) = values.as_chunks::<16>();
+    let one = |v: u64, at: &mut usize| {
+        if v < 1 << 56 {
+            let len = encoded_len(v);
+            let word = spread7(v) | (HIGH & ((1u64 << (8 * (len - 1))) - 1));
+            // SAFETY: `*at` is at most 10 times the values written so far, and the reserve above leaves 8 bytes
+            // past 10 bytes per value, so the 8-byte store stays inside the spare capacity.
+            unsafe { dst.add(*at).cast::<u64>().write_unaligned(word.to_le()) };
+            *at += len;
+        } else {
+            let mut buf = [0u8; MAX_LEN];
+            let n = encode(v, &mut buf);
+            // SAFETY: as above, with 10 bytes, at most this value's share of the reserve.
+            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), dst.add(*at), MAX_LEN) };
+            *at += n;
+        }
+    };
+    for block in blocks {
+        if block.iter().fold(0, |a, &v| a | v) < 0x80 {
+            let mut bytes = [0u8; 16];
+            for (d, &v) in bytes.iter_mut().zip(block) {
+                *d = v as u8;
+            }
+            // SAFETY: 16 one-byte values take 16 bytes of their 160-byte share of the reserve.
+            unsafe { dst.add(at).cast::<[u8; 16]>().write_unaligned(bytes) };
+            at += 16;
+        } else {
+            for &v in block {
+                one(v, &mut at);
+            }
+        }
     }
+    for &v in tail {
+        one(v, &mut at);
+    }
+    // SAFETY: bytes `start..start + at` were all written above: each value wrote at least the bytes it advanced
+    // `at` by, in order, inside the reserved spare capacity.
+    unsafe { out.set_len(start + at) };
 }
 
 /// Decodes one value from the start of `input` and returns it with the number of bytes read.
@@ -409,8 +450,14 @@ mod tests {
                     }
                 })
                 .collect();
-            let mut bytes = Vec::new();
+            let mut bytes = vec![0xAA];
             encode_batch(&values, &mut bytes);
+            let mut one_by_one = vec![0xAA];
+            for &v in &values {
+                encode_to_vec(v, &mut one_by_one);
+            }
+            assert_eq!(bytes, one_by_one, "encode_batch, stream {s}");
+            bytes.remove(0);
             // Sometimes corrupt one byte or cut the input short, so the errors are compared too.
             match rng.next_u64() % 4 {
                 0 if !bytes.is_empty() => {
