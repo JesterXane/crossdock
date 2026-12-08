@@ -885,7 +885,7 @@ All of these were approved by the user on 2026-12-08. The decision numbers refer
 
 *Design:* `read_fast` does one combined branch and the checksum comparison. `read_reference` is called only for a page that fails, and builds the exact error. The test `the_fast_page_read_agrees_with_the_reference` (`format.rs:733`) checks both on 20,000 random and damaged pages.
 
-*Measured:* with `crossdb-bench format` (5 runs, Windows, CPU 0), the overhead over the CRC32C of a 4 KiB page was 1.8–4.4 ns through the reference reader and 0.7–2.9 ns through the fast path; the fast path was lower in every run. It is still measurable at 4–16 KiB (decision 24, tech-debt ticket JAM-941). The runs are in `docs/proof/media/JAM-737/`.
+*Measured:* with `crossdb-bench format` (runs 4–10 of the final code, Windows, CPU 0), the median overhead over the CRC32C of a 4 KiB page was 1.76–5.13 ns through the reference reader and 0.70–6.33 ns through the fast path; the fast path was lower in 6 of the 7 runs. It is still measurable at 4–16 KiB (decision 24, tech-debt ticket JAM-941). The runs are in `docs/proof/media/JAM-737/`.
 
 *Rejected:* one reader that builds rich errors inline. At 4 KiB it was the slower of the two in 6 of the 7 runs of the final code (runs 4–10); run 4 was the exception.
 
