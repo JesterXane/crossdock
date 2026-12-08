@@ -127,6 +127,9 @@ fn prims_main(args: &[String]) -> ExitCode {
             _ => return usage(),
         }
     }
+    // Counted before pinning: on Linux, `available_parallelism` counts the CPUs this thread may run on, which is
+    // one once it is pinned, and the ping-pong below needs a second core.
+    let cpus = crossdb_sys::thread::available_cpus().max(1);
     if let Err(e) = crossdb_sys::thread::pin_current_thread(cpu) {
         eprintln!("cannot pin to CPU {cpu}: {e}");
         return ExitCode::FAILURE;
@@ -173,12 +176,16 @@ fn prims_main(args: &[String]) -> ExitCode {
     if only.is_some() {
         return ExitCode::SUCCESS;
     }
-    let other = (cpu + 2) % crossdb_sys::thread::available_cpus().max(1);
-    match prims::ping_pong(cpu, other, if quick { 10_000 } else { 1_000_000 }) {
-        Ok(ns) => println!(
-            "bench: group=limit name=\"cache-line hand-off (atomic ping-pong)\" cpus={cpu},{other} one_way_ns={ns:.1}"
-        ),
-        Err(e) => eprintln!("ping-pong skipped: {e}"),
+    let other = (cpu + 2) % cpus;
+    if other == cpu {
+        eprintln!("ping-pong skipped: one CPU");
+    } else {
+        match prims::ping_pong(cpu, other, if quick { 10_000 } else { 1_000_000 }) {
+            Ok(ns) => println!(
+                "bench: group=limit name=\"cache-line hand-off (atomic ping-pong)\" cpus={cpu},{other} one_way_ns={ns:.1}"
+            ),
+            Err(e) => eprintln!("ping-pong skipped: {e}"),
+        }
     }
     if let Some(path) = summary {
         let mut md = String::from(

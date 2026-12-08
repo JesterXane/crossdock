@@ -274,6 +274,27 @@ pub fn select_in_word(word: u64, k: u32) -> u32 {
     select_in_word_portable(word, k)
 }
 
+/// Whether the CPU has POPCNT, BMI1 and BMI2, for the rank/select paths compiled with them: detected once, then one
+/// relaxed load per call.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline]
+fn fast_bits() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0: not yet detected, 1: no, 2: yes.
+    static FAST: AtomicU8 = AtomicU8::new(0);
+    match FAST.load(Ordering::Relaxed) {
+        2 => true,
+        1 => false,
+        _ => {
+            let yes = std::arch::is_x86_feature_detected!("popcnt")
+                && std::arch::is_x86_feature_detected!("bmi1")
+                && std::arch::is_x86_feature_detected!("bmi2");
+            FAST.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
+            yes
+        }
+    }
+}
+
 /// [`select_in_word`] with BMI2: `pdep` deposits the single bit `1 << k` at the position of the `k`-th set bit of
 /// `word`, and `tzcnt` reads that position.
 #[cfg(all(target_arch = "x86_64", not(miri)))]
@@ -417,6 +438,24 @@ impl<'a> RankSelect<'a> {
             "rank position {i} is past the end of a bitset of {} bits",
             self.bits.len
         );
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        if fast_bits() {
+            // SAFETY: `fast_bits` has just confirmed POPCNT, BMI1 and BMI2.
+            return unsafe { self.rank_fast(i) };
+        }
+        self.rank_in(i)
+    }
+
+    /// [`Self::rank_in`] compiled with POPCNT: the baseline x86-64 CPU has no popcount instruction, so `count_ones`
+    /// is otherwise a sequence of shifts and masks.
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[target_feature(enable = "popcnt,bmi1,bmi2")]
+    fn rank_fast(&self, i: usize) -> usize {
+        self.rank_in(i)
+    }
+
+    #[inline(always)]
+    fn rank_in(&self, i: usize) -> usize {
         let w = i / 64;
         let block = w / BLOCK_WORDS;
         let j = w % BLOCK_WORDS;
@@ -436,6 +475,24 @@ impl<'a> RankSelect<'a> {
         if k >= self.count() {
             return None;
         }
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        if fast_bits() {
+            // SAFETY: `fast_bits` has just confirmed POPCNT, BMI1 and BMI2.
+            return Some(unsafe { self.select_fast(k) });
+        }
+        Some(self.select_in(k, select_in_word_portable))
+    }
+
+    /// [`Self::select_in`] compiled with POPCNT, BMI1 and BMI2, with `pdep` for the bit within the word.
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[target_feature(enable = "popcnt,bmi1,bmi2")]
+    fn select_fast(&self, k: usize) -> usize {
+        self.select_in(k, |w, k| select_in_word_bmi2(w, k))
+    }
+
+    /// The position of the one with rank `k`, which exists; `in_word` finds a bit within a word.
+    #[inline(always)]
+    fn select_in(&self, k: usize, in_word: impl Fn(u64, u32) -> u32) -> usize {
         let kk = k as u64;
         let h = k / SELECT_SAMPLE;
         let lo = self.hints[h] as usize;
@@ -467,7 +524,7 @@ impl<'a> RankSelect<'a> {
             (rel >> (9 * (j - 1))) & 0x1FF
         };
         let w = block * BLOCK_WORDS + j;
-        Some(w * 64 + select_in_word(self.bits.words[w], (left - before) as u32) as usize)
+        w * 64 + in_word(self.bits.words[w], (left - before) as u32) as usize
     }
 }
 

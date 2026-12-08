@@ -201,18 +201,17 @@ mod hardware {
     }
 
     /// One dependent chain of `crc32` instructions over `data`, from the raw (not inverted) register `state`.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2")]
     fn chain(state: u32, data: &[u8]) -> u32 {
         let mut state = u64::from(state);
         let (chunks, remainder) = data.as_chunks::<8>();
         for &chunk in chunks {
-            // SAFETY: the callers carry the `sse4.2` target feature.
-            state = unsafe { _mm_crc32_u64(state, u64::from_le_bytes(chunk)) };
+            state = _mm_crc32_u64(state, u64::from_le_bytes(chunk));
         }
         let mut state = state as u32;
         for &byte in remainder {
-            // SAFETY: as above.
-            state = unsafe { _mm_crc32_u8(state, byte) };
+            state = _mm_crc32_u8(state, byte);
         }
         state
     }
@@ -220,22 +219,19 @@ mod hardware {
     /// `state * x^(8n) mod P` for a block of `n` bytes, given `k = x^(8n - 33) mod P` (see `super::shift_constant`):
     /// the carry-less product of the reflected values is 63 bits, and `crc32` of it multiplies by `x^32` and
     /// reduces, which together make up the 33.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn shift(state: u32, k: u32) -> u32 {
-        // SAFETY: the callers carry the `sse4.2` and `pclmulqdq` target features.
-        unsafe {
-            let p = _mm_clmulepi64_si128::<0>(
-                _mm_cvtsi32_si128(state as i32),
-                _mm_cvtsi32_si128(k as i32),
-            );
-            _mm_crc32_u64(0, _mm_cvtsi128_si64(p) as u64) as u32
-        }
+        let p =
+            _mm_clmulepi64_si128::<0>(_mm_cvtsi32_si128(state as i32), _mm_cvtsi32_si128(k as i32));
+        _mm_crc32_u64(0, _mm_cvtsi128_si64(p) as u64) as u32
     }
 
     /// Three independent chains over three consecutive blocks of `B` bytes, joined by [`shift`]: the `crc32`
     /// instruction has a latency of 3 cycles and a throughput of 1 per cycle, so three chains keep it busy every
     /// cycle where one chain uses a third of it.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn blocks<const B: usize>(mut state: u32, data: &mut &[u8], k1: u32, k2: u32) -> u32 {
         while data.len() >= 3 * B {
             let (block, rest) = data.split_at(3 * B);
@@ -248,12 +244,9 @@ mod hardware {
                 .zip(b.as_chunks::<8>().0)
                 .zip(c.as_chunks::<8>().0)
             {
-                // SAFETY: the callers carry the `sse4.2` target feature.
-                unsafe {
-                    x = _mm_crc32_u64(x, u64::from_le_bytes(*wa));
-                    y = _mm_crc32_u64(y, u64::from_le_bytes(*wb));
-                    z = _mm_crc32_u64(z, u64::from_le_bytes(*wc));
-                }
+                x = _mm_crc32_u64(x, u64::from_le_bytes(*wa));
+                y = _mm_crc32_u64(y, u64::from_le_bytes(*wb));
+                z = _mm_crc32_u64(z, u64::from_le_bytes(*wc));
             }
             state = shift(x as u32, k2) ^ shift(y as u32, k1) ^ z as u32;
             *data = rest;
@@ -287,26 +280,25 @@ mod hardware {
     }
 
     /// [`fold`] on both 128-bit halves of a 256-bit register.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn fold_wide(x: __m256i, k: __m256i) -> __m256i {
-        // SAFETY: the callers carry the `avx2` and `vpclmulqdq` target features.
-        unsafe {
-            _mm256_xor_si256(
-                _mm256_clmulepi64_epi128::<0x00>(x, k),
-                _mm256_clmulepi64_epi128::<0x11>(x, k),
-            )
-        }
+        _mm256_xor_si256(
+            _mm256_clmulepi64_epi128::<0x00>(x, k),
+            _mm256_clmulepi64_epi128::<0x11>(x, k),
+        )
     }
 
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn constants_wide(lo_hi: (u32, u32)) -> __m256i {
         let (lo, hi) = (i64::from(lo_hi.0), i64::from(lo_hi.1));
-        // SAFETY: the callers carry the `avx2` target feature.
-        unsafe { _mm256_set_epi64x(hi, lo, hi, lo) }
+        _mm256_set_epi64x(hi, lo, hi, lo)
     }
 
     /// The four 256-bit lanes of a 128-byte row.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn row_lanes(row: &[u8; 128]) -> [__m256i; 4] {
         std::array::from_fn(|j| {
             // SAFETY: bytes 32 j to 32 j + 32 of the 128-byte row are readable; the load is unaligned. The callers
@@ -316,39 +308,38 @@ mod hardware {
     }
 
     /// The lanes of the first row of a folded region, with the CRC register so far added to its first bytes.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn first_row(row: &[u8; 128], state: u32) -> [__m256i; 4] {
         let mut y = row_lanes(row);
-        // SAFETY: the callers carry the `avx2` target feature.
-        y[0] = unsafe { _mm256_xor_si256(y[0], _mm256_set_epi64x(0, 0, 0, i64::from(state))) };
+        y[0] = _mm256_xor_si256(y[0], _mm256_set_epi64x(0, 0, 0, i64::from(state)));
         y
     }
 
     /// The CRC register after a folded region whose last row is in `y`: the four lanes fold into one 256-bit
     /// value, its halves into one 128-bit value, and two `crc32` instructions reduce that to 32 bits.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn reduce_wide(y: [__m256i; 4]) -> u32 {
         use super::{FOLD_16, FOLD_32};
         let k32 = constants_wide(FOLD_32);
-        // SAFETY: AVX2, PCLMULQDQ and SSE4.2 (with SSE4.1's `pextrq`) are available to the callers.
-        unsafe {
-            let r = _mm256_xor_si256(fold_wide(y[0], k32), y[1]);
-            let r = _mm256_xor_si256(fold_wide(r, k32), y[2]);
-            let r = _mm256_xor_si256(fold_wide(r, k32), y[3]);
-            // The low half sits 16 bytes before the high half.
-            let x = _mm_xor_si128(
-                fold(_mm256_castsi256_si128(r), constants(FOLD_16)),
-                _mm256_extracti128_si256::<1>(r),
-            );
-            let lo = _mm_cvtsi128_si64(x) as u64;
-            let hi = _mm_extract_epi64::<1>(x) as u64;
-            _mm_crc32_u64(_mm_crc32_u64(0, lo), hi) as u32
-        }
+        let r = _mm256_xor_si256(fold_wide(y[0], k32), y[1]);
+        let r = _mm256_xor_si256(fold_wide(r, k32), y[2]);
+        let r = _mm256_xor_si256(fold_wide(r, k32), y[3]);
+        // The low half sits 16 bytes before the high half.
+        let x = _mm_xor_si128(
+            fold(_mm256_castsi256_si128(r), constants(FOLD_16)),
+            _mm256_extracti128_si256::<1>(r),
+        );
+        let lo = _mm_cvtsi128_si64(x) as u64;
+        let hi = _mm_extract_epi64::<1>(x) as u64;
+        _mm_crc32_u64(_mm_crc32_u64(0, lo), hi) as u32
     }
 
     /// Folds every whole 128-byte row when there are at least two (256 to 799 bytes after the fused superblocks):
     /// for short inputs the four lanes' parallel multiplies beat three `crc32` chains, which need joining.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn fold_rows_wide(state: u32, data: &mut &[u8]) -> u32 {
         use super::FOLD_128;
         let n = data.len() / 128;
@@ -362,8 +353,7 @@ mod hardware {
         for row in &rows[1..] {
             let next = row_lanes(row);
             for j in 0..4 {
-                // SAFETY: the callers carry the `avx2` target feature.
-                y[j] = unsafe { _mm256_xor_si256(fold_wide(y[j], k128), next[j]) };
+                y[j] = _mm256_xor_si256(fold_wide(y[j], k128), next[j]);
             }
         }
         *data = rest;
@@ -373,7 +363,8 @@ mod hardware {
     /// [`fused`] with 256-bit folding: iterations of 200 bytes, a 128-byte vector row (four 256-bit lanes, eight
     /// carry-less multiplies) and three 24-byte chain steps (nine `crc32`s), so the vector port and the `crc32`
     /// port each have about nine cycles of work per iteration.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq,avx2,vpclmulqdq")]
     fn fused_wide(mut state: u32, data: &mut &[u8]) -> u32 {
         use super::{
             FOLD_128, FUSED_MAX_ITERATIONS, FUSED_MIN_ITERATIONS, FUSED_SHIFTS, WIDE_STRIDE,
@@ -398,19 +389,15 @@ mod hardware {
                     let word = |r: &[u8; 24]| {
                         u64::from_le_bytes(r[8 * w..8 * w + 8].try_into().expect("8 bytes"))
                     };
-                    // SAFETY: the callers carry the `sse4.2` target feature.
-                    unsafe {
-                        *sa = _mm_crc32_u64(*sa, word(&ra[i]));
-                        *sb = _mm_crc32_u64(*sb, word(&rb[i]));
-                        *sc = _mm_crc32_u64(*sc, word(&rc[i]));
-                    }
+                    *sa = _mm_crc32_u64(*sa, word(&ra[i]));
+                    *sb = _mm_crc32_u64(*sb, word(&rb[i]));
+                    *sc = _mm_crc32_u64(*sc, word(&rc[i]));
                 }
             };
             for (i, row) in rows.iter().enumerate().skip(1) {
                 let next = row_lanes(row);
                 for j in 0..4 {
-                    // SAFETY: the callers carry the `avx2` target feature.
-                    y[j] = unsafe { _mm256_xor_si256(fold_wide(y[j], k128), next[j]) };
+                    y[j] = _mm256_xor_si256(fold_wide(y[j], k128), next[j]);
                 }
                 step(&mut sa, &mut sb, &mut sc, i - 1);
             }
@@ -425,24 +412,23 @@ mod hardware {
 
     /// One 128-bit lane moved forward over `d` bytes of zeros, with `k` = `fold_constants(d)`: its low 64 bits
     /// times `x^(8(d+8) - 33)` plus its high 64 bits times `x^(8d - 33)`, unreduced (the product is congruent).
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn fold(x: __m128i, k: __m128i) -> __m128i {
-        // SAFETY: the callers carry the `pclmulqdq` target feature (and SSE2, part of the x86-64 baseline).
-        unsafe {
-            _mm_xor_si128(
-                _mm_clmulepi64_si128::<0x00>(x, k),
-                _mm_clmulepi64_si128::<0x11>(x, k),
-            )
-        }
+        _mm_xor_si128(
+            _mm_clmulepi64_si128::<0x00>(x, k),
+            _mm_clmulepi64_si128::<0x11>(x, k),
+        )
     }
 
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn constants(lo_hi: (u32, u32)) -> __m128i {
-        // SAFETY: SSE2 is part of the x86-64 baseline.
-        unsafe { _mm_set_epi64x(i64::from(lo_hi.1), i64::from(lo_hi.0)) }
+        _mm_set_epi64x(i64::from(lo_hi.1), i64::from(lo_hi.0))
     }
 
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn load(lane: &[u8; 16]) -> __m128i {
         // SAFETY: `lane` is 16 readable bytes; the load is unaligned.
         unsafe { _mm_loadu_si128(lane.as_ptr().cast()) }
@@ -455,7 +441,8 @@ mod hardware {
     /// busy at once (the technique of Intel's ISA-L `crc32_iscsi_01` and corsix/fast-crc32). At the end the five
     /// lanes fold into one, two `crc32` instructions reduce it to 32 bits, and the four partial CRCs are joined by
     /// [`shift`] with the compile-time constants of `super::FUSED_SHIFTS`.
-    #[inline(always)]
+    #[inline]
+    #[target_feature(enable = "sse4.2,pclmulqdq")]
     fn fused(mut state: u32, data: &mut &[u8]) -> u32 {
         use super::{
             FOLD_16, FOLD_32, FOLD_80, FUSED_MAX_ITERATIONS, FUSED_MIN_ITERATIONS, FUSED_SHIFTS,
@@ -479,8 +466,7 @@ mod hardware {
                 })
             };
             let mut x = lanes(&rows[0]);
-            // SAFETY: SSE2 is part of the x86-64 baseline.
-            x[0] = unsafe { _mm_xor_si128(x[0], _mm_cvtsi32_si128(state as i32)) };
+            x[0] = _mm_xor_si128(x[0], _mm_cvtsi32_si128(state as i32));
             let k80 = constants(FOLD_80);
             let (mut sa, mut sb, mut sc) = (0u64, 0u64, 0u64);
             let step = |sa: &mut u64, sb: &mut u64, sc: &mut u64, i: usize| {
@@ -488,26 +474,21 @@ mod hardware {
                     let word = |r: &[u8; 24]| {
                         u64::from_le_bytes(r[8 * w..8 * w + 8].try_into().expect("8 bytes"))
                     };
-                    // SAFETY: the callers carry the `sse4.2` target feature.
-                    unsafe {
-                        *sa = _mm_crc32_u64(*sa, word(&ra[i]));
-                        *sb = _mm_crc32_u64(*sb, word(&rb[i]));
-                        *sc = _mm_crc32_u64(*sc, word(&rc[i]));
-                    }
+                    *sa = _mm_crc32_u64(*sa, word(&ra[i]));
+                    *sb = _mm_crc32_u64(*sb, word(&rb[i]));
+                    *sc = _mm_crc32_u64(*sc, word(&rc[i]));
                 }
             };
             for (i, row) in rows.iter().enumerate().skip(1) {
                 let next = lanes(row);
                 for j in 0..5 {
-                    // SAFETY: SSE2 is part of the x86-64 baseline.
-                    x[j] = unsafe { _mm_xor_si128(fold(x[j], k80), next[j]) };
+                    x[j] = _mm_xor_si128(fold(x[j], k80), next[j]);
                 }
                 step(&mut sa, &mut sb, &mut sc, i - 1);
             }
             step(&mut sa, &mut sb, &mut sc, n - 1);
             let (k16, k32) = (constants(FOLD_16), constants(FOLD_32));
-            // SAFETY: SSE2 and SSE4.1 (`pextrq`, implied by SSE4.2) are available to the callers.
-            let v = unsafe {
+            let v = {
                 let r01 = _mm_xor_si128(fold(x[0], k16), x[1]);
                 let r23 = _mm_xor_si128(fold(x[2], k16), x[3]);
                 let r = _mm_xor_si128(fold(r01, k32), r23);
