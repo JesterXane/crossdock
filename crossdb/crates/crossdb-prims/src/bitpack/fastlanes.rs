@@ -607,7 +607,8 @@ mod tests {
     use crate::rng::SplitMix64;
 
     const GOLDEN_PACK: &[u8] = include_bytes!("../../golden/fastlanes-pack/v1/fastlanes-pack.bin");
-    const GOLDEN_TRANSPOSE: &str = include_str!("../../golden/fastlanes-transpose/v1/fastlanes-transpose.txt");
+    const GOLDEN_TRANSPOSE: &str =
+        include_str!("../../golden/fastlanes-transpose/v1/fastlanes-transpose.txt");
 
     /// The driver's inputs: value i of vector (T, W) is output i of SplitMix64 seeded with T * 1000 + W, masked.
     fn input<T: Word>(width: u32) -> [T; VECTOR] {

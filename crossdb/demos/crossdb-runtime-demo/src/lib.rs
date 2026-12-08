@@ -136,8 +136,12 @@ mod tests {
             .unwrap()
             .lines()
             .filter(|l| !l.contains(" xxh64="))
-            .map(|l| format!("{l}
-"))
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
             .collect();
         let fresh: String = digest_lines().iter().map(|l| format!("{l}\n")).collect();
         assert_eq!(committed, fresh);

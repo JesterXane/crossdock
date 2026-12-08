@@ -1,0 +1,17 @@
+[package]
+name = "crossdb-golden"
+description = "CrossDB testing: the shared golden-file harness (rule 14, DB 10). Walks formats.txt, checks every golden directory's DIGESTS and decodes every golden file of every format version. Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[dependencies]
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-probe = { path = "../crossdb-probe" }
+crossdb-rt = { path = "../../crates/crossdb-rt" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }

@@ -84,6 +84,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-golden"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-probe",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-io"
 version = "0.1.0"
 dependencies = [

@@ -37,7 +37,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
         match (rest[i].as_str(), rest.get(i + 1)) {
             ("--root", Some(v)) => root = PathBuf::from(v),
-            ("--github", Some(v)) if command == "check" || command == "formats" => github = Some(v.clone()),
+            ("--github", Some(v)) if command == "check" || command == "formats" => {
+                github = Some(v.clone())
+            }
             ("--base", Some(v)) if command == "formats" => base = Some(v.clone()),
             (other, _) => {
                 let _ = writeln!(
@@ -83,7 +85,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             if let Some(prefix) = github {
                 let _ = write!(out, "{}", report.github_annotations(&prefix));
             }
-            let compared = base.map(|b| format!(", compared with {b}")).unwrap_or_default();
+            let compared = base
+                .map(|b| format!(", compared with {b}"))
+                .unwrap_or_default();
             if report.is_clean() {
                 let _ = writeln!(
                     out,

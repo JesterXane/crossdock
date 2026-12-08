@@ -1,0 +1,757 @@
+//! `crossdb-golden`: the shared golden-file harness (rule 14; DB 10, JAM-737). Specified on the wiki page
+//! CrossDB-Storage-Format, section "Golden files".
+//!
+//! [`check_all`] walks `crossdb/formats.txt`. For every registered format version it checks the golden directory's
+//! `DIGESTS` (one whole-file XXH64 line per file) and runs the format's [`Golden`] check, which decodes every golden
+//! file with the format's decoder and compares the result with what the file must hold. A format version with no
+//! [`Golden`] entry, or an entry with no registry line, is an error too.
+//!
+//! Each check takes its decoder as a parameter, so a test can run a changed decoder against the committed files: an
+//! incompatible change fails with a [`GoldenError`] that names the file, the byte offset and the field.
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::hash::Hasher;
+use std::path::{Path, PathBuf};
+
+use crossdb_prims::bitpack::{fastlanes, seq};
+use crossdb_prims::rng::SplitMix64;
+use crossdb_prims::siphash::{SipHasher, SipHasher128};
+use crossdb_prims::{crc32c, varint, xxhash};
+
+/// A golden file that the decoder does not read as it must.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoldenError {
+    /// The file, relative to the workspace root (`crossdb/`).
+    pub file: String,
+    /// The byte offset in the file where the first difference is.
+    pub offset: u64,
+    /// The field or value at that offset.
+    pub field: String,
+    pub message: String,
+}
+
+impl fmt::Display for GoldenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: offset {} ({}): {}",
+            self.file, self.offset, self.field, self.message
+        )
+    }
+}
+
+impl std::error::Error for GoldenError {}
+
+/// One registered format version's golden check: decodes every file in `dir` and returns how many it checked.
+#[derive(Clone, Copy)]
+pub struct Golden {
+    pub id: &'static str,
+    pub version: u32,
+    pub check: fn(&Golden, &Path) -> Result<usize, GoldenError>,
+}
+
+/// One line of `formats.txt`, as far as the harness needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registered {
+    pub id: String,
+    pub version: u32,
+    /// Relative to the workspace root.
+    pub golden: String,
+}
+
+/// The workspace root (`crossdb/`).
+pub fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Reads the registry. `crossdb-policy formats` checks its syntax; this reads fields 1, 2 and 5.
+pub fn registry(root: &Path) -> Vec<Registered> {
+    let text = std::fs::read_to_string(root.join("formats.txt")).expect("formats.txt");
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            Registered {
+                id: f[0].to_string(),
+                version: f[1].parse().expect("version"),
+                golden: f[4].to_string(),
+            }
+        })
+        .collect()
+}
+
+fn rel(dir: &Path, name: &str) -> String {
+    let root = workspace_root();
+    let full = dir.join(name);
+    let root = std::fs::canonicalize(root).unwrap_or_default();
+    let full_c = std::fs::canonicalize(&full).unwrap_or(full.clone());
+    full_c
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| full.to_string_lossy().into_owned())
+}
+
+fn fail(
+    dir: &Path,
+    name: &str,
+    offset: u64,
+    field: impl Into<String>,
+    message: impl Into<String>,
+) -> GoldenError {
+    GoldenError {
+        file: rel(dir, name),
+        offset,
+        field: field.into(),
+        message: message.into(),
+    }
+}
+
+fn read(dir: &Path, name: &str) -> Result<Vec<u8>, GoldenError> {
+    std::fs::read(dir.join(name))
+        .map_err(|e| fail(dir, name, 0, "file", format!("cannot be read: {e}")))
+}
+
+/// The lines of a text file with each line's byte offset.
+fn lines_at(bytes: &[u8]) -> Vec<(u64, &str)> {
+    let mut out = Vec::new();
+    let mut at = 0u64;
+    for line in bytes.split(|&b| b == b'\n') {
+        if let Ok(s) = std::str::from_utf8(line)
+            && !s.is_empty()
+        {
+            out.push((at, s));
+        }
+        at += line.len() as u64 + 1;
+    }
+    out
+}
+
+/// Checks `dir/DIGESTS`: every other file in the directory has an XXH64 line that matches it.
+pub fn check_digests(dir: &Path) -> Result<usize, GoldenError> {
+    let digests = read(dir, "DIGESTS")?;
+    let mut seen = Vec::new();
+    for (at, line) in lines_at(&digests) {
+        let f: Vec<&str> = line.split(' ').collect();
+        let Some(hex) = f.last().and_then(|x| x.strip_prefix("xxh64=")) else {
+            continue; // a format's own digest line (the runtime trace's), checked by its own test
+        };
+        let name = f[0];
+        let len: u64 = f[f.len() - 2]
+            .strip_prefix("len=")
+            .and_then(|l| l.parse().ok())
+            .unwrap_or(u64::MAX);
+        let bytes = read(dir, name)?;
+        let got = format!("{:016x}", xxhash::xxh64(&bytes, 0));
+        if bytes.len() as u64 != len || got != hex {
+            return Err(fail(
+                dir,
+                "DIGESTS",
+                at,
+                name,
+                format!(
+                    "the file is len={} xxh64={got}, DIGESTS says len={len} xxh64={hex}",
+                    bytes.len()
+                ),
+            ));
+        }
+        seen.push(name.to_string());
+    }
+    for e in std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))? {
+        let name = e
+            .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+            .file_name();
+        let name = name.to_string_lossy();
+        if name != "DIGESTS" && !seen.iter().any(|s| s == &*name) {
+            return Err(fail(
+                dir,
+                &name,
+                0,
+                "DIGESTS",
+                "the file has no xxh64 line in DIGESTS",
+            ));
+        }
+    }
+    Ok(seen.len())
+}
+
+/// The first `n` bytes of the little-endian stream of SplitMix64 seeded with `n` (the shared vector file's `sm:N`).
+pub fn splitmix_bytes(n: usize) -> Vec<u8> {
+    let mut rng = SplitMix64::new(n as u64);
+    let mut out = Vec::with_capacity(n + 8);
+    while out.len() < n {
+        out.extend_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    out.truncate(n);
+    out
+}
+
+/// The shared vector file `hashes-v1.txt`, lines of `algorithm` only (wiki: "Shared vector file").
+fn check_vectors(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let name = "hashes-v1.txt";
+    let bytes = read(dir, name)?;
+    let algorithm = match g.id {
+        "crc32c" | "xxh64" | "xxh3-64" | "xxh3-128" | "leb128" => g.id,
+        other => panic!("{other} has no lines in the shared vector file"),
+    };
+    let mut n = 0;
+    for (at, line) in lines_at(&bytes) {
+        if line.starts_with('#') || !line.starts_with(&format!("{algorithm} ")) {
+            continue;
+        }
+        let f: Vec<&str> = line.split(' ').collect();
+        let bad = |msg: String| {
+            fail(
+                dir,
+                name,
+                at,
+                format!("{algorithm} {}", f.get(2).unwrap_or(&"")),
+                msg,
+            )
+        };
+        if f.len() != 4 {
+            return Err(bad("expected 4 fields".into()));
+        }
+        let seed = u64::from_str_radix(f[1], 16).map_err(|e| bad(e.to_string()))?;
+        let got = if algorithm == "leb128" {
+            let value = u64::from_str_radix(f[2], 16).map_err(|e| bad(e.to_string()))?;
+            let mut out = Vec::new();
+            varint::encode_to_vec(value, &mut out);
+            let encoded = hex(&out);
+            let raw = unhex(f[3]).ok_or_else(|| bad("output is not hex".into()))?;
+            match varint::decode(&raw) {
+                Ok((v, used)) if v == value && used == raw.len() => {}
+                other => {
+                    return Err(bad(format!(
+                        "decoding {} gives {other:?}, not {value}",
+                        f[3]
+                    )));
+                }
+            }
+            encoded
+        } else {
+            let len: usize = f[2]
+                .strip_prefix("sm:")
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| bad("input is not sm:N".into()))?;
+            let input = splitmix_bytes(len);
+            match algorithm {
+                "crc32c" => format!("{:08x}", crc32c::crc32c(&input)),
+                "xxh64" => format!("{:016x}", xxhash::xxh64(&input, seed)),
+                "xxh3-64" => format!("{:016x}", xxhash::xxh3_64(&input, seed)),
+                _ => format!("{:032x}", xxhash::xxh3_128(&input, seed)),
+            }
+        };
+        if got != f[3] {
+            return Err(bad(format!(
+                "the code gives {got}, the file holds {}",
+                f[3]
+            )));
+        }
+        n += 1;
+    }
+    if n == 0 {
+        return Err(fail(dir, name, 0, algorithm, "no lines for this algorithm"));
+    }
+    Ok(1)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// The SipHash reference files: key `00..0f`, message `00 01 .. (n-1) mod 256`.
+fn check_siphash(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let key: [u8; 16] = std::array::from_fn(|i| i as u8);
+    let input: Vec<u8> = (0..1000).map(|i| i as u8).collect();
+    for name in ["siphash-1-3.txt", "siphash-2-4.txt"] {
+        let bytes = read(dir, name)?;
+        let lines = lines_at(&bytes);
+        let c13 = name == "siphash-1-3.txt";
+        for &(at, line) in &lines[1..] {
+            let f: Vec<&str> = line.split(' ').collect();
+            let n: usize = f[1]
+                .parse()
+                .map_err(|_| fail(dir, name, at, f[0], "length is not a number"))?;
+            let m = &input[..n];
+            let got = match (f[0], c13) {
+                ("out64", true) => hex(&sip64::<1, 3>(&key, m).to_le_bytes()),
+                ("out64", false) => hex(&sip64::<2, 4>(&key, m).to_le_bytes()),
+                ("out128", true) => hex(&sip128::<1, 3>(&key, m)),
+                ("out128", false) => hex(&sip128::<2, 4>(&key, m)),
+                (other, _) => return Err(fail(dir, name, at, other, "unknown line kind")),
+            };
+            if got != f[2] {
+                return Err(fail(
+                    dir,
+                    name,
+                    at,
+                    format!("{} {n}", f[0]),
+                    format!("the code gives {got}, the file holds {}", f[2]),
+                ));
+            }
+        }
+    }
+    Ok(2)
+}
+
+fn sip64<const C: usize, const D: usize>(key: &[u8; 16], m: &[u8]) -> u64 {
+    let mut h = SipHasher::<C, D>::new_with_key(key);
+    h.write(m);
+    h.finish64()
+}
+
+fn sip128<const C: usize, const D: usize>(key: &[u8; 16], m: &[u8]) -> [u8; 16] {
+    let mut h = SipHasher128::<C, D>::new_with_key(key);
+    h.write(m);
+    h.finish128_bytes()
+}
+
+/// The values of `zigzag/1`'s golden file, in order (wiki: "zigzag/1").
+pub fn zigzag_values() -> Vec<i64> {
+    let mut v: Vec<i64> = (-64..=64).collect();
+    for k in 1..=62u32 {
+        let p = 1i64 << k;
+        v.extend([p - 1, p, -p, -p - 1]);
+    }
+    v.extend([i64::MAX, i64::MIN]);
+    v
+}
+
+/// `zigzag.txt` decoded with `decode`.
+pub fn check_zigzag_with(dir: &Path, decode: fn(u64) -> i64) -> Result<usize, GoldenError> {
+    let name = "zigzag.txt";
+    let bytes = read(dir, name)?;
+    let want = zigzag_values();
+    let lines = lines_at(&bytes);
+    if lines.len() != want.len() {
+        return Err(fail(
+            dir,
+            name,
+            bytes.len() as u64,
+            "lines",
+            format!("{} lines, the format has {}", lines.len(), want.len()),
+        ));
+    }
+    for ((at, line), n) in lines.into_iter().zip(want) {
+        let field = format!("value {n}");
+        let (_, u) = line
+            .split_once(' ')
+            .ok_or_else(|| fail(dir, name, at, &field, "expected `<n> <u>`"))?;
+        let u = u64::from_str_radix(u, 16)
+            .map_err(|_| fail(dir, name, at, &field, "encoding is not hex"))?;
+        if decode(u) != n {
+            return Err(fail(
+                dir,
+                name,
+                at,
+                &field,
+                format!("{u:016x} decodes to {}, the file holds {n}", decode(u)),
+            ));
+        }
+    }
+    Ok(1)
+}
+
+fn check_zigzag(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    check_zigzag_with(dir, varint::zigzag_decode)
+}
+
+/// The FastLanes driver's inputs: value `i` of vector (T, W) is output `i` of SplitMix64 seeded with T·1000 + W,
+/// masked to W bits (`testdata/fastlanes/README.md`).
+fn fastlanes_input<T: fastlanes::Word>(width: u32) -> Vec<u64> {
+    let mut rng = SplitMix64::new(u64::from(T::BITS) * 1000 + u64::from(width));
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    (0..fastlanes::VECTOR)
+        .map(|_| rng.next_u64() & mask)
+        .collect()
+}
+
+fn check_fastlanes_type<T: fastlanes::Word>(
+    dir: &Path,
+    golden: &[u8],
+    at: &mut usize,
+) -> Result<(), GoldenError> {
+    let size = (T::BITS / 8) as usize;
+    for width in 0..=T::BITS {
+        let len = fastlanes::packed_len::<T>(width) * size;
+        let start = *at;
+        let chunk = golden.get(start..start + len).ok_or_else(|| {
+            fail(
+                dir,
+                "fastlanes-pack.bin",
+                start as u64,
+                format!("T={} W={width}", T::BITS),
+                "file ends early",
+            )
+        })?;
+        *at += len;
+        let words: Vec<T> = chunk
+            .chunks_exact(size)
+            .map(|c| T::from_u64(c.iter().rev().fold(0u64, |a, &b| (a << 8) | u64::from(b))))
+            .collect();
+        let mut out = [T::default(); fastlanes::VECTOR];
+        fastlanes::unpack(&words, width, &mut out).map_err(|e| {
+            fail(
+                dir,
+                "fastlanes-pack.bin",
+                start as u64,
+                format!("T={} W={width}", T::BITS),
+                format!("{e:?}"),
+            )
+        })?;
+        let want = fastlanes_input::<T>(width);
+        if let Some(i) = (0..fastlanes::VECTOR).find(|&i| out[i].to_u64() != want[i]) {
+            return Err(fail(
+                dir,
+                "fastlanes-pack.bin",
+                start as u64,
+                format!("T={} W={width} value {i}", T::BITS),
+                format!(
+                    "decodes to {}, the vector holds {}",
+                    out[i].to_u64(),
+                    want[i]
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_fastlanes_pack(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let golden = read(dir, "fastlanes-pack.bin")?;
+    let mut at = 0;
+    check_fastlanes_type::<u8>(dir, &golden, &mut at)?;
+    check_fastlanes_type::<u16>(dir, &golden, &mut at)?;
+    check_fastlanes_type::<u32>(dir, &golden, &mut at)?;
+    check_fastlanes_type::<u64>(dir, &golden, &mut at)?;
+    if at != golden.len() {
+        return Err(fail(
+            dir,
+            "fastlanes-pack.bin",
+            at as u64,
+            "end",
+            "bytes after the last vector",
+        ));
+    }
+    Ok(1)
+}
+
+fn check_fastlanes_transpose(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let name = "fastlanes-transpose.txt";
+    let bytes = read(dir, name)?;
+    let input: [u32; fastlanes::VECTOR] = std::array::from_fn(|i| i as u32);
+    let mut transposed = [0u32; fastlanes::VECTOR];
+    fastlanes::transpose(&input, &mut transposed);
+    let lines = lines_at(&bytes);
+    for (&(at, line), bits) in lines.iter().zip([8, 16, 32, 64]) {
+        let f: Vec<&str> = line.split(' ').collect();
+        if f.len() != 2 + fastlanes::VECTOR || f[0] != "transpose" || f[1] != bits.to_string() {
+            return Err(fail(
+                dir,
+                name,
+                at,
+                format!("transpose {bits}"),
+                "expected `transpose <bits>` and 1024 positions",
+            ));
+        }
+        for (k, p) in f[2..].iter().enumerate() {
+            if p.parse::<u32>().ok() != Some(transposed[k]) {
+                return Err(fail(
+                    dir,
+                    name,
+                    at,
+                    format!("T={bits} position {k}"),
+                    format!("the file holds {p}, the code gives {}", transposed[k]),
+                ));
+            }
+        }
+    }
+    if lines.len() != 4 {
+        return Err(fail(
+            dir,
+            name,
+            0,
+            "lines",
+            "expected 4 lines, one per type width",
+        ));
+    }
+    Ok(1)
+}
+
+/// The signature of a `seq-pack/1` decoder: `seq::unpack`.
+pub type SeqUnpack = fn(&[u8], u32, &mut [u64]) -> Result<(), crossdb_prims::bitpack::PackError>;
+
+/// `seq-pack.bin` decoded with `unpack`.
+pub fn check_seq_pack_with(dir: &Path, unpack: SeqUnpack) -> Result<usize, GoldenError> {
+    let name = "seq-pack.bin";
+    let bytes = read(dir, name)?;
+    let mut at = 0;
+    for width in 0..=64u32 {
+        let len = seq::packed_len(1000, width);
+        let run = bytes.get(at..at + len).ok_or_else(|| {
+            fail(
+                dir,
+                name,
+                at as u64,
+                format!("run W={width}"),
+                "file ends early",
+            )
+        })?;
+        let mut out = vec![0u64; 1000];
+        unpack(run, width, &mut out).map_err(|e| {
+            fail(
+                dir,
+                name,
+                at as u64,
+                format!("run W={width}"),
+                format!("{e:?}"),
+            )
+        })?;
+        let want = seq::golden_values(width);
+        if let Some(j) = (0..1000).find(|&j| out[j] != want[j]) {
+            // Value j starts at bit j·W of its run.
+            let offset = at as u64 + (j as u64 * u64::from(width)) / 8;
+            return Err(fail(
+                dir,
+                name,
+                offset,
+                format!("run W={width} value {j}"),
+                format!("decodes to {}, the run holds {}", out[j], want[j]),
+            ));
+        }
+        at += len;
+    }
+    if at != bytes.len() {
+        return Err(fail(
+            dir,
+            name,
+            at as u64,
+            "end",
+            "bytes after the last run",
+        ));
+    }
+    Ok(1)
+}
+
+fn check_seq_pack(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    check_seq_pack_with(dir, seq::unpack)
+}
+
+/// Every `.cdbtrace` decodes, and renders to its committed `.txt`.
+fn check_runtime_trace(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut n = 0;
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".cdbtrace"))
+        .collect();
+    names.sort();
+    for name in names {
+        let bytes = read(dir, &name)?;
+        let (header, records) = crossdb_rt::trace::read(&bytes)
+            .map_err(|e| fail(dir, &name, 0, "trace", e.to_string()))?;
+        let text = read(dir, &format!("{name}.txt"))?;
+        let rendered = crossdb_rt::trace::render_text(&header, &records);
+        if text != rendered.as_bytes() {
+            let at = text
+                .iter()
+                .zip(rendered.as_bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or(text.len().min(rendered.len()));
+            return Err(fail(
+                dir,
+                &format!("{name}.txt"),
+                at as u64,
+                "text rendering",
+                "differs from the rendering of the binary trace",
+            ));
+        }
+        n += 2;
+    }
+    Ok(n)
+}
+
+/// Every probe journal recovers as its name says (wiki: CrossDB-Probe-Journal-Format, "Golden files").
+fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_sys::{DirectFile, OpenOptions};
+    let expect: [(&str, usize, u64); 3] = [
+        ("empty.journal", 0, 0),
+        ("three-records.journal", 3, 0),
+        ("torn-tail.journal", 3, crossdb_probe::RECORD_SIZE + 20),
+    ];
+    for (name, records, truncated) in expect {
+        // Recovery truncates torn tails in place, so it runs on a copy.
+        let copy =
+            std::env::temp_dir().join(format!("crossdb-golden-{}-{name}", std::process::id()));
+        std::fs::copy(dir.join(name), &copy)
+            .map_err(|e| fail(dir, name, 0, "file", e.to_string()))?;
+        let file = DirectFile::open(&copy, &OpenOptions::read_write())
+            .map_err(|e| fail(dir, name, 0, "file", e.to_string()))?;
+        let result = crossdb_probe::Journal::recover(file);
+        let _ = std::fs::remove_file(&copy);
+        let (_, r) = result.map_err(|e| fail(dir, name, 0, "journal", format!("{e:?}")))?;
+        if r.records.len() != records || r.truncated_bytes != truncated {
+            return Err(fail(
+                dir,
+                name,
+                crossdb_probe::RECORDS_START,
+                "records",
+                format!(
+                    "recovers {} records and cuts {} bytes, expected {records} and {truncated}",
+                    r.records.len(),
+                    r.truncated_bytes
+                ),
+            ));
+        }
+        for (i, rec) in r.records.iter().enumerate() {
+            if rec.seq != i as u64 || rec.payload != crossdb_probe::payload(i as u64) {
+                return Err(fail(
+                    dir,
+                    name,
+                    crossdb_probe::RECORDS_START + i as u64 * crossdb_probe::RECORD_SIZE,
+                    format!("record {i}"),
+                    "wrong seq or payload",
+                ));
+            }
+        }
+    }
+    Ok(3)
+}
+
+/// The golden check of every registered format version.
+pub const GOLDEN: &[Golden] = &[
+    Golden {
+        id: "crc32c",
+        version: 1,
+        check: check_vectors,
+    },
+    Golden {
+        id: "xxh64",
+        version: 1,
+        check: check_vectors,
+    },
+    Golden {
+        id: "xxh3-64",
+        version: 1,
+        check: check_vectors,
+    },
+    Golden {
+        id: "xxh3-128",
+        version: 1,
+        check: check_vectors,
+    },
+    Golden {
+        id: "siphash-c-d",
+        version: 1,
+        check: check_siphash,
+    },
+    Golden {
+        id: "leb128",
+        version: 1,
+        check: check_vectors,
+    },
+    Golden {
+        id: "zigzag",
+        version: 1,
+        check: check_zigzag,
+    },
+    Golden {
+        id: "fastlanes-pack",
+        version: 1,
+        check: check_fastlanes_pack,
+    },
+    Golden {
+        id: "fastlanes-transpose",
+        version: 1,
+        check: check_fastlanes_transpose,
+    },
+    Golden {
+        id: "seq-pack",
+        version: 1,
+        check: check_seq_pack,
+    },
+    Golden {
+        id: "runtime-trace",
+        version: 1,
+        check: check_runtime_trace,
+    },
+    Golden {
+        id: "probe-journal",
+        version: 1,
+        check: check_probe_journal,
+    },
+];
+
+/// The result of one format version.
+#[derive(Debug)]
+pub struct Outcome {
+    pub name: String,
+    pub golden: String,
+    /// Files decoded and files whose digests were checked, or the first problem.
+    pub result: Result<(usize, usize), GoldenError>,
+}
+
+/// Runs every registered format version's digests and golden check, with `checks` as the table of checks.
+pub fn check_all_with(root: &Path, checks: &[Golden]) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    for r in registry(root) {
+        let name = format!("{}/{}", r.id, r.version);
+        let dir = root.join(&r.golden);
+        let result = match checks
+            .iter()
+            .find(|g| g.id == r.id && g.version == r.version)
+        {
+            None => Err(GoldenError {
+                file: "formats.txt".into(),
+                offset: 0,
+                field: name.clone(),
+                message: "registered, but crossdb-golden has no check for it".into(),
+            }),
+            Some(g) => check_digests(&dir).and_then(|d| (g.check)(g, &dir).map(|n| (n, d))),
+        };
+        out.push(Outcome {
+            name,
+            golden: r.golden,
+            result,
+        });
+    }
+    let registered = registry(root);
+    for g in checks {
+        if !registered
+            .iter()
+            .any(|r| r.id == g.id && r.version == g.version)
+        {
+            out.push(Outcome {
+                name: format!("{}/{}", g.id, g.version),
+                golden: String::new(),
+                result: Err(GoldenError {
+                    file: "formats.txt".into(),
+                    offset: 0,
+                    field: format!("{}/{}", g.id, g.version),
+                    message: "crossdb-golden checks it, but it is not registered".into(),
+                }),
+            });
+        }
+    }
+    out
+}
+
+/// [`check_all_with`] with the real checks.
+pub fn check_all(root: &Path) -> Vec<Outcome> {
+    check_all_with(root, GOLDEN)
+}

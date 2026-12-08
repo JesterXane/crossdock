@@ -66,13 +66,23 @@ impl fmt::Display for Problem {
                 show_magic(&expected)
             ),
             Problem::NotMultipleOf8 { value } => write!(f, "{value} is not a multiple of 8"),
-            Problem::TooSmall { value, minimum } => write!(f, "{value} is below the minimum {minimum}"),
-            Problem::NonZeroReserved { value } => write!(f, "reserved bytes are {value:#x}, must be zero"),
+            Problem::TooSmall { value, minimum } => {
+                write!(f, "{value} is below the minimum {minimum}")
+            }
+            Problem::NonZeroReserved { value } => {
+                write!(f, "reserved bytes are {value:#x}, must be zero")
+            }
             Problem::ChecksumMismatch { stored, computed } => {
-                write!(f, "checksum is {stored:#018x}, the bytes give {computed:#018x}")
+                write!(
+                    f,
+                    "checksum is {stored:#018x}, the bytes give {computed:#018x}"
+                )
             }
             Problem::UnknownVersion { version, newest } => {
-                write!(f, "version {version} is unknown; this binary reads versions 1 to {newest}")
+                write!(
+                    f,
+                    "version {version} is unknown; this binary reads versions 1 to {newest}"
+                )
             }
             Problem::EpochTooNew { file, binary } => write!(
                 f,
@@ -101,7 +111,11 @@ pub struct FormatError {
 
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "offset {} ({}): {}", self.offset, self.field, self.problem)
+        write!(
+            f,
+            "offset {} ({}): {}",
+            self.offset, self.field, self.problem
+        )
     }
 }
 
@@ -184,7 +198,9 @@ impl Checksum {
                 base,
                 slot_at + 4,
                 "checksum",
-                Problem::NonZeroReserved { value: stored >> 32 },
+                Problem::NonZeroReserved {
+                    value: stored >> 32,
+                },
             ));
         }
         let computed = self.compute(unit, slot_at);
@@ -218,7 +234,7 @@ impl FilePrefix {
     /// filled) and seals the header's checksum.
     pub fn write(&self, header: &mut [u8], checksum: Checksum) {
         assert_eq!(header.len(), usize::from(self.header_len), "header length");
-        assert!(self.header_len >= FILE_PREFIX_LEN as u16 && self.header_len % 8 == 0);
+        assert!(self.header_len >= FILE_PREFIX_LEN as u16 && self.header_len.is_multiple_of(8));
         header[0..8].copy_from_slice(&self.magic);
         header[8..16].fill(0);
         header[16..18].copy_from_slice(&self.version.to_le_bytes());
@@ -252,7 +268,15 @@ impl FilePrefix {
         }
         let version = u16_at(bytes, 16);
         if version == 0 {
-            return Err(err(base, 16, "file version", Problem::TooSmall { value: 0, minimum: 1 }));
+            return Err(err(
+                base,
+                16,
+                "file version",
+                Problem::TooSmall {
+                    value: 0,
+                    minimum: 1,
+                },
+            ));
         }
         let header_len = u16_at(bytes, 18);
         if usize::from(header_len) < FILE_PREFIX_LEN {
@@ -266,17 +290,37 @@ impl FilePrefix {
                 },
             ));
         }
-        if header_len % 8 != 0 {
-            return Err(err(base, 18, "header_len", Problem::NotMultipleOf8 { value: header_len.into() }));
+        if !header_len.is_multiple_of(8) {
+            return Err(err(
+                base,
+                18,
+                "header_len",
+                Problem::NotMultipleOf8 {
+                    value: header_len.into(),
+                },
+            ));
         }
         need(bytes, header_len.into(), base, "header")?;
         let write_epoch = u32_at(bytes, 20);
         if write_epoch == 0 {
-            return Err(err(base, 20, "write epoch", Problem::TooSmall { value: 0, minimum: 1 }));
+            return Err(err(
+                base,
+                20,
+                "write epoch",
+                Problem::TooSmall {
+                    value: 0,
+                    minimum: 1,
+                },
+            ));
         }
         let reserved = u64_at(bytes, 24);
         if reserved != 0 {
-            return Err(err(base, 24, "reserved", Problem::NonZeroReserved { value: reserved }));
+            return Err(err(
+                base,
+                24,
+                "reserved",
+                Problem::NonZeroReserved { value: reserved },
+            ));
         }
         checksum.verify(&bytes[..header_len.into()], FILE_CHECKSUM_AT, base)?;
         Ok(FilePrefix {
@@ -304,7 +348,7 @@ impl PagePrefix {
     /// seals the page's checksum.
     pub fn write(&self, page: &mut [u8], checksum: Checksum) {
         assert_eq!(page.len() as u64, u64::from(self.len), "page length");
-        assert!(self.len >= PAGE_PREFIX_LEN as u32 && self.len % 8 == 0);
+        assert!(self.len >= PAGE_PREFIX_LEN as u32 && self.len.is_multiple_of(8));
         page[0..8].fill(0);
         page[8..10].copy_from_slice(&self.page_type.to_le_bytes());
         page[10..12].copy_from_slice(&self.version.to_le_bytes());
@@ -319,7 +363,15 @@ impl PagePrefix {
         let page_type = u16_at(bytes, 8);
         let version = u16_at(bytes, 10);
         if version == 0 {
-            return Err(err(base, 10, "page version", Problem::TooSmall { value: 0, minimum: 1 }));
+            return Err(err(
+                base,
+                10,
+                "page version",
+                Problem::TooSmall {
+                    value: 0,
+                    minimum: 1,
+                },
+            ));
         }
         let len = u32_at(bytes, 12);
         if (len as usize) < PAGE_PREFIX_LEN {
@@ -333,8 +385,13 @@ impl PagePrefix {
                 },
             ));
         }
-        if len % 8 != 0 {
-            return Err(err(base, 12, "page_len", Problem::NotMultipleOf8 { value: len.into() }));
+        if !len.is_multiple_of(8) {
+            return Err(err(
+                base,
+                12,
+                "page_len",
+                Problem::NotMultipleOf8 { value: len.into() },
+            ));
         }
         need(bytes, len as usize, base, "page")?;
         checksum.verify(&bytes[..len as usize], PAGE_CHECKSUM_AT, base)?;
@@ -450,10 +507,23 @@ pub enum Access {
 /// a header starting at `base`).
 pub fn access(file: u32, binary: u32, base: u64) -> Result<Access, FormatError> {
     if file == 0 {
-        return Err(err(base, 20, "write epoch", Problem::TooSmall { value: 0, minimum: 1 }));
+        return Err(err(
+            base,
+            20,
+            "write epoch",
+            Problem::TooSmall {
+                value: 0,
+                minimum: 1,
+            },
+        ));
     }
     if file > binary {
-        return Err(err(base, 20, "write epoch", Problem::EpochTooNew { file, binary }));
+        return Err(err(
+            base,
+            20,
+            "write epoch",
+            Problem::EpochTooNew { file, binary },
+        ));
     }
     if file + 1 >= binary {
         Ok(Access::ReadWrite)
@@ -559,7 +629,11 @@ pub struct FormatStats {
 impl FormatStats {
     /// One `key=value` line, the form of the runtime's metrics.
     pub fn kv_line(&self) -> String {
-        let plus = if usize::from(self.version) == VERSION_SLOTS - 1 { "+" } else { "" };
+        let plus = if usize::from(self.version) == VERSION_SLOTS - 1 {
+            "+"
+        } else {
+            ""
+        };
         format!(
             "format={}/{}{plus} reads={} writes={} upgrades={}",
             self.format, self.version, self.reads, self.writes, self.upgrades
@@ -622,7 +696,11 @@ mod tests {
             assert_eq!((p.version, p.header_len, p.write_epoch), (3, 48, 1));
         }
         let h = header(32, Checksum::Crc32c);
-        assert_eq!(&h[12..16], &[0; 4], "crc32c leaves the slot's high half zero");
+        assert_eq!(
+            &h[12..16],
+            &[0; 4],
+            "crc32c leaves the slot's high half zero"
+        );
     }
 
     fn reject(bytes: &[u8], base: u64) -> FormatError {
@@ -641,7 +719,10 @@ mod tests {
 
         let mut b = good.clone();
         b[16..18].copy_from_slice(&0u16.to_le_bytes());
-        assert_eq!((reject(&b, 0).offset, reject(&b, 0).field), (16, "file version"));
+        assert_eq!(
+            (reject(&b, 0).offset, reject(&b, 0).field),
+            (16, "file version")
+        );
 
         let mut b = good.clone();
         b[18..20].copy_from_slice(&36u16.to_le_bytes());
@@ -657,22 +738,35 @@ mod tests {
 
         let mut b = good.clone();
         b[20..24].fill(0);
-        assert_eq!((reject(&b, 0).offset, reject(&b, 0).field), (20, "write epoch"));
+        assert_eq!(
+            (reject(&b, 0).offset, reject(&b, 0).field),
+            (20, "write epoch")
+        );
 
         let mut b = good.clone();
         b[30] = 1;
-        assert_eq!((reject(&b, 0).offset, reject(&b, 0).field), (24, "reserved"));
+        assert_eq!(
+            (reject(&b, 0).offset, reject(&b, 0).field),
+            (24, "reserved")
+        );
 
         let mut b = good.clone();
         b[12] = 1;
-        assert_eq!((reject(&b, 0).offset, reject(&b, 0).field), (12, "checksum"));
+        assert_eq!(
+            (reject(&b, 0).offset, reject(&b, 0).field),
+            (12, "checksum")
+        );
 
         let mut b = good.clone();
         b[35] ^= 0x40;
         let e = reject(&b, 8192);
         assert_eq!((e.offset, e.field), (8192 + 8, "checksum"));
         assert!(matches!(e.problem, Problem::ChecksumMismatch { .. }));
-        assert!(e.to_string().starts_with("offset 8200 (checksum): checksum is"), "{e}");
+        assert!(
+            e.to_string()
+                .starts_with("offset 8200 (checksum): checksum is"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -708,7 +802,10 @@ mod tests {
         assert_eq!(read(&big[..10]).field, "page prefix");
         let mut b = page(64);
         b[10..12].fill(0);
-        assert_eq!((read(&b).offset, read(&b).field), (65536 + 10, "page version"));
+        assert_eq!(
+            (read(&b).offset, read(&b).field),
+            (65536 + 10, "page version")
+        );
         let mut b = page(64);
         b[12..16].copy_from_slice(&60u32.to_le_bytes());
         assert_eq!(read(&b).problem, Problem::NotMultipleOf8 { value: 60 });
@@ -741,7 +838,13 @@ mod tests {
         for v in [0, 3, u16::MAX] {
             let e = TABLE.decode(v, &[5], 100, 10).unwrap_err();
             assert_eq!((e.offset, e.field), (110, "page version"));
-            assert_eq!(e.problem, Problem::UnknownVersion { version: v.into(), newest: 2 });
+            assert_eq!(
+                e.problem,
+                Problem::UnknownVersion {
+                    version: v.into(),
+                    newest: 2
+                }
+            );
         }
     }
 
@@ -750,7 +853,11 @@ mod tests {
         for (i, e) in EPOCHS.iter().enumerate() {
             assert_eq!(e.number as usize, i + 1);
             let ids: Vec<&str> = e.versions.iter().map(|&(id, _)| id).collect();
-            assert_eq!(ids, FORMATS, "epoch {} lists every format in order", e.number);
+            assert_eq!(
+                ids, FORMATS,
+                "epoch {} lists every format in order",
+                e.number
+            );
         }
         assert_eq!(writable_version(1, "seq-pack"), Some(1));
         assert_eq!(writable_version(0, "seq-pack"), None);
@@ -794,7 +901,14 @@ mod tests {
         let (r1, w1, u1) = before(1);
         assert_eq!((r1 - r0, w1 - w0, u1 - u0), (4000, 4, 4));
         assert_eq!(before(VERSION_SLOTS as u16 - 1).0 - r9, 4);
-        let line = stats().into_iter().find(|s| s.format == "probe-journal" && s.version == 15).unwrap().kv_line();
-        assert!(line.starts_with("format=probe-journal/15+ reads="), "{line}");
+        let line = stats()
+            .into_iter()
+            .find(|s| s.format == "probe-journal" && s.version == 15)
+            .unwrap()
+            .kv_line();
+        assert!(
+            line.starts_with("format=probe-journal/15+ reads="),
+            "{line}"
+        );
     }
 }

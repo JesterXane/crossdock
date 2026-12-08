@@ -100,5 +100,8 @@ fn version_1_zigzag_golden_file_decodes_and_is_reproduced() {
         assert_eq!(crossdb_prims::varint::zigzag_encode(n), u, "line {}", i + 1);
         assert_eq!(crossdb_prims::varint::zigzag_decode(u), n, "line {}", i + 1);
     }
-    assert!(text == zigzag_file(), "the encoder no longer reproduces the zigzag/1 golden file");
+    assert!(
+        text == zigzag_file(),
+        "the encoder no longer reproduces the zigzag/1 golden file"
+    );
 }
