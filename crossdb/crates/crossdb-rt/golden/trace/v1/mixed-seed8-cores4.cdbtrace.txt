@@ -1,0 +1,116 @@
+CDBTRACE text v1 seed=8 cores=4 records=115
+t=0ns core=0 task=0 spawn parent=-
+t=0ns core=0 task=0 poll ready=1 picked=0
+t=0ns core=0 task=0 io-submit op=0 kind=5
+t=3321650ns core=0 task=0 io-complete op=0 result=4096
+t=3321650ns core=0 task=0 poll ready=1 picked=0
+t=3321650ns core=0 task=0 io-submit op=1 kind=2
+t=3381545ns core=0 task=0 io-complete op=1 result=4096
+t=3381545ns core=0 task=0 poll ready=1 picked=0
+t=3381545ns core=0 task=0 io-submit op=2 kind=4
+t=8053354ns core=0 task=0 io-complete op=2 result=0
+t=8053354ns core=0 task=0 poll ready=1 picked=0
+t=8053354ns core=0 task=0 io-submit op=3 kind=1
+t=8165342ns core=0 task=0 io-complete op=3 result=8192
+t=8165342ns core=0 task=0 poll ready=1 picked=0
+t=8165342ns core=0 task=0 io-submit op=4 kind=1
+t=8347079ns core=0 task=0 io-complete op=4 result=0
+t=8347079ns core=0 task=0 poll ready=1 picked=0
+t=8359359ns core=3 task=1 spawn parent=-
+t=8359359ns core=3 task=1 message from_core=0
+t=8359359ns core=3 task=1 poll ready=1 picked=0
+t=8359359ns core=3 task=2 spawn parent=1
+t=8359359ns core=3 task=1 finish
+t=8362834ns core=3 task=2 poll ready=2 picked=0
+t=8362834ns core=3 task=2 io-submit op=5 kind=6
+t=8372567ns core=0 task=0 poll ready=1 picked=0
+t=8372567ns core=0 task=0 io-submit op=6 kind=7
+t=8443208ns core=0 task=0 io-complete op=6 result=0
+t=8443208ns core=3 task=2 io-complete op=5 result=0
+t=8443208ns core=0 task=0 poll ready=2 picked=0
+t=8443208ns core=0 task=0 io-submit op=7 kind=8
+t=8450095ns core=3 task=2 poll ready=1 picked=0
+t=8450095ns core=3 task=3 spawn parent=2
+t=8450095ns core=3 task=2 io-submit op=8 kind=6
+t=8451379ns core=3 task=3 poll ready=1 picked=0
+t=8451379ns core=3 task=3 io-submit op=9 kind=9
+t=8491026ns core=0 task=0 io-complete op=7 result=15
+t=8491026ns core=3 task=3 io-complete op=9 result=15
+t=8491026ns core=3 task=3 poll ready=2 picked=1
+t=8491026ns core=3 task=3 io-submit op=10 kind=8
+t=8500287ns core=0 task=0 poll ready=1 picked=0
+t=8500287ns core=0 task=0 io-submit op=11 kind=9
+t=8575248ns core=3 task=3 io-complete op=10 result=15
+t=8575248ns core=0 task=0 io-complete op=11 result=15
+t=8575248ns core=3 task=3 poll ready=2 picked=0
+t=8575248ns core=3 task=3 io-submit op=12 kind=9
+t=8584252ns core=0 task=0 poll ready=1 picked=0
+t=8584252ns core=0 task=0 io-submit op=13 kind=8
+t=8638441ns core=0 task=0 io-complete op=13 result=15
+t=8638441ns core=3 task=3 io-complete op=12 result=15
+t=8638441ns core=0 task=0 poll ready=2 picked=0
+t=8638441ns core=0 task=0 io-submit op=14 kind=9
+t=8646174ns core=3 task=3 poll ready=1 picked=0
+t=8646174ns core=3 task=3 io-submit op=15 kind=8
+t=8743266ns core=3 task=3 io-complete op=15 result=15
+t=8743266ns core=0 task=0 io-complete op=14 result=15
+t=8743266ns core=0 task=0 poll ready=2 picked=1
+t=8743266ns core=0 task=0 io-submit op=16 kind=8
+t=8749447ns core=3 task=3 poll ready=1 picked=0
+t=8749447ns core=3 task=3 io-submit op=17 kind=9
+t=8837624ns core=0 task=0 io-complete op=16 result=15
+t=8837624ns core=3 task=3 io-complete op=17 result=15
+t=8837624ns core=3 task=3 poll ready=2 picked=1
+t=8837624ns core=3 task=3 io-submit op=18 kind=8
+t=8846640ns core=0 task=0 poll ready=1 picked=0
+t=8846640ns core=0 task=0 io-submit op=19 kind=9
+t=8849354ns core=3 task=3 io-complete op=18 result=15
+t=8849354ns core=0 task=0 io-complete op=19 result=15
+t=8849354ns core=0 task=0 poll ready=2 picked=1
+t=8849354ns core=0 task=4 spawn parent=-
+t=8859290ns core=1 task=5 spawn parent=-
+t=8859290ns core=1 task=5 message from_core=0
+t=8859290ns core=2 task=6 spawn parent=-
+t=8859290ns core=2 task=6 message from_core=0
+t=8859290ns core=1 task=5 poll ready=4 picked=2
+t=8859290ns core=1 task=5 finish
+t=8865953ns core=3 task=7 spawn parent=-
+t=8865953ns core=3 task=7 message from_core=0
+t=8865953ns core=3 task=3 poll ready=4 picked=0
+t=8865953ns core=3 task=3 io-submit op=20 kind=9
+t=8870068ns core=3 task=3 io-complete op=20 result=0
+t=8870068ns core=3 task=3 poll ready=4 picked=3
+t=8870068ns core=3 task=3 finish
+t=8875496ns core=2 task=6 poll ready=3 picked=2
+t=8875496ns core=2 task=6 finish
+t=8878926ns core=0 task=4 poll ready=2 picked=1
+t=8878926ns core=0 task=4 finish
+t=8888049ns core=0 task=0 poll ready=2 picked=1
+t=8895216ns core=3 task=7 poll ready=1 picked=0
+t=8895216ns core=3 task=7 finish
+t=8896626ns core=0 task=0 poll ready=1 picked=0
+t=8896626ns core=0 task=0 io-submit op=21 kind=7
+t=8939845ns core=0 task=0 io-complete op=21 result=0
+t=8939845ns core=3 task=2 io-complete op=8 result=0
+t=8939845ns core=3 task=2 poll ready=2 picked=1
+t=8939845ns core=3 task=8 spawn parent=2
+t=8939845ns core=3 task=2 io-submit op=22 kind=6
+t=8946272ns core=0 task=0 poll ready=2 picked=0
+t=8946272ns core=0 task=9 spawn parent=0
+t=8946272ns core=0 task=0 timer-set deadline=9946272ns
+t=8955731ns core=0 task=9 poll ready=2 picked=1
+t=8955731ns core=0 task=9 io-submit op=23 kind=9
+t=8960066ns core=3 task=8 poll ready=1 picked=0
+t=8960066ns core=3 task=8 io-submit op=24 kind=9
+t=9946272ns core=0 task=0 timer-fired deadline=9946272ns
+t=9946272ns core=0 task=0 poll ready=1 picked=0
+t=9949456ns core=0 task=9 poll ready=1 picked=0
+t=9949456ns core=0 task=9 io-cancel op=23
+t=9949456ns core=0 task=9 drop reason=aborted
+t=9957797ns core=3 task=8 io-complete op=24 result=0
+t=9957797ns core=0 task=0 poll ready=2 picked=0
+t=9957797ns core=0 task=0 finish
+t=9959446ns core=3 task=2 drop reason=shutdown
+t=9959446ns core=3 task=8 drop reason=shutdown
+t=9959446ns core=3 task=2 io-cancel op=22
+t=9959446ns core=0 task=- end polls=38 alive=2

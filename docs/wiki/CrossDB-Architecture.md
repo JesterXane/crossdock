@@ -1,8 +1,8 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-07, after JAM-729 (DB 2)._
+_Last updated: 2026-12-07, during JAM-730 (DB 3)._
 
-CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs. This page describes that as built, and marks everything else as planned.
+CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait. This page describes that as built, and marks everything else as planned.
 
 For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and test it, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -19,7 +19,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/crates/` | The 31 engine crates. |
 | `crossdb/testing/` | The 6 test crates. |
 | `crossdb/tools/` | CI tools that never ship: `crossdb-policy` and `crossdb-testreport`. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1) and `crossdb-durability-demo` (DB 2). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2) and `crossdb-runtime-demo` (DB 3). |
 
 ## Layers
 
@@ -145,6 +145,54 @@ Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `
 
 `crossdb_sys::fault` has the `FileIo` trait (the file calls the layers above use), `FaultyFile`, which wraps any `FileIo` and fails the calls its rules match, and, behind the Cargo feature `fault-injection`, a hook in the real calls of `DirectFile` that consults process-wide rules (`fault::inject`). Tests and the demo turn the feature on; a build that does not ask for it has no hook at all.
 
+## The runtime (DB 3)
+
+`crossdb-rt` (layer `platform`) is CrossDB's own async runtime. Everything that does I/O in CrossDB is written once against the `crossdb_rt::Runtime` trait (`crossdb/crates/crossdb-rt/src/lib.rs`), which two runtimes implement:
+
+| Runtime | What it is | Used for |
+| -- | -- | -- |
+| `RealRuntime` | One OS thread per core, pinned, each running its own tasks over its own reactor | the engine, the benchmark and the shared I/O tests |
+| `SimRuntime` | One thread, virtual time, in-memory files and TCP, every choice drawn from one seeded generator | deterministic simulation (DB 5 drives it); the golden traces |
+
+The trait covers spawning (`spawn`, `submit_to` another core), time (`now`, `sleep`), randomness (`random_u64`), positional file I/O (`read_at`, `write_at`, `write_at_and_sync`, `sync`) and TCP (`listen`, `accept`, `connect`, `send`, `recv`), plus `metrics`. I/O methods take an owned buffer and return it with the result (`(io::Result<usize>, Buf)`): the kernel may still be using the memory after the caller has stopped waiting, so the caller never lends it.
+
+### Executor: thread-per-core
+
+- `RealRuntime::block_on` starts one thread per configured core and pins it (`crossdb_sys::thread`). Each core has its own run queue, timer wheel, operation table and reactor. Tasks are not `Send` and never move between cores; cores share no task state.
+- Cores talk only through messages: a bounded lock-free single-producer single-consumer ring per ordered pair of cores (`crossdb_prims::spsc`), with a per-sender overflow queue when a ring is full. `submit_to(core, f)` runs `f` on that core and returns a handle to its result.
+- A waker that fires on another thread (a fallback worker, another core) pushes the task id into the owning core's inbox and nudges the core awake: an eventfd write on io_uring, a posted completion packet on IOCP, `Thread::unpark` on the fallback.
+- Each turn of the loop: take messages, poll up to `poll_budget` (128) ready tasks, fire due timers, then wait in the reactor (not at all if work is ready, else until the next timer).
+
+### Reactors
+
+At start-up the runtime probes and picks one per process, and emits the choice as events (`runtime.probe`, `runtime.reactor`). `ReactorChoice::Fallback` forces the fallback; forcing an interface the OS lacks is an error.
+
+| Reactor | Where | How |
+| -- | -- | -- |
+| io_uring | Linux 6.1 or later | Our own bindings over the raw `io_uring_setup`, `io_uring_enter` and `io_uring_register` system calls, with `IORING_SETUP_SINGLE_ISSUER` (Linux 6.0) and `IORING_SETUP_DEFER_TASKRUN` (Linux 6.1, which requires the first) ([io_uring_setup(2)](https://man7.org/linux/man-pages/man2/io_uring_setup.2.html)). The probe checks the kernel and the opcodes the runtime needs. A per-core pool of registered buffers (default 32 of 16 KiB) is used with `READ_FIXED`/`WRITE_FIXED`; files are registered in a sparse file table on open. A write-then-flush is one linked chain (`WRITE` with `IOSQE_IO_LINK`, then `FSYNC`): the flush is not started before the write completes, and an error in the write cancels it ([io_uring_enter(2)](https://man7.org/linux/man-pages/man2/io_uring_enter.2.html)). A dropped operation is cancelled with `ASYNC_CANCEL`, and its buffer is kept until the kernel's completion arrives. |
+| IOCP | Windows | Files and sockets are opened overlapped and associated with the core's completion port; completions are taken 64 at a time with `GetQueuedCompletionStatusEx`. `FlushFileBuffers` takes no `OVERLAPPED` parameter ([FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers)), so a write-then-flush is the write, then the flush on a helper thread that posts its result to the port with `PostQueuedCompletionStatus`. Sockets use `AcceptEx` and `ConnectEx`. |
+| Fallback | Everywhere | A per-core pool of up to 32 blocking worker threads (started on demand) running the same operations with blocking calls, and posting each result back to the core. For kernels without io_uring or sandboxes whose seccomp profile blocks it. On Windows it opens files overlapped too: without `FILE_FLAG_OVERLAPPED`, "I/O operations are serialized" on the handle ([CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)), which held 32 workers to one read at a time. |
+
+One I/O test suite (`crossdb/crates/crossdb-rt/tests/runtime_suite.rs`) runs on every reactor the OS has: io_uring and the fallback on Linux, IOCP and the fallback on Windows.
+
+### Timers and cancellation
+
+Each core has a hierarchical timing wheel (`crossdb/crates/crossdb-rt/src/wheel.rs`, after G. Varghese and T. Lauck, "Hashed and hierarchical timing wheels", SOSP 1987, [doi:10.1145/37499.37504](https://doi.org/10.1145/37499.37504)): 1 ms ticks, 6 levels of 64 slots by default, all configurable. A timer is placed in the level of the highest base-64 digit in which its deadline differs from the current tick, and is placed again, one level lower, when its slot comes round. Dropping a future cancels what it was waiting on: its timer is removed, its I/O operation is cancelled in the kernel.
+
+### Deterministic mode
+
+`SimRuntime::run(config, workload)` runs a workload on simulated cores in one thread. A `BTreeMap` keyed by (virtual time, sequence number) holds every pending event; when no task is ready, time jumps to the next event, so an hour of simulated sleep takes no real time. Which ready task runs next, and how long each simulated file, network and message operation takes, are drawn from one xoshiro256** generator seeded through SplitMix64 (`crossdb_prims::rng`), as the generators' authors suggest ([prng.di.unimi.it](https://prng.di.unimi.it/)). A run that has live tasks, none ready and no event pending stops with `SimError::Deadlock`; a runaway loop stops at `max_polls`.
+
+Every scheduling choice, timer and operation is written to the **runtime trace**, a rule 14 format: see [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format). The same seed gives the same trace, byte for byte, on every OS and CPU; golden traces for fixed seeds are committed and checked in CI on all three legs.
+
+### Observability (rule 8)
+
+Per core: queue depth, tasks spawned and completed, polls, poll time, operations submitted and completed, I/O latency (submit to completion), and messages sent and received. Counters are atomics; poll time and I/O latency are 64-bucket log2 histograms. `Runtime::metrics()` returns a snapshot of every core plus a merged total, and `MetricsSnapshot::kv_lines` prints them as `key=value` lines. The probe, the reactor choice and any registration that was skipped (`runtime.registration_skipped`) are events through DB 2's `EventSink`.
+
+### The random-read gate
+
+`crossdb/testing/crossdb-bench` measures 4 KiB direct random reads with one pinned core and 32 reads in flight, then runs fio with the same job (`randread`, `direct=1`, `iodepth=32`, `numjobs=1`, a 1 GiB file, 30 s after a 5 s ramp; engine `io_uring` on Linux, `windowsaio` on Windows) on the same runner. CrossDB must reach at least 80% of fio's IOPS. fio is a test-only reference tool (CLAUDE.md rule 12).
+
 ## CI
 
 ```
@@ -154,6 +202,9 @@ ci.yml
     CrossDB (ubuntu-24.04-arm)  │        -> build --locked --all-features -> clippy (with and without
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> demo against the share
+                                            -> install fio -> random-read gate (80% of fio) -> runtime demo
+                                            -> deterministic traces of the golden workloads (uploaded)
+    CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
   Build and test  (needs: CrossDB; the single required check)
     secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
 crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it or crossdb-policy)
@@ -168,8 +219,10 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
 - **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2. It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
+- **The random-read gate (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. `crossdb-bench gate` then runs fio and CrossDB back to back on the same file and writes both figures and the ratio to the run summary; the step fails below 80%.
+- **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: the async runtime (DB 3), the rest of the primitives (DB 4), storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specification (rule 14) is the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2); the engine's own formats follow from DB 10.
+Everything else that makes CrossDB a database: the rest of the primitives (DB 4), storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); the engine's own storage formats follow from DB 10.

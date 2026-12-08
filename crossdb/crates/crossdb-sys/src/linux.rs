@@ -102,7 +102,8 @@ pub struct StatfsBuf {
 }
 
 // SAFETY: these declarations match the glibc prototypes (`man 2 open`, `pread`, `pwrite`, `fdatasync`, `fsync`,
-// `fallocate`, `ftruncate`, `statx`, `fstatfs`, `mmap`, `munmap`, `madvise`, `mprotect`, `getrandom`) on LP64 Linux,
+// `fallocate`, `ftruncate`, `statx`, `fstatfs`, `mmap`, `munmap`, `madvise`, `mprotect`, `getrandom`,
+// `sched_setaffinity` with `cpu_set_t *` as a byte pointer) on LP64 Linux,
 // where `off64_t` is `i64`, `size_t` is `usize` and `ssize_t` is `isize`. The `*64` symbols are glibc's large-file
 // names, which exist on both x86_64 and aarch64.
 unsafe extern "C" {
@@ -133,6 +134,7 @@ unsafe extern "C" {
     pub fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     pub fn getrandom(buf: *mut c_void, len: usize, flags: c_uint) -> isize;
+    pub fn sched_setaffinity(pid: c_int, size: usize, mask: *const u8) -> c_int;
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
@@ -330,6 +332,20 @@ pub unsafe fn protect(ptr: *mut u8, len: usize, prot: c_int) -> io::Result<()> {
 pub unsafe fn advise(ptr: *mut u8, len: usize, advice: c_int) -> io::Result<()> {
     // SAFETY: the caller guarantees the range is a live mapping and that the advice only affects performance.
     check(unsafe { madvise(ptr.cast(), len, advice) })
+}
+
+/// Pins the calling thread (pid 0) to `cpu` with a 1024-bit `cpu_set_t`.
+pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
+    let mut set = [0u8; 128];
+    if cpu >= set.len() * 8 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "CPU index beyond the 1024 a cpu_set_t holds",
+        ));
+    }
+    set[cpu / 8] |= 1 << (cpu % 8);
+    // SAFETY: `set` is a live 128-byte `cpu_set_t` whose size is passed; pid 0 is the calling thread.
+    check(unsafe { sched_setaffinity(0, set.len(), set.as_ptr()) })
 }
 
 // ---- glue for `crate::file` ----

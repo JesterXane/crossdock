@@ -147,6 +147,30 @@ pub enum Event {
     },
     /// An embedded instance refused a call because an earlier flush failed.
     InstancePoisoned { reason: String },
+    /// The async runtime probed a completion interface (DB 3): `io_uring` on Linux, `iocp` on Windows.
+    RuntimeProbe {
+        interface: &'static str,
+        available: bool,
+        /// The kernel, features and operations found, or why the interface cannot be used.
+        detail: String,
+    },
+    /// The reactor the async runtime runs on.
+    RuntimeReactor {
+        /// `io_uring`, `iocp` or `fallback`.
+        reactor: &'static str,
+        /// What the configuration asked for: `auto`, `io_uring`, `iocp` or `fallback`.
+        requested: &'static str,
+        cores: u32,
+        pinned: bool,
+        /// Why the fallback was chosen, when it was not requested.
+        reason: Option<String>,
+    },
+    /// A core runs without a registered resource (`buffers` or `files`) because registering it failed.
+    RuntimeRegistrationSkipped {
+        core: u32,
+        resource: &'static str,
+        error: String,
+    },
 }
 
 impl Event {
@@ -159,6 +183,9 @@ impl Event {
             Event::SelfTestFailed { .. } => "selftest.failed",
             Event::FlushFailed { .. } => "flush.failed",
             Event::InstancePoisoned { .. } => "instance.poisoned",
+            Event::RuntimeProbe { .. } => "runtime.probe",
+            Event::RuntimeReactor { .. } => "runtime.reactor",
+            Event::RuntimeRegistrationSkipped { .. } => "runtime.registration_skipped",
         }
     }
 
@@ -252,6 +279,39 @@ impl Event {
                 ));
             }
             Event::InstancePoisoned { reason } => f.push(("reason", reason.clone())),
+            Event::RuntimeProbe {
+                interface,
+                available,
+                detail,
+            } => {
+                f.push(("interface", interface.to_string()));
+                f.push(("available", available.to_string()));
+                f.push(("detail", detail.clone()));
+            }
+            Event::RuntimeReactor {
+                reactor,
+                requested,
+                cores,
+                pinned,
+                reason,
+            } => {
+                f.push(("reactor", reactor.to_string()));
+                f.push(("requested", requested.to_string()));
+                f.push(("cores", cores.to_string()));
+                f.push(("pinned", pinned.to_string()));
+                if let Some(r) = reason {
+                    f.push(("reason", r.clone()));
+                }
+            }
+            Event::RuntimeRegistrationSkipped {
+                core,
+                resource,
+                error,
+            } => {
+                f.push(("core", core.to_string()));
+                f.push(("resource", resource.to_string()));
+                f.push(("error", error.clone()));
+            }
         }
         f
     }
@@ -422,5 +482,46 @@ mod tests {
             "event=instance.poisoned reason=\"flush failed\"\n"
         );
         NoopSink.emit(&poisoned);
+    }
+
+    #[test]
+    fn runtime_events_have_stable_lines() {
+        let probe = Event::RuntimeProbe {
+            interface: "io_uring",
+            available: false,
+            detail: "io_uring_setup failed: errno 1".into(),
+        };
+        assert_eq!(
+            probe.kv_line(),
+            "event=runtime.probe interface=io_uring available=false detail=\"io_uring_setup failed: errno 1\""
+        );
+        let chosen = Event::RuntimeReactor {
+            reactor: "fallback",
+            requested: "auto",
+            cores: 4,
+            pinned: true,
+            reason: Some("io_uring unavailable".into()),
+        };
+        assert_eq!(
+            chosen.kv_line(),
+            "event=runtime.reactor reactor=fallback requested=auto cores=4 pinned=true reason=\"io_uring unavailable\""
+        );
+        let forced = Event::RuntimeReactor {
+            reactor: "io_uring",
+            requested: "io_uring",
+            cores: 1,
+            pinned: false,
+            reason: None,
+        };
+        assert!(!forced.kv_line().contains("reason"));
+        let skipped = Event::RuntimeRegistrationSkipped {
+            core: 2,
+            resource: "buffers",
+            error: "ENOMEM".into(),
+        };
+        assert_eq!(
+            skipped.kv_line(),
+            "event=runtime.registration_skipped core=2 resource=buffers error=ENOMEM"
+        );
     }
 }
