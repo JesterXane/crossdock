@@ -116,7 +116,7 @@ bash benchmarks/crossdb-rivals/fetch.sh      # pinned rival sources into vendor/
 bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|varint|bitset|column|memory] [--summary <file>]
 ```
 
-`run.sh` builds the rivals once (`build.sh`), builds the harness with `-C target-cpu=native`, checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
+`run.sh` builds the rivals once (`build.sh`, each with `-O3 -march=native`, its strongest build), builds the harness and CrossDB for the baseline x86-64 CPU, as CrossDB ships (its kernels pick their tier at run time), checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `CROSSDB_RIVALS_NATIVE=1 bash benchmarks/crossdb-rivals/run.sh` builds the harness with `-C target-cpu=native` instead, in its own target directory; the varint-simd crate only uses SIMD when its target features are enabled at compile time, so its rows count only in that build. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
 
 ## Continuous integration
 
