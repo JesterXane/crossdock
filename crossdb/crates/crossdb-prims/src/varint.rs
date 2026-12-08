@@ -96,29 +96,55 @@ pub fn encode_to_vec(value: u64, out: &mut Vec<u8>) {
 /// Appends the encodings of `values` to `out`, in order. Writes into the spare capacity directly: 16 values
 /// below 128 are narrowed to 16 bytes at once, every other value below 2^56 is one unaligned 8-byte store of
 /// [`spread7`] plus its continuation bits, and longer values go through [`encode`].
+///
+/// On x86-64 CPUs with AVX2 it runs a copy compiled with AVX2, BMI1, BMI2 and LZCNT; the baseline x86-64 build
+/// otherwise has none of them (see [`decode_batch`]).
 pub fn encode_batch(values: &[u64], out: &mut Vec<u8>) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if fast_batch() {
+        // SAFETY: `fast_batch` has just confirmed the features `encode_batch_fast` is compiled with.
+        return unsafe { encode_batch_fast(values, out) };
+    }
+    encode_batch_in(values, out);
+}
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+fn encode_batch_fast(values: &[u64], out: &mut Vec<u8>) {
+    encode_batch_in(values, out);
+}
+
+/// One value that is not part of a 16-byte block of one-byte values, written at `dst + *at`.
+///
+/// # Safety
+///
+/// At least 10 bytes are writable at `dst + *at`, and 8 bytes past them when `v < 2^56`.
+#[inline(always)]
+unsafe fn encode_one(dst: *mut u8, v: u64, at: &mut usize) {
+    if v < 1 << 56 {
+        let len = encoded_len(v);
+        let word = spread7(v) | (HIGH & ((1u64 << (8 * (len - 1))) - 1));
+        // SAFETY: the caller guarantees 8 writable bytes at `dst + *at`.
+        unsafe { dst.add(*at).cast::<u64>().write_unaligned(word.to_le()) };
+        *at += len;
+    } else {
+        let mut buf = [0u8; MAX_LEN];
+        let n = encode(v, &mut buf);
+        // SAFETY: the caller guarantees 10 writable bytes at `dst + *at`.
+        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), dst.add(*at), MAX_LEN) };
+        *at += n;
+    }
+}
+
+/// [`encode_batch`] for the features of its caller: inlined into the plain and the AVX2 copies.
+#[inline(always)]
+fn encode_batch_in(values: &[u64], out: &mut Vec<u8>) {
     // Room for every value at its longest (10 bytes) plus 8, so every whole-word store below fits.
     out.reserve(values.len() * MAX_LEN + 8);
     let start = out.len();
     let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
     let mut at = 0;
     let (blocks, tail) = values.as_chunks::<16>();
-    let one = |v: u64, at: &mut usize| {
-        if v < 1 << 56 {
-            let len = encoded_len(v);
-            let word = spread7(v) | (HIGH & ((1u64 << (8 * (len - 1))) - 1));
-            // SAFETY: `*at` is at most 10 times the values written so far, and the reserve above leaves 8 bytes
-            // past 10 bytes per value, so the 8-byte store stays inside the spare capacity.
-            unsafe { dst.add(*at).cast::<u64>().write_unaligned(word.to_le()) };
-            *at += len;
-        } else {
-            let mut buf = [0u8; MAX_LEN];
-            let n = encode(v, &mut buf);
-            // SAFETY: as above, with 10 bytes, at most this value's share of the reserve.
-            unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), dst.add(*at), MAX_LEN) };
-            *at += n;
-        }
-    };
     for block in blocks {
         if block.iter().fold(0, |a, &v| a | v) < 0x80 {
             let mut bytes = [0u8; 16];
@@ -130,12 +156,15 @@ pub fn encode_batch(values: &[u64], out: &mut Vec<u8>) {
             at += 16;
         } else {
             for &v in block {
-                one(v, &mut at);
+                // SAFETY: `at` is at most 10 times the values written so far, and the reserve above leaves 8
+                // bytes past 10 bytes per value, so this value's stores stay inside the spare capacity.
+                unsafe { encode_one(dst, v, &mut at) };
             }
         }
     }
     for &v in tail {
-        one(v, &mut at);
+        // SAFETY: as above.
+        unsafe { encode_one(dst, v, &mut at) };
     }
     // SAFETY: bytes `start..start + at` were all written above: each value wrote at least the bytes it advanced
     // `at` by, in order, inside the reserved spare capacity.
@@ -195,7 +224,40 @@ fn decode_slow(input: &[u8]) -> Result<(u64, usize), VarintError> {
 /// - Otherwise one 8-byte load yields every value that ends inside it: each terminator byte (continuation bit
 ///   clear) ends a value, whose bytes are masked out of the word and joined by [`compact7`]. The loop-carried work
 ///   between values is a trailing-zero count and a clear-lowest-bit on the terminator mask, not a load.
+///
+/// On x86-64 CPUs with AVX2 it runs a copy compiled with AVX2, BMI1, BMI2 and LZCNT. The baseline x86-64 build has
+/// only SSE2, which widens the 16 one-byte values in several unpack steps where AVX2 takes one `vpmovzxbq` per four;
+/// measured in the rival harness, decoding 4,096 one-byte values took 557 ns with the baseline code and 288 ns
+/// with the crate built for the native CPU.
 pub fn decode_batch(input: &[u8], out: &mut [u64]) -> Result<usize, VarintError> {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if fast_batch() {
+        // SAFETY: `fast_batch` has just confirmed the features `decode_batch_fast` is compiled with.
+        return unsafe { decode_batch_fast(input, out) };
+    }
+    decode_batch_in(input, out)
+}
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+fn decode_batch_fast(input: &[u8], out: &mut [u64]) -> Result<usize, VarintError> {
+    decode_batch_in(input, out)
+}
+
+/// Whether the CPU has the features of the fast batch copies; the standard library caches the detection.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline]
+fn fast_batch() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi1")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("lzcnt")
+        && std::arch::is_x86_feature_detected!("popcnt")
+}
+
+/// [`decode_batch`] for the features of its caller: inlined into the plain and the AVX2 copies.
+#[inline(always)]
+fn decode_batch_in(input: &[u8], out: &mut [u64]) -> Result<usize, VarintError> {
     let n = out.len();
     let mut at = 0;
     let mut i = 0;
@@ -432,6 +494,8 @@ mod tests {
         }
     }
 
+    type BatchDecoder = fn(&[u8], &mut [u64]) -> Result<usize, VarintError>;
+
     /// `decode_batch` returns what repeated `decode` calls return: the same values, bytes read and errors.
     #[test]
     fn batch_decoding_matches_one_at_a_time() {
@@ -457,6 +521,9 @@ mod tests {
                 encode_to_vec(v, &mut one_by_one);
             }
             assert_eq!(bytes, one_by_one, "encode_batch, stream {s}");
+            let mut plain = vec![0xAA];
+            encode_batch_in(&values, &mut plain);
+            assert_eq!(plain, one_by_one, "encode_batch_in, stream {s}");
             bytes.remove(0);
             // Sometimes corrupt one byte or cut the input short, so the errors are compared too.
             match rng.next_u64() % 4 {
@@ -485,13 +552,19 @@ mod tests {
                     }
                 }
             }
-            let mut out = vec![0u64; n];
-            match (decode_batch(&bytes, &mut out), want_err) {
-                (Ok(read), None) => {
-                    assert_eq!(read, at);
-                    assert_eq!(out, want);
+            // The dispatched copy (AVX2 where the CPU has it) and the plain copy.
+            let decoders: [BatchDecoder; 2] = [decode_batch, decode_batch_in];
+            for (d, decoder) in decoders.into_iter().enumerate() {
+                let mut out = vec![0u64; n];
+                match (decoder(&bytes, &mut out), want_err) {
+                    (Ok(read), None) => {
+                        assert_eq!(read, at);
+                        assert_eq!(out, want);
+                    }
+                    (got, want_err) => {
+                        assert_eq!(got.err(), want_err, "stream {s}, decoder {d}")
+                    }
                 }
-                (got, want_err) => assert_eq!(got.err(), want_err, "stream {s}"),
             }
         }
     }
