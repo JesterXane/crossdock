@@ -256,9 +256,9 @@ public sealed class OutboxBehaviourTests
         Assert.Equal(1, await host.OutboxCountAsync());
         await host.StopAsync();
 
-        await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host });
         try
         {
+            await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host });
             await EventuallyAsync(async () => (await restarted.ReceiptsAsync()).Count == 1 && await restarted.OutboxCountAsync() == 0, "delivered once the handler subscribed");
             Assert.Equal(order, Assert.Single(await restarted.ReceiptsAsync()).OrderId);
         }
@@ -309,9 +309,9 @@ public sealed class OutboxBehaviourTests
         await host.StopAsync(); // the member leaves with the delivery unacked
 
         var restartedProbe = new RecordingProbe();
-        await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host, Probe = restartedProbe });
         try
         {
+            await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host, Probe = restartedProbe });
             await EventuallyAsync(() => restartedProbe.Duplicates.Count == 1, "the redelivered event skipped by the inbox");
             Assert.Equal(messageId, restartedProbe.Duplicates.Single().MessageId);
             Assert.Empty(restartedProbe.Handled);

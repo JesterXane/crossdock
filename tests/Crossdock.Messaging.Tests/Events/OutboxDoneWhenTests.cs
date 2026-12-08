@@ -38,9 +38,9 @@ public sealed class OutboxDoneWhenTests
         Assert.Equal(1, await ProducerFileAsync(host.ContentRoot, db => db.Set<OutboxMessage>().CountAsync(m => m.Id == messageId))); // still in the outbox
         Assert.Equal(0, await ConsumerFileAsync(host.ContentRoot, db => db.Set<Crossdock.Eventing.Inbox.InboxMessage>().CountAsync()));
         var restartedProbe = new RecordingProbe();
-        await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host, Probe = restartedProbe });
         try
         {
+            await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host, Probe = restartedProbe });
             await EventuallyAsync(async () => restartedProbe.Handled.Count == 1 && await restarted.OutboxCountAsync() == 0, "the event handled, acked and its row deleted");
 
             var receipt = Assert.Single(await restarted.ReceiptsAsync());
@@ -65,9 +65,9 @@ public sealed class OutboxDoneWhenTests
         Assert.Equal(1, await host.OutboxCountAsync());
         await host.StopAsync();
 
-        await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host });
         try
         {
+            await using var restarted = await EventsHost.StartAsync(new EventsHostOptions { Reuse = host });
             await EventuallyAsync(async () => (await restarted.ReceiptsAsync()).Count == 1 && await restarted.OutboxCountAsync() == 0, "delivered after the restart");
             Assert.Equal(order, Assert.Single(await restarted.ReceiptsAsync()).OrderId);
         }

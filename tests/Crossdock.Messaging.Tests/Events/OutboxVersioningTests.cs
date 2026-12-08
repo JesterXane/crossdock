@@ -48,9 +48,9 @@ public sealed class OutboxVersioningTests
         // The v2 deploy: v2 is the current version, v1 stays mapped while its row drains.
         var probe = new RecordingProbe();
         var inbox = new PriceInbox();
-        await using var upgraded = await StartAsync<PriceProducerV2DbContext>(host, dispatcher: true, consumer: true, probe, inbox);
         try
         {
+            await using var upgraded = await StartAsync<PriceProducerV2DbContext>(host, dispatcher: true, consumer: true, probe, inbox);
             var current = new TestPriceSet(Guid.CreateVersion7(), 5.25m, "EUR");
             await using (var scope = upgraded.Scope(Clerk))
             {

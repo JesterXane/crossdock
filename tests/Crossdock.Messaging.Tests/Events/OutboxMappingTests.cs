@@ -101,20 +101,20 @@ public sealed class OutboxMappingTests
         var published = new List<OutgoingEvent>();
         var probe = new RecordingProbe();
         await host.StopAsync();
-        await using var restarted = await EventsHost.StartAsync(new EventsHostOptions
-        {
-            Reuse = host,
-            Consumer = false,
-            Probe = probe,
-            WrapPublisher = inner => new FailingPublisher(inner, e =>
-            {
-                lock (published)
-                    published.Add(e);
-                return new EventPublishError(EventPublishErrorCode.Unavailable, "kept for the test");
-            }),
-        });
         try
         {
+            await using var restarted = await EventsHost.StartAsync(new EventsHostOptions
+            {
+                Reuse = host,
+                Consumer = false,
+                Probe = probe,
+                WrapPublisher = inner => new FailingPublisher(inner, e =>
+                {
+                    lock (published)
+                        published.Add(e);
+                    return new EventPublishError(EventPublishErrorCode.Unavailable, "kept for the test");
+                }),
+            });
             await EventuallyAsync(() => { lock (published) return published.Select(p => p.AggregateId).Distinct().Count() == 2; }, "both events read");
             List<OutgoingEvent> seen;
             lock (published)
