@@ -563,6 +563,20 @@ impl Git {
     }
 }
 
+impl Git {
+    /// The repository holding the workspace at `workspace`, and the workspace's path in it with a trailing `/`
+    /// (for example `crossdb/`), both as git reports them.
+    pub fn locate(workspace: &Path) -> Result<(Git, String), String> {
+        let here = Git {
+            repo: workspace.to_path_buf(),
+        };
+        let line = |out: Vec<u8>| String::from_utf8_lossy(&out).trim_end_matches(['\r', '\n']).to_string();
+        let top = line(here.run(&["rev-parse", "--show-toplevel"])?);
+        let prefix = line(here.run(&["rev-parse", "--show-prefix"])?);
+        Ok((Git { repo: PathBuf::from(top) }, prefix))
+    }
+}
+
 impl History for Git {
     fn changes(&self, base: &str) -> Result<Vec<Change>, String> {
         let out = self.run(&["diff", "--name-status", "-z", "-M", base, "HEAD", "--"])?;
@@ -719,13 +733,15 @@ pub fn run(root: &Path, base: Option<&str>, write_digests: bool) -> Report {
         return report;
     };
     report.crates = ws.members.len();
-    let repo = crate::workspace::normalize(&root.join(".."));
-    let entries = check(&ws, &repo.join("docs").join("wiki"), write_digests, &mut report);
+    // The wiki is `docs/wiki/` beside the workspace folder (`crossdb/`); ws.root is absolute.
+    let wiki = crate::workspace::normalize(&ws.root.join("..").join("docs").join("wiki"));
+    let entries = check(&ws, &wiki, write_digests, &mut report);
     report.formats = entries.len();
     if let Some(base) = base {
-        let git = Git { repo: repo.clone() };
-        let prefix = format!("{}/", crate::workspace::relative(&repo, &ws.root));
-        check_changes(&entries, &git, base, &prefix, "docs/wiki/", &mut report);
+        match Git::locate(&ws.root) {
+            Ok((git, prefix)) => check_changes(&entries, &git, base, &prefix, "docs/wiki/", &mut report),
+            Err(e) => report.add(Rule::Format, REGISTRY, None, format!("cannot compare with {base}: {e}")),
+        }
     }
     report
 }
@@ -934,6 +950,48 @@ b
 "), Some("a
 ")).len(), 1, "shrunk");
         assert!(run_fake(vec![Change::Modified("crossdb/crates/p/src/other.rs".into())], "").is_empty());
+    }
+
+    /// The change check through the real `git`, from a workspace folder below the repository root, as in CI.
+    #[test]
+    fn real_git_from_a_workspace_subfolder() {
+        let s = crate::scratch::Scratch::empty("formats-git").unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&s.root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        s.write("crossdb/crates/p/golden/seq-pack/v1/a.bin", "frozen");
+        s.write("crossdb/crates/p/src/seq.rs", "// v1");
+        s.write("docs/wiki/CrossDB-Storage-Format.md", "# x");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        s.write("crossdb/crates/p/golden/seq-pack/v1/a.bin", "changed");
+        s.write("crossdb/crates/p/src/seq.rs", "// v1, faster");
+        git(&["commit", "-q", "-am", "change"]);
+
+        let (repo, prefix) = Git::locate(&s.root.join("crossdb")).unwrap();
+        assert_eq!(prefix, "crossdb/");
+        let mut r = Report::default();
+        check_changes(&entries(), &repo, &base, &prefix, "docs/wiki/", &mut r);
+        let msgs: Vec<String> = r.findings.iter().map(|f| format!("{}: {}", f.file, f.message)).collect();
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(msgs[0].starts_with("crates/p/golden/seq-pack/v1/a.bin: a committed golden file was changed"), "{msgs:?}");
+        assert!(msgs[1].contains("seq-pack/1 source changed without its wiki page."), "{msgs:?}");
+
+        // A trailer on a later commit declares the source change byte-neutral; the frozen file still fails.
+        git(&["commit", "-q", "--allow-empty", "-m", "x", "-m", "Format-unchanged: seq-pack/1 comment only"]);
+        let mut r = Report::default();
+        check_changes(&entries(), &repo, &base, &prefix, "docs/wiki/", &mut r);
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
     }
 
     #[test]
