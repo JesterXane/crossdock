@@ -218,6 +218,10 @@ name = "crossdb-txn"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-ucdgen"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-unicode"
 version = "0.1.0"
 
