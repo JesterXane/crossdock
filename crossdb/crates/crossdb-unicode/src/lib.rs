@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod case;
+pub mod collation;
 #[rustfmt::skip]
 pub mod generated;
 pub mod segment;

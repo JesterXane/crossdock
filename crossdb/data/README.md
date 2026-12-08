@@ -42,7 +42,7 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 
 Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://github.com/unicode-org/cldr at tag `release-49`, raw files from `https://raw.githubusercontent.com/unicode-org/cldr/release-49/<path>`. CLDR 49's root collation data is built on UCA 18.0.0 and UCD 18.0.0 (the header of `common/uca/allkeys_CLDR.txt`). Fetched 2026-12-08.
 
-- `common/collation/`: the tailorings that ship (DB 24: de, da, nb, no, sv, fr, es, pl, cs, tr) and `root.xml`. `nb` has no rules of its own; its parent locale is `no` (`common/supplemental/supplementalData.xml`, `<parentLocale parent="no" locales="nb nn no_NO"/>`).
+- `common/collation/`: the tailorings that ship (DB 24: de, da, nb, no, sv, fr, es, pl, cs, tr) and `root.xml`, plus the two region files CLDR 49 has for these languages: `de_AT.xml` (its own phonebook tailoring, shipped) and `fr_CA.xml` (`[backwards 2]`, which DB 24 does not support, so `fr-CA` is rejected; the generator reads the file to decide this). `nb` has no rules of its own; its parent locale is `no` (`common/supplemental/supplementalData.xml`, `<parentLocale parent="no" locales="nb nn no_NO"/>`).
 - `common/uca/`: CLDR root collation (`allkeys_CLDR.txt`) and its conformance files.
 - `common/main/`: locale data, used only for its exemplar characters, by the benchmark workload generator.
 - `common/bcp47/collation.xml`: the valid values of the BCP 47 `-u-` collation keys (`co`, `ka`, `kb`, `kc`, `kf`, `kh`, `kk`, `kn`, `kr`, `ks`, `kv`, `vt`), used to validate collation names.
@@ -55,8 +55,10 @@ Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://
 | `cldr/49/common/collation/cs.xml` | 911 | `2363aadf2c327e185feb53f0fba142a9ba0f4283b311cb10c1bf561fe72e9df4` |
 | `cldr/49/common/collation/da.xml` | 914 | `80894c9e6343878d55d4eb710a71d32c8fcbaa9245f731235f5e9cc09dcfd780` |
 | `cldr/49/common/collation/de.xml` | 3557 | `81c4992984f284f771c449a761926bf15e90e1f133b47a1a695df8096cb7871e` |
+| `cldr/49/common/collation/de_AT.xml` | 640 | `944f7960d5dd7a804bf63e386a56ed65362da5387f8c693540f4fc6da2ae4d7f` |
 | `cldr/49/common/collation/es.xml` | 1042 | `ab7b5b8066379ed64830805a231eac31f306c949f30d4ab39c665ab86b9b89cf` |
 | `cldr/49/common/collation/fr.xml` | 462 | `83b3845b05f085437f86eeecbcf4a0dd714877f30fb38893b4aad7d10fa0241d` |
+| `cldr/49/common/collation/fr_CA.xml` | 545 | `e7d7a78410f69eafa175d6d14f420ded883026db18b56d703f215daa8dac6012` |
 | `cldr/49/common/collation/nb.xml` | 502 | `25b6c7f1c595dccde9e4d29b0db8f341c0b1c04b5a16be9441b068fd2889eb89` |
 | `cldr/49/common/collation/no.xml` | 825 | `63925030342304241e4894e01dc6024c0660e12eb91ad28edc07db43deef0dfd` |
 | `cldr/49/common/collation/pl.xml` | 698 | `95572733e421057fed29a5c4cce9ec324834e99f38794212745bbdcdeb296e80` |

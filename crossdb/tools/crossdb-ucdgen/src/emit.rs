@@ -39,8 +39,8 @@ pub fn generate(data: &Path) -> Result<Vec<(String, String)>, String> {
             ucd_dir.display()
         ));
     }
-    crate::cldr::check_tailorings(data)?;
     let mut files = vec![("mod.rs".to_string(), module_file())];
+    files.push(("collation.rs".to_string(), collation_file(data)?));
     files.push(("props.rs".to_string(), props_file(&ucd_dir)?));
     files.push(("case.rs".to_string(), case_file(&ucd_dir)?));
     Ok(files)
@@ -50,10 +50,61 @@ fn module_file() -> String {
     format!(
         "{HEADER}\n//! Raw Unicode {UNICODE_VERSION} tables, generated from the Unicode Character Database.\n\
          //!\n//! Each table is sorted by code point and searched by binary search.\n\n\
-         pub mod case;\npub mod props;\n\n\
+         pub mod case;\npub mod collation;\npub mod props;\n\n\
          /// The Unicode version these tables were generated from.\n\
          pub const UNICODE_VERSION: &str = \"{UNICODE_VERSION}\";\n"
     )
+}
+
+/// The shipped CLDR tailorings: language, CLDR collation type and the rule string (empty for the root order),
+/// after parent-locale inheritance.
+fn collation_file(data: &Path) -> Result<String, String> {
+    use crate::cldr::{CLDR_VERSION, shipped};
+    let mut out = format!(
+        "{HEADER}\n//! The CLDR {CLDR_VERSION} collations that ship (DB 24), after CLDR inheritance (`nb` inherits from `no`;\n\
+         //! a locale without a collation type inherits its parent's).\n\n\
+         /// The CLDR release the rules come from.\n\
+         pub const CLDR_VERSION: &str = \"{CLDR_VERSION}\";\n\n\
+         /// One shipped CLDR collation.\n\
+         #[derive(Clone, Copy, PartialEq, Eq, Debug)]\n\
+         pub struct Tailoring {{\n\
+         \x20   /// The CLDR locale ID, for example `de_AT`.\n\
+         \x20   pub locale: &'static str,\n\
+         \x20   /// The CLDR collation type, for example `phonebook`.\n\
+         \x20   pub kind: &'static str,\n\
+         \x20   /// The rules' settings as BCP 47 `-u-` key and value.\n\
+         \x20   pub settings: &'static [(&'static str, &'static str)],\n\
+         \x20   /// The tailoring rules (UTS 35 Part 5); empty for the CLDR root order.\n\
+         \x20   pub rules: &'static str,\n\
+         \x20   /// Why CrossDB rejects this collation, if its data needs a setting CrossDB does not support.\n\
+         \x20   pub unsupported: Option<&'static str>,\n\
+         }}\n\n\
+         /// Sorted by locale, then kind.\n\
+         pub const TAILORINGS: &[Tailoring] = &[\n"
+    );
+    let mut rows = shipped(data)?;
+    rows.sort_by(|a, b| (a.locale, a.ty).cmp(&(b.locale, b.ty)));
+    for row in rows {
+        let settings: Vec<String> = row
+            .settings
+            .iter()
+            .map(|(k, v)| format!("({}, {})", rust_str(k), rust_str(v)))
+            .collect();
+        let unsupported = row
+            .unsupported
+            .as_deref()
+            .map_or("None".to_string(), |r| format!("Some({})", rust_str(r)));
+        let _ = writeln!(
+            out,
+            "    Tailoring {{ locale: {}, kind: {}, settings: &[{}], rules: {}, unsupported: {unsupported} }},",
+            rust_str(row.locale),
+            rust_str(row.ty),
+            settings.join(", "),
+            rust_str(&row.rules)
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
 }
 
 /// `Regional_Indicator` -> `RegionalIndicator`.
@@ -68,7 +119,7 @@ fn hex(cp: u32) -> String {
 fn rust_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
-        if c.is_ascii_alphanumeric() || c == ' ' {
+        if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {
             out.push(c);
         } else {
             let _ = write!(out, "\\u{{{:04X}}}", c as u32);

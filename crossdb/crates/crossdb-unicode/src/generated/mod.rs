@@ -6,6 +6,7 @@
 //! Each table is sorted by code point and searched by binary search.
 
 pub mod case;
+pub mod collation;
 pub mod props;
 
 /// The Unicode version these tables were generated from.

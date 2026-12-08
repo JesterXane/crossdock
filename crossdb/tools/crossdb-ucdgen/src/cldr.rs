@@ -5,11 +5,26 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::rules::{self, Item, Setting};
+
 /// The pinned CLDR release: the directory under `crossdb/data/cldr/`.
 pub const CLDR_VERSION: &str = "49";
 
-/// The languages whose tailorings ship (DB 24, user-approved 2026-12-08), and German phonebook.
-pub const LANGUAGES: [&str; 10] = ["cs", "da", "de", "es", "fr", "nb", "no", "pl", "sv", "tr"];
+/// The locales whose collations ship: the languages approved for DB 24 (2026-12-08), and the region locales that
+/// CLDR 49 gives their own collation data (`de_AT`, `fr_CA`; approved 2026-12-08: follow CLDR inheritance, ship
+/// `de_AT`, and reject a locale whose data needs a setting DB 24 does not support).
+pub const LOCALES: [&str; 12] = [
+    "cs", "da", "de", "de_AT", "es", "fr", "fr_CA", "nb", "no", "pl", "sv", "tr",
+];
+
+/// The CLDR collation types that ship: `standard` everywhere, and `phonebook` for German.
+fn types(locale: &str) -> &'static [&'static str] {
+    if locale == "de" || locale.starts_with("de_") {
+        &["phonebook", "standard"]
+    } else {
+        &["standard"]
+    }
+}
 
 /// The rule strings of `<collation type="...">` elements, by type, from one `common/collation/*.xml` file.
 pub fn collation_rules(xml: &str) -> Result<BTreeMap<String, String>, String> {
@@ -106,54 +121,103 @@ pub fn parent_locales(xml: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
-/// The rule string of `language`'s collation `ty`, following the parent locale when the language has no collation
-/// data of its own (UTS 35 Part 5, "Collation Element"). `None` means the root collation order is used.
-pub fn rules_for(data: &Path, language: &str, ty: &str) -> Result<Option<String>, String> {
+/// The parent of a locale: its `parentLocales` entry, else the locale with its last subtag removed, else root
+/// (UTS 35 Part 1, "Inheritance and Validity").
+fn parent(parents: &BTreeMap<String, String>, locale: &str) -> String {
+    if let Some(p) = parents.get(locale) {
+        return p.clone();
+    }
+    match locale.rfind('_') {
+        Some(at) => locale[..at].to_string(),
+        None => "root".to_string(),
+    }
+}
+
+/// The rule string of `locale`'s collation `ty`. A locale without this type inherits it from its parent, up to
+/// root (UTS 35 Part 5, "Collation Element"); a locale with no file of its own in the pinned data is skipped the
+/// same way. `None` means the root collation order.
+pub fn rules_for(data: &Path, locale: &str, ty: &str) -> Result<Option<String>, String> {
     let dir = data.join("cldr").join(CLDR_VERSION).join("common");
     let parents = parent_locales(&read(&dir.join("supplemental/supplementalData.xml"))?)?;
-    let mut lang = language.to_string();
-    loop {
-        if lang == "root" {
-            // The root collation order: no tailoring.
-            return Ok(None);
-        }
-        let rules = collation_rules(&read(&dir.join("collation").join(format!("{lang}.xml")))?)?;
-        if let Some(r) = rules.get(ty) {
+    let mut current = locale.to_string();
+    while current != "root" {
+        let path = dir.join("collation").join(format!("{current}.xml"));
+        if path.exists()
+            && let Some(r) = collation_rules(&read(&path)?)?.get(ty)
+        {
             return Ok(Some(r.clone()));
         }
-        if !rules.is_empty() {
-            // The locale has collation data but not this type: root order applies.
-            return Ok(None);
-        }
-        lang = parents
-            .get(&lang)
-            .cloned()
-            .unwrap_or_else(|| "root".to_string());
+        current = parent(&parents, &current);
     }
+    Ok(None)
 }
 
-/// A shipped collation: language, CLDR collation type, and its rules (`None` for the root order).
-pub type Shipped = (&'static str, &'static str, Option<String>);
+/// A shipped collation, as the generator emits it.
+pub struct Shipped {
+    pub locale: &'static str,
+    pub ty: &'static str,
+    /// The rule string, trimmed; empty for the root order.
+    pub rules: String,
+    /// The rules' settings as BCP 47 `-u-` key and value (UTS 35 Part 5, "Collation Settings").
+    pub settings: Vec<(&'static str, &'static str)>,
+    /// Why CrossDB rejects this collation, if it needs a setting DB 24 does not support.
+    pub unsupported: Option<String>,
+}
 
-/// The collations that ship: each language's `standard` and German `phonebook`.
+/// The BCP 47 key and value of a supported setting, or `Err` with the reason a setting is not supported.
+fn bcp47(setting: &Setting) -> Result<(&'static str, &'static str), String> {
+    Ok(match setting {
+        Setting::Strength(1) => ("ks", "level1"),
+        Setting::Strength(2) => ("ks", "level2"),
+        Setting::Strength(3) => ("ks", "level3"),
+        Setting::Strength(4) => ("ks", "level4"),
+        Setting::Strength(_) => ("ks", "identic"),
+        Setting::AlternateShifted(false) => ("ka", "noignore"),
+        Setting::AlternateShifted(true) => ("ka", "shifted"),
+        Setting::CaseLevel(on) => ("kc", if *on { "true" } else { "false" }),
+        Setting::CaseFirst(Some(true)) => ("kf", "upper"),
+        Setting::CaseFirst(Some(false)) => ("kf", "lower"),
+        Setting::CaseFirst(None) => ("kf", "false"),
+        Setting::NumericOrdering(on) => ("kn", if *on { "true" } else { "false" }),
+        Setting::Backwards => {
+            return Err("[backwards 2] (backwards secondary weights) is not supported".into());
+        }
+        other => return Err(format!("the setting {other:?} is not supported")),
+    })
+}
+
+/// The collations that ship, sorted by locale then type. Each tailoring is parsed, so a CLDR upgrade whose rules
+/// this parser cannot read stops the generator.
 pub fn shipped(data: &Path) -> Result<Vec<Shipped>, String> {
     let mut out = Vec::new();
-    for lang in LANGUAGES {
-        out.push((lang, "standard", rules_for(data, lang, "standard")?));
-    }
-    out.push(("de", "phonebook", rules_for(data, "de", "phonebook")?));
-    Ok(out)
-}
-
-/// Parses every shipped tailoring, so a CLDR upgrade whose rules this parser cannot read stops the generator.
-pub fn check_tailorings(data: &Path) -> Result<(), String> {
-    for (lang, ty, rules) in shipped(data)? {
-        if let Some(r) = rules {
-            crate::rules::parse(&r)
-                .map_err(|e| format!("CLDR {CLDR_VERSION} {lang} {ty}: {e:?}"))?;
+    for locale in LOCALES {
+        for &ty in types(locale) {
+            let rules = rules_for(data, locale, ty)?
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let items = rules::parse(&rules)
+                .map_err(|e| format!("CLDR {CLDR_VERSION} {locale} {ty}: {e:?}"))?;
+            let mut settings = Vec::new();
+            let mut unsupported = None;
+            for item in &items {
+                if let Item::Setting(s) = item {
+                    match bcp47(s) {
+                        Ok(kv) => settings.push(kv),
+                        Err(reason) => unsupported = Some(reason),
+                    }
+                }
+            }
+            out.push(Shipped {
+                locale,
+                ty,
+                rules,
+                settings,
+                unsupported,
+            });
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -163,10 +227,15 @@ fn read(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules;
 
     fn data() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    }
+
+    fn find<'a>(all: &'a [Shipped], locale: &str, ty: &str) -> &'a Shipped {
+        all.iter()
+            .find(|s| s.locale == locale && s.ty == ty)
+            .unwrap()
     }
 
     #[test]
@@ -179,60 +248,49 @@ mod tests {
     }
 
     #[test]
-    fn nb_inherits_from_no() {
+    fn inheritance() {
         let parents = parent_locales(
             &read(&data().join("cldr/49/common/supplemental/supplementalData.xml")).unwrap(),
         )
         .unwrap();
         assert_eq!(parents.get("nb").map(String::as_str), Some("no"));
-        let nb = rules_for(&data(), "nb", "standard").unwrap().unwrap();
-        let no = rules_for(&data(), "no", "standard").unwrap().unwrap();
-        assert_eq!(nb, no);
-    }
-
-    #[test]
-    fn french_uses_root_order() {
+        assert_eq!(parent(&parents, "de_AT"), "de");
+        assert_eq!(parent(&parents, "de"), "root");
+        // nb has no rules of its own and inherits no's.
+        assert_eq!(
+            rules_for(&data(), "nb", "standard").unwrap(),
+            rules_for(&data(), "no", "standard").unwrap()
+        );
+        // de_AT has only a phonebook collation; its standard inherits de's, which is the root order.
+        assert_eq!(rules_for(&data(), "de_AT", "standard").unwrap(), None);
+        assert_ne!(
+            rules_for(&data(), "de_AT", "phonebook").unwrap(),
+            rules_for(&data(), "de", "phonebook").unwrap()
+        );
         assert_eq!(rules_for(&data(), "fr", "standard").unwrap(), None);
     }
 
-    /// Every shipped tailoring parses, and has the relations we expect.
     #[test]
-    fn every_shipped_tailoring_parses() {
-        let mut shipped = Vec::new();
-        for lang in LANGUAGES {
-            if let Some(r) = rules_for(&data(), lang, "standard").unwrap() {
-                shipped.push((lang, "standard", r));
-            }
-        }
-        shipped.push((
-            "de",
-            "phonebook",
-            rules_for(&data(), "de", "phonebook").unwrap().unwrap(),
-        ));
-        // de and fr standard are root order; every other language has its own rules.
-        assert_eq!(
-            shipped.len(),
-            9,
+    fn shipped_tailorings() {
+        let all = shipped(&data()).unwrap();
+        assert_eq!(all.len(), 14);
+        assert_eq!(find(&all, "da", "standard").settings, vec![("kf", "upper")]);
+        let fr_ca = find(&all, "fr_CA", "standard");
+        assert!(
+            fr_ca.unsupported.as_deref().unwrap().contains("backwards"),
             "{:?}",
-            shipped.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>()
+            fr_ca.unsupported
         );
-        for (lang, ty, r) in &shipped {
-            let items = rules::parse(r).unwrap_or_else(|e| panic!("{lang} {ty}: {e:?}"));
-            let relations = items
-                .iter()
-                .filter(|i| matches!(i, rules::Item::Relation { .. }))
-                .count();
-            assert!(relations > 0, "{lang} {ty} has no relations");
-        }
-        let sv = rules::parse(&rules_for(&data(), "sv", "standard").unwrap().unwrap()).unwrap();
-        assert!(sv.contains(&rules::Item::Reset {
-            before: Some(rules::Strength::Primary),
-            position: rules::Position::Text("ǀ".into())
-        }));
-        let da = rules::parse(&rules_for(&data(), "da", "standard").unwrap().unwrap()).unwrap();
-        assert_eq!(
-            da[0],
-            rules::Item::Setting(rules::Setting::CaseFirst(Some(true)))
+        assert!(
+            all.iter()
+                .filter(|s| s.locale != "fr_CA")
+                .all(|s| s.unsupported.is_none())
         );
+        assert!(
+            find(&all, "sv", "standard")
+                .rules
+                .contains("&[before 1]ǀ<å")
+        );
+        assert!(find(&all, "de", "standard").rules.is_empty());
     }
 }

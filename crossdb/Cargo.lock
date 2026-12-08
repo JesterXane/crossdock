@@ -224,6 +224,9 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-unicode"
 version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+]
 
 [[package]]
 name = "crossdb-wal"
