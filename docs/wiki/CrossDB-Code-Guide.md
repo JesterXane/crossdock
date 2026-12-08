@@ -666,7 +666,7 @@ Paths below are relative to `crossdb/crates/crossdb-prims/` unless they say othe
 
 #### Measured dispatch
 
-*Problem:* the widest instruction set is not always the fastest; on the development machine the AVX2 hardware gather and some 256-bit kernels lose to narrower ones. *Design:* `measure()` (`src/simd/calibrate.rs:106`) times every tier of every family on a cache-resident workload, interleaving tiers round by round (7 rounds, each sample about 20 µs), and keeps the lowest minimum. *Rejected:* a fixed "widest wins" rule. *Trade-off:* about 5 ms once per process, and close tiers can be chosen differently from run to run (tech-debt ticket JAM-930).
+*Problem:* the widest instruction set is not always the fastest; on the development machine the AVX2 gather of `u64` rows in L1 took 380.6 ns against 349.2 ns on SSE4.2, while for `u32` rows AVX2 was faster (273.4 against 345.9 ns; `docs/proof/media/JAM-731/prims-bench.md`). *Design:* `measure()` (`src/simd/calibrate.rs:106`) times every tier of every family on a cache-resident workload, interleaving tiers round by round (7 rounds, each sample about 20 µs), and keeps the lowest minimum. *Rejected:* a fixed "widest wins" rule. *Trade-off:* about 5 ms once per process, and close tiers can be chosen differently from run to run (tech-debt ticket JAM-930).
 
 #### Full speed in the shipped build
 
@@ -728,7 +728,7 @@ Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the riv
 
 #### 2-minute version
 
-Every database spends its time on a few small operations: checksumming pages, hashing keys, comparing a column with a constant, decoding packed integers, and freeing memory safely between threads. DB 4 built those for CrossDB in Rust's standard library only. Each SIMD kernel exists in up to five versions (plain code, SSE4.2, AVX2, AVX-512, ARM NEON), and at start-up CrossDB times them on the actual machine and keeps the fastest. The plain version is the reference: in CI, 10^8 random inputs per kernel check every other version against it. Hashes match .NET's `System.IO.Hashing` on a shared file of vectors, so the broker and the database route the same key the same way. Against the fastest libraries on the same laptop, CRC32C is 1.15–1.22x faster than Intel ISA-L on 4 KiB and 1 MiB, and bitmask-to-selection is 1.24–2.79x faster than Google Highway in L1; the gaps that remain have their own tickets.
+Every database spends its time on a few small operations: checksumming pages, hashing keys, comparing a column with a constant, decoding packed integers, and freeing memory safely between threads. DB 4 built those for CrossDB in Rust's standard library only. Each SIMD kernel exists in up to five versions (plain code, SSE4.2, AVX2, AVX-512, ARM NEON), and at start-up CrossDB times them on the actual machine and keeps the fastest. The plain version is the reference: in CI, 10^8 random inputs per kernel check every other version against it. Hashes match .NET's `System.IO.Hashing` on a shared file of vectors, so the broker and the database route the same key the same way. Against the fastest libraries on the same laptop, CRC32C is 1.16–1.22x faster than Intel ISA-L on 4 KiB and 1 MiB, and bitmask-to-selection is 2.14–2.30x faster than Google Highway in L1 and L2 (3 runs of the shipped build); the gaps that remain have their own tickets.
 
 #### 10-minute version
 
@@ -737,7 +737,7 @@ Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather cas
 ### 6. Q&A drill
 
 1. **Why keep a scalar tier when every x86-64 CPU sold today has SSE4.2?** It is the reference for the differential tests, it runs under Miri, and the baseline is plain x86-64 (approved 2026-12-07).
-2. **Why not trust `is_x86_feature_detected!` alone to pick the tier?** It says what the CPU can run, not what is fastest; the calibration measured the AVX2 gather slower than scalar on this machine.
+2. **Why not trust `is_x86_feature_detected!` alone to pick the tier?** It says what the CPU can run, not what is fastest: on this machine the AVX2 gather of `u64` rows in L1 measured slower than SSE4.2 (380.6 against 349.2 ns), though for `u32` rows it was faster.
 3. **How do you know the SIMD versions are right?** `tests/differential.rs` compares every tier with the scalar tier: a sample in every test run, 10^8 inputs per kernel, type and tier in CI.
 4. **What stops XXH3 drifting from .NET?** The shared vector file `crossdb/vectors/hashes-v1.txt`, written by a .NET test and read by both the Rust and .NET tests.
 5. **Why SipHash-1-3 and not XXH3 for hash tables?** SipHash is keyed: without the key, an attacker cannot build many keys that collide.
