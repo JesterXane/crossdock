@@ -79,6 +79,14 @@ internal static class DemoRunner
             ok &= InTemporaryDirectory(directory => Succeeded(new RpcTimeoutScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
         if (scenario is "rpc-cancel" or "request-reply" or "all")
             ok &= InTemporaryDirectory(directory => Succeeded(new RpcCancelScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "outbox-restart" or "outbox" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new OutboxRestartScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "outbox-duplicate" or "outbox" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new OutboxDuplicateScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "outbox-poison" or "outbox" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new OutboxPoisonScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
+        if (scenario is "outbox-rollback" or "outbox" or "all")
+            ok &= InTemporaryDirectory(directory => Succeeded(new OutboxRollbackScenario(narrator, directory).RunAsync().GetAwaiter().GetResult()));
 
         narrator.Output.WriteLine();
         narrator.Output.Flush();
@@ -277,6 +285,23 @@ internal static class DemoRunner
         o is { CancelledResult: Contracts.Messaging.RequestErrorCode.Cancelled, Skips: 1 }
         && o.Handled.SequenceEqual(["SKU-0101", "SKU-0103"]) && o.Answered.SequenceEqual(["SKU-0101", "SKU-0103"])
         && o.EndRow is { } end && end.Contains("CANCELLED  by demo:web-user", StringComparison.Ordinal);
+
+    /// <summary>The event waited in the outbox through the stop and was delivered once after the restart.</summary>
+    public static bool Succeeded(OutboxRestartOutcome o) =>
+        o is { OutboxRowsAtStop: 1, ReservedAtStop: 0, DeliveredAfterRestart: 1, Reserved: 5, OutboxRowsAfter: 0, InboxRows: 1 };
+
+    /// <summary>Two deliveries of one event: handled once, skipped once, the stock reserved once.</summary>
+    public static bool Succeeded(OutboxDuplicateOutcome o) =>
+        o is { Deliveries: 2, Handled: 1, Skipped: 1, SameMessageId: true, Reserved: 3, InboxRows: 1 };
+
+    /// <summary>Five failed attempts, then the letter (NACK, 5 attempts); the other order went through and nothing of the failing one was kept.</summary>
+    public static bool Succeeded(OutboxPoisonOutcome o) =>
+        o.FailedAttempts.SequenceEqual([1, 2, 3, 4, 5]) && o is { LetterReason: "NACK", LetterAttempts: 5, HealthyReserved: 4, PoisonReserved: 0 }
+        && o.LetterDetail is not null && o.LetterDetail.Contains("no bin is set up for SKU-0666", StringComparison.Ordinal);
+
+    /// <summary>The rolled-back order left nothing to publish; only the committed one was published and handled.</summary>
+    public static bool Succeeded(OutboxRollbackOutcome o) =>
+        o is { OrdersAfterRollback: 0, OutboxRowsAfterRollback: 0, PublishedByPass: 0, Published: 1, Handled: 1, HandledSku: "SKU-0200" };
 
     public static bool InTemporaryDirectory(Func<string, bool> run)
     {

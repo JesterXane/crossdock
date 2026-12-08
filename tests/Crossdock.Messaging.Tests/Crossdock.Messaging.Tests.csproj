@@ -28,4 +28,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Rule 5's checks, shared with Crossdock.Tests, run on the MSG 9 test modules' outbox and inbox tables. -->
+    <Compile Include="..\Crossdock.Tests\NormalizationRules.cs" Link="Events\NormalizationRules.cs" />
+  </ItemGroup>
+
 </Project>

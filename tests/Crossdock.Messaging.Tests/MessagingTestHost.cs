@@ -63,6 +63,8 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         };
         if (dataDirectory is not null)
             settings[MessagingModule.DataDirectoryKey] = dataDirectory;
+        foreach (var (key, value) in options.Settings)
+            settings[key] = value;
         builder.Configuration.AddInMemoryCollection(settings);
         if (options.Time is not null)
             builder.Services.AddSingleton(options.Time);
@@ -138,6 +140,9 @@ internal sealed class MessagingTestHostOptions
 
     /// <summary>Changes to the services after the module is added (for example a replay probe of the kill tests).</summary>
     public Action<IServiceCollection>? Services { get; init; }
+
+    /// <summary>More configuration settings (for example MSG 9's <c>&lt;module&gt;:Outbox:*</c>).</summary>
+    public IReadOnlyDictionary<string, string?> Settings { get; init; } = new Dictionary<string, string?>();
 
     /// <summary>Start on this (disposed) host's database and data directory.</summary>
     public MessagingTestHost? Reuse { get; init; }

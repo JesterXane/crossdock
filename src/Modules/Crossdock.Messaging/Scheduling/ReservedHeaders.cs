@@ -24,7 +24,7 @@ internal static class ReservedHeaders
     public const string Lane = "__lane";
 
     /// <summary>The header prefixes producers may not use.</summary>
-    public static IReadOnlyList<string> ProducerForbiddenPrefixes { get; } = ["__ttl.", "__lane", DelayFormat.Prefix, RequestReply.RpcHeaders.Prefix];
+    public static IReadOnlyList<string> ProducerForbiddenPrefixes { get; } = ["__ttl.", "__lane", DelayFormat.Prefix, RequestReply.RpcHeaders.Prefix, Events.EventHeaders.Prefix];
 
     /// <summary>The first header name a producer may not use, or null when every name is allowed.</summary>
     public static string? FirstForbidden(IReadOnlyList<RecordHeader>? headers)

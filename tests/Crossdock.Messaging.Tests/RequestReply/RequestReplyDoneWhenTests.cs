@@ -1,4 +1,5 @@
 using Crossdock.Contracts.Messaging;
+using Crossdock.Eventing.Wire;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.RequestReply;
 using Crossdock.Messaging.Tests.Groups;

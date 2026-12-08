@@ -3,6 +3,7 @@ using System.Globalization;
 using BenchmarkDotNet.Environments;
 using Crossdock.Contracts.Messaging;
 using Crossdock.Contracts.Wire;
+using Crossdock.Eventing.Wire;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.RequestReply;

@@ -193,7 +193,7 @@ internal enum DeadLetterErrorCode
     /// <summary>The key is not parked.</summary>
     KeyNotParked,
 
-    /// <summary>The key's dead letter is not in the DLQ yet; try again in a moment.</summary>
+    /// <summary>The dead letter (or a parked key's letter) is not fully in the DLQ yet (appended, not yet audited); try again in a moment.</summary>
     DeadLetterPending,
 }
 

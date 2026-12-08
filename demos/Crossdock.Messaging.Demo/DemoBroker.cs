@@ -34,7 +34,11 @@ internal sealed class DemoBroker : IAsyncDisposable
     /// coordinator's and (MSG 8) the request/reply maintenance's once-a-second timers are removed so the scenario runs them
     /// by hand, as the simulated clock moves.
     /// </summary>
-    public static async Task<DemoBroker> StartAsync(string directory, TimeProvider? clock = null, Groups.Retries.IRetryJitter? jitter = null)
+    /// <remarks>
+    /// <paramref name="services"/> adds the scenario's own services (MSG 9: demo modules with an outbox or event handlers).
+    /// </remarks>
+    public static async Task<DemoBroker> StartAsync(
+        string directory, TimeProvider? clock = null, Groups.Retries.IRetryJitter? jitter = null, Action<IServiceCollection>? services = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = directory });
         builder.Logging.ClearProviders();
@@ -47,6 +51,7 @@ internal sealed class DemoBroker : IAsyncDisposable
             [$"ConnectionStrings:{MessagingModule.ConnectionStringName}"] = "Data Source=demo.db;Pooling=False",
         });
         builder.Services.AddMessagingModule(builder.Configuration);
+        services?.Invoke(builder.Services);
         if (clock is not null)
         {
             foreach (var descriptor in builder.Services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(Autoscaling.AutoscalerService) || d.ImplementationType == typeof(GroupCoordinatorService)

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Crossdock.Contracts\Crossdock.Contracts.csproj" />
     <ProjectReference Include="..\..\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Crossdock.Eventing\Crossdock.Eventing.csproj" />
   </ItemGroup>
 
   <ItemGroup>

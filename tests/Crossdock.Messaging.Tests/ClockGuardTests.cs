@@ -5,7 +5,8 @@ namespace Crossdock.Messaging.Tests;
 /// <summary>
 /// MSG 7: every time decision of the broker goes through the app's <see cref="TimeProvider"/>, so a simulated clock drives
 /// the whole broker. This guard fails the build when broker source (src/Modules/Crossdock.Messaging) reads the real clock
-/// directly.
+/// directly. MSG 9: the same holds for the outbox and inbox (src/Crossdock.Eventing), whose ids are UUIDv7s from
+/// <c>UuidV7.New(time)</c>; no file there may name the real clock or create a UUIDv7 itself.
 /// </summary>
 public sealed partial class ClockGuardTests
 {
@@ -32,6 +33,22 @@ public sealed partial class ClockGuardTests
         Assert.True(violations.Count == 0, "Broker source reads the real clock:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
     }
 
+    [Fact]
+    public void Outbox_and_inbox_source_reads_no_clock_but_the_TimeProvider()
+    {
+        var root = Path.Combine(FindRepoRoot(), "src", "Crossdock.Eventing");
+        var files = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !IsBuildOutput(root, f))
+            .ToList();
+        Assert.NotEmpty(files);
+
+        var violations = files
+            .SelectMany(f => Scan(File.ReadAllText(f), compositionRoot: false).Select(v => $"{Path.GetRelativePath(root, f)}:{v.Line}: {v.What}"))
+            .ToList();
+
+        Assert.True(violations.Count == 0, "Outbox and inbox source reads the real clock:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
     [Theory]
     [InlineData("var now = DateTime.UtcNow;", "DateTime.UtcNow")]
     [InlineData("var now = DateTime.Now;", "DateTime.Now")]
@@ -52,6 +69,7 @@ public sealed partial class ClockGuardTests
     [InlineData("var id = Guid.CreateVersion7();", "Guid.CreateVersion7 outside BrokerIds")]
     [InlineData("var id = Guid.CreateVersion7(time.GetUtcNow());", "Guid.CreateVersion7 outside BrokerIds")]
     [InlineData("var id = Guid.NewGuid();", "Guid.NewGuid")]
+    [InlineData("var id = UuidV7.New();", "UuidV7.New without a TimeProvider")]
     public void The_guard_catches_each_real_clock_read(string line, string expected)
     {
         var found = Scan(line, compositionRoot: false);
@@ -69,6 +87,7 @@ public sealed partial class ClockGuardTests
     [InlineData("var at = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc);")]
     [InlineData("var expires = DateTimeOffset.FromUnixTimeMilliseconds(ms);")]
     [InlineData("var id = BrokerIds.New(time);")]
+    [InlineData("var id = UuidV7.New(time);")]
     public void The_guard_allows_the_TimeProvider_and_comments(string line) =>
         Assert.Empty(Scan(line, compositionRoot: false));
 
@@ -108,6 +127,7 @@ public sealed partial class ClockGuardTests
 
         // A UUIDv7 carries a time: it must come from the TimeProvider (no argument means the real clock).
         CheckCalls(code, "Guid.CreateVersion7(", minArguments: 1, "Guid.CreateVersion7 without a time", violations);
+        CheckCalls(code, "UuidV7.New(", minArguments: 1, "UuidV7.New without a TimeProvider", violations);
 
         // Calls whose argument list must include a TimeProvider: they may span lines, so they are checked on the whole text.
         CheckCalls(code, "Task.Delay(", minArguments: 2, "Task.Delay without a TimeProvider", violations);

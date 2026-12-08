@@ -74,7 +74,8 @@ internal sealed class CommandRecorder(RecorderOptions options)
     private CapturedProcess? _input;
     private long _clockOffsetMs;
 
-    public IReadOnlyList<OutputEvent> Events => _events;
+    /// <summary>The recorded output, with <see cref="RecorderOptions.Replacements"/> applied.</summary>
+    public IReadOnlyList<OutputEvent> Events => OutputReplacements.Apply(_events, options.Replacements, options.Columns);
 
     public async Task<IReadOnlyList<CommandResult>> RunAsync(IReadOnlyList<string> commandLines, CancellationToken cancellationToken = default)
     {
@@ -196,8 +197,6 @@ internal sealed class CommandRecorder(RecorderOptions options)
             _live.Write(text);
         }
 
-        foreach (var (from, to) in options.Replacements)
-            text = text.Replace(from, to, StringComparison.OrdinalIgnoreCase);
         lock (_lock)
         {
             // Two pipes are read at once; keep the event list in time order.

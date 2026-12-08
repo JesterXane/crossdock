@@ -1,4 +1,5 @@
 using Crossdock.Contracts.Wire;
+using Crossdock.Eventing.Wire;
 using Crossdock.Infrastructure.Wire;
 using Crossdock.Messaging.RequestReply;
 

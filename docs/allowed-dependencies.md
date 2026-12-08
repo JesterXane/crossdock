@@ -1,0 +1,58 @@
+# Allowed dependencies
+
+This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything that ships (the app, its modules, demos and the CrossDB engine) uses no third-party open-source library or tool. Only the platform below may ship. Build, test and CI tools that never ship are allowed only if they are listed here. Data may be used as described under Data. **Adding anything to these lists needs the user's approval.**
+
+## Platform (may ship)
+
+- The .NET shared frameworks and EF Core.
+- The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
+- For CrossDB, the Rust standard library only, with no crates.
+
+YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
+
+## Build, test and CI tools (never ship)
+
+- BenchmarkDotNet
+- xUnit, including its runner `xunit.runner.visualstudio`
+- coverlet
+- GitHubActionsTestLogger
+- ReportGenerator
+- Gitleaks
+- `Microsoft.NET.Test.Sdk`
+- `Microsoft.AspNetCore.Mvc.Testing`
+- `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
+- GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
+- `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.
+- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`) and spike datasets (`benchmarks/data/`, CLAUDE.md rule 18)
+
+## CrossDB only (never ship)
+
+- Clippy and rustfmt, components of the pinned Rust toolchain.
+- For its tests and benchmarks only:
+  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons
+  - TLC (the TLA+ model checker) and the Java runtime it needs
+  - Miri
+  - `fio`
+  - the YCSB tool
+  - Apache Arrow and DuckDB, as reference readers
+  - SQLite's public-domain sqllogictest scripts
+  - the Linux NFS server (`nfs-kernel-server`), for loopback network-storage tests in CI
+
+None of them ships or appears in the product's bill of materials.
+
+## Messaging benchmarks only (never ship)
+
+These are same-machine competitors:
+
+- Wolverine: WolverineFx, WolverineFx.Sqlite and WolverineFx.EntityFrameworkCore
+- MassTransit 8: MassTransit and MassTransit.EntityFrameworkCore
+- Brighter: Paramore.Brighter with its SQLite outbox and inbox and its ServiceActivator packages
+
+None of them ships.
+
+## Data
+
+Published standards data and public benchmark datasets may be used as data, with their licences recorded.
+
+- **Standards data:** the Unicode Character Database, the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
+- **Benchmark datasets:** IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples.

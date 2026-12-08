@@ -3,6 +3,7 @@ using System.Text;
 using Crossdock.Contracts;
 using Crossdock.Contracts.Messaging;
 using Crossdock.Contracts.Wire;
+using Crossdock.Eventing.Wire;
 using Crossdock.Infrastructure.ChangeLog;
 
 namespace Crossdock.Messaging.RequestReply;

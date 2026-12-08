@@ -1,10 +1,10 @@
 # Messaging Code Guide
 
-_Last updated: 2026-12-07, after JAM-163 (MSG 8)._
+_Last updated: 2026-12-07, after JAM-164 (MSG 9)._
 
-This page teaches the code of the Messaging module (`src/Modules/Crossdock.Messaging`), the broker Crossdock builds from scratch. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ticket from MSG 7 on adds its chapter here as it is built. The module overview below describes the code as it is now.
+This page teaches the code of the Messaging module (`src/Modules/Crossdock.Messaging`), the broker Crossdock builds from scratch. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ticket from MSG 7 on adds its chapter here as it is built. The module overview below describes the code as it is now. Since MSG 9 it also teaches `src/Crossdock.Eventing`, the shared project that holds the transactional outbox and inbox: it is not part of the module, but the module's event bus is its broker side.
 
-Every claim about the code points to a file, a `file:line` or a test. Paths are relative to `src/Modules/Crossdock.Messaging/` unless they start with `tests/`, `demos/` or `benchmarks/`. For the bytes on disk see [Messaging Storage Format](Messaging-Storage-Format); for the tables see [Data Model](Data-Model); for the behaviour as built see [Architecture](Architecture).
+Every claim about the code points to a file, a `file:line` or a test. Paths are relative to `src/Modules/Crossdock.Messaging/` unless they start with `src/`, `tests/`, `demos/` or `benchmarks/`. For the bytes on disk see [Messaging Storage Format](Messaging-Storage-Format); for the tables see [Data Model](Data-Model); for the behaviour as built see [Architecture](Architecture).
 
 ## Module overview
 
@@ -22,12 +22,16 @@ Groups       consumer groups: leases, acks, retries, dead letters, replay, shado
 Scheduling   delayed messages: wait in the __delay log, then published to a topic, queue or exchange
    ^
 RequestReply requests published like any message, answered by a consumer group into the caller's inbox topic
+Events       MSG 9: the broker side of the outbox and inbox: an exchange per producing module, a queue and group per handler
+   ^
+Eventing     (src/Crossdock.Eventing, outside the module) the outbox and inbox in each module's own database
 ```
 
 - A **topic** is a set of partition logs. Exchanges and queues are built on topics: an exchange's log and a queue's pointers are topics too (see [Architecture](Architecture)).
 - **Groups** read topics and queues. **Scheduling** publishes into topics, or through exchanges for queues and exchanges.
 - Metadata (topics, exchanges, queues, groups, audits) lives in SQLite through EF Core (`Data/`). The messages themselves live in the logs on disk.
-- Almost everything is internal to the module, and there is no HTTP endpoint yet. Since MSG 8 the one public surface is the Contracts interface `IRequester` (`src/Crossdock.Contracts/Messaging/RequestReply.cs`), so another module can send a request without referencing Messaging. The binary codec for request and reply bodies lives in `src/Crossdock.Infrastructure/Wire/`.
+- Almost everything is internal to the module, and there is no HTTP endpoint yet. The public surface is Contracts interfaces only: `IRequester` since MSG 8 (`src/Crossdock.Contracts/Messaging/RequestReply.cs`), so another module can send a request without referencing Messaging, and since MSG 9 `IEventPublisher` and `IEventSubscriber` (`src/Crossdock.Contracts/Messaging/Events.cs:79, 160`), which the outbox dispatcher and the inbox handler runners in `src/Crossdock.Eventing` call. The binary codec for request, reply and event bodies lives in `src/Crossdock.Infrastructure/Wire/`; the adapter that reads the Contracts declarations, `WireMessages`, moved in MSG 9 from `RequestReply/` to `src/Crossdock.Eventing/Wire/WireMessages.cs`, so request/reply and the outbox share one registry of layouts and upgrades (its comment, lines 9-15).
+- **Eventing** (`src/Crossdock.Eventing`, MSG 9) is a shared project, not a module: it references `Contracts` and `Infrastructure` only (`src/Crossdock.Eventing/Crossdock.Eventing.csproj`; checked by `tests/Crossdock.Tests/ModuleBoundaryTests.cs:23`), and Messaging references it (`Crossdock.Messaging.csproj`). A module that publishes or handles events maps its tables with `ApplyOutbox` / `ApplyInbox` and registers `AddOutbox` / `AddEventHandler`; no production module does yet (the tests and the demo use their own DbContexts).
 
 ### Folders and main classes
 
@@ -44,21 +48,23 @@ RequestReply requests published like any message, answered by a consumer group i
 | `Groups/Replay/`, `Groups/Shadows/` | `ReplayCommands`, `RewindPositions`, `ShadowCommands`, `ShadowComparison`, `ResultSinks` | MSG 6: rewinds, start positions, shadow groups, promotion. |
 | `Groups/Priority/` | `LaneScheduler`, `LaneCycle`, `LaneWeights`, `PriorityLane` | MSG 7: priority lanes. |
 | `Scheduling/` | `MessageScheduler`, `SchedulingCommands`, `DelayFormat`, `DueIndex`, `DueTimer`, `ScheduleAudit`, `ReservedHeaders`, `TimeToLive`, `SchedulerStartupService` | MSG 7: delayed and scheduled delivery, TTL, reserved headers. |
-| `RequestReply/` | `RequestReplyBroker`, `RequesterInstance`, `PendingReplies`, `Requester`, `RequestDeliveries` / `IncomingRequest`, `RequestCancellations`, `CancelLog`, `RpcHeaders`, `ReplyInbox`, `RequestReplyAudit`, `WireMessages`, `RequestReplyServices` | MSG 8: request/reply: inboxes, correlation, timeouts, cancellation, the responder side and the codec adapter. |
+| `RequestReply/` | `RequestReplyBroker`, `RequesterInstance`, `PendingReplies`, `Requester`, `RequestDeliveries` / `IncomingRequest`, `RequestCancellations`, `CancelLog`, `RpcHeaders`, `ReplyInbox`, `RequestReplyAudit`, `RequestReplyServices` | MSG 8: request/reply: inboxes, correlation, timeouts, cancellation and the responder side. The codec adapter `WireMessages` was here until MSG 9 moved it to `src/Crossdock.Eventing/Wire/`. |
+| `Events/` | `EventBus`, `EventBusSubscription`, `EventHeaders` | MSG 9: the broker side of the outbox and inbox. `EventBus` implements the Contracts `IEventPublisher` and `IEventSubscriber` (`Events/EventBus.cs:24`); `EventHeaders` writes and reads the reserved `__event.*` headers (table in its comment, `Events/EventHeaders.cs:11-24`). |
 | `Data/` | `MessagingDbContext`, `Entities/`, `Migrations/` | The module's tables (prefix `messaging_`) and migrations. |
 | `Startup/` | `MessagingDatabaseMigrator` | Applies the migrations and creates the data directory at startup (`Startup/MessagingDatabaseMigrator.cs:12-16`). |
 | root | `MessagingModule.cs` | `AddMessagingModule`: registers everything. |
 
 ### Wiring and startup
 
-- `MessagingModule.AddMessagingModule` registers the services (`MessagingModule.cs`). The broker's clock is `TimeProvider`; the real clock is registered only if nothing else was (`MessagingModule.cs:82`, `TryAddSingleton`).
-- Hosted services start in this order (`MessagingModule.cs:133-140`): `MessagingDatabaseMigrator`, `ExchangeStartupService`, `SchedulerStartupService`, `RequestReplyStartupService`, `RequestReplyMaintenanceService`, `LogCleanerService`, `AutoscalerService`, `GroupCoordinatorService`. ASP.NET Core starts hosted services in registration order and waits for each `StartAsync` before the next ([hosted services](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/host/hosted-services)).
+- `MessagingModule.AddMessagingModule` registers the services (`MessagingModule.cs`). The broker's clock is `TimeProvider`; the real clock is registered only if nothing else was (`MessagingModule.cs:84`, `TryAddSingleton`).
+- Since MSG 9 it registers `EventBus` as a singleton and as the Contracts `IEventPublisher` and `IEventSubscriber` (`MessagingModule.cs:133-135`). The outbox and inbox services themselves are registered by the module that uses them, with `AddOutbox<TContext>` and `AddEventHandler<TContext, TEvent, THandler>` (`src/Crossdock.Eventing/EventingServiceCollectionExtensions.cs:23, 44`). The tests and the demo register them at `tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:325-339` and `demos/Crossdock.Messaging.Demo/Scenarios/OutboxScenarios.cs:188-198`.
+- Hosted services start in this order (`MessagingModule.cs:138-145`): `MessagingDatabaseMigrator`, `ExchangeStartupService`, `SchedulerStartupService`, `RequestReplyStartupService`, `RequestReplyMaintenanceService`, `LogCleanerService`, `AutoscalerService`, `GroupCoordinatorService`. ASP.NET Core starts hosted services in registration order and waits for each `StartAsync` before the next ([hosted services](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/host/hosted-services)).
 
 ### Tests, demos and benchmarks
 
-- `tests/Crossdock.Messaging.Tests`: the module's tests. `MessagingTestHost` wires the module as the app does, against a temporary SQLite file, and can register a fake clock (`tests/Crossdock.Messaging.Tests/MessagingTestHost.cs:67-71`).
-- `demos/Crossdock.Messaging.Demo`: narrated console scenarios (see [Setup and Run](Setup-and-Run)).
-- `benchmarks/Crossdock.Messaging.Benchmarks`: run by hand, not in CI.
+- `tests/Crossdock.Messaging.Tests`: the module's tests. `MessagingTestHost` wires the module as the app does, against a temporary SQLite file, and can register a fake clock (`tests/Crossdock.Messaging.Tests/MessagingTestHost.cs:69-70`) and extra configuration settings (lines 66-67, since MSG 9). The MSG 9 tests are in `tests/Crossdock.Messaging.Tests/Events/`, with a test-only producing module and consuming module (`EventsTestKit.cs`).
+- `demos/Crossdock.Messaging.Demo`: narrated console scenarios (see [Setup and Run](Setup-and-Run)); the MSG 9 group `outbox` is in `Scenarios/OutboxScenarios.cs`.
+- `benchmarks/Crossdock.Messaging.Benchmarks`: run by hand, not in CI. `benchmarks/Crossdock.Messaging.Competitors` (MSG 9) is outside `Crossdock.slnx` and built by hand only (see [Setup and Run](Setup-and-Run#benchmarks)).
 
 ## MSG 7: delayed, TTL and priority messages
 
@@ -208,7 +214,7 @@ Each design below was approved by the user on 2026-12-07, or was a build-agent c
 | Concept | Where the code uses it | What it is, from the official docs |
 | -- | -- | -- |
 | `TimeProvider` | Injected into the scheduler, groups, logs (`MessageScheduler.cs:75`) | An abstraction of time added in .NET 8: "The new TimeProvider class and ITimer interface add time abstraction functionality, which allows you to mock time in test scenarios" [S4]. Members used: `GetUtcNow()`, `GetTimestamp()`, `GetElapsedTime`, `CreateTimer` [S5]. |
-| `TimeProvider.System` and `TryAddSingleton` | `MessagingModule.cs:82` | `TimeProvider.System` is the real clock [S5]. `TryAddSingleton` adds a service only "if the service type hasn't already been registered" [S17], so a test or the planned simulation registers its own clock first (`tests/.../MessagingTestHost.cs:67-71`). |
+| `TimeProvider.System` and `TryAddSingleton` | `MessagingModule.cs:84` | `TimeProvider.System` is the real clock [S5]. `TryAddSingleton` adds a service only "if the service type hasn't already been registered" [S17], so a test or the planned simulation registers its own clock first (`tests/.../MessagingTestHost.cs:67-71`). |
 | `ITimer` | `DueTimer` (`Scheduling/DueTimer.cs:22, 44`) | Returned by `TimeProvider.CreateTimer`; `Change(dueTime, period)` "Changes the start time and the interval between method invocations for a timer" [S5]. `Timeout.InfiniteTimeSpan` as the period makes it one-shot. |
 | `FakeTimeProvider` | The MSG 7 broker tests' clock (`SchedulingTestKit.cs:7, 33-37`; `MessagingTestHost.cs:67-71`) | From `Microsoft.Extensions.TimeProvider.Testing` (allowed by rule 12). "Represents a synthetic time provider that can be used to enable deterministic behavior in tests"; "Advancing time affects the timers created from this provider" [S7]. |
 | `Task.Delay(TimeSpan, TimeProvider, …)`, `PeriodicTimer(TimeSpan, TimeProvider)` | Poll loop `Groups/GroupMember.cs:47`; hosted services, e.g. `Storage/LogCleanerService.cs:31` | .NET 8+ overloads that measure time on the given provider [S6, S18]. |
@@ -476,7 +482,7 @@ Ticket JAM-163. Proof of done: `docs/proof/JAM-163.md`. Line numbers are for the
 
 #### Flow 1: one round trip
 
-1. A caller in any module asks for `IRequester` (scoped, `MessagingModule.cs:129`) and calls `RequestAsync<PriceQuery, PriceQuote>(new RequestTarget.Queue("price-checks"), query, TimeSpan.FromMinutes(2))` (`Requester.cs:92`). `Requester` is built with the scope's `IActorContext`, so the broker knows who asked.
+1. A caller in any module asks for `IRequester` (scoped, `MessagingModule.cs:131`) and calls `RequestAsync<PriceQuery, PriceQuote>(new RequestTarget.Queue("price-checks"), query, TimeSpan.FromMinutes(2))` (`Requester.cs:92`). `Requester` is built with the scope's `IActorContext`, so the broker knows who asked.
 2. `SendAsync` (`Requester.cs:81`) gets the process's default requester instance (`RequestReplyBroker.DefaultInstanceAsync`, line 237; its id is the `Messaging:Rpc:InstanceId` setting, or a generated one). The request is encoded with `WireMessages.Encode` (`WireMessages.cs:23`).
 3. `RequestReplyBroker.SendRawAsync` (line 284) checks the timeout (`RequestReplyOptions.TimeoutProblem`, `RequestReplyOptions.cs:50`) and the target. Then `EnsureInboxAsync` (line 422) creates the inbox on the instance's first send: the topic `__rpc.inbox.<id>` and its row, in one transaction. If the topic or the row cannot be created, the send returns `InboxUnavailable` and nothing is sent (line 329).
 4. The caller is registered **before** the publish: `instance.Pending.Register(id, deadline)` (line 339). This order matters: a responder could answer before the publish call returns, and the reply must find its caller.
@@ -812,3 +818,532 @@ Add to the 2-minute version:
 - [R18] `Task.Delay(TimeSpan, TimeProvider, CancellationToken)`. https://learn.microsoft.com/en-us/dotnet/api/system.threading.tasks.task.delay
 - [R19] .NET Generic Host, host shutdown and `ShutdownTimeout`. https://learn.microsoft.com/en-us/dotnet/core/extensions/generic-host
 - [R20] `DbContext.SaveChangesAsync`. https://learn.microsoft.com/en-us/dotnet/api/microsoft.entityframeworkcore.dbcontext.savechangesasync
+
+## MSG 9: transactional outbox and inbox
+
+Ticket JAM-164. Proof of done: `docs/proof/JAM-164.md`. Line numbers are for the JAM-164 branch. Paths that start with `src/Crossdock.Eventing/` are the shared Eventing project; `src/Crossdock.Contracts/Messaging/Events.cs` is the Contracts side; paths without `src/`, `tests/`, `demos/` or `benchmarks/` are in the Messaging module, as everywhere on this page. External claims cite official sources, listed at the end of this chapter as [E1] to [E23]; [R…] and [S…] are the MSG 8 and MSG 7 chapters' sources.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| Read in this order | What it is |
+| -- | -- |
+| `src/Crossdock.Contracts/Messaging/Events.cs` | What a module sees: `IEvent` (lines 10-17), `IEventHandler<TEvent>` (25-32), `EventContext` (42-43), and the two ports the Eventing project calls and Messaging implements: `IEventPublisher` with `OutgoingEvent`, `EventPublished` and `EventPublishErrorCode` (45-84), and `IEventSubscriber` with `EventSubscription`, `EventDelivery`, `RedeliverablePosition`, `EventSubscribeErrorCode` and `IEventSubscription` (86-177) |
+| `src/Crossdock.Eventing/EventingModel.cs` | The tables, opt-in per module: `ApplyOutbox` (lines 45-74), `ApplyInbox` (76-118), `OutboxEvent<TEvent>` (126-127) and `OutboxEventDraining<TEvent>` (135-136), which map an event version's tables as EF property bags (`MapEvent`, 152-200), and `OutboxPrefixOf` (142-150), the one place the outbox's table prefix is read from |
+| `src/Crossdock.Eventing/Outbox/EventLayout.cs` | How an event type becomes tables, mapped by convention from its `[WireField]`s (the class comment, lines 58-73), how the writer splits an event into rows (`Split`, 134-144) and how the dispatcher rebuilds it (`Rebuild`, 147-154) |
+| `src/Crossdock.Eventing/Outbox/OutboxWriter.cs` | `AddAsync`: stages the event in the caller's unit of work (77 lines) |
+| `src/Crossdock.Eventing/Outbox/OutboxSignal.cs` | The commit signal, and the EF Core interceptor that sets it after a commit (138 lines) |
+| `src/Crossdock.Eventing/Outbox/OutboxDispatcher.cs` | The hosted dispatcher. Its remarks (lines 14-40) are the design in one page. |
+| `src/Crossdock.Eventing/Inbox/InboxEntities.cs` | The inbox rows: `InboxHandler`, `InboxMessage` (one per handled message) and `InboxMessagePosition` (one per queue position a copy of it was delivered from) |
+| `src/Crossdock.Eventing/Inbox/InboxHandlerRunner.cs` | The hosted runner of one handler: subscribe, handle each delivery in a transaction with its inbox rows, ack or nack, prune, and survive failures. Its remarks (lines 17-44) are the design in one page. |
+| `src/Crossdock.Eventing/EventingOptions.cs` | `OutboxOptions` and `InboxOptions`: the `<module>:Outbox:*` and `<module>:Inbox:*` settings and their defaults |
+| `src/Crossdock.Eventing/EventingServiceCollectionExtensions.cs` | `AddOutbox<TContext>` (lines 23-35) and `AddEventHandler<TContext, TEvent, THandler>` (44-58), which refuses a duplicate handler (`EventHandlerRegistrations`, 68-97) |
+| `Events/EventBus.cs` | The broker side: `EventBus.PublishAsync` (lines 36-65) and `SubscribeAsync` (69-117), and `EventBusSubscription` (162-261) |
+| `Events/EventHeaders.cs` | The reserved `__event.*` headers (table in the comment, lines 11-24) |
+| `Groups/GroupRuntime.cs:368-391, 924-934` | The MSG 5 nack's new `retryable` flag |
+
+#### Flow 1: one event, from the business write to the handler's effect
+
+Example: the test producer places an order and raises `TestOrderPlaced`; the test consumer's `reserve-stock` handler reserves stock (`tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:22-29, 166-184`).
+
+1. **Stage the event.** In the producer's DI scope, the caller adds its order to the module DbContext and calls `OutboxWriter<TContext>.AddAsync(new TestOrderPlaced(order, "SKU-1", 3))` (`src/Crossdock.Eventing/Outbox/OutboxWriter.cs:24`), which:
+   - finds the event's layout (line 28) and the outbox's table prefix (`EventingModel.OutboxPrefixOf`, line 29). It refuses an event the context does not map (lines 30-31), a version mapped only to drain (32-33), an empty aggregate id (34-35) and a correlation id that is not a GUID (36-37). The correlation id is the scope's `IActorContext.CorrelationId`, the one the change log records;
+   - encodes the event once with the wire codec, so an event that cannot be encoded never reaches the outbox (line 40), and splits it into rows (line 41);
+   - takes the aggregate's next sequence number from `outbox_aggregate_sequences`: a new row with 1, or `LastSequence + 1` (lines 43-56). An aggregate already stored with another aggregate type is refused (lines 49-52);
+   - adds the header row (`OutboxMessage`, id `UuidV7.New(time)`, lines 58-68) and every typed row, each stamped with the header's id (lines 69-73). Nothing is written yet.
+2. **Commit.** The caller's `SaveChangesAsync` writes the order, the outbox rows and the change-log rows in one transaction: EF Core runs `SaveChanges` in a transaction when none is open [E9], and the change-log interceptor adds its rows to the same save (`src/Crossdock.Infrastructure/ChangeLog/ChangeLogInterceptor.cs:11-13`).
+3. **Signal.** `OutboxCommitInterceptor` marks the context in `SavingChanges` when it has added `OutboxMessage` entries (`src/Crossdock.Eventing/Outbox/OutboxSignal.cs:57-68, 109-116`). In `SavedChanges`, with no explicit transaction open, the save has committed, so it sets the module's `OutboxSignal` (lines 70-80, 118-131). With an explicit transaction it waits for `TransactionCommitted` (lines 93-99).
+4. **Wake.** The dispatcher's loop (`src/Crossdock.Eventing/Outbox/OutboxDispatcher.cs:63-90`) resets the signal (line 67), runs a pass (line 70), then waits for the signal or for `NextWait()`: the poll interval, or less when a hold ends sooner, but never less than 1 ms (lines 83, 314-334). The set signal ends the wait at once.
+5. **Find the waiting events.** `DispatchOnceAsync` (lines 93-130) reads the outbox in pages of the batch size, by id (lines 104-114), and takes each aggregate once, skipping held ones (lines 117-122). `DispatchAggregateAsync` (lines 137-167) opens a scope with the actor `system:outbox:<module>` (lines 51, 143). `PublishWaitingAsync` (lines 170-206) reads that aggregate's waiting events in sequence order, through the unique (AggregateId, AggregateSequence) index (lines 172-176).
+6. **Rebuild and encode.** `ReadAsync` (lines 231-262) finds the layout by the row's own wire name and version (line 235), so each row is read with the layout of the version it was written as. It reads every table's rows for the message id (lines 241-250), rebuilds the event and encodes it with the wire codec (line 254), and builds the `OutgoingEvent` (line 256).
+7. **Publish.** `IEventPublisher.PublishAsync` (line 188) is `EventBus.PublishAsync` (`Events/EventBus.cs:36-65`). It checks the names and the payload (lines 39-44), declares the exchange `<module>.events` once per process (lines 46-48, 141-152), and publishes to it through `ExchangeBroker.PublishCoreAsync` (lines 50-51), with:
+   - routing key: the event's wire name;
+   - record key: the aggregate id (16 bytes, big-endian);
+   - the `__event.*` headers (`Events/EventHeaders.cs:46-62`).
+
+   The result says how many queues the event reached (line 53).
+8. **Delete.** After the broker's answer, the aggregate's published events are deleted, with every typed row, in one `SaveChanges` (`DeleteAsync`, `OutboxDispatcher.cs:209-228`). It runs in a `finally` block, with `CancellationToken.None`: the broker has the events, so they are deleted even when a later event of the aggregate failed or the host stops (lines 157-162, 220).
+9. **Subscribe (once per handler).** On the consuming side, `InboxHandlerRunner` (`src/Crossdock.Eventing/Inbox/InboxHandlerRunner.cs:69-126`) first makes sure the handler has its `inbox_handlers` row (lines 80-81; `EnsureHandlerAsync`, lines 356-379), then subscribes (line 82; lines 342-353). `EventBus.SubscribeAsync` (`Events/EventBus.cs:69-117`):
+   - declares the queue `<consumer module>.<handler name>` with the default partitions and auto-scaling on (line 84);
+   - binds it to the source module's exchange for each event name (lines 88-99);
+   - creates the consumer group of the same name and subscribes it to the queue (lines 101-107);
+   - sets the MSG 5 retry policy with the handler's most attempts (line 108);
+   - joins the group (line 113).
+
+   Each step accepts "already exists", so a second instance of the handler joins the same group.
+10. **Deliver.** `PollAsync` (`InboxHandlerRunner.cs:85`; `Events/EventBus.cs:168-193`) turns each group delivery into an `EventDelivery` from its `__event.*` headers, with the queue partition and offset (lines 184-189).
+11. **Handle.** `HandleAsync` (`InboxHandlerRunner.cs:239-294`):
+    - a new scope with the actor `system:event-handler:<module>.<handler>` and the event's correlation id (line 243);
+    - a transaction (line 245);
+    - the inbox lookup of (handler, message id) (line 247);
+    - decode (line 259);
+    - the handler's `HandleAsync` with an `EventContext` (lines 270-272);
+    - the inbox message row, with `HandledAt`, and the row of the copy's queue position (lines 273-274);
+    - `SaveChangesAsync` and `CommitAsync` (lines 275-276).
+
+    The handler writes through the module's DbContext and never calls `SaveChanges` itself (`Events.cs:19-24`).
+12. **Ack.** Only after the commit is the delivery acked (`InboxHandlerRunner.cs:291-293`).
+
+Tests: every Done-when test runs this flow (`tests/Crossdock.Messaging.Tests/Events/OutboxDoneWhenTests.cs`). `OutboxBehaviourTests.Every_outbox_and_inbox_row_is_change_logged_with_who_wrote_and_deleted_it` (`OutboxBehaviourTests.cs:495-525`) checks the change log of every step, with each actor and the correlation id.
+
+#### Flow 2: a crash after the commit, before the dispatch
+
+1. The order and its outbox rows are committed in the producer's database (Flow 1, step 2). Nothing is published yet.
+2. The process stops or dies. The signal was in memory, so it is lost; the rows are not.
+3. At the next start the dispatcher's loop runs a pass at once, before it waits for anything (`OutboxDispatcher.cs:65-70`), and the pass reads the outbox from the start (`cursor = Guid.Empty`, line 99). The event is published and handled, and its row is deleted.
+
+Tests:
+- in-process: the dispatcher reaches the event and the host is stopped before the publish (`OutboxDoneWhenTests.An_event_committed_but_not_dispatched_when_the_host_stops_is_delivered_once_after_the_restart`, line 19); and an event written while no dispatcher runs at all (line 58);
+- hard kill: a child process commits an order and is killed (the whole process tree, no shutdown) when its dispatcher reaches the publish (`OutboxKillTests.cs:25-40`; the child is `OutboxMemberProgram`, lines 120-149). A host restarted on the same files delivers the event once.
+
+#### Flow 3: a duplicate
+
+A duplicate reaches the handler in two ways:
+- **The dispatcher crashes after the broker has the event and before the delete** (between steps 7 and 8). The next pass publishes the same row again, with the same message id: the id is the outbox row's id (`OutboxDispatcher.cs:256`), set once by the writer (`OutboxWriter.cs:60`). Tests: `OutboxBehaviourTests.cs:274` (the probe throws right after the publish: the dispatcher holds the aggregate, and a later pass publishes the event again; `OutboxDispatcher.cs:151-156, 199-201`) and `OutboxKillTests.cs:43` (a real kill at that point).
+- **The handler's runner crashes after its commit and before its ack** (between steps 11 and 12). The group delivers the event again after the restart. Test: `OutboxBehaviourTests.cs:296` (the ack is dropped, then the host restarts).
+
+Either way, the inbox lookup finds (handler, message id) (`InboxHandlerRunner.cs:247`). The handler never runs. The runner records the copy's queue position, if it is new (`RecordPositionAsync`, lines 297-304), and commits. Then it logs the duplicate, acks the delivery and the probe counts a duplicate skip (lines 249-256). The position is recorded so that the message is kept while this copy can still be delivered again, for example by a rewind (Flow 6). Test: `OutboxDoneWhenTests.The_same_event_delivered_twice_has_its_effect_once` (line 81): the stock is reserved once and the inbox has one message row.
+
+#### Flow 4: a poison event, to the dead-letter queue
+
+1. **The handler throws.** The catch rolls the transaction back, so nothing the handler wrote is kept, and nacks the delivery as retryable, with the exception's type and message as the reason (`InboxHandlerRunner.cs:282-288`). Only the handler's call, the inbox rows and their save and commit are inside that catch (lines 268-288). Any other failure is not nacked (Flow 7).
+2. **MSG 5 retries.** `EventBusSubscription.NackAsync` (`Events/EventBus.cs:201-205`) calls `GroupMember.NackAsync` (`Groups/GroupMember.cs:64-66`). The event comes back after the retry backoff (MSG 5's full jitter), before the aggregate's later events.
+3. **Give up.** At the subscription's most attempts, `GroupRuntime.Fail` gives up (`Groups/GroupRuntime.cs:930-933`). The most attempts are 5 by default (`InboxOptions.DefaultMaxAttempts`, `src/Crossdock.Eventing/EventingOptions.cs:48`), set on the queue's subscription at `Events/EventBus.cs:108`. The event is then in the handler's dead-letter queue with reason NACK, its attempts and the last reason. As for any MSG 5 give-up, its key (the aggregate id) is parked, so that aggregate's later events wait until a redrive or a release (`Groups/GroupMember.cs:59-62`).
+4. **A payload that cannot be decoded** is never retried. The runner nacks it with `retryable: false` and the reason `undecodable: …` (`InboxHandlerRunner.cs:259-266`), and `Fail` gives up at once (`giveUpNow`, `GroupRuntime.cs:391, 930`). A record on the handler's queue without readable `__event.*` headers is dead-lettered the same way, as "not an event", before the handler sees it (`Events/EventBus.cs:177-181`).
+
+Tests:
+- `OutboxDoneWhenTests.An_event_whose_handler_fails_five_times_is_in_the_handlers_dead_letter_queue_and_other_orders_go_on` (line 101): attempts 1 to 5, then the letter with reason Nack and 5 attempts, while another order is handled;
+- `OutboxBehaviourTests.cs:328` (fails twice, then succeeds on attempt 3), `:344` (undecodable: one attempt), `:364` (not an event) and `:168` (the most attempts come from `<module>:Inbox:MaxAttempts`);
+- `Groups/DeadLetterTests.cs:117`: the non-retryable nack on its own.
+
+#### Flow 5: a rollback
+
+1. The caller opens a transaction, adds its order, stages the event with `AddAsync` and calls `SaveChangesAsync`, which writes the rows inside the open transaction. Then it rolls back (`tests/Crossdock.Messaging.Tests/Events/OutboxDoneWhenTests.cs:131-140`).
+2. `SavedChanges` sees an open transaction, so it does not signal (`OutboxSignal.cs:118-122`); `TransactionRolledBack` forgets the context (lines 101-107, 133-137).
+3. The database has no order, no outbox row and no sequence row: a rolled-back SQLite transaction keeps none of its changes [E15]. There is nothing to publish.
+
+Test: `OutboxDoneWhenTests.A_rolled_back_transaction_publishes_nothing` (line 127): a dispatcher pass publishes 0, the outbox and the sequence table are empty, and a later committed order is published and handled.
+
+#### Flow 6: pruning the inbox
+
+The inbox has two tables. `inbox_messages` has one row per message a handler has handled. `inbox_message_positions` has one row per queue position a copy of that message was delivered from (`src/Crossdock.Eventing/Inbox/InboxEntities.cs:13-48`). A message can have more than one copy:
+- the outbox publishes it again after a crash between the broker's ack and the delete (another offset, or another partition after a split);
+- a redrive delivers it again from the handler's dead-letter queue.
+
+The message must be kept while any copy can still be delivered. Pruning has two passes.
+
+1. Every prune interval (1 minute by default), after a poll and its deliveries, the runner calls `PruneAsync` (`InboxHandlerRunner.cs:100-104`).
+2. `PruneAsync` (lines 134-177) asks the subscription where copies can still come from (line 141). `EventBusSubscription.RedeliverableFromAsync` (`Events/EventBus.cs:207-228`) lists every partition of the handler's queue, sealed ones included, and of the consumer group's dead-letter queues, from which a redrive delivers (lines 221-223). For each it reports the retained log start (`PartitionLog.LogStartOffset`, `Storage/PartitionLog.cs:75`), or `long.MaxValue` for a partition whose log retention has deleted it entirely (line 227).
+3. It takes the prune grace: `<Module>:Inbox:PruneGrace` when it is set, or else the handler queue's time retention, read from the broker at each prune (lines 148-159). `QueueRetentionAsync` (`Events/EventBus.cs:230-244`) reports the queue topic's `retention.ms`, or `TimeSpan.MaxValue` when its cleanup policy deletes nothing by age.
+4. **Positions.** For each partition, `PrunePositionsAsync` deletes the handler's position rows below that offset, 500 per transaction (lines 161-162, 180-203). Positions in a partition the queue does not report are kept (remarks, lines 39-40).
+5. **Messages.** `ForgetAsync` deletes the message rows that have no position left and were handled longer ago than the grace, 500 per transaction (lines 165-168, 210-237). With a grace of `TimeSpan.MaxValue` it forgets nothing (lines 164-167). If another instance of the handler records a position for the message meanwhile, the delete fails on the position's foreign key, and the next prune tries again (comment, lines 205-209).
+
+Every delete goes through `SaveChanges`, so the change log records it with the handler's actor (lines 186, 198, 217, 231).
+
+Why the grace: a copy may be in the queue but not yet delivered when the segment of the first copy is deleted. That copy has no position row yet. The grace keeps the message for it, so it is still skipped as a duplicate.
+
+Tests:
+- `OutboxBehaviourTests.Pruning_deletes_only_the_inbox_rows_below_the_queues_retained_log_start_and_a_rewind_after_it_runs_no_effect_twice` (line 383), with a 1 ms grace, so the positions alone decide: three acked events are not pruned while the queue's log still holds them; after retention deletes their segment, their three positions and their three messages go; a rewind to the earliest offset the queue still has delivers the fourth event again, and the inbox skips it;
+- `OutboxReviewFixTests.cs:32` (a message delivered twice is kept while any copy is retained), `:77` (a copy delivered from a split child) and `:279` (a message handled from a redrive is pruned once the dead-letter queue no longer holds it);
+- `InboxPruneGraceTests.cs:16` (a copy appended but not yet delivered when retention takes the first copy is skipped as a duplicate) and `:53` (a queue that deletes nothing by age keeps a handled message with no position left).
+
+**Known limit.** Retention is a minimum age, not a maximum. A closed segment is deleted by age only once its newest record is older than `retention.ms`, and the active segment is never deleted (`Storage/PartitionLog.Cleaning.cs:19-22, 38-40`). So a copy can wait in the queue, undelivered, for longer than the grace after the first copy was handled. If it is delivered after the message was forgotten, the handler runs a second time. MSG 9 does not fix this. It is planned for the CrossDB restructure (JAM-919, under JAM-910).
+
+#### Flow 7: the handler runner survives a failure
+
+1. The runner's loop (`InboxHandlerRunner.cs:69-126`) catches any exception of one iteration (lines 106-115). A handler that throws is not this case: `HandleAsync` nacks it (Flow 4). This catch is for the rest: the database or the broker threw, for example while the transaction opens or the inbox is read (lines 245-247), or while polling.
+2. The runner logs the failure and waits a backoff: 100 ms after the first failure, doubling up to 30 s while failures repeat (`InboxOptions.Backoff`, `src/Crossdock.Eventing/EventingOptions.cs:55-56, 78-79`; keys `<Module>:Inbox:InitialBackoff` and `MaxBackoff`). A poll whose deliveries are all handled resets the count (line 98).
+3. If the failure came while polling or handling (the flag at lines 84 and 97), the runner first leaves its consumer group (`LeaveAsync`, lines 327-340). The deliveries leased to it are delivered again. They are not nacked, so the failure uses up no attempt. The next iteration subscribes again (line 82).
+4. A poll that returns an error, rather than throwing, is logged. On `Gone` the runner leaves the group; either way it waits 1 s and polls again (lines 86-93).
+5. Only the host's stopping token ends the loop (lines 106, 118-121).
+
+Tests: `OutboxReviewFixTests.cs:185` (the database fails three times: the host keeps running, no attempt is used up, and the event is handled once it recovers) and `:204` (the subscription throws: the runner leaves, joins again and goes on handling).
+
+#### Flow 8: a new version of an event
+
+1. The producer keeps the old record under a new type name, with the same wire name and version. The new record has the same wire name and a `WireVersion` one higher. The consumers register the MSG 8 upgrader from the old version to the new (`WireMessages.RegisterUpgrade`, `src/Crossdock.Eventing/Wire/WireMessages.cs:40-46`).
+2. Each version has tables of its own, `outbox_event_<name>_v<N>` (`EventLayout.TableName`, `EventLayout.cs:127-128`).
+3. The producing module maps the new version with `OutboxEvent<TNew>()` and keeps the old one mapped with `OutboxEventDraining<TOld>()` until its rows drain (`EventingModel.cs:126-136`). `CheckVersions` allows one current version per wire name, refuses a version mapped twice, and lets only older versions drain (lines 203-217).
+4. The writer refuses a version that is mapped only to drain (`OutboxWriter.cs:32-33`).
+5. The dispatcher publishes each row as the version it was written as: it finds the layout by the row's `EventName` and `EventVersion` (`OutboxDispatcher.cs:235`). A version that is not mapped in the module's context is refused as `Invalid`, which holds its aggregate (lines 236-239).
+6. The consumer decodes with `WireMessages.Decode<TEvent>`, which upgrades an older payload (`InboxHandlerRunner.cs:259`).
+
+Tests: `OutboxVersioningTests.cs:35` (a v1 row written before the v2 deploy is published as v1 and handled as v2 through the upgrader), `:77` (the writer refuses a draining version) and `:86` (each version has its own tables; one current version per event; only older versions drain).
+
+### 2. Designs and why
+
+Each design below was approved by the user on 2026-12-07 or 2026-12-08, in the ticket's design rounds; the options weighed are in the proof's Decisions table. The build agent found three approved decisions that could not be built as written; each went back to the user before anything was built on it (rounds 4, 5 and 6 below).
+
+#### The outbox and the inbox
+
+- **Problem:** a module changes its data and must tell other modules. Its database and the broker are two systems, so writing to both (a "dual write") can leave one done and the other not: a crash after the commit loses the event, and a publish before a failed commit announces a change that never happened.
+- **The outbox:** the transactional outbox pattern writes the event to an outbox table in the same local transaction as the business change; a separate process publishes it from there [E1, E3]. The event is stored durably until the broker has it, so a crash does not lose it: the idea of Guaranteed Delivery [E4], applied on the sender's side.
+- **The inbox:** that publisher can publish an event more than once, so the consumer must be idempotent [E1]. The inbox is the idempotent consumer pattern: the consumer records the ids of the messages it has processed, in the same transaction as its own changes, and skips a message whose id it already has [E2, E5]. That is how rule 4 ("event handlers are idempotent") holds without each handler checking for itself.
+- **Together:** at-least-once publishing plus an inbox in the handler's transaction gives each handler's effect once per event, as long as the effect is a database change in the handler's own module (Flow 3).
+
+#### A shared project, `Crossdock.Eventing` (round 4)
+
+- **Problem:** the first approved home was `Crossdock.Infrastructure`. But the outbox code needs Contracts types (`IEvent`, `IEventPublisher`, `IEventSubscriber`), and `ModuleBoundaryTests.Infrastructure_references_no_project` (`tests/Crossdock.Tests/ModuleBoundaryTests.cs:32`) forbids Infrastructure to reference any project.
+- **Design:** a new project, `src/Crossdock.Eventing`, holds all of the outbox and inbox: tables, mapping, writer, signal, dispatcher, runner, pruner and DI.
+  - It references Contracts and Infrastructure only, plus the ASP.NET Core shared framework for hosting, configuration and logging (`src/Crossdock.Eventing/Crossdock.Eventing.csproj`) [E18].
+  - Modules may reference it (rule 1; `ModuleBoundaryTests.cs:7, 11`), and it may reference no module (`ModuleBoundaryTests.cs:23`).
+  - Infrastructure is unchanged and still references no project.
+- **`WireMessages` moved** from Messaging to `src/Crossdock.Eventing/Wire/WireMessages.cs`, so request/reply and the outbox and inbox share one registry of layouts and upgrades (comment, lines 9-15).
+- **Alternatives rejected:** let Infrastructure reference Contracts (Infrastructure would then depend on the domain's types); copy the glue into each module.
+
+#### Typed tables built from the wire layout, as property bags (decisions 2 and 5, round 5)
+
+- **Problem:** rule 5 forbids blobs and JSON columns, and wants optional facts in subtype tables, not nullable columns. So an event's payload cannot be stored as its encoded bytes.
+- **Design:** every version of every event type has its own tables, mapped by convention from its `[WireField]`s (`EventLayout.cs:58-73`):
+  - the event's table, `outbox_event_<wire name with '.' and '-' as '_'>_v<version>` (lines 127-128), keyed by `OutboxMessageId`, with one column per scalar field;
+  - a nested record's fields inline, as `<Field>_<Sub>` (lines 260-261);
+  - a nullable field in a subtype table `<table>_<field in snake case>`, with a row only when it has a value (lines 278-284);
+  - a list in a child table keyed by the parent's key and `Position` (`Position2` for a list in a list; lines 286-294).
+
+  The writer splits an event into rows (`Split`); the dispatcher rebuilds it (`Rebuild`) and encodes it with the MSG 8 wire codec at publish time. `OutboxMappingTests.cs:18-39` shows the seven tables of an event with every kind of field, and the test at line 42 shows every kind of field reaching the handler byte for byte.
+- **Why property bags, not the record:** the first approved design (decision 5) mapped the event record itself as the EF entity, and the build found that it could not be built. As recorded in the proof's Decisions table: EF Core 10 cannot construct a record with nested, nullable or list fields as an entity, and entity splitting cannot put a nullable field in its own table without a nullable column. (That finding comes from the design round's probe; it was not re-run for this guide.) Round 5 replaced the design:
+  - `OutboxEvent<TEvent>()` maps each table as an EF Core shared-type entity of `Dictionary<string, object>` (a property bag), one per table name (`MapEvent`, `EventingModel.cs:152-200`) [E6, E7];
+  - rows are written and read as dictionaries (`OutboxWriter.cs:72`, `OutboxDispatcher.cs:245-247`);
+  - `RecordFactory` builds the record the way the codec does (`EventLayout.cs:444-498`).
+- **Rejected:** the record as the entity, with a parameterless-constructor constraint on every event type.
+- **Every column is required.** The model test checks that no outbox property is nullable (`OutboxRulesTests.cs:46-47`).
+- **Decimals as invariant text.** A converter keeps a decimal's scale, so `1.50` comes back as `1.50` and the rebuilt event encodes to the same bytes (`EventingModel.cs:33-35, 172-173`) [E12].
+- **Doubles as their bits.** A converter stores a double as its IEEE 754 bit pattern, a 64-bit integer (`BitConverter.DoubleToInt64Bits`, `EventingModel.cs:37-43, 174-175`) [E12, E23]. The code's comment gives the reason: SQLite stores a NaN as NULL and may store an integral REAL as an integer, which loses the sign of -0.0 (taken from the comment; not checked against the SQLite documentation for this guide). With the bits, every double comes back exactly. Test: `OutboxReviewFixTests.cs:243` (NaN, the infinities and -0.0 round-trip byte for byte).
+- **Versions (a review fix).** Each version of an event has tables of its own, so a row is always read back with the layout it was written with. A module maps the version it writes with `OutboxEvent<T>()` and an older version still in its outbox with `OutboxEventDraining<T>()` (`EventingModel.cs:120-136`). The writer refuses a draining version; the dispatcher publishes each row as its own version (Flow 8).
+- **One prefix source.** The writer and the dispatcher read the outbox's table prefix from the model, through `EventingModel.OutboxPrefixOf` (`EventingModel.cs:142-150`; `OutboxWriter.cs:29`, `OutboxDispatcher.cs:237`), not from the context's own prefix. Test: `OutboxVersioningTests.cs:106`.
+- **`AggregateType` is only in `outbox_aggregate_sequences`** (a round 6 build choice). In `outbox_messages` the aggregate id is not a key, so "AggregateId → AggregateType" there would be a dependency on a determinant that is not a candidate key, which BCNF forbids.
+- **The copied `AggregateId` (round 5).** The event's own table has an `AggregateId` column because the event record has that wire field, so the event's row holds every field of the event.
+  - It repeats `outbox_messages.AggregateId`, so it carries a written reason (`EventingModel.cs:176-178`): the `CopyReason` annotation that `IsCopiedBecause` writes (`src/Crossdock.Infrastructure/Normalization/NormalizationAnnotations.cs:26, 95-99`).
+  - The writer fills both from the same event. No save-time check compares them.
+- **Functional dependencies** are declared with the normalization annotations (`EventingModel.cs:56, 68-69, 88-89, 97, 112, 194-195`), so `NormalizationRules` checks the outbox, event and inbox tables (`OutboxRulesTests.cs:29`).
+
+#### One exchange per producing module (decision 3)
+
+- **Design:** each producing module publishes to one direct exchange, `<module>.events` (`Events/EventBus.cs:26, 30`). The routing key is the event's wire name; the record key is the aggregate id, so MSG 4 delivers one aggregate's events in order (class comment, lines 16-23).
+- **Rejected:** a topic per module; a topic per event type.
+- **Trade-off:** an exchange stores each event once in its log and writes a pointer per bound queue (MSG 3), so a second handler of the same event costs a pointer, not a copy.
+
+#### One queue, group, inbox key and dead-letter queue per handler (decision 9, round 6)
+
+- **Design:** each handler gets its own queue and consumer group, both named `<consumer module>.<handler name>` (`Events/EventBus.cs:32, 75`), its own inbox key (the handler's row in `inbox_handlers`), and the MSG 5 retries and dead-letter queue of its subscription. So one handler's poison event never holds up another handler of the same event.
+- **Registered once (a review fix).** `AddEventHandler` refuses a second handler with the same module and handler name, which would share the first one's queue, group and inbox key, and the same handler class for the same event again (`EventHandlerRegistrations`, `EventingServiceCollectionExtensions.cs:68-97`). Test: `OutboxReviewFixTests.cs:222`.
+- **Partitions (round 6):** the queue is declared with the MSG 2/3 default partition count and auto-scaling on (`EventBus.cs:82-84`; `DeclareQueue`'s default is 1 partition, `Exchanges/ExchangeModel.cs:197-199`).
+  - The record key is the aggregate id, so a split spreads aggregates over partitions, and so over the handler's instances, while each aggregate stays in order. Test: `OutboxBehaviourTests.Two_instances_of_a_handler_share_its_queue_once_it_has_split_and_each_aggregate_stays_in_order` (line 68).
+  - The starting partition count is to be decided in the MSG 9 performance round.
+- **Rejected:** one subscription per consuming module.
+
+#### Per-aggregate order, and holding an aggregate on failure (decision 10, round 5)
+
+- **Order on the producing side:** each aggregate's events get a gapless sequence from 1, kept in `outbox_aggregate_sequences` (`OutboxWriter.cs:43-56`).
+  - `LastSequence` is a concurrency token (`EventingModel.cs:55`) [E10]: two transactions that read the same number cannot both commit. The second gets a `DbUpdateConcurrencyException` [E22] and commits nothing (`OutboxBehaviourTests.cs:118`).
+  - The dispatcher publishes one aggregate's events one at a time, in sequence order (`OutboxDispatcher.cs:170-206`).
+- **Hold:** a failed publish holds that aggregate: its later events wait with it, while every other aggregate continues (`OutboxDispatcher.cs:191-195, 270-287`).
+  - Any exception while one of the aggregate's events is read, rebuilt or published (the database, the probe or the publisher threw) holds the aggregate too, as if the broker were unavailable (lines 151-156). So one aggregate's failure never stops the pass (a review fix). Test: `OutboxReviewFixTests.cs:114`.
+  - The events of the aggregate the broker already has are deleted in a `finally` block, whatever happened after them, so they are not published again (lines 157-162). A failed delete holds the aggregate (lines 223-227).
+  - The hold lasts 100 ms after the first failure, doubling after each failure in a row, up to 30 s (`OutboxOptions.Backoff`, `EventingOptions.cs:33-34, 85-90`).
+  - A publish that succeeds releases it (line 197).
+  - At the end of a pass, a hold that had ended before the pass began and was not renewed is dropped: the pass found no event of its aggregate, for example because another instance published them (`DropStaleHolds`, lines 128, 295-306). Kept, it would make every wait end at once.
+  - `NextWait` never returns less than 1 ms (`MinimumWait`, lines 308-334), and a hold that had ended before the last pass began does not shorten the wait, so a failing pass never spins. Test: `OutboxReviewFixTests.cs:151`.
+  - Test: `OutboxBehaviourTests.cs:213`: holds of 100 ms, then 200 ms; the other aggregate is handled meanwhile; the held one continues in order once the broker accepts it.
+- **NoRoute (round 5):** when no handler's queue is bound to the event yet, the broker stores nothing and returns `Unroutable` (`Exchanges/ExchangeBroker.cs:489-494`). `EventBus` maps that to `NoRoute` (`Events/EventBus.cs:57-58`), and the dispatcher holds the aggregate like any failure. Its events stay in the outbox, logged at Information level (`OutboxDispatcher.cs:282-283, 344-345`). Test: `OutboxBehaviourTests.cs:248` (held as NoRoute, then delivered once a handler subscribes).
+- **Rejected:** stop the whole batch on a failure; for NoRoute, delete the event and log it.
+- **Trade-off:** an event that can never be published (for example one whose type is not mapped in the process, `OutboxDispatcher.cs:235-236`) holds its aggregate for good, retried every 30 s with a warning.
+
+#### Published rows are deleted after the broker's ack (decision 7)
+
+- **Design:** once the broker has an event, its header row and every typed row are deleted in one `SaveChanges` per aggregate batch (`OutboxDispatcher.cs:209-228`).
+  - The dispatcher removes each typed row itself, children first (lines 213-217), rather than leaving it to the foreign keys' cascade (`EventingModel.cs:184, 191`) [E11]. So every delete passes through the change tracker and is change-logged with the actor `system:outbox:<module>` (`OutboxBehaviourTests.cs:516-517`).
+  - The change log keeps the history (rule 7).
+- **Why a sequence table:** the published rows are gone, so the next sequence number cannot come from `MAX(AggregateSequence)` (`Outbox/OutboxEntities.cs:32-36`).
+- **Rejected:** mark rows as published and prune them later.
+- **At least once:** a crash between the broker's ack and the delete publishes the event again, with the same id (Flow 3).
+
+#### Inbox pruning at the queue's retained log start (decision 8, round 6)
+
+- **Decision:** prune an inbox row once the message can no longer be redelivered to that handler's queue.
+- **As built (the round 6 conformance fix):** "can no longer be redelivered" means below the queue partition's retained log start, not below the group's committed offset. An MSG 6 rewind can deliver anything the log still holds, so a row pruned at the committed offset would let a rewind run the event's effect twice (Flow 6). `EventBusSubscription.RedeliverableFromAsync` reports the log start of every partition, sealed ones included (`Events/EventBus.cs:207-228`).
+- **Round 7:** a partition created after the pruner read the queue's layout keeps its rows until the next pass; position rows live as long as the queue's log retention.
+- **Positions in their own table (a review fix).** One message can be delivered from several positions: a republish after a crash, a split, a redrive from the dead-letter queue. With one position column per message, pruning that position could forget a message whose other copy was still in the log. So each copy's position is its own row in `inbox_message_positions`, and a message is kept while any of them can be delivered (`EventingModel.cs:103-115`). The dead-letter queue's partitions are reported too, so a redriven copy keeps its message (`Events/EventBus.cs:222-223`).
+- **The prune grace (a review fix).** A message with no position left is forgotten only once it was handled longer ago than the grace: `<Module>:Inbox:PruneGrace`, by default the queue's time retention (Flow 6). It covers a copy appended but not yet delivered when the first copy's segment went. A queue that deletes nothing by age keeps every message. The known limit is in Flow 6: retention is a minimum age, so the grace does not cover a copy that waits longer.
+- **Rejected:** prune past a fixed retention; keep forever; a fixed time window.
+- **Trade-off:** the inbox grows with the queue's retention, not with what is acked.
+
+#### The non-retryable nack (round 5)
+
+- **Problem:** bytes that cannot be decoded will not decode on a retry. Five attempts with backoff would only delay the dead letter and keep the aggregate's later events waiting.
+- **Design:** an optional `retryable` flag (default true) on the MSG 5 group nack (`Groups/GroupMember.cs:64-66`; `Groups/GroupRuntime.cs:368-376`). False gives the message up at once, whatever its attempt, recorded as a NACK failure (`GroupRuntime.cs:391, 930`).
+  - The runner uses it for a decode failure (`InboxHandlerRunner.cs:259-266`).
+  - The event bus uses it for a record with no readable `__event.*` headers (`Events/EventBus.cs:177-181`; a round 6 build choice).
+- **Rejected:** retry an undecodable event 5 times, like any failure.
+
+#### Commit signal plus poll (decision 6)
+
+- **Design:** the interceptor sets the module's signal after a commit that wrote outbox rows (Flow 1, step 3), and the dispatcher also looks every poll interval (1 s by default) without a signal (`OutboxDispatcher.cs:15-18`). A set signal stays set until the dispatcher resets it at the start of a pass, so a commit during a pass is never missed (`OutboxSignal.cs:7-10`).
+- **Test:** `OutboxBehaviourTests.cs:139` sets the poll interval to one hour, and still sees both a plain `SaveChanges` and an explicit transaction's commit published at once.
+- **Why both:** the signal is in memory. It is lost in a crash, and it only reaches a dispatcher in the same process. The poll picks up anything the signal missed (the "polling publisher" pattern [E3]); the signal removes the poll's wait from the common case.
+- **Rejected:** poll only.
+
+#### The handler runner owns the transaction
+
+- **Design:** the runner begins the transaction, checks the inbox, runs the handler, adds the inbox rows, saves and commits; the handler only changes the DbContext (`Events.cs:19-24`; `InboxHandlerRunner.cs:239-294`). The ack comes after the commit, so a crash in between redelivers the event and the inbox skips it (Flow 3).
+- **Why:** the inbox rows and the handler's effect must commit together, or neither. If the handler saved by itself, a crash before the inbox rows would run the effect twice.
+- **Failures that are not the handler's (a review fix).** The runner never stops the host. It backs off, leaves its consumer group and joins again, and it does not nack, so no attempt is used up (Flow 7).
+- **Trade-off:** a handler's effect must be a database change in its own module's DbContext. Anything outside the transaction (a call to another system) is not covered by the inbox.
+
+### 3. Stack concepts
+
+| Concept | Where the code uses it | What it is |
+| -- | -- | -- |
+| EF Core shared-type entity types and property bags | `OutboxEvent<TEvent>` (`src/Crossdock.Eventing/EventingModel.cs:164`); rows as `Dictionary<string, object>` (`OutboxWriter.cs:72`, `OutboxDispatcher.cs:245`) | One CLR type can back several entity types, told apart by name. EF Core uses `Dictionary<string, object>` this way for property-bag entity types, and `Set<TEntity>(name)` gives the set of one of them [E6, E7]. |
+| Indexer properties and `EF.Property` | `IndexerProperty` (`EventingModel.cs:168, 171`); `EF.Property<Guid>(r, "OutboxMessageId")` in a query (`OutboxDispatcher.cs:246`) | An indexer property is mapped through the type's indexer instead of a CLR property [E7]; `EF.Property` names a property by its name in a LINQ query [E19]. |
+| `SaveChangesInterceptor` and `IDbTransactionInterceptor` | `OutboxCommitInterceptor` (`OutboxSignal.cs:49-138`) | EF Core calls interceptors before and after `SaveChanges` (`SavingChanges`, `SavedChanges`, `SaveChangesFailed`) and around transaction operations (`TransactionCommitted`, `TransactionRolledBack`, and their async forms) [E8]. |
+| `ConfigureDbContext` | `AddOutbox` adds the interceptor to the module's DbContext options (`EventingServiceCollectionExtensions.cs:31`) | Adds configuration to a DbContext's options from DI, on top of the configuration given to `AddDbContext` [E13]. |
+| EF Core transactions | Default: the caller's `SaveChanges`. Explicit: `BeginTransactionAsync`, `CommitAsync`, `RollbackAsync` (`InboxHandlerRunner.cs:245, 262, 276, 284`) | By default every `SaveChanges` runs in a transaction; an explicit transaction lets several operations commit or roll back together [E9]. |
+| Concurrency tokens | `OutboxAggregateSequence.LastSequence` (`EventingModel.cs:55`) | EF Core checks the token's original value when it updates the row; if another transaction changed it, `SaveChanges` throws `DbUpdateConcurrencyException` [E10, E22]. |
+| Cascade delete | The typed rows' foreign keys (`EventingModel.cs:184, 191`); explicit removal (`OutboxDispatcher.cs:213-218`) | How EF Core and the database delete dependents with their principal [E11]. |
+| Value converters | Decimal as invariant text, double as its bits (`EventingModel.cs:33-43, 172-175`) | A converter maps a property's value to and from the stored value [E12]. `BitConverter.DoubleToInt64Bits` gives a double's 64-bit pattern, and `Int64BitsToDouble` turns it back [E23]. |
+| `BackgroundService` | `OutboxDispatcher<TContext>` (`OutboxDispatcher.cs:41-43`), `InboxHandlerRunner<…>` (`InboxHandlerRunner.cs:45-47`) | A hosted service whose `ExecuteAsync` runs for the life of the host; the stopping token is cancelled at shutdown [E14]. |
+| SQLite transactions | Every save and every handler transaction | SQLite makes a transaction atomic: all of its changes are kept, or none [E15]. |
+| `ConditionalWeakTable` | The contexts with outbox rows not committed yet (`OutboxSignal.cs:55`) | A table keyed by object that does not keep its keys alive, so the interceptor (a singleton) does not hold on to a disposed DbContext [E16]. |
+| `TaskCompletionSource` as a signal; `Task.WaitAsync(TimeSpan, TimeProvider, CancellationToken)` | `OutboxSignal` (`OutboxSignal.cs:14-41`) | `TrySetResult` completes the task at most once ([R4]); `Reset` swaps in a new one with `Interlocked.CompareExchange` [E20]. `WaitAsync` with a `TimeProvider` times out on that provider's clock [E17]. |
+| ASP.NET Core shared framework in a class library | `<FrameworkReference Include="Microsoft.AspNetCore.App" />` (`Crossdock.Eventing.csproj`) | A class library can use ASP.NET Core APIs (here hosting, configuration and logging) through a framework reference instead of packages [E18]. |
+| Static abstract interface members | `IEvent.AggregateType`, `IEventHandler<TEvent>.HandlerName` (`Events.cs:13, 29`), read as `TEvent.AggregateType` (`OutboxWriter.cs:46`) and `THandler.HandlerName` (`InboxHandlerRunner.cs:61`) | An interface can require a static member, and generic code reads it through the type parameter ([R11]). |
+| `NullabilityInfoContext` | `EventLayout.LayoutBuilder` (`EventLayout.cs:202-203, 210, 219`) | Tells a nullable reference type (`string?`) from a non-nullable one, which decides whether a field gets a subtype table. It is not thread-safe, so each layout build has its own ([R17]). |
+| UUIDv7 | Outbox message ids (`OutboxWriter.cs:60`), inbox handler ids (`InboxHandlerRunner.cs:367`), both from `UuidV7.New(time)` (`src/Crossdock.Infrastructure/Keys/UuidV7.cs:13-18`) | `Guid.CreateVersion7(DateTimeOffset)` makes a time-ordered id from the given time [E21]; `UuidV7.New(time)` passes it the `TimeProvider`'s now, so a fake clock decides the id's time too. So the dispatcher's scan by id is roughly oldest first. Ids made in the same millisecond have no defined order (`rand_a` is random, [S14]); the round 6 build choice "approximate page order" accepts that, because the order within an aggregate comes from its sequence, not from the id. |
+
+### 4. Change it yourself
+
+For each change: run `dotnet build`, then `dotnet test tests/Crossdock.Messaging.Tests --filter "FullyQualifiedName~Events"`, then `dotnet test tests/Crossdock.Tests` (module boundaries), then the whole `dotnet test`.
+
+#### A. Add a new event type
+
+1. Declare it in Contracts, since a module never references another module: a record that implements `IEvent`, with `static WireName`, `static WireVersion` and `static AggregateType`, a `[WireField(1)] Guid AggregateId` and its other `[WireField]`s. `TestShipmentPlanned` shows every kind of field (`tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:42-59`). Without a `Guid AggregateId` wire field the layout is refused (`EventLayout.cs:166-168`; test `OutboxMappingTests.cs:140`).
+2. In the producing module's DbContext `OnModelCreating`: `modelBuilder.ApplyOutbox(TablePrefix)` once, then `modelBuilder.OutboxEvent<TheEvent>()` (`EventsTestKit.cs:90-93`). `OutboxEvent` throws if `ApplyOutbox` was not called first (`EventingModel.cs:155-157`).
+3. Tables: the test contexts create theirs with `EnsureCreated` (`EventsTestKit.cs:248-256`). A production module adds a migration (`dotnet ef migrations add`, see [Setup and Run](Setup-and-Run#database-migrations)), with no SQL in it (rule 6).
+4. Raise it: `await outbox.AddAsync(theEvent)` with the scoped `OutboxWriter<TContext>`, then the module's own `SaveChangesAsync` (`demos/Crossdock.Messaging.Demo/Scenarios/OutboxScenarios.cs:212-221`).
+5. Risks:
+   - two field names that would give one column name are refused (`EventLayout.cs:170-175`; test `OutboxMappingTests.cs:147`);
+   - two types with the same wire name and version are refused (`EventLayout.cs:114-116`; test `OutboxMappingTests.cs:132`);
+   - the table name comes from the wire name and version, so renaming the wire name or raising the version makes new tables;
+   - add the new tables to the [Data Model](Data-Model) page.
+
+#### B. Add a handler
+
+1. Write a class that implements `IEventHandler<TheEvent>`, with a `static HandlerName` (wire-name rules) and a `HandleAsync` that changes the module's DbContext and never calls `SaveChanges` (`ReserveStockHandler`, `EventsTestKit.cs:166-184`).
+2. In the consuming module's DbContext: `modelBuilder.ApplyInbox(TablePrefix)` (`EventsTestKit.cs:148`).
+3. Register it: `services.AddEventHandler<TheContext, TheEvent, TheHandler>(consumingModule, producingModule)` (`EventsTestKit.cs:337`). Its queue and group are `<consumingModule>.<HandlerName>`.
+4. Risks:
+   - a second handler with the same module and `HandlerName`, or the same handler class for the same event again, is refused at registration with an `InvalidOperationException` (`EventingServiceCollectionExtensions.cs:83-96`; test `OutboxReviewFixTests.cs:222`);
+   - renaming `HandlerName` makes a new queue, group and inbox key: the new queue gets only events published after it is bound, and the old queue keeps its messages;
+   - the effect is idempotent only if it is a change to this DbContext; a call to another system inside `HandleAsync` runs again on a retry.
+
+#### C. Change the poll interval (or another setting)
+
+1. For one deployment, set `<module>:Outbox:PollInterval`: a positive duration in the "c" format, for example `00:00:00.250` (`EventingOptions.cs:19-31, 92-100`). The test at `OutboxBehaviourTests.cs:145` sets `producer:Outbox:PollInterval` to `01:00:00`.
+2. To change the default for every module: `OutboxOptions.DefaultPollInterval` (`EventingOptions.cs:14`).
+3. What to know: the poll matters only when the signal is missed (a crash, another process) and for holds. `NextWait` already wakes early when a hold ends (`OutboxDispatcher.cs:314-331`). A shorter interval adds an outbox query per interval while the app is idle.
+4. The other keys are listed in [Setup and Run](Setup-and-Run#outbox-and-inbox-settings-msg-9).
+
+#### D. Add a field to an event (a new wire version with an upgrade)
+
+1. On the consuming side this works as for a request type (MSG 8 chapter, change C). Keep the old record under a new type name, with the same wire name and version; make the new record with `WireVersion` one higher and the field at the next ordinal; register `WireMessages.RegisterUpgrade<TheEventV1, TheEvent>(old => …)` (`src/Crossdock.Eventing/Wire/WireMessages.cs:40-46`). The runner decodes with `WireMessages.Decode<TEvent>` (`InboxHandlerRunner.cs:259`), which upgrades older payloads. `OutboxVersioningTests.cs:31-32` registers such an upgrader.
+2. On the producing side (Flow 8):
+   - map the new version with `modelBuilder.OutboxEvent<TheEvent>()` and keep the old one with `modelBuilder.OutboxEventDraining<TheEventV1>()` (`EventingModel.cs:126-136`). The new version gets its own tables, `outbox_event_<name>_v2` and so on;
+   - add a migration for the new tables;
+   - the writer now refuses the old version (`OutboxWriter.cs:32-33`), and the dispatcher publishes each old row as v1, which consumers upgrade;
+   - in a later release, once no v1 row is left in the outbox, remove the `OutboxEventDraining` call and drop the v1 tables. A v1 row whose type is no longer mapped is refused as `Invalid` and holds its aggregate (`OutboxDispatcher.cs:235-239`).
+3. Deploy the consumers with the upgrader before the producer writes the new version.
+4. Tests: add both directions to `tests/Crossdock.Messaging.Tests/RequestReply/WireCodecTests.cs`, a mapping test like `OutboxMappingTests.cs:42` for the new layout, and a drain test like `OutboxVersioningTests.cs:35`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+When the orders module saves an order, other modules (the warehouse, billing) must hear about it. Saving the order and sending a message touch two different systems, so a crash can leave one done and the other not: a lost event, or an event about an order that was never saved.
+
+- **The outbox** fixes the sending side. The module writes the event into its own database, in the same transaction as the order: an outbox row, and the event's fields in normal tables (no JSON). Either both commit or neither does.
+- **The dispatcher**, a background service, then publishes committed events to the broker and deletes them. A commit wakes it at once; it also looks every second, in case a wake-up was lost. If a publish fails, only that order's events wait, with a backoff from 100 ms to 30 s. One order's events always go out in order.
+- **The inbox** fixes the receiving side. The dispatcher can publish an event twice (a crash after the broker has it, before its row is deleted). Each handler records the event's id in its own database, in the same transaction as its own changes, and skips an id it already has. So each handler's effect happens once.
+- **Failures.** A handler that keeps failing is retried 5 times, then the event goes to that handler's dead-letter queue. A payload that cannot be decoded goes there at once.
+- **The proof.** The tests show the four promises: an event committed before a stop or a hard kill is delivered after the restart; a duplicate has its effect once; a handler failing 5 times leaves the event in its dead-letter queue; a rolled-back transaction publishes nothing.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Where the code lives.** Contracts has the event and handler interfaces and two ports, `IEventPublisher` and `IEventSubscriber`. A new shared project, `Crossdock.Eventing`, has the tables, the writer, the dispatcher and the handler runner; it references only Contracts and Infrastructure. The Messaging module implements the two ports (`EventBus`). So a module that raises an event and one that handles it never reference each other, or the broker.
+2. **Tables.** They are opt-in per module, with the module's table prefix:
+   - `outbox_messages`: one row per waiting event;
+   - `outbox_aggregate_sequences`: the last sequence per aggregate, a concurrency token;
+   - one table per event type and version, built from its wire fields: nested fields inline, optional fields and lists in their own tables;
+   - `inbox_handlers`, `inbox_messages` (the handler, the message id and when it was handled) and `inbox_message_positions` (each queue position a copy of the message came from).
+
+   All are in BCNF with no nullable columns, all are change-logged, and every query the dispatcher and the runners issue uses an index (`OutboxRulesTests`).
+3. **Topology.** One direct exchange per producing module, `<module>.events`; routing key = event name; record key = aggregate id. Each handler has its own queue and consumer group, `<module>.<handler>`. So MSG 4 delivers one aggregate's events one at a time and in order, across splits, and MSG 5 gives each handler its own retries and dead-letter queue.
+4. **Headers.** Each event carries reserved `__event.*` headers (version, message id, aggregate id, sequence, time, correlation id, source module), which producers cannot forge.
+5. **Crash windows.**
+   - After the commit, before the publish: the row waits and is published on restart.
+   - After the broker has it, before the delete: published again with the same id, skipped by the inbox.
+   - After the handler's commit, before its ack: delivered again, skipped by the inbox.
+
+   Kill tests use real process kills for the first two.
+6. **Pruning.** A position row is kept while the handler's queue, or its dead-letter queue, can still deliver from that position, even through an MSG 6 rewind or an MSG 5 redrive. It is deleted once retention has removed the position from the log. A message is forgotten once it has no position left and was handled longer ago than the prune grace (by default the queue's retention). Retention is a minimum age, so a copy that waits undelivered longer than that can still run the handler twice; that is planned for the CrossDB restructure (JAM-919).
+7. **Failures outside the handler.** If the database or the broker throws, the runner backs off, leaves its consumer group and joins again. It never stops the host and never uses up an attempt.
+8. **Holds.** A publish that fails or throws (including "no handler bound yet") holds only that aggregate, with backoff, while every other aggregate goes on.
+9. **Versions.** Each event version has its own tables. An old version is kept mapped, only to drain, until its rows are published; consumers upgrade it.
+10. **Performance.** Rule 17 benchmarks against the hardware's flush limit; the numbers are in the proof, not on this page.
+
+### 6. Q&A drill
+
+1. **Q: Why not publish to the broker right after `SaveChanges`?**
+   A: That is a dual write. A crash between the commit and the publish loses the event; a publish before a failing commit announces something that never happened. The outbox makes the event part of the local transaction and publishes it afterwards [E1].
+
+2. **Q: Is delivery exactly once?**
+   A: No. Publishing is at least once: a crash after the broker has the event and before its row is deleted publishes it again (`OutboxDispatcher.cs:37-38`, remarks). Each handler's effect happens once per event, because the inbox message row commits in the same transaction as the effect, keyed by (handler, message id) [E2, E5]. Tests: `OutboxBehaviourTests.cs:274, 296`, `OutboxKillTests.cs:43`.
+
+3. **Q: Why is the message id the outbox row's id?**
+   A: So every republish of one event carries the same id; the inbox can only recognise a duplicate by it (`OutboxWriter.cs:60`, `OutboxDispatcher.cs:256`; `Events.cs:35, 47`).
+
+4. **Q: How do you keep one aggregate's events in order?**
+   A: Gapless sequences per aggregate, with a concurrency token. The dispatcher publishes an aggregate's events one at a time in sequence order, and a failure holds the later ones. The record key is the aggregate id, so the broker delivers one key's messages one at a time, in order (MSG 4). Tests: `OutboxBehaviourTests.cs:21` (4 concurrent writers on 3 aggregates) and `:68` (two handler instances after a split).
+
+5. **Q: What if an event is published before anyone subscribes?**
+   A: The broker stores nothing and returns Unroutable. The dispatcher holds the aggregate as `NoRoute` and keeps the event in the outbox until a queue is bound (`OutboxBehaviourTests.cs:248`). Dropping it would lose events just because a consumer was deployed later.
+
+6. **Q: Why prune the inbox at the queue's log start and not at what the group has acked?**
+   A: An MSG 6 rewind can deliver anything still in the queue's log. A row pruned below the committed offset could be needed again, and the effect would run twice. Below the log start nothing can be delivered again (`Events/EventBus.cs:207-228`; test `OutboxBehaviourTests.cs:383`).
+
+   *Follow-up: why a separate positions table?* One message can have several copies at different positions (a republish, a split, a redrive). The message is kept while any copy can be delivered, so each position is its own row (`EventingModel.cs:103-115`; tests `OutboxReviewFixTests.cs:32, 77, 279`).
+
+   *Follow-up: is the inbox then exact?* Not quite. A message with no position left is forgotten after the prune grace, by default the queue's retention. Retention is a minimum age, so a copy that waits undelivered longer than that would run the handler twice. That limit is planned for the CrossDB restructure (JAM-919, under JAM-910).
+
+7. **Q: Why does an undecodable event skip the retries?**
+   A: Its bytes will not change, so every retry fails the same way and keeps the aggregate's later events waiting longer. A non-retryable nack dead-letters it at once (`InboxHandlerRunner.cs:259-266`; `GroupRuntime.cs:930`).
+
+8. **Q: Two requests raise an event for the same order at the same time. What happens?**
+   A: Both read the same `LastSequence`. The first commit wins; the second fails with `DbUpdateConcurrencyException` [E22] and commits nothing, neither its business change nor its event, and the caller runs its unit of work again (`OutboxBehaviourTests.cs:118`; the retry loop in the test at lines 37-48).
+
+9. **Q: Why both a signal and a poll?**
+   A: The signal is in memory and in one process: lost in a crash, invisible to another process. The poll catches what it misses; the signal saves the poll's delay in the normal case (`OutboxBehaviourTests.cs:139`).
+
+10. **Q: Why is the event stored in tables and not as its encoded bytes?**
+    A: Rule 5: no blobs or JSON columns, and optional facts in subtype tables. The bytes are made from the rows at publish time (`OutboxDispatcher.cs:254`).
+
+11. **Q: Why a new project instead of putting this in Infrastructure?**
+    A: The outbox needs Contracts types, and Infrastructure references no project (`ModuleBoundaryTests.cs:32`). Eventing references Contracts and Infrastructure only (`ModuleBoundaryTests.cs:23`).
+
+12. **Q: Does the fake clock drive the outbox like the broker?**
+    A: Yes. `OccurredAt`, `HandledAt`, the holds and the waits use the injected `TimeProvider` (`OutboxWriter.cs:65`, `InboxHandlerRunner.cs:273`, `OutboxDispatcher.cs:267, 277`, `OutboxSignal.cs:34`). The ids do too: they come from `UuidV7.New(time)` (`OutboxWriter.cs:60`, `InboxHandlerRunner.cs:367`), which passes the provider's now to `Guid.CreateVersion7` (`src/Crossdock.Infrastructure/Keys/UuidV7.cs:13-18`) [E21]. `ClockGuardTests` scans Eventing as well as the Messaging module (`tests/Crossdock.Messaging.Tests/ClockGuardTests.cs:36-50`), and it fails on `UuidV7.New` without a `TimeProvider`.
+
+### 7. Glossary
+
+| Term | Meaning |
+| -- | -- |
+| Dual write | Writing to two systems (a database and a broker) without one transaction over both. |
+| Transactional outbox | Writing the event to a table in the same local transaction as the change, and publishing it from there afterwards [E1]. |
+| Inbox, idempotent consumer | A table of the message ids a handler has processed, written in the handler's transaction, so a redelivered message is skipped [E2, E5]. |
+| Inbox position | A row of `inbox_message_positions`: a queue partition and offset a copy of a handled message was delivered from. |
+| Prune grace | How long after handling a message the inbox keeps it at least, even with no position left: `<Module>:Inbox:PruneGrace`, by default the handler queue's time retention. |
+| Aggregate | The thing an event is about (an order, a shipment), identified by a UUIDv7; its events are ordered. |
+| Aggregate type | The kind of aggregate (`IEvent.AggregateType`), stored once per aggregate in `outbox_aggregate_sequences`. |
+| Aggregate sequence | An event's position among its aggregate's events, from 1, with no gaps. |
+| Message id | The outbox row's UUIDv7: the same on every republish; with the handler, the inbox key. |
+| Outbox row (header) | A row of `outbox_messages`: the event's id, aggregate, sequence, name, version, time and correlation id. |
+| Event table | The table of one event version, `outbox_event_<name>_v<version>`, with its fields; plus its optional and list tables. |
+| Current version, draining version | The one version of an event a module writes (`OutboxEvent<T>()`), and an older version kept mapped only so its waiting rows are published (`OutboxEventDraining<T>()`). |
+| Property bag | An entity stored as `Dictionary<string, object>`, one key per column [E7]. |
+| Shared-type entity type | An entity type named by a string, so one CLR type can back many tables [E6]. |
+| Dispatcher | `OutboxDispatcher<TContext>`: the hosted service that publishes a module's committed events. |
+| Commit signal | `OutboxSignal`: set after a commit that wrote outbox rows; it wakes the dispatcher. |
+| Poll interval | How long the dispatcher waits without a signal before it looks anyway (1 s). |
+| Hold | An aggregate whose publish failed: its events wait for a backoff (100 ms doubling to 30 s). |
+| NoRoute | The publish error when no handler's queue is bound to the event yet. |
+| Event exchange | `<module>.events`: the direct exchange of a producing module. |
+| Handler queue, handler group | `<consumer module>.<handler name>`: the queue and the consumer group of one handler. |
+| Handler runner | `InboxHandlerRunner<TContext, TEvent, THandler>`: the hosted service that runs one handler. |
+| Duplicate skip | A delivery whose (handler, message id) is already in the inbox: acked without running the handler. |
+| Retryable nack | A nack that counts as a failed attempt and is retried; a non-retryable one is dead-lettered at once. |
+| Pruning | Deleting the inbox positions the handler's queue and dead-letter queue can no longer deliver again, then the messages with no position left that are older than the prune grace. |
+| Retained log start | The lowest offset a partition's log still holds; nothing below it can be delivered, retried or rewound to. |
+| `__event.*` headers | The reserved headers of an event record; producers may not set them. |
+| Upgrade | A function from one wire version of a type to the next (`WireMessages.RegisterUpgrade`). |
+| Copied column | A column that repeats another table's fact, with a written reason (`IsCopiedBecause`); here the event table's `AggregateId`. |
+| At least once | Delivered one or more times, never zero. |
+
+### 8. Exercises (with answers)
+
+1. **Read:** in `OutboxDispatcher.ExecuteAsync`, why is the signal reset before the pass (`OutboxDispatcher.cs:67`) and not after it?
+   *Answer:* a commit during the pass sets the signal again, so the wait at line 83 returns at once and the next pass picks that event up. Resetting after the pass would clear that signal, and the event would wait for the poll interval (`OutboxSignal.cs:7-10`).
+
+2. **Compute:** with the default options, how long is an aggregate held after its 1st, 5th, 9th and 10th failed publish in a row?
+   *Answer:* 100 ms, 1,600 ms, 25,600 ms and 30,000 ms: 100 ms × 2^(failures − 1), capped at 30 s (`OutboxOptions.Backoff`, `EventingOptions.cs:33-34, 85-90`). The test checks the first two, 100 and 200 ms (`OutboxBehaviourTests.cs:237`).
+
+3. **Read:** which tables does `OutboxEvent<T>()` map for version 1 of an event named `orders.line-added`, with the wire fields `Guid AggregateId` (ordinal 1), `IReadOnlyList<Line> Lines` (2) and `string? Note` (3), where `Line` has `string Sku` (1) and `string? Lot` (2)? Give each table's key and other columns.
+   *Answer:* in this order, each with the module's prefix in front (`EventLayout.cs:127-128, 245-299`):
+   - `outbox_event_orders_line_added_v1`: key `OutboxMessageId`; column `AggregateId`;
+   - `outbox_event_orders_line_added_v1_lines`: key (`OutboxMessageId`, `Position`); column `Sku`;
+   - `outbox_event_orders_line_added_v1_lines_lot`: key (`OutboxMessageId`, `Position`); column `Value`;
+   - `outbox_event_orders_line_added_v1_note`: key `OutboxMessageId`; column `Value`.
+
+   Compare `OutboxMappingTests.cs:22-36`.
+
+4. **Read:** in `TestShipmentPlanned`'s own table, why is there no `Note` or `Priority` column (`OutboxMappingTests.cs:27-30`)?
+   *Answer:* both are nullable (`string?`, `int?`), so each has its own subtype table with a row only when it has a value (`EventLayout.cs:215-221, 278-284`). Rule 5: optional facts in subtype tables, no nullable columns.
+
+5. **Read:** what does `RedeliverableFromAsync` report for a sealed partition whose log retention has deleted it entirely, and what happens to that partition's inbox rows?
+   *Answer:* `long.MaxValue` (`Events/EventBus.cs:207-211, 227`), so every position row of that partition is below it and is deleted (`InboxHandlerRunner.cs:190`). A message whose last position went is forgotten once it was handled longer ago than the prune grace (`InboxHandlerRunner.cs:221-223`).
+
+6. **Read:** a module saves inside an explicit transaction and commits it. Which interceptor method sets the signal, and why not `SavedChanges`?
+   *Answer:* `TransactionCommitted` (`OutboxSignal.cs:93-99`). In `SavedChanges` the transaction is still open (`Database.CurrentTransaction` is not null, line 120), so the rows are not committed yet and could still roll back.
+
+7. **Run:** `dotnet run --project demos/Crossdock.Messaging.Demo -- outbox-duplicate`. How much stock is reserved for SKU-0007 at the end, and how many inbox message rows are there?
+   *Answer:* 3 (not 6) and 1. The scenario places an order of 3, publishes the same event again and checks that the second delivery was skipped (`demos/Crossdock.Messaging.Demo/Scenarios/OutboxScenarios.cs:327-348`). Its success check, `DemoRunner.Succeeded(OutboxDuplicateOutcome)`, requires `Reserved: 3` and `InboxRows: 1`.
+
+8. **Change (reasoning from the code; not run for this guide):** delete the inbox lookup in `InboxHandlerRunner.HandleAsync` (lines 247-257). Is the stock now reserved twice for a duplicate?
+   *Answer:* no, but the duplicate ends in the dead-letter queue.
+   - The handler runs again, and `SaveChangesAsync` (line 275) tries to insert a second inbox message row with the same primary key (HandlerId, MessageId) (`EventingModel.cs:95`).
+   - SQLite refuses the duplicate key, EF Core throws a `DbUpdateException`, and the catch at line 282 rolls the whole transaction back (the second reservation too) and nacks as retryable. After 5 attempts the duplicate is dead-lettered.
+   - Tests that wait for a duplicate skip, for example `OutboxDoneWhenTests.The_same_event_delivered_twice_has_its_effect_once`, would fail.
+
+   The primary key is a second line of defence; the lookup is what makes a duplicate a clean skip.
+
+### Performance
+
+Measured on SQLite on 2026-12-08 (one machine: Intel Core Ultra 9 185H, Windows 11, .NET SDK 10.0.404, SQLite 3.53.3, `synchronous=FULL`). These numbers are interim: Messaging moves onto CrossDB in JAM-910, and MSG 9's benchmarks are re-run there in JAM-919. Commands: `dotnet run -c Release --project benchmarks/Crossdock.Messaging.Benchmarks -- outbox` (end to end, 5 runs, medians) and `-- outbox-bdn` (BenchmarkDotNet).
+
+- **The limit:** a 4 KiB write plus `Flush(true)` takes 1.470 ms (p50) on the same disk. A 1-row SQLite commit takes 1.482 ms in WAL mode and 4.937 ms in DELETE mode (the app's mode today). Every event commits three times: the write, the dispatcher's delete and the handler's inbox commit.
+- **Outbox write** (one order and its event, p50 at 22/s): 3.65 ms in WAL mode, 2.17 ms above one commit; 8.48 ms in DELETE mode, 3.54 ms above. The commit itself is 1.81 ms and 5.11 ms.
+- **Throughput at saturation** (8 writers): 121.3 events/s in WAL mode (17% of the 731/s commit floor) and 45.0 in DELETE mode (24% of 185/s).
+- **Latency at 22/s**, commit to handled, p50: 10.22 ms in WAL mode, of which 5.58 ms is the handler's queue wait.
+- **Duplicate skip:** 15.6 ms in both modes; what sets it was not measured.
+- **A known cost:** the review fix that records each copy's queue position (Flow 6) adds 13 SQL commands per handled event. At saturation in WAL mode the handler's queue wait rose from about 10 ms to 26–86 ms (an A/B test, 5 runs each way). The user accepted it on SQLite; it is recorded on JAM-904 and JAM-919.
+- **Tech-debt tickets:** JAM-901 to JAM-909, all blocked by JAM-910.
+
+The full results, the gaps per stage, the regressions against the earlier run and how each was run are in the JAM-164 proof (`docs/proof/JAM-164.md`, Performance).
+
+### Sources (MSG 9)
+
+- [E1] microservices.io, Pattern: Transactional outbox. https://microservices.io/patterns/data/transactional-outbox.html
+- [E2] microservices.io, Pattern: Idempotent Consumer. https://microservices.io/patterns/communication-style/idempotent-consumer.html
+- [E3] microservices.io, Pattern: Polling publisher. https://microservices.io/patterns/data/polling-publisher.html
+- [E4] Enterprise Integration Patterns, Guaranteed Delivery. https://www.enterpriseintegrationpatterns.com/patterns/messaging/GuaranteedMessaging.html
+- [E5] Enterprise Integration Patterns, Idempotent Receiver. https://www.enterpriseintegrationpatterns.com/patterns/messaging/IdempotentReceiver.html
+- [E6] EF Core, Entity types: shared-type entity types. https://learn.microsoft.com/en-us/ef/core/modeling/entity-types#shared-type-entity-types
+- [E7] EF Core, Shadow and indexer properties: indexer properties and property bag entity types. https://learn.microsoft.com/en-us/ef/core/modeling/shadow-properties
+- [E8] EF Core, Interceptors (SaveChanges interception; database interception, including transactions). https://learn.microsoft.com/en-us/ef/core/logging-events-diagnostics/interceptors
+- [E9] EF Core, Using transactions. https://learn.microsoft.com/en-us/ef/core/saving/transactions
+- [E10] EF Core, Handling concurrency conflicts. https://learn.microsoft.com/en-us/ef/core/saving/concurrency
+- [E11] EF Core, Cascade delete. https://learn.microsoft.com/en-us/ef/core/saving/cascade-delete
+- [E12] EF Core, Value conversions. https://learn.microsoft.com/en-us/ef/core/modeling/value-conversions
+- [E13] `EntityFrameworkServiceCollectionExtensions.ConfigureDbContext`. https://learn.microsoft.com/en-us/dotnet/api/microsoft.extensions.dependencyinjection.entityframeworkservicecollectionextensions.configuredbcontext
+- [E14] Background tasks with hosted services in ASP.NET Core. https://learn.microsoft.com/en-us/aspnet/core/fundamentals/host/hosted-services
+- [E15] SQLite, Transaction. https://www.sqlite.org/lang_transaction.html ; Atomic Commit In SQLite. https://www.sqlite.org/atomiccommit.html
+- [E16] `ConditionalWeakTable<TKey,TValue>`. https://learn.microsoft.com/en-us/dotnet/api/system.runtime.compilerservices.conditionalweaktable-2
+- [E17] `Task.WaitAsync(TimeSpan, TimeProvider, CancellationToken)`. https://learn.microsoft.com/en-us/dotnet/api/system.threading.tasks.task.waitasync
+- [E18] Use ASP.NET Core APIs in a class library (`FrameworkReference`). https://learn.microsoft.com/en-us/aspnet/core/fundamentals/target-aspnetcore
+- [E19] `EF.Property<TProperty>`. https://learn.microsoft.com/en-us/dotnet/api/microsoft.entityframeworkcore.ef.property
+- [E20] `Interlocked.CompareExchange`. https://learn.microsoft.com/en-us/dotnet/api/system.threading.interlocked.compareexchange ; `Volatile.Read`. https://learn.microsoft.com/en-us/dotnet/api/system.threading.volatile.read
+- [E21] `Guid.CreateVersion7`. https://learn.microsoft.com/en-us/dotnet/api/system.guid.createversion7 ; RFC 9562, section 5.7. https://www.rfc-editor.org/rfc/rfc9562
+- [E22] `DbUpdateConcurrencyException`. https://learn.microsoft.com/en-us/dotnet/api/microsoft.entityframeworkcore.dbupdateconcurrencyexception
+- [E23] `BitConverter.DoubleToInt64Bits` and `BitConverter.Int64BitsToDouble`. https://learn.microsoft.com/en-us/dotnet/api/system.bitconverter.doubletoint64bits ; https://learn.microsoft.com/en-us/dotnet/api/system.bitconverter.int64bitstodouble
