@@ -16,13 +16,17 @@ namespace Crossdock.PostMerge;
 /// <item>Any other relative link becomes <c>{repo}/blob/{merge sha}/docs/proof/…</c>.</item>
 /// </list>
 /// Absolute URLs, in-page anchors and site-absolute paths are left as they are, so rewriting twice changes nothing.
+/// A target may be written in angle brackets, <c>[text](&lt;url&gt;)</c> (CommonMark's bracketed link destination). Linear
+/// stores every link that way, so the brackets are stripped before the target is judged, and kept around the result.
+/// Autolinks (<c>&lt;url&gt;</c>) and bare URLs are not links of the form <c>[text](target)</c>, so they are never matched.
 /// </remarks>
 public static partial class ProofLinks
 {
     public const string ProofDirectory = "docs/proof";
 
-    // ![alt](target "title") or [text](target "title"); the target has no spaces or parentheses.
-    [GeneratedRegex("""(?<bang>!?)\[(?<text>[^\]\n]*)\]\((?<target>[^)\s]+)(?<title>\s+"[^"\n]*")?\)""")]
+    // ![alt](target "title") or [text](target "title"). The target is either <in angle brackets> (no '>' or newline inside)
+    // or bare, with no spaces or parentheses.
+    [GeneratedRegex("""(?<bang>!?)\[(?<text>[^\]\n]*)\]\((?:<(?<bracketed>[^>\n]*)>|(?<target>[^)\s]+))(?<title>\s+"[^"\n]*")?\)""")]
     private static partial Regex Link();
 
     [GeneratedRegex("^[a-zA-Z][a-zA-Z0-9+.-]*:")]
@@ -35,7 +39,8 @@ public static partial class ProofLinks
     public static string Absolutize(string markdown, MergeContext merge, Func<string, bool> repoFileExists) =>
         Link().Replace(markdown, match =>
         {
-            var target = match.Groups["target"].Value;
+            var bracketed = match.Groups["bracketed"].Success;
+            var target = bracketed ? match.Groups["bracketed"].Value : match.Groups["target"].Value;
             if (!IsRelative(target))
                 return match.Value;
 
@@ -49,6 +54,8 @@ public static partial class ProofLinks
             }
 
             var url = $"{merge.RepoUrl}/{(isImage ? "raw" : "blob")}/{merge.MergeSha}/{path}";
+            if (bracketed)
+                url = $"<{url}>";
             return $"{match.Groups["bang"].Value}[{match.Groups["text"].Value}]({url}{match.Groups["title"].Value})";
         });
 

@@ -597,7 +597,7 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/
 
 ## Repository automation
 
-On a merged PR, `.github/workflows/post-merge.yml` publishes this wiki from `docs/wiki/` and wraps up the Linear ticket. It needs one repo secret:
+On a merged PR, `.github/workflows/post-merge.yml` publishes this wiki from `docs/wiki/` and wraps up the Linear ticket. In the Linear proof document it turns links relative to `docs/proof/` into links to the merge commit on GitHub (`tools/Crossdock.PostMerge/ProofLinks.cs`). Absolute URLs, in-page anchors and site paths are left as they are, in every form: `[text](url)`, `[text](<url>)` (the form Linear stores), images, autolinks and bare URLs. So a proof links to a wiki page by its full URL, `https://github.com/JesterXane/crossdock/wiki/<Page>`. It needs one repo secret:
 
 | Secret | What it is |
 | -- | -- |
