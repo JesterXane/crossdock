@@ -125,6 +125,25 @@ fn a_damaged_committed_record_is_reported_not_hidden() {
 }
 
 /// A tiny deterministic generator (xorshift64), so the mutation test is reproducible.
+/// A marker that claims more records than any file could hold is reported as a missing record, not trusted for an
+/// allocation (DB 6, JAM-733: the probe-journal fuzz target found that it panicked with "capacity overflow").
+#[test]
+fn a_marker_claiming_an_impossible_record_count_is_reported_not_allocated() {
+    for committed in [0x0300_0000_0000_0000u64, u64::MAX, 1 << 40] {
+        let dir = scratch("huge-count");
+        let path = dir.join(JOURNAL);
+        let mut bytes = crossdb_probe::encode_header().to_vec();
+        bytes.extend_from_slice(&crossdb_probe::encode_marker(0, committed));
+        std::fs::write(&path, &bytes).unwrap();
+        match Journal::recover(plain(&path)) {
+            Err(RecoverError::CommittedRecordDamaged { seq: 0, reason }) => {
+                assert_eq!(reason, "missing")
+            }
+            other => panic!("committed {committed:#x}: {:?}", other.map(|(_, r)| r)),
+        }
+    }
+}
+
 fn next(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;

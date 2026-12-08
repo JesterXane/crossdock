@@ -228,7 +228,10 @@ impl<F: FileIo> Journal<F> {
         }
         let (generation, committed) = best.ok_or(RecoverError::NoMarker)?;
 
-        let mut records = Vec::with_capacity(committed as usize);
+        // `committed` comes from the file, so it is not trusted for the allocation: reserve at most what the file can
+        // hold (a larger count is then reported as a missing record by the loop). Found by fuzzing (DB 6, JAM-733).
+        let fits = file.len()?.saturating_sub(RECORDS_START) / RECORD_SIZE;
+        let mut records = Vec::with_capacity(committed.min(fits) as usize);
         for seq in 0..committed {
             let at = RECORDS_START + seq * RECORD_SIZE;
             let damaged = |reason: &str| RecoverError::CommittedRecordDamaged {
