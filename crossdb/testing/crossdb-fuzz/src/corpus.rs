@@ -109,6 +109,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: it uses the file system")]
     fn saved_inputs_are_named_by_hash_and_listed() {
         let dir = scratch("corpus");
         let h = save(&dir, b"abc").unwrap();

@@ -155,6 +155,10 @@ pub fn main(targets: &[Target]) -> i32 {
             Some(t) => child(t, &flags),
             None => Err(unknown(&flags, targets)),
         },
+        "__shrink" => match target {
+            Some(t) => shrink_child(t, &flags),
+            None => Err(unknown(&flags, targets)),
+        },
         "__exec" => match target {
             Some(t) => exec(t, &flags),
             None => Err(unknown(&flags, targets)),
@@ -333,28 +337,42 @@ fn replay(target: &Target, flags: &Flags) -> Result<i32, String> {
     Ok(i32::from(crashes > 0))
 }
 
+/// `shrink`: shrinks a crash file, as a campaign does (the target runs only in child processes), and saves the
+/// result under `regressions/<target>/`.
 fn shrink(target: &Target, flags: &Flags) -> Result<i32, String> {
     let file = flags.positional.get(1).ok_or("name the crash file")?;
     let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    let run = target.run;
-    crate::prop::install_quiet_hook();
-    if crate::prop::quietly(|| run(&data)).is_ok() {
-        return Err(format!("{file} does not panic in this process"));
-    }
-    let at = crate::prop::last_panic_location();
-    let same = |d: &[u8]| {
-        crate::prop::quietly(|| run(d)).is_err() && crate::prop::last_panic_location() == at
+    let iso = isolation(flags)?;
+    let first = supervise::exec_isolated(target, &iso, &data).map_err(|e| e.to_string())?;
+    let Some(kind) = first.kind else {
+        return Err(format!("{file} does not crash"));
     };
-    let shrunk = supervise::shrink_repairing(target, &data, 20_000, same);
+    let shrunk = supervise::shrink_input(target, &iso, kind, first.location.as_deref(), &data);
     let dir = regressions_root().join(target.name);
     let hash = crate::corpus::save(&dir, &shrunk).map_err(|e| e.to_string())?;
     println!(
-        "crossdb-fuzz: shrunk {} to {} bytes: {}",
+        "crossdb-fuzz: {} crash shrunk from {} to {} bytes: {}",
+        kind.label(),
         data.len(),
         shrunk.len(),
         dir.join(crate::corpus::file_name(hash)).display()
     );
     Ok(0)
+}
+
+fn shrink_child(target: &Target, flags: &Flags) -> Result<i32, String> {
+    let file = flags.positional.get(1).ok_or("name the input file")?;
+    let out = flags.get("--out").ok_or("--out is required")?;
+    let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let location = flags.get("--location").filter(|l| !l.is_empty());
+    let memory = flags.num("--memory-bytes")?.unwrap_or(2 << 30) as usize;
+    Ok(supervise::shrink_main(
+        target,
+        &data,
+        Path::new(out),
+        location,
+        memory,
+    ))
 }
 
 /// Keeps the smallest set of corpus files that reaches every feature the whole corpus reaches; deletes the rest.

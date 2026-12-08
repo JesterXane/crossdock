@@ -309,6 +309,7 @@ pub struct Crash {
 
 struct Running {
     child: Child,
+    job: usize,
     slot: SharedFileMapping,
     last_beat: u64,
     beat_at: Instant,
@@ -346,8 +347,57 @@ fn child_command(exe: &Path, target: &str, args: &[String]) -> Command {
     c
 }
 
-/// Runs a campaign: starts the children, watches them, and on the first crash stops them, shrinks and saves the
-/// input. Returns the crash, if any.
+fn spawn_job(
+    target: &Target,
+    c: &Campaign,
+    exe: &Path,
+    job: usize,
+    generation: u64,
+) -> std::io::Result<Running> {
+    let slot_path = c
+        .work_dir
+        .join(format!("slot-{}-{job}", std::process::id()));
+    let _ = std::fs::remove_file(&slot_path);
+    let slot = SharedFileMapping::open(&slot_path, slot_len(target.max_len))?;
+    // A restarted job gets a new seed, so it does not walk straight back into the same input.
+    let seed = c
+        .seed
+        .wrapping_add(job as u64)
+        .wrapping_add(generation.wrapping_mul(0x9E37_79B9));
+    let mut args = vec![
+        "--slot".to_string(),
+        slot_path.display().to_string(),
+        "--seed".to_string(),
+        seed.to_string(),
+        "--memory-bytes".to_string(),
+        c.memory_bytes.to_string(),
+    ];
+    if let Some(r) = c.runs {
+        args.extend(["--runs".to_string(), r.to_string()]);
+    }
+    if let Some(d) = c.duration {
+        args.extend(["--millis".to_string(), d.as_millis().to_string()]);
+    }
+    if let Some(dir) = &c.corpus_dir {
+        args.extend(["--corpus".to_string(), dir.display().to_string()]);
+    }
+    if c.blind {
+        args.push("--blind".to_string());
+    }
+    let child = child_command(exe, target.name, &args).spawn()?;
+    Ok(Running {
+        child,
+        slot,
+        job,
+        last_beat: 0,
+        beat_at: Instant::now(),
+    })
+}
+
+/// Runs a campaign: starts the children and watches them. A child that dies or stops beating has its last input
+/// re-run once in a fresh process; only a crash that reproduces there counts (anything else is reported as
+/// unreproduced, and the job is restarted). On the first real crash every child is stopped and the input is shrunk
+/// and saved.
 pub fn supervise(
     target: &Target,
     c: &Campaign,
@@ -355,41 +405,18 @@ pub fn supervise(
 ) -> std::io::Result<CampaignResult> {
     let exe = std::env::current_exe()?;
     std::fs::create_dir_all(&c.work_dir)?;
+    let iso = Isolation {
+        exe: exe.clone(),
+        work_dir: c.work_dir.clone(),
+        timeout: c.timeout,
+        memory_bytes: c.memory_bytes,
+    };
+    let started = Instant::now();
     let mut running = Vec::new();
     for job in 0..c.jobs.max(1) {
-        let slot_path = c
-            .work_dir
-            .join(format!("slot-{}-{job}", std::process::id()));
-        let _ = std::fs::remove_file(&slot_path);
-        let slot = SharedFileMapping::open(&slot_path, slot_len(target.max_len))?;
-        let mut args = vec![
-            "--slot".to_string(),
-            slot_path.display().to_string(),
-            "--seed".to_string(),
-            (c.seed.wrapping_add(job as u64)).to_string(),
-            "--memory-bytes".to_string(),
-            c.memory_bytes.to_string(),
-        ];
-        if let Some(r) = c.runs {
-            args.extend(["--runs".to_string(), r.to_string()]);
-        }
-        if let Some(d) = c.duration {
-            args.extend(["--millis".to_string(), d.as_millis().to_string()]);
-        }
-        if let Some(dir) = &c.corpus_dir {
-            args.extend(["--corpus".to_string(), dir.display().to_string()]);
-        }
-        if c.blind {
-            args.push("--blind".to_string());
-        }
-        let child = child_command(&exe, target.name, &args).spawn()?;
-        running.push(Running {
-            child,
-            slot,
-            last_beat: 0,
-            beat_at: Instant::now(),
-        });
+        running.push(spawn_job(target, c, &exe, job, 0)?);
     }
+    let mut restarts = 0u64;
 
     let mut found: Option<(FuzzCrashKind, Vec<u8>, Option<String>, String)> = None;
     let mut finished_execs = 0u64;
@@ -412,15 +439,39 @@ pub fn supervise(
             }
             if exited.is_some() || timed_out {
                 let state = words[STATE].load(Ordering::SeqCst);
+                finished_execs += r.last_beat.max(words[HEARTBEAT].load(Ordering::Acquire));
                 if let Some(kind) = read_crash_kind(exited, state, timed_out) {
                     let len =
                         (words[INPUT_LEN].load(Ordering::Acquire) as usize).min(target.max_len);
                     let input = get_bytes(words, HEADER_WORDS, len);
                     let (location, message) = slot_message(words, target.max_len);
-                    found = Some((kind, input, location, message));
-                    break;
+                    let again = exec_isolated(target, &iso, &input)?;
+                    if again.kind == Some(kind) && again.location == location {
+                        found = Some((kind, input, location, message));
+                        break;
+                    }
+                    let hash =
+                        corpus::save(&c.work_dir.join("unreproduced").join(target.name), &input)?;
+                    println!(
+                        "crossdb-fuzz: job {} stopped ({}) but its last input does not reproduce it in a fresh \
+                         process (it gave {}); input kept as target/fuzz/work/unreproduced/{}/{}; restarting the job",
+                        r.job,
+                        kind.label(),
+                        again.kind.map_or("no crash", FuzzCrashKind::label),
+                        target.name,
+                        corpus::file_name(hash)
+                    );
+                    let remaining = c.duration.map(|d| d.saturating_sub(started.elapsed()));
+                    if remaining.is_none_or(|d| !d.is_zero()) {
+                        restarts += 1;
+                        let job = r.job;
+                        let mut c2 = c.clone();
+                        c2.duration = remaining;
+                        running[i] = spawn_job(target, &c2, &exe, job, restarts)?;
+                        i += 1;
+                        continue;
+                    }
                 }
-                finished_execs += r.last_beat.max(words[HEARTBEAT].load(Ordering::Acquire));
                 running.swap_remove(i);
                 continue;
             }
@@ -437,7 +488,7 @@ pub fn supervise(
         return Ok(CampaignResult { crash: None, execs });
     };
 
-    let shrunk = shrink_crash(target, c, &exe, kind, location.as_deref(), &input);
+    let shrunk = shrink_input(target, &iso, kind, location.as_deref(), &input);
     let dir = c.regressions_dir.join(target.name);
     let hash = corpus::save(&dir, &shrunk)?;
     let saved = dir.join(corpus::file_name(hash));
@@ -485,43 +536,113 @@ pub fn shrink_repairing(
     }
 }
 
-/// Shrinks a crashing input, keeping only candidates that crash the same way.
-fn shrink_crash(
+/// How long the panic shrinker may run before the parent keeps its best result so far.
+const SHRINK_LIMIT: Duration = Duration::from_secs(120);
+
+/// Shrinks a crashing input, keeping only candidates that crash the same way (same kind; for a panic, the same
+/// location). The parent never runs the target itself: a panic is shrunk in one `__shrink` child (fast, in-process
+/// attempts, under the heap limit), which saves each improvement, so if a candidate aborts, hangs or exhausts memory
+/// the parent keeps the best so far; other kinds are shrunk with one fresh child per attempt. The result is
+/// confirmed in a fresh child; if it does not crash the same way, the original input is kept.
+pub fn shrink_input(
     target: &Target,
-    c: &Campaign,
-    exe: &Path,
+    iso: &Isolation,
     kind: FuzzCrashKind,
     location: Option<&str>,
     input: &[u8],
 ) -> Vec<u8> {
-    if kind == FuzzCrashKind::Panic {
-        install_quiet_hook();
-        let run = target.run;
-        let same =
-            |d: &[u8]| quietly(|| run(d)).is_err() && last_panic_location().as_deref() == location;
-        if !same(input) {
-            // Not reproducible in this process (for example it depends on the child's allocator limit): keep it.
-            return input.to_vec();
-        }
-        return shrink_repairing(target, input, 20_000, same);
-    }
-    let iso = Isolation {
-        exe: exe.to_path_buf(),
-        work_dir: c.work_dir.clone(),
-        timeout: c.timeout,
-        memory_bytes: c.memory_bytes,
+    let same = |d: &[u8]| {
+        exec_isolated(target, iso, d)
+            .is_ok_and(|r| r.kind == Some(kind) && r.location.as_deref() == location)
     };
-    let same = |d: &[u8]| exec_isolated(target, &iso, d).is_ok_and(|r| r.kind == Some(kind));
-    // Each attempt is a process (and a timeout costs the whole limit), so the budget is smaller.
-    let budget = if kind == FuzzCrashKind::Timeout {
-        20
+    let shrunk = if kind == FuzzCrashKind::Panic {
+        shrink_in_child(target, iso, location, input).unwrap_or_else(|| input.to_vec())
     } else {
-        2_000
+        // Each attempt is a process (and a timeout costs the whole limit), so the budget is smaller.
+        let budget = if kind == FuzzCrashKind::Timeout {
+            20
+        } else {
+            2_000
+        };
+        shrink_repairing(target, input, budget, same)
     };
-    if !same(input) {
+    if shrunk != input && !same(&shrunk) {
         return input.to_vec();
     }
-    shrink_repairing(target, input, budget, same)
+    shrunk
+}
+
+fn shrink_in_child(
+    target: &Target,
+    iso: &Isolation,
+    location: Option<&str>,
+    input: &[u8],
+) -> Option<Vec<u8>> {
+    let tag = format!("{}-shrink", std::process::id());
+    let input_path = iso.work_dir.join(format!("input-{tag}"));
+    let out_path = iso.work_dir.join(format!("best-{tag}"));
+    std::fs::write(&input_path, input).ok()?;
+    let _ = std::fs::remove_file(&out_path);
+    let mut child = Command::new(&iso.exe)
+        .arg("__shrink")
+        .arg(target.name)
+        .arg(&input_path)
+        .args(["--out", &out_path.display().to_string()])
+        .args(["--location", location.unwrap_or("")])
+        .args(["--memory-bytes", &iso.memory_bytes.to_string()])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if started.elapsed() > SHRINK_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let best = std::fs::read(&out_path).ok();
+    let _ = std::fs::remove_file(&input_path);
+    let _ = std::fs::remove_file(&out_path);
+    best
+}
+
+/// The `__shrink` child: shrinks a panicking input in this process, writing every improvement to `out` (by rename,
+/// so the parent never reads a half-written file). Returns the exit code.
+pub fn shrink_main(
+    target: &Target,
+    input: &[u8],
+    out: &Path,
+    location: Option<&str>,
+    memory_bytes: usize,
+) -> i32 {
+    install_quiet_hook();
+    crate::alloc::set_limit(memory_bytes);
+    let tmp = out.with_extension("tmp");
+    let save = |d: &[u8]| {
+        if std::fs::write(&tmp, d).is_ok() {
+            let _ = std::fs::rename(&tmp, out);
+        }
+    };
+    let run = target.run;
+    let same = |d: &[u8]| {
+        let failed = quietly(|| run(d)).is_err() && last_panic_location().as_deref() == location;
+        if failed {
+            // Every accepted candidate is smaller than the last, so the newest is always the best.
+            save(d);
+        }
+        failed
+    };
+    if !same(input) {
+        return 1;
+    }
+    let best = shrink_repairing(target, input, 20_000, same);
+    save(&best);
+    0
 }
 
 /// The files to replay: each path is a file, or a folder whose files are all replayed.
@@ -562,6 +683,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: it maps a file through the OS")]
     fn bytes_round_trip_through_slot_words() {
         let dir = std::env::temp_dir().join(format!("crossdb-fuzz-slot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

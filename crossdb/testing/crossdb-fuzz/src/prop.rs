@@ -47,7 +47,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Config {
         Config {
-            cases: 256,
+            // Miri interprets every instruction, so its runs check a small sample.
+            cases: if cfg!(miri) { 8 } else { 256 },
             max_len: 64 * 1024,
             shrink_runs: 100_000,
         }

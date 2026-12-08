@@ -328,7 +328,10 @@ mod tests {
         seeds[0].energy = 1.0;
         seeds[2].energy = 3.0;
         let mut counts = [0u32; 3];
-        for _ in 0..40_000 {
+        // Input 0 is drawn with probability 1/4. The bounds put its count about 4 standard deviations from the
+        // mean at 10,000 draws (Miri) and further at 40,000.
+        let draws = if cfg!(miri) { 10_000 } else { 40_000 };
+        for _ in 0..draws {
             counts[ent.choose(&mut seeds)] += 1;
         }
         assert_eq!(counts[1], 0, "an input without features is never chosen");

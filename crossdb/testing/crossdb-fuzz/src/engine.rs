@@ -189,6 +189,14 @@ impl<'a> Fuzzer<'a> {
             return Ok(());
         };
         for path in corpus::list(&dir).unwrap_or_default() {
+            // Files are named by their hash, so a known file is skipped without reading it.
+            let named = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| u64::from_str_radix(n, 16).ok());
+            if named.is_some_and(|h| self.corpus.knows(h)) {
+                continue;
+            }
             let Ok(data) = std::fs::read(&path) else {
                 continue;
             };
@@ -387,6 +395,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: millions of executions")]
     fn guidance_finds_the_staircase_bug_and_blind_mutation_does_not() {
         let _g = SOFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sink = RecordingSink::new();
@@ -417,6 +426,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: it uses the file system")]
     fn new_inputs_are_saved_to_the_corpus_folder_and_reloaded() {
         let _g = SOFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("crossdb-fuzz-engine-{}", std::process::id()));
@@ -445,6 +455,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: it depends on wall-clock progress intervals")]
     fn progress_is_reported() {
         let _g = SOFT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fn quiet(_: &[u8]) {}

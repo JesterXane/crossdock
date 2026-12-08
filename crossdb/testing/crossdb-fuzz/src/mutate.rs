@@ -376,14 +376,15 @@ mod tests {
     fn mutants_respect_max_len_and_vary() {
         let mut m = Mutator::new(1, 64, &[b"MAGIC"], None);
         let mut distinct = std::collections::HashSet::new();
-        for _ in 0..2000 {
+        let n = if cfg!(miri) { 200 } else { 2000 };
+        for _ in 0..n {
             let mut d = b"hello world".to_vec();
             m.mutate(&mut d, Some(b"other input"));
             assert!(d.len() <= 64);
             distinct.insert(d);
         }
         assert!(
-            distinct.len() > 1500,
+            distinct.len() > n * 3 / 4,
             "only {} distinct mutants",
             distinct.len()
         );
@@ -435,7 +436,7 @@ mod tests {
         let layout = Layout { fields, fix };
         let mut m = Mutator::new(3, 256, &[], Some(layout));
         let (mut valid, mut total) = (0, 0);
-        for _ in 0..4000 {
+        for _ in 0..if cfg!(miri) { 300 } else { 4000 } {
             let mut d = vec![0xCA, 0xFE, 4, 0, 9, 9, 9, 0];
             fix(&mut d);
             m.mutate(&mut d, None);

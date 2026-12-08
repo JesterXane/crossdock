@@ -1,5 +1,7 @@
 //! The `crossdb-fuzz` binary end to end: `list`, and `replay` classifying every crash kind in a supervised child
-//! (DB 6, JAM-733). Runs on every OS; coverage-guided `run` is Linux-only and runs in the nightly fuzz job.
+//! (DB 6, JAM-733). Runs on every OS; coverage-guided `run` is Linux-only and runs in the nightly fuzz job. Not under
+//! Miri, which cannot start processes.
+#![cfg(not(miri))]
 
 use std::path::PathBuf;
 use std::process::Command;

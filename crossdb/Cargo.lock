@@ -99,6 +99,8 @@ name = "crossdb-fuzz"
 version = "0.1.0"
 dependencies = [
  "crossdb-prims",
+ "crossdb-probe",
+ "crossdb-rt",
  "crossdb-sys",
 ]
 
