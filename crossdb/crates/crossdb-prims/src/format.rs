@@ -173,6 +173,8 @@ impl Checksum {
         let (head, rest) = unit.split_at(slot_at);
         let tail = &rest[CHECKSUM_LEN..];
         match self {
+            // A page's slot is at 0: one CRC call over the tail, not a second call over an empty head.
+            Checksum::Crc32c if head.is_empty() => u64::from(crc32c::crc32c(tail)),
             Checksum::Crc32c => u64::from(crc32c::append(crc32c::crc32c(head), tail)),
             Checksum::Xxh3_64 => {
                 let mut h = Xxh3::new(0);

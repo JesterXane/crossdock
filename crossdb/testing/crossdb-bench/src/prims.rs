@@ -92,6 +92,8 @@ pub struct Sample {
     /// Nanoseconds per operation: median and minimum over the rounds.
     pub median_ns: f64,
     pub min_ns: f64,
+    /// Nanoseconds per operation of every round, in round order (round `k` of every case ran in the same pass).
+    pub samples: Vec<f64>,
 }
 
 impl Sample {
@@ -158,7 +160,8 @@ pub fn run(mut cases: Vec<Case>, cfg: Config) -> Vec<Sample> {
     cases
         .into_iter()
         .zip(samples)
-        .map(|(c, mut s)| {
+        .map(|(c, samples)| {
+            let mut s = samples.clone();
             s.sort_by(f64::total_cmp);
             Sample {
                 group: c.group,
@@ -169,6 +172,7 @@ pub fn run(mut cases: Vec<Case>, cfg: Config) -> Vec<Sample> {
                 bytes: c.bytes,
                 median_ns: s[s.len() / 2],
                 min_ns: s[0],
+                samples,
             }
         })
         .collect()
