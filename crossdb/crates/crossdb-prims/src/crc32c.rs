@@ -1,16 +1,25 @@
 //! CRC32C (Castagnoli, reflected polynomial 0x82F63B78), the checksum of iSCSI (RFC 3720), of Kafka's record batch
 //! v2 and of the broker's segment logs.
 //!
-//! Two paths compute the same value:
+//! Every path computes the same value; [`path`] names the one in use (also in the `prims.dispatch` event):
 //!
-//! - **hardware:** the SSE4.2 `crc32` instruction on x86_64, the ARMv8 CRC32C instructions on aarch64, chosen at
-//!   run time after feature detection. On x86_64 with PCLMULQDQ, three independent chains run over three blocks
-//!   and are joined by a carry-less multiply by `x^(8n) mod P` (the constants are computed at compile time by
-//!   [`x_pow_mod_p`]), so the instruction is busy every cycle instead of every third;
-//! - **software:** a table-driven "slicing-by-8" loop, used when the CPU has no CRC instruction.
+//! - `sse4.2+vpclmulqdq` (x86_64 with AVX2 and VPCLMULQDQ): large inputs are cut into superblocks of 200 bytes
+//!   per iteration. 128 bytes go to four 256-bit lanes folded forward with the carry-less multiply (two 64-bit
+//!   multiplies per instruction), and 3 x 24 bytes go to three independent `crc32` instruction chains, so the
+//!   carry-less multiplier and the CRC unit work at the same time. The parts are joined at the end by shifting
+//!   each partial CRC with a carry-less multiply by `x^k mod P`;
+//! - `sse4.2+pclmulqdq` (x86_64 with PCLMULQDQ): the same fused superblock, 152 bytes per iteration, with five
+//!   128-bit lanes;
+//! - `sse4.2`: three `crc32` chains over three blocks joined by a carry-less multiply when PCLMULQDQ is present,
+//!   otherwise one chain;
+//! - `armv8-crc`: the ARMv8 CRC32C instructions on aarch64;
+//! - `software`: a table-driven "slicing-by-8" loop, used when the CPU has no CRC instruction.
 //!
-//! [`append`] picks the fastest available path. Tests check both against the RFC 3720 appendix B.4 vectors and
-//! against each other.
+//! Inputs too short for the fused superblock fall through to the smaller steps (three chains, then one chain). The
+//! folding constants `x^k mod P` are computed at compile time by [`x_pow_mod_p`].
+//!
+//! [`append`] picks the fastest available path. Tests check every path against the RFC 3720 appendix B.4 vectors,
+//! a bit-by-bit reference, and each other at every length up to 20,000 bytes.
 
 /// The reflected Castagnoli polynomial.
 pub const POLYNOMIAL: u32 = 0x82F6_3B78;

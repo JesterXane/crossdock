@@ -36,7 +36,7 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 
 ## CrossDB
 
-CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); and the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
+CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C, then the rest of the primitives in DB 4), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3); and the primitives (hashes, SIMD kernels, varints, bit packing, bitsets, arena, epoch reclamation), their benchmarks and the primitives demo (DB 4). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
 
 ```
 cargo run -p crossdb-policy -- check                              # std-only, crate-layering and unsafe gates
@@ -50,6 +50,9 @@ cargo run -p crossdb-gates-demo                                    # the DB 1 de
 cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
+cargo run --release -p crossdb-prims-demo                          # the DB 4 demo (see below)
+cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
+cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
@@ -92,6 +95,28 @@ It exits 0 only if every part behaved as expected. It needs the fault-injection 
 `cargo run --release -p crossdb-bench -- gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]` creates the file with random data if needed, runs fio (`randread`, 4 KiB, `direct=1`, `iodepth=32`, `numjobs=1`; `io_uring` on Linux, `windowsaio` on Windows), then CrossDB's benchmark, and exits 1 below the threshold. `crossdb-bench randread --file <path> [--reactor auto|io_uring|iocp|fallback]` runs CrossDB's side alone. fio is a test-only reference tool (CLAUDE.md rule 12): on Ubuntu `sudo apt-get install fio`; on Windows the official MSI from the [axboe/fio releases](https://github.com/axboe/fio/releases). The file must be on a local disk that supports direct I/O.
 
 Golden traces live in `crossdb/crates/crossdb-rt/golden/trace/v1/`. A missing one is written only by `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-rt --test trace_golden`; existing files are never overwritten.
+
+### The primitives demo, benchmarks and rivals (DB 4)
+
+`cargo run --release -p crossdb-prims-demo [-- --vectors <file>] [--elements <n>]` prints four parts and exits 1 if a check fails:
+
+1. the SIMD dispatch: the CPU features found and missing, the tiers available, the tier each kernel family uses, and the `prims.dispatch` event line;
+2. the shared vector file `crossdb/vectors/hashes-v1.txt` (written by .NET) checked by Rust, line by line per algorithm;
+3. throughput per kernel and tier (best of 3 runs of at least 100 ms);
+4. an epoch-reclamation run (4 readers, 4 writers) that checks every replaced node is freed exactly once and never while readable.
+
+The 10^8-input differential tests are ignored in a normal `cargo test`, which runs a smaller sample on every tier; run them with the command above. Each prints `differential: <kernel> <type> <tier> inputs=<n> seed=<seed>`; CI runs them on all three legs and puts those lines in the run summary.
+
+`crossdb-bench prims` benchmarks every hot path on each tier and the hardware limits that bound them (memory read bandwidth from L1 to DRAM, the `crc32` instruction's throughput, a cross-core ping-pong), with interleaved rounds on a pinned CPU. `--only` takes a group name; `--summary <file>` appends a markdown table.
+
+The head-to-head against the approved rivals (CLAUDE.md rule 17) is outside the workspace, in `benchmarks/crossdb-rivals/`, and runs on Linux (WSL Ubuntu 24.04 was used) with g++, clang, cmake, make and NASM installed:
+
+```
+bash benchmarks/crossdb-rivals/fetch.sh      # pinned rival sources into vendor/ (git-ignored); DuckDB's prebuilt library too
+bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|varint|bitset|column|memory] [--summary <file>]
+```
+
+`run.sh` builds the rivals once (`build.sh`), builds the harness with `-C target-cpu=native`, checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
 
 ## Continuous integration
 
