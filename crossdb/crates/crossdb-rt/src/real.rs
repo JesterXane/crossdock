@@ -536,6 +536,9 @@ impl RealRuntime {
             .validate()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let (kind, reason) = chosen(config.reactor, &*config.events)?;
+        config
+            .events
+            .emit(&crossdb_prims::simd::dispatch_report().event());
         let cores = config.cores;
         let shared = Arc::new(Shared {
             cores,
@@ -632,10 +635,12 @@ impl RealRuntime {
     }
 
     /// The reactor that [`ReactorChoice::Auto`] would pick here, with the reason when it is the fallback. Emits the
-    /// probe events to `events`.
+    /// probe events and the `prims.dispatch` event to `events`.
     pub fn probe(events: &dyn EventSink) -> (ReactorKind, Option<String>) {
         // `Auto` never fails.
-        chosen(ReactorChoice::Auto, events).unwrap_or((ReactorKind::Fallback, None))
+        let choice = chosen(ReactorChoice::Auto, events).unwrap_or((ReactorKind::Fallback, None));
+        events.emit(&crossdb_prims::simd::dispatch_report().event());
+        choice
     }
 }
 

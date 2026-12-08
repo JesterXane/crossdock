@@ -165,6 +165,18 @@ pub enum Event {
         /// Why the fallback was chosen, when it was not requested.
         reason: Option<String>,
     },
+    /// The SIMD tiers this CPU has and the one each primitive kernel uses (DB 4): built by
+    /// `crossdb_prims::simd::dispatch_report` and emitted by the runtime at start, after `runtime.probe`.
+    PrimsDispatch {
+        /// `x86_64` or `aarch64`.
+        arch: &'static str,
+        /// Every CPU feature checked, and whether this CPU has it.
+        features: Vec<(&'static str, bool)>,
+        /// The tiers this CPU can run, scalar first.
+        tiers: Vec<&'static str>,
+        /// `(kernel, tier)` for each kernel family.
+        kernels: Vec<(&'static str, &'static str)>,
+    },
     /// A core runs without a registered resource (`buffers` or `files`) because registering it failed.
     RuntimeRegistrationSkipped {
         core: u32,
@@ -186,6 +198,7 @@ impl Event {
             Event::RuntimeProbe { .. } => "runtime.probe",
             Event::RuntimeReactor { .. } => "runtime.reactor",
             Event::RuntimeRegistrationSkipped { .. } => "runtime.registration_skipped",
+            Event::PrimsDispatch { .. } => "prims.dispatch",
         }
     }
 
@@ -302,6 +315,31 @@ impl Event {
                 if let Some(r) = reason {
                     f.push(("reason", r.clone()));
                 }
+            }
+            Event::PrimsDispatch {
+                arch,
+                features,
+                tiers,
+                kernels,
+            } => {
+                let list = |want: bool| {
+                    let names: Vec<&str> = features
+                        .iter()
+                        .filter(|(_, has)| *has == want)
+                        .map(|(n, _)| *n)
+                        .collect();
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(",")
+                    }
+                };
+                f.push(("arch", arch.to_string()));
+                f.push(("features", list(true)));
+                f.push(("missing", list(false)));
+                f.push(("tiers", tiers.join(",")));
+                let k: Vec<String> = kernels.iter().map(|(k, t)| format!("{k}:{t}")).collect();
+                f.push(("kernels", k.join(",")));
             }
             Event::RuntimeRegistrationSkipped {
                 core,
@@ -486,6 +524,16 @@ mod tests {
 
     #[test]
     fn runtime_events_have_stable_lines() {
+        let dispatch = Event::PrimsDispatch {
+            arch: "x86_64",
+            features: vec![("sse4.2", true), ("avx2", true), ("avx512f", false)],
+            tiers: vec!["scalar", "sse4.2", "avx2"],
+            kernels: vec![("crc32c", "sse4.2"), ("compare", "avx2")],
+        };
+        assert_eq!(
+            dispatch.kv_line(),
+            "event=prims.dispatch arch=x86_64 features=sse4.2,avx2 missing=avx512f tiers=scalar,sse4.2,avx2 kernels=crc32c:sse4.2,compare:avx2"
+        );
         let probe = Event::RuntimeProbe {
             interface: "io_uring",
             available: false,

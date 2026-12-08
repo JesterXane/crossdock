@@ -49,18 +49,23 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 31 engine crates, 6 test crates, 2 tools and 3 demos.
-    assert_eq!(report.crates, 42);
+    // 31 engine crates, 6 test crates, 2 tools and 4 demos.
+    assert_eq!(report.crates, 43);
     assert!(report.source_files >= 41);
 }
 
-/// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. Every other crate forbids
-/// it. Nightly Miri tests exactly this list.
+/// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. DB 4 (JAM-731) added the
+/// SIMD kernels, the arena and epoch reclamation in crossdb-prims, and the prims demo, which retires raw pointers as
+/// a lock-free structure does. Every other crate forbids it. Nightly Miri tests exactly this list.
 #[test]
 fn only_the_platform_bindings_use_unsafe() {
     assert_eq!(
         unsafe_crates(&workspace_root()).unwrap(),
-        vec!["crossdb-prims".to_string(), "crossdb-sys".to_string()]
+        vec![
+            "crossdb-prims".to_string(),
+            "crossdb-prims-demo".to_string(),
+            "crossdb-sys".to_string()
+        ]
     );
 }
 
@@ -403,6 +408,7 @@ fn a_justified_unsafe_block_passes_and_is_listed_for_miri() {
         vec![
             "crossdb-page".to_string(),
             "crossdb-prims".to_string(),
+            "crossdb-prims-demo".to_string(),
             "crossdb-sys".to_string()
         ]
     );
@@ -490,7 +496,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 42 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 43 crates"), "{out}");
 
     let s = copy();
     s.append(
@@ -524,6 +530,7 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
         (
             0,
             "crossdb-prims
+crossdb-prims-demo
 crossdb-sys
 "
             .to_string(),
