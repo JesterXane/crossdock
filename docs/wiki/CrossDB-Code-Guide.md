@@ -887,7 +887,7 @@ All of these were approved by the user on 2026-12-08. The decision numbers refer
 
 *Measured:* with `crossdb-bench format` (5 runs, Windows, CPU 0), the overhead over the CRC32C of a 4 KiB page was 1.8–4.4 ns through the reference reader and 0.7–2.9 ns through the fast path; the fast path was lower in every run. It is still measurable at 4–16 KiB (decision 24, tech-debt ticket JAM-941). The runs are in `docs/proof/media/JAM-737/`.
 
-*Rejected:* one reader that builds rich errors inline. It was the slower of the two in every run.
+*Rejected:* one reader that builds rich errors inline. At 4 KiB it was the slower of the two in 6 of the 7 runs of the final code (runs 4–10); run 4 was the exception.
 
 *Trade-off:* two readers to keep in step, which the differential test enforces.
 
