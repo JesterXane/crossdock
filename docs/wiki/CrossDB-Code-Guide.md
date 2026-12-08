@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-08, during JAM-731 (DB 4)._
+_Last updated: 2026-12-08, during JAM-737 (DB 10)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -17,16 +17,21 @@ crossdb/
   crates/crossdb-*        31 engine crates, each with a layer; crossdb-sys, crossdb-prims (CRC32C) and
                           crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3, the rest of
                           crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
-                          DB 4; the rest are empty shells
-  testing/crossdb-*       6 test crates; crossdb-probe (DB 2) and crossdb-bench (the random-read gate,
-                          DB 3; the primitive benchmarks, DB 4) are built, the rest are empty shells
+                          DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
+                          DB 10; the rest are empty shells
+  testing/crossdb-*       7 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+                          DB 3; the primitive benchmarks, DB 4; the header check, DB 10) and
+                          crossdb-golden (the golden-file harness, DB 10) are built, the rest are
+                          empty shells
+  formats.txt             the format registry (DB 10)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
-  tools/crossdb-policy    the std-only, layering and unsafe gates (built)
+  tools/crossdb-policy    the std-only, layering and unsafe gates, and the format gate (DB 10) (built)
   tools/crossdb-testreport  test results and durations for the CI run summary (built)
   demos/crossdb-gates-demo  the DB 1 visual demo (built)
   demos/crossdb-durability-demo  the DB 2 visual demo (built)
   demos/crossdb-runtime-demo  the DB 3 visual demo (built)
   demos/crossdb-prims-demo  the DB 4 visual demo (built)
+  demos/crossdb-format-demo  the DB 10 visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
@@ -778,3 +783,217 @@ Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather cas
    *Answer:* `a_pinned_reader_blocks_reclamation_until_it_unpins` fails its count assertion. A bag sealed at epoch `t` may hold a node that a reader pinned at `t` still sees; the epoch can reach `t + 1` while that reader is pinned (it was pinned at `t`, and the epoch only waits for readers pinned at an older epoch), so freeing at `t + 1` frees a node that may still be read. Two epochs guarantee every reader of epoch `t` has unpinned. Undo the change.
 5. **See the cost of the baseline build.** From `crossdb/`, run `cargo run --release -p crossdb-bench -- prims --cpu 0 --only bitset`, then the same with `RUSTFLAGS="-C target-cpu=native"` and `CARGO_TARGET_DIR=target-native` (on Linux, or in WSL). Compare `rank (1024 random queries)` at 64 Kib.
    *Answer:* on the development machine 2,221 ns against 1,870 ns (1.19x). Both builds use POPCNT for the popcount itself (the baseline build switches to a POPCNT copy at run time, `fast_bits` in `src/bitset.rs`); the difference is the per-call check and call, which the native build does not need because it inlines everything. Tech-debt ticket JAM-926 proposes choosing the function once per index.
+
+## DB 10: format and protocol specification policy
+
+DB 10 (JAM-737) made rule 14 ("formats are forever") checkable:
+- **the policy**, on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Format#format-policy);
+- **a registry** of every format version, `formats.txt`;
+- **the shared framing code** every file and page will use, `crates/crossdb-prims/src/format.rs`;
+- **a golden-file harness**, `testing/crossdb-golden`;
+- **a format gate** in the policy tool, `tools/crossdb-policy/src/formats.rs`;
+- **a benchmark**, `testing/crossdb-bench/src/format.rs`;
+- **a demo**, `demos/crossdb-format-demo`.
+
+The design as built is on [CrossDB Architecture](CrossDB-Architecture#formats-db-10). The wire protocol's rules are on [CrossDB Wire Protocol](CrossDB-Wire-Protocol) (planned, DB 51).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| Read | Why |
+| -- | -- |
+| `formats.txt` | The registry: one line per format version, seven fields, documented in its header. |
+| `crates/crossdb-prims/src/format.rs:368` (`PagePrefix::read`) and `:376` (`read_fast`) | The check every page read runs: the fast path and its fallback. |
+| `crates/crossdb-prims/src/format.rs:413` (`read_reference`) | The field-by-field reader that names the first problem's offset and field. |
+| `crates/crossdb-prims/src/format.rs:172` (`Checksum::compute`) and `:195` (`verify`) | The checksum over a unit with its 8-byte slot left out. |
+| `crates/crossdb-prims/src/format.rs:476` (`VersionTable::decode`) | Version dispatch: entry `v - 1` decodes version `v`. |
+| `crates/crossdb-prims/src/format.rs:526` (`EPOCHS`), `:548` (`writable_version`), `:564` (`access`) | Write epochs, and whether a binary may write a file, only read it, or must refuse it. |
+| `crates/crossdb-prims/src/format.rs:667` (`count`) and `:701` (`stats`) | The per-thread counters of reads, writes and upgrades per format version. |
+| `testing/crossdb-golden/src/lib.rs:710` (`check_all_with`) and `:637` (`GOLDEN`) | The harness: walk the registry, check `DIGESTS`, run each format's check. |
+| `tools/crossdb-policy/src/formats.rs:492` (`check`) | The static checks of the registry and the golden directories. |
+| `tools/crossdb-policy/src/formats.rs:696` (`check_changes`) | The comparison with a base commit: frozen golden files, source changes, trailers. |
+| `.github/workflows/crossdb.yml`, step "Format gate (rule 14)" | How CI fetches the base commit and runs the gate. |
+
+#### Flow 1: reading one page
+
+`PagePrefix::read(bytes, Checksum::Crc32c, base)` (`format.rs:368`):
+
+1. `read_fast` (`:376`) takes the first 16 bytes as two `u64` words: the checksum slot, and `page_type | version << 16 | page_len << 32`.
+2. It computes every field check as a `bool` and joins them with `|`: version 0, `page_len` below 16, not a multiple of 8, or longer than `bytes`. `|` on `bool` does not short-circuit, so this is one branch.
+3. It computes the CRC32C of the page from byte 8 on. When `bytes` is exactly the page, the length comes from the slice, not from the loaded `page_len`. It then compares the result with the slot. A `crc32c/1` slot whose high half is not zero never equals the zero-extended CRC, so that check needs no extra branch.
+4. If anything failed, `read` calls `read_reference` (`:413`, `#[cold]`, `#[inline(never)]`). It checks the fields one at a time and returns the first problem as a `FormatError` with the offset (`base` plus the position) and the field name.
+5. The caller passes `prefix.version` to its page type's `VersionTable::decode` (`:476`), or `match`es on it.
+
+#### Flow 2: the format gate on a pull request
+
+1. CI's "Format gate (rule 14)" step fetches the PR's base commit at depth 1, deepens the head by the PR's commit count, and runs `crossdb-policy formats --base <base sha> --github crossdb/`.
+2. `run` (`formats.rs:813`) loads the workspace, reads `formats.txt` and runs `check` (`:492`):
+   - every field is valid, the crate is a member, and the wiki page and its anchor exist;
+   - the golden directory exists and its `DIGESTS` lists every file with the right length and XXH64 (`check_digests`, `:344`);
+   - no golden file sits outside a registered directory.
+3. `Git::locate` (`:632`) asks git for the repository root and the workspace's path in it (`crossdb/`). `check_changes` (`:696`) then reads `git diff --name-status -z -M <base> HEAD` (`parse_name_status`, `:569`):
+   - a modified or deleted golden file fails;
+   - a golden file moved without changing its bytes (`R100`) passes;
+   - a `DIGESTS` file that only grew at its end passes (`digests_grew`, `:686`);
+   - a change to a format's source files fails unless the same diff touches its wiki page and golden directory, or a commit since the base has the trailer `Format-unchanged: <id>/<version> <reason>` (`trailers`, `:670`).
+4. Each finding prints a GitHub annotation on the PR's diff, and the step fails.
+
+#### Flow 3: the golden harness
+
+`check_all` (`testing/crossdb-golden/src/lib.rs`) reads the registry. For each format version it finds the entry in `GOLDEN` with the same ID and version, runs `check_digests` on the directory, then the format's check:
+- hash and varint lines of the shared vector file, recomputed;
+- the SipHash reference files;
+- the zigzag, FastLanes and sequential bit-packing files, decoded and compared with the values that made them;
+- the runtime traces, decoded and rendered back to their `.txt`;
+- the probe journals, recovered from a copy.
+
+A registered version with no check, or a check with no registry line, fails.
+
+### 2. Designs and why
+
+All of these were approved by the user on 2026-12-08. The decision numbers refer to `docs/proof/JAM-737.md`.
+
+#### Versions at three levels, write epochs and finalize
+
+*Problem:* a database file outlives the binary that wrote it, and an upgrade must be safe to roll back.
+
+*Design:* file, page and record versions (decision 2).
+- A file's header holds its **write epoch** (4d): the set of versions it may be written in.
+- A new binary keeps writing the previous epoch's versions until an operator runs a logged **finalize**. Until then, the previous release can still open the file (3).
+- After finalize, units are upgraded as they are written. A background rewriter does the rest (4, 4b). It is specified now and built in DB 17 (4c).
+
+*Rejected:* one version per file, where every page change would have to rewrite the whole file.
+
+*Trade-off:* every reader must keep every old version's decoder forever. Golden files enforce that.
+
+#### One checksum slot at a fixed offset
+
+*Problem:* every unit must detect corruption, and the code that checks it should be shared.
+
+*Design:* an 8-byte slot at a fixed offset (5b).
+- `crc32c/1` goes in the low half, with zeros above. A format may use `xxh3-64/1` instead, with a written reason (5c).
+- The checksum covers every other byte of the unit, computed with the slot left out (`compute`, `format.rs:172`).
+
+*Rejected:* a trailer checksum at the end of the unit, whose position depends on the unit's length.
+
+*Trade-off:* 4 unused bytes in each CRC32C slot.
+
+#### The fast path and the reference reader
+
+*Problem:* the header check runs on every page read. The approved target is no measurable cost beyond the CRC32C itself (14).
+
+*Design:* `read_fast` does one combined branch and the checksum comparison. `read_reference` is called only for a page that fails, and builds the exact error. The test `the_fast_page_read_agrees_with_the_reference` (`format.rs:733`) checks both on 20,000 random and damaged pages.
+
+*Measured:* with `crossdb-bench format` (5 runs, Windows, CPU 0), the overhead over the CRC32C of a 4 KiB page was 1.8–4.4 ns through the reference reader and 0.7–2.9 ns through the fast path; the fast path was lower in every run. It is still measurable at 4–16 KiB (decision 24, tech-debt ticket JAM-941). The runs are in `docs/proof/media/JAM-737/`.
+
+*Rejected:* one reader that builds rich errors inline. It was the slower of the two in every run.
+
+*Trade-off:* two readers to keep in step, which the differential test enforces.
+
+#### `match` and a table of decoders
+
+*Problem:* dispatch from a version to its decoder (14b).
+
+*Design:* both are available. `VersionTable` (`format.rs:476`) is a static slice of `fn` pointers; a caller may also `match` on the version. Both are benchmarked. At 4 KiB in run 3 their overheads over the CRC32C were 2.51 and 2.82 ns, and their 99% intervals overlap (`format-bench-run3-fused.md`). This benchmark does not separate them, so both are kept.
+
+#### Per-thread counters
+
+*Problem:* count reads, writes and upgrades per format version (11) at no measurable cost.
+
+*Design:* each thread owns a block of `AtomicU64` counters and is their only writer. `count` (`format.rs:667`) does a load and a store with no locked instruction. `stats` (`:701`) sums every block, including blocks of threads that have exited.
+
+*Measured:* one `count` took 1.52–1.79 ns (median) in the benchmark runs.
+
+*Rejected:* a shared `fetch_add`, which needs a locked instruction and contends between cores.
+
+#### Golden files frozen in git
+
+*Problem:* "every later version must read every released version's golden files" needs files that cannot change (6, 7).
+
+*Design:* each golden directory has a `DIGESTS` file of whole-file XXH64 lines (23), and `crossdb-policy formats --base` checks git history against it (8). A whole-file CRC32C was rejected because of the CRC residue property. The test `a_whole_file_crc32c_cannot_see_changes_to_self_checksummed_blocks` (`testing/crossdb-golden/tests/golden.rs`) shows two different files with the same whole-file CRC32C.
+
+*Rejected:* digests alone, without git. They would catch a changed file, but not a deleted directory or a changed `DIGESTS` file.
+
+### 3. Stack concepts
+
+- **`#[cold]` and `#[inline(never)]`.** `#[cold]` hints that a function is unlikely to be called. Together with `#[inline(never)]`, it keeps the error-building code out of the inlined fast path ([codegen attributes](https://doc.rust-lang.org/reference/attributes/codegen.html)).
+- **Non-short-circuit `|` on `bool`.** `a | b` evaluates both operands, unlike `a || b`. The compiler can then join the checks into a single branch ([operator expressions](https://doc.rust-lang.org/reference/expressions/operator-expr.html#arithmetic-and-logical-binary-operators)).
+- **`slice::first_chunk`.** Returns `Option<&[T; N]>`: the first `N` elements as an array reference, or `None` if the slice is shorter ([std docs](https://doc.rust-lang.org/std/primitive.slice.html#method.first_chunk)).
+- **`thread_local!` with `Arc` blocks.** Each thread's counter block is created on its first use and registered in a global list, which keeps it after the thread exits ([thread_local!](https://doc.rust-lang.org/std/macro.thread_local.html)).
+- **`git diff --name-status -z -M`.** Lists changed paths separated by NUL bytes, with a status letter. Renames are reported as `R<score>`, where `R100` means the content is identical ([git diff](https://git-scm.com/docs/git-diff)).
+- **Commit trailers.** `Key: value` lines at the end of a commit message ([git interpret-trailers](https://git-scm.com/docs/git-interpret-trailers)). `crossdb-policy` reads `Format-unchanged:` lines from `git log --format=%B <base>..HEAD`.
+
+### 4. Change it yourself
+
+#### A. Add a new version of a format
+
+1. Write the new version's section on its wiki page first (rule 14).
+2. Add a line to `formats.txt`, add an epoch to `EPOCHS` in `crates/crossdb-prims/src/format.rs`, and add the new ID to `FORMATS` if the format is new.
+3. Write the golden files into `<crate>/golden/<id>/v<N>/`, then run `cargo run -p crossdb-policy -- formats --write-digests` from `crossdb/`. It only appends lines.
+4. Add the version's check to `GOLDEN` in `testing/crossdb-golden/src/lib.rs`.
+5. Run `cargo run -p crossdb-policy -- formats --base origin/main` and `cargo test -p crossdb-golden`.
+
+#### B. Change a format's source without changing its bytes
+
+For example, rename a variable in `crates/crossdb-prims/src/varint.rs`. Add this trailer to a commit on the branch:
+
+```
+Format-unchanged: leb128/1 variable rename
+Format-unchanged: zigzag/1 variable rename
+```
+
+Without the trailers, `crossdb-policy formats --base origin/main` fails with one finding per format whose source changed.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A database's files outlive its code, so CrossDB never changes a byte format in place. A change makes a new version, and every binary must still read every old one. DB 10 turned that rule into checks a machine runs:
+- every format version is listed in a registry, with its specification page and a frozen set of golden files;
+- a test decodes every golden file on every build;
+- CI rejects a pull request that edits a committed golden file, or changes a format's code without touching its specification and golden files.
+
+Files carry a write epoch, so a new release can be rolled back until an operator finalizes the upgrade. The header check every page read will run was measured against the CRC32C it contains. From 32 KiB up it is within noise in most runs; at 4–16 KiB a gap of about 2–3 ns remains, with its own ticket.
+
+#### 10-minute version
+
+Add to the above:
+- why a whole-file CRC can't be the golden digest (the residue property);
+- how the gate tells a moved file from a changed one (`R100`);
+- why there are two page readers and how the differential test keeps them equal;
+- how the benchmark gets a 99% interval without assuming a distribution, using order statistics of paired differences;
+- why the rewriter's "undo" means pausing it rather than reversing pages.
+
+### 6. Q&A drill
+
+1. **Why not let a new binary write its newest format right away?** A rollback to the previous release would then find pages it can't read. Writing the previous epoch's versions until finalize keeps a one-release rollback safe.
+2. **What does finalize change on disk?** The file header's write epoch, and from DB 16 on a WAL record of it. Old pages stay as they are until they are written again or the rewriter reaches them.
+3. **Why XXH64 for `DIGESTS` and CRC32C in pages?** In a page, CRC32C is the default because it detects corruption and has a hardware instruction. A whole-file CRC over self-checksummed blocks depends only on the block lengths, so the golden digest uses XXH64.
+4. **How does the gate know a golden file was only moved?** `git diff -M` reports `R100` for a rename with identical content. Any other status on a golden file fails.
+5. **What stops someone from editing a `DIGESTS` file to match an edited golden file?** `DIGESTS` is itself under the frozen-file check. It may only grow at its end, and the edited golden file fails on its own.
+6. **How is the fast page reader proven correct?** It returns the same result as the reference reader on 20,000 random and damaged pages, through both checksum algorithms. On any failure it calls the reference, so errors come from one place.
+7. **Why order statistics for the benchmark interval?** They need no assumption about the distribution of timing noise, which is skewed by interrupts and frequency changes. Only independence of the rounds is assumed.
+
+### 7. Glossary
+
+- **Format ID / version:** `<id>/<version>`, for example `seq-pack/1`. It names a byte layout that never changes.
+- **Registry:** `crossdb/formats.txt`, one line per format version.
+- **Golden directory / golden file:** the frozen sample files of a format version, which every later binary must read.
+- **`DIGESTS`:** the list of a golden directory's files, each with its length and whole-file XXH64.
+- **Write epoch:** a numbered set of writable versions, one per format; each file records its own.
+- **Finalize:** the logged operator command that raises a file's write epoch to the binary's own.
+- **Upgrade-on-write:** writing a unit in the new epoch's version when it is written anyway.
+- **File prefix / page prefix:** the shared first 32 bytes of every file and first 16 bytes of every page.
+- **Checksum slot:** the 8 bytes in a prefix that hold the unit's checksum.
+- **`Format-unchanged:` trailer:** a commit-message line that declares a source change leaves a format's bytes unchanged.
+- **Residue property (CRC):** a block followed by its own CRC always leaves the CRC register in the same state.
+
+### 8. Exercises (with answers)
+
+1. **Edit a golden file.** From `crossdb/`, change the last character of the first line of `crates/crossdb-prims/golden/zigzag/v1/zigzag.txt` from `f` to `e`, then run `cargo run -q -p crossdb-policy -- formats`. What does it report?
+   *Answer:* one finding, `crates/crossdb-prims/golden/zigzag/v1/DIGESTS:2: zigzag.txt is len=9768 xxh64=<new digest>, DIGESTS says len=9768 xxh64=4588365c336b0914: a golden file was changed`. With `--base origin/main` after a commit, it also reports `a committed golden file was changed since ...` (the demo's part 3). Undo the change.
+2. **Break a decoder on purpose.** Read the test `a_broken_seq_pack_decoder_names_file_offset_and_field` in `testing/crossdb-golden/tests/golden.rs`. Why is the offset the start of the 5-bit run plus `7 * 5 / 8`?
+   *Answer:* value `j` of a `W`-bit run starts at bit `j·W` of the run, so its first byte is at `j·W / 8`. For value 7 of the 5-bit run that is byte 4 of the run, which starts after the runs of widths 0 to 4. The demo prints offset 1254.
+3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
+   *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
