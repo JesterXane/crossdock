@@ -20,11 +20,23 @@ internal sealed class MessagingTestHost : IAsyncDisposable
     private readonly TempDirectory _dir;
     private readonly bool _ownsDirectory;
 
-    private MessagingTestHost(IHost host, TempDirectory dir, bool ownsDirectory)
+    /// <summary>The host that owns this host's directory (itself when it owns it).</summary>
+    private readonly MessagingTestHost _owner;
+
+    /// <summary>The hosts started on the owner's directory with <see cref="MessagingTestHostOptions.Reuse"/> (owner only).</summary>
+    private readonly List<MessagingTestHost> _reusers = [];
+
+    private MessagingTestHost(IHost host, TempDirectory dir, bool ownsDirectory, MessagingTestHost? owner)
     {
         _host = host;
         _dir = dir;
         _ownsDirectory = ownsDirectory;
+        _owner = owner ?? this;
+        lock (_owner._reusers)
+        {
+            if (owner is not null)
+                _owner._reusers.Add(this);
+        }
     }
 
     public IServiceProvider Services => _host.Services;
@@ -63,6 +75,8 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         };
         if (dataDirectory is not null)
             settings[MessagingModule.DataDirectoryKey] = dataDirectory;
+        foreach (var (key, value) in options.Settings)
+            settings[key] = value;
         builder.Configuration.AddInMemoryCollection(settings);
         if (options.Time is not null)
             builder.Services.AddSingleton(options.Time);
@@ -85,7 +99,7 @@ internal sealed class MessagingTestHost : IAsyncDisposable
 
         var host = builder.Build();
         await host.StartAsync(); // runs the startup migration
-        return new MessagingTestHost(host, dir, options.Reuse is null && options.ContentRoot is null);
+        return new MessagingTestHost(host, dir, options.Reuse is null && options.ContentRoot is null, options.Reuse?._owner);
     }
 
     /// <summary>A DI scope, like one request. Pass an actor to allow saving changes.</summary>
@@ -110,11 +124,25 @@ internal sealed class MessagingTestHost : IAsyncDisposable
         SqliteConnection.ClearAllPools();
     }
 
+    /// <summary>
+    /// Stops the host and, when it owns its directory, deletes the directory. A host started on it with
+    /// <see cref="MessagingTestHostOptions.Reuse"/> must be stopped first: on Linux the delete would succeed under the
+    /// running host (POSIX unlink removes an open file's name at once) and its clean close would find no directory; on
+    /// Windows the delete fails on the open files and leaves the directory half deleted. Either way the test is wrong, so
+    /// it is refused here on every platform.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
-        if (_ownsDirectory)
-            _dir.Dispose();
+        if (!_ownsDirectory)
+            return;
+        lock (_reusers)
+        {
+            if (_reusers.FirstOrDefault(h => !h._stopped) is not null)
+                throw new InvalidOperationException($"The directory {_dir.Path} is still used by a host started on it with Reuse: stop or dispose that host before the host that owns the directory.");
+        }
+
+        _dir.Dispose();
     }
 }
 
@@ -138,6 +166,9 @@ internal sealed class MessagingTestHostOptions
 
     /// <summary>Changes to the services after the module is added (for example a replay probe of the kill tests).</summary>
     public Action<IServiceCollection>? Services { get; init; }
+
+    /// <summary>More configuration settings (for example MSG 9's <c>&lt;module&gt;:Outbox:*</c>).</summary>
+    public IReadOnlyDictionary<string, string?> Settings { get; init; } = new Dictionary<string, string?>();
 
     /// <summary>Start on this (disposed) host's database and data directory.</summary>
     public MessagingTestHost? Reuse { get; init; }

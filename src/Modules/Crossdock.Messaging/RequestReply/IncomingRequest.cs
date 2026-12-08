@@ -1,5 +1,6 @@
 using Crossdock.Contracts;
 using Crossdock.Contracts.Wire;
+using Crossdock.Eventing.Wire;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Groups;
 

@@ -1,0 +1,60 @@
+---
+paths:
+  - "crossdb/**"
+  - ".github/workflows/crossdb*.yml"
+  - "docs/wiki/CrossDB-*.md"
+  - "docs/wiki/*-Format.md"
+  - "**/*.tla"
+---
+
+# CrossDB
+
+CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only (no external crates), in `crossdb/`. It runs embedded in the app or as its own server. Its allowed test-only tools are in the CrossDB section of `docs/allowed-dependencies.md` (rule 12).
+
+## Layout
+
+`crossdb/` is a Cargo workspace (`crossdb/Cargo.toml`) using the standard library only. `crossdb/rust-toolchain.toml` pins the Rust version, as `global.json` pins the SDK. The crates follow a layered design; crates whose features aren't built yet are placeholders.
+
+- `crossdb/crates/crossdb-*`: engine crates. Each declares its layer in `[package.metadata.crossdb] layer` (platform < storage < transactions < catalog < query < autonomy < distribution < interfaces) and depends only on its own or lower layers.
+- `crossdb/testing/`: test crates (simulation, fuzzing, Jepsen, certification, benchmarks). They may depend on any engine layer.
+- `crossdb/tools/`: CI tools that never ship.
+  - `crossdb-policy`: the std-only, crate-layering and `unsafe` gates; the counterpart of `ModuleBoundaryTests`.
+  - `crossdb-testreport`: test results and durations for the run summary.
+- `crossdb/demos/`: demo programs for visual demos, for example `crossdb-gates-demo`.
+- CI:
+  - `.github/workflows/crossdb.yml` runs on Linux (x86_64 and aarch64) and Windows. It is called from `ci.yml` on every push and PR, and "Build and test" needs it.
+  - `.github/workflows/crossdb-nightly.yml` runs Miri.
+
+## Commands
+
+Run from `crossdb/`. Warnings are errors through `crossdb/.cargo/config.toml`. These are the checks CI runs (`crossdb.yml`). CI differs in three ways: it compiles `crossdb-policy` with `rustc` alone, so cargo can't download a crate first; it runs `crossdb-testreport` with summary and log options; and it also runs `crossdb-durability-demo`. When `crossdb/` changes, they must all pass locally before the PR (Definition of done).
+
+```
+cargo run -p crossdb-policy -- check
+cargo build --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings   # without fault injection
+cargo fmt --all --check
+cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked
+```
+
+For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
+
+## Rules
+
+13. **CrossDB correctness gates.** [process] No CrossDB feature that stores, replicates or recovers data ships unless it passes:
+    - deterministic simulation within the seed budget;
+    - the crash harness;
+    - fuzzing of every new format.
+
+    A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
+14. **Formats are forever.** [process] Every CrossDB on-disk and wire format:
+    - is specified on the wiki (a `<Name>-Format` page) before it is written;
+    - is versioned;
+    - is covered by golden files that every later version must read.
+15. **`unsafe` is justified.** [CI: `crossdb-policy`] Every Rust `unsafe` block has a `SAFETY:` comment and is covered by tests, and by Miri where possible.
+16. **Self-tuning is logged and reversible.** [process] Every automatic physical change CrossDB makes is recorded in its decision log and can be undone. Every logical change (schema, or indexes in the EF model) is a proposal a human approves, as in rule 3.
+
+## Rule 7 on CrossDB
+
+On CrossDB the engine writes the change log natively, in the same transaction, from the session's actor and correlation ID. It must produce the same rows as the EF Core interceptor; a parity test proves it.

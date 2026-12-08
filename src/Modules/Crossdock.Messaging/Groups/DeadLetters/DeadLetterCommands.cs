@@ -11,6 +11,12 @@ namespace Crossdock.Messaging.Groups.DeadLetters;
 /// action is recorded in the dead-letter audit, with the actor, before the group's state changes, so a crash between the two
 /// leaves an audit row for an action that did not happen rather than an action with no audit row.
 /// </summary>
+/// <remarks>
+/// A letter is visible to these commands only once its DEAD_LETTERED audit row exists. The broker appends a letter to the
+/// dead-letter queue first and audits it just after (the row needs the letter's offset), so the audit row is the letter's
+/// commit point: between the two (or after a crash between them, until the broker writes the row on restart) the letter is
+/// not listed or redriven, and inspecting or discarding it answers <see cref="DeadLetterErrorCode.DeadLetterPending"/>.
+/// </remarks>
 internal sealed class DeadLetterCommands(
     MessagingDbContext db, GroupCoordinator coordinator, DeadLetterQueues queues, DeadLetterAudit audit)
 {
@@ -46,7 +52,7 @@ internal sealed class DeadLetterCommands(
             return Result<IReadOnlyList<DeadLetter>, DeadLetterError>.Failure(opened.Error);
         var (_, runtime, dlq) = opened.Value;
         var view = runtime.View(dlq.SourceTopicId)!;
-        var letters = Scan(dlq, filter)
+        var letters = (await AuditedAsync(dlq, filter, cancellationToken))
             .Select(l => ToDeadLetter(l, view))
             .Where(l => command.IncludeResolved || l.Status != DeadLetterStatus.Resolved)
             .ToList();
@@ -60,9 +66,11 @@ internal sealed class DeadLetterCommands(
         if (opened.IsFailure)
             return Result<DeadLetter, DeadLetterError>.Failure(opened.Error);
         var (_, runtime, dlq) = opened.Value;
-        return Find(dlq, command.DeadLetterId) is { } letter
-            ? Result<DeadLetter, DeadLetterError>.Success(ToDeadLetter(letter, runtime.View(dlq.SourceTopicId)!))
-            : Fail<DeadLetter>(DeadLetterErrorCode.DeadLetterNotFound, $"No dead letter {command.DeadLetterId} is in {dlq.Topic.Name}.");
+        if (Find(dlq, command.DeadLetterId) is not { } letter)
+            return Fail<DeadLetter>(DeadLetterErrorCode.DeadLetterNotFound, $"No dead letter {command.DeadLetterId} is in {dlq.Topic.Name}.");
+        if (!await IsAuditedAsync(dlq, letter, cancellationToken))
+            return Pending<DeadLetter>(command.DeadLetterId);
+        return Result<DeadLetter, DeadLetterError>.Success(ToDeadLetter(letter, runtime.View(dlq.SourceTopicId)!));
     }
 
     /// <summary>
@@ -83,7 +91,7 @@ internal sealed class DeadLetterCommands(
             return Fail<Redriven>(DeadLetterErrorCode.NotSubscribed, $"Group '{command.Group}' no longer reads the source of {dlq.Topic.Name}.");
 
         var view = runtime.View(dlq.SourceTopicId)!;
-        var chosen = Scan(dlq, command.Filter).Where(l => view.StatusOf(l.DlqOffset) == DeadLetterStatus.Open).ToList();
+        var chosen = (await AuditedAsync(dlq, command.Filter, cancellationToken)).Where(l => view.StatusOf(l.DlqOffset) == DeadLetterStatus.Open).ToList();
         if (chosen.Count == 0)
             return Fail<Redriven>(DeadLetterErrorCode.NothingToRedrive, $"No open dead letter in {dlq.Topic.Name} matches the filter.");
 
@@ -122,6 +130,8 @@ internal sealed class DeadLetterCommands(
         var (groupId, runtime, dlq) = opened.Value;
         if (Find(dlq, command.DeadLetterId) is not { } letter)
             return Fail<Discarded>(DeadLetterErrorCode.DeadLetterNotFound, $"No dead letter {command.DeadLetterId} is in {dlq.Topic.Name}.");
+        if (!await IsAuditedAsync(dlq, letter, cancellationToken))
+            return Pending<Discarded>(command.DeadLetterId);
         var view = runtime.View(dlq.SourceTopicId)!;
         if (view.ParkedOn.Contains(letter.Headers.Id))
             return Fail<Discarded>(DeadLetterErrorCode.KeyParked, "A key is parked on this dead letter: release the key or redrive the letter.");
@@ -191,6 +201,33 @@ internal sealed class DeadLetterCommands(
                 yield return letter;
         }
     }
+
+    /// <summary>
+    /// The letters that match and have their DEAD_LETTERED audit row, in DLQ order. One indexed range read of the audit rows
+    /// of the DLQ partition from the first match on (the unique index on partition and offset).
+    /// </summary>
+    private async Task<List<DecodedDeadLetter>> AuditedAsync(DlqHandle dlq, DeadLetterFilter filter, CancellationToken cancellationToken)
+    {
+        var letters = Scan(dlq, filter).ToList();
+        if (letters.Count == 0)
+            return letters;
+        var (partition, from) = (dlq.PartitionId, letters[0].DlqOffset);
+        var audited = (await db.DeadLetterRecords.AsNoTracking()
+                .Where(r => r.DlqPartitionId == partition && r.DlqOffset >= from)
+                .Select(r => r.DlqOffset)
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+        return letters.Where(l => audited.Contains(l.DlqOffset)).ToList();
+    }
+
+    private Task<bool> IsAuditedAsync(DlqHandle dlq, DecodedDeadLetter letter, CancellationToken cancellationToken)
+    {
+        var (partition, offset) = (dlq.PartitionId, letter.DlqOffset);
+        return db.DeadLetterRecords.AsNoTracking().AnyAsync(r => r.DlqPartitionId == partition && r.DlqOffset == offset, cancellationToken);
+    }
+
+    private static Result<T, DeadLetterError> Pending<T>(Guid deadLetterId) where T : notnull =>
+        Fail<T>(DeadLetterErrorCode.DeadLetterPending, $"Dead letter {deadLetterId} is being written to its dead-letter queue; try again in a moment.");
 
     private static DecodedDeadLetter? Find(DlqHandle dlq, Guid id) =>
         DeadLetterQueues.FindById(dlq, id, 0) is { } offset && DeadLetterQueues.ReadAt(dlq.Log, offset) is { } record ? DeadLetterFormat.Decode(record) : null;

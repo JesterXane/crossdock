@@ -277,7 +277,7 @@ internal enum ExchangeErrorCode
     /// <summary>The message (with its routing key and manifest) does not fit a segment of the exchange log, or its pointer a queue's.</summary>
     RecordTooLarge,
 
-    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>; MSG 8: <c>__rpc.</c>).</summary>
+    /// <summary>MSG 7: a header uses a prefix only the broker may set (<c>__ttl.</c>, <c>__lane</c>, <c>__delay.</c>; MSG 8: <c>__rpc.</c>; MSG 9: <c>__event.</c>).</summary>
     ReservedHeader,
 
     /// <summary>MSG 7: a time to live is not a positive whole number of milliseconds.</summary>

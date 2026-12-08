@@ -102,6 +102,47 @@ public class TimelineTests
     }
 
     [Fact]
+    public void A_replacement_also_matches_text_split_across_chunks_or_by_a_pseudoconsole_line_wrap()
+    {
+        // When the screen scrolls, Windows' pseudoconsole breaks a line that fills the row: it ends the row, moves the
+        // cursor back to the row's last column and prints that column's character again (here "U"), then goes on.
+        // The output also arrives in chunks that can split the text anywhere.
+        const string home = @"C:\Users\Jane Doe";
+        OutputEvent[] events =
+        [
+            new(0, "0123456789012345678 in C:\\U"),
+            new(10, "\r\n\e[1;30HUsers\\Ja"),
+            new(20, "ne Doe\\src\\a.cs\r\n"),
+            new(30, "at C:\\Users\\Jane Doe\\b.cs"),
+        ];
+
+        var replaced = OutputReplacements.Apply(events, [(home, "~")], 30);
+
+        Assert.Equal([0L, 10, 20, 30], replaced.Select(e => e.TimeMs));
+        var text = string.Concat(replaced.Select(e => e.Text));
+        Assert.DoesNotContain("Jane", text, StringComparison.Ordinal);
+        var screen = TerminalRecording.FromEvents("t", 30, 4, replaced).LastScreen.PlainText;
+        Assert.Equal("0123456789012345678 in ~\\src\\a\n.cs\nat ~\\b.cs\n", screen);
+    }
+
+    [Fact]
+    public void After_a_replacement_the_pseudoconsole_line_wraps_leave_no_stray_characters()
+    {
+        // "C:\Users\Jane Doe\abcdef" as the pseudoconsole writes it on a 10-column screen that scrolls: each full row
+        // ends with a break that reprints its last character (in color, for the second one).
+        OutputEvent[] events =
+        [
+            new(0, "C:\\Users\\J\r\n\e[1;10HJane Doe\\a\e[32mb"),
+            new(10, "\r\n\e[2;10H\e[32mbcdef\e[m"),
+        ];
+
+        var replaced = OutputReplacements.Apply(events, [(@"C:\Users\Jane Doe", "~")], 10);
+
+        Assert.Equal(["~\\a\e[32mb\e[32m", "cdef\e[m"], replaced.Select(e => e.Text));
+        Assert.Equal("~\\abcdef\n\n", TerminalRecording.FromEvents("t", 10, 3, replaced).LastScreen.PlainText);
+    }
+
+    [Fact]
     public void The_color_environment_asks_programs_to_keep_colors_and_drops_no_color()
     {
         var environment = new Dictionary<string, string> { ["NO_COLOR"] = "1" };

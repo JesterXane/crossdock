@@ -1,8 +1,8 @@
 # Data Model
 
-_Last updated: 2026-12-07, after JAM-163 (MSG 8)._
+_Last updated: 2026-12-07, after JAM-164 (MSG 9)._
 
-This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRequestReply`). Both are SQLite, accessed through EF Core.
+This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRequestReply`). Both are SQLite, accessed through EF Core. Since MSG 9 a module can also opt in to the transactional outbox and inbox tables of the shared `Crossdock.Eventing` project, under its own prefix; no production module has done so yet (see [Transactional outbox and inbox](#transactional-outbox-and-inbox-opt-in-per-module)).
 
 ## Rules every table follows
 
@@ -11,7 +11,7 @@ From rule 5 in `CLAUDE.md`, checked automatically:
 - **BCNF at least.** Every determinant is a candidate key. Each table declares its functional dependencies in the EF model (`HasFunctionalDependency`), and `NormalizationTests` fails if a determinant is not the primary key or a unique index, or if a non-key column is not covered by a dependency from a candidate key.
 - **1NF structure.** Every table has a primary key. No JSON columns, no primitive collections, no delimited lists.
 - **No nullable columns** without a written reason (`IsNullableBecause`). The PIM tables have none: optional facts live in their own subtype tables.
-- **Copied columns** carry a written reason too (`IsCopiedBecause`, since MSG 8): a column that repeats a fact of another table says which one and why, and application code keeps the copy equal (the only one today is in `messaging_unstored_late_replies`, below). It is not checked automatically beyond the reason being present in the model; the module's own tests check the copy rule.
+- **Copied columns** carry a written reason too (`IsCopiedBecause`, since MSG 8): a column that repeats a fact of another table says which one and why, and application code keeps the copy equal (in `messaging_unstored_late_replies`, below, and since MSG 9 the `AggregateId` column of each outbox event table, which carries the same reason annotation). It is not checked automatically beyond the reason being present in the model; the module's own tests check the copy rule.
 - **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API and the Messaging topic registry issue and fails on a table scan.
 - **No database code** (rule 6): no triggers, views, stored procedures or user-defined functions. Check constraints are allowed.
 - **Change log** (rule 7): every insert, update and delete is logged in the module's change-log tables, in the same transaction.
@@ -496,7 +496,7 @@ erDiagram
 | `messaging_dead_letter_action_codes` | `Code` | Code → Name | BCNF. Seeded: DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED, and SUPERSEDED (JAM-161: a rewind delivered the letter's source message again). |
 | `messaging_dead_letter_reason_codes` | `Code` | Code → Name | BCNF. Seeded: NACK, VISIBILITY_TIMEOUT. |
 | `messaging_dead_letter_actions` | `Id` (UUIDv7) | Id → GroupId, TopicId, ActionCode, Actor, At | BCNF. One row per action, its supertype. TopicId is the source topic (no FK: audit rows outlive a deleted topic). Indexed on (GroupId, TopicId), TopicId and ActionCode. Deleted only with the group, through EF. |
-| `messaging_dead_letter_records` | `ActionId` (FK to its DEAD_LETTERED action, cascade); unique `DeadLetterId`; unique (`DlqPartitionId`, `DlqOffset`) | ActionId → DeadLetterId, SourcePartitionId, SourceOffset, DlqPartitionId, DlqOffset, ReasonCode, Attempts, DeadLetteredAt; DeadLetterId → ActionId; (DlqPartitionId, DlqOffset) → ActionId | BCNF: all three determinants are candidate keys. Subtype of a DEAD_LETTERED action: the letter. Checks: offsets at least 0, Attempts at least 1. Written idempotently (the letter's id is unique), so recovery after a crash never records a letter twice. |
+| `messaging_dead_letter_records` | `ActionId` (FK to its DEAD_LETTERED action, cascade); unique `DeadLetterId`; unique (`DlqPartitionId`, `DlqOffset`) | ActionId → DeadLetterId, SourcePartitionId, SourceOffset, DlqPartitionId, DlqOffset, ReasonCode, Attempts, DeadLetteredAt; DeadLetterId → ActionId; (DlqPartitionId, DlqOffset) → ActionId | BCNF: all three determinants are candidate keys. Subtype of a DEAD_LETTERED action: the letter. Checks: offsets at least 0, Attempts at least 1. Written idempotently (the letter's id is unique), so recovery after a crash never records a letter twice. The row is the letter's commit point: the letter is appended to the DLQ first and this row is written just after, and the dead-letter commands list, redrive, inspect and discard only a letter that has its row, found by (DlqPartitionId, DlqOffset) (`Groups/DeadLetters/DeadLetterCommands.cs:14-19, 209-227`). |
 | `messaging_dead_letter_reason_details` | `ActionId` (FK to the letter, cascade) | ActionId → Detail | BCNF. Optional fact in its own subtype table: a nack's reason (at most 4,096 UTF-8 bytes). No row when the nack gave none or the lease expired. |
 | `messaging_dead_letter_keys` | `ActionId` (FK to the letter, cascade) | ActionId → Key | BCNF. Optional fact: the record key. No row for a keyless record. |
 | `messaging_dead_letter_redrive_origins` | `ActionId` (FK to the letter, cascade); FK RedriveActionId (restrict, indexed) | ActionId → RedriveActionId | BCNF. Optional fact: a letter written again because a redrive of it failed again names that REDRIVEN action. |
@@ -768,3 +768,93 @@ erDiagram
 **4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF. No table has a nullable column: each optional fact (a stored late reply's responder and its inbox position, and an unstored one's natural key) is a subtype table.
 
 **Query paths.** Every foreign key, business key (the instance id, the inbox position, an unstored late reply's key, the group position of a skip) and declared query path has an index. Sending (which creates the inbox), a timeout, a cancel, a skip, late replies (TIMED_OUT and CANCELLED), detaching (which deletes the inbox), a reply to a deleted inbox recorded twice (the unstored key lookup and the copy check), and after a restart the reconciliation of the cancel log, an attach, replies to a kept inbox and its expiry are checked by the module's query-plan test (`QueryPlanTests.Every_request_reply_inbox_cancel_and_audit_query_searches_an_index_and_never_scans_a_table`). Loading every inbox at startup reads the whole table once, like the module's other startup loads; that one statement is not part of the check.
+
+## Transactional outbox and inbox (opt-in per module)
+
+MSG 9 (JAM-164). These tables are defined in the shared project `src/Crossdock.Eventing` (`EventingModel.cs`) and live in the database of the module that uses them, with that module's table prefix (written `{p}` below). A producing module calls `ApplyOutbox(prefix)` and `OutboxEvent<TEvent>()` per event type in its `OnModelCreating`, plus `OutboxEventDraining<TOld>()` for an older version whose rows are still waiting; a consuming module calls `ApplyInbox(prefix)`. No production module does yet, so no committed migration creates them; today they exist only in the test modules' databases (prefixes `tprod_` and `tcons_`, created with `EnsureCreated`, `tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:72-150`) and the demo's (`orders_` and `warehouse_`). Every change to them goes through the module's change log (rule 7), with the actors `system:outbox:<module>` and `system:event-handler:<module>.<handler>`.
+
+```mermaid
+erDiagram
+    p_outbox_aggregate_sequences ||--o{ p_outbox_messages : "sequences"
+    p_outbox_messages ||--|| p_outbox_event_NAME : "fields of"
+    p_outbox_event_NAME ||--o| p_outbox_event_NAME_FIELD : "nullable field"
+    p_outbox_event_NAME ||--o{ p_outbox_event_NAME_LIST : "list field"
+    p_inbox_handlers ||--o{ p_inbox_messages : "handled"
+    p_inbox_messages ||--o{ p_inbox_message_positions : "delivered from"
+
+    p_outbox_aggregate_sequences {
+        TEXT AggregateId PK "UUIDv7"
+        TEXT AggregateType "max 128"
+        INTEGER LastSequence "concurrency token"
+    }
+    p_outbox_messages {
+        TEXT Id PK "UUIDv7, the message id"
+        TEXT AggregateId FK "unique with AggregateSequence"
+        INTEGER AggregateSequence
+        TEXT EventName "max 128"
+        INTEGER EventVersion
+        TEXT OccurredAt
+        TEXT CorrelationId
+    }
+    p_outbox_event_NAME {
+        TEXT OutboxMessageId PK, FK
+        TEXT AggregateId "copy"
+        any FIELD "one column per scalar field"
+    }
+    p_outbox_event_NAME_FIELD {
+        TEXT OutboxMessageId PK, FK
+        any Value
+    }
+    p_outbox_event_NAME_LIST {
+        TEXT OutboxMessageId PK, FK
+        INTEGER Position PK
+        any FIELD
+    }
+    p_inbox_handlers {
+        TEXT Id PK "UUIDv7"
+        TEXT Name "unique, max 128"
+    }
+    p_inbox_messages {
+        TEXT HandlerId PK, FK
+        TEXT MessageId PK
+        TEXT HandledAt
+    }
+    p_inbox_message_positions {
+        TEXT HandlerId PK, FK
+        TEXT QueuePartitionId PK
+        INTEGER QueueOffset PK
+        TEXT MessageId FK
+    }
+```
+
+(Mermaid names cannot contain `{` or `<`; `p_` stands for the module's prefix, `NAME` for an event's table name with its version (for example `test_order_placed_v1`) and `FIELD` and `LIST` for its field tables.)
+
+**Event tables.** Each version of an event type mapped with `OutboxEvent<TEvent>()` or `OutboxEventDraining<TEvent>()` gets its own tables, built by convention from its `[WireField]`s (`src/Crossdock.Eventing/Outbox/EventLayout.cs:58-73`) and mapped as EF Core property-bag entities (`EventingModel.cs:152-200`). A model maps one current version per wire name; older versions are mapped only to drain, and the outbox writer refuses them (`EventingModel.cs:203-217`; `Outbox/OutboxWriter.cs:32-33`).
+
+- `{p}outbox_event_<wire name>_v<version>`, with '.' and '-' turned into '_' (for example `tprod_outbox_event_test_shipment_planned_v1`, `EventLayout.cs:127-128`), keyed by `OutboxMessageId` (FK to `{p}outbox_messages`, cascade): one column per scalar field, and a nested record's fields inline as `<Field>_<Sub>`;
+- a subtype table `<event table>_<field>` per nullable field, keyed like its parent, with a row only when the field has a value; a scalar's value is in the column `Value`;
+- a child table `<event table>_<field>` per list field, keyed by the parent's key plus `Position` (`Position2` for a list inside a list); each child table's FK to its parent cascades.
+
+Every column is required (no nullable column). Decimals are stored as invariant text so their scale survives (`EventingModel.cs:33-35`). Doubles are stored as their IEEE 754 bit pattern in a 64-bit integer, so NaN and -0.0 survive (`EventingModel.cs:37-43`). `tests/Crossdock.Messaging.Tests/Events/OutboxMappingTests.cs:18-39` lists the seven tables of an event with every kind of field.
+
+| Table | Key | FDs | Normal form and why |
+| -- | -- | -- | -- |
+| `{p}outbox_aggregate_sequences` | `AggregateId` (UUIDv7) | AggregateId → AggregateType, LastSequence | BCNF. One row per aggregate that has raised an event: the last sequence number given to its events. Published outbox rows are deleted, so the next number cannot come from `{p}outbox_messages`. `LastSequence` is a concurrency token: two transactions that take the same number cannot both commit. `AggregateType` is stored here only: in `{p}outbox_messages` the aggregate id is not a key, so AggregateId → AggregateType there would break BCNF. |
+| `{p}outbox_messages` | `Id` (UUIDv7, the message id every republish carries); unique (`AggregateId`, `AggregateSequence`) (business key); FK AggregateId to `{p}outbox_aggregate_sequences` (restrict) | Id → AggregateId, AggregateSequence, EventName, EventVersion, OccurredAt, CorrelationId; (AggregateId, AggregateSequence) → Id | BCNF: both determinants are candidate keys. One row per committed event not yet published; deleted, with its event rows, once the broker has it. |
+| `{p}outbox_event_<name>_v<N>` | `OutboxMessageId` (FK to `{p}outbox_messages`, cascade) | OutboxMessageId → every field column | BCNF. The event's scalar and nested fields. Its `AggregateId` column repeats `{p}outbox_messages.AggregateId` for the same message, so that the event's row holds every field of the event. It carries a written copy reason (`EventingModel.cs:176-178`), and the outbox writer writes both from the same event (`Outbox/OutboxWriter.cs:61, 69-73`). |
+| `{p}outbox_event_<name>_v<N>_<field>` (nullable field) | the parent's key (FK to the parent, cascade) | parent key → Value (or the nested record's columns) | BCNF. Subtype table: a row only when the field has a value, so no nullable column. |
+| `{p}outbox_event_<name>_v<N>_<field>` (list field) | the parent's key plus `Position` (FK to the parent, cascade) | (parent key, Position) → the element's columns | BCNF. One row per list element, in order. |
+| `{p}inbox_handlers` | `Id` (UUIDv7); unique `Name` (business key, `<module>.<handler>`) | Id → Name; Name → Id | BCNF: both determinants are candidate keys. One row per handler, created when its runner starts (`Inbox/InboxHandlerRunner.cs:356-379`). |
+| `{p}inbox_messages` | (`HandlerId`, `MessageId`); FK HandlerId to `{p}inbox_handlers` (restrict); index (`HandlerId`, `HandledAt`) | (HandlerId, MessageId) → HandledAt | BCNF. One row per event a handler has handled, written in the same transaction as the handler's effect; a delivery whose key is already here is skipped. A row is deleted once it has no position left and was handled longer ago than the prune grace (`<Module>:Inbox:PruneGrace`, by default the handler queue's time retention; never for a queue that deletes nothing by age). MessageId has no FK: the event's outbox row is in another module's database and is deleted after publishing. |
+| `{p}inbox_message_positions` | (`HandlerId`, `QueuePartitionId`, `QueueOffset`); FK (`HandlerId`, `MessageId`) to `{p}inbox_messages` (restrict, indexed) | (HandlerId, QueuePartitionId, QueueOffset) → MessageId | BCNF. One row per queue position a copy of a handled message was delivered from: the handler's queue, or its dead-letter queue for a redrive. A message can have several (a republish after a crash, a split, a redrive). Each copy's position is written when it is handled or skipped as a duplicate, in the same transaction, before the ack. A position holds one record, so it names one message. The handler is part of the key because the inbox does not assume a partition id is unique across handlers (`EventingModel.cs:103-115`). Rows below their partition's retained log start are pruned. |
+
+**4NF and 5NF.** No table has a multi-valued dependency or a join dependency not implied by its keys, so all are in 5NF: each list field is its own child table, never two independent lists in one. No table has a nullable column: every optional field is a subtype table (`tests/Crossdock.Messaging.Tests/Events/OutboxRulesTests.cs:46-47` checks that no outbox property is nullable).
+
+**Query paths.** Every foreign key, business key and declared query path has an index:
+
+- the dispatcher pages the outbox by its primary key, then reads one aggregate's waiting events through the unique (AggregateId, AggregateSequence) index (query path `dispatch-aggregate`), and each event's rows by their primary keys;
+- the handler runner looks up (HandlerId, MessageId) by the primary key of `{p}inbox_messages` (query path `handled`) and a copy's position by the primary key of `{p}inbox_message_positions`;
+- the pruner deletes positions through that primary key's prefix (HandlerId, QueuePartitionId) (query path `prune`), and finds the messages to forget through the index (HandlerId, HandledAt) (query path `forget`), checking each for a position left through the index (HandlerId, MessageId) (query path `positions-of-message`, which also serves the foreign key);
+- the FKs of the event tables are the leading columns of their primary keys.
+
+`OutboxRulesTests.The_outbox_event_and_inbox_tables_follow_every_normalization_rule` (line 29) runs the normalization rules on the test modules' models, and `OutboxRulesTests.Every_outbox_dispatch_handler_inbox_and_prune_query_searches_an_index_and_never_scans_a_table` (line 51) runs `EXPLAIN QUERY PLAN` on every statement of a dispatch, a handling, a duplicate skip and a prune (both passes: with the default grace of 7 days the forget query runs too), and fails on a table scan.

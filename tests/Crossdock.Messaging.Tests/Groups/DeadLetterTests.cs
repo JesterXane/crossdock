@@ -113,6 +113,27 @@ public sealed class DeadLetterTests : IAsyncLifetime
         Assert.Empty(await _host.LettersAsync("pickers", "orders"));
     }
 
+    [Fact]
+    public async Task A_nack_that_is_not_retryable_dead_letters_at_once_as_a_nack_failure_and_a_retryable_one_does_not()
+    {
+        await _host.CreateTopicAsync("orders", 1);
+        await _host.CreateGroupAsync("pickers", topics: ["orders"]);
+        await _host.PublishAsync("orders", [Message(0, 0), Message(1, 0)]);
+        var member = await _host.JoinAsync("pickers");
+        var first = member.PollOk();
+        Assert.Equal(2, first.Count);
+
+        Assert.True((await member.NackAsync(first.Single(d => IsKey(d, 0)), TimeSpan.Zero, "cannot be decoded", retryable: false)).IsSuccess);
+        Assert.True((await member.NackAsync(first.Single(d => IsKey(d, 1)), TimeSpan.Zero, "try again")).IsSuccess);
+
+        var letter = Assert.Single(await _host.LettersAsync("pickers", "orders"));
+        Assert.Equal((FailureKind.Nack, 1, "cannot be decoded"), (letter.Reason, letter.Attempts, letter.Detail));
+        Assert.Equal(Key(0), Encoding.UTF8.GetString(letter.Original.Key!));
+        var retried = Assert.Single(member.PollOk()); // key 1 comes back for its second attempt; key 0 never does
+        Assert.True(IsKey(retried, 1));
+        Assert.Equal(2, retried.Attempt);
+    }
+
     // ---- The dead-letter queue ----
 
     [Fact]

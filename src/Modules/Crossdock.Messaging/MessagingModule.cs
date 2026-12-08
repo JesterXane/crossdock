@@ -3,6 +3,7 @@ using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Autoscaling;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data;
+using Crossdock.Messaging.Events;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Groups.DeadLetters;
@@ -55,7 +56,8 @@ public static class MessagingModule
     /// storage location, the startup migration, the exchange startup recovery, consumer groups (commands, the coordinator, the
     /// <c>__consumer_offsets</c> store and the lag signal), replay and shadows (MSG 6: rewinds, result sinks, shadow commands and
     /// promotion), delayed and scheduled delivery (MSG 7: the delay log, its release and the scheduling commands), request/reply
-    /// (MSG 8: the requester (a Contracts <c>IRequester</c>), reply inboxes, the cancel log and the responders' deliveries), and hosted services: the log cleaner (with consumed retention
+    /// (MSG 8: the requester (a Contracts <c>IRequester</c>), reply inboxes, the cancel log and the responders' deliveries), the
+    /// event bus (MSG 9: the Contracts <c>IEventPublisher</c> and <c>IEventSubscriber</c> behind the modules' outboxes and inboxes), and hosted services: the log cleaner (with consumed retention
     /// for queues and the exchange logs' retention hold), the partition auto-scaler and the group coordinator's maintenance.
     /// </summary>
     public static IServiceCollection AddMessagingModule(this IServiceCollection services, IConfiguration configuration)
@@ -128,6 +130,9 @@ public static class MessagingModule
         services.AddSingleton<RequestReplyBroker>();
         services.AddScoped<Crossdock.Contracts.Messaging.IRequester, Requester>();
         services.AddScoped<RequestDeliveries>();
+        services.AddSingleton<EventBus>();
+        services.AddSingleton<Crossdock.Contracts.Messaging.IEventPublisher>(sp => sp.GetRequiredService<EventBus>());
+        services.AddSingleton<Crossdock.Contracts.Messaging.IEventSubscriber>(sp => sp.GetRequiredService<EventBus>());
 
         // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();

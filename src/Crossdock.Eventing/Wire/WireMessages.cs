@@ -4,15 +4,16 @@ using Crossdock.Contracts;
 using Crossdock.Contracts.Wire;
 using Crossdock.Infrastructure.Wire;
 
-namespace Crossdock.Messaging.RequestReply;
+namespace Crossdock.Eventing.Wire;
 
 /// <summary>
 /// MSG 8: the codec for Contracts types. It reads a type's declarations (<see cref="IWireMessage"/> and
 /// <see cref="WireFieldAttribute"/>, in Contracts) and hands them to the codec in Crossdock.Infrastructure.Wire, which knows
-/// no Contracts type (Infrastructure references no project). Layouts are built once per type and cached; older versions are
+/// no Contracts type (Infrastructure references no project). It lives in Eventing (MSG 9) so that request/reply (Messaging)
+/// and the outbox and inbox share one registry of layouts and upgrades. Layouts are built once per type and cached; older versions are
 /// read through upgrades registered with <see cref="RegisterUpgrade{TOld, TNew}"/>.
 /// </summary>
-internal static class WireMessages
+public static class WireMessages
 {
     private static readonly WireRegistry Registry = new();
     private static readonly ConcurrentDictionary<Type, IReadOnlyList<(PropertyInfo Property, int Ordinal)>> Fields = new();
@@ -45,7 +46,7 @@ internal static class WireMessages
     }
 
     /// <summary>The wire fields of a type: its public properties marked with <see cref="WireFieldAttribute"/>.</summary>
-    internal static IReadOnlyList<(PropertyInfo Property, int Ordinal)> FieldsOf(Type type) =>
+    public static IReadOnlyList<(PropertyInfo Property, int Ordinal)> FieldsOf(Type type) =>
         Fields.GetOrAdd(type, t => [.. t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Select(p => (Property: p, Attribute: p.GetCustomAttribute<WireFieldAttribute>()))
             .Where(p => p.Attribute is not null)

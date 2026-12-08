@@ -369,10 +369,11 @@ internal sealed partial class GroupRuntime
     /// Gives a delivery back as a failed attempt, saved before this returns. It is delivered again, before its key's later
     /// messages, after <paramref name="delay"/> when one is given, or else after the subscription's backoff. At the policy's
     /// most attempts it is given up on: it is in the dead-letter queue, with <paramref name="reason"/>, when this returns, and
-    /// its key is parked.
+    /// its key is parked. MSG 9: when <paramref name="retryable"/> is false it is given up on now, whatever its attempt (a
+    /// message that can never succeed, such as one that cannot be decoded), recorded as a Nack failure.
     /// </summary>
     public async Task<Result<GroupDelivery, ConsumerError>> NackAsync(
-        string memberId, GroupDelivery delivery, TimeSpan? delay, string? reason = null, CancellationToken cancellationToken = default)
+        string memberId, GroupDelivery delivery, TimeSpan? delay, string? reason = null, CancellationToken cancellationToken = default, bool retryable = true)
     {
         if (delay < TimeSpan.Zero)
             return Result<GroupDelivery, ConsumerError>.Failure(new ConsumerError(ConsumerErrorCode.InvalidDuration, "A nack delay cannot be negative."));
@@ -387,7 +388,7 @@ internal sealed partial class GroupRuntime
             if (Leased(member, delivery) is not { } leased)
                 return Stale<GroupDelivery>(delivery);
             var (partition, flight) = leased;
-            gaveUp = Fail(partition, flight, FailureKind.Nack, reason, delay is { } d ? (long)d.TotalMilliseconds : null, now);
+            gaveUp = Fail(partition, flight, FailureKind.Nack, reason, delay is { } d ? (long)d.TotalMilliseconds : null, now, giveUpNow: !retryable);
             CheckHandoff(partition, now);
             write = Snapshot(partition);
         }
@@ -920,13 +921,13 @@ internal sealed partial class GroupRuntime
     /// attempts, the message goes back to the head of its key's queue and waits <paramref name="delayMs"/> (a nack's own
     /// delay) or a random time up to the backoff; at the most attempts it is given up on. Returns true when it was.
     /// </summary>
-    private bool Fail(PartitionState partition, InFlight flight, FailureKind kind, string? detail, long? delayMs, long now)
+    private bool Fail(PartitionState partition, InFlight flight, FailureKind kind, string? detail, long? delayMs, long now, bool giveUpNow = false)
     {
         Interlocked.Increment(ref _failedAttempts);
         var failed = flight.Attempt;
         var policy = partition.Topic.Retry;
         partition.Dirty = true;
-        if (failed >= policy.MaxAttempts)
+        if (failed >= policy.MaxAttempts || giveUpNow)
         {
             GiveUp(partition, flight, new StoredCause(kind, failed, now, Truncate(detail)));
             return true;

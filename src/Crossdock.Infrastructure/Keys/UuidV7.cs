@@ -10,6 +10,13 @@ public static class UuidV7
 {
     public static Guid New() => Guid.CreateVersion7();
 
+    /// <summary>A UUIDv7 whose timestamp is <paramref name="time"/>'s now, so a simulated clock decides it like every other time.</summary>
+    public static Guid New(TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        return Guid.CreateVersion7(time.GetUtcNow());
+    }
+
     public static bool IsVersion7(Guid value) => value.Version == 7;
 
     /// <summary>
