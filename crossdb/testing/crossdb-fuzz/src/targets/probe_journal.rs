@@ -127,10 +127,22 @@ fn run(d: &[u8]) {
     );
 
     // Recovering the recovered file changes nothing.
+    let recovered = file.bytes().clone();
     let (mut journal, again) = Journal::recover(file).expect("a recovered journal recovers");
     assert_eq!(again.records, first.records);
     assert_eq!(again.truncated_bytes, 0);
 
+    if journal.generation() == u64::MAX {
+        // No next generation: append refuses and writes nothing (CrossDB-Probe-Journal-Format, Append).
+        let error = journal.append(&[payload(committed)]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            *journal.into_inner().bytes(),
+            recovered,
+            "a refused append writes nothing"
+        );
+        return;
+    }
     journal
         .append(&[payload(committed)])
         .expect("memory never fails");

@@ -270,7 +270,16 @@ impl<F: FileIo> Journal<F> {
     /// Appends `payloads` and makes them durable. When this returns `Ok`, every record is acknowledged: recovery will
     /// return it. On `Err`, none is acknowledged; recovery returns either all or none of this batch, never a torn
     /// record.
+    ///
+    /// A journal whose generation is `u64::MAX` (only a damaged or crafted marker claims it) has no next generation:
+    /// `append` returns `InvalidData` and writes nothing.
     pub fn append(&mut self, payloads: &[Payload]) -> io::Result<u64> {
+        let Some(generation) = self.generation.checked_add(1) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "generation exhausted",
+            ));
+        };
         let mut at = RECORDS_START + self.committed * RECORD_SIZE;
         for (i, payload) in payloads.iter().enumerate() {
             self.file
@@ -278,7 +287,6 @@ impl<F: FileIo> Journal<F> {
             at += RECORD_SIZE;
         }
         self.file.sync_data()?;
-        let generation = self.generation + 1;
         let committed = self.committed + payloads.len() as u64;
         self.file.write_all_at(
             &encode_marker(generation, committed),
