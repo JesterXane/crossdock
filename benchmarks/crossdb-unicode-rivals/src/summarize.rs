@@ -4,7 +4,7 @@
 //! faster of our two CodePointTrie variants) and whether it meets rule 18's decision rule: at least 10% faster and
 //! non-overlapping 99% intervals.
 //!
-//! With `--chart <file>`, it also writes the input of TermRecord's `chart` command: million lookups per second
+//! With `--chart <file>`, it also writes the input of TermRecord's `chart csv` command: million lookups per second
 //! (code points times properties, over the time per pass) with their 99% intervals, for the combined lookup on the
 //! mixed corpus in both modes and on the ASCII-heavy and uniform corpora over UTF-8.
 //!

@@ -4,7 +4,7 @@ using Crossdock.TermRecord.Rendering;
 
 namespace Crossdock.TermRecord.Tests;
 
-/// <summary>The <c>chart</c> command's bar chart (JAM-942): CSV parsing, colors by group, axis steps and both outputs.</summary>
+/// <summary>The <c>chart csv</c> command's bar chart (JAM-942): CSV parsing, colors by group, axis steps and both outputs.</summary>
 public class BarChartTests
 {
     private static readonly XNamespace Svg = "http://www.w3.org/2000/svg";
@@ -103,15 +103,21 @@ public class BarChartTests
             var error = new StringWriter();
 
             var code = await Cli.RunAsync(
-                ["chart", "--out", outPath, "--csv", csv, "--unit", "u", "--group", "candidate", "--group", "rival", "--group", "proven", "--neutral", "limit"],
+                ["chart", "csv", "--out", outPath, "--csv", csv, "--unit", "u", "--group", "candidate", "--group", "rival", "--group", "proven", "--neutral", "limit"],
                 output, error);
 
             Assert.Equal(0, code);
             Assert.True(File.Exists(outPath + ".svg"));
             Assert.True(File.Exists(outPath + ".png"));
-            Assert.Equal(2, await Cli.RunAsync(["chart", "--out", outPath, "--csv", csv], output, error));
+            Assert.Equal(2, await Cli.RunAsync(["chart", "csv", "--out", outPath, "--csv", csv], output, error));
             Assert.Contains("--unit", error.ToString());
-            Assert.Equal(2, await Cli.RunAsync(["chart", "--bogus"], output, error));
+            Assert.Equal(2, await Cli.RunAsync(["chart", "csv", "--bogus"], output, error));
+
+            var usage = new StringWriter();
+            Assert.Equal(2, await Cli.RunAsync(["chart"], output, usage));
+            Assert.Contains("chart history", usage.ToString());
+            Assert.Contains("chart bars", usage.ToString());
+            Assert.Contains("chart csv", usage.ToString());
         }
         finally
         {

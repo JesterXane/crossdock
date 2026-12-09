@@ -14,10 +14,16 @@ using Crossdock.TermRecord;
 //       allowed); --markdown is a benchmark report in GitHub Markdown (BenchmarkDotNet's *-report-github.md, or the
 //       append latency report), drawn with its tables aligned.
 //
-//   chart --out <path> --csv <file> --unit <text> [--title <text>] --group <name> [...] [--neutral <name> ...]
+//   chart history --results <tree> --class <machine class> --bench <suite/name> --out <path> [--last 30]
+//   chart bars --run <run file> [--suite <name>] --out <path>
+//       CrossDB benchmark charts from the result format (DB 9, JAM-736): one benchmark's history on one machine class
+//       (a checkout of the bench-results branch), or one run's benchmarks against their hardware limits. Writes
+//       <path>.svg and <path>.png.
+//
+//   chart csv --out <path> --csv <file> --unit <text> [--title <text>] --group <name> [...] [--neutral <name> ...]
 //       Draws a horizontal bar chart with confidence-interval whiskers (CSV header: panel,label,group,value,low,high)
 //       as <path>.svg and <path>.png. Each --group takes the next categorical color, in the order given (at most 3);
-//       each --neutral group is drawn in gray.
+//       each --neutral group is drawn in gray (JAM-942).
 return await Cli.RunAsync(args, Console.Out, Console.Error);
 
 namespace Crossdock.TermRecord
@@ -31,11 +37,15 @@ namespace Crossdock.TermRecord
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
         {
             if (args.Length > 0 && args[0] == "chart")
-                return await ChartAsync(args.Skip(1).ToArray(), output, error);
+            {
+                return args.Length > 1 && args[1] == "csv"
+                    ? await ChartAsync(args[2..], output, error)
+                    : await Charts.ChartCommand.RunAsync(args[1..], output, error);
+            }
 
             if (args.Length == 0 || args[0] is not ("record" or "render"))
             {
-                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...] | chart --out <path> --csv <file> --unit <text> --group <name> [...]");
+                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...] | chart (history|bars|csv) ...");
                 return 2;
             }
 
@@ -106,7 +116,7 @@ namespace Crossdock.TermRecord
             return exitCode;
         }
 
-        /// <summary>The <c>chart</c> command: a bar chart with confidence-interval whiskers, as an SVG and a PNG.</summary>
+        /// <summary>The <c>chart csv</c> command: a bar chart with confidence-interval whiskers, as an SVG and a PNG.</summary>
         internal static async Task<int> ChartAsync(string[] args, TextWriter output, TextWriter error)
         {
             string? outPath = null, csvPath = null, unit = null;
@@ -138,7 +148,7 @@ namespace Crossdock.TermRecord
 
             if (outPath is null || csvPath is null || unit is null || groups.Count == 0)
             {
-                error.WriteLine("chart needs --out, --csv, --unit and at least one --group.");
+                error.WriteLine("chart csv needs --out, --csv, --unit and at least one --group.");
                 return 2;
             }
 

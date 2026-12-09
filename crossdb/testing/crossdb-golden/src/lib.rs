@@ -634,6 +634,82 @@ fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
 }
 
 /// The golden check of every registered format version.
+/// Every bench-result file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
+fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_bench_format::{RunFile, example_minimal_run, example_run};
+    check_text_files(dir, |name, text| {
+        let parsed = RunFile::parse(text).map_err(|e| (e.to_string(), e.line))?;
+        let expected = match name {
+            "full.txt" => Some(example_run()),
+            "minimal.txt" => Some(example_minimal_run()),
+            _ => None,
+        };
+        if expected.is_some_and(|x| x != parsed) {
+            return Err(("does not parse to its example".to_string(), 0));
+        }
+        Ok(parsed.write())
+    })
+}
+
+/// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
+fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_bench_format::Accepts;
+    check_text_files(dir, |_, text| {
+        Accepts::parse(text)
+            .map(|a| a.write())
+            .map_err(|e| (e.to_string(), e.line))
+    })
+}
+
+/// Runs `parse` on every `.txt` file in `dir`; each must parse and write back to the same bytes. `parse` returns the
+/// rewritten text, or the error and its 1-based line.
+fn check_text_files(
+    dir: &Path,
+    parse: impl Fn(&str, &str) -> Result<String, (String, usize)>,
+) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| fail(dir, name, e.valid_up_to() as u64, "text", "not UTF-8"))?;
+        let line_offset = |line: usize| -> u64 {
+            text.split_inclusive('\n')
+                .take(line.saturating_sub(1))
+                .map(|l| l.len() as u64)
+                .sum()
+        };
+        let written = parse(name, text).map_err(|(message, line)| {
+            fail(
+                dir,
+                name,
+                line_offset(line),
+                format!("line {line}"),
+                message,
+            )
+        })?;
+        if written != text {
+            let at = written
+                .bytes()
+                .zip(text.bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or(written.len().min(text.len()));
+            return Err(fail(
+                dir,
+                name,
+                at as u64,
+                "rewrite",
+                "writing the parsed file does not give the same bytes",
+            ));
+        }
+    }
+    Ok(names.len())
+}
+
 pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "crc32c",
@@ -694,6 +770,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "probe-journal",
         version: 1,
         check: check_probe_journal,
+    },
+    Golden {
+        id: "bench-result",
+        version: 1,
+        check: check_bench_result,
+    },
+    Golden {
+        id: "bench-accepts",
+        version: 1,
+        check: check_bench_accepts,
     },
 ];
 

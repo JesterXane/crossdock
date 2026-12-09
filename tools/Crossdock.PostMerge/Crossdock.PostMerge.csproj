@@ -7,4 +7,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- bench-triage (DB 9, JAM-736): the result format reader and the chart renderer. -->
+    <ProjectReference Include="..\Crossdock.BenchFormat\Crossdock.BenchFormat.csproj" />
+    <ProjectReference Include="..\Crossdock.TermRecord\Crossdock.TermRecord.csproj" />
+  </ItemGroup>
+
 </Project>
