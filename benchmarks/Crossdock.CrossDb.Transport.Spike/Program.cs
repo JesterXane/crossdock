@@ -7,12 +7,22 @@ using Crossdock.CrossDb.Transport.Spike;
 //   demo   a short run for the visual demo: a live line per measurement, then the table and the verdict
 //   check  correctness of the .NET side of every protocol: exactly-once, right results, out-of-order completion
 //   info   the machine: CPUs picked, counter rate, stamp cost, hardware limit
+//   merge  combine the jobs of a GitHub Actions run (--in DIR --out DIR): one report per OS leg
 //
 // Options: --runs N --ops N --warmup N --seed N --max-payload N --spin-ns N --scenarios 1x1,64x1,...
-//          --designs key,key --engine-cpu N --caller-cpu N --sibling-cpu N --out DIR
+//          --designs key,key --engine-cpu N --caller-cpu N --sibling-cpu N --out DIR --label NAME
 
 var command = args.Length > 0 ? args[0] : "run";
 var opt = Options.Parse(args.Skip(1).ToArray());
+
+if (command == "merge")
+{
+    // No native code here: merge only reads the jobs' CSV and machine facts.
+    var input = opt.Str("in") ?? throw new ArgumentException("merge needs --in DIR");
+    var output = opt.Str("out") ?? throw new ArgumentException("merge needs --out DIR");
+    foreach (var path in Bench.Merge(input, output, opt.Int("seed") ?? 951)) Console.WriteLine(path);
+    return 0;
+}
 
 if (Native.AbiVersion() != 1) throw new InvalidOperationException("crossdb_ffi_spike: unexpected ABI version");
 var cpus = Cpus.Pick(opt.Int("engine-cpu"), opt.Int("caller-cpu"), opt.Int("sibling-cpu"));
@@ -32,7 +42,7 @@ switch (command)
         Run();
         break;
     default:
-        Console.Error.WriteLine($"unknown command '{command}' (run, demo, check, info)");
+        Console.Error.WriteLine($"unknown command '{command}' (run, demo, check, info, merge)");
         return 2;
 }
 return 0;
@@ -75,6 +85,7 @@ void Run()
     var report = Bench.Report(o, cpus, nsPerTick, cost, pp, rows);
     File.WriteAllText(Path.Combine(o.Out, "summary.md"), report);
     Bench.WriteCsv(Path.Combine(o.Out, "runs.csv"), rows);
+    Bench.WriteMeta(Path.Combine(o.Out, "meta.txt"), opt.Str("label") ?? Bench.MachineName(), o, cpus, nsPerTick, cost, pp);
     Console.WriteLine();
     Console.WriteLine(report);
 }

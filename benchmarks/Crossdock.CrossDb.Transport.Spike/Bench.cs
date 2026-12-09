@@ -343,27 +343,117 @@ public static class Bench
         sb.AppendLine(string.Create(inv, $"- Stamp: CPU counter, {1 / nsPerTick:F3} ticks/ns (calibrated against Stopwatch), invariant: {Native.TicksInvariant() == 1}; one stamp costs {stampCost.Counter:F1} ns (Stopwatch: {(stampCost.Stopwatch > 0 ? stampCost.Stopwatch.ToString("F1", inv) + " ns" : "below its resolution")}, resolution {1e9 / System.Diagnostics.Stopwatch.Frequency:F0} ns)"));
         sb.AppendLine(string.Create(inv, $"- Hardware limit (cache-line ping-pong, round trip = 2 x one-way): separate cores {2 * pingPong.Separate:F1} ns, sibling threads {(pingPong.Sibling > 0 ? (2 * pingPong.Sibling).ToString("F1", inv) + " ns" : "n/a")}"));
         sb.AppendLine("- Latency is per entry, from just before submit to the reap that delivered its last statement; each figure is the median across runs, with a percentile-bootstrap 99% interval (10,000 resamples).").AppendLine();
-        foreach (var group in rows.GroupBy(r => r.Scenario))
-        {
-            var s = group.Key;
-            sb.AppendLine($"## {s.InFlight} in flight, {s.Batch} statement(s) per entry").AppendLine();
-            sb.AppendLine("| Design | Role | p50 ns | p99 ns [99% CI] | p99.9 ns | statements/s | vs proven (p99) |");
-            sb.AppendLine("| -- | -- | --: | --: | --: | --: | -- |");
-            var proven = group.FirstOrDefault(r => r.Design.Key == "proven");
-            foreach (var r in group)
-            {
-                var verdict = "";
-                if (proven != null && r != proven)
-                {
-                    var (wins, imp) = Stats.Decide(proven.P99, r.P99);
-                    verdict = string.Create(inv, $"{imp * 100:+0.0;-0.0}%{(wins ? ", meets rule 18" : "")}");
-                }
-                sb.AppendLine(string.Create(inv,
-                    $"| {r.Design.Name} | {r.Design.Role} | {r.P50.Point:F0} | {r.P99.Point:F0} [{r.P99.Low:F0}, {r.P99.High:F0}] | {r.P999:F0} | {r.Throughput:N0} | {verdict} |"));
-            }
-            sb.AppendLine();
-        }
+        foreach (var group in rows.GroupBy(r => r.Scenario)) Table(sb, group.Key, group.ToList());
         return sb.ToString();
+    }
+
+    /// <summary>One shape's table: every design's p50, p99 with its interval, p99.9, throughput and the verdict.</summary>
+    public static void Table(StringBuilder sb, Scenario s, IReadOnlyList<Row> group)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        sb.AppendLine($"## {s.InFlight} in flight, {s.Batch} statement(s) per entry").AppendLine();
+        sb.AppendLine("| Design | Role | p50 ns | p99 ns [99% CI] | p99.9 ns | statements/s | vs proven (p99) |");
+        sb.AppendLine("| -- | -- | --: | --: | --: | --: | -- |");
+        var proven = group.FirstOrDefault(r => r.Design.Key == "proven");
+        foreach (var r in group)
+        {
+            var verdict = "";
+            if (proven != null && r != proven)
+            {
+                var (wins, imp) = Stats.Decide(proven.P99, r.P99);
+                verdict = string.Create(inv, $"{imp * 100:+0.0;-0.0}%{(wins ? ", meets rule 18" : "")}");
+            }
+            sb.AppendLine(string.Create(inv,
+                $"| {r.Design.Name} | {r.Design.Role} | {r.P50.Point:F0} | {r.P99.Point:F0} [{r.P99.Low:F0}, {r.P99.High:F0}] | {r.P999:F0} | {r.Throughput:N0} | {verdict} |"));
+        }
+        sb.AppendLine();
+    }
+
+    /// <summary>
+    /// The facts about one job's machine and settings, as <c>key=value</c> lines, for <c>merge</c>.
+    /// </summary>
+    public static void WriteMeta(string path, string label, Settings o, Cpus cpus, double nsPerTick,
+        (double Counter, double Stopwatch) stampCost, (double Separate, double Sibling) pingPong)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var lines = new[]
+        {
+            $"label={label}",
+            $"cpu={MachineName()}",
+            string.Create(inv, $"logical={Environment.ProcessorCount}"),
+            $"os={RuntimeInformation.OSDescription}",
+            $"runtime=.NET {Environment.Version}, {RuntimeInformation.ProcessArchitecture}",
+            string.Create(inv, $"cpus=engine {cpus.Engine}, separate-core caller {cpus.SeparateCaller}, sibling caller {cpus.SiblingCaller}"),
+            string.Create(inv, $"settings={o.Runs} runs x {o.Ops:N0} entries (warm-up {o.WarmupOps:N0}), seed {o.Seed}, payloads 0-{o.MaxPayload} bytes, spin cap {o.SpinNs} ns"),
+            string.Create(inv, $"counter={1 / nsPerTick:F3} ticks/ns, invariant {Native.TicksInvariant() == 1}, one stamp {stampCost.Counter:F1} ns"),
+            string.Create(inv, $"limit=separate cores {2 * pingPong.Separate:F1} ns, sibling threads {(pingPong.Sibling > 0 ? (2 * pingPong.Sibling).ToString("F1", inv) + " ns" : "n/a")}"),
+            $"commit={Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local"}",
+            $"run={(Environment.GetEnvironmentVariable("GITHUB_RUN_ID") is { } id ? $"{Environment.GetEnvironmentVariable("GITHUB_SERVER_URL")}/{Environment.GetEnvironmentVariable("GITHUB_REPOSITORY")}/actions/runs/{id}" : "local")}",
+        };
+        File.WriteAllLines(path, lines);
+    }
+
+    /// <summary>
+    /// Combines the jobs of a workflow run: every directory under <paramref name="input"/> holding <c>runs.csv</c> and
+    /// <c>meta.txt</c>. Writes one report per label (one per OS leg), with each shape's machine facts above its table,
+    /// because each shape ran on its own runner.
+    /// </summary>
+    public static IReadOnlyList<string> Merge(string input, string output, int seed)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        var designs = Designs.All().ToDictionary(d => d.Key);
+        var order = Designs.All().Select(d => d.Key).ToList();
+        var jobs = Directory.GetFiles(input, "runs.csv", SearchOption.AllDirectories)
+            .Select(csv =>
+            {
+                var meta = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(csv)!, "meta.txt"))
+                    .Select(l => l.Split('=', 2)).Where(p => p.Length == 2).ToDictionary(p => p[0], p => p[1]);
+                var rows = new Dictionary<(string, string), Row>();
+                foreach (var line in File.ReadLines(csv).Skip(1))
+                {
+                    var f = line.Split(',');
+                    var s = Scenario.Parse(f[1]);
+                    if (!rows.TryGetValue((f[0], f[1]), out var row)) rows[(f[0], f[1])] = row = new Row(designs[f[0]], s, []);
+                    double D(int i) => double.Parse(f[i], inv);
+                    row.Runs.Add(new RunStats(D(3), D(4), D(5), D(6), D(7), D(8)));
+                }
+                foreach (var row in rows.Values)
+                {
+                    row.P99 = Stats.BootstrapMedian(row.Runs.Select(x => x.P99).ToList(), 10_000, seed);
+                    row.P50 = Stats.BootstrapMedian(row.Runs.Select(x => x.P50).ToList(), 10_000, seed);
+                }
+                return (Meta: meta, Rows: rows.Values.OrderBy(r => order.IndexOf(r.Design.Key)).ToList());
+            })
+            .ToList();
+        Directory.CreateDirectory(output);
+        var written = new List<string>();
+        var shapes = new[] { "1x1", "64x1", "1x8", "1x64", "64x8", "64x64" };
+        foreach (var leg in jobs.GroupBy(j => j.Meta.GetValueOrDefault("label", "unknown")))
+        {
+            var sb = new StringBuilder();
+            var first = leg.First().Meta;
+            sb.AppendLine($"# JAM-951 transport spike: {leg.Key}").AppendLine();
+            sb.AppendLine($"- Workflow run: {first.GetValueOrDefault("run")} (commit `{first.GetValueOrDefault("commit")}`)");
+            sb.AppendLine($"- Runtime: {first.GetValueOrDefault("runtime")}; settings: {first.GetValueOrDefault("settings")}");
+            sb.AppendLine("- Each shape ran as its own job, on its own runner; its machine facts are above its table. Latency is per entry, from just before submit to the reap that delivered its last statement; each figure is the median across runs, with a percentile-bootstrap 99% interval (10,000 resamples).").AppendLine();
+            var tables = leg.SelectMany(j => j.Rows.GroupBy(r => r.Scenario).Select(g => (j.Meta, Scenario: g.Key, Rows: g.ToList())))
+                .OrderBy(t => Array.IndexOf(shapes, t.Scenario.Key));
+            foreach (var (m, s, group) in tables)
+            {
+                var table = new StringBuilder();
+                Table(table, s, group);
+                var text = table.ToString();
+                var cut = text.IndexOf('\n') + 1;
+                sb.Append(text[..cut]).AppendLine();
+                sb.AppendLine($"- Runner: {m.GetValueOrDefault("cpu")}, {m.GetValueOrDefault("logical")} logical processors, {m.GetValueOrDefault("os")}; {m.GetValueOrDefault("cpus")}");
+                sb.AppendLine($"- Counter: {m.GetValueOrDefault("counter")}. Hardware limit (round trip = 2 x one-way ping-pong): {m.GetValueOrDefault("limit")}");
+                sb.Append(text[cut..]);
+            }
+            var path = Path.Combine(output, $"{leg.Key}.md");
+            File.WriteAllText(path, sb.ToString());
+            written.Add(path);
+        }
+        return written;
     }
 
     public static void WriteCsv(string path, IReadOnlyList<Row> rows)
