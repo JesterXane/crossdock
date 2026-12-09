@@ -119,6 +119,16 @@ Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** th
     - in Rust code, the Rust standard library provides none of these, so the feature does not ship until every condition is met. There is no rule 12 exception.
 
     Code shipped before this rule is brought up to it by tech-debt tickets: the wire codec, the broker clock, TTL and scheduling, the segment-log readers, and JAM-164's code (the rule arrives in JAM-164's own PR). All code from the next ticket on meets it in full.
+20. **Optimize at the end of the project.** [process] (2026-12-09) Optimization for performance, speed and bottlenecks is done at the end of the Crossdock project, not while functionality is built. Where rule 17 or the `design-round` skill would have a ticket do optimization work, defer it. As each piece of functionality is created, create a Linear ticket that plans its optimization for that final phase.
+21. **Miri runs nightly on GitHub only.** [process] (2026-12-09) Skip Miri during development. It runs only in the nightly GitHub workflow (`crossdb-nightly.yml`), never locally, so it does not slow development.
+22. **CrossDB MVP first; MVP and machinery are separate.** [process] (2026-12-09, approved by the user)
+    - **The MVP:** CrossDB embedded in the app with one writer at a time and readers alongside it, plus server mode. The app reaches it through our own ORM (ORM 1–12). It is done when PIM and Messaging run on it, packaged (DB 60) and cut over (DB 163–165), with SQLite retired. Linear label **MVP** marks its tickets; the list is in the Linear document "CrossDB MVP (2026-12-09)".
+    - **Machinery** (Linear label **Machinery**) is everything else a lane does: simulation, fuzzing, TLA+, Jepsen-style and certification work (DB 5–8, DB 12), the crash harness, benchmarks, rule 18 spikes, Miri, performance tickets and polish.
+    - **Split per lane:** each lane session works its MVP tickets itself and runs its machinery tickets in a background subagent. Both raise design questions to the user through the lane session, under the Design decisions section.
+    - **Machinery never blocks an MVP ticket from starting.** Rules 13 and 19's simulation, crash-harness and fuzzing gates, and the certification run, gate the MVP's release, not each MVP PR.
+    - **Spikes:** an MVP ticket builds rule 18's proven design. The spike runs later as machinery; if it wins under rule 18's decision rule, switching is a post-MVP ticket the user approves.
+    - **MVP PRs** hold only the MVP code, the build, its tests, its demo and a short proof. Benchmarks, fuzz targets, Miri, simulation, spikes, performance work and the long proof sections go in separate machinery PRs, so MVP PRs are tested and merged quickly.
+    - **An MVP ticket's Done when** always ends with: the ticket's scope works and a demo proves it. Where the scope has interactive parts, the demo includes them, and the proof documents how to test them interactively. Bugs are kept to a minimum: the ticket's tests cover its scope.
 
 ## Design decisions
 
