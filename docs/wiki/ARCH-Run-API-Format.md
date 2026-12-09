@@ -70,7 +70,7 @@ An **instance ID** is 16 bytes chosen by the node agent (decision 47); all zero 
 **What each request does:**
 
 - `start`: opens `<source>/artifacts/<unit>/<release>.cxa`, checks its signature against the trusted keys, fills the node's store from the source, and starts the instance in its own namespaces and cgroup. If an instance with this ID already exists with the same unit and release, the runner replies `started` for it without starting another, so a retried start is safe. The same ID with a different unit or release is refused as `instance-exists`.
-- `stop`: sends `SIGTERM` to the instance's entry process, then `SIGKILL` to the whole cgroup if it has not exited when the grace runs out. Replies `ok` once the instance has exited. Stopping an instance that has already exited replies `ok`.
+- `stop`: sends `SIGTERM` to the instance's entry process. If it has not exited when the grace runs out, the runner freezes the instance's cgroup (`cgroup.freeze`), sends `SIGKILL` to every process in it but init, and thaws it, so init stays alive to write the run log's `exit` record and sync it (decision 82; wiki [ARCH-Run-Log-Format](ARCH-Run-Log-Format)). If init has not ended a fixed time after the entry died, the runner kills the whole cgroup (`cgroup.kill`). Replies `ok` once the instance has exited. Stopping an instance that has already exited replies `ok`.
 - `restart`: a `stop` with the given grace, then a start of the same artifact, volumes and secrets under the same instance ID. Replies `started`.
 - `status`: replies `status` with one entry, or every entry sorted by instance ID.
 - `watch`: replies with events (below) and nothing else, for as long as the connection lasts.
