@@ -3,6 +3,8 @@
 //!
 //! - [`total_memory`]: physical memory in bytes.
 //! - [`physical_cores`]: processor cores (not hardware threads).
+//! - [`logical_cores`]: hardware threads of the whole machine, whatever the calling thread's affinity (unlike
+//!   `std::thread::available_parallelism`, which counts only the CPUs the caller may run on).
 //! - [`os_build`]: the kernel release (Linux) or the Windows version and build.
 //! - [`cpu_times`]: cumulative idle and total CPU time of the whole machine, to tell whether it was busy.
 //! - [`raise_priority`]: raises this process's (and on Windows this thread's) scheduling priority.
@@ -20,7 +22,13 @@ pub fn total_memory() -> io::Result<u64> {
 
 /// The number of processor cores.
 pub fn physical_cores() -> io::Result<usize> {
-    imp::physical_cores()
+    imp::cores().map(|(physical, _)| physical)
+}
+
+/// The number of hardware threads (logical processors) of the machine, not limited by the calling thread's
+/// affinity: the harness pins its thread to one CPU before it reads the machine's class.
+pub fn logical_cores() -> io::Result<usize> {
+    imp::cores().map(|(_, logical)| logical)
 }
 
 /// The OS kernel release or build, for example `6.8.0-1017-azure` or `Windows 10.0.26300`.
@@ -60,8 +68,11 @@ mod imp {
         Ok(kib * 1024)
     }
 
-    pub fn physical_cores() -> io::Result<usize> {
+    /// Physical and logical cores: the online CPUs (`cpuN` with a `topology` directory) and their distinct
+    /// (package, core) pairs.
+    pub fn cores() -> io::Result<(usize, usize)> {
         let mut cores = BTreeSet::new();
+        let mut logical = 0;
         for entry in std::fs::read_dir("/sys/devices/system/cpu")? {
             let path = entry?.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -74,12 +85,13 @@ mod imp {
             let read = |f: &str| std::fs::read_to_string(path.join("topology").join(f));
             if let (Ok(pkg), Ok(core)) = (read("physical_package_id"), read("core_id")) {
                 cores.insert((pkg.trim().to_string(), core.trim().to_string()));
+                logical += 1;
             }
         }
         if cores.is_empty() {
             return Err(invalid("no CPU topology in /sys/devices/system/cpu"));
         }
-        Ok(cores.len())
+        Ok((cores.len(), logical))
     }
 
     pub fn os_build() -> io::Result<String> {
@@ -207,7 +219,8 @@ mod imp {
         Ok(m.total_phys)
     }
 
-    pub fn physical_cores() -> io::Result<usize> {
+    /// Physical and logical cores, from one `RelationProcessorCore` record per core.
+    pub fn cores() -> io::Result<(usize, usize)> {
         const RELATION_PROCESSOR_CORE: u32 = 0;
         let mut len = 0u32;
         // SAFETY: a null buffer with length 0 asks for the required length, written to `len`; the call fails with
@@ -231,18 +244,34 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         // Each SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX starts with Relationship (u32) and Size (u32); with
-        // RelationProcessorCore there is one per core.
-        let (mut at, mut cores) = (0usize, 0usize);
-        while at + 8 <= len as usize {
+        // RelationProcessorCore there is one per core. Its PROCESSOR_RELATIONSHIP follows at offset 8: Flags (u8),
+        // EfficiencyClass (u8), Reserved (20 bytes), GroupCount (u16, offset 30), then GroupCount GROUP_AFFINITY
+        // records at offset 32, 16 bytes each, whose first field is the KAFFINITY mask (u64 on 64-bit Windows) of
+        // the core's logical processors.
+        let (mut at, mut cores, mut logical) = (0usize, 0usize, 0usize);
+        let end = len as usize;
+        while at + 8 <= end {
             let size =
                 u32::from_le_bytes(buf[at + 4..at + 8].try_into().expect("4 bytes")) as usize;
-            if size == 0 {
+            if size == 0 || at + size > end {
                 break;
             }
             cores += 1;
+            if size >= 32 {
+                let groups =
+                    u16::from_le_bytes(buf[at + 30..at + 32].try_into().expect("2 bytes")) as usize;
+                for g in 0..groups {
+                    let m = at + 32 + 16 * g;
+                    if m + 8 > at + size {
+                        break;
+                    }
+                    let mask = u64::from_le_bytes(buf[m..m + 8].try_into().expect("8 bytes"));
+                    logical += mask.count_ones() as usize;
+                }
+            }
             at += size;
         }
-        Ok(cores)
+        Ok((cores, logical.max(cores)))
     }
 
     pub fn os_build() -> io::Result<String> {
@@ -304,12 +333,13 @@ mod tests {
         let mem = total_memory().unwrap();
         assert!(mem >= 256 << 20, "{mem} bytes of memory");
         let cores = physical_cores().unwrap();
-        let logical = std::thread::available_parallelism()
+        let logical = logical_cores().unwrap();
+        let usable = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1);
         assert!(
-            cores >= 1 && cores <= logical.max(cores),
-            "{cores} cores, {logical} logical"
+            cores >= 1 && cores <= logical && usable <= logical,
+            "{cores} cores, {logical} logical, {usable} usable"
         );
         let os = os_build().unwrap();
         assert!(!os.is_empty());
@@ -319,5 +349,18 @@ mod tests {
         assert!(total2 >= total1 && idle2 >= idle1 && total2 - total1 >= idle2 - idle1);
         // Raising priority may be refused (Linux without CAP_SYS_NICE); either way it must not panic.
         let _ = raise_priority();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn pinning_the_thread_does_not_change_the_logical_core_count() {
+        let before = logical_cores().unwrap();
+        let after = std::thread::spawn(move || {
+            crate::thread::pin_current_thread(0).unwrap();
+            logical_cores().unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(before, after);
     }
 }

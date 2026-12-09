@@ -26,7 +26,7 @@ public class BenchChartTests
         return GoldenRun()
             .Replace("id=2026-12-09T03-17-00Z-0123456789ab", $"id={id}", StringComparison.Ordinal)
             .Replace("date=2026-12-09T03:17:00Z", $"date=2026-12-{n:00}T03:17:00Z", StringComparison.Ordinal)
-            .Replace("unix_s=1796786220", $"unix_s={1796786220 + n * 86400}", StringComparison.Ordinal)
+            .Replace("unix_s=1796786220", $"unix_s={1796786220 + (n - 9) * 86400}", StringComparison.Ordinal)
             .Replace("median_ns=46.25 ", $"median_ns={median} ", StringComparison.Ordinal)
             .Replace("verdict name=demo/a result=pass", $"verdict name=demo/a result={verdict}", StringComparison.Ordinal);
     }
@@ -63,6 +63,16 @@ public class BenchChartTests
         Assert.Equal(2, Count(chart.Svg, "fill=\"none\" stroke=\"#ff7b72\"")); // the run's ring and the legend's
         Assert.Contains(">A<", chart.Svg);
         Assert.Contains(">4 runs<", chart.Svg);
+    }
+
+    [Fact]
+    public void Runs_on_one_day_are_labelled_by_their_UTC_time()
+    {
+        string Second(int s) => GoldenRun().Replace("unix_s=1796786220", $"unix_s={1796786220 + s}", StringComparison.Ordinal)
+            .Replace("id=2026-12-09T03-17-00Z-0123456789ab", $"id=local-{s}", StringComparison.Ordinal);
+        var chart = BenchCharts.History([RunFile.Parse(Second(0)), RunFile.Parse(Second(20))], Accepts.Empty, "demo/a");
+        Assert.Contains(">03:17:00<", chart.Svg);
+        Assert.Contains(">03:17:20<", chart.Svg);
     }
 
     [Fact]

@@ -139,13 +139,14 @@ public static class BenchCharts
         var step = (right - left) / runs.Count;
         double X(int i) => left + (i + 0.5) * step;
         var labelEvery = Math.Max(1, (int)Math.Ceiling(runs.Count / 10.0));
+        var oneDay = runs.Select(r => Utc(r).Date).Distinct().Count() == 1;
         for (var i = 0; i < runs.Count; i++)
         {
             var b = runs[i].Bench(bench)!;
             if (i > 0)
                 c.Line(X(i - 1), Y(runs[i - 1].Bench(bench)!.MedianNs!.Value), X(i), Y(b.MedianNs!.Value), Theme.Border);
             if (i % labelEvery == 0 || i == runs.Count - 1)
-                c.Text(X(i), bottom + 8, RunLabel(runs[i]), Muted, Anchor.Middle);
+                c.Text(X(i), bottom + 8, RunLabel(runs[i], oneDay), Muted, Anchor.Middle);
         }
         for (var i = 0; i < runs.Count; i++)
         {
@@ -222,9 +223,13 @@ public static class BenchCharts
         return Theme.Foreground;
     }
 
-    /// <summary>A label for a run on the x axis: the month and day of its date when it has one, else its ID's end.</summary>
-    private static string RunLabel(RunFile r) =>
-        r.Run.Date is { Length: >= 10 } d ? d[5..10] : r.Run.Id.Length > 8 ? r.Run.Id[^8..] : r.Run.Id;
+    /// <summary>A run's start in UTC, from its <c>unix_s</c>, which every run records.</summary>
+    private static DateTime Utc(RunFile r) => DateTime.UnixEpoch.AddSeconds(r.Run.UnixS);
+
+    /// <summary>A label for a run on the x axis, in UTC: its month and day, or its time of day when all the charted
+    /// runs fall on one day.</summary>
+    private static string RunLabel(RunFile r, bool oneDay) =>
+        Utc(r).ToString(oneDay ? "HH:mm:ss" : "MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     private static (double Lo, double Hi) Range(List<double> values)
     {

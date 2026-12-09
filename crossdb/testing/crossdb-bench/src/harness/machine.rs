@@ -184,9 +184,8 @@ impl Fingerprint {
     /// Reads this machine's fingerprint; `dir` is the directory the benchmarks keep their files in (the harness
     /// passes the system temporary directory, which always exists, so the class is stable from run to run).
     pub fn collect(dir: &Path) -> Fingerprint {
-        let logical = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(0);
+        // The machine's hardware threads, not `available_parallelism`, which a pinned thread sees as 1 on Linux.
+        let logical = crossdb_sys::machine::logical_cores().unwrap_or(0);
         Fingerprint {
             cpu_model: cpu_model(),
             physical_cores: crossdb_sys::machine::physical_cores().unwrap_or(0),
