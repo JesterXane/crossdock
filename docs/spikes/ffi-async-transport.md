@@ -288,6 +288,15 @@ Other agent sessions may have been building on this machine during the run, so t
   - The IOCP round trip on one thread reaches 2,023 ns. The IOCP hand-off to a waiting thread reaches 16,637 ns, which is the cost of a kernel wake-up on Windows.
 - **Gap to the limit.** Candidate 2's p99 is 5.6× the round-trip limit between cores (400 ns against 71 ns), and its p50 (300 ns) is 4.2×. Each figure includes two stamps (13 ns), the payload copy and the XXH3 of up to 64 bytes. Where the remaining time goes is a tech-debt item for DB 27.
 
+### GitHub Actions, demo-sized (not a decision)
+
+JAM-996's workflow ran once for JAM-951's visual demo: [run 48433160016](https://github.com/JesterXane/crossdock/actions/runs/48433160016) at commit `47b4e1b`, `windows-latest` only, shape 1 × 1, 5 runs × 100,000 entries (warm-up 10,000), seed 951. That is 5 runs of a tenth of the entries of the 30 × 1,000,000 protocol, so these figures are demo-sized. They decide nothing; JAM-997 runs the full protocol on all three legs.
+
+- **Runner** (measure job): AMD EPYC 7763, 4 logical processors, Windows 10.0.26100, .NET 10.0.16. Hardware limit 63.5 ns between cores. The "sibling" CPU is the one Windows reports as sharing a core with the engine's; on a cloud VM that is the hypervisor's topology, not verified to be a physical SMT sibling.
+- **Primary metric (p99, 1 × 1):** proven design 591 ns [581, 782]; candidate 2 381 ns [370, 531] (+35.6%, meets rule 18); candidate 4 321 ns [321, 491] (+45.7%, meets rule 18); candidate 1 791 ns (−33.9%); candidate 3 802 ns (−35.6%); Disruptor-net busy spin 451 ns [371, 1543].
+- **Not stable across VMs.** The demo job ran on another VM (AMD EPYC 9V74) and printed candidate 2 at +30.6% with overlapping intervals, so not meeting the bar there. The first dispatch ([run 48431126754](https://github.com/JesterXane/crossdock/actions/runs/48431126754), whose merge job failed) measured candidate 2 at +33.4% with overlapping intervals. Five runs give wide intervals; this is one more reason the choice waits for JAM-997.
+- **Files:** the merged report, the raw `runs.csv` and `meta.txt`, and both recordings are in [`docs/proof/media/JAM-951/`](../proof/media/JAM-951/).
+
 ### Linux (not measured)
 
 A second report under WSL2 was started on the dev machine and stopped on 2026-12-09, when the user moved every benchmark to GitHub Actions. None of its numbers are reported. Linux x86_64 and aarch64 (with the io_uring rivals) are measured by the workflow in the final-phase ticket JAM-997, and bare-metal Linux with real SMT siblings in JAM-994.
