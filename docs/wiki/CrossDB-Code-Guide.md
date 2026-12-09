@@ -790,6 +790,160 @@ Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather cas
 5. **See the cost of the baseline build.** From `crossdb/`, run `cargo run --release -p crossdb-bench -- prims --cpu 0 --only bitset`, then the same with `RUSTFLAGS="-C target-cpu=native"` and `CARGO_TARGET_DIR=target-native` (on Linux, or in WSL). Compare `rank (1024 random queries)` at 64 Kib.
    *Answer:* on the development machine 2,221 ns against 1,870 ns (1.19x). Both builds use POPCNT for the popcount itself (the baseline build switches to a POPCNT copy at run time, `fast_bits` in `src/bitset.rs`); the difference is the per-call check and call, which the native build does not need because it inlines everything. Tech-debt ticket JAM-926 proposes choosing the function once per index.
 
+## DB 9: the benchmark harness and regression gate
+
+DB 9 (JAM-736) built the harness that every CrossDB benchmark runs on, the result files it writes, and the nightly that judges each run against the earlier runs of the same machine. Rust measures; C# reads the files, draws the charts and talks to Linear, because Rust's standard library has no TLS (decision 12a).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `crossdb/testing/crossdb-bench/src/harness/runner.rs` | Benchmarks, suites, warm-up, shuffled rounds, overhead subtraction, planting. Start with the module comment, then `run` (`runner.rs:384`). |
+| `crossdb/testing/crossdb-bench/src/harness/clock.rs` | `Instant` and the CPU counter, measured and chosen (`choose`, `clock.rs:175`). |
+| `crossdb/crates/crossdb-sys/src/clock.rs` | The counter read itself: `RDTSC` between `LFENCE`s on x86_64, `ISB` then `CNTVCT_EL0` on aarch64 (`clock.rs:24`). |
+| `crossdb/testing/crossdb-bench/src/harness/stats.rs` | Quantiles, exact order-statistic intervals (`quantile_interval`, `stats.rs:86`), the permutation test (`stats.rs:151`), the exact rank-sum test (`stats.rs:198`). |
+| `crossdb/testing/crossdb-bench/src/harness/machine.rs` | The fingerprint and class (`Fingerprint::collect`, `machine.rs:186`; `class`, `machine.rs:221`), and the noisy check (`MachineState::noisy`, `machine.rs:325`). |
+| `crossdb/testing/crossdb-bench/src/harness/compare.rs` | The trailing baseline (`baseline`, `compare.rs:81`) and the verdict (`judge`, `compare.rs:123`). |
+| `crossdb/testing/crossdb-bench/src/harness/driver.rs` | Macro benchmarks: workloads, closed and open loops, the `Recorder` (`driver.rs:228`). |
+| `crossdb/testing/crossdb-bench/src/session.rs` | One whole run: pin, priority, state, clock, suites, file, comparison (`execute`, `session.rs:116`). |
+| `crossdb/testing/crossdb-bench/src/gate.rs` | The paired fio gate (`paired_verdict`, `gate.rs:254`). |
+| `crossdb/testing/crossdb-bench/src/suites/` | The suites: `harness`, `prims`, `format`, `randread`. |
+| `crossdb/testing/crossdb-bench-format/src/lib.rs` | `bench-result/1` and `bench-accepts/1`: records, strict parser, writer (`RunFile::parse`, `lib.rs:895`). |
+| `crossdb/demos/crossdb-bench-demo/` | The visual demo. |
+| `tools/Crossdock.BenchFormat/` | The C# reader of both formats (`RunFile.Parse`, `RunFile.cs:60`; strict UTF-8 in `Syntax.Decode`, `Syntax.cs:50`). |
+| `tools/Crossdock.TermRecord/Charts/` | The history and bars charts (`BenchCharts.History`, `BenchCharts.cs:70`; `Bars`, `BenchCharts.cs:82`). |
+| `tools/Crossdock.PostMerge/BenchTriage.cs`, `NightlyFailure.cs` | Linear: accept records, regression tickets, failed nights. |
+| `.github/workflows/crossdb-bench.yml` | The nightly benchmarks and the demo job. |
+
+#### Flow 1: one run, `crossdb-bench run --results <tree>`
+
+1. `run_main` (`crossdb-bench/src/main.rs:420`) parses the flags into `session::Options` and the suite list.
+2. `session::execute` (`session.rs:116`) pins the thread to CPU 0, raises the priority, reads the fingerprint and the machine state, and chooses the clock.
+3. `runner::run` (`runner.rs:384`) measures the cost of timing nothing (`timing_overhead`, `runner.rs:372`), warms up each benchmark until its round means agree, then runs 528 rounds, shuffling the benchmarks' order in each round with the recorded seed. Each round's time, minus the overhead, divided by the batch size, is one sample.
+4. Each benchmark's samples become a median and a p99, each with an exact 99% interval.
+5. `session::execute` reads the machine state again; a machine more than 10% busy before or after makes the run noisy.
+6. `results::run_file` (`results.rs:89`) builds the `RunFile`. With `--fio`, the paired gate's record is added.
+7. With `--results`, the class's earlier runs and its `accepts.txt` are loaded, `compare::compare` gives each benchmark a verdict, and the file is written once (`create_new`: a stored run is never overwritten).
+8. `metric_lines` (`session.rs:170`) prints one `metric=bench.result` line per benchmark and one `event=bench.verdict` line per verdict (rule 8, decision 16).
+
+#### Flow 2: the nightly
+
+1. At 04:17 UTC, `crossdb-bench.yml` plans the runners (the self-hosted leg only when `CROSSDB_BENCH_SELF_HOSTED` is `true`).
+2. Each leg checks out the `bench-results` branch read-only, runs every suite with `--results`, and uploads its new run file. Its last step, "Verdict", fails the leg on a regression or a failed gate.
+3. The store job, the only one with `contents: write`, runs `bench-decisions` (closed Linear tickets become accept records), commits every new run file in one commit, pushes, then runs `bench-triage` (each flagged benchmark opens or comments on its ticket, with a chart).
+4. If the scheduled run failed for any other reason, `report-failure` files it as "DB nightly failed: CrossDB benchmarks", to be looked at the next day.
+
+#### Flow 3: accepting a regression
+
+A flagged benchmark gets the ticket "DB perf: regression in <benchmark> on <class>". The comment ends with a marker line, `` `bench-triage run=<id> class=<class> name=<benchmark>` ``. Closing the ticket as Done with the label "Accepted regression" makes the next nightly append an `accept` record for each marked run to the class's `accepts.txt`. From then on, `compare::baseline` counts those runs as accepted and restarts the window from them. Canceled means "not a regression"; plain Done means it was fixed in code, so the flagged run stays out of the baseline.
+
+### 2. Designs and why
+
+#### Two kinds of benchmark
+
+A throughput benchmark times a batch calibrated to about 1 ms and divides by the batch size, so even a 5 ns operation is measured far above the clock's resolution. A latency benchmark times each operation alone, which is what p99 latency means, but only when the operation is at least 10 times longer than the clock's read cost or resolution. Shorter ones are refused with a reason, not measured wrongly. The alternative, one kind for everything, either hides tail latency or measures the clock.
+
+#### Exact intervals, no bootstrap
+
+The median's and p99's 99% intervals come from order statistics: the number of samples below the true quantile is binomial, so two ranks bracket it with a known probability (`quantile_interval`). This holds for any distribution, which matters because timings are skewed and heavy-tailed. A bootstrap interval is approximate and needs resampling. The run has 528 rounds because that is the fewest samples for which p99 has a 99% interval (`min_samples(0.99, 0.99, …) == 528`, a unit test in `stats.rs`).
+
+#### Shuffled rounds instead of one benchmark at a time
+
+Running benchmark A for a minute and then B lets a slow drift (heat, a background job) land on one of them. Every round runs every benchmark once, in a freshly shuffled order, so drift spreads over all of them and no benchmark always follows the same neighbour.
+
+#### The verdict: size and significance
+
+A regression must be both large (median more than 5% slower than the pooled baseline median) and significant (a one-sided permutation test, p ≤ 0.01). Size alone flags noise on a shared runner; significance alone flags 0.3% changes nobody cares about. Large but not significant is `watch`. A noisy run is stored but not judged.
+
+#### Planted slowdowns
+
+`--plant <benchmark>=10%` spins inside the timed region for 10% of the operation's warm-up median. The slowdown is real work, measured like any other, so the demo shows the gate catching an actual 10% slowdown. A planted run never becomes part of a baseline.
+
+#### Results on an orphan branch
+
+Run files live on `bench-results`, a branch with no shared history with `main`, one folder per class. Storing them there keeps `main` small, gives every run a commit, and lets the nightly read the baseline with a plain checkout. One job pushes, so legs never race.
+
+#### A class from hardware only
+
+The class is the OS, architecture, physical and logical cores, memory, and a hash of the CPU and disk models. Kernel build, rustc and microcode are recorded but not in the class, so a routine OS update doesn't start a new baseline. The logical core count comes from `crossdb_sys::machine::logical_cores`, not `std::thread::available_parallelism`, because the harness pins its thread first and the standard library then counts one CPU on Linux (decision 50).
+
+### 3. Stack concepts
+
+- **`std::hint::black_box`** keeps the compiler from deleting a benchmark's work whose result is unused. [Documentation](https://doc.rust-lang.org/std/hint/fn.black_box.html).
+- **Inline assembly (`asm!`)** reads the CPU counter, since `std` has no API for it; each `unsafe` block carries a `SAFETY` comment (rule 15). [The Rust Reference: inline assembly](https://doc.rust-lang.org/reference/inline-assembly.html).
+- **`std::time::Instant`** is the fallback clock: monotonic, with an OS-dependent resolution. [Documentation](https://doc.rust-lang.org/std/time/struct.Instant.html).
+- **`std::thread::available_parallelism`** estimates the parallelism the calling program can use; its documentation lists affinity masks and cgroup quotas among what it takes into account on Linux, which is why the class doesn't use it. [Documentation](https://doc.rust-lang.org/std/thread/fn.available_parallelism.html).
+- **Trait objects (`Box<dyn FnMut(u64)>`)** let a suite hold benchmarks with different bodies in one list, at the price of an indirect call per round. [The Rust Book, chapter 18.2](https://doc.rust-lang.org/book/ch18-02-trait-objects.html).
+- **`System.Text.UTF8Encoding(false, true)`** in C#: no byte order mark, and throws on invalid bytes, so the C# reader rejects what the Rust reader rejects. [Documentation](https://learn.microsoft.com/dotnet/api/system.text.utf8encoding.-ctor).
+- **GitHub Actions job conditions:** `needs.<job>.result`, `always()` and `contains(needs.*.result, 'failure')` decide when the store and failure jobs run. [Expressions](https://docs.github.com/actions/reference/workflows-and-actions/expressions).
+
+### 4. Change it yourself
+
+#### A. Add a benchmark to a suite
+
+1. Open the suite, for example `crossdb/testing/crossdb-bench/src/suites/format.rs`.
+2. Add `Benchmark::throughput("name", elements, bytes, move |n| { for _ in 0..n { black_box(work()); } })`, or `Benchmark::latency` for one operation per sample. Add `.bounded_by("<limit benchmark>")` if a hardware-limit benchmark bounds it.
+3. Run `cargo run --release -p crossdb-bench -- run --suite format --quick` from `crossdb/` and read its line.
+4. The new name has no baseline: its verdict is `no-baseline` until three accepted nightly runs exist.
+
+#### B. Change the regression threshold for one benchmark
+
+`CompareConfig::thresholds` (`compare.rs:35`) maps a benchmark's full name (`suite/name`) to its own threshold; any benchmark not in it uses `threshold`, 5%. Add an entry in `CompareConfig::default` (`compare.rs:41`), run `cargo test -p crossdb-bench --lib compare`, and record the decision in the ticket's proof, since the threshold is a design decision (decision 11).
+
+#### C. Add a field to the result file
+
+The format is a rule 14 format: the field goes on the wiki page [CrossDB Bench Result Format](CrossDB-Bench-Result-Format) first, then into a new version (`bench-result/2`), with new golden files. Both readers change: `crossdb-bench-format/src/lib.rs` and `tools/Crossdock.BenchFormat/`. `crossdb-policy formats` fails if a golden file changes without a new version.
+
+### 5. Explain it
+
+#### 2-minute version
+
+Benchmarks lie easily: the machine is busy, the CPU warms up, the clock costs time itself. DB 9 is the harness every CrossDB benchmark uses. It picks the cheapest clock the machine has, subtracts what timing itself costs, warms each benchmark up until it's stable, and then runs 528 rounds in a shuffled order so drift is shared. Each result comes with an exact 99% confidence interval. Every night, GitHub runs all the suites on three kinds of machine and compares each result with the last seven good runs of the same machine class. A slowdown of more than 5% that is also statistically significant opens a Linear ticket with a chart. On a fresh GitHub VM, two runs agreed within 1.65%, and a planted 10% slowdown was caught with p = 0.0001.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+- **Two kinds of measurement.** Throughput benchmarks time 1 ms batches, latency benchmarks time single operations, and a latency benchmark too short for the clock is refused.
+- **Machine classes.** Results are compared only within a class, built from the hardware, so a laptop never judges a server.
+- **The noisy rule.** A machine more than 10% busy before or after the run makes it noisy, and noisy runs aren't judged.
+- **Storage and decisions.** Run files are plain text in a versioned format, stored on an orphan branch. Decisions on flagged runs come back from Linear as accept records, so accepting a slowdown is one ticket state change and is auditable.
+- **The fio gate.** CrossDB's 4 KiB random reads run in 9 pairs with fio, the reference I/O tool, and must reach 80% of fio's speed, judged by an exact rank-sum test.
+- **Failures.** A night that fails for any other reason files its own ticket.
+
+### 6. Q&A drill
+
+1. **Why not Criterion.rs?** Rule 12: nothing third-party ships, and the harness is our own code. A comparison with Criterion.rs and Google Benchmark is JAM-974.
+2. **Why 528 rounds?** It's the smallest sample size for which the p99 has an exact 99% interval from order statistics; fewer would leave p99's interval undefined.
+3. **Why the median and not the mean?** A few interrupted rounds can move the mean a lot and the median hardly at all; exact intervals exist for any quantile.
+4. **How do you know the significance test doesn't cry wolf?** `the_permutation_test_rarely_flags_no_change` simulates runs with no change and checks the false-alarm rate; `the_permutation_test_flags_a_ten_percent_slowdown` checks that it catches the planted case.
+5. **What stops a slow drift from becoming the baseline?** Only accepted runs enter the baseline, and the threshold is compared with the pooled median of the last 7. A drift of a few percent per night would show as `watch`, then `regression` once it passes 5%. Not tested over many nights yet.
+6. **What if the runner is a noisy shared VM?** Its class's runs are noisier, so fewer reach significance, and machines that are busy before or after a run are marked noisy. The self-hosted runner, once registered, is the authoritative gate (decision 9).
+7. **What was wrong with the first VM recording?** The harness pins its thread before reading the fingerprint, and `available_parallelism` then counts one CPU on Linux, so the class said `2c1t` on a 2-core, 4-thread VM. The class now uses the OS's count of hardware threads.
+
+### 7. Glossary
+
+- **Machine class:** the hardware key results are compared within, for example `linux-x86_64-2c4t-16g-f6d020d8`.
+- **Trailing baseline:** the last 7 accepted runs of the class for one benchmark.
+- **Round:** one pass over every benchmark of the run, in a shuffled order.
+- **Overhead:** the measured cost of timing nothing, subtracted from every sample.
+- **Limit benchmark:** a benchmark of the hardware limit (for example CRC32C alone over the same bytes) that bounds another; charts show the ratio.
+- **Verdict:** `pass`, `watch`, `regression`, `faster`, `noisy` or `no-baseline`.
+- **Planted slowdown:** extra spinning inside the timed region, to prove the gate catches it.
+- **Accept record:** a line in `accepts.txt` saying a flagged run was accepted or was not a regression, with its ticket.
+- **Order statistic:** the k-th smallest sample; exact quantile intervals are pairs of them.
+- **Permutation test:** shuffles the pooled samples many times to see how often a difference this large happens by chance.
+- **Wilcoxon–Mann–Whitney rank-sum test:** compares two groups by the ranks of their values; used for the fio gate's 9 pairs.
+
+### 8. Exercises (with answers)
+
+1. **Run the harness suite and read the overhead.** From `crossdb/`: `cargo run --release -p crossdb-bench -- run --suite harness`. *Answer:* the `run` line shows `overhead_ns`; `harness/timed empty batch` against `harness/clock read pair` is the harness's own cost against its limit (on the dev desktop, 33.9 ns against 30.6 ns; JAM-977).
+2. **Make a planted slowdown that isn't flagged.** Run `crossdb-bench run --suite format --results <dir>` four times, then once more with `--plant "format/check + match [hw, 4KiB]=3%"`. *Answer:* 3% is below the 5% threshold, so that benchmark's verdict is `pass` (a quiet machine is needed; a busy one gives `noisy`).
+3. **Break the parser on purpose.** In a copy of a golden run file, change `crossdb-bench-result 1` to `crossdb-bench-result 2` and parse it with `RunFile::parse`. *Answer:* it's rejected on line 1, because version 2 doesn't exist.
+4. **Watch the class change.** In `machine.rs`, replace `logical_cores()` with `std::thread::available_parallelism()` and run `cargo test -p crossdb-sys pinning_the_thread`. *Answer:* that test still passes, since it tests `crossdb-sys`; but on Linux `crossdb-bench run` prints a class with `1t`, as the first VM recording did.
+
 ## DB 10: format and protocol specification policy
 
 DB 10 (JAM-737) made rule 14 ("formats are forever") checkable:

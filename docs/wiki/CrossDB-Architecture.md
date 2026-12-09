@@ -262,6 +262,7 @@ Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-benc
 - **Paired fio gate.** `crossdb-bench run --fio <path>` adds 9 pairs of fio and CrossDB 4 KiB random-read runs, each pair's order drawn from the seed. It fails only when CrossDB's median IOPS is below 80% of fio's **and** an exact one-sided Wilcoxon–Mann–Whitney rank-sum test ([Mann and Whitney 1947](https://doi.org/10.1214/aoms/1177730491)) gives p ≤ 0.01. The result is a `gate` record in the run file.
 - **Planted slowdowns.** `--plant <benchmark>=10%` makes the runner spin inside the timed region for 10% of the operation's warm-up median, so the regression gate can be shown to catch a real slowdown. A planted run never becomes a baseline.
 - **The nightly** (`crossdb-bench.yml`, 04:17 UTC, below) runs every suite on each runner, stores the run files, and fails on a regression or a failed gate. Its last job turns Linear decisions into accept records and opens or updates one ticket per flagged benchmark ("DB perf: regression in <benchmark> on <class>"), with a run-history chart drawn by `tools/Crossdock.TermRecord`. A ticket closed as Done with the label "Accepted regression" accepts the slower numbers; Canceled means not a regression; plain Done means it was fixed in code.
+- **Failed nights.** Both nightly workflows run only on their schedule and by hand, so they don't hold runners during the day. When a scheduled run fails for any other reason than a regression or a failed gate, its last job files it in Linear (`Crossdock.PostMerge nightly-failure`): one open ticket per workflow, "DB nightly failed: <workflow>", under JAM-725, with one comment per failed run listing its failed jobs and steps.
 
 ## Unicode (DB 24a)
 
@@ -295,14 +296,19 @@ ci.yml
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
   Build and test  (needs: CrossDB; the single required check)
     secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
-crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it or crossdb-policy)
+crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change this file)
   Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
-crossdb-bench.yml  (04:17 UTC daily and on demand; pushes that change it or the harness run --quick and store nothing)
+  report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB nightly")
+crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the harness, the demo or TermRecord
+                    runs the demo job alone)
   plan:  the runners: Linux x86_64, Linux aarch64, Windows, and the self-hosted runner when
          the variable CROSSDB_BENCH_SELF_HOSTED is 'true'
   bench (one per runner): read bench-results -> crossdb-bench run --fio -> run summary -> upload the run file
          -> timing tests -> fail on a regression or a failed gate
   store: Linear decisions -> accept records -> commit and push bench-results -> open or update tickets
+  demo (not on the schedule): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
+  report-failure: a scheduled run that failed other than at a Verdict step -> its Linear ticket
+                  ("DB nightly failed: CrossDB benchmarks")
 ```
 
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
