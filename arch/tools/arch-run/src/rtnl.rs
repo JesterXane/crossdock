@@ -4,7 +4,8 @@
 //! (`IFLA_*`) and `linux/veth.h` (`VETH_INFO_PEER`). Netlink integers are in host byte order; IPv4 addresses are in
 //! network byte order, as the kernel stores them (`man 7 rtnetlink`).
 //!
-//! This module only builds requests and reads acknowledgements; the socket is `crossdb_sys::isolation::RouteSocket`.
+//! The builders and [`parse_reply`] are plain bytes; [`Conn`] (Linux) sends them on a
+//! `crossdb_sys::isolation::RouteSocket` and waits for each acknowledgement.
 
 pub const NLMSG_ERROR: u16 = 2;
 pub const RTM_NEWLINK: u16 = 16;
@@ -249,6 +250,101 @@ pub fn parse_reply(b: &[u8], seq: u32) -> Result<Reply, &'static str> {
             b[20..24].try_into().unwrap(),
         ))),
         _ => Err("unexpected netlink reply"),
+    }
+}
+
+/// A netlink connection in the caller's network namespace that numbers its requests and waits for each answer.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct Conn {
+    sock: crossdb_sys::isolation::RouteSocket,
+    seq: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl Conn {
+    pub fn open() -> std::io::Result<Conn> {
+        Ok(Conn {
+            sock: crossdb_sys::isolation::RouteSocket::open()?,
+            seq: 0,
+        })
+    }
+
+    fn next(&mut self) -> u32 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// The next reply to `seq`, kernel errors included.
+    fn receive_any(&self, seq: u32, what: &str) -> std::io::Result<Reply> {
+        let mut buf = vec![0u8; 8192];
+        let n = self.sock.recv(&mut buf)?;
+        parse_reply(&buf[..n], seq).map_err(|e| std::io::Error::other(format!("{what}: {e}")))
+    }
+
+    /// The next reply to `seq`; a kernel error becomes an `io::Error` that keeps its errno in the message.
+    fn receive(&self, seq: u32, what: &str) -> std::io::Result<Reply> {
+        match self.receive_any(seq, what)? {
+            Reply::Error(e) => {
+                let os = std::io::Error::from_raw_os_error(e);
+                Err(std::io::Error::new(os.kind(), format!("{what}: {os}")))
+            }
+            r => Ok(r),
+        }
+    }
+
+    /// Sends the request `build` makes for the next sequence number and waits for its acknowledgement.
+    pub fn request(
+        &mut self,
+        what: &str,
+        build: impl FnOnce(u32) -> Vec<u8>,
+    ) -> std::io::Result<()> {
+        let seq = self.next();
+        self.sock.send(&build(seq))?;
+        match self.receive(seq, what)? {
+            Reply::Ack => Ok(()),
+            other => Err(std::io::Error::other(format!(
+                "{what}: unexpected reply {other:?}"
+            ))),
+        }
+    }
+
+    /// A link's index, or `None` if there is no such link (`ENODEV`). The kernel answers with the link, then the
+    /// acknowledgement `NLM_F_ACK` asked for; for a missing link the error is the only answer.
+    pub fn find(&mut self, name: &str) -> std::io::Result<Option<i32>> {
+        const ENODEV: i32 = 19;
+        let what = format!("find {name}");
+        let seq = self.next();
+        self.sock.send(&get_link(seq, name))?;
+        let index = match self.receive_any(seq, &what)? {
+            Reply::Link(i) => i,
+            Reply::Error(ENODEV) => return Ok(None),
+            Reply::Error(e) => {
+                let os = std::io::Error::from_raw_os_error(e);
+                return Err(std::io::Error::new(os.kind(), format!("{what}: {os}")));
+            }
+            Reply::Ack => {
+                return Err(std::io::Error::other(format!(
+                    "{what}: no link in the reply"
+                )));
+            }
+        };
+        match self.receive(seq, &what)? {
+            Reply::Ack => Ok(Some(index)),
+            other => Err(std::io::Error::other(format!(
+                "{what}: unexpected reply {other:?}"
+            ))),
+        }
+    }
+
+    /// A link's index; a missing link is an error.
+    pub fn index_of(&mut self, name: &str) -> std::io::Result<i32> {
+        self.find(name)?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no link named {name}"),
+            )
+        })
     }
 }
 

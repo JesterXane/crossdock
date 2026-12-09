@@ -210,6 +210,32 @@ impl Cgroup {
         self.read_key("cpu.stat", "usage_usec")
     }
 
+    /// The processes in the cgroup (`cgroup.procs`), as host pids.
+    pub fn procs(&self) -> io::Result<Vec<u32>> {
+        let p = self.dir.join("cgroup.procs");
+        fs::read_to_string(&p)?
+            .lines()
+            .map(|l| {
+                l.trim()
+                    .parse()
+                    .map_err(|_| other(format!("{}: not a pid list", p.display())))
+            })
+            .collect()
+    }
+
+    /// Freezes (`true`) or thaws the cgroup (`cgroup.freeze`). Freezing is asynchronous; [`Cgroup::frozen`] says
+    /// when every process has stopped (`cgroup.events`, `frozen`). SIGKILL still ends a frozen process.
+    pub fn set_frozen(&self, frozen: bool) -> io::Result<()> {
+        write(
+            &self.dir.join("cgroup.freeze"),
+            if frozen { "1" } else { "0" },
+        )
+    }
+
+    pub fn frozen(&self) -> io::Result<bool> {
+        Ok(self.read_key("cgroup.events", "frozen")? != 0)
+    }
+
     /// Kills every process in the cgroup at once with SIGKILL (`cgroup.kill`, Linux 5.14).
     pub fn kill(&self) -> io::Result<()> {
         write(&self.dir.join("cgroup.kill"), "1")
@@ -299,6 +325,15 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(cg.dir().join("pids.max")).unwrap(), "64");
         assert!(tree.open(&[0xab; 16]).is_some() && tree.open(&[0xcd; 16]).is_none());
+        fs::write(cg.dir().join("cgroup.procs"), "7\n12\n").unwrap();
+        assert_eq!(cg.procs().unwrap(), [7, 12]);
+        cg.set_frozen(true).unwrap();
+        assert_eq!(
+            fs::read_to_string(cg.dir().join("cgroup.freeze")).unwrap(),
+            "1"
+        );
+        fs::write(cg.dir().join("cgroup.events"), "populated 1\nfrozen 1\n").unwrap();
+        assert!(cg.frozen().unwrap());
         fs::remove_dir_all(&d).unwrap();
     }
 

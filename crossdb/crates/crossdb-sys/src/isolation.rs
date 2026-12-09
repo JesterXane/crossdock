@@ -71,6 +71,14 @@ const SYS_RT_SIGPROCMASK: c_long = 14;
 const SYS_RT_SIGTIMEDWAIT: c_long = 128;
 #[cfg(target_arch = "x86_64")]
 const SYS_SECCOMP: c_long = 317;
+#[cfg(target_arch = "x86_64")]
+const SYS_SETRESUID: c_long = 117;
+#[cfg(target_arch = "x86_64")]
+const SYS_SETRESGID: c_long = 119;
+#[cfg(target_arch = "aarch64")]
+const SYS_SETRESUID: c_long = 147;
+#[cfg(target_arch = "aarch64")]
+const SYS_SETRESGID: c_long = 149;
 #[cfg(target_arch = "aarch64")]
 const SYS_RT_SIGPROCMASK: c_long = 135;
 #[cfg(target_arch = "aarch64")]
@@ -243,6 +251,39 @@ pub fn spawn(
     envp: &[&[u8]],
     fds: Vec<(OwnedFd, RawFd)>,
 ) -> io::Result<Child> {
+    spawn_inner(namespaces, exe, argv, envp, fds, None)
+}
+
+/// [`spawn`], but the child waits before it execs until one byte can be read from `gate` (the caller writes it once
+/// the child's uid and gid maps are written), and with `CLONE_NEWUSER` it then becomes uid and gid 0 of its new user
+/// namespace.
+///
+/// Why: a process keeps the capabilities it was given in a new user namespace across `execve` only if it is root in
+/// that namespace at the exec (`man 7 capabilities`, "Capabilities and execution of programs by root";
+/// `man 7 user_namespaces`). Until its uid map is written it is no one there, so it must wait, then switch, then
+/// exec. The switch uses the raw `setresgid` and `setresuid` system calls, which change only the calling thread, as
+/// is right in the single-threaded child; the C library's wrappers would try to reach the parent's other threads.
+/// The child holds its own copy of every descriptor of the caller until it execs, the gate's write end included, so
+/// the gate never reads as closed: a caller that gives up kills the child. A failed read or ID switch exits 125.
+pub fn spawn_gated(
+    namespaces: u64,
+    exe: &Path,
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    fds: Vec<(OwnedFd, RawFd)>,
+    gate: OwnedFd,
+) -> io::Result<Child> {
+    spawn_inner(namespaces, exe, argv, envp, fds, Some(gate))
+}
+
+fn spawn_inner(
+    namespaces: u64,
+    exe: &Path,
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    fds: Vec<(OwnedFd, RawFd)>,
+    gate: Option<OwnedFd>,
+) -> io::Result<Child> {
     if namespaces & !ALL_NAMESPACES != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -266,6 +307,18 @@ pub fn spawn(
         // SAFETY: `n` was just returned by fcntl, so it is open and owned by nobody else.
         high.push(unsafe { OwnedFd::from_raw_fd(n) });
     }
+    // The gate, copied above the targets too, close-on-exec: it is gone once the child execs.
+    let gate_high: Option<OwnedFd> = match &gate {
+        None => None,
+        Some(g) => {
+            // SAFETY: `g` is open; F_DUPFD_CLOEXEC returns a new descriptor (>= HIGH_FD) that we own from here on.
+            let n = check(unsafe { fcntl(g.as_raw_fd(), F_DUPFD_CLOEXEC, HIGH_FD) })?;
+            // SAFETY: `n` was just returned by fcntl, so it is open and owned by nobody else.
+            Some(unsafe { OwnedFd::from_raw_fd(n) })
+        }
+    };
+    let gate_fd: c_int = gate_high.as_ref().map_or(-1, |g| g.as_raw_fd());
+    let become_root = namespaces & CLONE_NEWUSER != 0;
     let moves: Vec<(c_int, c_int)> = high
         .iter()
         .zip(&fds)
@@ -309,6 +362,32 @@ pub fn spawn(
                 unsafe { sys::_exit(126) }
             }
         }
+        if gate_fd >= 0 {
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: read is async-signal-safe; `byte` is a live one-byte buffer and `gate_fd` was copied above.
+                let n = unsafe { sys::read(gate_fd, (&mut byte as *mut u8).cast(), 1) };
+                if n == 1 {
+                    break;
+                }
+                // Reading errno allocates nothing.
+                if n == -1 && io::Error::last_os_error().raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                // SAFETY: _exit is async-signal-safe and never returns.
+                unsafe { sys::_exit(125) }
+            }
+            if become_root {
+                // SAFETY: raw setresgid/setresuid with plain integer IDs change only this (the only) thread.
+                let g = unsafe { sys::syscall(SYS_SETRESGID, 0u32, 0u32, 0u32) };
+                // SAFETY: as above.
+                let u = unsafe { sys::syscall(SYS_SETRESUID, 0u32, 0u32, 0u32) };
+                if g != 0 || u != 0 {
+                    // SAFETY: _exit is async-signal-safe and never returns.
+                    unsafe { sys::_exit(125) }
+                }
+            }
+        }
         // SAFETY: the three pointers are NUL-terminated strings and NULL-terminated arrays built before the clone and
         // still mapped in the child's copy of memory.
         unsafe { sys::execve(exe.as_ptr(), argv_p.as_ptr(), envp_p.as_ptr()) };
@@ -318,6 +397,7 @@ pub fn spawn(
     let pid = check_long(r)? as i32;
     drop(high);
     drop(fds);
+    drop((gate, gate_high));
     // SAFETY: clone3 with CLONE_PIDFD stored a new pidfd that we own from here on.
     let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
     Ok(Child { pid, pidfd })
@@ -852,6 +932,41 @@ mod tests {
         r.read_to_string(&mut out).unwrap();
         assert_eq!(out, "out\n");
         assert_eq!(child.wait().unwrap(), WaitStatus::Exited(7));
+    }
+
+    #[test]
+    fn a_gated_child_execs_only_after_its_byte() {
+        let (gate_r, mut gate_w) = std::io::pipe().unwrap();
+        let (r, w) = std::io::pipe().unwrap();
+        let child = spawn_gated(
+            0,
+            Path::new("/bin/sh"),
+            &[b"sh", b"-c", b"echo ran"],
+            &[b"PATH=/bin:/usr/bin"],
+            vec![(OwnedFd::from(w), 1)],
+            gate_r.into(),
+        )
+        .unwrap();
+        assert!(!child.wait_exit(200).unwrap(), "waits at the gate");
+        std::io::Write::write_all(&mut gate_w, b"g").unwrap();
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut { r }, &mut out).unwrap();
+        assert_eq!(out, "ran\n");
+        assert_eq!(child.wait().unwrap(), WaitStatus::Exited(0));
+
+        let (gate_r, _gate_w) = std::io::pipe().unwrap();
+        let child = spawn_gated(
+            0,
+            Path::new("/bin/true"),
+            &[b"true"],
+            &[],
+            vec![],
+            gate_r.into(),
+        )
+        .unwrap();
+        assert!(!child.wait_exit(100).unwrap(), "still at the gate");
+        child.signal(SIGKILL).unwrap();
+        assert_eq!(child.wait().unwrap(), WaitStatus::Signaled(SIGKILL));
     }
 
     #[test]

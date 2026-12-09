@@ -1,0 +1,215 @@
+//! Starting an instance's init stage, and stopping it (JAM-727 decisions 13, 43, 65, 68, 80 and 82). Linux only.
+//!
+//! [`launch`] in order:
+//!
+//! 1. `clone3` into six new namespaces (`isolation::spawn_gated`); the child waits at a gate before it execs
+//!    `<exe> init` with descriptors 0 to 2 on `/dev/null`, 3 the handoff pipe, 4 the status pipe and 5 the run log
+//!    (its header already written);
+//! 2. the uid and gid maps: inside 0 to 65,535 onto the slot's host range (`man 7 user_namespaces`);
+//! 3. the child into the instance's cgroup, and its `oom_score_adj` to -1000 so a group OOM kill spares it
+//!    (decision 82; [Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html), `memory.oom.group`);
+//! 4. the gate opened: the child becomes uid and gid 0 of its user namespace and execs init, which keeps its
+//!    capabilities there because it is root in that namespace at the exec (`man 7 capabilities`);
+//! 5. the veth pair: the peer made directly in init's network namespace as `eth0`, the host end given the gateway
+//!    address and a /32 route to the instance (decision 68);
+//! 6. the handoff, written and closed, which lets init go on.
+//!
+//! If a step fails, init is killed and reaped and the host link removed, so nothing is left behind.
+
+use crate::api::InstanceId;
+use crate::cgroup::Cgroup;
+use crate::handoff::Handoff;
+use crate::rtnl;
+use crate::slots::{GATEWAY, UIDS_PER_INSTANCE};
+use crossdb_sys::isolation::{self as iso, Child};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, PipeReader, Write};
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long the runner waits, after killing every process but init, for init to write the exit and end before it
+/// falls back to `cgroup.kill` (decision 82).
+pub const INIT_AFTER_KILL: Duration = Duration::from_millis(INIT_AFTER_KILL_MS);
+/// PENDING the user's decision (asked with this code): the "fixed time" of decision 82.
+pub const INIT_AFTER_KILL_MS: u64 = 10_000;
+
+/// What one start needs.
+#[derive(Debug)]
+pub struct Spec<'a> {
+    pub id: InstanceId,
+    /// The runner's own binary: `/proc/self/exe` in the daemon, the built `arch-run` in tests.
+    pub exe: PathBuf,
+    pub uid_base: u32,
+    pub address: [u8; 4],
+    /// The host end of the veth pair (`slots::host_interface`).
+    pub host_interface: String,
+    /// What init is told; its `net` names the inner end, `eth0`.
+    pub handoff: Handoff,
+    /// The run log, holding only its header (`runlog::Writer::create_file`).
+    pub log: File,
+    pub cgroup: &'a Cgroup,
+}
+
+/// A started instance: its init, and the read end of the status pipe.
+#[derive(Debug)]
+pub struct Launched {
+    pub init: Child,
+    pub status: PipeReader,
+}
+
+fn context<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
+    r.map_err(|e| io::Error::new(e.kind(), format!("{what}: {e}")))
+}
+
+fn dev_null() -> io::Result<OwnedFd> {
+    Ok(OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?
+        .into())
+}
+
+/// Starts an instance's init stage (steps 1 to 5 above).
+pub fn launch(spec: Spec<'_>) -> io::Result<Launched> {
+    let (handoff_r, mut handoff_w) = std::io::pipe()?;
+    let (status_r, status_w) = std::io::pipe()?;
+    let (gate_r, mut gate_w) = std::io::pipe()?;
+    let fds: Vec<(OwnedFd, i32)> = vec![
+        (dev_null()?, 0),
+        (dev_null()?, 1),
+        (dev_null()?, 2),
+        (handoff_r.into(), 3),
+        (status_w.into(), 4),
+        (spec.log.into(), 5),
+    ];
+    let init = context(
+        "clone3",
+        iso::spawn_gated(
+            iso::ALL_NAMESPACES,
+            &spec.exe,
+            &[b"arch-run".as_slice(), b"init".as_slice()],
+            &[],
+            fds,
+            gate_r.into(),
+        ),
+    )?;
+    let pid = init.pid();
+    let host_if = spec.host_interface.clone();
+    let rest = (|| -> io::Result<()> {
+        let map = format!("0 {} {UIDS_PER_INSTANCE}\n", spec.uid_base);
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        context("uid_map", fs::write(proc_dir.join("uid_map"), &map))?;
+        context("gid_map", fs::write(proc_dir.join("gid_map"), &map))?;
+        context("join the cgroup", spec.cgroup.add(pid as u32))?;
+        context(
+            "oom_score_adj",
+            fs::write(proc_dir.join("oom_score_adj"), "-1000"),
+        )?;
+        context("open the gate", gate_w.write_all(b"g"))?;
+        if let Some(net) = &spec.handoff.net {
+            host_network(&host_if, &net.interface, pid as u32, spec.address)?;
+        }
+        context(
+            "write the handoff",
+            handoff_w.write_all(&spec.handoff.encode()),
+        )
+    })();
+    drop(handoff_w);
+    match rest {
+        Ok(()) => Ok(Launched {
+            init,
+            status: status_r,
+        }),
+        Err(e) => {
+            let _ = init.signal(iso::SIGKILL);
+            let _ = init.wait();
+            let _ = remove_host_link(&host_if);
+            Err(e)
+        }
+    }
+}
+
+/// Step 4: the veth pair, the gateway address on the host end, the route to the instance.
+fn host_network(host: &str, peer: &str, pid: u32, address: [u8; 4]) -> io::Result<()> {
+    let mut c = context("netlink socket", rtnl::Conn::open())?;
+    c.request("create the veth pair", |s| {
+        rtnl::new_veth(s, host, peer, pid)
+    })?;
+    let index = c.index_of(host)?;
+    c.request("gateway address", |s| rtnl::add_addr(s, index, GATEWAY, 32))?;
+    c.request("host end up", |s| rtnl::link_up(s, index))?;
+    c.request("route to the instance", |s| {
+        rtnl::add_host_route(s, index, address)
+    })
+}
+
+/// Deletes the host end of an instance's veth pair, which deletes its peer and the route too. A missing link is not
+/// an error: it went with the instance's network namespace.
+pub fn remove_host_link(host: &str) -> io::Result<()> {
+    let mut c = rtnl::Conn::open()?;
+    match c.find(host)? {
+        None => Ok(()),
+        Some(index) => c.request("delete the veth pair", |s| rtnl::del_link(s, index)),
+    }
+}
+
+/// Waits until `init` exits or `limit` passes; `true` once it has exited.
+fn exited_within(init: &Child, limit: Duration) -> io::Result<bool> {
+    let end = Instant::now() + limit;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let ms = left.as_millis().min(i32::MAX as u128) as i32;
+        if init.wait_exit(ms)? {
+            return Ok(true);
+        }
+        if left.is_zero() {
+            return Ok(false);
+        }
+    }
+}
+
+/// Freezes the cgroup, SIGKILLs every process in it but init, and thaws it (decision 82). Freezing first means no
+/// process can fork a new one between reading the list and the kills.
+fn kill_all_but_init(init: u32, cg: &Cgroup) -> io::Result<()> {
+    cg.set_frozen(true)?;
+    let end = Instant::now() + INIT_AFTER_KILL;
+    while !cg.frozen()? && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for pid in cg.procs()? {
+        if pid != init {
+            // A process that ended meanwhile is no error.
+            let _ = iso::kill(pid as i32, iso::SIGKILL);
+        }
+    }
+    cg.set_frozen(false)
+}
+
+/// Stops an instance (wiki ARCH-Run-API-Format, `stop`; decision 82): SIGTERM to init, which forwards it to the
+/// entry; after `grace`, SIGKILL to every process but init; after [`INIT_AFTER_KILL`], `cgroup.kill`. Returns once init
+/// has exited (it is not reaped here).
+pub fn stop(init: &Child, cg: &Cgroup, grace: Duration) -> io::Result<()> {
+    if init.wait_exit(0)? {
+        return Ok(());
+    }
+    let _ = init.signal(iso::SIGTERM);
+    if exited_within(init, grace)? {
+        return Ok(());
+    }
+    kill_all_but_init(init.pid() as u32, cg)?;
+    if exited_within(init, INIT_AFTER_KILL)? {
+        return Ok(());
+    }
+    cg.kill()?;
+    while !init.wait_exit(-1)? {}
+    Ok(())
+}
+
+/// The state directory's layout for one instance's logs: `<state>/logs/<id>/<start>.cxl` (wiki ARCH-Run-Log-Format).
+pub fn log_path(state: &Path, id: &InstanceId, start: u32) -> PathBuf {
+    state
+        .join("logs")
+        .join(crate::state::id_hex(id))
+        .join(format!("{start}.cxl"))
+}

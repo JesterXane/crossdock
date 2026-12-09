@@ -253,60 +253,24 @@ fn secrets(h: &Handoff, root: &Path) -> Result<(), Failed> {
     )
 }
 
-fn receive(sock: &iso::RouteSocket, seq: u32, what: &str) -> Result<rtnl::Reply, Failed> {
-    let mut buf = vec![0u8; 8192];
-    let n = step(|| what.to_string(), sock.recv(&mut buf))?;
-    match step(|| what.to_string(), rtnl::parse_reply(&buf[..n], seq))? {
-        rtnl::Reply::Error(e) => Err(Failed(format!(
-            "{what}: {}",
-            std::io::Error::from_raw_os_error(e)
-        ))),
-        r => Ok(r),
-    }
-}
-
-/// Sends one request and waits for its acknowledgement.
-fn request(sock: &iso::RouteSocket, msg: &[u8], seq: u32, what: &str) -> Result<(), Failed> {
-    step(|| what.to_string(), sock.send(msg))?;
-    match receive(sock, seq, what)? {
-        rtnl::Reply::Ack => Ok(()),
-        other => Err(Failed(format!("{what}: unexpected reply {other:?}"))),
-    }
-}
-
-/// Finds a link's index. The kernel answers with the link, then the acknowledgement `NLM_F_ACK` asked for.
-fn index_of(sock: &iso::RouteSocket, seq: u32, name: &str) -> Result<i32, Failed> {
-    let what = format!("find {name}");
-    step(|| what.clone(), sock.send(&rtnl::get_link(seq, name)))?;
-    let index = match receive(sock, seq, &what)? {
-        rtnl::Reply::Link(i) => i,
-        other => return Err(Failed(format!("{what}: unexpected reply {other:?}"))),
-    };
-    match receive(sock, seq, &what)? {
-        rtnl::Reply::Ack => Ok(index),
-        other => Err(Failed(format!("{what}: unexpected reply {other:?}"))),
-    }
-}
-
 /// Decision 65: lo and the inner veth up, the address, the default route through the host end.
 fn network(n: &Net) -> Result<(), Failed> {
-    let sock = step(|| "netlink socket".into(), iso::RouteSocket::open())?;
-    let lo = index_of(&sock, 1, "lo")?;
-    request(&sock, &rtnl::link_up(2, lo), 2, "lo up")?;
-    let index = index_of(&sock, 3, &n.interface)?;
-    request(
-        &sock,
-        &rtnl::add_addr(4, index, n.address, n.prefix),
-        4,
-        "address",
+    let mut c = step(|| "netlink socket".into(), rtnl::Conn::open())?;
+    let lo = step(|| "find lo".into(), c.index_of("lo"))?;
+    step(
+        || "lo up".into(),
+        c.request("lo up", |s| rtnl::link_up(s, lo)),
     )?;
-    request(&sock, &rtnl::link_up(5, index), 5, "interface up")?;
-    request(
-        &sock,
-        &rtnl::add_default_route(6, index, n.gateway),
-        6,
-        "default route",
-    )
+    let index = step(|| format!("find {}", n.interface), c.index_of(&n.interface))?;
+    let r = c
+        .request("address", |s| rtnl::add_addr(s, index, n.address, n.prefix))
+        .and_then(|()| c.request("interface up", |s| rtnl::link_up(s, index)))
+        .and_then(|()| {
+            c.request("default route", |s| {
+                rtnl::add_default_route(s, index, n.gateway)
+            })
+        });
+    step(|| "network".into(), r)
 }
 
 /// The running entry: its pid, and the read ends of its standard output and error.
@@ -344,6 +308,12 @@ fn entry_child(h: &Handoff, last_cap: u32, out: &PipeWriter, err: &PipeWriter) -
     let r = (|| -> Result<std::io::Error, Failed> {
         step(|| "stdout".into(), iso::redirect_stdio(out.as_fd(), 1))?;
         step(|| "stderr".into(), iso::redirect_stdio(err.as_fd(), 2))?;
+        // Decision 82 protects init alone: the -1000 it was given is inherited across fork and exec (`man 5 proc`,
+        // /proc/pid/oom_score_adj), so the entry goes back to 0 and stays killable. Raising it needs no privilege.
+        step(
+            || "oom_score_adj".into(),
+            std::fs::write("/proc/self/oom_score_adj", "0"),
+        )?;
         step(
             || "drop the bounding set".into(),
             iso::drop_bounding_set(last_cap),
