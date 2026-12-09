@@ -541,7 +541,7 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
             check_digests(root, g, write_digests, report);
         }
     }
-    let dir = fuzz_targets_dir(ws, report);
+    let dir = fuzz_targets_dir(ws);
     check_fuzz_targets(root, &dir, &entries, report);
     for folder in golden_folders(ws) {
         let mut files = Vec::new();
@@ -564,47 +564,13 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
 /// Where the fuzz targets live, relative to the workspace root, unless the workspace says otherwise.
 pub const FUZZ_TARGETS: &str = "testing/crossdb-fuzz/src/targets";
 
-/// The workspace manifest key that moves the fuzz targets: `[workspace.metadata.policy] fuzz-targets = "<dir>"`, a
-/// path relative to the workspace root (approved 2026-12-09, for workspaces such as `arch/` whose fuzz binary is not
-/// `crossdb-fuzz`).
-pub const FUZZ_TARGETS_KEY: [&str; 4] = ["workspace", "metadata", "policy", "fuzz-targets"];
-
-/// The fuzz-target folder of `ws`: [`FUZZ_TARGETS_KEY`] if set, else [`FUZZ_TARGETS`]. A value that is not a relative
-/// path to a folder is reported, and the default is used.
-pub fn fuzz_targets_dir(ws: &Workspace, report: &mut Report) -> String {
-    let Some(entry) = crate::toml::lookup(&ws.manifest, &FUZZ_TARGETS_KEY) else {
-        return FUZZ_TARGETS.to_string();
-    };
-    let mut bad = |msg: String| {
-        report.add(
-            Rule::Fuzz,
-            "Cargo.toml",
-            Some(entry.line),
-            format!("[workspace.metadata.policy] fuzz-targets {msg}"),
-        );
-        FUZZ_TARGETS.to_string()
-    };
-    let Some(dir) = entry.value.as_str() else {
-        return bad(format!(
-            "must be a string, not a {}",
-            entry.value.type_name()
-        ));
-    };
-    let path = Path::new(dir);
-    if dir.is_empty()
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return bad(format!(
-            "must be a relative path inside the workspace, with no `.` or `..`, not {dir:?}"
-        ));
-    }
-    if !ws.root.join(path).is_dir() {
-        return bad(format!("names {dir:?}, which is not a folder"));
-    }
-    dir.trim_end_matches('/').to_string()
+/// The fuzz-target folder of `ws`: its `[workspace.metadata.policy] fuzz-targets` ([`crate::workspace::Policy`],
+/// whose path is checked when the workspace loads), else [`FUZZ_TARGETS`].
+pub fn fuzz_targets_dir(ws: &Workspace) -> String {
+    ws.policy
+        .fuzz_targets
+        .clone()
+        .unwrap_or_else(|| FUZZ_TARGETS.to_string())
 }
 
 /// Rule 13's fuzz gate: every format names a fuzz target that exists and is registered in `dir` (relative to `root`).
@@ -967,10 +933,13 @@ mod tests {
             }
             let mut r = Report::default();
             let ws = crate::workspace::load(&s.path(""), &mut r).expect("the workspace loads");
-            // The scratch workspace has no lock file or members; count only what the key adds.
-            let before = r.findings.len();
-            let dir = fuzz_targets_dir(&ws, &mut r);
-            (dir, r.findings.len() - before)
+            // The scratch workspace has no lock file or members; count only the fuzz-targets findings.
+            let found = r
+                .findings
+                .iter()
+                .filter(|f| f.message.contains("fuzz-targets"))
+                .count();
+            (fuzz_targets_dir(&ws), found)
         };
         let ws = "[workspace]\nmembers = []\n";
         assert_eq!(
