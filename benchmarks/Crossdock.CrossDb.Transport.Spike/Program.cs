@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Crossdock.CrossDb.Transport.Spike;
 
 // Spike JAM-951: the C ABI async transport, measured from .NET.
@@ -29,7 +30,10 @@ if (command == "merge")
     return 0;
 }
 
-if (Native.AbiVersion() != 1) throw new InvalidOperationException("crossdb_ffi_spike: unexpected ABI version");
+// The native library is first touched through a non-inlined function. Called inline here, the JIT bound the
+// `SuppressGCTransition` import while compiling this top-level method, so `merge` failed with DllNotFoundException
+// on a machine without the library (workflow run 48431126754, reproduced on Linux).
+if (AbiVersion() != 1) throw new InvalidOperationException("crossdb_ffi_spike: unexpected ABI version");
 var cpus = Cpus.Pick(opt.Int("engine-cpu"), opt.Int("caller-cpu"), opt.Int("sibling-cpu"));
 var nsPerTick = Stats.CalibrateNsPerTick(TimeSpan.FromMilliseconds(500));
 
@@ -51,6 +55,9 @@ switch (command)
         return 2;
 }
 return 0;
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static uint AbiVersion() => Native.AbiVersion();
 
 void Info()
 {

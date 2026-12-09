@@ -91,6 +91,17 @@ public static class Designs
 {
     private static EngineConfig Engine(Cpus c, uint spin) => EngineConfig.Plain(c.Engine, spin);
 
+    /// <summary>
+    /// The kernel rivals' names depend on the OS that measured them, not the one running <c>merge</c>, which reads
+    /// it from the job's <c>meta.txt</c>.
+    /// </summary>
+    public static string KernelName(string key, bool windows) => key switch
+    {
+        "kernel-roundtrip" => windows ? "IOCP post and dequeue, one thread" : "io_uring NOP, one thread",
+        "kernel-handoff" => windows ? "IOCP hand-off to a waiting engine thread" : "io_uring + eventfd hand-off",
+        _ => throw new ArgumentException($"not a kernel rival: {key}", nameof(key)),
+    };
+
     public static IReadOnlyList<Design> All() =>
     [
         new("proven", "Queue drained through poll/wait exports", "proven design", Placement.SeparateCores,
@@ -121,9 +132,9 @@ public static class Designs
             (s, c, o) => new DisruptorTransport((int)s.Capacity, c.Engine, busySpin: true)),
         new("disruptor-yield", "Disruptor-net, yielding (managed engine)", "rival", Placement.SeparateCores,
             (s, c, o) => new DisruptorTransport((int)s.Capacity, c.Engine, busySpin: false)),
-        new("kernel-roundtrip", OperatingSystem.IsWindows() ? "IOCP post and dequeue, one thread" : "io_uring NOP, one thread",
+        new("kernel-roundtrip", KernelName("kernel-roundtrip", OperatingSystem.IsWindows()),
             "rival", Placement.SeparateCores, RoundTrip: c => new KernelRoundTrip()),
-        new("kernel-handoff", OperatingSystem.IsWindows() ? "IOCP hand-off to a waiting engine thread" : "io_uring + eventfd hand-off",
+        new("kernel-handoff", KernelName("kernel-handoff", OperatingSystem.IsWindows()),
             "rival", Placement.SeparateCores, RoundTrip: c => new KernelHandoff(c.Engine)),
     ];
 }
@@ -408,12 +419,16 @@ public static class Bench
             {
                 var meta = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(csv)!, "meta.txt"))
                     .Select(l => l.Split('=', 2)).Where(p => p.Length == 2).ToDictionary(p => p[0], p => p[1]);
+                var windows = meta.GetValueOrDefault("os", "").Contains("Windows", StringComparison.Ordinal);
                 var rows = new Dictionary<(string, string), Row>();
                 foreach (var line in File.ReadLines(csv).Skip(1))
                 {
                     var f = line.Split(',');
                     var s = Scenario.Parse(f[1]);
-                    if (!rows.TryGetValue((f[0], f[1]), out var row)) rows[(f[0], f[1])] = row = new Row(designs[f[0]], s, []);
+                    var design = f[0].StartsWith("kernel-", StringComparison.Ordinal)
+                        ? designs[f[0]] with { Name = Designs.KernelName(f[0], windows) }
+                        : designs[f[0]];
+                    if (!rows.TryGetValue((f[0], f[1]), out var row)) rows[(f[0], f[1])] = row = new Row(design, s, []);
                     double D(int i) => double.Parse(f[i], inv);
                     row.Runs.Add(new RunStats(D(3), D(4), D(5), D(6), D(7), D(8)));
                 }
