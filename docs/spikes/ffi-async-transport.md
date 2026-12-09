@@ -2,7 +2,9 @@
 
 This spike decides how DB 27's C ABI (`crossdb-ffi`, JAM-754) moves requests from a caller (the ORM's C# wrapper, JAM-956, and any C program) to a CrossDB engine core in the same process, and completions back (CLAUDE.md rule 18).
 
-> **Decision (2026-12-09, user-approved): candidate 2.** DB 27's v1 transport is shared-memory SQ/CQ rings with adaptive spin-then-park. The caller on the engine core's sibling hardware thread (candidate 4) is an opt-in placement hint, not the default.
+> **Decision (2026-12-09, user-approved, provisional): candidate 2.** DB 27 builds shared-memory SQ/CQ rings with adaptive spin-then-park as its functional design. The caller on the engine core's sibling hardware thread (candidate 4) is an opt-in placement hint, not the default.
+>
+> **The numbers in this report are not verified.** They come from the dev machine, where other agent sessions were building during the run (the user, 2026-12-09). Under rule 20 (optimize at the end of the project), the re-measurement on GitHub-hosted runners (`.github/workflows/crossdb-transport-spike.yml`, JAM-996) and the final choice are deferred to the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). If that choice differs, DB 27's transport changes with it.
 
 ## Question and primary metric
 
@@ -130,7 +132,10 @@ Findings:
 
 ## Results
 
-### Native Windows (the decision run)
+### Native Windows, dev machine (not verified)
+
+Other agent sessions may have been building on this machine during the run, so these figures are not verified. They are kept because they are the evidence behind the provisional decision; JAM-997 replaces them with GitHub results.
+
 
 - **Machine:** Intel Core Ultra 9 185H (as Windows reports it: 6 cores of efficiency class 1 with two hardware threads each, and 10 single-threaded cores of class 0; 22 logical processors), Windows 11 build 26300, .NET 10.0.15, Rust 1.100.1. Run on 2026-12-09.
 - **Placement:** engine on CPU 10, separate-core caller on CPU 12, sibling caller on CPU 11.
@@ -283,9 +288,9 @@ Findings:
   - The IOCP round trip on one thread reaches 2,023 ns. The IOCP hand-off to a waiting thread reaches 16,637 ns, which is the cost of a kernel wake-up on Windows.
 - **Gap to the limit.** Candidate 2's p99 is 5.6× the round-trip limit between cores (400 ns against 71 ns), and its p50 (300 ns) is 4.2×. Each figure includes two stamps (13 ns), the payload copy and the XXH3 of up to 64 bytes. Where the remaining time goes is a tech-debt item for DB 27.
 
-### WSL2 (second report)
+### Linux (not measured)
 
-Pending: running now, with the same commands and settings. WSL2 is a Hyper-V virtual machine. Its virtual CPUs are not tied to physical cores, so pinning pins only to a virtual CPU, and the "sibling" pair is not a real sibling pair: `info` measured 84.9 ns against 87.6 ns between "cores". Candidate 4 cannot be tested there.
+A second report under WSL2 was started on the dev machine and stopped on 2026-12-09, when the user moved every benchmark to GitHub Actions. None of its numbers are reported. Linux x86_64 and aarch64 (with the io_uring rivals) are measured by the workflow in the final-phase ticket JAM-997, and bare-metal Linux with real SMT siblings in JAM-994.
 
 ## Rule 19
 
@@ -295,6 +300,7 @@ Rule 19 does not apply. The transport is an in-process interface between the eng
 
 Under rule 18's decision rule, candidates 2 and 4 both qualify; candidates 1 and 3 do not.
 
-**Recommended and approved by the user (2026-12-09):** DB 27's v1 transport is candidate 2, shared-memory SQ/CQ rings with adaptive spin-then-park.
+**Recommended and approved by the user (2026-12-09), provisional:** DB 27's v1 transport is candidate 2, shared-memory SQ/CQ rings with adaptive spin-then-park.
+- Provisional because the run was on the dev machine (not verified). Under rule 20, DB 27 builds candidate 2 now, and the final choice is measured on GitHub in JAM-997.
 - Candidate 4's sibling-thread placement becomes an opt-in placement hint, through the target-core field DB 27 already reserves. It is not the default, because it trades engine throughput for latency.
 - The ring layout is specified on the wiki as a CrossDB format before DB 27 builds it (rule 14).
