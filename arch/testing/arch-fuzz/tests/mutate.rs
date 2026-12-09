@@ -114,11 +114,12 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         return msbuild_seeds();
     }
     let (krate, ext) = match target.name {
-        "artifact" => ("arch-artifact", "cxa"),
-        _ => ("arch-descriptor", "cxd"),
+        "artifact" => ("crates/arch-artifact", "cxa"),
+        "run-api" => ("tools/arch-run", "msg"),
+        _ => ("crates/arch-descriptor", "cxd"),
     };
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates")
+        .join("../..")
         .join(krate)
         .join("golden")
         .join(target.name);

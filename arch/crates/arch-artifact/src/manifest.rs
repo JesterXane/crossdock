@@ -274,13 +274,30 @@ pub fn canonical(m: &Manifest) -> String {
     s
 }
 
+/// Name text (wiki table "Text"), `min` to `max` bytes. Shared with the run API (ARCH-Run-API-Format).
+pub fn name_ok(s: &str, min: usize, max: usize) -> bool {
+    text_ok(s, min, max, is_name)
+}
+
+/// Release text, 1 to 64 bytes.
+pub fn release_ok(s: &str) -> bool {
+    text_ok(s, 1, 64, is_release)
+}
+
+/// One path component: 1 to 255 path characters, not `.` or `..`.
+pub fn component_ok(c: &str) -> bool {
+    (1..=255).contains(&c.len()) && c != "." && c != ".." && c.bytes().all(is_path_char)
+}
+
+/// Argument text (bytes 0x20 to 0x7E), at most `max` bytes.
+pub fn arg_text_ok(s: &str, max: usize) -> bool {
+    text_ok(s, 0, max, is_arg)
+}
+
 /// Whether `p` follows the path rules: 1 to 4096 bytes of components joined by `/`, each 1 to 255 path characters,
 /// none `.` or `..`.
 pub fn path_ok(p: &str) -> bool {
-    (1..=4096).contains(&p.len())
-        && p.split('/').all(|c| {
-            (1..=255).contains(&c.len()) && c != "." && c != ".." && c.bytes().all(is_path_char)
-        })
+    (1..=4096).contains(&p.len()) && p.split('/').all(component_ok)
 }
 
 impl Manifest {

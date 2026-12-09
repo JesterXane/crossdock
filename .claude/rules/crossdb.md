@@ -54,13 +54,14 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
 
 ## arch/
 
-`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (foundation < model < catalog < checks; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (foundation < model < catalog < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
 
 - `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
 - `crates/arch-chassis` (model): the `ServiceDescriptor` model.
 - `crates/arch-descriptor` (catalog): the `service.cxd` parser (formats 1 and 3, wiki ARCH-Service-Descriptor-Format), with golden files.
 - `crates/arch-artifact` (catalog): the signed artifact format (wiki ARCH-Artifact-Format), the content-addressed store, and the `arch-artifact` binary (`keygen`, `build`, `show`, `verify`).
 - `crates/arch-msbuild` (catalog): reads `.csproj` project references through an XML subset reader that fails closed.
+- `tools/arch-run` (node): the process runner (ARCH 59) and its local API (format 1, wiki ARCH-Run-API-Format), with golden files. Node infrastructure started by systemd, so it has no `service.cxd`.
 - `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map and Services pages.
 - `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
 

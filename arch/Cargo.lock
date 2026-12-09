@@ -60,6 +60,7 @@ dependencies = [
  "arch-artifact",
  "arch-descriptor",
  "arch-msbuild",
+ "arch-run",
  "crossdb-crypto",
 ]
 
@@ -68,6 +69,15 @@ name = "arch-msbuild"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-run"
+version = "0.1.0"
+dependencies = [
+ "arch-artifact",
+ "crossdb-crypto",
+ "crossdb-sys",
 ]
 
 [[package]]

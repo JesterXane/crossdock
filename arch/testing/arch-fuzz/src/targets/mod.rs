@@ -2,6 +2,7 @@
 
 pub mod artifact;
 pub mod msbuild_references;
+pub mod run_api;
 pub mod service_descriptor;
 
 /// All targets, for a driver.
@@ -9,4 +10,5 @@ pub const ALL: &[&crate::Target] = &[
     &service_descriptor::TARGET,
     &msbuild_references::TARGET,
     &artifact::TARGET,
+    &run_api::TARGET,
 ];
