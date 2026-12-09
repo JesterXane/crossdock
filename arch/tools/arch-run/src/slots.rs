@@ -1,5 +1,6 @@
 //! Instance slots (JAM-727 decisions 13, 68, 69 and 71): each instance holds the lowest free slot until it is
-//! removed, and the slot gives its host uid range and its address.
+//! removed, and the slot gives its host uid range and its address. Addresses skip the subnet's first and last
+//! addresses (decision 79).
 
 use std::collections::BTreeSet;
 
@@ -54,6 +55,11 @@ impl Subnet {
     pub fn size(&self) -> u64 {
         1u64 << (32 - self.prefix)
     }
+
+    /// How many addresses instances may use: all but the first and the last (decision 79).
+    pub fn usable(&self) -> u64 {
+        self.size().saturating_sub(2)
+    }
 }
 
 /// The node's slot settings, checked at `serve` start (decision 71).
@@ -76,10 +82,11 @@ impl Plan {
                 "{max} instances from uid {first_uid} pass the last usable uid"
             ));
         }
-        if max as u64 > subnet.size() {
+        if max as u64 > subnet.usable() {
             return Err(format!(
-                "{max} instances need more addresses than a /{} holds",
-                subnet.prefix
+                "{max} instances need more addresses than a /{} gives ({} after skipping its first and last)",
+                subnet.prefix,
+                subnet.usable()
             ));
         }
         Ok(Plan {
@@ -94,9 +101,10 @@ impl Plan {
         self.first_uid + slot * UIDS_PER_INSTANCE as u32
     }
 
-    /// A slot's address: the subnet's address number `slot`.
+    /// A slot's address: the subnet's address number `slot + 1`, so the first address is never used and
+    /// `Plan::new` keeps the last one free.
     pub fn address(&self, slot: u32) -> [u8; 4] {
-        (self.subnet.base + slot).to_be_bytes()
+        (self.subnet.base + slot + 1).to_be_bytes()
     }
 }
 
@@ -148,8 +156,18 @@ mod tests {
         let p = Plan::new(100_000, s, 200).unwrap();
         assert_eq!(p.uid_base(0), 100_000);
         assert_eq!(p.uid_base(2), 100_000 + 2 * 65_536);
-        assert_eq!(p.address(5), [10, 200, 0, 5]);
-        assert!(Plan::new(100_000, s, 257).is_err(), "a /24 holds 256");
+        assert_eq!(p.address(0), [10, 200, 0, 1]);
+        assert_eq!(p.address(5), [10, 200, 0, 6]);
+        let full = Plan::new(100_000, s, 254).unwrap();
+        assert_eq!(
+            full.address(253),
+            [10, 200, 0, 254],
+            "the last address stays free"
+        );
+        assert!(Plan::new(100_000, s, 255).is_err(), "a /24 gives 254");
+        let tiny = Subnet::parse("10.200.0.0/31").unwrap();
+        assert_eq!(tiny.usable(), 0);
+        assert!(Plan::new(100_000, tiny, 1).is_err());
         assert!(
             Plan::new(u32::MAX - 65_536, s, 1).is_ok(),
             "the range ends at 4294967294"
