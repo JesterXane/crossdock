@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use crossdb_crossql_corpus::lex::{Lexer, Props};
 use crossdb_crossql_corpus::{
-    analysis, catalogue, check, corpus, ebnf, errors_path, grammar_path, keywords, wiki_dir,
-    workspace_root,
+    analysis, catalogue, check, corpus, ebnf, errors_path, grammar_path, keywords, render,
+    wiki_dir, workspace_root,
 };
 
 fn read_catalogue(problems: &mut Vec<String>) -> Option<catalogue::Catalogue> {
@@ -33,6 +33,54 @@ fn finish(problems: &[String], summary: impl FnOnce() -> String) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Writes the generated regions of the wiki page, or with `check`, fails if the page differs from them.
+fn render_grammar(check: bool) -> ExitCode {
+    let page_path = wiki_dir().join("CrossDB-CrossQL-Reference.md");
+    let result = (|| -> Result<(String, String), String> {
+        let source = std::fs::read_to_string(grammar_path())
+            .map_err(|e| format!("{}: {e}", grammar_path().display()))?;
+        let g = ebnf::parse(&source).map_err(|e| format!("{}: {e}", grammar_path().display()))?;
+        let errors = std::fs::read_to_string(errors_path())
+            .map_err(|e| format!("{}: {e}", errors_path().display()))?;
+        let c =
+            catalogue::read(&errors).map_err(|e| format!("{}: {e}", errors_path().display()))?;
+        let page = std::fs::read_to_string(&page_path)
+            .map_err(|e| format!("{}: {e}", page_path.display()))?;
+        let regions = render::regions(&source, &g, &c)?;
+        let out =
+            render::apply(&page, &regions).map_err(|e| format!("{}: {e}", page_path.display()))?;
+        Ok((page, out))
+    })();
+    match result {
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+        Ok((page, out)) if check => {
+            if page == out {
+                println!("{} is up to date", page_path.display());
+                ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "{} differs from the grammar files: run render-grammar",
+                    page_path.display()
+                );
+                ExitCode::FAILURE
+            }
+        }
+        Ok((_, out)) => match std::fs::write(&page_path, out) {
+            Ok(()) => {
+                println!("wrote {}", page_path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", page_path.display());
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -100,6 +148,14 @@ fn main() -> ExitCode {
                     .count();
                 format!("{} files, {cases} cases", files.len())
             })
+        }
+        Some("render-grammar") if args.len() <= 2 => {
+            let check = match args.get(1).map(String::as_str) {
+                None => false,
+                Some("--check") => true,
+                Some(_) => return usage(),
+            };
+            render_grammar(check)
         }
         Some("keywords") => {
             // Computes the non-reserved words and prints the NonReservedWord rule for the grammar file.
@@ -223,21 +279,24 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        _ => {
-            const USAGE: &[&str] = &[
-                "usage: crossdb-crossql-corpus <command>",
-                "",
-                "  check-corpus            check the corpus files: names, ids, references, spec anchors, error codes",
-                "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
-                "  keywords                compute the NonReservedWord rule",
-                "  why-conflict RULE       the token sequences that still predict more than one branch",
-                "  why-follow RULE TOKEN   where TOKEN enters RULE's FOLLOW set",
-                "  why-reserved WORD...    the conflicts that keep words reserved",
-            ];
-            for line in USAGE {
-                eprintln!("{line}");
-            }
-            ExitCode::from(2)
-        }
+        _ => usage(),
     }
+}
+
+fn usage() -> ExitCode {
+    const USAGE: &[&str] = &[
+        "usage: crossdb-crossql-corpus <command>",
+        "",
+        "  check-corpus            check the corpus files: names, ids, references, spec anchors, error codes",
+        "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
+        "  render-grammar [--check]  write the generated regions of CrossDB-CrossQL-Reference (or check them)",
+        "  keywords                compute the NonReservedWord rule",
+        "  why-conflict RULE       the token sequences that still predict more than one branch",
+        "  why-follow RULE TOKEN   where TOKEN enters RULE's FOLLOW set",
+        "  why-reserved WORD...    the conflicts that keep words reserved",
+    ];
+    for line in USAGE {
+        eprintln!("{line}");
+    }
+    ExitCode::from(2)
 }

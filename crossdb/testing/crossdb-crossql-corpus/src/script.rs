@@ -2,8 +2,9 @@
 //!
 //! A statement lexes in the session's dialect unless it starts with a header, `DIALECT GQL` or `DIALECT CROSSQL 1`,
 //! which applies to that statement only. `SET SESSION DIALECT ...` changes the session's dialect from the next
-//! statement on. `;` ends a statement. Only the GQL dialect has lexical rules of its own (the grammar's `gql` mode);
-//! T-SQL comes with DB 50, so a T-SQL statement can't be lexed yet.
+//! statement on. `;` ends a statement. Only the GQL dialect has lexical rules of its own (the grammar's `gql` mode).
+//! T-SQL comes with DB 50; until then a T-SQL statement lexes with the CrossQL rules, so the grammar can accept
+//! `DIALECT TSQL ...` and the binder can reject it (CQ-DIAL-0002).
 #![forbid(unsafe_code)]
 
 use crate::analysis::{Analysis, Term, TermId};
@@ -89,15 +90,6 @@ pub fn lex(
     let mut head: Vec<TermId> = Vec::new();
     let mut out = Vec::new();
     loop {
-        if current == Dialect::Tsql {
-            let at = cursor.next(None)?;
-            return Err(LexError {
-                start: at.start,
-                line: at.line,
-                column: at.column,
-                message: "T-SQL statements can't be lexed until DB 50".into(),
-            });
-        }
         let t = cursor.next(current.mode())?;
         let term = t.term;
         let end = term == a.eof;
@@ -184,8 +176,8 @@ Statement ::= ('DIALECT' ('GQL' | 'CROSSQL' EXACT_NUMBER | 'TSQL'))? ('SELECT' S
     }
 
     #[test]
-    fn tsql_is_not_lexed_yet() {
-        let e = texts("DIALECT TSQL SELECT 'x'", Dialect::CrossQl1).unwrap_err();
-        assert!(e.contains("DB 50"), "{e}");
+    fn tsql_lexes_with_the_crossql_rules_until_db_50() {
+        let t = texts(r"DIALECT TSQL SELECT 'c'", Dialect::CrossQl1).unwrap();
+        assert!(t.contains(&r"'c'".to_string()), "{t:?}");
     }
 }

@@ -1,0 +1,70 @@
+# The CrossQL 1 error catalogue (DB 167, JAM-894). The wiki page CrossDB-CrossQL-Reference, "Error catalogue", is
+# rendered from this file (crossdb-crossql-corpus render-grammar), and the corpus's reject cases are checked against
+# it (crossdb-crossql-corpus check-corpus).
+#
+# One error per line: <code> <sqlstate> <stage> <model> <message>. Codes are CQ-<AREA>-<NNNN>, in ascending order,
+# and never reused or renumbered once merged. SQLSTATEs are the values and condition names in PostgreSQL's
+# Appendix A (https://www.postgresql.org/docs/current/errcodes-appendix.html). Stages: lex (the lexical grammar
+# rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), run
+# (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
+CQ-DDL-0001 42P07 bind relational a table with this name already exists
+CQ-DDL-0002 42710 bind - an index or graph with this name already exists
+CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
+CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
+CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns
+CQ-DML-0002 23502 run relational a NOT NULL column would get a null
+CQ-DML-0003 23505 run relational a unique key would be duplicated
+CQ-DML-0004 23503 run relational a foreign key would reference no row
+CQ-DML-0005 23514 run relational a CHECK constraint would be false
+CQ-DML-0006 21000 run relational MERGE matched one target row with more than one source row
+CQ-DOC-0001 2203A run document STRICT path: the member doesn't exist
+CQ-DOC-0002 22033 run document STRICT path: the subscript is out of range
+CQ-DOC-0003 22034 run document the path found more than one item where its type needs one
+CQ-DOC-0004 2203F run document the path found an object or array where its type needs a scalar
+CQ-DOC-0005 2203G run document the item can't be converted to the path's type
+CQ-DOC-0006 42804 bind document NAVIGATE needs a DOCUMENT or JSON operand
+CQ-GRAPH-0001 42704 bind graph no graph has this name
+CQ-GRAPH-0002 42704 bind graph MATCH has no graph: give MATCH ON, USE, or a session graph
+CQ-GRAPH-0003 0A000 bind graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
+CQ-GRAPH-0004 42804 bind graph a variable bound to a node is used as an edge, or the other way round
+CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
+CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
+CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
+CQ-JSON-0002 22032 run document the text isn't valid JSON
+CQ-LEX-0001 42601 lex - the character string has no closing quote
+CQ-LEX-0002 42601 lex - the delimited identifier has no closing quote
+CQ-LEX-0003 42601 lex - no token starts with this character
+CQ-NAME-0001 42P01 bind relational no table has this name
+CQ-NAME-0002 42703 bind - no column has this name
+CQ-NAME-0003 42702 bind - the column name matches more than one column
+CQ-NAME-0004 42883 bind - no function has this name and these argument types
+CQ-NAME-0005 42704 bind - no index has this name
+CQ-PARAM-0001 42601 bind - a statement can't mix named ($name, $1) and positional (?) parameters
+CQ-PARAM-0002 42P02 run - the parameter has no value
+CQ-PIPE-0001 42803 bind relational AGGREGATE: the expression is neither aggregated nor grouped
+CQ-PIPE-0002 42703 bind relational the pipe step names a column its input doesn't have
+CQ-PIPE-0003 42601 bind relational the queries of a set operation have different numbers of columns
+CQ-QRY-0001 42803 bind relational the column must be grouped or used in an aggregate
+CQ-QRY-0002 42601 bind relational the queries of a set operation have different numbers of columns
+CQ-QRY-0003 42P19 bind relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
+CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't allowed
+CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
+CQ-RUN-0001 22012 run - division by zero
+CQ-RUN-0002 22003 run - the number is out of range for its type
+CQ-RUN-0003 22P02 run - the text isn't a valid value of the target type
+CQ-RUN-0004 22007 run - the text isn't a valid date or time
+CQ-RUN-0005 22008 run - a date or time field is out of range
+CQ-RUN-0006 2201B run - the regular expression isn't valid
+CQ-RUN-0007 22025 run - the LIKE pattern has an escape character with nothing valid after it
+CQ-RUN-0008 21000 run relational a scalar subquery returned more than one row
+CQ-SYN-0001 42601 parse - unexpected token
+CQ-SYN-0002 42601 parse - unexpected end of input
+CQ-SYN-0003 42601 parse - the characters of a graph arrow must touch
+CQ-SYN-0004 42601 parse - a reserved word can't be a name unless it is quoted
+CQ-TXN-0001 25001 run - a transaction is already active
+CQ-TXN-0002 25P01 run - no transaction is active
+CQ-TXN-0003 3B001 run - no savepoint has this name
+CQ-TXN-0004 25006 run - the transaction is READ ONLY
+CQ-TXN-0005 40001 run - the transaction can't be serialized with others: retry it
+CQ-TYPE-0001 42804 bind - the types don't match
+CQ-TYPE-0002 42P18 bind - the parameter's type can't be inferred
