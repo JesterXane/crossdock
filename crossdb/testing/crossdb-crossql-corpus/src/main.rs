@@ -4,48 +4,106 @@
 
 use std::process::ExitCode;
 
-use crossdb_crossql_corpus::{analysis, ebnf, keywords, workspace_root};
+use crossdb_crossql_corpus::lex::{Lexer, Props};
+use crossdb_crossql_corpus::{
+    analysis, catalogue, check, corpus, ebnf, errors_path, grammar_path, keywords, wiki_dir,
+    workspace_root,
+};
+
+fn read_catalogue(problems: &mut Vec<String>) -> Option<catalogue::Catalogue> {
+    let path = errors_path();
+    match std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| catalogue::read(&t))
+    {
+        Ok(c) => Some(c),
+        Err(e) => {
+            problems.push(format!("{}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+fn finish(problems: &[String], summary: impl FnOnce() -> String) -> ExitCode {
+    for p in problems {
+        eprintln!("{p}");
+    }
+    if problems.is_empty() {
+        println!("{}", summary());
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The grammar's own checks (LL(1) with its exceptions, reserved words), then every corpus query through the
+/// lexer and the recognizer.
+fn check_grammar() -> ExitCode {
+    let path = grammar_path();
+    let g = match std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|s| ebnf::parse(&s).map_err(|e| e.to_string()))
+    {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let a = analysis::analyse(&g);
+    let mut problems: Vec<String> = a.problems.iter().map(ToString::to_string).collect();
+    if !problems.is_empty() {
+        return finish(&problems, String::new);
+    }
+    problems.extend(keywords::check(&g).iter().map(ToString::to_string));
+    let lexer = match Lexer::new(&g, &a, Props::pinned()) {
+        Ok(l) => l,
+        Err(e) => {
+            problems.push(format!("{}: {e}", path.display()));
+            return finish(&problems, String::new);
+        }
+    };
+    let catalogue = read_catalogue(&mut problems).unwrap_or_default();
+    let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+    let run = check::against_grammar(&files, &lexer, &a, &catalogue, &mut problems);
+    let words = keywords::keywords(&g);
+    let free = keywords::non_reserved(&g);
+    finish(&problems, || {
+        format!(
+            "{} rules, {} conflicts covered by exceptions; {} keywords ({} reserved); {} corpus queries accepted or rejected as expected, {} T-SQL cases wait for DB 50",
+            g.rules.len(),
+            a.conflicts.len(),
+            words.len(),
+            words.len() - free.len(),
+            run.checked,
+            run.skipped
+        )
+    })
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("check-grammar") => {
-            let path = workspace_root().join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
-            let src = match std::fs::read_to_string(&path) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("{}: {e}", path.display());
-                    return ExitCode::FAILURE;
-                }
-            };
-            let g = match ebnf::parse(&src) {
-                Ok(g) => g,
-                Err(e) => {
-                    eprintln!("{}: {e}", path.display());
-                    return ExitCode::FAILURE;
-                }
-            };
-            let mut a = analysis::analyse(&g);
-            if a.problems.is_empty() {
-                a.problems.extend(keywords::check(&g));
+        Some("check-grammar") => check_grammar(),
+        Some("check-corpus") => {
+            let mut problems = Vec::new();
+            let catalogue = read_catalogue(&mut problems);
+            let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+            if let Some(c) = &catalogue {
+                check::structure(&files, &wiki_dir(), c, &mut problems);
             }
-            for p in &a.problems {
-                eprintln!("{p}");
-            }
-            if a.problems.is_empty() {
-                println!(
-                    "{} rules, {} conflicts covered by exceptions",
-                    g.rules.len(),
-                    a.conflicts.len()
-                );
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            finish(&problems, || {
+                let cases: usize = files
+                    .iter()
+                    .flat_map(|f| &f.file.items)
+                    .filter(|i| matches!(i, corpus::Item::Case(_)))
+                    .count();
+                format!("{} files, {cases} cases", files.len())
+            })
         }
         Some("keywords") => {
             // Computes the non-reserved words and prints the NonReservedWord rule for the grammar file.
-            let path = workspace_root().join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
+            let path = grammar_path();
             let src = std::fs::read_to_string(&path).unwrap_or_default();
             let Ok(g) = ebnf::parse(&src) else {
                 eprintln!("grammar does not parse");
@@ -73,7 +131,7 @@ fn main() -> ExitCode {
         }
         Some("why-reserved") if args.len() >= 2 => {
             // Development aid: the conflicts that keep words reserved.
-            let path = workspace_root().join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
+            let path = grammar_path();
             let src = std::fs::read_to_string(&path).unwrap_or_default();
             let Ok(g) = ebnf::parse(&src) else {
                 eprintln!("grammar does not parse");
@@ -88,7 +146,7 @@ fn main() -> ExitCode {
         }
         Some("why-conflict") if args.len() == 2 => {
             // Development aid: the token sequences that still predict more than one branch.
-            let path = workspace_root().join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
+            let path = grammar_path();
             let src = std::fs::read_to_string(&path).unwrap_or_default();
             let Ok(g) = ebnf::parse(&src) else {
                 eprintln!("grammar does not parse");
@@ -122,7 +180,7 @@ fn main() -> ExitCode {
         }
         Some("why-follow") if args.len() == 3 => {
             // Development aid: where does a token enter a rule's FOLLOW set?
-            let path = workspace_root().join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
+            let path = grammar_path();
             let src = std::fs::read_to_string(&path).unwrap_or_default();
             let Ok(g) = ebnf::parse(&src) else {
                 eprintln!("grammar does not parse");
@@ -169,7 +227,8 @@ fn main() -> ExitCode {
             const USAGE: &[&str] = &[
                 "usage: crossdb-crossql-corpus <command>",
                 "",
-                "  check-grammar           check the grammar: LL(1) with its exceptions, and the reserved words",
+                "  check-corpus            check the corpus files: names, ids, references, spec anchors, error codes",
+                "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
                 "  keywords                compute the NonReservedWord rule",
                 "  why-conflict RULE       the token sequences that still predict more than one branch",
                 "  why-follow RULE TOKEN   where TOKEN enters RULE's FOLLOW set",
