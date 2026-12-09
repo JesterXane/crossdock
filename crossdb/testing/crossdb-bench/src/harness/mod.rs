@@ -2,12 +2,14 @@
 //! 22a).
 //!
 //! - [`clock`]: `Instant` and the CPU's counter, measured, with the faster usable one chosen.
+//! - [`compare`]: a run against its class's trailing baseline: the regression gate's verdicts.
 //! - [`machine`]: the hardware fingerprint, the machine class, and the machine's state around a run.
 //! - [`results`]: a run as a result file; the format itself is the crate `crossdb-bench-format`.
 //! - [`runner`]: suites and benchmarks, warm-up, interleaved shuffled rounds, planted slowdowns.
 //! - [`stats`]: quantiles, exact order-statistic confidence intervals and the permutation test.
 
 pub mod clock;
+pub mod compare;
 pub mod machine;
 pub mod results;
 pub mod runner;

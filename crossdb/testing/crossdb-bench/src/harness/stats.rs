@@ -113,7 +113,7 @@ pub fn min_samples(q: f64, level: f64) -> usize {
 }
 
 /// The median of `v`, reordering it (`select_nth_unstable_by`, linear time).
-fn median_in_place(v: &mut [f64]) -> f64 {
+pub fn median_in_place(v: &mut [f64]) -> f64 {
     let n = v.len();
     let mid = n / 2;
     let (lower, upper, _) = v.select_nth_unstable_by(mid, f64::total_cmp);
