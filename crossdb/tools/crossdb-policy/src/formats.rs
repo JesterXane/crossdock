@@ -27,6 +27,9 @@ use crate::workspace::Workspace;
 pub const REGISTRY: &str = "formats.txt";
 /// The digest file of every golden directory.
 pub const DIGESTS: &str = "DIGESTS";
+/// The third field of a skip line.
+pub const SKIPPED: &str = "skipped";
+
 /// The commit trailer that declares a source change leaves a format's bytes unchanged.
 pub const TRAILER: &str = "Format-unchanged:";
 
@@ -71,6 +74,7 @@ fn is_rel_path(s: &str) -> bool {
 /// Parses the registry text. Problems are added to `report` against `formats.txt`.
 pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
+    let mut skipped: Vec<(String, u32, usize)> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
         if raw.is_empty() || raw.starts_with('#') {
@@ -78,6 +82,24 @@ pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
         }
         let mut bad = |msg: String| report.add(Rule::Format, REGISTRY, Some(line), msg);
         let f: Vec<&str> = raw.split(' ').collect();
+        // A skip line: `<id> <version> skipped <reason...>`, a version number that will never exist.
+        if f.len() >= 3 && f[2] == SKIPPED {
+            let version = f[1]
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| v >= 1 && !f[1].starts_with('0'));
+            match version {
+                Some(v) if is_id(f[0]) && f.len() >= 4 && f[3..].iter().all(|w| !w.is_empty()) => {
+                    if skipped.iter().any(|(id, sv, _)| id == f[0] && *sv == v) {
+                        bad(format!("{}/{v} is skipped twice", f[0]));
+                    } else {
+                        skipped.push((f[0].to_string(), v, line));
+                    }
+                }
+                _ => bad("a skip line is '<id> <version> skipped <reason>', the reason one or more words separated by single spaces".into()),
+            }
+            continue;
+        }
         if f.len() != 7 || f.iter().any(|x| x.is_empty()) {
             bad(format!(
                 "expected 7 fields separated by single spaces (<id> <version> <crate> <wiki-page> <golden-dir> <sources> <fuzz-target>), found {}",
@@ -138,6 +160,18 @@ pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
     for e in &out {
         ids.entry(&e.id).or_default().push(e.version);
     }
+    for (id, v, line) in &skipped {
+        if out.iter().any(|e| e.id == *id && e.version == *v) {
+            report.add(
+                Rule::Format,
+                REGISTRY,
+                Some(*line),
+                format!("{id}/{v} is both registered and skipped"),
+            );
+            continue;
+        }
+        ids.entry(id).or_default().push(*v);
+    }
     for (id, mut versions) in ids {
         versions.sort();
         if versions
@@ -149,7 +183,7 @@ pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
                 Rule::Format,
                 REGISTRY,
                 None,
-                format!("{id}'s versions must run from 1 without gaps, found {versions:?}"),
+                format!("{id}'s registered and skipped versions must run from 1 without gaps, found {versions:?}; declare a number that will never exist with '<id> <version> skipped <reason>'"),
             );
         }
     }
@@ -869,6 +903,36 @@ mod tests {
         let mut r = Report::default();
         parse("a 1 c W g s f\na 1 c W g s f\nb 2 c W g s f", &mut r);
         assert_eq!(r.findings.len(), 2, "{:?}", r.findings);
+    }
+
+    #[test]
+    fn skip_lines_fill_a_gap_and_nothing_else() {
+        // A gap with no skip line is refused; the same gap with one is accepted.
+        let mut r = Report::default();
+        parse("a 1 c W g s f\na 3 c W g s f", &mut r);
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        let mut r = Report::default();
+        let e = parse(
+            "a 1 c W g s f\na 2 skipped a frozen file pins it\na 3 c W g s f",
+            &mut r,
+        );
+        assert!(r.is_clean(), "{:?}", r.findings);
+        assert_eq!(
+            e.iter().map(Entry::name).collect::<Vec<_>>(),
+            ["a/1", "a/3"]
+        );
+
+        for (text, findings) in [
+            ("a 1 c W g s f\na 1 skipped why", 1), // both registered and skipped
+            ("a 1 c W g s f\na 2 skipped why\na 2 skipped why", 1), // skipped twice
+            ("a 1 c W g s f\na 2 skipped", 1),     // no reason
+            ("a 1 c W g s f\na 2 skipped  why", 1), // double space
+            ("a 1 c W g s f\na 02 skipped why", 1), // leading zero
+        ] {
+            let mut r = Report::default();
+            parse(text, &mut r);
+            assert_eq!(r.findings.len(), findings, "{text}: {:?}", r.findings);
+        }
     }
 
     #[test]

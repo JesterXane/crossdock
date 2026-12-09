@@ -92,5 +92,33 @@ pub fn canonical(d: &ServiceDescriptor) -> String {
             }
         }
     }
+    if let Some(r) = &d.run {
+        line(format!("run runtime {}", r.runtime.as_str()));
+        line(format!("run entry {}", quoted(&r.entry)));
+        for (i, a) in r.args.iter().enumerate() {
+            line(format!("run arg {i} {}", quoted(a)));
+        }
+        for (n, v) in &r.env {
+            line(format!("run env {n} {}", quoted(v)));
+        }
+        let quota = match r.cpu_quota {
+            Some(q) => format!("{}ms", q.0),
+            None => "none".into(),
+        };
+        line(format!(
+            "run cpu weight {} period {}ms quota {quota}",
+            r.cpu_weight, r.cpu_period.0
+        ));
+        line(format!("run memory {} bytes", r.memory_bytes));
+        line(format!("run io-weight {}", r.io_weight));
+        line(format!("run pids {}", r.pids));
+        for (p, n) in &r.ports {
+            line(format!("run port {} {n}", p.as_str()));
+        }
+        line(format!("run identity {}", r.identity));
+        for (n, why) in &r.syscalls {
+            line(format!("run syscall {n} {}", quoted(why)));
+        }
+    }
     o
 }

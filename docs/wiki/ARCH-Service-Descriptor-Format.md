@@ -1,6 +1,6 @@
 # ARCH Service Descriptor Format
 
-_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-668). Format 2, which adds the `run:` section ([Schema, format 2](#schema-format-2)), was approved on 2026-12-09 (JAM-727, option A of the canvas "ARCH 59: service.cxd run section options")._
+_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-668). Format 3, which adds the `run:` section ([Schema, format 3](#schema-format-3)), was approved on 2026-12-09 (JAM-727, option A of the canvas "ARCH 59: service.cxd run section options")._
 
 A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
 
@@ -127,14 +127,16 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 
 **`slo` block.** `availability: <percent>` and `latency: p<P> <duration>`, where P is `50`, `90`, `95`, `99` or `99.9`. Both optional; the block may not be empty.
 
-## Schema, format 2
+## Schema, format 3
 
-Format 2 is format 1 plus one optional block, `run:`, which says how ARCH 59's process runner starts the program: `arch-artifact build` turns it into the manifest of a signed artifact ([ARCH Artifact Format](ARCH-Artifact-Format)). Everything else is exactly as in format 1, and a reader of format 2 reads every format 1 file to the same model. A file says `format: 2` to use `run:`; in a `format: 1` file `run` is an `unknown-key` error.
+There is no format 2, and `format: 2` stays a `format-version` error: a frozen format 1 golden file (`bad-format-version.cxd`) pins that, and rule 14 keeps its meaning (user decision, 2026-12-09, JAM-727).
+
+Format 3 is format 1 plus one optional block, `run:`, which says how ARCH 59's process runner starts the program: `arch-artifact build` turns it into the manifest of a signed artifact ([ARCH Artifact Format](ARCH-Artifact-Format)). Everything else is exactly as in format 1, and a reader of format 3 reads every format 1 file to the same model. A file says `format: 3` to use `run:`; in a `format: 1` file `run` is an `unknown-key` error.
 
 `run` is allowed for `kind: service` and `kind: host`, never for `kind: library`. The artifact's unit name is the descriptor's `name`, and its release comes from `arch-artifact build --release`.
 
 ```
-format: 2
+format: 3
 kind: host
 name: app
 owner: crossdock-core
@@ -180,7 +182,7 @@ run:
 
 **`syscalls` items.** A mapping `- name: <syscall name>` then `reason: <text>`, both required.
 
-**Value types added in format 2.** All are format 1 text (quoted text is allowed where the value needs it, for example an empty argument `""` or a value holding ` #`), then checked as follows:
+**Value types added in format 3.** All are format 1 text (quoted text is allowed where the value needs it, for example an empty argument `""` or a value holding ` #`), then checked as follows:
 
 | Type | Grammar | Example |
 | -- | -- | -- |
@@ -230,4 +232,4 @@ The fuzz target `service-descriptor` (`arch/testing/arch-fuzz/src/targets/servic
 
 ## Versioning
 
-The version is the `format` entry. Format 2 reads every format-1 golden file to the same model and rejects every format-1 invalid golden file with the same error code; its own golden files are in `arch/crates/arch-descriptor/golden/service-descriptor/v2/`. A later format must do the same for both.
+The version is the `format` entry. Format 3 reads every format-1 golden file to the same model and rejects every format-1 invalid golden file with the same error code; its own golden files are in `arch/crates/arch-descriptor/golden/service-descriptor/v3/`. A later format must do the same for both.

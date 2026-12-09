@@ -1,5 +1,6 @@
-//! `arch-descriptor`: the service descriptor format, `service.cxd`, format 1. Specified on the wiki page
-//! ARCH-Service-Descriptor-Format (approved 2026-12-09, before this parser was written; rule 14).
+//! `arch-descriptor`: the service descriptor format, `service.cxd`, formats 1 and 3 (there is no format 2). Specified
+//! on the wiki page ARCH-Service-Descriptor-Format (format 1 approved 2026-12-09 in JAM-668 and format 3 in JAM-727,
+//! each before its parser was written; rule 14).
 //!
 //! [`parse`] checks one file: the lexical rules and entry forms (through `decl-lex`), then the format-1 schema, into
 //! an [`arch_chassis::ServiceDescriptor`]. It stops at the first error. Checks across files (unique names,

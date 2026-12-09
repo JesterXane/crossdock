@@ -11,7 +11,8 @@ use std::fmt;
 pub use decl_lex::Pos;
 
 /// The descriptor format versions this model can hold.
-pub const FORMAT_VERSIONS: [u32; 1] = [1];
+/// There is no format 2: a frozen format 1 golden file pins `format: 2` as unsupported (JAM-727 decision 38).
+pub const FORMAT_VERSIONS: [u32; 2] = [1, 3];
 
 /// One project's descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,65 @@ pub struct ServiceDescriptor {
     /// The `library` descriptors this project uses.
     pub libraries: Vec<Ref>,
     pub role: Role,
+    /// How the process runner starts it (format 3's `run:` section; services and hosts only).
+    pub run: Option<Run>,
+}
+
+/// A format 3 `run:` section: what `arch-artifact build` puts in an artifact's manifest (wiki
+/// ARCH-Service-Descriptor-Format, "Schema, format 3").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub runtime: Runtime,
+    pub entry: String,
+    pub args: Vec<String>,
+    /// Name and value, in the file's order; names distinct.
+    pub env: Vec<(String, String)>,
+    pub cpu_weight: u16,
+    /// `None`: no CPU quota.
+    pub cpu_quota: Option<Millis>,
+    pub cpu_period: Millis,
+    pub memory_bytes: u64,
+    pub io_weight: u16,
+    pub pids: u32,
+    /// In the file's order; distinct.
+    pub ports: Vec<(PortProtocol, u16)>,
+    pub identity: String,
+    /// Name and reason, in the file's order; names distinct.
+    pub syscalls: Vec<(String, String)>,
+}
+
+/// Which runtime a unit is, and so which seccomp allow-list the runner applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    DotnetSelfContained,
+    StaticNative,
+}
+
+impl Runtime {
+    pub const ALL: [Runtime; 2] = [Runtime::DotnetSelfContained, Runtime::StaticNative];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Runtime::DotnetSelfContained => "dotnet-self-contained",
+            Runtime::StaticNative => "static-native",
+        }
+    }
+}
+
+/// The protocol of a declared port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PortProtocol {
+    Tcp,
+    Udp,
+}
+
+impl PortProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PortProtocol::Tcp => "tcp",
+            PortProtocol::Udp => "udp",
+        }
+    }
 }
 
 impl ServiceDescriptor {

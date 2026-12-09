@@ -1,8 +1,9 @@
-//! The format-1 schema (wiki: ARCH-Service-Descriptor-Format, "Schema, format 1"), over `decl-lex`'s tree.
+//! The schema of formats 1 and 3 (wiki: ARCH-Service-Descriptor-Format, "Schema, format 1" and "Schema, format 3"),
+//! over `decl-lex`'s tree. Format 3 is format 1 plus the `run:` section; there is no format 2.
 
 use arch_chassis::{
-    Consumed, Fallback, Kind, Mode, Pattern, Protocol, Published, Ref, Role, Service,
-    ServiceDescriptor, Slo, Store, StoreKind, SyncCall, Versioned,
+    Consumed, Fallback, Kind, Mode, Pattern, PortProtocol, Protocol, Published, Ref, Role, Run,
+    Runtime, Service, ServiceDescriptor, Slo, Store, StoreKind, SyncCall, Versioned,
 };
 use decl_lex::{Error, Field, Node, Pos, Text};
 
@@ -39,6 +40,21 @@ const SYNC_KEYS: [&str; 9] = [
 ];
 const ASYNC_KEYS: [&str; 4] = ["from", "mode", "pattern", "events"];
 const SLO_KEYS: [&str; 2] = ["availability", "latency"];
+const RUN_KEYS: [&str; 11] = [
+    "runtime",
+    "entry",
+    "args",
+    "env",
+    "cpu",
+    "memory",
+    "io-weight",
+    "pids",
+    "ports",
+    "identity",
+    "syscalls",
+];
+const CPU_KEYS: [&str; 3] = ["weight", "quota", "period"];
+const SYSCALL_KEYS: [&str; 2] = ["name", "reason"];
 
 /// A mapping being checked: its fields, where it starts (for a missing key) and what to call it in messages.
 struct Block<'n, 'a> {
@@ -204,7 +220,7 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         return Err(Error::new(
             code::FORMAT_VERSION,
             text(first)?.pos,
-            format!("format {format} is not supported by this reader (it reads format 1)"),
+            format!("format {format} is not supported by this reader (it reads formats 1 and 3)"),
         ));
     }
 
@@ -213,11 +229,15 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         let v = values::plain(t)?;
         Kind::ALL.into_iter().find(|k| k.as_str() == v)
     })?;
-    root.only(match kind {
-        Kind::Service => &SERVICE_KEYS,
-        Kind::Library => &LIBRARY_KEYS,
-        Kind::Host => &HOST_KEYS,
-    })?;
+    let mut allowed: Vec<&str> = match kind {
+        Kind::Service => SERVICE_KEYS.to_vec(),
+        Kind::Library => LIBRARY_KEYS.to_vec(),
+        Kind::Host => HOST_KEYS.to_vec(),
+    };
+    if format >= 3 && kind != Kind::Library {
+        allowed.push("run");
+    }
+    root.only(&allowed)?;
 
     let name_field = root.required("name")?;
     let name = Ref::new(
@@ -242,12 +262,213 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         },
         Kind::Service => Role::Service(service(&root)?),
     };
+    let run = match root.get("run") {
+        Some(f) => Some(run(f)?),
+        None => None,
+    };
     Ok(ServiceDescriptor {
         format,
         name,
         owner,
         libraries,
         role,
+        run,
+    })
+}
+
+/// A list with at most `max` items.
+fn bounded<'n, 'a>(f: &'n Field<'a>, max: usize) -> R<&'n [decl_lex::Item<'a>]> {
+    let items = list(f)?;
+    if let Some(extra) = items.get(max) {
+        return Err(Error::new(
+            code::BAD_VALUE,
+            extra.pos,
+            format!("'{}' has more than {max} items", f.key),
+        ));
+    }
+    Ok(items)
+}
+
+/// A list item that must be a single text value.
+fn item_text<'n, 'a>(item: &'n decl_lex::Item<'a>, list: &str) -> R<&'n Text<'a>> {
+    match &item.value {
+        Node::Text(t) => Ok(t),
+        other => Err(Error::new(
+            code::BAD_VALUE,
+            item.pos,
+            format!(
+                "each '{list}' item is a single value, not a {}",
+                other.kind()
+            ),
+        )),
+    }
+}
+
+fn integer_in(f: &Field<'_>, lo: u64, hi: u64) -> R<u64> {
+    typed(f, &format!("an integer from {lo} to {hi}"), |t| {
+        values::plain(t).and_then(|s| values::integer_in(s, lo, hi))
+    })
+}
+
+fn run(f: &Field<'_>) -> R<Run> {
+    let b = Block::of(&f.value, f.pos, "the run block", "'run'")?;
+    b.only(&RUN_KEYS)?;
+    let runtime = typed(
+        b.required("runtime")?,
+        "dotnet-self-contained or static-native",
+        |t| {
+            let v = values::plain(t)?;
+            Runtime::ALL.into_iter().find(|r| r.as_str() == v)
+        },
+    )?;
+    let entry = typed(
+        b.required("entry")?,
+        "a path (see ARCH-Artifact-Format, Files)",
+        |t| {
+            values::plain(t)
+                .filter(|s| values::is_artifact_path(s))
+                .map(str::to_string)
+        },
+    )?;
+    let args = match b.get("args") {
+        Some(f) => bounded(f, 256)?
+            .iter()
+            .map(|item| {
+                let t = item_text(item, f.key)?;
+                values::argument(&t.value, 0, 4096)
+                    .map(str::to_string)
+                    .ok_or_else(|| bad(t, f.key, "0 to 4096 bytes of printable ASCII"))
+            })
+            .collect::<R<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let mut env: Vec<(String, String)> = Vec::new();
+    if let Some(f) = b.get("env") {
+        for item in bounded(f, 256)? {
+            let t = item_text(item, f.key)?;
+            let (n, v) = values::env_entry(&t.value).ok_or_else(|| {
+                bad(
+                    t,
+                    f.key,
+                    "NAME=value, the name of A-Z, 0-9 and _ (not starting with a digit)",
+                )
+            })?;
+            if env.iter().any(|(m, _)| m == n) {
+                return Err(bad(t, f.key, "a name not already in 'env'"));
+            }
+            env.push((n.to_string(), v.to_string()));
+        }
+    }
+    let cpu_field = b.required("cpu")?;
+    let cpu = Block::of(&cpu_field.value, cpu_field.pos, "the cpu block", "'cpu'")?;
+    cpu.only(&CPU_KEYS)?;
+    let cpu_weight = integer_in(cpu.required("weight")?, 1, 10_000)? as u16;
+    let cpu_period = typed(
+        cpu.required("period")?,
+        "a duration from 1ms to 1000ms",
+        |t| {
+            values::plain(t)
+                .and_then(values::duration)
+                .filter(|d| d.0 <= 1000)
+        },
+    )?;
+    let cpu_quota = match cpu.get("quota") {
+        Some(q) => Some(typed(
+            q,
+            "a duration from 1ms to 3600s, such as 200ms",
+            |t| values::plain(t).and_then(values::duration),
+        )?),
+        None => None,
+    };
+    let memory_bytes = typed(
+        b.required("memory")?,
+        "a size such as 512MiB (KiB, MiB, GiB or TiB), a whole number of 4 KiB pages",
+        |t| values::plain(t).and_then(values::size),
+    )?;
+    let io_weight = integer_in(b.required("io-weight")?, 1, 10_000)? as u16;
+    let pids = integer_in(b.required("pids")?, 1, u64::from(u32::MAX))? as u32;
+    let mut ports: Vec<(PortProtocol, u16)> = Vec::new();
+    if let Some(f) = b.get("ports") {
+        for item in bounded(f, 256)? {
+            let t = item_text(item, f.key)?;
+            let p = values::plain(t).and_then(values::port).ok_or_else(|| {
+                bad(
+                    t,
+                    f.key,
+                    "tcp or udp and a port from 1 to 65535, such as 'tcp 8080'",
+                )
+            })?;
+            if ports.contains(&p) {
+                return Err(bad(t, f.key, "a port not already in 'ports'"));
+            }
+            ports.push(p);
+        }
+    }
+    let identity = typed(
+        b.required("identity")?,
+        "1 to 253 bytes of a-z, 0-9, '.' and '-'",
+        |t| {
+            values::plain(t)
+                .filter(|s| values::is_identity(s))
+                .map(str::to_string)
+        },
+    )?;
+    let mut syscalls: Vec<(String, String)> = Vec::new();
+    if let Some(f) = b.get("syscalls") {
+        for item in bounded(f, 64)? {
+            let sb = Block::of(
+                &item.value,
+                item.pos,
+                "a syscalls item",
+                "each 'syscalls' item",
+            )?;
+            sb.only(&SYSCALL_KEYS)?;
+            if sb.fields[0].key != "name" {
+                return Err(Error::new(
+                    code::MISSING_KEY,
+                    sb.fields[0].pos,
+                    "a syscalls item starts with '- name: <system call>'",
+                ));
+            }
+            let name_field = sb.required("name")?;
+            let name = typed(
+                name_field,
+                "a system call name: 1 to 64 bytes of a-z, 0-9 and _",
+                |t| {
+                    values::plain(t)
+                        .filter(|s| values::is_syscall(s))
+                        .map(str::to_string)
+                },
+            )?;
+            if syscalls.iter().any(|(m, _)| *m == name) {
+                return Err(bad(
+                    text(name_field)?,
+                    "name",
+                    "a system call not already in 'syscalls'",
+                ));
+            }
+            let reason_field = sb.required("reason")?;
+            let rt = text(reason_field)?;
+            let reason = values::argument(&rt.value, 1, 512)
+                .map(str::to_string)
+                .ok_or_else(|| bad(rt, "reason", "1 to 512 bytes of printable ASCII"))?;
+            syscalls.push((name, reason));
+        }
+    }
+    Ok(Run {
+        runtime,
+        entry,
+        args,
+        env,
+        cpu_weight,
+        cpu_quota,
+        cpu_period,
+        memory_bytes,
+        io_weight,
+        pids,
+        ports,
+        identity,
+        syscalls,
     })
 }
 
