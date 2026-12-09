@@ -104,6 +104,46 @@ A node's store and a directory source (decision 11) share one layout:
 
 A file enters the store only after its SHA-512 is checked while it is copied in, and it is written to a temporary name in the same directory, synced, then renamed into place, so a crash never leaves a partial blob under a real name.
 
+## Errors
+
+A reader reports the first rule an input breaks, as one of these codes. Signature-block codes come first, because the reading order checks the signature before any manifest field.
+
+| Code | Meaning |
+| -- | -- |
+| `bad-size` | The file is over 64 MiB or under 112 bytes |
+| `bad-signature-block` | The signature block's magic, format or reserved field is wrong |
+| `untrusted-key` | The signing key is not in the trusted-keys list |
+| `bad-signature` | The Ed25519 signature does not verify (including a non-canonical S, a bad public key or R, and small-order points) |
+| `truncated` | The manifest ends inside a field, or a file count is larger than the remaining bytes could hold |
+| `bad-magic` | The manifest does not start with `CXAM` |
+| `unsupported-format` | The manifest's format is not `1` |
+| `reserved-not-zero` | The manifest's reserved field is not `0` |
+| `bad-text` | A text field has the wrong length, a byte outside its character set, or a byte above 0x7F |
+| `too-many` | A list is over its limit, or there are no files |
+| `out-of-range` | A number, runtime kind, protocol or mode is outside its allowed values |
+| `not-sorted` | A list that must be strictly ascending is not (this includes duplicates) |
+| `bad-path` | A file path breaks the path rules |
+| `path-prefix` | A directory of a file's path is itself a file of the list |
+| `bad-entry` | The entry is not a file of the list with mode `0o555` |
+| `trailing-bytes` | Bytes follow the last file |
+| `not-canonical` | The bytes decode but are not the canonical encoding of the result. Step 6 keeps this check, but no format 1 input can reach it: fixed widths and strict ordering give each manifest exactly one encoding |
+
+The code is `arch_artifact::manifest::Error::code` and `arch_artifact::signed::OpenError::code` (`arch/crates/arch-artifact/src/`).
+
+## Golden files
+
+`arch/crates/arch-artifact/golden/artifact/v1/`, checked by `version_1_golden_files_open_to_their_model_or_error` (`arch/crates/arch-artifact/tests/golden.rs`) and registered in `arch/formats.txt`, so `crossdb-policy formats --root arch` freezes them.
+
+- `trusted-keys`: the public key the set is signed with, as 64 hex digits. It is a test key: its seed (32 bytes of 0x47) is public, so it must never be trusted by a real runner.
+- Each `<name>.cxa` has exactly one of:
+  - `<name>.model`: the manifest it opens to, one fact per line (`arch_artifact::manifest::canonical`). Valid files cover a static native server, a .NET app with nested paths and `+` and `@` in names, the smallest values of every field, and the largest.
+  - `<name>.error`: the code every reader must report. Every code above except `not-canonical` is pinned by at least one file.
+- Every valid file is also exactly what sealing its manifest with the golden key writes (Ed25519 signing is deterministic, RFC 8032 section 5.1.6).
+
+## Fuzzing
+
+The `artifact` target of `arch-fuzz` (`arch/testing/arch-fuzz/src/targets/artifact.rs`) mutates the golden files. Every input must be refused with a code from the table, or open and re-encode to the same bytes. A mutated file rarely keeps a valid signature, so the target also feeds the manifest decoder directly. CI runs 20,000 inputs per target, and the ARCH nightly workflow runs 10,000,000.
+
 ## Versioning
 
 Format 1 readers refuse any other `format` value in either block. A later format adds a new number and keeps reading format 1's golden files.

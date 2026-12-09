@@ -212,6 +212,68 @@ fn text_ok(s: &str, min: usize, max: usize, allowed: fn(u8) -> bool) -> bool {
     (min..=max).contains(&s.len()) && s.bytes().all(allowed)
 }
 
+/// Every error code a format 1 manifest reader reports.
+pub const CODES: &[&str] = &[
+    "truncated",
+    "bad-magic",
+    "unsupported-format",
+    "reserved-not-zero",
+    "bad-text",
+    "too-many",
+    "out-of-range",
+    "not-sorted",
+    "bad-path",
+    "path-prefix",
+    "bad-entry",
+    "trailing-bytes",
+    "not-canonical",
+];
+
+/// The canonical text model of a manifest, one fact per line, for golden files: what every later reader must read a
+/// format 1 file to.
+pub fn canonical(m: &Manifest) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let _ = writeln!(s, "unit {}", m.unit);
+    let _ = writeln!(s, "release {}", m.release);
+    let runtime = match m.runtime {
+        Runtime::DotnetSelfContained => "dotnet-self-contained",
+        Runtime::StaticNative => "static-native",
+    };
+    let _ = writeln!(s, "runtime {runtime}");
+    let _ = writeln!(s, "entry {}", m.entry);
+    for (i, a) in m.args.iter().enumerate() {
+        let _ = writeln!(s, "arg {i}: {a}");
+    }
+    for (n, v) in &m.env {
+        let _ = writeln!(s, "env {n}={v}");
+    }
+    let r = &m.resources;
+    let _ = writeln!(s, "cpu-weight {}", r.cpu_weight);
+    let _ = writeln!(s, "cpu-quota-us {}", r.cpu_quota_us);
+    let _ = writeln!(s, "cpu-period-us {}", r.cpu_period_us);
+    let _ = writeln!(s, "memory-max {}", r.memory_max);
+    let _ = writeln!(s, "io-weight {}", r.io_weight);
+    let _ = writeln!(s, "pids-max {}", r.pids_max);
+    for (proto, port) in &m.ports {
+        let p = match proto {
+            Protocol::Tcp => "tcp",
+            Protocol::Udp => "udp",
+        };
+        let _ = writeln!(s, "port {p} {port}");
+    }
+    let _ = writeln!(s, "identity {}", m.identity);
+    for x in &m.extra_syscalls {
+        let _ = writeln!(s, "syscall {}: {}", x.name, x.reason);
+    }
+    for f in &m.files {
+        let mode = if f.executable { "555" } else { "444" };
+        let _ = writeln!(s, "file {mode} {} {} {}", f.size, hex(&f.sha512), f.path);
+    }
+    s
+}
+
 /// Whether `p` follows the path rules: 1 to 4096 bytes of components joined by `/`, each 1 to 255 path characters,
 /// none `.` or `..`.
 pub fn path_ok(p: &str) -> bool {
@@ -357,6 +419,12 @@ impl Manifest {
     /// The canonical encoding. Fails only if [`Manifest::validate`] fails.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.validate()?;
+        Ok(self.encode_unchecked())
+    }
+
+    /// The encoding without the rule checks, for golden files and tests that need bytes a reader must refuse. Text
+    /// and list lengths are truncated to their field widths.
+    pub fn encode_unchecked(&self) -> Vec<u8> {
         let mut w = Vec::with_capacity(64 + self.files.len() * 100);
         w.extend_from_slice(&MAGIC);
         w.extend_from_slice(&FORMAT.to_le_bytes());
@@ -409,7 +477,7 @@ impl Manifest {
             w.extend_from_slice(&f.size.to_le_bytes());
             w.extend_from_slice(&f.sha512);
         }
-        Ok(w)
+        w
     }
 
     /// Decodes and checks a manifest (wiki "Reading order", steps 5 and 6). The caller has already checked the

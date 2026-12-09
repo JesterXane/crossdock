@@ -113,14 +113,20 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     if target.name == "msbuild-references" {
         return msbuild_seeds();
     }
+    let (krate, ext) = match target.name {
+        "artifact" => ("arch-artifact", "cxa"),
+        _ => ("arch-descriptor", "cxd"),
+    };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/arch-descriptor/golden")
+        .join("../../crates")
+        .join(krate)
+        .join("golden")
         .join(target.name)
         .join("v1");
     let mut paths: Vec<_> = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("cxd"))
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some(ext))
         .collect();
     paths.sort();
     let (mut valid, mut invalid) = (Vec::new(), Vec::new());

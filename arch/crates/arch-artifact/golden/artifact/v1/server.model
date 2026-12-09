@@ -1,0 +1,24 @@
+unit crossdb-server
+release 2026.12.09-1
+runtime static-native
+entry bin/crossdb-server
+arg 0: --data
+arg 1: /data
+arg 2: 
+arg 3: a b ~ "q"
+env CROSSDB_LOG=info
+env TZ=UTC
+cpu-weight 100
+cpu-quota-us 200000
+cpu-period-us 100000
+memory-max 536870912
+io-weight 100
+pids-max 256
+port tcp 7400
+port udp 7400
+port udp 7401
+identity crossdb-server.crossdock
+syscall io_uring_enter: DB 3 runtime submits I/O
+syscall io_uring_setup: DB 3 runtime creates its rings
+file 555 6 fb7daafb37d21221f75d0451fa35dfaacfca509150cecad0e40217b593c5b47566e80c1dd1f74556b3c46a357b699c860976372361a99332934e720a586b7786 bin/crossdb-server
+file 444 4 348acce3b4011c67d7e662caf994ba62b48fbabb4507ca0c52791ca452f52d3e9a2e7edc45552830f5bce48c07db10d80ff30f74adc417b518a2407021cd804f etc/crossdb.conf

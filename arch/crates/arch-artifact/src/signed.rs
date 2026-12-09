@@ -15,6 +15,14 @@ pub const MAX_LEN: usize = 64 << 20;
 /// The smallest: a signature block plus the manifest's magic, format and reserved field.
 pub const MIN_LEN: usize = SIG_LEN + 8;
 
+/// Every error code [`open`] reports: its own, then the manifest's.
+pub const CODES: &[&str] = &[
+    "bad-size",
+    "bad-signature-block",
+    "untrusted-key",
+    "bad-signature",
+];
+
 /// Why an artifact file was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenError {
