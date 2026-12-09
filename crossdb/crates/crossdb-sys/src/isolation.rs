@@ -11,10 +11,10 @@
 //! and `execve` it makes only async-signal-safe calls (`dup2`, `execve`, `_exit`) on memory prepared before the
 //! clone (`man 7 signal-safety`). Everything else here runs in a single-threaded init stage or in the runner itself.
 
-use crate::linux::{self as sys, SigInfo, StatfsBuf, StatvfsBuf};
+use crate::linux::{self as sys, PollFd, SigInfo, StatfsBuf, StatvfsBuf};
 use std::ffi::{CString, c_char, c_int, c_long, c_ulong};
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -63,6 +63,7 @@ pub const SIGCHLD: c_int = 17;
 // ---- system call numbers ----
 
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
+const SYS_PIDFD_OPEN: c_long = 434;
 const SYS_CLONE3: c_long = 435;
 #[cfg(target_arch = "x86_64")]
 const SYS_RT_SIGPROCMASK: c_long = 14;
@@ -91,6 +92,7 @@ const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
 /// Log every action except allow (`man 2 seccomp`), so a refused call shows in the kernel log (decision 15).
 const SECCOMP_FILTER_FLAG_LOG: c_ulong = 2;
 const F_DUPFD_CLOEXEC: c_int = 1030;
+const POLLIN: i16 = 0x001;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 /// The lowest descriptor number the sources of [`spawn`]'s descriptor moves are copied to, so no source can be
@@ -152,6 +154,29 @@ pub struct Child {
 }
 
 impl Child {
+    /// Opens a process that is not (or no longer) the caller's child, by its pid in the caller's pid namespace
+    /// (`man 2 pidfd_open`). It can be signalled and watched with [`Child::wait_exit`]; [`Child::wait`] works only for
+    /// the caller's own children.
+    pub fn open(pid: i32) -> io::Result<Child> {
+        if pid <= 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pid must be positive",
+            ));
+        }
+        // SAFETY: pidfd_open takes (pid_t pid, unsigned int flags); flags 0 returns a new close-on-exec pidfd.
+        let fd = check_long(unsafe { sys::syscall(SYS_PIDFD_OPEN, pid, 0u32) })?;
+        // SAFETY: `fd` was just returned by pidfd_open, so it is open and owned by nobody else.
+        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
+        Ok(Child { pid, pidfd })
+    }
+
+    /// Waits up to `timeout_ms` (-1: no limit) for the process to exit, without reaping it: a pidfd is readable once
+    /// its process has exited (`man 2 pidfd_open`, "poll"). `EINTR` counts as "not yet".
+    pub fn wait_exit(&self, timeout_ms: i32) -> io::Result<bool> {
+        wait_readable(self.pidfd.as_fd(), timeout_ms)
+    }
+
     /// The process ID as the caller's pid namespace sees it.
     pub fn pid(&self) -> i32 {
         self.pid
@@ -159,7 +184,6 @@ impl Child {
 
     /// The pidfd: readable (for `poll`) once the process has exited.
     pub fn pidfd(&self) -> BorrowedFd<'_> {
-        use std::os::fd::AsFd;
         self.pidfd.as_fd()
     }
 
@@ -593,6 +617,42 @@ pub fn adopt_inherited_fd(fd: RawFd) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// Waits up to `timeout_ms` (-1: no limit) for `fd` to be readable, or at end of file or in error, which the next
+/// read reports. `EINTR` counts as "not yet".
+pub fn wait_readable(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
+    let mut p = PollFd {
+        fd: fd.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one live `struct pollfd` and nfds is 1; the descriptor is borrowed for the call.
+    let n = unsafe { sys::poll(&mut p, 1, timeout_ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(EINTR) {
+            Ok(false)
+        } else {
+            Err(e)
+        };
+    }
+    Ok(n > 0 && p.revents != 0)
+}
+
+/// Makes standard input, output or error (`target` 0 to 2) a copy of `fd`, as a child does before exec. Only these
+/// three numbers are allowed: they belong to the process as a whole, so replacing one closes no descriptor another
+/// part of the program owns.
+pub fn redirect_stdio(fd: BorrowedFd<'_>, target: RawFd) -> io::Result<()> {
+    if !(0..=2).contains(&target) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only descriptors 0, 1 and 2 can be redirected",
+        ));
+    }
+    // SAFETY: dup2 on an open descriptor borrowed for the call and a standard stream number; it clears close-on-exec
+    // on the copy.
+    check(unsafe { sys::dup2(fd.as_raw_fd(), target) }).map(drop)
+}
+
 /// Marks a descriptor close-on-exec.
 pub fn set_cloexec(fd: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) on an open descriptor borrowed for the call.
@@ -869,6 +929,28 @@ mod tests {
             "{f:#x}"
         );
         assert!(mount_flags(Path::new("/nonexistent/x")).is_err());
+    }
+
+    #[test]
+    fn a_pidfd_from_open_sees_the_exit_of_a_process_that_is_not_a_child() {
+        let mut c = std::process::Command::new("sleep")
+            .arg("0.2")
+            .spawn()
+            .unwrap();
+        let p = Child::open(c.id() as i32).unwrap();
+        assert!(!p.wait_exit(0).unwrap(), "still running");
+        assert!(p.wait_exit(5_000).unwrap(), "readable once it exits");
+        c.wait().unwrap();
+        assert!(Child::open(0).is_err());
+    }
+
+    #[test]
+    fn wait_readable_times_out_then_sees_data_and_stdio_redirect_is_limited() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        assert!(!wait_readable(r.as_fd(), 10).unwrap());
+        std::io::Write::write_all(&mut w, b"x").unwrap();
+        assert!(wait_readable(r.as_fd(), 1_000).unwrap());
+        assert!(redirect_stdio(r.as_fd(), 3).is_err());
     }
 
     #[test]
