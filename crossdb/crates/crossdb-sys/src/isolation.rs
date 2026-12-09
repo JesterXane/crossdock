@@ -174,9 +174,9 @@ impl Child {
     pub fn wait(&self) -> io::Result<WaitStatus> {
         loop {
             let mut info = SigInfo([0; 128]);
+            let fd = self.pidfd.as_raw_fd() as u32;
             // SAFETY: `info` is a live 128-byte siginfo buffer; the pidfd is open for the life of `self`.
-            let r =
-                unsafe { sys::waitid(P_PIDFD, self.pidfd.as_raw_fd() as u32, &mut info, WEXITED) };
+            let r = unsafe { sys::waitid(P_PIDFD, fd, &mut info, WEXITED) };
             if r == -1 {
                 let e = io::Error::last_os_error();
                 if e.raw_os_error() == Some(EINTR) {
