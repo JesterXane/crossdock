@@ -157,7 +157,7 @@ Every valid file also round-trips: writing its model (`arch_descriptor::write`) 
 
 ## Fuzzing
 
-The fuzz target `service-descriptor` (`arch/testing/arch-fuzz/src/targets/service_descriptor.rs`, rule 13) checks that every input is either rejected with one of this page's error codes, or accepted and round-tripped through the writer. Until DB 6's coverage-guided driver can run targets from other workspaces, `cargo test` drives it with a seeded mutator over the golden files (`arch/testing/arch-fuzz/tests/mutate.rs`, 20,000 inputs by default).
+The fuzz target `service-descriptor` (`arch/testing/arch-fuzz/src/targets/service_descriptor.rs`, rule 13) checks that every input is either rejected with one of this page's error codes, or accepted and round-tripped through the writer. Until DB 6's coverage-guided driver can run targets from other workspaces, `cargo test` drives it with a seeded mutator over the golden files (`arch/testing/arch-fuzz/tests/mutate.rs`, 20,000 inputs by default), and `.github/workflows/arch-nightly.yml` runs it every night with 10,000,000 inputs.
 
 ## Versioning
 

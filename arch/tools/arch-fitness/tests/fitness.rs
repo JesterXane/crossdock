@@ -589,12 +589,12 @@ fn pages_show_relationships_and_check_detects_stale_pages() {
     let (code, out) = run(&["pages", "--root", &root]);
     assert_eq!(code, 0, "{out}");
     let map = s.read("docs/wiki/Context-Map.md");
-    assert!(map.contains("svc_a -->|\"ACL · sync\"| svc_b"), "{map}");
+    assert!(map.contains("svc_a -->|ACL, sync| svc_b"), "{map}");
     assert!(
-        map.contains("svc_b -.->|\"Published language · async\"| svc_a"),
+        map.contains("svc_b -. Published language, async .-> svc_a"),
         "{map}"
     );
-    assert!(map.contains("svc_b[\"b<br/>Beta #quot;B#quot;\"]"), "{map}");
+    assert!(map.contains("svc_b[\"b: Beta #quot;B#quot;\"]"), "{map}");
     assert!(
         map.contains("| a | b | ACL | sync, deadline 200ms, policy standard | `BApi v1` |"),
         "{map}"

@@ -8,17 +8,17 @@ Each box is a bounded context's service, grouped by tier ([Services](Services) d
 ```mermaid
 flowchart TB
   subgraph tier1["Tier 1"]
-    svc_billing["billing<br/>Billing"]
-    svc_messaging["messaging<br/>Messaging"]
-    svc_orders["orders<br/>Orders"]
-    svc_partners["partners<br/>Trading partners"]
-    svc_warehouse["warehouse<br/>Warehouse"]
+    svc_billing["billing: Billing"]
+    svc_messaging["messaging: Messaging"]
+    svc_orders["orders: Orders"]
+    svc_partners["partners: Trading partners"]
+    svc_warehouse["warehouse: Warehouse"]
   end
   subgraph tier2["Tier 2"]
-    svc_pim["pim<br/>Product information"]
+    svc_pim["pim: Product information"]
   end
   subgraph tier3["Tier 3"]
-    svc_simulation["simulation<br/>Simulation"]
+    svc_simulation["simulation: Simulation"]
   end
 ```
 

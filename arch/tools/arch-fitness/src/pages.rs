@@ -109,7 +109,7 @@ fn context_map(all: &[&Described]) -> String {
             let s = d.desc.service().expect("filtered to services");
             let _ = writeln!(
                 o,
-                "    {}[\"{}<br/>{}\"]",
+                "    {}[\"{}: {}\"]",
                 id(&d.desc.name.name),
                 mermaid(&d.desc.name.name),
                 mermaid(&s.context)
@@ -121,14 +121,12 @@ fn context_map(all: &[&Described]) -> String {
     for d in &services {
         let s = d.desc.service().expect("filtered to services");
         for c in &s.consumes {
-            let (arrow, mode, contracts) = match &c.mode {
+            let (mode, contracts) = match &c.mode {
                 Mode::Sync(call) => (
-                    "-->",
                     format!("sync, deadline {}, policy {}", call.deadline, call.policy),
                     format!("`{}`", call.api),
                 ),
                 Mode::Async { events } => (
-                    "-.->",
                     "async".to_string(),
                     events
                         .iter()
@@ -137,14 +135,15 @@ fn context_map(all: &[&Described]) -> String {
                         .join(", "),
                 ),
             };
-            let short = if c.mode.is_sync() { "sync" } else { "async" };
-            let _ = writeln!(
-                o,
-                "  {} {arrow}|\"{} · {short}\"| {}",
-                id(&d.desc.name.name),
-                c.pattern.label(),
-                id(&c.from.name)
-            );
+            // The link forms the Mermaid flowchart page shows: `A-->|text|B` for a solid arrow with text and
+            // `A-. text .->B` for a dotted one (https://mermaid.js.org/syntax/flowchart.html). The text is unquoted,
+            // so it is built only from the fixed pattern labels (ASCII letters and spaces) and the mode.
+            let (from, label, to) = (id(&d.desc.name.name), c.pattern.label(), id(&c.from.name));
+            let _ = if c.mode.is_sync() {
+                writeln!(o, "  {from} -->|{label}, sync| {to}")
+            } else {
+                writeln!(o, "  {from} -. {label}, async .-> {to}")
+            };
             rows.push(format!(
                 "| {} | {} | {} | {} | {} |",
                 cell(&d.desc.name.name),
