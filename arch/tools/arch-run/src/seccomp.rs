@@ -42,13 +42,19 @@ pub const MAX_INSNS: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
     X86_64,
+    Aarch64,
 }
 
+/// Every architecture the runner filters for; the allow-lists must name only calls every one of them has (decision 74).
+pub const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
+
 impl Arch {
-    /// `AUDIT_ARCH_X86_64` (`linux/audit.h`): `EM_X86_64` (62) with the 64-bit and little-endian flags.
+    /// `AUDIT_ARCH_X86_64` and `AUDIT_ARCH_AARCH64` (`linux/audit.h`): `EM_X86_64` (62) and `EM_AARCH64` (183,
+    /// `linux/elf-em.h`), each with `__AUDIT_ARCH_64BIT` (0x80000000) and `__AUDIT_ARCH_LE` (0x40000000).
     pub fn audit(self) -> u32 {
         match self {
             Arch::X86_64 => 0xC000_003E,
+            Arch::Aarch64 => 0xC000_00B7,
         }
     }
 
@@ -56,6 +62,8 @@ impl Arch {
     pub fn native() -> Option<Arch> {
         if cfg!(target_arch = "x86_64") {
             Some(Arch::X86_64)
+        } else if cfg!(target_arch = "aarch64") {
+            Some(Arch::Aarch64)
         } else {
             None
         }
@@ -64,9 +72,13 @@ impl Arch {
     /// The name-to-number table.
     pub fn table(self) -> &'static Table {
         static X86_64: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
+        static AARCH64: std::sync::OnceLock<Table> = std::sync::OnceLock::new();
         match self {
             Arch::X86_64 => X86_64.get_or_init(|| {
                 Table::parse(include_str!("../seccomp/x86_64.tbl")).expect("x86_64.tbl")
+            }),
+            Arch::Aarch64 => AARCH64.get_or_init(|| {
+                Table::parse(include_str!("../seccomp/aarch64.tbl")).expect("aarch64.tbl")
             }),
         }
     }
@@ -208,6 +220,43 @@ mod tests {
             assert_eq!(t.number(name), Some(nr), "{name}");
         }
         assert!(t.len() > 360);
+    }
+
+    #[test]
+    fn the_aarch64_table_has_the_well_known_numbers() {
+        let t = Arch::Aarch64.table();
+        // include/uapi/asm-generic/unistd.h with arm64's __ARCH_WANT_* (arch/arm64/include/uapi/asm/unistd.h)
+        for (name, nr) in [
+            ("io_setup", 0),
+            ("openat", 56),
+            ("read", 63),
+            ("write", 64),
+            ("exit_group", 94),
+            ("rt_sigprocmask", 135),
+            ("execve", 221),
+            ("seccomp", 277),
+            ("clone3", 435),
+        ] {
+            assert_eq!(t.number(name), Some(nr), "{name}");
+        }
+        for legacy in ["open", "fork", "stat", "fcntl64"] {
+            assert_eq!(t.number(legacy), None, "{legacy} is not an arm64 call");
+        }
+        assert!(t.len() > 310);
+    }
+
+    #[test]
+    fn an_aarch64_filter_checks_its_own_architecture_and_has_no_x32_test() {
+        let p = compile(Arch::Aarch64, ["read", "exit_group"]).unwrap();
+        let deny = SECCOMP_RET_ERRNO | EPERM;
+        assert_eq!(evaluate(&p, 0xC000_00B7, 63), Ok(SECCOMP_RET_ALLOW));
+        assert_eq!(evaluate(&p, 0xC000_00B7, 64), Ok(deny));
+        assert_eq!(
+            evaluate(&p, X86, 63),
+            Ok(deny),
+            "x86_64 numbers mean other calls"
+        );
+        assert_eq!(p.len(), 4 + 2 * 2 + 1, "no x32 check on arm64");
     }
 
     #[test]
