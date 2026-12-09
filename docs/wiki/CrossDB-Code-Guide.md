@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-08, during JAM-737 (DB 10)._
+_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -18,20 +18,24 @@ crossdb/
                           crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3, the rest of
                           crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
-                          DB 10; the rest are empty shells
+                          DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
+                          the rest are empty shells
   testing/crossdb-*       7 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10) and
                           crossdb-golden (the golden-file harness, DB 10) are built, the rest are
                           empty shells
   formats.txt             the format registry (DB 10)
+  data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
   tools/crossdb-policy    the std-only, layering and unsafe gates, and the format gate (DB 10) (built)
   tools/crossdb-testreport  test results and durations for the CI run summary (built)
+  tools/crossdb-ucdgen    generates crossdb-unicode's tables from data/, and checks them (DB 24a) (built)
   demos/crossdb-gates-demo  the DB 1 visual demo (built)
   demos/crossdb-durability-demo  the DB 2 visual demo (built)
   demos/crossdb-runtime-demo  the DB 3 visual demo (built)
   demos/crossdb-prims-demo  the DB 4 visual demo (built)
   demos/crossdb-format-demo  the DB 10 visual demo (built)
+  demos/crossdb-unicode-demo  the DB 24a visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
@@ -997,3 +1001,193 @@ Add to the above:
    *Answer:* value `j` of a `W`-bit run starts at bit `j·W` of the run, so its first byte is at `j·W / 8`. For value 7 of the 5-bit run that is byte 4 of the run, which starts after the runs of widths 0 to 4. The demo prints offset 1254.
 3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
    *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
+
+## DB 24a: Unicode data, case, segmentation and collation names
+
+JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:
+- the pinned Unicode 18.0.0 and CLDR 49 data;
+- a generator that turns that data into Rust tables;
+- the parts of `crossdb-unicode` that no spike decides: case mapping and folding, UAX 29 segmentation, and collation names, settings and versions.
+
+Normalization, collation elements, sort keys and the final table layout come in DB 24 after spikes JAM-942 to JAM-944.
+
+### 1. Code map and flow
+
+```
+crossdb/data/unicode/18.0.0/        pinned UCD and UCA files (large ones in Git LFS)
+crossdb/data/cldr/49/               pinned CLDR files: collation rules, parent locales, bcp47 keys, region validity,
+                                    region aliases, likely subtags
+crossdb/data/README.md              source, size and SHA-256 of every file; licences
+        │  read by
+        ▼
+tools/crossdb-ucdgen/               (layer "tool": never shipped, depends on nothing in the engine)
+  src/main.rs        generate | check
+  src/ucd.rs         UCD text parsers: records, code points, ranges, RangeMap, UnicodeData, SpecialCasing, CaseFolding
+  src/rules.rs       CLDR tailoring-rule parser (UTS 35 Part 5)
+  src/cldr.rs        CLDR XML reader, locale inheritance, the shipped collations and their settings
+  src/locale.rs      regions, region aliases, likely regions, parent locales, -u- types and value aliases
+  src/emit.rs        writes Rust source
+        │  writes
+        ▼
+crates/crossdb-unicode/src/generated/   mod.rs, props.rs, case.rs, collation.rs, locale.rs   (committed; CI checks them)
+        │  used by
+        ▼
+crates/crossdb-unicode/src/
+  table.rs           lookups in the generated tables (binary search)
+  case.rs            to_lowercase / to_uppercase / to_titlecase / fold
+  segment.rs         grapheme_boundaries / word_boundaries / sentence_boundaries
+  collation/mod.rs   Collation, Settings, Base, SqlSensitivity, Collation::resolve
+  collation/bcp47.rs BCP 47 names
+  collation/sqlserver.rs  SQL Server names
+  collation/version.rs    CollationVersion, affected()
+demos/crossdb-unicode-demo/             the visual demo
+```
+
+**Start reading** at `tools/crossdb-ucdgen/src/main.rs`, then `emit.rs` `generate` (`tools/crossdb-ucdgen/src/emit.rs:33`), then one generated file, for example `crates/crossdb-unicode/src/generated/collation.rs`.
+
+**Flow 1: the tables.**
+1. `cargo run -p crossdb-ucdgen -- generate` calls `emit::generate`. It first checks that the UCD ReadMe says "final data files for version 18.0.0", so a draft UCD can't slip in.
+2. Each output file is built from the parsed data:
+   - `props.rs`: the segmentation and casing properties as `(first, last, value)` ranges;
+   - `case.rs`: the simple, special and conditional mappings and the three fold tables;
+   - `collation.rs`: the shipped CLDR tailorings;
+   - `locale.rs`: the valid regions, region aliases, likely regions and parent locales, the `co` types with their CLDR names, the value aliases, and the types each shipped locale has in CLDR.
+3. `check` mode builds the same text in memory and compares it with the committed files, converting CRLF to LF first, because a Windows checkout may have CRLF. CI runs `check` on every push.
+
+**Flow 2: lowercasing a string** (`crates/crossdb-unicode/src/case.rs`).
+1. `to_lowercase(s, language)` calls `map`, which collects the characters into a `Vec<char>`. The conditional rules look both forward and back, so they need random access.
+2. For each character, `push_mapped` (`case.rs:126`) tries three sources in order:
+   1. the conditional mappings of SpecialCasing.txt, where the language matches and the context test `in_context` (`case.rs:57`) is true, or false for a negated rule;
+   2. the unconditional special mappings, for example ß → "ss";
+   3. the simple mapping of UnicodeData.txt.
+3. `in_context` implements the contexts of Table 3-17 of the Unicode Standard: Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot and After_I.
+
+**Flow 3: word boundaries** (`crates/crossdb-unicode/src/segment.rs`).
+1. `word_boundaries` gets each character's Word_Break value from the table.
+2. `kept` (`segment.rs:126`) applies rule WB4: Extend, Format and ZWJ characters attach to the character before them, except after CR, LF or Newline.
+3. The rules WB3 to WB999 then run in order at each position between kept characters. The first rule that matches decides break (÷) or no break (×).
+4. Graphemes and sentences work the same way. Sentences have their own ignore rule (SB5).
+5. Every context a rule looks at is computed in one pass before the loop, so each position costs O(1):
+   - `ri_runs` counts the regional indicators ending at each position (GB12/GB13, WB15/WB16);
+   - for sentences, `close`, `close_sp` and `close_sp_para` give the `SATerm Close* Sp* ParaSep?` contexts, and `next_stop` gives SB8's look-ahead.
+
+   The first version rescanned these runs at every position. That made a period followed by 40,001 spaces take 1.72 s, which is quadratic; the independent review found it. `tests/segmentation_scaling.rs` now checks 200,000-character inputs.
+
+**Flow 4: resolving a collation name** (`crates/crossdb-unicode/src/collation/`).
+1. `Collation::resolve` (`collation/mod.rs:107`) first tries `sqlserver::parse`. It returns `None` unless the name starts with a known designator followed by `_`. Otherwise `bcp47::parse` (`collation/bcp47.rs:145`) handles the name.
+2. `bcp47::parse` splits the name into subtags and reads the language, the optional region and the `-u-` keys. It rejects anything unsupported, with a reason.
+   - The region goes through `canonical_region`: it is replaced if it is an alias, then checked against the valid regions.
+   - Each key's value goes through the value aliases (`ks-primary` becomes `ks-level1`).
+3. It picks the base order: DUCET, CLDR root, or a tailoring from `TAILORINGS`.
+   - `shipped_locale` walks from `language_REGION` up the parent locales to the first locale CrossDB ships.
+   - If that locale has the requested `co` type, it is used. If CLDR has the type for it but CrossDB doesn't ship it, the name is rejected. Otherwise the type falls back to `standard` (UTS 35 Part 5).
+   - It then applies the settings: defaults, then the tailoring's own settings, then the keys in the name.
+4. `Collation::version` hashes a canonical encoding of everything the order depends on (`collation/version.rs:38`).
+5. `affected` (`version.rs:112`) resolves each recorded index's name again and compares the versions.
+
+### 2. Designs and why
+
+- **Generated tables, committed, checked in CI.**
+  - Approved in the design round. The alternative was a `build.rs` that parses the UCD at compile time. That would make every build read the large LFS files and run the parser.
+  - Committed tables keep builds fast and make every change to the data show up as a diff in review.
+  - The `check` step is what keeps the committed tables honest: a hand edit or a stale table fails CI.
+- **The generator stops on anything unknown.** An unknown casing context, a tailoring rule it can't parse, or a UCD that isn't final each stops it with an error. A Unicode upgrade then fails loudly instead of being silently misread. The cost is that each upgrade may need generator work, which is the intent.
+- **Binary search over ranges.**
+  - It is simple and obviously correct, and it is the reference the spike's candidates are tested against.
+  - The faster layouts (two-stage tables, tries, perfect hashing) are spike JAM-942's job (rule 18). So `table.rs` is the one place the layout will change; callers use `table::gcb(c)` and friends.
+- **Segmentation as ordered rules.**
+  - Each `*_break` function is the UAX 29 rule list, top to bottom, with the rule number in a comment. That makes it easy to check against the standard.
+  - The alternative, a precomputed state machine (as ICU does), is faster but much harder to review. That is a candidate for the performance work, not a correctness question.
+  - The ignore rules (WB4, SB5) are done once up front, with `kept`, instead of inside every rule.
+- **Case mapping in three tiers** (conditional, then special, then simple). This is the order the Unicode Standard's default case algorithms (section 3.13) imply: SpecialCasing entries override the simple mappings, and conditional entries apply only when their language and context match.
+- **Collation names resolve to data, not strings.** `Collation` holds a base order, a `Settings` value and, for SQL Server names, a `SqlSensitivity`. The canonical name is kept for display. Anything that compares collations uses the version.
+- **Exact SQL Server flags** (user decision). SQL Server distinguishes case, accent, kana, width and variation selectors independently. UCA strengths are a ladder, where each level includes all the levels above it, so they can't express `CS_AS` without `WS`. CrossDB therefore keeps the flags as they are and leaves their weight-level meaning to spike JAM-944. The rejected alternative was mapping to the nearest UCA strength and documenting the differences.
+- **Versions are content hashes** (user decision).
+  - The hash covers what the order depends on, not the name. So `nb` and `no`, or `de` and `und`, have the same version.
+  - A hash of the name would trigger rebuilds when nothing changed, and would miss a change in the data under an unchanged name.
+  - Inputs are length-prefixed (`field`, `version.rs:32`), so two different inputs can't concatenate to the same bytes.
+- **CLDR inheritance in the generator, not at run time.** The generator walks parent locales (nb → no) and truncation (de_AT → de) once, and emits each shipped collation already resolved. At run time, a region with no data of its own falls back to its language with one table lookup.
+- **Rejections read the data.** `fr-CA` is rejected because the generator finds `[backwards 2]` in the pinned `fr_CA.xml`, not because a list names it. If CLDR adds a setting CrossDB doesn't support to another locale, it is rejected the same way.
+- **Regions, type fallback and aliases follow UTS 35** (user decisions, 2026-12-09, after the independent review).
+  - Regions are canonicalized and validated with CLDR's own data, and inherit through `parentLocales`.
+  - A missing `co` type falls back to `standard`.
+  - LDML aliases map to their canonical value.
+  - All of this data is generated, so a CLDR upgrade changes it with no hand edits.
+- **SQL Server extensions** (user decision, 2026-12-09). Flag combinations that SQL Server rejects, such as `_VSS` on a non-Japanese designator, are accepted and documented rather than rejected.
+- **Linear-time segmentation.** Each rule's context is precomputed in one pass, rather than rescanned at every position. The rules still read as UAX 29's list; only the context lookups changed.
+
+### 3. Stack concepts
+
+- **Generated code and `#[rustfmt::skip]`.** The generated module is excluded from `cargo fmt` (`crates/crossdb-unicode/src/lib.rs`), so its layout is exactly what the generator writes and `check` can compare it byte for byte ([rustfmt attributes](https://rust-lang.github.io/rustfmt/?version=v1&search=#skip)).
+- **`&'static` tables.** The tables are `const` slices such as `&[(u32, u32, Gcb)]`. They live in the binary's read-only data, with no allocation and no start-up cost ([const items](https://doc.rust-lang.org/reference/items/constant-items.html)).
+- **`char` and UTF-8.** A Rust `char` is a Unicode scalar value (any code point except surrogates), and `str` is always valid UTF-8 ([char](https://doc.rust-lang.org/std/primitive.char.html), [str](https://doc.rust-lang.org/std/primitive.str.html)). Boundaries are byte offsets from `char_indices`, so slicing at them can never split a character.
+- **`slice::binary_search_by`** returns `Ok(index)` or `Err(insertion point)`. `table::ranged` uses a comparator that says "Equal" when the code point is inside a range ([binary_search_by](https://doc.rust-lang.org/std/primitive.slice.html#method.binary_search_by)).
+- **Let chains** (`if let ... && ...`), stable since Rust 1.88 in edition 2024, are used in the CLDR reader ([let chains](https://doc.rust-lang.org/edition-guide/rust-2024/let-chains.html)).
+- **Git LFS.** Large data files are stored as small pointer files in Git, and the content is fetched separately ([Git LFS](https://git-lfs.com/)). `git lfs ls-files` marks a file `*` when its content is present and `-` when only the pointer is ([git-lfs-ls-files](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-ls-files.adoc)).
+- **XXH3-128**: the 128-bit XXH3 hash from `crossdb-prims` (DB 4), used here for collation versions.
+
+### 4. Change it yourself
+
+**Upgrade Unicode** (for example to 19.0.0):
+1. Add `crossdb/data/unicode/19.0.0/` with the same files, and add their rows (size, SHA-256) to `crossdb/data/README.md`.
+2. Change `UNICODE_VERSION` in `tools/crossdb-ucdgen/src/main.rs:22`.
+3. Run `cargo run -p crossdb-ucdgen -- generate`. If it stops, for example on a new casing context, extend the generator: in that case `CASE_CONTEXTS` in `emit.rs:15`, `CaseContext`, and `in_context` in `case.rs:57`.
+4. Run `cargo test -p crossdb-unicode`. The conformance tests read the new files through `UNICODE_VERSION`.
+5. Collation versions change, because the Unicode version is part of the hash. That is intended: indexes built under the old tables are flagged for rebuild.
+
+**Ship another language**, for example Finnish:
+1. Pin `common/collation/fi.xml` (and any parent it needs), and add its README row.
+2. Add `"fi"` to `LOCALES` in `tools/crossdb-ucdgen/src/cldr.rs:16` and to `LANGUAGES` in `collation/bcp47.rs:90`. Regenerate.
+3. Add a test in `bcp47.rs` and a row on the wiki's SQL Reference.
+4. If its rules use a setting the generator doesn't map, the generator marks it unsupported, and the name is rejected with the reason.
+
+**Add a SQL Server designator:** add a row to `DESIGNATORS` (`collation/sqlserver.rs:35`) that points at a shipped CLDR collation, and add a test. What can break: a designator that is a prefix of another. `parse` takes the longest match, so add a test with both.
+
+**Support a new `-u-` key**, for example `kr` (reordering): add a field to `Settings`, handle the key in `apply` (`bcp47.rs:93`), remove it from the rejection list in `parse`, add it to `encode` in `version.rs` (or two different orders would share a version), and map the rule setting in `cldr.rs` `bcp47`.
+
+### 5. Explain it
+
+**Two minutes.** CrossDB has to sort and compare text the way people expect in each language: Swedish puts å, ä and ö after z, German phonebooks sort ä as "ae", and Turkish has two different letter i's. The rules come from the Unicode Consortium as data files. I pinned the exact versions (Unicode 18 and CLDR 49) and wrote a generator that turns them into Rust tables. CI checks that the tables match the data. On top of the tables I built case mapping, splitting text into characters, words and sentences, and collation names. Each piece passes the official Unicode test files line for line, about 3,300 break tests plus every case-folding and case-mapping entry. Users name a collation in standard BCP 47 form or with a SQL Server name. Each collation has a version that is a hash of everything its order depends on, so when the data changes, the database knows exactly which indexes to rebuild.
+
+**Ten minutes.** Add:
+- why the tables are generated and checked, not hand-written or built at compile time;
+- how UAX 29's rules work, including the ignore rules (WB4) and the regional-indicator and emoji rules (GB11 to GB13);
+- why Turkish and Lithuanian need language-specific case rules, and how the Final_Sigma context works;
+- how CLDR inheritance turns `nb` into `no` and `de-AT` into `de`;
+- why SQL Server's flags can't map to UCA strengths, and the decision to keep them exact;
+- why versions hash the content rather than the name;
+- what is still to come: normalization, sort keys and the spike-chosen table layout, and the open rule 19 item (nightly fuzzing, JAM-948).
+
+### 6. Q&A drill
+
+- **Why not use ICU?** Rule 12: nothing that ships uses a third-party library. ICU4C is on the test-only list, as the reference for differential fuzzing (JAM-948) and the spikes' rival.
+- **How do you know segmentation is right?** Every line of the Unicode 18.0.0 GraphemeBreakTest, WordBreakTest and SentenceBreakTest passes in CI (`tests/segmentation_conformance.rs`), plus an independent review recorded in the JAM-947 proof.
+- **What does `to_lowercase("ΟΔΟΣ")` return, and why?** "οδος", ending in final sigma "ς". Σ maps to ς when it ends a word: a cased letter comes before it (skipping case-ignorable characters), and none comes after (SpecialCasing.txt, Final_Sigma).
+- **What does `de-DD` resolve to?** `de-DE`. DD (East Germany) is a deprecated region whose CLDR alias is DE. The canonical name uses DE, and the order is German's.
+- **Why is `fr-CA` rejected?** CLDR's `fr_CA` collation sets `[backwards 2]` (French accent ordering from the end of the word). CrossDB does not support backwards secondary weights, which was a design-round decision. The generator reads that from the data.
+- **Two names, same order: same version?** Yes. The version hashes the order's inputs, not the name. `nb` and `no` share a version.
+- **What happens to an index when CLDR is upgraded?** Its collation's version changes, so `affected()` lists it, and it is rebuilt on request. Automatic rebuild is JAM-946.
+- **Is the binary search fast enough?** That isn't claimed. Spike JAM-942 measures layouts against ICU4C. Until then nothing here is a performance claim.
+
+### 7. Glossary
+
+- **UCD:** the Unicode Character Database, the data files that define every code point's properties.
+- **CLDR:** the Unicode Common Locale Data Repository, locale data that includes each language's collation rules.
+- **UCA / DUCET:** the Unicode Collation Algorithm (UTS 10) and its Default Unicode Collation Element Table.
+- **Tailoring:** a language's changes to the root order, written in CLDR rule syntax, for example `&Z<å<ä<ö`.
+- **Grapheme cluster:** what a reader sees as one character, possibly several code points (é as e + U+0301, a family emoji).
+- **Case folding:** mapping text to a form where case differences vanish, for caseless matching. It is not the same as lowercasing.
+- **Conditional mapping:** a case mapping that applies only in a language or context (Turkish I → ı).
+- **BCP 47:** the IETF standard for language tags. UTS 35 adds the `-u-` extension with collation keys.
+- **Canonical form:** the single spelling a name is normalized to, so equal names compare equal.
+- **Collation version:** a hash identifying an order; it changes exactly when the order can change.
+- **Git LFS:** Git Large File Storage: large files kept outside the normal Git objects.
+
+### 8. Exercises (with answers)
+
+1. **Run the demo:** `cargo run -q -p crossdb-unicode-demo` from `crossdb/`. Find the row where `DİYARBAKIR` lowercases differently by language. *Answer:* the default lowercase keeps the dot as U+0307 (`di̇yarbakir`), and Turkish gives `diyarbakır`.
+2. **Break a table:** change one number in `generated/props.rs` and run `cargo run -p crossdb-ucdgen -- check`. *Answer:* it fails, naming `props.rs`. Run `generate` to restore it, or `git checkout` the file.
+3. **Break a segmentation rule:** comment out GB9c's block in `segment.rs` and run `cargo test -p crossdb-unicode --test segmentation_conformance`. *Answer:* the grapheme test fails on the Indic conjunct lines (InCB Linker and Consonant), and the failure message shows each failing line.
+4. **Resolve names:** in a test, resolve `"de-at-u-co-phonebk"` and `"German_PhoneBook_100_CI_AS"`. Are their versions equal? *Answer:* no. The first uses `de_AT`'s phonebook rules, and the second uses `de`'s, with SQL flags.
+5. **Fallback or rejection:** why does `sv-u-co-phonebk` resolve, while `es-u-co-trad` fails? *Answer:* Swedish has no phonebook collation in CLDR, even by inheritance, so the type falls back to Swedish standard (UTS 35 Part 5). Spanish does have a traditional collation in CLDR, but CrossDB doesn't ship it, so the error is "co-trad is in CLDR for es but is not shipped".
+6. **Make it quadratic:** in `segment.rs`, replace `ri[i - 1] % 2 == 1` in GB12/GB13 with a backward count of the run, and run `cargo test -p crossdb-unicode --test segmentation_scaling`. *Answer:* the regional-indicator test slows down sharply (and can exceed its 20-second bound), while the conformance tests still pass. That is why the scaling test exists.
