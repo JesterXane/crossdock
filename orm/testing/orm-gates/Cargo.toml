@@ -10,5 +10,5 @@ publish.workspace = true
 [package.metadata.policy]
 layer = "test"
 
-[dev-dependencies]
+[dependencies]
 crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

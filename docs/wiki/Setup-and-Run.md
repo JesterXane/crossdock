@@ -220,6 +220,21 @@ cargo run -p arch-fitness -- pages --root .. --check
 - **Fuzzing:** `cargo test -p arch-fuzz` runs each target (`service-descriptor`, `msbuild-references`) on 20,000 seeded inputs. `ARCH_FUZZ_ITERS=<n>` and `ARCH_FUZZ_SEED=<n>` change the count and the first seed.
 - **The benchmark:** `cargo run --release -p arch-bench` times a full `arch-fitness check` on the repository and on synthetic repositories of 10, 100 and 1,000 modules (5 warm-up runs, 30 measured; median and 99% confidence interval of the median), against reading the same files with `std::fs::read`, and against listing the same folders and then reading them. It is run by hand, not in CI.
 
+## ORM
+
+The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds only the gate-proof crate `orm-gates` and its demo. From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
+
+```
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root ../orm
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
+```
+
+- **The demo:** `cargo run -q --release -p orm-gates-demo -- [all|green|registry|unsafe|justified]` runs the gates on the real `orm/` workspace, then on throwaway workspaces in the temp folder built from `orm/`'s own root `Cargo.toml`: one with a crates.io dependency, one with an `unsafe` block and no `// SAFETY:` comment, and one with the same block justified. It exits 0 when every step behaves as shown; `orm/` is never changed.
+
 ## Continuous integration
 
 [![CI](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml)
@@ -712,6 +727,13 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 ```
 
 with `<step>` each of `green`, `undeclared`, `removed`, `cycle` and `tier`.
+
+The JAM-958 (ORM 1) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p orm-gates-demo --locked` in `orm/`, with `cargo` on the `PATH`. `demo` is the whole demo; `registry` and `unsafe` are one step each:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/demo --title "Crossdock ORM 1: the orm/ workspace's gates" --cols 200 --rows 30 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- all"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/<step> --title "Crossdock ORM 1: the orm/ gates (<step>)" --cols 200 --rows 9 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- <step>"
+```
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.
 
