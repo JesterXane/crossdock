@@ -609,9 +609,9 @@ impl RouteSocket {
     /// Receives one datagram of netlink messages into `buf` and returns its length.
     pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            // SAFETY: `buf` is live and writable for `buf.len()` bytes.
-            let n =
-                unsafe { sys::recv(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+            let (fd, len) = (self.fd.as_raw_fd(), buf.len());
+            // SAFETY: `buf` is live and writable for `len` bytes.
+            let n = unsafe { sys::recv(fd, buf.as_mut_ptr().cast(), len, 0) };
             if n < 0 {
                 let e = io::Error::last_os_error();
                 if e.raw_os_error() == Some(EINTR) {
