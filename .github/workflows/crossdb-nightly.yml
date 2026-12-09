@@ -79,10 +79,12 @@ jobs:
           for c in $CRATES; do args+=(-p "$c"); done
           cargo "+$MIRI_TOOLCHAIN" miri setup
           started=$(date +%s)
-          cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
+          # Per-test times (JAM-955): libtest prints each test's time; Miri runs on a nightly toolchain, so the
+          # unstable flag is available.
+          cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}" -- -Z unstable-options --report-time
           # Miri reports SSE4.2 only when the code is compiled with it, so a second run covers the hardware CRC32C
           # path (crossdb-prims) and every other target-feature-gated path.
-          RUSTFLAGS="-C target-feature=+sse4.2" cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
+          RUSTFLAGS="-C target-feature=+sse4.2" cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}" -- -Z unstable-options --report-time
           echo "Miri (\`$MIRI_TOOLCHAIN\`) passed for: $CRATES in $(( $(date +%s) - started )) s." | tee -a "$GITHUB_STEP_SUMMARY"
 
   report-failure:
