@@ -195,6 +195,10 @@ name = "crossdb-recovery"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-rival-clients"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-rt"
 version = "0.1.0"
 dependencies = [
