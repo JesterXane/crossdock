@@ -124,8 +124,12 @@ fn microcode() -> String {
     }
 }
 
-/// The model of the disk that holds `dir`.
+/// The model of the disk that holds `dir` (or its nearest existing ancestor).
 fn disk_model(dir: &Path) -> String {
+    // The nearest directory that exists: a directory about to be created is on its parent's disk.
+    let Some(dir) = dir.ancestors().find(|d| d.is_dir()) else {
+        return UNKNOWN.to_string();
+    };
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
@@ -177,7 +181,8 @@ fn disk_model(dir: &Path) -> String {
 }
 
 impl Fingerprint {
-    /// Reads this machine's fingerprint; `dir` is the directory the benchmarks use for files.
+    /// Reads this machine's fingerprint; `dir` is the directory the benchmarks keep their files in (the harness
+    /// passes the system temporary directory, which always exists, so the class is stable from run to run).
     pub fn collect(dir: &Path) -> Fingerprint {
         let logical = std::thread::available_parallelism()
             .map(|n| n.get())

@@ -53,7 +53,7 @@ fn is_bare(s: &str) -> bool {
 }
 
 /// A text value, bare when it can be, quoted otherwise. Control characters become spaces (the format has none).
-fn text(s: &str) -> String {
+pub fn text(s: &str) -> String {
     let clean: String = s
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -87,7 +87,8 @@ pub fn num(x: f64) -> String {
     }
 }
 
-fn opt_num(x: Option<f64>) -> String {
+/// An optional number as the format writes it: the number, or `none`.
+pub fn opt_num(x: Option<f64>) -> String {
     match x {
         Some(v) if v.is_finite() => format!("{v}"),
         _ => "none".to_string(),

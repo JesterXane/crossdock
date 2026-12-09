@@ -23,6 +23,7 @@ pub mod gate;
 pub mod harness;
 pub mod prims;
 pub mod randread;
+pub mod session;
 pub mod suites;
 
 use std::io::{self, Write};

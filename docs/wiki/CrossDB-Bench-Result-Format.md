@@ -66,7 +66,7 @@ Records, in this order:
 | `cores` | integer | Class field. Physical cores. |
 | `threads` | integer | Class field. Logical processors. |
 | `memory_gib` | integer | Class field. Physical memory, GiB, rounded to the nearest. |
-| `disk` | text | Class field. The model of the disk holding the benchmark directory, `virtual` for a file system with no block device, or `unknown`. |
+| `disk` | text | Class field. The model of the disk holding the system temporary directory, where benchmarks keep their files (`std::env::temp_dir`), `virtual` for a file system with no block device, or `unknown`. |
 | `os` | text | Class field. `linux` or `windows` (Rust's `std::env::consts::OS`). |
 | `arch` | text | Class field. `x86_64` or `aarch64` (`std::env::consts::ARCH`). |
 | `os_build` | text | Recorded, not in the class. The kernel release, or `Windows <major>.<minor>.<build>`. |

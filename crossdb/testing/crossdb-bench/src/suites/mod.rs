@@ -4,14 +4,20 @@
 
 use crate::harness::runner::Suite;
 
+pub mod format;
 pub mod harness;
+pub mod prims;
 
 /// A suite's constructor.
 pub type SuiteFn = fn() -> Suite;
 
 /// Every suite, by name.
 pub fn all() -> Vec<(&'static str, SuiteFn)> {
-    vec![("harness", harness::suite)]
+    vec![
+        ("harness", harness::suite),
+        ("prims", prims::suite),
+        ("format", format::suite),
+    ]
 }
 
 /// The suites whose names are in `only`, or every suite when `only` is empty. Unknown names are returned as

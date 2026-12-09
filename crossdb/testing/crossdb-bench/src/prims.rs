@@ -1,13 +1,7 @@
 //! Benchmarks of the DB 4 primitives (CLAUDE.md rule 17), and the hardware limits that bound them.
 //!
-//! Method:
-//!
-//! - every case is calibrated once so one sample takes about [`Config::sample`];
-//! - the cases run in rounds, and each round starts at a different case, so slow drift (turbo budget, thermal
-//!   throttling on a laptop) spreads over every case instead of favoring the ones that run first;
-//! - the result of a case is the median and the minimum of its samples, in nanoseconds per operation;
-//! - the thread is pinned to one logical CPU (`--cpu`), so a hybrid CPU's scheduler cannot move it between
-//!   performance and efficiency cores mid-run.
+//! Each [`Case`] becomes a throughput benchmark of the DB 9 harness ([`Case::into_benchmark`]; suite `prims`,
+//! `crate::suites::prims`), which calibrates, warms up, interleaves and times it, on one pinned CPU.
 //!
 //! The limits are measured the same way: read bandwidth by buffer size with [`simd::probe::read_xor_with`], the
 //! CRC32C instruction's throughput with [`simd::probe::crc32_ceiling`], the cost of moving a cache line between two
@@ -16,8 +10,9 @@
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use crate::harness::runner::Benchmark;
 use crossdb_prims::arena::Arena;
 use crossdb_prims::bitpack::{fastlanes, seq};
 use crossdb_prims::bitset::Bitset;
@@ -28,24 +23,6 @@ use crossdb_prims::simd::{
 };
 use crossdb_prims::siphash::{SipHasher13, SipHasher24};
 use crossdb_prims::{crc32c, varint, xxhash};
-
-/// How long to measure.
-#[derive(Debug, Clone, Copy)]
-pub struct Config {
-    /// The target length of one sample.
-    pub sample: Duration,
-    /// The number of rounds (samples per case).
-    pub rounds: usize,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            sample: Duration::from_millis(4),
-            rounds: 11,
-        }
-    }
-}
 
 /// One thing to measure: `run` performs one operation of `elements` elements over `bytes` input bytes.
 pub struct Case {
@@ -78,104 +55,33 @@ impl Case {
             run: Box::new(run),
         }
     }
-}
 
-/// The measured result of one case.
-#[derive(Debug, Clone)]
-pub struct Sample {
-    pub group: &'static str,
-    pub name: String,
-    pub tier: &'static str,
-    pub size: &'static str,
-    pub elements: usize,
-    pub bytes: usize,
-    /// Nanoseconds per operation: median and minimum over the rounds.
-    pub median_ns: f64,
-    pub min_ns: f64,
-    /// Nanoseconds per operation of every round, in round order (round `k` of every case ran in the same pass).
-    pub samples: Vec<f64>,
-}
-
-impl Sample {
-    pub fn elements_per_s(&self) -> f64 {
-        self.elements as f64 / self.median_ns * 1e9
-    }
-    pub fn gb_per_s(&self) -> f64 {
-        self.bytes as f64 / self.median_ns
-    }
-    /// `bench: key=value ...`, one line per result, for logs and the run summary.
-    pub fn line(&self) -> String {
+    /// The benchmark's name in its suite: `<group>: <name> [<tier>, <size>]`.
+    pub fn full_name(&self) -> String {
         format!(
-            "bench: group={} name=\"{}\" tier={} size={} elements={} bytes={} median_ns={:.1} min_ns={:.1} \
-             elements_per_s={:.3e} gb_per_s={:.3}",
-            self.group,
-            self.name,
-            self.tier,
-            self.size,
-            self.elements,
-            self.bytes,
-            self.median_ns,
-            self.min_ns,
-            self.elements_per_s(),
-            self.gb_per_s()
+            "{}: {} [{}, {}]",
+            self.group, self.name, self.tier, self.size
         )
     }
-}
 
-/// Runs the cases interleaved, as the module documentation describes.
-pub fn run(mut cases: Vec<Case>, cfg: Config) -> Vec<Sample> {
-    // Calibrate: repetitions so one sample takes about `cfg.sample`.
-    let reps: Vec<u64> = cases
-        .iter_mut()
-        .map(|c| {
-            (c.run)();
-            let mut n = 1u64;
-            loop {
-                let t = Instant::now();
-                for _ in 0..n {
-                    (c.run)();
-                }
-                let e = t.elapsed();
-                if e >= cfg.sample / 4 || n >= 1 << 30 {
-                    let per = e.as_secs_f64() / n as f64;
-                    break ((cfg.sample.as_secs_f64() / per.max(1e-12)) as u64).max(1);
-                }
-                n *= 4;
-            }
-        })
-        .collect();
-    let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(cfg.rounds); cases.len()];
-    let n = cases.len();
-    for round in 0..cfg.rounds {
-        for k in 0..n {
-            let i = (k + round * n / cfg.rounds.max(1)) % n;
-            let c = &mut cases[i];
-            let t = Instant::now();
-            for _ in 0..reps[i] {
-                (c.run)();
-            }
-            samples[i].push(t.elapsed().as_nanos() as f64 / reps[i] as f64);
-        }
+    /// This case as a harness throughput benchmark of one operation per call; cases of the `limit` group are
+    /// hardware limits.
+    pub fn into_benchmark(self) -> Benchmark {
+        let name = self.full_name();
+        self.into_named_benchmark(name)
     }
-    cases
-        .into_iter()
-        .zip(samples)
-        .map(|(c, samples)| {
-            let mut s = samples.clone();
-            s.sort_by(f64::total_cmp);
-            Sample {
-                group: c.group,
-                name: c.name,
-                tier: c.tier,
-                size: c.size,
-                elements: c.elements,
-                bytes: c.bytes,
-                median_ns: s[s.len() / 2],
-                min_ns: s[0],
-                samples,
+
+    /// [`Case::into_benchmark`] under another name.
+    pub fn into_named_benchmark(self, name: String) -> Benchmark {
+        let limit = self.group == "limit";
+        let mut run = self.run;
+        let b = Benchmark::throughput(name, self.elements as u64, self.bytes as u64, move |n| {
+            for _ in 0..n {
+                run();
             }
-        })
-        .collect()
+        });
+        if limit { b.as_limit() } else { b }
+    }
 }
 
 fn rng_vec<T>(seed: u64, n: usize, f: impl Fn(u64) -> T) -> Vec<T> {
@@ -636,23 +542,38 @@ pub fn ping_pong(a: usize, b: usize, rounds: u64) -> std::io::Result<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
-    fn every_group_runs_and_reports() {
-        let cfg = Config {
-            sample: Duration::from_micros(200),
-            rounds: 3,
-        };
+    fn every_group_runs_on_the_harness() {
+        use crate::harness::{clock, runner};
         let mut cases = kernel_cases(&[("tiny", 3000)]);
         cases.extend(hash_cases().into_iter().filter(|c| c.size == "16B"));
         let n = cases.len();
-        let s = run(cases, cfg);
-        assert_eq!(s.len(), n);
         assert!(
-            s.iter()
-                .all(|x| x.median_ns > 0.0 && x.min_ns <= x.median_ns)
+            cases[0].full_name().starts_with("compare: "),
+            "{}",
+            cases[0].full_name()
         );
-        assert!(s[0].line().starts_with("bench: group=compare"));
+        let suite = runner::Suite {
+            name: "prims",
+            benchmarks: cases.into_iter().map(Case::into_benchmark).collect(),
+        };
+        let (c, r) = clock::choose(Duration::from_millis(5));
+        let cfg = runner::Config {
+            round: Duration::from_micros(200),
+            rounds: 3,
+            warmup_min: Duration::ZERO,
+            warmup_max: Duration::from_millis(5),
+            ..runner::Config::quick()
+        };
+        let run = runner::run(vec![suite], c, r, &cfg);
+        assert_eq!(run.results.len(), n);
+        assert!(
+            run.results
+                .iter()
+                .all(|m| m.median_ns > 0.0 && m.samples.len() == 3)
+        );
         assert!(ping_pong(0, 0, 10).is_ok() || crossdb_sys::thread::available_cpus() < 1);
     }
 }
