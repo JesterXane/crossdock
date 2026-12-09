@@ -41,8 +41,10 @@ public struct CoreInfo
 /// <summary>
 /// The exports of <c>crossdb/testing/crossdb-ffi-spike</c> (<c>ffi.rs</c>). Calls that never block and take well under a
 /// microsecond carry <c>SuppressGCTransition</c>, which skips the GC-mode switch of an ordinary P/Invoke; Microsoft's
-/// documentation limits it to such calls ("SuppressGCTransitionAttribute", learn.microsoft.com). Calls that may block
-/// (the waits) or enter the kernel (doorbells, the rivals) do not.
+/// documentation limits it to functions that run for under 1 microsecond, make no blocking system call, do not call
+/// back into the runtime, do not throw and do not "manipulate locks or other concurrency primitives"
+/// ("SuppressGCTransitionAttribute", learn.microsoft.com). So only pure memory or counter reads carry it; submit,
+/// the waits, the doorbells and the rivals do not.
 /// </summary>
 public static unsafe partial class Native
 {
@@ -91,8 +93,9 @@ public static unsafe partial class Native
     public static partial nint CallbackCreate(
         uint entries, EngineConfig* config, delegate* unmanaged<nint, Cqe*, void> f, nint context);
 
+    // No SuppressGCTransition: submit may wake the parked engine (Thread::unpark), and the attribute's documentation
+    // forbids functions that "manipulate locks or other concurrency primitives".
     [LibraryImport(Lib, EntryPoint = "spike_q_submit")]
-    [SuppressGCTransition]
     public static partial int QueueSubmit(nint h, ulong tag, byte* data, uint* lens, uint count);
 
     [LibraryImport(Lib, EntryPoint = "spike_q_poll")]
