@@ -3,6 +3,7 @@
 
 pub mod bitpack;
 pub mod hashes;
+pub mod md5;
 pub mod planted;
 pub mod probe_journal;
 pub mod runtime_trace;
@@ -18,6 +19,7 @@ pub const ALL: &[Target] = &[
     bitpack::TARGET,
     runtime_trace::TARGET,
     probe_journal::TARGET,
+    md5::TARGET,
     planted::TARGET,
     selftest::HANG,
     selftest::OOM,

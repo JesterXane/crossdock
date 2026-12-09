@@ -1,0 +1,15 @@
+[package]
+name = "crossdb-md5"
+description = "CrossDB testing: MD5 (RFC 1321), to check sqllogictest's hashed results (DB 6). Not for security. Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+# No dependencies: crossdb-logic (the sqllogictest reader) and crossdb-fuzz (its `md5` fuzz target) both depend on
+# this crate, and crossdb-logic depends on crossdb-fuzz, so MD5 lives below both (DB 6 decision X).
+[dependencies]

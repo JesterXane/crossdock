@@ -98,6 +98,7 @@ dependencies = [
 name = "crossdb-fuzz"
 version = "0.1.0"
 dependencies = [
+ "crossdb-md5",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",
@@ -150,9 +151,14 @@ name = "crossdb-logic"
 version = "0.1.0"
 dependencies = [
  "crossdb-fuzz",
+ "crossdb-md5",
  "crossdb-prims",
  "crossdb-sys",
 ]
+
+[[package]]
+name = "crossdb-md5"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-mvcc"

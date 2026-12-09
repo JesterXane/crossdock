@@ -18,6 +18,7 @@ pub mod oracles;
 pub mod postgres;
 pub mod slt;
 pub mod sqlite;
+pub mod sqlite_printf;
 pub mod tiny;
 pub mod value;
 

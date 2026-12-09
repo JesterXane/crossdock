@@ -13,6 +13,8 @@ layer = "test"
 [dependencies]
 # The choice stream that generates and shrinks queries, and the property runner.
 crossdb-fuzz = { path = "../crossdb-fuzz" }
+# MD5 for sqllogictest's hashed results (rule 19, decision W).
+crossdb-md5 = { path = "../crossdb-md5" }
 # XXH3-64 for query hashes in `logic.mismatch` events.
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 # The `logic.mismatch` event and its sinks.

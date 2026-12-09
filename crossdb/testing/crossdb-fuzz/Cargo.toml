@@ -15,6 +15,8 @@ crossdb-prims = { path = "../../crates/crossdb-prims" }
 crossdb-sys = { path = "../../crates/crossdb-sys" }
 # Formats under test. Only the `crossdb-fuzz` binary (the targets) uses these.
 crossdb-probe = { path = "../crossdb-probe" }
+# Test tooling held to rule 19 (DB 6 decision W).
+crossdb-md5 = { path = "../crossdb-md5" }
 crossdb-rt = { path = "../../crates/crossdb-rt" }
 
 # `cfg(fuzzing)` is set by `crossdb-fuzz run` (through its rustc wrapper) on fuzz builds only.

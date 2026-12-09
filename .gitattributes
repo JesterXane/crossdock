@@ -34,3 +34,8 @@ crossdb/data/cldr/*/common/main/*.xml filter=lfs diff=lfs merge=lfs -text
 
 # Shell scripts run in Linux (CI and WSL): keep LF on every checkout.
 *.sh text eol=lf
+
+# SQLite's sqllogictest scripts (DB 6): test data in Git LFS, exact bytes as published (checked by SHA1SUMS).
+crossdb/testing/crossdb-logic/data/sqllogictest/** filter=lfs diff=lfs merge=lfs -text
+crossdb/testing/crossdb-logic/data/sqllogictest/README.md -filter -diff -merge text
+crossdb/testing/crossdb-logic/data/sqllogictest/SHA1SUMS -filter -diff -merge text eol=lf

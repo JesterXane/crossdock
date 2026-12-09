@@ -1,36 +1,49 @@
 //! SQLite as a reference engine: one long-running `sqlite3` shell process per engine (decision Q), built from the
 //! pinned amalgamation by [`crate::oracles::build_sqlite`].
 //!
-//! The shell runs with `-batch -bail` and `.mode quote`, which prints each row on one line as SQL literals, so types
-//! survive: `1` is an integer, `1.0` a real, `'a'` text and `NULL` NULL. Text holding a control character is printed
-//! as `unistr('...')`. After each statement the driver sends `SELECT 'crossdb-logic-end';` and reads rows up to that
-//! line. With `-bail` an error ends the process; its stderr becomes the [`EngineError`], and the next statement
-//! starts a fresh process.
+//! The shell runs with `-batch` and `.mode quote`, which prints each row on one line as SQL literals, so types survive:
+//! `1` is an integer, `1.0` a real, `'a'` text and `NULL` NULL. Text holding a control character is printed as
+//! `unistr('...')`. After each statement the driver sends two markers: `SELECT 'crossdb-logic-end';`, whose output
+//! line ends the statement's rows on stdout, and `SELECT crossdb_logic_mark;`, a deliberate "no such column" error
+//! whose message ends the statement's errors on stderr. So an error is tied to its statement and the session, with its
+//! tables, survives it (sqllogictest's `statement error` relies on that). If the process stops, the next statement
+//! starts a fresh one.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
 use crate::ast::{Dialect, Statement};
 use crate::engine::{Engine, EngineError};
 use crate::value::{Row, Value};
 
 const END: &str = "'crossdb-logic-end'";
+const MARK: &str = "crossdb_logic_mark";
+/// How long to wait for the stderr marker once stdout's marker has arrived: the shell writes it right after.
+const MARK_WAIT: Duration = Duration::from_secs(30);
+
+/// Why a statement failed.
+enum SendError {
+    /// SQLite refused the statement; the session goes on.
+    Refused(String),
+    /// The process stopped or the pipes broke.
+    Stopped(String),
+}
 
 struct Process {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    stderr: Arc<Mutex<String>>,
-    stderr_reader: Option<JoinHandle<()>>,
+    /// stderr lines, read on their own thread so a full stderr pipe can never stall the shell.
+    stderr: Receiver<String>,
 }
 
 impl Process {
     fn spawn(exe: &Path) -> Result<Process, EngineError> {
         let mut child = Command::new(exe)
-            .args(["-batch", "-bail", ":memory:"])
+            .args(["-batch", ":memory:"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -38,30 +51,30 @@ impl Process {
             .map_err(|e| EngineError::new(format!("could not start {}: {e}", exe.display())))?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = BufReader::new(child.stdout.take().expect("piped"));
-        let mut err_pipe = child.stderr.take().expect("piped");
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let sink = Arc::clone(&stderr);
-        // Drained on its own thread, so a full stderr pipe can never stall the shell.
-        let stderr_reader = std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = err_pipe.read_to_string(&mut buf);
-            sink.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push_str(&buf);
+        let err_pipe = BufReader::new(child.stderr.take().expect("piped"));
+        let (tx, stderr) = channel();
+        std::thread::spawn(move || {
+            for line in err_pipe.lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
         });
         let mut p = Process {
             child,
             stdin,
             stdout,
             stderr,
-            stderr_reader: Some(stderr_reader),
         };
-        p.send(".mode quote")?;
+        p.send(".mode quote").map_err(|e| match e {
+            SendError::Refused(m) | SendError::Stopped(m) => EngineError::new(m),
+        })?;
         Ok(p)
     }
 
-    /// Sends one input (a statement or a dot command) and the sentinel, and returns the lines printed before it.
-    fn send(&mut self, input: &str) -> Result<Vec<String>, EngineError> {
+    /// Sends one input (a statement or a dot command) and the two markers, and returns the lines printed before them.
+    fn send(&mut self, input: &str) -> Result<Vec<String>, SendError> {
         let terminated = if input.starts_with('.') {
             format!("{input}\n")
         } else {
@@ -70,41 +83,58 @@ impl Process {
         let wrote = self
             .stdin
             .write_all(terminated.as_bytes())
-            .and_then(|_| self.stdin.write_all(format!("SELECT {END};\n").as_bytes()))
+            .and_then(|_| {
+                self.stdin
+                    .write_all(format!("SELECT {END};\nSELECT {MARK};\n").as_bytes())
+            })
             .and_then(|_| self.stdin.flush());
+        if let Err(e) = wrote {
+            return Err(self.stopped(&format!("writing to sqlite3: {e}")));
+        }
         let mut lines = Vec::new();
-        if wrote.is_ok() {
-            loop {
-                let mut line = String::new();
-                match self.stdout.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let line = line.trim_end_matches(['\n', '\r']);
-                        if line == END {
-                            return Ok(lines);
-                        }
-                        lines.push(line.to_string());
+        loop {
+            let mut line = String::new();
+            match self.stdout.read_line(&mut line) {
+                Ok(0) => return Err(self.stopped("sqlite3 closed its output")),
+                Err(e) => return Err(self.stopped(&format!("reading from sqlite3: {e}"))),
+                Ok(_) => {
+                    let line = line.trim_end_matches(['\n', '\r']);
+                    if line == END {
+                        break;
                     }
+                    lines.push(line.to_string());
                 }
             }
         }
-        // The shell stopped: `-bail` after an error, or a crash.
-        let status = self.child.wait().ok();
-        if let Some(h) = self.stderr_reader.take() {
-            let _ = h.join();
+        // The marker's error is "... no such column: crossdb_logic_mark", then the statement and a caret line, which
+        // may arrive after the marker line; those, and every caret line, are not part of the statement's error.
+        let mut errors = Vec::new();
+        loop {
+            match self.stderr.recv_timeout(MARK_WAIT) {
+                Ok(l) if l.contains(&format!("no such column: {MARK}")) => break,
+                Ok(l) if l.contains(MARK) || l.trim_start().starts_with('^') => {}
+                Ok(l) => errors.push(l),
+                Err(_) => return Err(self.stopped("sqlite3 did not report its marker error")),
+            }
         }
-        let err = self
-            .stderr
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        Err(EngineError::new(format!(
-            "sqlite3 stopped ({}): {}",
+        if errors.is_empty() {
+            Ok(lines)
+        } else {
+            Err(SendError::Refused(errors.join("\n")))
+        }
+    }
+
+    fn stopped(&mut self, why: &str) -> SendError {
+        let _ = self.child.kill();
+        let status = self.child.wait().ok();
+        let rest: Vec<String> = self.stderr.try_iter().collect();
+        SendError::Stopped(format!(
+            "sqlite3 stopped ({}; {why}): {}",
             status
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "unknown status".into()),
-            err.trim()
-        )))
+            rest.join("\n")
+        ))
     }
 }
 
@@ -146,9 +176,10 @@ impl Sqlite {
         let p = self.process.as_mut().expect("started above");
         match p.send(sql) {
             Ok(lines) => lines.iter().map(|l| parse_row(l)).collect(),
-            Err(e) => {
+            Err(SendError::Refused(m)) => Err(EngineError::new(m)),
+            Err(SendError::Stopped(m)) => {
                 self.process = None;
-                Err(e)
+                Err(EngineError::new(m))
             }
         }
     }
