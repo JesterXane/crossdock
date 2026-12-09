@@ -21,7 +21,7 @@ It is a public portfolio project. Use no client code, data or names.
 ```
 dotnet build                                                   # warnings are errors (Directory.Build.props)
 dotnet test
-dotnet test --filter "FullyQualifiedName~ModuleBoundaryTests"  # one test class or method
+dotnet test --filter "FullyQualifiedName~NormalizationTests"   # one test class or method
 dotnet run --project src/Crossdock.App
 dotnet tool restore                                            # ReportGenerator and dotnet-ef
 dotnet test -c Release --collect "XPlat Code Coverage" --results-directory TestResults
@@ -32,7 +32,7 @@ dotnet run --project tools/Crossdock.TermRecord -- record --out <path> --title "
 git lfs install                                                # once per machine, to fetch docs/proof/media/
 ```
 
-The CrossDB cargo commands are in `.claude/rules/crossdb.md`. The wiki Setup-and-Run page has the rest: benchmark subcommands, demos, migrations and TermRecord's `render`.
+The CrossDB and ARCH cargo commands, including `arch-fitness` (rule 1), are in `.claude/rules/crossdb.md`. The wiki Setup-and-Run page has the rest: benchmark subcommands, demos, migrations and TermRecord's `render`.
 
 ## Stack
 
@@ -52,7 +52,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `src/Crossdock.Contracts`: shared commands, events, DTOs and the `Result<T, TError>` type.
 - `src/Crossdock.Infrastructure`: cross-cutting technical code shared by modules.
 - `src/Crossdock.Eventing`: the transactional outbox and inbox that carry events between modules, and the wire codec's attribute reader (`WireMessages`).
-- `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. `ModuleBoundaryTests` fails `dotnet test`, and so the **Build and test** check, if a module references anything but `Contracts`, `Infrastructure` and `Eventing`. The normalization, query-plan, no-database-code and change-log tests scan every module's DbContext.
+- `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. The normalization, query-plan, no-database-code and change-log tests scan every module's DbContext.
 - `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests` and `tests/Crossdock.Messaging.Tests`.
 - `benchmarks/`: BenchmarkDotNet projects (`Crossdock.Pim.Benchmarks`, `Crossdock.Messaging.Benchmarks`), run by hand, not in CI.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
@@ -65,14 +65,16 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage, `dotnet-ef` for migrations).
 - `crossdb/`: the CrossDB engine, a Cargo workspace. Its layout is in `.claude/rules/crossdb.md`.
-- `msg/` and `arch/` (planned): the Rust MSG broker and the Rust ARCH services, each its own Cargo workspace on the same pinned toolchain, with its own CI job reusing `crossdb-policy`'s std-only and `unsafe` checks. MSG depends on CrossDB crates by path. Until the rewrite (JAM-910) lands, the C# broker stays in `src/Modules/Crossdock.Messaging`.
+- `arch/`: the ARCH Cargo workspace (Rust, standard library only, the same pinned toolchain as `crossdb/`). Its layout and commands are in `.claude/rules/crossdb.md`. `arch/tools/arch-fitness` checks rule 1 and the service catalog, and generates the wiki Context Map and Services pages. CI: `arch.yml` (Linux and Windows), which **Build and test** needs, and `arch-nightly.yml` (long fuzz runs).
+- `service.cxd` files: every project under `src/` has a service descriptor next to it (wiki ARCH-Service-Descriptor-Format): its name, kind, owner and the libraries it uses; a service also declares its context, tier, stores, the contracts it publishes and consumes, and SLOs. `arch-fitness` checks them against the project files.
+- `msg/` (planned): the Rust MSG broker, its own Cargo workspace on the same pinned toolchain, with its own CI job reusing `crossdb-policy`'s gates. MSG depends on CrossDB crates by path. Until the rewrite (JAM-910) lands, the C# broker stays in `src/Modules/Crossdock.Messaging`.
 - `.claude/`: the skills and path-scoped rules in the table at the top.
 
 ## Rules
 
 Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** the agent and the user check it. **[goal]** an aim that is measured and reported.
 
-1. **Modules reference `Contracts`, `Infrastructure` and `Eventing` only.** [CI: `ModuleBoundaryTests`] A module never references another module. Modules talk through contracts and the outbox event bus. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations, the wire codec); it references no project and holds no business logic. `Crossdock.Eventing` holds the outbox and inbox that carry events between modules; it references `Contracts` and `Infrastructure` only and holds no business logic. MSG and ARCH are Rust, outside the C# module graph; C# modules reach them only through their client in Contracts/Eventing.
+1. **Modules reference `Contracts`, `Infrastructure` and `Eventing` only.** [CI: `arch-fitness`] A module never references another module. Modules talk through contracts and the outbox event bus. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations, the wire codec); it references no project and holds no business logic. `Crossdock.Eventing` holds the outbox and inbox that carry events between modules; it references `Contracts` and `Infrastructure` only and holds no business logic. MSG and ARCH are Rust, outside the C# module graph; C# modules reach them only through their client in Contracts/Eventing. Each project declares the projects it uses in its `service.cxd`; `arch-fitness` fails if the declaration and the project file differ, or if either breaks this rule.
 2. **Every feature ships with a test.** [process]
 3. **Model calls live in one module.** [process] The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module does not exist yet; it is named when the agent work starts. Until then, add no model calls anywhere.
 4. **Event handlers are idempotent.** [process] Handling the same event twice has no extra effect.
@@ -95,7 +97,9 @@ Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** th
    - On SQLite and other providers an EF Core `SaveChanges` interceptor writes them, in application code because triggers are banned (rule 6). On CrossDB the engine writes them natively (`.claude/rules/crossdb.md`). A parity test proves both produce identical rows.
    - Branch writes are change-logged per branch, and personal-data columns as ciphertext under crypto-shredding. Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on.
    - The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
-8. to 11. Reserved: approved and added by the tickets that build them. Rule 8 (every module is observable) comes with JAM-583 (OBS 3). Rules 9 to 11 come with JAM-668 to JAM-673 (ARCH 1–6).
+8. and 9. Reserved: approved and added by the tickets that build them. Rule 8 (every module is observable) comes with JAM-583 (OBS 3). Rule 9 comes with JAM-669 to JAM-673 (ARCH 2–6).
+10. **Every remote call has a deadline, a resilience policy and a declared fallback, or a written reason for none.** [CI: `arch-fitness`, for declared calls; runtime: ARCH 13 and ARCH 15] Commands prefer async messages; synchronous calls need a reason in the descriptor. A `sync` consume in a `service.cxd` must give its `reason`, `deadline`, `policy` and `fallback` or `no-fallback`, or the descriptor does not parse.
+11. Reserved: comes with JAM-669 to JAM-673 (ARCH 2–6).
 12. **Build from scratch.** [process; CI for CrossDB: `crossdb-policy`] Everything that ships (the app, its modules, demos and the CrossDB engine) uses no third-party open-source library or tool. YARP, gRPC libraries and Polly are not allowed; we build their equivalents. The allowed platform, build/test/CI tools and data are listed in `docs/allowed-dependencies.md`; read it before proposing or adding any dependency. Adding anything to it needs the user's approval.
 13. to 16. **Rust rules (CrossDB, MSG and ARCH)**, in full in `.claude/rules/crossdb.md`: 13 correctness gates (deterministic simulation, crash harness, fuzzing) before anything that stores, replicates or recovers data ships; 14 formats are forever (specified on the wiki first, versioned, golden files); 15 every `unsafe` block is justified [CI: `crossdb-policy`]; 16 self-tuning is logged and reversible, and logical changes are proposals a human approves.
 17. **Performance is a feature.** [goal] For what each ticket builds, Crossdock aims to be measurably faster than the fastest product on the market, and as close as possible to the hardware's limit. Every hot path gets a benchmark against its measured hardware limit. Every design round runs the `design-round` skill: Design, Measure, Limit, Report, Tech debt, Invent, Stack check and Epic stack prediction. Every claim follows the Accuracy rule.
@@ -131,7 +135,8 @@ Everything written for a ticket is accurate by the standards of the IT field, wi
 ## Definition of done
 
 - `dotnet build` passes with no warnings, and `dotnet test` passes.
-- When `crossdb/` changes, the cargo commands in `.claude/rules/crossdb.md` pass. CI runs them on every push anyway.
+- When `crossdb/` or `arch/` changes, the cargo commands in `.claude/rules/crossdb.md` pass. CI runs them on every push anyway.
+- When a project under `src/` is added or its references change, its `service.cxd` is updated, `arch-fitness check` passes, and the regenerated Context Map and Services pages are committed (`arch-fitness pages`).
 - The required CI check **Build and test** is green on the PR. CI runs on Linux, so code and tests must work there and not only on Windows.
 - The Linear issue's "Done when" is met.
 - The `ticket-wrap-up` skill has run. Its proof of done is complete: documented proof always, plus a visual demo where applicable.

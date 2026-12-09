@@ -1,0 +1,7 @@
+format 1
+kind host
+name app @3:7
+owner crossdock-core
+library contracts @6:5
+service orders @8:5
+service pim @9:5

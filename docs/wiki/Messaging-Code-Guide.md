@@ -986,10 +986,10 @@ Each design below was approved by the user on 2026-12-07 or 2026-12-08, in the t
 
 #### A shared project, `Crossdock.Eventing` (round 4)
 
-- **Problem:** the first approved home was `Crossdock.Infrastructure`. But the outbox code needs Contracts types (`IEvent`, `IEventPublisher`, `IEventSubscriber`), and `ModuleBoundaryTests.Infrastructure_references_no_project` (`tests/Crossdock.Tests/ModuleBoundaryTests.cs:32`) forbids Infrastructure to reference any project.
+- **Problem:** the first approved home was `Crossdock.Infrastructure`. But the outbox code needs Contracts types (`IEvent`, `IEventPublisher`, `IEventSubscriber`), and `ModuleBoundaryTests.Infrastructure_references_no_project` (`tests/Crossdock.Tests/ModuleBoundaryTests.cs:32` at the time) forbids Infrastructure to reference any project. Since ARCH 1 (JAM-668) `arch-fitness` checks this instead (`arch/tools/arch-fitness/src/checks.rs:311`).
 - **Design:** a new project, `src/Crossdock.Eventing`, holds all of the outbox and inbox: tables, mapping, writer, signal, dispatcher, runner, pruner and DI.
   - It references Contracts and Infrastructure only, plus the ASP.NET Core shared framework for hosting, configuration and logging (`src/Crossdock.Eventing/Crossdock.Eventing.csproj`) [E18].
-  - Modules may reference it (rule 1; `ModuleBoundaryTests.cs:7, 11`), and it may reference no module (`ModuleBoundaryTests.cs:23`).
+  - Modules may reference it (rule 1; then `ModuleBoundaryTests.cs:7, 11`, since ARCH 1 `arch/tools/arch-fitness/src/checks.rs:11, 309`), and it may reference no module (then `ModuleBoundaryTests.cs:23`, since ARCH 1 `checks.rs:13, 310`).
   - Infrastructure is unchanged and still references no project.
 - **`WireMessages` moved** from Messaging to `src/Crossdock.Eventing/Wire/WireMessages.cs`, so request/reply and the outbox and inbox share one registry of layouts and upgrades (comment, lines 9-15).
 - **Alternatives rejected:** let Infrastructure reference Contracts (Infrastructure would then depend on the domain's types); copy the glue into each module.
@@ -1233,7 +1233,7 @@ Add to the 2-minute version:
     A: Rule 5: no blobs or JSON columns, and optional facts in subtype tables. The bytes are made from the rows at publish time (`OutboxDispatcher.cs:254`).
 
 11. **Q: Why a new project instead of putting this in Infrastructure?**
-    A: The outbox needs Contracts types, and Infrastructure references no project (`ModuleBoundaryTests.cs:32`). Eventing references Contracts and Infrastructure only (`ModuleBoundaryTests.cs:23`).
+    A: The outbox needs Contracts types, and Infrastructure references no project (`arch/tools/arch-fitness/src/checks.rs:311`; `ModuleBoundaryTests.cs:32` before ARCH 1). Eventing references Contracts and Infrastructure only (`checks.rs:13, 310`; `ModuleBoundaryTests.cs:23` before ARCH 1).
 
 12. **Q: Does the fake clock drive the outbox like the broker?**
     A: Yes. `OccurredAt`, `HandledAt`, the holds and the waits use the injected `TimeProvider` (`OutboxWriter.cs:65`, `InboxHandlerRunner.cs:273`, `OutboxDispatcher.cs:267, 277`, `OutboxSignal.cs:34`). The ids do too: they come from `UuidV7.New(time)` (`OutboxWriter.cs:60`, `InboxHandlerRunner.cs:367`), which passes the provider's now to `Guid.CreateVersion7` (`src/Crossdock.Infrastructure/Keys/UuidV7.cs:13-18`) [E21]. `ClockGuardTests` scans Eventing as well as the Messaging module (`tests/Crossdock.Messaging.Tests/ClockGuardTests.cs:36-50`), and it fails on `UuidV7.New` without a `TimeProvider`.

@@ -1,0 +1,4 @@
+format 1
+kind library
+name contracts @3:7
+owner crossdock-core

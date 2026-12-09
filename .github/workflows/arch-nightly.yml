@@ -1,0 +1,63 @@
+# ARCH nightly: long fuzz runs of arch-fuzz's targets (the service descriptor parser and the MSBuild reader; JAM-668
+# decision 29). Every CI run already drives each target with 20,000 inputs through `cargo test`; this runs
+# 10,000,000 per target, with a first seed made from the date, so every night tries new inputs. A failure prints
+# the seed and the input; rerun it with ARCH_FUZZ_SEED=<seed> ARCH_FUZZ_ITERS=1.
+#
+# Runs every night, on demand, and on any push that changes this file or arch-fuzz (scheduled and manual runs only
+# start from main, so the push trigger validates changes on their branch). Not a required check.
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: ARCH nightly
+
+on:
+  schedule:
+    - cron: "41 3 * * *" # 03:41 UTC every day
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/workflows/arch-nightly.yml
+      - arch/testing/arch-fuzz/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz (10,000,000 inputs per target)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: arch
+    env:
+      RUSTUP_VERSION: 1.29.3
+      RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Fuzz
+        run: |
+          seed="$(date -u +%Y%m%d)0000000"
+          echo "First seed: $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+          ARCH_FUZZ_ITERS=10000000 ARCH_FUZZ_SEED="$seed" cargo test --release --locked -p arch-fuzz --test mutate -- --nocapture 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+          {
+            echo '```'
+            grep '^target ' "$RUNNER_TEMP/fuzz.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

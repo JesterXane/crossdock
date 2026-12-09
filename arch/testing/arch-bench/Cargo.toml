@@ -1,0 +1,15 @@
+[package]
+name = "arch-bench"
+description = "Benchmarks of arch-fitness against the limit of reading the same bytes (ARCH 1, JAM-668; rule 17). Run by hand."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[dependencies]
+arch-fitness = { path = "../../tools/arch-fitness" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

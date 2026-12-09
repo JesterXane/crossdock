@@ -19,6 +19,10 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format): the trace of a deterministic runtime run, binary and text, byte by byte
 - [CrossDB SQL Reference](CrossDB-SQL-Reference): the parts of CrossDB's SQL surface that exist today: collation names (BCP 47 and SQL Server), their settings and versions (the query languages are planned)
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
+- [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
+- [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
+- [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format): the `service.cxd` format every project declares itself in, and the checks `arch-fitness` runs on it
+- [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
 

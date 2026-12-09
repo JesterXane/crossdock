@@ -1,0 +1,15 @@
+format: 1
+kind: service
+name: a
+context: A
+owner: o
+tier: 1
+consumes:
+  - from: b
+    mode: sync
+    pattern: acl
+    api: B v1
+    reason: r
+    deadline: 3601s
+    policy: p
+    fallback: f

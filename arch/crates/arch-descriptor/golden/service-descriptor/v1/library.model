@@ -1,0 +1,6 @@
+format 1
+kind library
+name eventing @3:7
+owner crossdock-core
+library contracts @6:5
+library infrastructure @7:5

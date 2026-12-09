@@ -1,0 +1,15 @@
+format: 1
+kind: service
+name: orders
+context: Orders
+owner: crossdock-core
+tier: 1
+publishes:
+  - event: OrderPlaced v1
+consumes:
+  - from: partners
+    mode: async
+    pattern: ohs
+    events: PartnerAdded v1, PartnerChanged v2, PartnerRemoved v1
+slo:
+  availability: 100%
