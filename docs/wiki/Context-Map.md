@@ -9,6 +9,7 @@ Each box is a bounded context's service, grouped by tier ([Services](Services) d
 flowchart TB
   subgraph tier1["Tier 1"]
     svc_billing["billing: Billing"]
+    svc_crossdb_hserver["crossdb-server: Storage"]
     svc_messaging["messaging: Messaging"]
     svc_orders["orders: Orders"]
     svc_partners["partners: Trading partners"]
