@@ -385,8 +385,15 @@ pub fn scan_slice(counters: &mut [u8], simd: bool, out: &mut Vec<(usize, u8)>) {
         while w + 4 <= words {
             // SAFETY: the 32 bytes are inside the slice (`w + 4 <= words`), and AVX2 was detected.
             if !unsafe { avx2::all_zero_32(start.add(head + w * 8)) } {
-                for i in head + w * 8..head + (w + 4) * 8 {
-                    take(i, out);
+                // As `collect_compiler`: only the non-zero words of a non-zero block are read byte by byte.
+                for k in 0..4 {
+                    let at = head + (w + k) * 8;
+                    // SAFETY: `at..at + 8` is inside the slice and 8-byte aligned (stepping from the aligned head).
+                    if unsafe { start.add(at).cast::<u64>().read() } != 0 {
+                        for i in at..at + 8 {
+                            take(i, out);
+                        }
+                    }
                 }
             }
             w += 4;

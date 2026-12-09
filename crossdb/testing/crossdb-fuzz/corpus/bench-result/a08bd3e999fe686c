@@ -1,0 +1,3 @@
+crossdb-bench-result 1
+run id=lolution_ns=none ticks_per_nsdate=none unix_s=1796786220`seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raisese read_ns=none resolution_ns=none ticks_per_ns=none calibration_spread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX  values=bit 8 is clear)"
+end benches=0

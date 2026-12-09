@@ -1,0 +1,6 @@
+crossdb-bench-result 1
+run id=local-1796786220 commit=none date=n round_us=one unix_s=179678ns=none p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=64 warmup_ms=20 steady=false planted=0.1 refused="operation takes 3.0 ns, below the \"latency floor\""
+samples name="demo/b c" values=none
+verdict name=demo/a result=pass baseline_runs=7 baseline_median_ns=46.1 change=0.0032537960954446845 p_value=0.2731 threshold=0.05
+gate name=demo/a limit="demo/b c" ratio=0.75 threshold=0.8 p_value=0.000020567667626491158 result=fail
+end benches=2

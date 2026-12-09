@@ -240,6 +240,12 @@ impl<'a> Fuzzer<'a> {
         self.stats
     }
 
+    /// Allows `n` more executions than have run so far, so the next [`Fuzzer::run`] continues the same fuzzer for
+    /// `n` executions (the benchmarks drive one fuzzer in batches this way). Starting inputs already run are skipped.
+    pub fn extend_runs(&mut self, n: u64) {
+        self.options.runs = Some(self.stats.execs + n);
+    }
+
     /// Runs the fuzz loop until the budget runs out or the target crashes.
     pub fn run(&mut self) -> Outcome {
         // Whatever ran before (start-up code, the CLI) may have touched counters.

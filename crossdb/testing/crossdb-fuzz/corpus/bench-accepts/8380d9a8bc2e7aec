@@ -1,0 +1,4 @@
+crossdb-bench-accepts 1
+accept run=2026-12-09T03-17-00Z-0123456789ab name=demo/! ticket=JAM-JAM-950 decision=accepted
+accept run=2026-12-10T03-17-00Z-89abc-0123456789ab name=demo/a ticket=JAM-950 decision=accepted
+accept run=2023456789ab name=demo/a ticket=JAM-950 decision=accepted

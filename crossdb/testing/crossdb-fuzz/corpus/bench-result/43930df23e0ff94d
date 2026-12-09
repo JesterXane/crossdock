@@ -1,0 +1,9 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00Z-0123456789ab commit=0123456789abcdef0123456789abcdef01234567 date=2026-12-09T03:17:00Z unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raised noisy=none plant="demo/b c=10" suites=demo
+machine class=linux-x86_64-4c8t-16g-0a1b2c3d cpu_model="Example CPU @ 3.00GHz" cores=4 threads=8 memory_gib=16 disk=virtual os=linux arch=x86_64 os_build=6.8.0-1017-azure rustc="rustc 1.100.1 (0000000 2026-11-01)" microcode=0xffffffff
+state when=before governor=performance turbo="intel_pstate no_turbo=0" power_plan=n/a busy=0.015 load1=0.21 temperature_c=none
+state when=after governor=performance turbo="intel_pstate no_turbo=0" power_plan=n/a busy=none load1=0.9 temperature_c=51.5
+clock kind=instant usable=true read_ns=20.5 resolution_ns=1 ticks_per_ns=none calibration_spread=none reason=none
+clock kind=counter usable=false read_ns=none resolution_ns=none ticks_per_ns=none caspread=none reason=none
+clock kind=counter usable=false read_ns=none resolution_ns=none ticks_per_ns=none calibration_spread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX bit 8 is clear)"
+end benches=0

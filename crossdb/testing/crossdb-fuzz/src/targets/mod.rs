@@ -1,6 +1,8 @@
 //! The fuzz targets: one module per format or parser under test (decision E: the policy check looks for
 //! `src/targets/<name>.rs` and the target's entry in [`ALL`]).
 
+pub mod bench_accepts;
+pub mod bench_result;
 pub mod bitpack;
 pub mod hashes;
 pub mod md5;
@@ -20,6 +22,8 @@ pub const ALL: &[Target] = &[
     runtime_trace::TARGET,
     probe_journal::TARGET,
     md5::TARGET,
+    bench_result::TARGET,
+    bench_accepts::TARGET,
     planted::TARGET,
     selftest::HANG,
     selftest::OOM,
@@ -120,7 +124,8 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), ALL.len());
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/targets");
+        // Through crossdb-fuzz's own folder, so the path also holds where crossdb-bench compiles these files in.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crossdb-fuzz/src/targets");
         for t in ALL.iter().filter(|t| !t.name.starts_with(HIDDEN_PREFIX)) {
             let file = dir.join(format!("{}.rs", t.name.replace('-', "_")));
             assert!(file.exists(), "{} has no {}", t.name, file.display());

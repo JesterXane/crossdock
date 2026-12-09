@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00Z-0123 class=linux-x86_64-4c8t-16g-0a1b2c3ne ticks_per_ns=none calibration_spread=none reason="the timd c456789ab commit=0123456789abcdef17903-17-00󳑫Z-un id=2026-12-09T03-17-00󳑫Z-0123456789abcdef01234567 date=2026-12-09T03:17:00Z unix_s=17903-17-00󳑫Z-un id=2026-12-09T03-17-00󳑫Z-01234567r9ab commit=01234567r9ab commit=012345678t9abcdef0123456789abcdef01ns=20.5 resolution_ns=1 ticks_pame="demo/ commit=les name=demo/a values=46,46.25,46.5
+benind=latency role=meadure bounded_by=a elements=1
+clock 0 median_ns=none medPan_low=none median_high=none median1esult=fa l
+ens benches=2

@@ -9,6 +9,8 @@
 #
 # Runs every night, on demand, and on any push that changes this file or the fuzzer (scheduled and manual runs only
 # start from main, so the push trigger validates changes on their branch). Not a required check.
+# A failed scheduled run files "DB nightly failed: CrossDB fuzz nightly" in Linear (the report-failure job, as in
+# DB 9's nightlies; approved 2026-12-09).
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB fuzz nightly
@@ -137,3 +139,29 @@ jobs:
             ${{ runner.temp }}/fuzz.out
             ${{ runner.temp }}/fuzz.log
           if-no-files-found: warn
+
+  report-failure:
+    name: File a failed night in Linear
+    needs: [targets, fuzz]
+    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: File the failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh run view "${{ github.run_id }}" --repo "${{ github.repository }}" --json jobs > "$RUNNER_TEMP/jobs.json"
+          dotnet run --project tools/Crossdock.PostMerge -c Release -- nightly-failure --workflow "CrossDB fuzz nightly" --run-url "$RUN_URL" --jobs "$RUNNER_TEMP/jobs.json"

@@ -15,7 +15,10 @@ name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-fuzz",
+ "crossdb-md5",
  "crossdb-prims",
+ "crossdb-probe",
  "crossdb-rt",
  "crossdb-sys",
 ]
@@ -98,6 +101,7 @@ dependencies = [
 name = "crossdb-fuzz"
 version = "0.1.0"
 dependencies = [
+ "crossdb-bench-format",
  "crossdb-md5",
  "crossdb-prims",
  "crossdb-probe",
