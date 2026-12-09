@@ -116,6 +116,7 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let (krate, ext) = match target.name {
         "artifact" => ("crates/arch-artifact", "cxa"),
         "run-api" => ("tools/arch-run", "msg"),
+        "run-log" => ("tools/arch-run", "cxl"),
         _ => ("crates/arch-descriptor", "cxd"),
     };
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))

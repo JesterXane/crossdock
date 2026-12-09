@@ -12,5 +12,6 @@ layer = "node"
 
 [dependencies]
 arch-artifact = { path = "../../crates/arch-artifact" }
+crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }
 crossdb-crypto = { path = "../../../crossdb/crates/crossdb-crypto" }
 crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }

@@ -2,6 +2,8 @@
 //! in their own Linux namespaces and cgroups, and takes its orders over a local socket (wiki ARCH-Run-API-Format).
 //!
 //! - [`api`]: the run API's frames and messages, format 1.
+//! - [`runlog`]: the run log, format 1 (wiki ARCH-Run-Log-Format).
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod runlog;

@@ -10,3 +10,4 @@ artifact 1 arch-artifact ARCH-Artifact-Format crates/arch-artifact/golden/artifa
 service-descriptor 2 skipped a frozen format 1 golden file pins format 2 as unsupported (JAM-727 decision 38)
 service-descriptor 3 arch-descriptor ARCH-Service-Descriptor-Format#schema-format-3 crates/arch-descriptor/golden/service-descriptor/v3 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-descriptor/src/lib.rs,crates/arch-descriptor/src/schema.rs,crates/arch-descriptor/src/values.rs service-descriptor
 run-api 1 arch-run ARCH-Run-API-Format tools/arch-run/golden/run-api/v1 tools/arch-run/src/api.rs run-api
+run-log 1 arch-run ARCH-Run-Log-Format tools/arch-run/golden/run-log/v1 tools/arch-run/src/runlog.rs run-log
