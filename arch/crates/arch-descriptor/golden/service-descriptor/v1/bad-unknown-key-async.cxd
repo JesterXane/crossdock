@@ -1,0 +1,12 @@
+format: 1
+kind: service
+name: a
+context: A
+owner: o
+tier: 1
+consumes:
+  - from: b
+    mode: async
+    pattern: acl
+    events: E v1
+    deadline: 1s

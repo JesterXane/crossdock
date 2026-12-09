@@ -1,0 +1,15 @@
+format 1
+kind service
+name pim @4:7
+owner crossdock-core
+library contracts @10:5
+library infrastructure @11:5
+context "Product information"
+tier 2
+store relational pim
+publish event ItemCreated v1
+publish api PimHttp v1 http
+consume from partners @21:11 pattern acl sync api PartnerLookup v1 @24:10 deadline 200ms policy standard reason "Check the supplier when an item is created" fallback "Use the last supplier record read"
+consume from orders @29:11 pattern conformist async event OrderPlaced v1 @32:13 event OrderCancelled v1 @32:29
+slo availability 99.9% (999000 per million)
+slo latency p99 50ms

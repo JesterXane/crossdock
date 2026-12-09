@@ -1,0 +1,17 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: host
+name: app
+owner: crossdock-core
+
+libraries:
+  - contracts
+
+services:
+  - billing
+  - messaging
+  - orders
+  - partners
+  - pim
+  - simulation
+  - warehouse

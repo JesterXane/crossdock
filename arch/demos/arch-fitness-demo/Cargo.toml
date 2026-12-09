@@ -1,0 +1,15 @@
+[package]
+name = "arch-fitness-demo"
+description = "The ARCH 1 visual demo: arch-fitness passing on the repository, then failing on copies with each kind of break (JAM-668)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-fitness = { path = "../../tools/arch-fitness" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

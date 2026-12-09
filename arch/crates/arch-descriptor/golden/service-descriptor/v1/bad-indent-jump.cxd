@@ -1,0 +1,4 @@
+format: 1
+kind: service
+slo:
+    latency: p99 1ms

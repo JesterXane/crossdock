@@ -23,13 +23,19 @@ jobs:
     name: CrossDB
     uses: ./.github/workflows/crossdb.yml
 
+  # The ARCH Rust workspace (arch/): the policy gates, the tests and the architecture fitness functions (CLAUDE.md
+  # rule 1), on Linux and Windows. See arch.yml.
+  arch:
+    name: ARCH
+    uses: ./.github/workflows/arch.yml
+
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
-    # "Build and test" is the single required check, so it needs the CrossDB job. GitHub reports a job skipped
-    # because a needed job failed as a success, which would let a red CrossDB merge; so this job runs unless the
-    # run is cancelled, and its last step fails it if CrossDB did not succeed.
-    needs: crossdb
+    # "Build and test" is the single required check, so it needs the CrossDB and ARCH jobs. GitHub reports a job
+    # skipped because a needed job failed as a success, which would let a red CrossDB or ARCH merge; so this job runs
+    # unless the run is cancelled, and its last step fails it if either did not succeed.
+    needs: [crossdb, arch]
     if: ${{ !cancelled() }}
     env:
       DOTNET_NOLOGO: "1"
@@ -106,3 +112,14 @@ jobs:
             exit 1
           fi
           echo "CrossDB: success on Linux and Windows."
+
+      - name: ARCH result
+        if: always()
+        env:
+          ARCH_RESULT: ${{ needs.arch.result }}
+        run: |
+          if [ "$ARCH_RESULT" != "success" ]; then
+            echo "::error title=ARCH::The ARCH job (Linux and Windows) finished with '$ARCH_RESULT'. See the ARCH jobs in this run."
+            exit 1
+          fi
+          echo "ARCH: success on Linux and Windows."

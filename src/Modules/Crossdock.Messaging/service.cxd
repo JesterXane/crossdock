@@ -1,0 +1,16 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: service
+name: messaging
+context: Messaging
+owner: crossdock-core
+tier: 1
+
+libraries:
+  - contracts
+  - infrastructure
+  - eventing
+
+stores:
+  - relational: messaging
+  - files: segments

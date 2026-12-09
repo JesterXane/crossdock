@@ -1,0 +1,8 @@
+format 1
+kind service
+name billing @3:7
+owner crossdock-core
+context "Billing \"order to cash\" \\ invoices # not a comment"
+tier 1
+consume from warehouse @8:11 pattern published-language sync api StockLevel v65535 @11:10 deadline 3600000ms policy strict-1 reason "Facturación — needs stock now" no-fallback "Invoices wait;	no guess"
+slo latency p99.9 1ms

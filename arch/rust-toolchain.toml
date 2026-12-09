@@ -1,0 +1,6 @@
+# Pins the Rust toolchain for arch/, as global.json pins the .NET SDK. rustup reads this file when a cargo or
+# rustc command runs inside arch/. CI installs the same version (.github/workflows/arch.yml).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

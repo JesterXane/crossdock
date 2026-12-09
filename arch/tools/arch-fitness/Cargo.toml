@@ -1,0 +1,17 @@
+[package]
+name = "arch-fitness"
+description = "The architecture fitness functions and the generated Context Map and Services wiki pages (ARCH 1, JAM-668)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[dependencies]
+arch-chassis = { path = "../../crates/arch-chassis" }
+arch-descriptor = { path = "../../crates/arch-descriptor" }
+arch-msbuild = { path = "../../crates/arch-msbuild" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }
