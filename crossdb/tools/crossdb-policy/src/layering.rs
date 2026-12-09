@@ -1,5 +1,10 @@
 //! The crate-layering gate: a crate depends only on crates in its own layer or a lower one. It is the CrossDB
 //! counterpart of the .NET `ModuleBoundaryTests`.
+//!
+//! The layers are CrossDB's [`ENGINE_LAYERS`], unless the workspace lists its own in
+//! `[workspace.metadata.policy] layers` (ARCH 1, JAM-668). `test`, `tool` and `demo` are built in everywhere.
+//! A dependency on a crate in a sibling workspace (`path-workspaces`) is not layered: layering applies within a
+//! workspace only.
 
 use std::fmt;
 
@@ -33,8 +38,15 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// Parses a layer name against CrossDB's [`ENGINE_LAYERS`].
     pub fn parse(name: &str) -> Option<Layer> {
-        if let Some(rank) = ENGINE_LAYERS.iter().position(|l| *l == name) {
+        Layer::parse_in(name, &ENGINE_LAYERS)
+    }
+
+    /// Parses a layer name against a workspace's own layers, lowest first. In this case [`Layer::Engine`] holds
+    /// the rank in that list.
+    pub fn parse_in<S: AsRef<str>>(name: &str, layers: &[S]) -> Option<Layer> {
+        if let Some(rank) = layers.iter().position(|l| l.as_ref() == name) {
             return Some(Layer::Engine(rank));
         }
         match name {
@@ -56,6 +68,24 @@ impl Layer {
             (Layer::Tool, _) => false,
             (Layer::Demo, _) => true,
         }
+    }
+}
+
+impl Layer {
+    /// The layer's name and rank in `layers`, as in messages: `query, layer 4`.
+    pub fn label<S: AsRef<str>>(self, layers: &[S]) -> String {
+        match self {
+            Layer::Engine(rank) => format!("{}, layer {rank}", layers[rank].as_ref()),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// The workspace's own layers, lowest first: its `[workspace.metadata.policy] layers`, or [`ENGINE_LAYERS`].
+pub fn layers_of(ws: &Workspace) -> Vec<String> {
+    match &ws.policy.layers {
+        Some(l) => l.clone(),
+        None => ENGINE_LAYERS.iter().map(|s| s.to_string()).collect(),
     }
 }
 
@@ -93,7 +123,13 @@ pub fn target<'a>(ws: &'a Workspace, from: &Member, dep: &Dependency) -> Option<
     ws.members.iter().find(|m| m.dir == dir)
 }
 
-fn layer_of(member: &Member, report: &mut Report) -> Option<Layer> {
+fn layer_of(
+    ws: &Workspace,
+    layers: &[String],
+    member: &Member,
+    report: &mut Report,
+) -> Option<Layer> {
+    let key = ws.policy.layer_key();
     match &member.layer {
         None => {
             report.add(
@@ -101,15 +137,15 @@ fn layer_of(member: &Member, report: &mut Report) -> Option<Layer> {
                 member.manifest_file(),
                 None,
                 format!(
-                    "{} declares no layer. Add [package.metadata.crossdb] layer = \"...\" with one of: {}, test, tool, demo.",
+                    "{} declares no layer. Add [package.metadata.{key}] layer = \"...\" with one of: {}, test, tool, demo.",
                     member.name,
-                    ENGINE_LAYERS.join(", ")
+                    layers.join(", ")
                 ),
             );
             None
         }
         Some((name, line)) => {
-            let layer = Layer::parse(name);
+            let layer = Layer::parse_in(name, layers);
             if layer.is_none() {
                 report.add(
                     Rule::Layering,
@@ -118,7 +154,7 @@ fn layer_of(member: &Member, report: &mut Report) -> Option<Layer> {
                     format!(
                         "{} declares the unknown layer \"{name}\". Use one of: {}, test, tool, demo.",
                         member.name,
-                        ENGINE_LAYERS.join(", ")
+                        layers.join(", ")
                     ),
                 );
             }
@@ -128,9 +164,10 @@ fn layer_of(member: &Member, report: &mut Report) -> Option<Layer> {
 }
 
 pub fn check(ws: &Workspace, report: &mut Report) {
+    let layers = layers_of(ws);
     let mut scratch = Report::default();
     for member in &ws.members {
-        let Some(from) = layer_of(member, report) else {
+        let Some(from) = layer_of(ws, &layers, member, report) else {
             continue;
         };
         for dep in &member.dependencies {
@@ -138,7 +175,7 @@ pub fn check(ws: &Workspace, report: &mut Report) {
                 continue;
             };
             // A missing or unknown layer on the target is reported once, for the target itself.
-            let Some(to) = layer_of(to_member, &mut scratch) else {
+            let Some(to) = layer_of(ws, &layers, to_member, &mut scratch) else {
                 continue;
             };
             if !from.may_depend_on(to) {
@@ -147,11 +184,13 @@ pub fn check(ws: &Workspace, report: &mut Report) {
                     member.manifest_file(),
                     Some(dep.line),
                     format!(
-                        "{} ({from}) depends on {} ({to}) in {}. {}",
+                        "{} ({}) depends on {} ({}) in {}. {}",
                         member.name,
+                        from.label(&layers),
                         to_member.name,
+                        to.label(&layers),
                         dep.table,
-                        rule_text(from)
+                        rule_text(from, &layers)
                     ),
                 );
             }
@@ -159,11 +198,11 @@ pub fn check(ws: &Workspace, report: &mut Report) {
     }
 }
 
-fn rule_text(from: Layer) -> String {
+fn rule_text(from: Layer, layers: &[String]) -> String {
     match from {
         Layer::Engine(_) => format!(
             "An engine crate may depend only on crates in its own layer or a lower one ({}); never on test, tool or demo crates. Move the shared code down a layer, or reverse the dependency.",
-            ENGINE_LAYERS.join(" < ")
+            layers.join(" < ")
         ),
         Layer::Test => "A test crate may depend only on engine crates and other test crates.".to_string(),
         Layer::Tool => "A tool crate never ships and may depend only on other tool crates, never on the engine.".to_string(),
@@ -202,5 +241,18 @@ mod tests {
         assert!(Layer::Demo.may_depend_on(query));
         assert_eq!(Layer::parse("nope"), None);
         assert_eq!(query.to_string(), "query, layer 4");
+    }
+
+    #[test]
+    fn a_workspace_can_list_its_own_layers() {
+        let layers = ["foundation", "model", "catalog", "checks"];
+        let foundation = Layer::parse_in("foundation", &layers).unwrap();
+        let checks = Layer::parse_in("checks", &layers).unwrap();
+        assert!(checks.may_depend_on(foundation));
+        assert!(!foundation.may_depend_on(checks));
+        assert_eq!(Layer::parse_in("platform", &layers), None);
+        assert_eq!(Layer::parse_in("test", &layers), Some(Layer::Test));
+        assert_eq!(checks.label(&layers), "checks, layer 3");
+        assert_eq!(Layer::Demo.label(&layers), "demo");
     }
 }

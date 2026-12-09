@@ -16,12 +16,48 @@ pub const DEPENDENCY_TABLES: [&str; 5] = [
     "build_dependencies",
 ];
 
+/// The workspace's own policy settings, from `[workspace.metadata.policy]` in the root `Cargo.toml` (ARCH 1,
+/// JAM-668). A workspace without the table (such as `crossdb/`) gets the defaults: CrossDB's engine layers, read
+/// from `[package.metadata.crossdb] layer`, and no sibling workspaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// `layers`: the workspace's own layers, lowest first. `None` means CrossDB's engine layers.
+    pub layers: Option<Vec<String>>,
+    /// `path-workspaces`: the sibling workspace roots, lexically normalized, whose members a path dependency may
+    /// point into. The std-only gate checks each of them too.
+    pub path_workspaces: Vec<PathBuf>,
+    /// `fuzz-targets`: the folder of the workspace's fuzz targets, relative to the root (read by the fuzz gate).
+    pub fuzz_targets: Option<String>,
+}
+
+impl Policy {
+    /// The `[package.metadata.<key>]` table each member declares its layer in.
+    pub fn layer_key(&self) -> &'static str {
+        if self.layers.is_some() {
+            "policy"
+        } else {
+            "crossdb"
+        }
+    }
+}
+
+/// The keys `[workspace.metadata.policy]` may hold. Any other key fails closed.
+pub const POLICY_KEYS: [&str; 3] = ["layers", "path-workspaces", "fuzz-targets"];
+
+/// The layers every workspace has, whatever its own list.
+pub const BUILT_IN_LAYERS: [&str; 3] = ["test", "tool", "demo"];
+
 /// The loaded workspace.
 pub struct Workspace {
     /// The folder holding the workspace `Cargo.toml`.
     pub root: PathBuf,
     /// The root manifest.
     pub manifest: Table,
+    /// `[workspace.metadata.policy]`.
+    pub policy: Policy,
+    /// Every workspace reachable through `path-workspaces`, transitively, each loaded once. Empty in the
+    /// sibling workspaces themselves: the workspace the gates were run on holds the whole set.
+    pub siblings: Vec<Workspace>,
     pub members: Vec<Member>,
     /// `Cargo.lock`, if present and readable.
     pub lock: Option<Table>,
@@ -40,7 +76,7 @@ pub struct Member {
     /// The member's folder relative to the workspace root, with `/`.
     pub rel_dir: String,
     pub manifest: Table,
-    /// `[package.metadata.crossdb] layer`, with its line.
+    /// `[package.metadata.<key>] layer`, with its line, where the key is [`Policy::layer_key`].
     pub layer: Option<(String, usize)>,
     pub dependencies: Vec<Dependency>,
 }
@@ -110,13 +146,187 @@ fn read_toml(path: &Path, rel: &str, report: &mut Report) -> Option<Table> {
     }
 }
 
-/// Loads the workspace. Problems become `Manifest` findings; returns `None` only if the root manifest is unusable.
+/// Loads the workspace and, transitively, the sibling workspaces its `path-workspaces` lists. Problems become
+/// `Manifest` findings (a sibling's with paths relative to this workspace's root, such as `../crossdb/Cargo.toml`);
+/// returns `None` only if the root manifest is unusable.
 pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
     let root = normalize(&if root.is_absolute() {
         root.to_path_buf()
     } else {
         std::env::current_dir().ok()?.join(root)
     });
+    let mut ws = load_one(&root, report)?;
+    let mut seen: Vec<PathBuf> = vec![root.clone()];
+    let mut queue: Vec<PathBuf> = ws.policy.path_workspaces.clone();
+    let mut siblings = Vec::new();
+    while let Some(dir) = queue.pop() {
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir.clone());
+        let mut sub = Report::default();
+        let sibling = load_one(&dir, &mut sub);
+        let prefix = relative_from(&root, &dir);
+        for f in sub.findings {
+            report.add(f.rule, format!("{prefix}/{}", f.file), f.line, f.message);
+        }
+        if let Some(sibling) = sibling {
+            queue.extend(sibling.policy.path_workspaces.iter().cloned());
+            siblings.push(sibling);
+        }
+    }
+    siblings.sort_by(|a, b| a.root.cmp(&b.root));
+    ws.siblings = siblings;
+    Some(ws)
+}
+
+/// The path from `from` to `to`, with `/` and `..`, for messages about sibling workspaces.
+pub fn relative_from(from: &Path, to: &Path) -> String {
+    let f: Vec<_> = from.components().collect();
+    let t: Vec<_> = to.components().collect();
+    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".to_string(); f.len() - common];
+    parts.extend(
+        t[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Reads `[workspace.metadata.policy]`. Anything it does not understand fails closed as a `Manifest` finding.
+fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
+    let mut policy = Policy::default();
+    let Some(entry) = toml::lookup(workspace, &["metadata", "policy"]) else {
+        return policy;
+    };
+    let Some(table) = entry.value.as_table() else {
+        report.add(
+            Rule::Manifest,
+            "Cargo.toml",
+            Some(entry.line),
+            "[workspace.metadata.policy] must be a table",
+        );
+        return policy;
+    };
+    for (key, e) in table {
+        if !POLICY_KEYS.contains(&key.as_str()) {
+            report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(e.line),
+                format!(
+                    "[workspace.metadata.policy] {key} is not a policy setting. Use one of: {}.",
+                    POLICY_KEYS.join(", ")
+                ),
+            );
+        }
+    }
+    if let Some(e) = table.get("layers") {
+        match string_array(&e.value) {
+            Some(names) if !names.is_empty() => {
+                let mut ok = true;
+                for (i, n) in names.iter().enumerate() {
+                    let bad = if BUILT_IN_LAYERS.contains(&n.as_str()) {
+                        Some("is built in; list only the workspace's own layers")
+                    } else if names[..i].contains(n) {
+                        Some("is listed twice")
+                    } else if n.is_empty()
+                        || !n
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    {
+                        Some("must be lowercase letters, digits and '-'")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = bad {
+                        ok = false;
+                        report.add(
+                            Rule::Manifest,
+                            "Cargo.toml",
+                            Some(e.line),
+                            format!("[workspace.metadata.policy] layers: \"{n}\" {why}"),
+                        );
+                    }
+                }
+                if ok {
+                    policy.layers = Some(names);
+                }
+            }
+            _ => report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(e.line),
+                "[workspace.metadata.policy] layers must be a non-empty array of strings, lowest layer first",
+            ),
+        }
+    }
+    if let Some(e) = table.get("path-workspaces") {
+        match string_array(&e.value) {
+            Some(paths) => {
+                for p in paths {
+                    let dir = normalize(&root.join(&p));
+                    let is_workspace = fs::read_to_string(dir.join("Cargo.toml"))
+                        .ok()
+                        .and_then(|t| toml::parse(&t).ok())
+                        .is_some_and(|t| t.contains_key("workspace"));
+                    if p.contains('\\')
+                        || Path::new(&p).is_absolute()
+                        || dir == root
+                        || !is_workspace
+                    {
+                        report.add(
+                            Rule::Manifest,
+                            "Cargo.toml",
+                            Some(e.line),
+                            format!(
+                                "[workspace.metadata.policy] path-workspaces: \"{p}\" must be a relative path, with '/', to another folder whose Cargo.toml has a [workspace] table"
+                            ),
+                        );
+                    } else if !policy.path_workspaces.contains(&dir) {
+                        policy.path_workspaces.push(dir);
+                    }
+                }
+            }
+            None => report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(e.line),
+                "[workspace.metadata.policy] path-workspaces must be an array of strings",
+            ),
+        }
+    }
+    if let Some(e) = table.get("fuzz-targets") {
+        match e.value.as_str() {
+            Some(s) if !s.is_empty() && !s.contains('\\') && !Path::new(s).is_absolute() => {
+                policy.fuzz_targets = Some(s.to_string())
+            }
+            _ => report.add(
+                Rule::Manifest,
+                "Cargo.toml",
+                Some(e.line),
+                "[workspace.metadata.policy] fuzz-targets must be a relative path with '/'",
+            ),
+        }
+    }
+    policy
+}
+
+fn string_array(v: &Value) -> Option<Vec<String>> {
+    v.as_array()?
+        .iter()
+        .map(|i| i.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Loads one workspace, without its siblings.
+fn load_one(root: &Path, report: &mut Report) -> Option<Workspace> {
+    let root = root.to_path_buf();
     let manifest = read_toml(&root.join("Cargo.toml"), "Cargo.toml", report)?;
     let Some(workspace) = manifest.get("workspace").and_then(|e| e.value.as_table()) else {
         report.add(
@@ -172,6 +382,8 @@ pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
             "workspace.members must be an array",
         ),
     }
+    let policy = read_policy(&root, workspace, report);
+    let layer_key = policy.layer_key();
     member_dirs.sort();
     member_dirs.dedup();
 
@@ -189,7 +401,7 @@ pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
             continue;
         };
         let name = name.to_string();
-        let layer = match toml::lookup(&manifest, &["package", "metadata", "crossdb", "layer"]) {
+        let layer = match toml::lookup(&manifest, &["package", "metadata", layer_key, "layer"]) {
             Some(Entry {
                 value: Value::String(s),
                 line,
@@ -200,7 +412,7 @@ pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
                     &rel_manifest,
                     Some(e.line),
                     format!(
-                        "[package.metadata.crossdb] layer must be a string, not a {}",
+                        "[package.metadata.{layer_key}] layer must be a string, not a {}",
                         e.value.type_name()
                     ),
                 );
@@ -248,6 +460,8 @@ pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
     Some(Workspace {
         root,
         manifest,
+        policy,
+        siblings: Vec::new(),
         members,
         lock,
         cargo_config,
@@ -332,7 +546,7 @@ fn find_stray_manifests(root: &Path, dir: &Path, members: &[PathBuf], report: &m
                 Rule::Manifest,
                 relative(root, &path),
                 None,
-                "is not a workspace member. Every crate under crossdb/ must be a member, so the gates check it.",
+                "is not a workspace member. Every crate under the workspace folder must be a member, so the gates check it.",
             );
         }
     }

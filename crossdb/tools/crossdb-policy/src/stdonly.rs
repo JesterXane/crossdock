@@ -1,5 +1,7 @@
 //! The std-only gate (rule 12): CrossDB uses the Rust standard library only, so every dependency is code in this
-//! workspace.
+//! workspace, or in a sibling workspace it lists in `[workspace.metadata.policy] path-workspaces` (ARCH 1,
+//! JAM-668). The gate checks every such sibling too, transitively, so a crate from a registry can't come in
+//! through one.
 
 use std::path::Path;
 
@@ -8,15 +10,32 @@ use crate::toml::{Table, Value};
 use crate::workspace::{Dependency, Member, Workspace, normalize, relative};
 
 const RULE_12: &str = "Rule 12 (build from scratch): CrossDB uses the Rust standard library only, with no crates. \
-                       Every dependency must be { path = \"...\" } to a member of the crossdb/ workspace.";
+                       Every dependency must be { path = \"...\" } to a member of the crossdb/ workspace \
+                       (or, elsewhere, of the workspace or a sibling it lists in [workspace.metadata.policy] path-workspaces).";
 
 /// Keys that make Cargo fetch code from outside the workspace even when `path` is also set.
 const REMOTE_KEYS: [&str; 6] = ["git", "registry", "registry-index", "branch", "tag", "rev"];
 
+/// Checks the workspace and every sibling workspace loaded with it. A sibling's findings name its files relative
+/// to this workspace's root, such as `../crossdb/Cargo.toml`.
 pub fn check(ws: &Workspace, report: &mut Report) {
+    let all: Vec<&Workspace> = std::iter::once(ws).chain(ws.siblings.iter()).collect();
+    check_one(ws, &all, report);
+    for sibling in &ws.siblings {
+        let mut sub = Report::default();
+        check_one(sibling, &all, &mut sub);
+        let prefix = crate::workspace::relative_from(&ws.root, &sibling.root);
+        for f in sub.findings {
+            report.add(f.rule, format!("{prefix}/{}", f.file), f.line, f.message);
+        }
+    }
+}
+
+fn check_one(ws: &Workspace, all: &[&Workspace], report: &mut Report) {
+    let ctx = Ctx { ws, all };
     for member in &ws.members {
         for dep in &member.dependencies {
-            check_dependency(ws, member, dep, report);
+            check_dependency(&ctx, member, dep, report);
         }
         for key in ["patch", "replace"] {
             if let Some(e) = member.manifest.get(key) {
@@ -29,13 +48,39 @@ pub fn check(ws: &Workspace, report: &mut Report) {
             }
         }
     }
-    check_root(ws, report);
-    check_lock(ws, report);
+    check_root(&ctx, report);
+    check_lock(&ctx, report);
     check_cargo_config(ws, report);
 }
 
+/// The workspace being checked, and every workspace loaded with the one the gate was run on.
+struct Ctx<'a> {
+    ws: &'a Workspace,
+    all: &'a [&'a Workspace],
+}
+
+impl Ctx<'_> {
+    /// Whether `dir` is a member of this workspace or of a sibling workspace it lists.
+    fn allows(&self, dir: &Path) -> bool {
+        self.ws.members.iter().any(|m| m.dir == dir)
+            || self.all.iter().any(|w| {
+                self.ws.policy.path_workspaces.contains(&w.root)
+                    && w.members.iter().any(|m| m.dir == dir)
+            })
+    }
+
+    /// Whether a crate of this name is a member of any loaded workspace (for `Cargo.lock`, which also lists the
+    /// siblings' own path dependencies).
+    fn knows(&self, name: &str) -> bool {
+        self.all
+            .iter()
+            .chain(std::iter::once(&self.ws))
+            .any(|w| w.members.iter().any(|m| m.name == name))
+    }
+}
+
 /// Where a path dependency points, if it is a valid in-workspace path dependency; otherwise the reason it is not.
-fn resolve_path(ws: &Workspace, base: &Path, spec: &Table) -> Result<(), String> {
+fn resolve_path(ctx: &Ctx, base: &Path, spec: &Table) -> Result<(), String> {
     for key in REMOTE_KEYS {
         if spec.contains_key(key) {
             return Err(format!(
@@ -47,17 +92,18 @@ fn resolve_path(ws: &Workspace, base: &Path, spec: &Table) -> Result<(), String>
         return Err("it has no 'path', so Cargo would fetch it from a registry".to_string());
     };
     let target = normalize(&base.join(path));
-    if ws.members.iter().any(|m| m.dir == target) {
+    if ctx.allows(&target) {
         Ok(())
     } else {
         Err(format!(
             "its path '{path}' ({}) is not a member of the workspace",
-            relative(&ws.root, &target)
+            relative(&ctx.ws.root, &target)
         ))
     }
 }
 
-fn check_dependency(ws: &Workspace, member: &Member, dep: &Dependency, report: &mut Report) {
+fn check_dependency(ctx: &Ctx, member: &Member, dep: &Dependency, report: &mut Report) {
+    let ws = ctx.ws;
     let problem = match &dep.spec {
         Value::String(version) => Some(format!(
             "it is the registry version \"{version}\", which Cargo would download from crates.io"
@@ -80,7 +126,7 @@ fn check_dependency(ws: &Workspace, member: &Member, dep: &Dependency, report: &
                     ),
                 }
             } else {
-                resolve_path(ws, &member.dir, spec).err()
+                resolve_path(ctx, &member.dir, spec).err()
             }
         }
         other => Some(format!(
@@ -101,7 +147,8 @@ fn check_dependency(ws: &Workspace, member: &Member, dep: &Dependency, report: &
     }
 }
 
-fn check_root(ws: &Workspace, report: &mut Report) {
+fn check_root(ctx: &Ctx, report: &mut Report) {
+    let ws = ctx.ws;
     let workspace = ws
         .manifest
         .get("workspace")
@@ -112,7 +159,7 @@ fn check_root(ws: &Workspace, report: &mut Report) {
     {
         for (key, entry) in deps {
             let problem = match &entry.value {
-                Value::Table(spec) => resolve_path(ws, &ws.root, spec).err(),
+                Value::Table(spec) => resolve_path(ctx, &ws.root, spec).err(),
                 Value::String(version) => Some(format!(
                     "it is the registry version \"{version}\", which Cargo would download from crates.io"
                 )),
@@ -143,7 +190,8 @@ fn check_root(ws: &Workspace, report: &mut Report) {
     }
 }
 
-fn check_lock(ws: &Workspace, report: &mut Report) {
+fn check_lock(ctx: &Ctx, report: &mut Report) {
+    let ws = ctx.ws;
     let Some(lock) = &ws.lock else { return };
     let Some(packages) = lock.get("package") else {
         return;
@@ -175,7 +223,7 @@ fn check_lock(ws: &Workspace, report: &mut Report) {
                 Some(source.line),
                 format!("lists the package {name} {version} from {from}. {RULE_12}"),
             );
-        } else if ws.unreadable_members == 0 && !ws.members.iter().any(|m| m.name == name) {
+        } else if ws.unreadable_members == 0 && !ctx.knows(name) {
             report.add(
                 Rule::StdOnly,
                 "Cargo.lock",

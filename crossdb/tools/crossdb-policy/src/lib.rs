@@ -11,6 +11,12 @@
 //!   their `DIGESTS`, and, against a base commit, frozen golden files and the format-change checklist (see
 //!   [`formats`]).
 //!
+//! The gates run on any std-only Cargo workspace given with `--root`, such as `arch/` (ARCH 1, JAM-668). A workspace
+//! may set `[workspace.metadata.policy]` in its root `Cargo.toml`: `layers` (its own layer list, lowest first, read
+//! from `[package.metadata.policy] layer`; `crossdb/` sets none and keeps the engine layers), `path-workspaces`
+//! (sibling workspaces whose members a path dependency may point into; the std-only gate checks them too) and
+//! `fuzz-targets` (the fuzz-target folder). See [`workspace::Policy`].
+//!
 //! CI compiles this crate with plain `rustc` and runs `crossdb-policy check` before any cargo command, so an
 //! external crate fails the build before cargo can download it (`.github/workflows/crossdb.yml`).
 #![forbid(unsafe_code)]
