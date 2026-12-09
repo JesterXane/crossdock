@@ -43,7 +43,8 @@ fn usage() -> ExitCode {
         "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
   crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]
   crossdb-bench format [--cpu 0] [--quick] [--summary <file>]
-  crossdb-bench clocks [--cpu 0]"
+  crossdb-bench clocks [--cpu 0]
+  crossdb-bench run [--suite <name>]... [--quick] [--cpu 0] [--rounds N] [--seed N] [--plant <suite/name>=<percent>]..."
     );
     ExitCode::from(2)
 }
@@ -335,6 +336,103 @@ One `format::count`: {:.2} ns (median).
     ExitCode::SUCCESS
 }
 
+/// `crossdb-bench run [--suite <name>]... [--quick] [--cpu N] [--plant <suite/name>=<percent>]... [--rounds N]
+/// [--seed N]`: runs suites on the harness and prints each benchmark's result.
+fn run_main(args: &[String]) -> ExitCode {
+    use crossdb_bench::harness::{clock, runner};
+    let mut cfg = runner::Config::default();
+    let mut only = Vec::new();
+    let mut plant = Vec::new();
+    let mut cpu = None;
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--quick" => {
+                let p = std::mem::take(&mut cfg.plant);
+                cfg = runner::Config {
+                    plant: p,
+                    ..runner::Config::quick()
+                };
+            }
+            "--suite" => match it.next() {
+                Some(v) => only.push(v.clone()),
+                None => return usage(),
+            },
+            "--cpu" => match it.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(c) => cpu = Some(c),
+                None => return usage(),
+            },
+            "--rounds" => match it.next().and_then(|v| v.parse::<usize>().ok()) {
+                Some(r) if r > 0 => cfg.rounds = r,
+                _ => return usage(),
+            },
+            "--seed" => match it.next().and_then(|v| v.parse::<u64>().ok()) {
+                Some(s) => cfg.seed = s,
+                None => return usage(),
+            },
+            "--plant" => match it.next().and_then(|v| v.rsplit_once('=')) {
+                Some((name, pct)) => match pct.trim_end_matches('%').parse::<f64>() {
+                    Ok(p) if p > 0.0 => plant.push((name.to_string(), p / 100.0)),
+                    _ => return usage(),
+                },
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    cfg.plant.extend(plant);
+    if let Some(c) = cpu
+        && let Err(e) = crossdb_sys::thread::pin_current_thread(c)
+    {
+        eprintln!("cannot pin to CPU {c}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let suites = match crossdb_bench::suites::select(&only) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let (c, report) = clock::choose(Duration::from_millis(50));
+    println!("{}", report.instant.kv());
+    println!("{}", report.counter.kv());
+    println!("chosen={}", report.chosen.label());
+    let run = runner::run(suites, c, report, &cfg);
+    println!(
+        "overhead_ns={:.2} seed={} rounds={}",
+        run.overhead_ns, run.seed, cfg.rounds
+    );
+    for m in &run.results {
+        if let Some(why) = &m.refused {
+            println!("{} refused: {why}", m.full_name());
+            continue;
+        }
+        let ci = |i: &Option<crossdb_bench::harness::stats::Interval>| match i {
+            Some(i) => format!("[{:.2}, {:.2}]", i.low, i.high),
+            None => "n/a".to_string(),
+        };
+        println!(
+            "{} kind={} median_ns={:.2} {} p99_ns={:.2} {} ops_per_round={} warmup_ms={} steady={}{}",
+            m.full_name(),
+            m.kind.label(),
+            m.median_ns,
+            ci(&m.median_interval),
+            m.p99_ns,
+            ci(&m.p99_interval),
+            m.ops_per_round,
+            m.warmup.as_millis(),
+            m.steady,
+            if m.planted > 0.0 {
+                format!(" planted={:.0}%", m.planted * 100.0)
+            } else {
+                String::new()
+            }
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 /// `crossdb-bench clocks [--cpu N]`: both clocks' read cost and resolution, and which one the harness chooses.
 fn clocks_main(args: &[String]) -> ExitCode {
     match args {
@@ -367,6 +465,9 @@ fn main() -> ExitCode {
     }
     if raw.first().map(String::as_str) == Some("clocks") {
         return clocks_main(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("run") {
+        return run_main(&raw[1..]);
     }
     let Some(a) = parse() else {
         return usage();

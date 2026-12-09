@@ -1,0 +1,35 @@
+//! Every CrossDB benchmark suite (DB 9, JAM-736; proof decision 22a). A suite lives here, in its own file, even
+//! when it measures another crate's code; crossdb-bench depends on the crates it measures. Each file exports
+//! `pub fn suite() -> Suite`, and [`all`] lists them.
+
+use crate::harness::runner::Suite;
+
+pub mod harness;
+
+/// A suite's constructor.
+pub type SuiteFn = fn() -> Suite;
+
+/// Every suite, by name.
+pub fn all() -> Vec<(&'static str, SuiteFn)> {
+    vec![("harness", harness::suite)]
+}
+
+/// The suites whose names are in `only`, or every suite when `only` is empty. Unknown names are returned as
+/// errors.
+pub fn select(only: &[String]) -> Result<Vec<Suite>, String> {
+    let all = all();
+    if only.is_empty() {
+        return Ok(all.into_iter().map(|(_, f)| f()).collect());
+    }
+    only.iter()
+        .map(|n| {
+            all.iter()
+                .find(|(name, _)| name == n)
+                .map(|(_, f)| f())
+                .ok_or_else(|| {
+                    let names: Vec<_> = all.iter().map(|(n, _)| *n).collect();
+                    format!("no suite named {n:?}; suites: {}", names.join(", "))
+                })
+        })
+        .collect()
+}
