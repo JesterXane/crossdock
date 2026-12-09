@@ -12,5 +12,6 @@ For a component on this list, no design is adopted until its spike has run. The 
 | Unicode normalization (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-943 | `unicode-normalization.md` (planned) | pending |
 | Collation sort-key generation (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-944 | `collation-sort-keys.md` (planned) | pending |
 | CrossQL lexer and parser | DB 167 (JAM-894) design round, 2026-12-09 | JAM-972 | `crossql-parser.md` (planned) | deferred to the final phase by rule 20 (user, 2026-12-09); runs in JAM-998. DB 35 builds the proven design. |
+| C ABI async transport (`crossdb-ffi`) | DB 27 (JAM-754) design round, 2026-12-09 | JAM-951 | `ffi-async-transport.md` (planned) | pending |
 
 Components are added during an epic's stack prediction or a ticket's design round.

@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Spike JAM-951 (rule 18): the C ABI async transport, measured from .NET. It loads crossdb/testing/crossdb-ffi-spike
+    (a cdylib) and times every round trip of the proven design, the platform option, the four candidates and the
+    rivals. Spike-only: it never ships, nothing references it, and it is not in Crossdock.slnx, so CI's .NET job never
+    needs a Rust toolchain. Disruptor-net is on rule 12's list for this spike only.
+
+    Before every build, MSBuild runs `cargo build -p crossdb-ffi-spike` in crossdb/ (release) and copies the library
+    next to the program. Set CargoExe to use a cargo that is not on PATH.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TieredPGO>true</TieredPGO>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Disruptor" Version="6.0.1" />
+    <PackageReference Include="System.IO.Hashing" Version="10.0.15" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <CrossDbDir>$(MSBuildThisFileDirectory)..\..\crossdb\</CrossDbDir>
+    <CargoExe Condition="'$(CargoExe)' == '' And Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == '' And Exists('$(HOME)/.cargo/bin/cargo')">$(HOME)/.cargo/bin/cargo</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == ''">cargo</CargoExe>
+    <NativeLibName Condition="$([MSBuild]::IsOSPlatform('Windows'))">crossdb_ffi_spike.dll</NativeLibName>
+    <NativeLibName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libcrossdb_ffi_spike.so</NativeLibName>
+    <NativeLibName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libcrossdb_ffi_spike.dylib</NativeLibName>
+  </PropertyGroup>
+
+  <Target Name="BuildCrossDbFfiSpike" BeforeTargets="Build">
+    <Exec Command="&quot;$(CargoExe)&quot; build -p crossdb-ffi-spike --release --locked" WorkingDirectory="$(CrossDbDir)" />
+    <Copy SourceFiles="$(CrossDbDir)target\release\$(NativeLibName)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>
