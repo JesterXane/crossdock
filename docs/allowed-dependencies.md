@@ -29,7 +29,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
 - Clippy and rustfmt, components of the pinned Rust toolchain.
 - For its tests and benchmarks only:
-  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons. In CI, PostgreSQL comes from apt.postgresql.org (PGDG), pinned to one package version, its repository key checked by fingerprint (DB 6, JAM-733, approved 2026-12-09)
+  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons. In CI, PostgreSQL comes from apt.postgresql.org (PGDG), pinned to one exact package per Ubuntu release (the same upstream release on each), its repository key checked by fingerprint (DB 6, JAM-733, approved 2026-12-09)
   - TLC (the TLA+ model checker) and the Java runtime it needs
   - Miri
   - `fio`
