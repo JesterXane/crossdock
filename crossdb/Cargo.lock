@@ -48,6 +48,10 @@ name = "crossdb-crossql"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-crossql-corpus"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
 

@@ -1,0 +1,180 @@
+# CrossDB CrossQL Corpus Format
+
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+
+`crossql-corpus/1` is the file format of the **CrossQL conformance corpus**: the test cases that pin down what [CrossQL 1](CrossDB-CrossQL-Reference) accepts, rejects and returns. Every implementation of CrossQL must agree with every case. The format is our own, a UTF-8 text format, and it is **test-only**: the crate that reads and writes it, `crossdb-crossql-corpus` (`crossdb/testing/crossdb-crossql-corpus`), is in the `test` layer and never ships.
+
+Rule 14 applies. The format was specified on this page before any code read or wrote it. It is registered in `crossdb/formats.txt` as `crossql-corpus 1`. Its golden directory, `crossdb/testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`, **is the corpus itself**: every corpus file is a golden file, listed in that directory's `DIGESTS`, so the format gate (`crossdb-policy formats --base`) rejects any change to or deletion of a merged case. New cases go in new files. This keeps CrossQL 1's compatibility promise: a query the corpus says is valid stays valid, with the same result, in every later version. The format and the corpus layout were approved by the user on 2026-12-09 (JAM-894).
+
+The case layout follows the record style of SQLite's [sqllogictest](https://sqlite.org/sqllogictest/doc/trunk/about.wiki), a header followed by the query text and a separator before the expected results. The keywords, fences and value notation are our own.
+
+## Files
+
+- A corpus file has the extension `.cqc` and sits directly in the golden directory (no subdirectories, because `DIGESTS` lists the files of one directory).
+- Its name is `<family>-<nn>.cqc`: a [family](#families) and a two-digit number from `01`, for example `pipe-01.cqc`. A new file in a family takes the next number.
+- The bytes are **UTF-8**, with no byte-order mark. Lines end with **LF** (U+000A) only. A CR byte (U+000D) anywhere is an error. The last line ends with LF.
+- The first line is exactly `crossql-corpus 1`.
+- After it come **items**, each starting on its own line: [cases](#cases), [setups](#setups), comment lines and blank lines.
+  - A **comment line** is `#` alone, or `#` followed by a space and any text. Comments may appear only between items.
+  - A **blank line** is empty. Blank lines may appear only between items.
+
+**Canonical form.** The reader is strict: tokens on header lines are separated by exactly one space, with no space at the start or end of a line. So every file the reader accepts is in canonical form, and writing what was read gives back the same bytes. The tests check this on every golden file (`write(read(file)) == file`).
+
+Corpus files are checked out with their bytes unchanged on every platform: `.gitattributes` marks golden files `-text`. It also sets `diff` for `*.cqc`, so that reviews show corpus changes as text.
+
+## Cases
+
+A case is one query and what must happen when it runs:
+
+```
+case pipe-where-after-from
+spec CrossDB-CrossQL-Reference#where
+given orders-basic
+expect valid
+FROM orders
+|> WHERE status = 'late'
+----
+order any
+column id BIGINT
+row 10231
+row 10244
+====
+```
+
+The header lines come first, in this order:
+
+| Line | Count | Content |
+| -- | -- | -- |
+| `case <id>` | 1 | The case's [id](#ids). |
+| `spec <page>#<anchor>` | 1 or more | The section of the spec that the case tests: a page in `docs/wiki/` (without `.md`) and a heading anchor on it, as GitHub derives it. The anchor must exist. |
+| `dialect <dialect>` | 0 or 1 | The dialect the query is written in: `crossql-1`, `gql` or `tsql` ([CrossQL Reference, "Dialects"](CrossDB-CrossQL-Reference#dialects)). The default is `crossql-1`. |
+| `given <setup-id>` | 0 or more | A [setup](#setups) that runs before the query, in the order listed. |
+| `param <marker> <value>` | 0 or more | A parameter value. The marker is `$name`, `$<n>` or `?<n>` (the n-th `?`, from 1), and the value is in the [value notation](#value-notation). |
+| `equiv <case-id>` | 0 or 1 | An **equivalence pair**: this query has the same meaning as an earlier case's query. Both must be `expect valid`. Used for pipe syntax against SQL, and GQL against `MATCH` against `GRAPH_TABLE`. |
+| `expect valid` or `expect error <sqlstate> <code> <span>` | 1 | The outcome. |
+
+The **query** follows the `expect` line: every line up to the next line that is exactly `----` or `====`, kept byte for byte. The query must not be empty. Its text is those lines joined with LF, without the LF before the fence. A query line can't be exactly `----` or `====`.
+
+- `====` ends the case.
+- `----` starts the [expected result](#expected-results), which then ends at `====`.
+
+**Outcomes.**
+
+- `expect valid`: the query is accepted.
+- `expect error <sqlstate> <code> <span>`: the query fails with this error.
+  - `<sqlstate>` is the five-character SQLSTATE: two class characters and three subclass characters, each a digit or an uppercase letter.
+  - `<code>` is a CrossQL error code from the [error catalogue](CrossDB-CrossQL-Reference#error-catalogue), for example `CQ-SYN-0003`. The catalogue gives each code its SQLSTATE, and the two must match.
+  - `<span>` is `<line>:<col>-<line>:<col>`, where the error starts and ends in the query text. Lines and columns count from 1. Columns count Unicode scalar values (not bytes, and not grapheme clusters). The start is inclusive and the end exclusive, so `2:1-2:3` covers the first two characters of line 2. The start must come before the end.
+
+## Setups
+
+A setup is a named list of statements that cases run first, for example the tables and rows that a result depends on:
+
+```
+setup orders-basic
+CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL);
+INSERT INTO orders VALUES (10231, 'late'), (10244, 'late'), (10260, 'open');
+====
+```
+
+- The first line is `setup <id>`. The statements follow, kept byte for byte, up to a line that is exactly `====`. They are in the `crossql-1` dialect, separated by `;`.
+- A case may name a setup from any file in the corpus, but only one defined earlier in reading order: files in name order, items in file order.
+
+## Expected results
+
+The lines between `----` and `====` give what the query returns. There are two forms.
+
+**Rows.** Used for a query:
+
+```
+order exact
+column id BIGINT
+column ship_to DOCUMENT
+column route PATH graph=supply labels=Customer|Warehouse
+row 10231, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_FROM, 1), NODE(supply, Warehouse, 'W-02'))
+====
+```
+
+- `order exact` or `order any` comes first. `exact` means the rows must come back in this order, because the query orders them. `any` means they're compared as a multiset.
+- Then one or more `column <name> <type> [<key>=<value> ...]` lines, one per result column, in order. This is the self-describing schema of the [result model](CrossDB-CrossQL-Reference#result-model) (R1).
+  - `<name>` is an identifier: a regular identifier, or a `"`-delimited one.
+  - `<type>` is a CrossQL data type, written as the grammar's `DataType` rule accepts it (for example `DECIMAL(10,2)` or `DOUBLE PRECISION`). It runs up to the first following token that contains `=`.
+  - The metadata keys are `graph=<identifier>`, `labels=<label>|<label>...` and `shape=<string>`, each at most once, in that order. `graph` and `labels` apply to NODE, EDGE and PATH columns. `shape` applies to DOCUMENT columns. Its string is not interpreted in version 1, because the document shape notation is DB 62's (JAM-789).
+- Then zero or more `row <value>, <value>, ...` lines, one value per column.
+
+**Affected count.** Used for an `INSERT`, `UPDATE`, `DELETE` or `MERGE`: one line, `affected <n>`, the number of rows the statement changed.
+
+Version 1 does not run results. CrossQL can't run until DB 167a (JAM-970). Until then the checker only checks that each result is well formed: every row has one value per column, and every value parses.
+
+## Value notation
+
+Values in `row` and `param` lines use this notation. Each value has exactly one written form, so that equal values are written the same way.
+
+| Value | Written | Example |
+| -- | -- | -- |
+| SQL null | `NULL` | `NULL` |
+| Boolean | `TRUE`, `FALSE` | `TRUE` |
+| Exact number | optional `-`, digits, optionally `.` and digits. No leading zeros except a single `0` before the point. No `+`, no exponent. | `-12.50` |
+| Approximate number | optional `-`, digits, optionally `.` and digits, then `E`, an optional `-` and digits; or one of `NaN`, `Infinity`, `-Infinity` | `1.5E-3` |
+| Text | `'...'` with `''` for a quote, when the text has no character below U+0020 and no U+007F; otherwise `U&'...'`, where those characters and `\` are written as `\XXXX` (four hex digits) or `\+XXXXXX` (six), and every other character as itself | `'O''Brien'`, `U&'a\000Ab'` |
+| Typed literal | a type keyword, then a text value: `DATE`, `TIME`, `TIMESTAMP`, `TIMESTAMPTZ`, `INTERVAL`, `UUID`, `HIERARCHY` | `DATE '2026-12-09'` |
+| Binary | `X'` then an even number of uppercase hex digits, then `'` | `X'00FF'` |
+| Document | `DOCUMENT` then a text value that holds one JSON text ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) | `DOCUMENT '{"a":[1,null]}'` |
+| Graph node | `NODE(<graph>, <label>, <key>)`: the node's identity (R4). `<key>` is a value. | `NODE(supply, Customer, 'C-88')` |
+| Graph edge | `EDGE(<graph>, <label>, <key>)` | `EDGE(supply, SHIPS_FROM, 1)` |
+| Path | `PATH(` then nodes and edges, alternating, starting and ending with a node, then `)` | see above |
+
+- Graph and label names are identifiers, written as in `column` names.
+- The checker validates the content of typed literals only where version 1 can: `DATE` is `YYYY-MM-DD`, `UUID` is 36 characters in the 8-4-4-4-12 hex form, and `DOCUMENT` text is valid JSON. The rest are checked by DB 167a against DB 23's types.
+- Values nest at most 64 deep, so that reading never uses more stack than that.
+
+## Ids
+
+Case ids and setup ids are lowercase ASCII letters, digits and `-`. They are 1 to 64 characters, start with a letter, and don't end with `-`. Each id is unique across the whole corpus, cases and setups together.
+
+## Families
+
+Every corpus file belongs to one family, named by its file name. `check-corpus` fails if a family has no file, so the corpus covers every construct family of the spec:
+
+| Family | What its cases cover |
+| -- | -- |
+| `lexical` | Tokens: identifiers, keywords, literals, comments, parameters, and the dialects' lexical differences |
+| `query` | The SQL query core: `SELECT`, joins, grouping, set operations, subqueries, `WITH`, ordering |
+| `expr` | Value expressions, predicates, `CASE`, `CAST`, functions, three-valued logic |
+| `dml` | `INSERT`, `UPDATE`, `DELETE`, `MERGE` |
+| `ddl` | `CREATE`, `ALTER` and `DROP` for tables, indexes and graphs |
+| `txn` | Transaction control |
+| `pipe` | Pipe syntax: every pipe step |
+| `match` | CrossQL's `MATCH` step, `USE` and `OPTIONAL MATCH` |
+| `gql` | Plain GQL queries |
+| `pgq` | SQL/PGQ `GRAPH_TABLE` |
+| `document` | `NAVIGATE`, `HAS`, `UNNEST` and the SQL/JSON functions |
+| `hierarchy` | `ANCESTORS OF`, `DESCENDANTS OF`, `IS ANCESTOR OF`, `LEVEL OF` |
+| `result` | The result model: typed values and column metadata |
+| `dialect` | `DIALECT` headers and session defaults |
+| `error` | The error catalogue: one or more reject cases per code that a parser can raise |
+| `fixture` | Setups shared by other families |
+
+## Checks
+
+`crossdb-crossql-corpus check-corpus` reads every `.cqc` file in the golden directory and fails on:
+
+- any file that doesn't read (the error names the file, the line, the byte offset and the field);
+- a file that doesn't write back to the same bytes;
+- a file name that isn't `<family>-<nn>.cqc` with a known family, or a family with no file;
+- a duplicate id, a `given` or `equiv` that names no earlier setup or case, or an `equiv` where either side isn't `expect valid`;
+- a `spec` anchor that isn't a heading on that page;
+- an error code that isn't in the catalogue, or whose SQLSTATE differs from the catalogue's;
+- a result row whose value count differs from its column count.
+
+`crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. Errors of later stages (`bind`, `run`) are only checked against the catalogue until DB 167a.
+
+## Robustness (rule 19)
+
+The reader handles hostile input: it never panics, it uses memory bounded by its input (values nest at most 64 deep), and it rejects every input it doesn't round-trip. Its fuzz target, `crossql-corpus` in `crossdb-fuzz`, checks exactly that: no panic, and read, write, read gives the same corpus.
+
+## Version history
+
+| Version | Since | Change |
+| -- | -- | -- |
+| 1 | DB 167 (JAM-894) | First version |
