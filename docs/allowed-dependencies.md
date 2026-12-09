@@ -23,13 +23,13 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 - `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
 - GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
 - `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.
-- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18) and the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08)
+- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18), the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08) and SQLite's sqllogictest scripts (`crossdb/testing/crossdb-logic/data/sqllogictest/`, DB 6, JAM-733)
 
 ## CrossDB only (never ship)
 
 - Clippy and rustfmt, components of the pinned Rust toolchain.
 - For its tests and benchmarks only:
-  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons
+  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons. In CI, PostgreSQL comes from apt.postgresql.org (PGDG), pinned to one package version, its repository key checked by fingerprint (DB 6, JAM-733, approved 2026-12-09)
   - TLC (the TLA+ model checker) and the Java runtime it needs
   - Miri
   - `fio`

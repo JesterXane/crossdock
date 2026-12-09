@@ -10,7 +10,9 @@
 #      clippy and checks formatting, all with warnings as errors;
 #   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
-#   5. runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
+#   5. restores SQLite's sqllogictest scripts (cache, else Git LFS), builds the pinned sqlite3 oracle, and on Linux
+#      installs and starts a pinned PostgreSQL (DB 6, JAM-733), so the logic tests require their reference engines;
+#      runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
 #      DB 4 primitives demo (the dispatch table of each runner); and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
@@ -193,6 +195,69 @@ jobs:
           "CROSSDB_TEST_NETWORK_DIR=\\localhost\crossdb" >> $env:GITHUB_ENV
           "CROSSDB_NETWORK_LABEL=\\localhost\crossdb" >> $env:GITHUB_ENV
           "CROSSDB_REQUIRE_NETWORK_TESTS=1" >> $env:GITHUB_ENV
+
+      # DB 6 (JAM-733): SQLite's sqllogictest scripts, kept in Git LFS. They come from the Actions cache, keyed on
+      # SHA1SUMS; on a miss, only this folder is fetched from LFS (GitHub Free includes 10 GiB of LFS download a
+      # month). Either way every file is checked against SHA1SUMS.
+      - name: Restore the sqllogictest scripts
+        id: slt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crossdb/testing/crossdb-logic/data/sqllogictest/test
+            crossdb/testing/crossdb-logic/data/sqllogictest/COPYRIGHT.md
+            crossdb/testing/crossdb-logic/data/sqllogictest/about.wiki
+          key: sqllogictest-${{ hashFiles('crossdb/testing/crossdb-logic/data/sqllogictest/SHA1SUMS') }}
+          enableCrossOsArchive: true
+
+      - name: Fetch the sqllogictest scripts from LFS (cache miss)
+        if: steps.slt-cache.outputs.cache-hit != 'true'
+        run: git lfs pull --include="crossdb/testing/crossdb-logic/data/sqllogictest/**"
+
+      - name: Check the sqllogictest scripts
+        working-directory: crossdb/testing/crossdb-logic/data/sqllogictest
+        run: sha1sum --check --strict SHA1SUMS
+
+      # DB 6: sqlite3 built from SQLite's official amalgamation, pinned to one version and checked against the
+      # SHA3-256 sqlite.org publishes (the platform C compiler and the OpenSSL command line are rule 12 test-only
+      # tools). The same SQLite runs on every leg.
+      - name: Build the SQLite oracle
+        run: |
+          cargo run -q -p crossdb-logic --bin crossdb-oracles --locked -- sqlite
+          echo "CROSSDB_ORACLES_REQUIRED=1" >> "$GITHUB_ENV"
+
+      # DB 6: PostgreSQL 19 from apt.postgresql.org (PGDG), pinned to one package version, on the Linux legs. The
+      # repository key is checked by its fingerprint before apt trusts it. The tests use a cluster of their own on
+      # 127.0.0.1:5439 that trusts local logins only; our test client supports `trust` only.
+      - name: Install and start PostgreSQL (Linux, PGDG)
+        if: runner.os == 'Linux'
+        env:
+          PG_MAJOR: "19"
+          PG_VERSION: 19.0-2.pgdg24.04+1
+          PGDG_FINGERPRINT: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+        run: |
+          . /etc/os-release
+          if [ "$VERSION_CODENAME" != noble ]; then echo "the pinned package is for Ubuntu 24.04 (noble), not $VERSION_CODENAME"; exit 1; fi
+          key="$RUNNER_TEMP/pgdg.asc"
+          curl -sSfL -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          fpr=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')
+          if [ "$fpr" != "$PGDG_FINGERPRINT" ]; then echo "the PGDG key's fingerprint is $fpr, expected $PGDG_FINGERPRINT"; exit 1; fi
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo cp "$key" /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -q
+          sudo apt-get install -y -q "postgresql-$PG_MAJOR=$PG_VERSION" "postgresql-client-$PG_MAJOR=$PG_VERSION"
+          dpkg-query -W -f="postgresql-$PG_MAJOR package \${Version}\n" "postgresql-$PG_MAJOR"
+          bin="/usr/lib/postgresql/$PG_MAJOR/bin"
+          data="$RUNNER_TEMP/pgdata"
+          "$bin/initdb" -D "$data" -U postgres --auth-local=trust --auth-host=trust -E UTF8 --no-locale
+          "$bin/pg_ctl" -D "$data" -o "-p 5439 -k $RUNNER_TEMP -c listen_addresses=127.0.0.1" -l "$RUNNER_TEMP/postgres.log" -w start
+          "$bin/psql" -h 127.0.0.1 -p 5439 -U postgres -Atc 'SELECT version()'
+          {
+            echo "CROSSDB_PG_ADDR=127.0.0.1:5439"
+            echo "CROSSDB_PG_USER=postgres"
+            echo "CROSSDB_PG_REQUIRED=1"
+          } >> "$GITHUB_ENV"
 
       - name: Test
         run: >
