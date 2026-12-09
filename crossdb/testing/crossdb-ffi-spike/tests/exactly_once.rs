@@ -50,8 +50,8 @@ struct QueueExports(*mut ffi::QueueHandle);
 fn q_submit(h: *mut ffi::QueueHandle, tag: u64, payloads: &[&[u8]]) -> bool {
     let lens: Vec<u32> = payloads.iter().map(|p| p.len() as u32).collect();
     let data: Vec<u8> = payloads.concat();
-    // SAFETY: a live handle used by this thread only; `lens` and `data` match.
     let rc =
+        // SAFETY: a live handle used by this thread only; `lens` and `data` match.
         unsafe { ffi::spike_q_submit(h, tag, data.as_ptr(), lens.as_ptr(), lens.len() as u32) };
     assert!(rc == 0 || rc == ffi::ERR_FULL, "spike_q_submit: {rc}");
     rc == 0
@@ -83,6 +83,11 @@ struct Callbacks {
     inbox: Arc<(Mutex<Vec<Cqe>>, std::sync::Condvar)>,
 }
 
+/// The test's completion callback: it pushes the completion into the inbox and wakes the waiter.
+///
+/// # Safety
+///
+/// `context` is the inbox `Arc`'s pointer, alive until the handle is destroyed; `c` is valid for this call.
 unsafe extern "C" fn on_complete(context: *mut c_void, c: *const Cqe) {
     // SAFETY: `context` is the `Arc`'s pointer, alive until the handle is destroyed; `c` is valid for this call.
     let inbox = unsafe { &*(context as *const (Mutex<Vec<Cqe>>, std::sync::Condvar)) };
@@ -274,18 +279,16 @@ fn bad_arguments_are_refused_not_crashed_on() {
     // SAFETY: as above.
     assert!(unsafe { ffi::spike_inplace_create(0, std::ptr::null()) }.is_null());
     // SAFETY: a null handle is refused.
-    assert_eq!(
-        unsafe {
-            ffi::spike_q_submit(
-                std::ptr::null_mut(),
-                1,
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        },
-        ffi::ERR_ARG
-    );
+    let rc = unsafe {
+        ffi::spike_q_submit(
+            std::ptr::null_mut(),
+            1,
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    assert_eq!(rc, ffi::ERR_ARG);
     // SAFETY: null handles are ignored.
     unsafe {
         ffi::spike_q_destroy(std::ptr::null_mut());
@@ -299,13 +302,9 @@ fn bad_arguments_are_refused_not_crashed_on() {
 fn the_checksum_export_matches_the_engine() {
     let data = b"crossdb";
     // SAFETY: `data` is readable for its length.
-    assert_eq!(
-        unsafe { ffi::spike_checksum(data.as_ptr(), data.len() as u32) },
-        checksum(data)
-    );
+    let sum = unsafe { ffi::spike_checksum(data.as_ptr(), data.len() as u32) };
+    assert_eq!(sum, checksum(data));
     // SAFETY: a zero length needs no data.
-    assert_eq!(
-        unsafe { ffi::spike_checksum(std::ptr::null(), 0) },
-        checksum(&[])
-    );
+    let empty = unsafe { ffi::spike_checksum(std::ptr::null(), 0) };
+    assert_eq!(empty, checksum(&[]));
 }

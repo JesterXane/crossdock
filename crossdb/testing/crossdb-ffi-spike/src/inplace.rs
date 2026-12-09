@@ -339,8 +339,8 @@ impl InPlaceCaller {
             }
             for j in 0..n {
                 let i = first.wrapping_add(j);
-                // SAFETY: the engine wrote every result before its Release store of DONE, which we saw.
                 let (tag, result) =
+                    // SAFETY: the engine wrote every result before its Release store of DONE, which we saw.
                     unsafe { ((*self.sh.slot(first)).tag, (*self.sh.slot(i)).result) };
                 out.push(Cqe {
                     tag,

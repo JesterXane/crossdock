@@ -48,6 +48,7 @@ pub fn core_info(cpu: usize) -> Option<CoreInfo> {
     if cpu >= 64 {
         return None;
     }
+    // SAFETY: the declaration matches GetLogicalProcessorInformationEx's documented signature in kernel32.
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLogicalProcessorInformationEx(

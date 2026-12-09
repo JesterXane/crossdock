@@ -70,34 +70,40 @@ unsafe fn destroy<T>(h: *mut T) {
 
 // ---------------------------------------------------------------------------------------------------- utilities
 
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_abi_version() -> u32 {
     SPIKE_ABI_VERSION
 }
 
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_max_payload() -> u32 {
     MAX_PAYLOAD as u32
 }
 
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_available_cpus() -> i32 {
     guard(ERR_PANIC, || crossdb_sys::thread::available_cpus() as i32)
 }
 
 /// The CPU counter used for per-operation stamps (`clock.rs`). Never panics, so it needs no guard.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_ticks() -> u64 {
     crate::clock::ticks()
 }
 
 /// 1 if the counter is invariant (constant rate across power states and cores), else 0.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_ticks_invariant() -> i32 {
     guard(ERR_PANIC, || i32::from(crate::clock::invariant()))
 }
 
 /// Pins the calling thread to `cpu`. 0 on success.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_pin_current_thread(cpu: i32) -> i32 {
     guard(ERR_PANIC, || {
@@ -116,6 +122,7 @@ pub extern "C" fn spike_pin_current_thread(cpu: i32) -> i32 {
 /// # Safety
 ///
 /// `out` is null or a writable `CoreInfo`.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_core_info(cpu: i32, out: *mut CoreInfo) -> i32 {
     guard(ERR_PANIC, || {
@@ -135,6 +142,7 @@ pub unsafe extern "C" fn spike_core_info(cpu: i32, out: *mut CoreInfo) -> i32 {
 
 /// The one-way cache-line hand-off between `a` and `b`, in nanoseconds (the hardware limit), or a negative value on
 /// failure.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_ping_pong(a: i32, b: i32, rounds: u64) -> f64 {
     guard(f64::from(ERR_PANIC), || {
@@ -151,6 +159,7 @@ pub extern "C" fn spike_ping_pong(a: i32, b: i32, rounds: u64) -> f64 {
 /// # Safety
 ///
 /// `data` is readable for `len` bytes (or `len` is 0).
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_checksum(data: *const u8, len: u32) -> u64 {
     guard(0, || {
@@ -195,6 +204,7 @@ fn queue_create(
 /// # Safety
 ///
 /// `cfg` is null or a readable `EngineConfig`.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_q_create(
     entries: u32,
@@ -209,6 +219,7 @@ pub unsafe extern "C" fn spike_q_create(
 ///
 /// `cfg` is null or a readable `EngineConfig`. `f` stays callable, from any thread, with `context`, until
 /// [`spike_q_destroy`] returns; it must not unwind.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_cb_create(
     entries: u32,
@@ -229,6 +240,7 @@ pub unsafe extern "C" fn spike_cb_create(
 ///
 /// `h` is a live queue handle used by this thread only; `lens` is readable for `count` u32s and `data` for their
 /// sum.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_q_submit(
     h: *mut QueueHandle,
@@ -277,6 +289,7 @@ pub unsafe extern "C" fn spike_q_submit(
 /// # Safety
 ///
 /// `h` is a live queue handle used by this thread only; `out` is writable for `cap` completions.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_q_poll(h: *mut QueueHandle, out: *mut Cqe, cap: u32) -> i32 {
     guard(ERR_PANIC, || {
@@ -298,6 +311,7 @@ pub unsafe extern "C" fn spike_q_poll(h: *mut QueueHandle, out: *mut Cqe, cap: u
 /// # Safety
 ///
 /// As [`spike_q_poll`].
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_q_wait(h: *mut QueueHandle, out: *mut Cqe, cap: u32) -> i32 {
     guard(ERR_PANIC, || {
@@ -319,6 +333,7 @@ pub unsafe extern "C" fn spike_q_wait(h: *mut QueueHandle, out: *mut Cqe, cap: u
 /// # Safety
 ///
 /// `h` is null or a live queue handle, not used again.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_q_destroy(h: *mut QueueHandle) {
     guard((), || {
@@ -340,6 +355,7 @@ pub struct RingHandle {
 /// # Safety
 ///
 /// `cfg` is null or a readable `EngineConfig`.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_ring_create(
     entries: u32,
@@ -365,6 +381,7 @@ pub unsafe extern "C" fn spike_ring_create(
 /// # Safety
 ///
 /// `h` is a live ring handle.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_ring_base(h: *mut RingHandle) -> *mut u8 {
     guard(std::ptr::null_mut(), || {
@@ -378,6 +395,7 @@ pub unsafe extern "C" fn spike_ring_base(h: *mut RingHandle) -> *mut u8 {
 /// # Safety
 ///
 /// `h` is a live ring handle.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_ring_doorbell(h: *mut RingHandle) {
     guard((), || {
@@ -393,6 +411,7 @@ pub unsafe extern "C" fn spike_ring_doorbell(h: *mut RingHandle) {
 /// # Safety
 ///
 /// `h` is a live ring handle, and this thread is its one caller.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_ring_wait(h: *mut RingHandle) -> i32 {
     guard(ERR_PANIC, || {
@@ -408,6 +427,7 @@ pub unsafe extern "C" fn spike_ring_wait(h: *mut RingHandle) -> i32 {
 /// # Safety
 ///
 /// `h` is null or a live ring handle, not used again.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_ring_destroy(h: *mut RingHandle) {
     guard((), || {
@@ -428,6 +448,7 @@ pub struct InPlaceHandle {
 /// # Safety
 ///
 /// `cfg` is null or a readable `EngineConfig`.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_inplace_create(
     slots: u32,
@@ -451,6 +472,7 @@ pub unsafe extern "C" fn spike_inplace_create(
 /// # Safety
 ///
 /// `h` is a live in-place handle.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_inplace_base(h: *mut InPlaceHandle) -> *mut u8 {
     guard(std::ptr::null_mut(), || {
@@ -462,6 +484,7 @@ pub unsafe extern "C" fn spike_inplace_base(h: *mut InPlaceHandle) -> *mut u8 {
 /// # Safety
 ///
 /// `h` is a live in-place handle.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_inplace_doorbell(h: *mut InPlaceHandle) {
     guard((), || {
@@ -477,6 +500,7 @@ pub unsafe extern "C" fn spike_inplace_doorbell(h: *mut InPlaceHandle) {
 /// # Safety
 ///
 /// `h` is a live in-place handle, and this thread is its one caller.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_inplace_wait(h: *mut InPlaceHandle, seen: u32) -> i32 {
     guard(ERR_PANIC, || {
@@ -492,6 +516,7 @@ pub unsafe extern "C" fn spike_inplace_wait(h: *mut InPlaceHandle, seen: u32) ->
 /// # Safety
 ///
 /// `h` is null or a live in-place handle, not used again.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_inplace_destroy(h: *mut InPlaceHandle) {
     guard((), || {
@@ -503,6 +528,7 @@ pub unsafe extern "C" fn spike_inplace_destroy(h: *mut InPlaceHandle) {
 // ---------------------------------------------------------------------------------------------- OS rivals
 
 /// The kernel round trip (io_uring NOP or IOCP post), or null if the OS refuses (for example, io_uring disabled).
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_rival_roundtrip_create() -> *mut KernelRoundTrip {
     guard(std::ptr::null_mut(), || {
@@ -515,6 +541,7 @@ pub extern "C" fn spike_rival_roundtrip_create() -> *mut KernelRoundTrip {
 /// # Safety
 ///
 /// `h` is a live round-trip handle, used by the thread that created it.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_rival_roundtrip_once(h: *mut KernelRoundTrip) -> i32 {
     guard(ERR_PANIC, || {
@@ -529,6 +556,7 @@ pub unsafe extern "C" fn spike_rival_roundtrip_once(h: *mut KernelRoundTrip) -> 
 /// # Safety
 ///
 /// `h` is null or a live round-trip handle, not used again.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_rival_roundtrip_destroy(h: *mut KernelRoundTrip) {
     guard((), || {
@@ -538,6 +566,7 @@ pub unsafe extern "C" fn spike_rival_roundtrip_destroy(h: *mut KernelRoundTrip) 
 }
 
 /// The kernel hand-off, its engine thread pinned to `cpu` (-1: unpinned), or null on failure.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub extern "C" fn spike_rival_handoff_create(cpu: i32) -> *mut KernelHandoff {
     guard(std::ptr::null_mut(), || {
@@ -549,6 +578,7 @@ pub extern "C" fn spike_rival_handoff_create(cpu: i32) -> *mut KernelHandoff {
 /// # Safety
 ///
 /// `h` is a live hand-off handle, used by the thread that created it.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_rival_handoff_once(h: *mut KernelHandoff) -> i32 {
     guard(ERR_PANIC, || {
@@ -563,6 +593,7 @@ pub unsafe extern "C" fn spike_rival_handoff_once(h: *mut KernelHandoff) -> i32 
 /// # Safety
 ///
 /// `h` is null or a live hand-off handle, not used again.
+// SAFETY: the symbol name is unique in the library: every export starts with `spike_` and is defined once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spike_rival_handoff_destroy(h: *mut KernelHandoff) {
     guard((), || {

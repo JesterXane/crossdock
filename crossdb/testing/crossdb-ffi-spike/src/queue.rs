@@ -32,6 +32,11 @@ pub struct Statement {
 }
 
 /// A completion callback: `(context, completion)`. Called on the engine thread.
+///
+/// # Safety
+///
+/// The engine calls it with the `context` given at creation and a `completion` valid only for that call. The
+/// callback must not unwind across the C ABI, and must not keep the `completion` pointer after it returns.
 pub type CompletionFn = unsafe extern "C" fn(*mut core::ffi::c_void, *const Cqe);
 
 /// The flags both sides read; kept on their own lines.
