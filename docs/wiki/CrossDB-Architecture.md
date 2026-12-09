@@ -1,8 +1,8 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-08, during JAM-731 (DB 4)._
+_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
 
-CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation. This page describes that as built, and marks everything else as planned.
+CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation; and the first part of its Unicode layer (DB 24a): pinned Unicode 18.0.0 and CLDR 49 data, generated property tables, case mapping and folding, UAX 29 segmentation, and collation names and versions. This page describes that as built, and marks everything else as planned.
 
 For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and test it, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -18,8 +18,9 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 31 engine crates. |
 | `crossdb/testing/` | The 6 test crates. |
-| `crossdb/tools/` | CI tools that never ship: `crossdb-policy` and `crossdb-testreport`. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4) and `crossdb-format-demo` (DB 10). |
+| `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
+| `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10) and `crossdb-unicode-demo` (DB 24a). |
 
 ## Layers
 
@@ -34,7 +35,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
-| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
+| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access` | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
@@ -43,8 +44,8 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2), `crossdb-golden` (built, DB 10) | DB 5, DB 6, DB 8, DB 12, DB 9 |
-| – | tool | `crossdb-policy`, `crossdb-testreport` | built (DB 1) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo` | built (DB 1 to DB 4, DB 10) |
+| – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo` | built (DB 1 to DB 4, DB 10, DB 24a) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -248,13 +249,30 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 The pull request template (`.github/pull_request_template.md`) holds the format-change checklist. The wire protocol's version rules are on [CrossDB Wire Protocol](CrossDB-Wire-Protocol); the protocol itself is planned (DB 51).
 
+## Unicode (DB 24a)
+
+`crossdb/crates/crossdb-unicode` handles text the way the Unicode standards define it. DB 24a (JAM-947) built the parts that need no spike; normalization, collation elements, sort keys and the final table layout follow in DB 24 (JAM-751) after spikes JAM-942 to JAM-944 (rule 18). The code is walked through in the [Code Guide](CrossDB-Code-Guide#db-24a-unicode-data-case-segmentation-and-collation-names).
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Pinned data | `crossdb/data/unicode/18.0.0/`, `crossdb/data/cldr/49/` | The UCD, UCA and CLDR files the code is generated from and tested against, each with its SHA-256 in `crossdb/data/README.md` | the checksums |
+| Table generator | `crossdb/tools/crossdb-ucdgen` | Parses the pinned files and writes `crates/crossdb-unicode/src/generated/`: property range tables, case tables, the shipped CLDR tailorings, and the CLDR locale data that collation names are resolved with (valid regions, region aliases, likely regions, parent locales, `-u-` types and value aliases). `generate` writes the files; `check` regenerates them in memory and fails if a committed file differs. It stops on anything it does not understand: a UCD that is not final, an unknown casing context, a tailoring rule it cannot parse | parser unit tests; every shipped tailoring parsed |
+| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim: the layout is decided by spike JAM-942 | unit tests |
+| Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
+| Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
+| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations) | unit tests per rule and rejection |
+| Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
+
+Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+
 ## CI
 
 ```
 ci.yml
   CrossDB  (uses crossdb.yml, a reusable workflow)
-    CrossDB (ubuntu-latest)     ┐  each: install pinned toolchain -> policy gates (rustc only) -> format gate
-    CrossDB (ubuntu-24.04-arm)  │        -> build --locked --all-features -> clippy (with and without
+    CrossDB (ubuntu-latest)     ┐  each: fetch crossdb/data LFS files (cached) -> install pinned toolchain
+    CrossDB (ubuntu-24.04-arm)  │        -> policy gates (rustc only) -> format gate -> build --locked
+                                │        --all-features -> Unicode tables match the pinned data -> clippy (with and without
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> SIMD differential tests
                                             (10^8 inputs) -> primitives demo -> demo against the share
@@ -279,6 +297,7 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
 - **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.
 - **Format gate (DB 10).** After the policy gates, each leg runs the rustc-built `crossdb-policy formats --github crossdb/`. On a pull request it first fetches the base commit (depth 1) and deepens the head by the PR's commit count, then passes `--base <base sha>`, so it compares with the base and reads the branch's commit trailers. Checkout stays at depth 1. On a push it runs the static checks only; the pull request is the merge gate.
+- **Unicode data and tables (DB 24a).** Before anything else, each leg lists the Git LFS objects under `crossdb/data/`, restores them from the Actions cache (keyed by a SHA-256 of their object IDs), runs `git lfs pull --include="crossdb/data/**"` and fails if any file is still a pointer. Only that folder's LFS files are fetched; proof media are not. After the build, `cargo run -p crossdb-ucdgen -- check` fails if the committed tables differ from what the pinned data generates. The conformance tests run in the normal test step.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)

@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-unicode"
-description = "CrossDB platform: Unicode, normalization and collations (planned: DB 24)."
+description = "CrossDB platform: Unicode, normalization and collations (DB 24)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[dependencies]
+# XXH3-128 for collation version hashes. Same layer.
+crossdb-prims = { path = "../crossdb-prims" }
