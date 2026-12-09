@@ -8,6 +8,10 @@ crossdb/**/golden/** binary
 # never converted (`binary` already unset `text`).
 crossdb/testing/crossdb-crossql-corpus/golden/** diff
 
+# ARCH golden files (rule 14; ARCH 1, JAM-668), the same: exact bytes. The descriptor set has an LF and a CRLF copy
+# of one file on purpose.
+arch/**/golden/** binary
+
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
 crossdb/**/testdata/** text eol=lf

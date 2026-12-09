@@ -5,7 +5,7 @@ _Last updated: 2026-12-09, during JAM-894 (DB 167)._
 ## Prerequisites
 
 - .NET SDK 10.0.100 or later in the 10.0 band. `global.json` pins it with `rollForward: latestFeature`.
-- For CrossDB (`crossdb/`): [rustup](https://rustup.rs/). `crossdb/rust-toolchain.toml` pins Rust 1.100.1 with clippy and rustfmt, and rustup installs it the first time a cargo command runs in `crossdb/`. On Windows, Rust's MSVC target needs the Visual Studio C++ build tools. For the nightly Miri run, also `rustup toolchain install nightly-2026-12-06 --profile minimal -c miri -c rust-src`.
+- For CrossDB (`crossdb/`) and ARCH (`arch/`): [rustup](https://rustup.rs/). `crossdb/rust-toolchain.toml` and `arch/rust-toolchain.toml` pin Rust 1.100.1 with clippy and rustfmt, and rustup installs it the first time a cargo command runs in either folder. On Windows, Rust's MSVC target needs the Visual Studio C++ build tools. For the nightly Miri run, also `rustup toolchain install nightly-2026-12-06 --profile minimal -c miri -c rust-src`.
 - Git, with Git LFS. The CrossDB tests and `crossdb-ucdgen` read the pinned Unicode and CLDR files in `crossdb/data/`, and the large ones are LFS files: run `git lfs install` once, then `git lfs pull --include="crossdb/data/**"`. The proof-of-done media in `docs/proof/media/` are LFS files too, but the build and tests never read them.
 
 On Windows:
@@ -23,7 +23,7 @@ dotnet build
 dotnet test
 ```
 
-Expected: build succeeds with 0 warnings and 0 errors, and all 918 tests pass: 29 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 637 messaging tests (`Crossdock.Messaging.Tests`), 44 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 45 post-merge tool tests (`Crossdock.PostMerge.Tests`) and 72 terminal recorder tests (`Crossdock.TermRecord.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The dead-letter tests (MSG 5) add two more, three runs each: a member process is killed as it gives a poisoned message up (between the dead-letter append and the source ack), and as it acks a redriven letter; after a restart there is exactly one letter, no message lost or duplicated, and the parked key's messages processed once, in order. The replay tests (MSG 6) add six more: a child process runs a rewind or a promotion and is killed at each of its steps (before the switch, after it, after the audit or database step); the restarted broker finds it finished, audit included, or never started, with no message lost or processed twice. The scheduling tests (MSG 7) add five more: a child process releases a scheduled message to a topic or a queue and is killed after the intent or after the publish, or cancels one and is killed after the cancel record; the restarted broker delivers the released message exactly once (found by its release marker when it was published) and never the cancelled one, and the audit matches. The request/reply tests (MSG 8) add three more: a child process is killed right after it logs a cancel, right after its inbox is created (inside its first send), and right after a responder appends a reply (before the ack). The restarted broker still skips the cancelled request and writes its CANCELLED row (by the caller) from the cancel log; it keeps the inbox nobody came back for one session timeout and then deletes it; and it keeps the reply that survived the kill, delivers the unacked request again, and records both replies as INBOX_EXPIRED when the inbox expires. The outbox tests (MSG 9) add two more: a child process commits an order and is killed (the whole process tree) when its dispatcher reaches the publish, or after the broker has the event and before its outbox row is deleted; a host restarted on the same files has the event handled once (`OutboxKillTests`). The request/reply tests run on a fake clock too: a request with a 2-minute timeout (one tick is one minute) still waits at 1 ms before tick 2 and gets a typed TimedOut at exactly tick 2, and a reply sent at tick 3 is recorded as late with its responder. A reply delivered before a restart is not read again after it (the inbox's read position is in `__consumer_offsets`), and a failed audit batch is retried after 100 ms, doubling up to 30 s on the fake clock, and written once. The scheduled-delivery, TTL and priority tests run on a fake clock where one tick is one minute: a message scheduled for tick 100 is delivered at tick 100 and not before, also after a restart at tick 50. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) and the retry and dead-letter tests (backoff, parks, redrive, release and discard, splits while parked), and the rewind, start-position, shadow and promotion tests run on a fake clock. The messaging tests take about 100 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
+Expected: build succeeds with 0 warnings and 0 errors, and all 993 tests pass: 26 app and global-rule tests (`Crossdock.Tests`), 91 PIM tests (`Crossdock.Pim.Tests`), 637 messaging tests (`Crossdock.Messaging.Tests`), 44 messaging demo tests (`Crossdock.Messaging.Demo.Tests`), 60 post-merge tool tests (`Crossdock.PostMerge.Tests`), 83 terminal recorder tests (`Crossdock.TermRecord.Tests`) and 52 benchmark result format tests (`Crossdock.BenchFormat.Tests`). The messaging tests include the crash test, which appends 1,000,000 records from a child process and kills it six times, and the topic tests: 100,000 messages over 1,000 keys and 8 partitions read back in order per key, and a live split from 8 to 16 partitions and a merge back to 8 while a producer and a consumer run. The exchange tests (MSG 3) include a second crash test: a child process publishes 8,000 messages to a fanout exchange bound to 8 queues and is killed six times at random points, and every queue must end up with every message exactly once, in order. The consumer group tests (MSG 4) include a third: a child process joins a group, leases 600 messages, acks two in three and is killed mid-batch, and the restarted broker must redeliver exactly the unacked ones and no acked one. The dead-letter tests (MSG 5) add two more, three runs each: a member process is killed as it gives a poisoned message up (between the dead-letter append and the source ack), and as it acks a redriven letter; after a restart there is exactly one letter, no message lost or duplicated, and the parked key's messages processed once, in order. The replay tests (MSG 6) add six more: a child process runs a rewind or a promotion and is killed at each of its steps (before the switch, after it, after the audit or database step); the restarted broker finds it finished, audit included, or never started, with no message lost or processed twice. The scheduling tests (MSG 7) add five more: a child process releases a scheduled message to a topic or a queue and is killed after the intent or after the publish, or cancels one and is killed after the cancel record; the restarted broker delivers the released message exactly once (found by its release marker when it was published) and never the cancelled one, and the audit matches. The request/reply tests (MSG 8) add three more: a child process is killed right after it logs a cancel, right after its inbox is created (inside its first send), and right after a responder appends a reply (before the ack). The restarted broker still skips the cancelled request and writes its CANCELLED row (by the caller) from the cancel log; it keeps the inbox nobody came back for one session timeout and then deletes it; and it keeps the reply that survived the kill, delivers the unacked request again, and records both replies as INBOX_EXPIRED when the inbox expires. The outbox tests (MSG 9) add two more: a child process commits an order and is killed (the whole process tree) when its dispatcher reaches the publish, or after the broker has the event and before its outbox row is deleted; a host restarted on the same files has the event handled once (`OutboxKillTests`). The request/reply tests run on a fake clock too: a request with a 2-minute timeout (one tick is one minute) still waits at 1 ms before tick 2 and gets a typed TimedOut at exactly tick 2, and a reply sent at tick 3 is recorded as late with its responder. A reply delivered before a restart is not read again after it (the inbox's read position is in `__consumer_offsets`), and a failed audit batch is retried after 100 ms, doubling up to 30 s on the fake clock, and written once. The scheduled-delivery, TTL and priority tests run on a fake clock where one tick is one minute: a message scheduled for tick 100 is delivered at tick 100 and not before, also after a restart at tick 50. The auto-scaler, retention-hold and most consumer group tests (one slow key among 999 fast ones, session and visibility timeouts, nacks, rebalances, lag) and the retry and dead-letter tests (backoff, parks, redrive, release and discard, splits while parked), and the rewind, start-position, shadow and promotion tests run on a fake clock. The messaging tests take about 100 seconds; the other projects under 10 seconds each. Warnings fail the build (`Directory.Build.props`).
 
 Run the same steps CI runs, including the test summary and coverage:
 
@@ -51,6 +51,9 @@ cargo run -p crossdb-gates-demo                                    # the DB 1 de
 cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
+cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
+cargo run --release -p crossdb-bench -- clocks                     # DB 9: what each clock costs to read on this machine
+cargo run --release -p crossdb-bench-demo                          # the DB 9 demo (see below)
 cargo run --release -p crossdb-prims-demo                          # the DB 4 demo (see below)
 cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
 cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
@@ -88,7 +91,7 @@ CI creates the storage on the runner itself: on Linux it installs `nfs-kernel-se
 
 It exits 0 only if every part behaved as expected. It needs the fault-injection feature, which the demo crate turns on itself.
 
-### The runtime demo and the random-read gate
+### The runtime demo and the random-read benchmark
 
 `cargo run --release -p crossdb-runtime-demo [-- --work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]` runs four parts, in `runtime-demo/` under the current directory by default:
 
@@ -115,6 +118,34 @@ The policy is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Forma
 - `cargo run --release -p crossdb-format-demo` runs three parts and exits 1 if one does not behave as expected: the registry and corpus with the per-version counters; a deliberately broken `seq-pack/1` decoder, caught with its file, offset and field; and an edit to a committed golden file, rejected by the gate. The edit is made in a temporary `git worktree` in the system temp folder, which is removed afterwards. The demo needs `git` on the `PATH`.
 
 The pull request template (`.github/pull_request_template.md`) has the format-change checklist.
+
+### Benchmarks and the regression gate (DB 9)
+
+How the harness works is on [CrossDB Architecture](CrossDB-Architecture#the-benchmark-harness-and-regression-gate-db-9); the result files are specified on [CrossDB Bench Result Format](CrossDB-Bench-Result-Format). From `crossdb/`:
+
+- `cargo run --release -p crossdb-bench -- run` runs every suite (`harness`, `prims`, `format`, `randread`); `--suite <name>` picks one, and can be repeated. It prints one line per benchmark and the rule 8 `metric=bench.result` lines. The harness flags are `--cpu 0`, `--quick` (31 shorter rounds), `--rounds N`, `--seed N`, `--plant <suite/name>=<percent>` (a planted slowdown, repeatable), `--busy-limit 0.10` and `--threshold 0.05`.
+- `--results <dir>` judges the run against the earlier runs of this machine's class in `<dir>/<class>/` and stores the run file there; it prints a `bench.verdict` line per benchmark and exits 1 on a regression. `--commit <sha> --date <text>` name the run as the nightly does; without them it is `local-<unix seconds>`. A checkout of the `bench-results` branch (`git worktree add <dir> bench-results`) is the nightly's tree.
+- `--fio <path>` adds the paired fio gate to the `randread` suite (9 pairs, about 10.5 minutes); it exits 1 when the gate fails. fio must be installed (see the runtime demo above), and the 1 GiB file goes in the system temp folder, which must support direct I/O.
+- A benchmark run needs a quiet machine: one that is more than 10% busy before or after the run makes it noisy, and a noisy run is stored but not judged.
+- `cargo run --release -p crossdb-bench-demo [-- --results <dir>] [--quick]` runs four parts and exits 1 if the planted slowdown is not flagged: the machine's fingerprint, class and clock costs; the `format` suite run twice, with each benchmark's two medians and how many agree within 2%; two more runs to make a baseline, then a run with 10% planted in `format/check + match [hw, 4KiB]`, judged against it; and the command that charts the result. It takes about 3 minutes; the results tree is in the system temp folder unless `--results` is given.
+
+From the repository root, `tools/Crossdock.TermRecord` draws the charts, as SVG and PNG:
+
+```
+dotnet run --project tools/Crossdock.TermRecord -- chart history --results <tree> --class <class> --bench "<suite/name>" --out <path> [--last 30]
+dotnet run --project tools/Crossdock.TermRecord -- chart bars --run <run file> [--suite <name>] --out <path>
+```
+
+`history` shows one benchmark on one class across its stored runs (the last 30): each run's median with its 99% interval, the pass zone (the newest baseline median plus or minus its threshold), points coloured by verdict, flagged runs ringed and accepted runs marked "A". `bars` shows every benchmark of one run against the median of the hardware limit that bounds it.
+
+The nightly (`.github/workflows/crossdb-bench.yml`) needs the `LINEAR_API_KEY` secret (see [Repository automation](#repository-automation)) for its `store` job, and, to add the self-hosted runner, the repository variable `CROSSDB_BENCH_SELF_HOSTED` set to `true` with a runner labelled `self-hosted`, `linux`, `crossdb-bench`. Its `store` job runs `tools/Crossdock.PostMerge`:
+
+```
+dotnet run --project tools/Crossdock.PostMerge -- bench-decisions --results <tree>             # closed tickets -> accepts.txt
+dotnet run --project tools/Crossdock.PostMerge -- bench-triage --results <tree> --new <dir>    # flagged runs -> Linear tickets
+```
+
+Both need `LINEAR_API_KEY` and `REPO_URL` in the environment. To accept a regression, close its ticket ("DB perf: regression in <benchmark> on <class>", under JAM-725) as Done with the label "Accepted regression"; close it as Canceled if it is not a regression, or as plain Done once fixed in code. The next nightly writes the accept records.
 
 ### Unicode: data, tables and the demo (DB 24a)
 
@@ -156,6 +187,28 @@ bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|va
 
 `run.sh` builds the rivals once (`build.sh`, each with `-O3 -march=native`, its strongest build), builds the harness and CrossDB for the baseline x86-64 CPU, as CrossDB ships (its kernels pick their tier at run time), checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `CROSSDB_RIVALS_NATIVE=1 bash benchmarks/crossdb-rivals/run.sh` builds the harness with `-C target-cpu=native` instead, in its own target directory; the varint-simd crate only uses SIMD when its target features are enabled at compile time, so its rows count only in that build. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
 
+## ARCH
+
+ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1). From `arch/`, the checks CI runs:
+
+```
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root ../arch
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo run -p arch-fitness -- check --root ..
+cargo run -p arch-fitness -- pages --root .. --check
+```
+
+- `arch-fitness check --root <repo> [--github]` checks every `service.cxd` against the real `.csproj` and Cargo references. It prints one line per finding, `file:line:column: code: message`, and exits 0 when there is none, 1 when there are findings and 2 on a usage or I/O error. `--github` also prints GitHub error annotations.
+- `arch-fitness pages --root <repo>` rewrites `docs/wiki/Context-Map.md` and `docs/wiki/Services.md` from the descriptors. With `--check` it writes nothing and exits 1 if either is out of date. After changing a descriptor, run it without `--check` and commit both pages.
+- **Adding a project under `src/`:** add a `service.cxd` next to its `.csproj` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)), then run both commands.
+- **The demo:** `cargo run -q --release -p arch-fitness-demo -- [all|green|undeclared|removed|cycle|tier|map]` runs `arch-fitness` on the repository, then on temporary copies of its project files and descriptors with one break each (an undeclared dependency, a declared one removed, a cycle, a tier-1-to-tier-3 sync call), then prints the Context Map of a copy with two example relationships. It exits 0 when every step behaves as shown; the repository is never changed.
+- **Fuzzing:** `cargo test -p arch-fuzz` runs each target (`service-descriptor`, `msbuild-references`) on 20,000 seeded inputs. `ARCH_FUZZ_ITERS=<n>` and `ARCH_FUZZ_SEED=<n>` change the count and the first seed.
+- **The benchmark:** `cargo run --release -p arch-bench` times a full `arch-fitness check` on the repository and on synthetic repositories of 10, 100 and 1,000 modules (5 warm-up runs, 30 measured; median and 99% confidence interval of the median), against reading the same files with `std::fs::read`, and against listing the same folders and then reading them. It is run by hand, not in CI.
+
 ## Continuous integration
 
 [![CI](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml)
@@ -171,7 +224,11 @@ bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|va
 
 The same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the CrossDB job, runs unless the run is cancelled, and its last step, **CrossDB result**, fails it if CrossDB did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
 
-`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change it or `crossdb/tools/crossdb-policy`. It is not a required check.
+The workflow also calls `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. **Build and test** needs the ARCH job too, and its **ARCH result** step fails it if ARCH did not succeed. `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC, with a first seed from the date; it is not a required check.
+
+`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change the workflow file. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
+
+`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). A push that changes it, the harness, the demo or TermRecord runs only its demo job, which records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact; it stores nothing. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
 
 **Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
 
@@ -629,6 +686,15 @@ The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, a
 ```
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-947/unicode-demo --title "Crossdock DB 24a: Unicode 18 case rules, segmentation and collation names" --cols 215 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-unicode-demo --locked"
 ```
+
+The JAM-668 (ARCH 1) media were made the same way, from Git Bash on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`. `demo` is the whole demo; the five short recordings are one step each, for the LinkedIn carousel:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-668/demo --title "Crossdock ARCH 1: arch-fitness" --cols 150 --rows 64 --cwd arch --command "cargo run -q --release -p arch-fitness-demo -- all"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-668/<step> --title "Crossdock ARCH 1: arch-fitness (<step>)" --cols 150 --rows 10 --cwd arch --command "cargo run -q --release -p arch-fitness-demo -- <step>"
+```
+
+with `<step>` each of `green`, `undeclared`, `removed`, `cycle` and `tier`.
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.
 

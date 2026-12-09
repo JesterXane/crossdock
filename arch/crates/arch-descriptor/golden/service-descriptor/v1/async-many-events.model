@@ -1,0 +1,9 @@
+format 1
+kind service
+name orders @3:7
+owner crossdock-core
+context "Orders"
+tier 1
+publish event OrderPlaced v1
+consume from partners @10:11 pattern ohs async event PartnerAdded v1 @13:13 event PartnerChanged v2 @13:30 event PartnerRemoved v1 @13:49
+slo availability 100% (1000000 per million)

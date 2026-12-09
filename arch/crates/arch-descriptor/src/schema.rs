@@ -1,0 +1,480 @@
+//! The format-1 schema (wiki: ARCH-Service-Descriptor-Format, "Schema, format 1"), over `decl-lex`'s tree.
+
+use arch_chassis::{
+    Consumed, Fallback, Kind, Mode, Pattern, Protocol, Published, Ref, Role, Service,
+    ServiceDescriptor, Slo, Store, StoreKind, SyncCall, Versioned,
+};
+use decl_lex::{Error, Field, Node, Pos, Text};
+
+use crate::code;
+use crate::values;
+
+type R<T> = Result<T, Error>;
+
+const SERVICE_KEYS: [&str; 11] = [
+    "format",
+    "kind",
+    "name",
+    "context",
+    "owner",
+    "tier",
+    "libraries",
+    "stores",
+    "publishes",
+    "consumes",
+    "slo",
+];
+const LIBRARY_KEYS: [&str; 5] = ["format", "kind", "name", "owner", "libraries"];
+const HOST_KEYS: [&str; 6] = ["format", "kind", "name", "owner", "libraries", "services"];
+const SYNC_KEYS: [&str; 9] = [
+    "from",
+    "mode",
+    "pattern",
+    "api",
+    "reason",
+    "deadline",
+    "policy",
+    "fallback",
+    "no-fallback",
+];
+const ASYNC_KEYS: [&str; 4] = ["from", "mode", "pattern", "events"];
+const SLO_KEYS: [&str; 2] = ["availability", "latency"];
+
+/// A mapping being checked: its fields, where it starts (for a missing key) and what to call it in messages.
+struct Block<'n, 'a> {
+    fields: &'n [Field<'a>],
+    pos: Pos,
+    place: &'static str,
+}
+
+impl<'n, 'a> Block<'n, 'a> {
+    fn of(node: &'n Node<'a>, pos: Pos, place: &'static str, what: &str) -> R<Block<'n, 'a>> {
+        match node {
+            Node::Map(fields) => Ok(Block { fields, pos, place }),
+            other => Err(Error::new(
+                code::BAD_VALUE,
+                pos,
+                format!(
+                    "{what} must be a block of 'key: value' entries, not a {}",
+                    other.kind()
+                ),
+            )),
+        }
+    }
+
+    fn only(&self, allowed: &[&str]) -> R<()> {
+        for f in self.fields {
+            if !allowed.contains(&f.key) {
+                return Err(Error::new(
+                    code::UNKNOWN_KEY,
+                    f.pos,
+                    format!(
+                        "'{}' is not allowed in {}. Allowed: {}.",
+                        f.key,
+                        self.place,
+                        allowed.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Option<&'n Field<'a>> {
+        self.fields.iter().find(|f| f.key == key)
+    }
+
+    fn required(&self, key: &str) -> R<&'n Field<'a>> {
+        self.get(key).ok_or_else(|| {
+            Error::new(
+                code::MISSING_KEY,
+                self.pos,
+                format!("'{key}' is required in {}", self.place),
+            )
+        })
+    }
+}
+
+fn text<'n, 'a>(f: &'n Field<'a>) -> R<&'n Text<'a>> {
+    f.value.as_text().ok_or_else(|| {
+        Error::new(
+            code::BAD_VALUE,
+            f.pos,
+            format!(
+                "'{}' takes a value on its own line, not a {}",
+                f.key,
+                f.value.kind()
+            ),
+        )
+    })
+}
+
+/// A typed value: `parse` must accept the field's text, which is described as `expected` otherwise.
+fn typed<T>(f: &Field<'_>, expected: &str, parse: impl Fn(&Text<'_>) -> Option<T>) -> R<T> {
+    let t = text(f)?;
+    parse(t).ok_or_else(|| bad(t, f.key, expected))
+}
+
+fn bad(t: &Text<'_>, key: &str, expected: &str) -> Error {
+    let shown = if t.quoted {
+        format!("\"{}\"", t.value)
+    } else {
+        t.value.to_string()
+    };
+    Error::new(
+        code::BAD_VALUE,
+        t.pos,
+        format!("'{key}: {shown}' is not valid: expected {expected}"),
+    )
+}
+
+/// Free text: unquoted or quoted, not empty.
+fn words(f: &Field<'_>) -> R<String> {
+    typed(f, "text", |t| {
+        (!t.value.is_empty()).then(|| t.value.to_string())
+    })
+}
+
+fn word(f: &Field<'_>, what: &str) -> R<String> {
+    typed(f, what, values::word)
+}
+
+fn list<'n, 'a>(f: &'n Field<'a>) -> R<&'n [decl_lex::Item<'a>]> {
+    f.value.as_list().ok_or_else(|| {
+        Error::new(
+            code::BAD_VALUE,
+            f.pos,
+            format!(
+                "'{}' takes a list of '- ' items, not a {}",
+                f.key,
+                f.value.kind()
+            ),
+        )
+    })
+}
+
+/// A list of words, each kept with its position.
+fn word_list(f: &Field<'_>, what: &str) -> R<Vec<Ref>> {
+    list(f)?
+        .iter()
+        .map(|item| match &item.value {
+            Node::Text(t) => values::word(t)
+                .map(|w| Ref::new(w, t.pos))
+                .ok_or_else(|| bad(t, f.key, what)),
+            other => Err(Error::new(
+                code::BAD_VALUE,
+                item.pos,
+                format!(
+                    "each '{}' item is a single {what}, not a {}",
+                    f.key,
+                    other.kind()
+                ),
+            )),
+        })
+        .collect()
+}
+
+pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
+    let start = Pos::new(1, 1);
+    let root = Block::of(root, start, "a descriptor", "a descriptor")?;
+    let Some(first) = root.fields.first() else {
+        return Err(Error::new(
+            code::MISSING_KEY,
+            start,
+            "the file has no entries; it must start with 'format: 1'",
+        ));
+    };
+    if first.key != "format" {
+        return Err(Error::new(
+            code::MISSING_KEY,
+            first.pos,
+            "the first entry must be 'format: 1'",
+        ));
+    }
+    let format = typed(first, "a format number", |t| {
+        values::plain(t).and_then(|s| {
+            let ok = !s.is_empty()
+                && s.len() <= 9
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && !(s.len() > 1 && s.starts_with('0'));
+            ok.then(|| s.parse::<u32>().ok()).flatten()
+        })
+    })?;
+    if !arch_chassis::FORMAT_VERSIONS.contains(&format) {
+        return Err(Error::new(
+            code::FORMAT_VERSION,
+            text(first)?.pos,
+            format!("format {format} is not supported by this reader (it reads format 1)"),
+        ));
+    }
+
+    let kind_field = root.required("kind")?;
+    let kind = typed(kind_field, "service, library or host", |t| {
+        let v = values::plain(t)?;
+        Kind::ALL.into_iter().find(|k| k.as_str() == v)
+    })?;
+    root.only(match kind {
+        Kind::Service => &SERVICE_KEYS,
+        Kind::Library => &LIBRARY_KEYS,
+        Kind::Host => &HOST_KEYS,
+    })?;
+
+    let name_field = root.required("name")?;
+    let name = Ref::new(
+        word(
+            name_field,
+            "a name (a letter, then letters, digits, '_' and '-')",
+        )?,
+        text(name_field)?.pos,
+    );
+    let owner = word(
+        root.required("owner")?,
+        "an owner name (a letter, then letters, digits, '_' and '-')",
+    )?;
+    let libraries = match root.get("libraries") {
+        Some(f) => word_list(f, "a library name")?,
+        None => Vec::new(),
+    };
+    let role = match kind {
+        Kind::Library => Role::Library,
+        Kind::Host => Role::Host {
+            services: word_list(root.required("services")?, "a service name")?,
+        },
+        Kind::Service => Role::Service(service(&root)?),
+    };
+    Ok(ServiceDescriptor {
+        format,
+        name,
+        owner,
+        libraries,
+        role,
+    })
+}
+
+fn service(root: &Block<'_, '_>) -> R<Service> {
+    let context = words(root.required("context")?)?;
+    let tier = typed(root.required("tier")?, "1, 2 or 3", values::tier)?;
+    let stores = match root.get("stores") {
+        Some(f) => list(f)?
+            .iter()
+            .map(|item| {
+                let field = single(item, f.key, &StoreKind::ALL.map(StoreKind::as_str))?;
+                let kind = StoreKind::ALL
+                    .into_iter()
+                    .find(|k| k.as_str() == field.key)
+                    .expect("single() returns only allowed keys");
+                Ok(Store {
+                    kind,
+                    name: word(field, "a store name")?,
+                })
+            })
+            .collect::<R<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let publishes = match root.get("publishes") {
+        Some(f) => list(f)?
+            .iter()
+            .map(|item| {
+                let field = single(item, f.key, &["event", "api"])?;
+                if field.key == "event" {
+                    Ok(Published::Event(typed(
+                        field,
+                        "a versioned name, such as 'ItemCreated v1'",
+                        |t| values::plain(t).and_then(values::versioned),
+                    )?))
+                } else {
+                    typed(
+                        field,
+                        "a versioned name and a protocol, such as 'PimHttp v1 http'",
+                        |t| {
+                            let s = values::plain(t)?;
+                            let (contract, protocol) = s.rsplit_once(' ')?;
+                            let protocol = match protocol {
+                                "http" => Protocol::Http,
+                                _ => return None,
+                            };
+                            Some(Published::Api {
+                                contract: values::versioned(contract)?,
+                                protocol,
+                            })
+                        },
+                    )
+                }
+            })
+            .collect::<R<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let consumes = match root.get("consumes") {
+        Some(f) => list(f)?.iter().map(consumed).collect::<R<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let slo = match root.get("slo") {
+        Some(f) => Some(slo(f)?),
+        None => None,
+    };
+    Ok(Service {
+        context,
+        tier,
+        stores,
+        publishes,
+        consumes,
+        slo,
+    })
+}
+
+/// A list item that must be a block of exactly one entry whose key is one of `allowed`.
+fn single<'n, 'a>(item: &'n decl_lex::Item<'a>, list: &str, allowed: &[&str]) -> R<&'n Field<'a>> {
+    let fields = match &item.value {
+        Node::Map(fields) => fields,
+        other => {
+            return Err(Error::new(
+                code::BAD_VALUE,
+                item.pos,
+                format!(
+                    "each '{list}' item is '- <kind>: <value>' with a kind of {}, not a {}",
+                    allowed.join(", "),
+                    other.kind()
+                ),
+            ));
+        }
+    };
+    let first = &fields[0];
+    if !allowed.contains(&first.key) {
+        return Err(Error::new(
+            code::UNKNOWN_KEY,
+            first.pos,
+            format!(
+                "'{}' is not allowed in a '{list}' item. Allowed: {}.",
+                first.key,
+                allowed.join(", ")
+            ),
+        ));
+    }
+    if let Some(extra) = fields.get(1) {
+        return Err(Error::new(
+            code::UNKNOWN_KEY,
+            extra.pos,
+            format!(
+                "a '{list}' item has exactly one entry; '{}' is a second one",
+                extra.key
+            ),
+        ));
+    }
+    Ok(first)
+}
+
+fn consumed(item: &decl_lex::Item<'_>) -> R<Consumed> {
+    let b = Block::of(
+        &item.value,
+        item.pos,
+        "a consumes item",
+        "each 'consumes' item",
+    )?;
+    if b.fields[0].key != "from" {
+        return Err(Error::new(
+            code::MISSING_KEY,
+            b.fields[0].pos,
+            "a consumes item starts with '- from: <service name>'",
+        ));
+    }
+    let from_field = &b.fields[0];
+    let from = Ref::new(word(from_field, "a service name")?, text(from_field)?.pos);
+    let is_sync = typed(
+        b.required("mode")?,
+        "sync or async",
+        |t| match values::plain(t)? {
+            "sync" => Some(true),
+            "async" => Some(false),
+            _ => None,
+        },
+    )?;
+    b.only(if is_sync { &SYNC_KEYS } else { &ASYNC_KEYS })?;
+    let pattern = typed(
+        b.required("pattern")?,
+        "acl, ohs, conformist, partnership or published-language",
+        |t| {
+            let v = values::plain(t)?;
+            Pattern::ALL.into_iter().find(|p| p.as_str() == v)
+        },
+    )?;
+    let mode = if is_sync {
+        let api_field = b.required("api")?;
+        let api = typed(
+            api_field,
+            "a versioned name, such as 'PartnerLookup v1'",
+            |t| values::plain(t).and_then(values::versioned),
+        )?;
+        let fallback = match (b.get("fallback"), b.get("no-fallback")) {
+            (Some(f), None) => Fallback::Fallback(words(f)?),
+            (None, Some(f)) => Fallback::NoFallback(words(f)?),
+            (Some(a), Some(b2)) => {
+                return Err(Error::new(
+                    code::BAD_VALUE,
+                    a.pos.max(b2.pos),
+                    "give either 'fallback' or 'no-fallback', not both",
+                ));
+            }
+            (None, None) => {
+                return Err(Error::new(
+                    code::MISSING_KEY,
+                    b.pos,
+                    "a sync consumes item needs 'fallback' (what happens when the call fails) or 'no-fallback' (why there is none); rule 10",
+                ));
+            }
+        };
+        Mode::Sync(SyncCall {
+            api,
+            api_pos: text(api_field)?.pos,
+            reason: words(b.required("reason")?)?,
+            deadline: typed(
+                b.required("deadline")?,
+                "a duration from 1ms to 3600s, such as 200ms",
+                |t| values::plain(t).and_then(values::duration),
+            )?,
+            policy: word(b.required("policy")?, "a policy name")?,
+            fallback,
+        })
+    } else {
+        let f = b.required("events")?;
+        let t = text(f)?;
+        let s =
+            values::plain(t).ok_or_else(|| bad(t, f.key, "versioned names separated by ', '"))?;
+        let mut events: Vec<(Versioned, Pos)> = Vec::new();
+        let mut offset = 0u32;
+        for part in s.split(", ") {
+            let pos = Pos::new(t.pos.line, t.pos.column + offset);
+            offset += u32::try_from(part.len() + 2).unwrap_or(u32::MAX);
+            let v = values::versioned(part).ok_or_else(|| {
+                bad(t, f.key, "versioned names separated by ', ', such as 'OrderPlaced v1, OrderCancelled v1'")
+            })?;
+            events.push((v, pos));
+        }
+        Mode::Async { events }
+    };
+    Ok(Consumed {
+        from,
+        pattern,
+        mode,
+    })
+}
+
+fn slo(f: &Field<'_>) -> R<Slo> {
+    let b = Block::of(&f.value, f.pos, "the slo block", "'slo'")?;
+    b.only(&SLO_KEYS)?;
+    Ok(Slo {
+        availability: match b.get("availability") {
+            Some(a) => Some(typed(a, "a percentage up to 100%, such as 99.9%", |t| {
+                values::plain(t).and_then(values::percent)
+            })?),
+            None => None,
+        },
+        latency: match b.get("latency") {
+            Some(l) => Some(typed(
+                l,
+                "a percentile (p50, p90, p95, p99 or p99.9) and a duration, such as 'p99 50ms'",
+                |t| values::plain(t).and_then(values::latency),
+            )?),
+            None => None,
+        },
+    })
+}

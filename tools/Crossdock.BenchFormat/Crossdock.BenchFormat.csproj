@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The C# reader of CrossDB's benchmark result formats, bench-result/1 and bench-accepts/1 (DB 9, JAM-736,
+       proof decisions 41 and 43), and the writer of the accepts ledger. It mirrors the Rust crate
+       crossdb/testing/crossdb-bench-format; the wiki page CrossDB-Bench-Result-Format is the specification.
+       Used by Crossdock.TermRecord (charts) and Crossdock.PostMerge (bench-triage). Not part of the app. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.BenchFormat.Tests" />
+  </ItemGroup>
+
+</Project>

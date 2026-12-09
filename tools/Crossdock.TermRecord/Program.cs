@@ -13,6 +13,12 @@ using Crossdock.TermRecord;
 //       Draws files as one still picture, in the order given: <path>.svg and <path>.png. --in is text (escape sequences
 //       allowed); --markdown is a benchmark report in GitHub Markdown (BenchmarkDotNet's *-report-github.md, or the
 //       append latency report), drawn with its tables aligned.
+//
+//   chart history --results <tree> --class <machine class> --bench <suite/name> --out <path> [--last 30]
+//   chart bars --run <run file> [--suite <name>] --out <path>
+//       CrossDB benchmark charts from the result format (DB 9, JAM-736): one benchmark's history on one machine class
+//       (a checkout of the bench-results branch), or one run's benchmarks against their hardware limits. Writes
+//       <path>.svg and <path>.png.
 return await Cli.RunAsync(args, Console.Out, Console.Error);
 
 namespace Crossdock.TermRecord
@@ -25,9 +31,11 @@ namespace Crossdock.TermRecord
     {
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
         {
+            if (args.Length > 0 && args[0] == "chart")
+                return await Charts.ChartCommand.RunAsync(args[1..], output, error);
             if (args.Length == 0 || args[0] is not ("record" or "render"))
             {
-                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...]");
+                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...] | chart (history|bars) ...");
                 return 2;
             }
 

@@ -1,0 +1,8 @@
+format: 1
+kind: service
+name: a
+context: A
+owner: o
+tier: 1
+slo:
+  availability: 100.01%

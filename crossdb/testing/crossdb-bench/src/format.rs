@@ -17,8 +17,8 @@
 //!
 //! The decoder is the same stub in every case (it reads the page type), so the cases differ only by the framing.
 //!
-//! **Statistics.** The cases run interleaved in rounds ([`crate::prims::run`]), so round `k` of every case ran in
-//! the same pass. For each check case, [`overhead`] takes the per-round differences `check_k - crc_k` and gives
+//! **Statistics.** The cases run interleaved in the harness's rounds (suite `format`, `crate::suites::format`),
+//! so round `k` of every case ran in the same pass. For each check case, [`overhead`] takes the per-round differences `check_k - crc_k` and gives
 //! their median and a distribution-free confidence interval for that median: with `n` differences sorted, the
 //! interval `[d_(j), d_(n+1-j)]` misses the median only if at least `n + 1 - j` of the `n` differences fall on
 //! one side of it, which has probability `2 * P(Binomial(n, 1/2) <= j - 1)` when the differences are independent
@@ -32,7 +32,7 @@ use crossdb_prims::format::{
     self, Checksum, Event, FormatError, FormatKey, PagePrefix, VersionTable,
 };
 
-use crate::prims::{Case, Sample};
+use crate::prims::Case;
 
 /// The page sizes of the format benchmark.
 pub const PAGE_SIZES: [(&str, usize); 5] = [
@@ -217,14 +217,9 @@ pub fn median_interval(diffs: &[f64], level: f64) -> (f64, f64, f64) {
     (d[j - 1], d[n - j], coverage)
 }
 
-/// The overhead of `case` over `baseline`, from their per-round samples.
-pub fn overhead(case: &Sample, baseline: &Sample) -> Overhead {
-    let diffs: Vec<f64> = case
-        .samples
-        .iter()
-        .zip(&baseline.samples)
-        .map(|(a, b)| a - b)
-        .collect();
+/// The overhead of `case` over `baseline`, from their per-round samples (round `k` of both from the same pass).
+pub fn overhead(case: &[f64], baseline: &[f64]) -> Overhead {
+    let diffs: Vec<f64> = case.iter().zip(baseline).map(|(a, b)| a - b).collect();
     let mut sorted = diffs.clone();
     sorted.sort_by(f64::total_cmp);
     let (low_ns, high_ns, coverage) = median_interval(&diffs, 0.99);
@@ -273,17 +268,7 @@ mod tests {
 
     #[test]
     fn overhead_is_within_noise_only_when_the_interval_holds_zero() {
-        let s = |v: Vec<f64>| Sample {
-            group: "g",
-            name: String::new(),
-            tier: "t",
-            size: "s",
-            elements: 1,
-            bytes: 1,
-            median_ns: 0.0,
-            min_ns: 0.0,
-            samples: v,
-        };
+        let s = |v: Vec<f64>| v;
         let base = s(vec![10.0; 31]);
         let same = s((0..31).map(|i| 10.0 + f64::from(i % 3) - 1.0).collect());
         assert!(overhead(&same, &base).within_noise());

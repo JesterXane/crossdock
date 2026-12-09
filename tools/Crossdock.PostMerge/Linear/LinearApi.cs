@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace Crossdock.PostMerge.Linear;
 
 /// <summary>ILinearApi over Linear's GraphQL endpoint, authenticated with a personal API key.</summary>
-public sealed class LinearApi(HttpClient http, string apiKey) : ILinearApi
+public sealed class LinearApi(HttpClient http, string apiKey) : ILinearApi, IBenchLinear
 {
     public static readonly Uri Endpoint = new("https://api.linear.app/graphql");
 
@@ -85,6 +85,103 @@ public sealed class LinearApi(HttpClient http, string apiKey) : ILinearApi
     public Task SetStateAsync(string issueId, string stateId, CancellationToken ct) =>
         MutateAsync("issueUpdate", "mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }",
             new JsonObject { ["id"] = issueId, ["input"] = new JsonObject { ["stateId"] = stateId } }, ct);
+
+    public async Task<LinearParent> GetParentAsync(string identifier, CancellationToken ct)
+    {
+        const string query = "query($id: String!) { issue(id: $id) { id identifier team { id } project { id } } }";
+        var issue = (await SendAsync(query, new JsonObject { ["id"] = identifier }, ct))["issue"]
+            ?? throw new InvalidOperationException($"Linear issue {identifier} not found.");
+        return new LinearParent(Str(issue, "id"), Str(issue, "identifier"), Str(issue["team"]!, "id"),
+            issue["project"] is JsonObject project ? Str(project, "id") : null);
+    }
+
+    public async Task<IReadOnlyList<LinearTicket>> ListChildrenAsync(string parentIdentifier, string titlePrefix, CancellationToken ct)
+    {
+        const string query = """
+            query($id: String!, $prefix: String!, $after: String) {
+              issue(id: $id) {
+                children(first: 250, after: $after, includeArchived: true, filter: { title: { startsWith: $prefix } }) {
+                  nodes {
+                    id identifier title url
+                    state { type }
+                    labels(first: 250) { nodes { name } }
+                    comments(first: 250) { nodes { body } pageInfo { hasNextPage } }
+                  }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+            """;
+        var tickets = new List<LinearTicket>();
+        string? after = null;
+        do
+        {
+            var children = (await SendAsync(query, new JsonObject { ["id"] = parentIdentifier, ["prefix"] = titlePrefix, ["after"] = after }, ct))
+                ["issue"]?["children"] ?? throw new InvalidOperationException($"Linear issue {parentIdentifier} not found.");
+            tickets.AddRange(Nodes(children).Select(Ticket));
+            after = children["pageInfo"]?["hasNextPage"]?.GetValue<bool>() == true ? Str(children["pageInfo"]!, "endCursor") : null;
+        }
+        while (after is not null);
+        return tickets;
+    }
+
+    public async Task<IReadOnlyList<string>> LabelIdsAsync(IReadOnlyList<string> names, CancellationToken ct)
+    {
+        const string query = "query($name: String!) { issueLabels(first: 2, filter: { name: { eq: $name } }) { nodes { id name } } }";
+        var ids = new List<string>();
+        foreach (var name in names)
+        {
+            var found = Nodes((await SendAsync(query, new JsonObject { ["name"] = name }, ct))["issueLabels"]).ToList();
+            if (found.Count != 1)
+                throw new InvalidOperationException($"Linear has {found.Count} labels named \"{name}\"; bench-triage needs exactly one.");
+            ids.Add(Str(found[0], "id"));
+        }
+        return ids;
+    }
+
+    public async Task<LinearTicket> CreateIssueAsync(
+        LinearParent parent, string title, string description, IReadOnlyList<string> labelIds, CancellationToken ct)
+    {
+        const string mutation = """
+            mutation($input: IssueCreateInput!) {
+              issueCreate(input: $input) {
+                success
+                issue { id identifier title url state { type } labels(first: 250) { nodes { name } } comments(first: 250) { nodes { body } pageInfo { hasNextPage } } }
+              }
+            }
+            """;
+        var input = new JsonObject
+        {
+            ["teamId"] = parent.TeamId,
+            ["parentId"] = parent.Id,
+            ["title"] = title,
+            ["description"] = description,
+            ["labelIds"] = new JsonArray(labelIds.Select(id => (JsonNode)JsonValue.Create(id)!).ToArray()),
+        };
+        if (parent.ProjectId is not null)
+            input["projectId"] = parent.ProjectId;
+        var payload = (await SendAsync(mutation, new JsonObject { ["input"] = input }, ct))["issueCreate"];
+        if (payload?["success"]?.GetValue<bool>() != true || payload["issue"] is not JsonObject issue)
+            throw new InvalidOperationException("Linear issueCreate did not succeed.");
+        return Ticket(issue);
+    }
+
+    public Task RelateAsync(string issueId, string relatedIssueId, CancellationToken ct) =>
+        MutateAsync("issueRelationCreate", "mutation($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success } }",
+            new JsonObject { ["input"] = new JsonObject { ["issueId"] = issueId, ["relatedIssueId"] = relatedIssueId, ["type"] = "related" } }, ct);
+
+    private static LinearTicket Ticket(JsonNode n)
+    {
+        // The markers are the ticket's list of runs, so a partial read would file a run twice: fail instead.
+        if (n["comments"]?["pageInfo"]?["hasNextPage"]?.GetValue<bool>() == true)
+            throw new InvalidOperationException($"Linear issue {n["identifier"]} has more than 250 comments; bench-triage reads only the first 250.");
+        return TicketOf(n);
+    }
+
+    private static LinearTicket TicketOf(JsonNode n) => new(
+        Str(n, "id"), Str(n, "identifier"), Str(n, "title"), Str(n, "url"), Str(n["state"]!, "type"),
+        Nodes(n["labels"]).Select(l => Str(l, "name")).ToList(),
+        Nodes(n["comments"]).Select(c => Str(c, "body")).ToList());
 
     private async Task MutateAsync(string field, string mutation, JsonObject variables, CancellationToken ct)
     {

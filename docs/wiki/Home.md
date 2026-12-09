@@ -20,6 +20,10 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference): the specification of CrossQL 1, CrossDB's query language (grammar, meaning, result model, error catalogue; the parser and executor are planned), and the collation names (BCP 47 and SQL Server), their settings and versions
 - [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format): the file format of the CrossQL conformance corpus
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
+- [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
+- [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
+- [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format): the `service.cxd` format every project declares itself in, and the checks `arch-fitness` runs on it
+- [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
 
