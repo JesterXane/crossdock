@@ -97,7 +97,10 @@ mod tests {
 
     #[test]
     fn the_seeds_run() {
-        for s in seeds() {
+        // Under Miri, only the short seeds (the long ones take minutes interpreted); every path is still crossed by
+        // the hashes' own Miri-tested unit tests in crossdb-prims.
+        let limit = if cfg!(miri) { 200 } else { usize::MAX };
+        for s in seeds().into_iter().filter(|s| s.len() <= limit) {
             run(&s);
         }
         run(&[]);
