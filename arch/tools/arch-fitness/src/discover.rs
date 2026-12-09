@@ -1,0 +1,384 @@
+//! Finds the descriptors and the projects they describe, and reads each project's references.
+//!
+//! - C#: every `.csproj` under `src/`. Its references are the static `ProjectReference` items of the project file
+//!   and of the `Directory.Build.props` and `Directory.Build.targets` MSBuild imports for it: for each, the nearest
+//!   one found walking up from the project's folder, here up to the repository root (MSBuild stops at the first one
+//!   it finds; <https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory>). `arch-msbuild`
+//!   reads them and fails closed on anything it does not evaluate.
+//! - Rust: every package of the Cargo workspaces `arch/`, `msg/` and `orm/` whose layer the workspace lists in
+//!   `[workspace.metadata.arch] deployable-layers`. Its references are its `path` dependencies. Manifests are read
+//!   with `crossdb-policy`'s TOML reader and workspace loader.
+//!
+//! Descriptors are the `service.cxd` files under `src/` and under those workspaces. Folders named `bin`, `obj`,
+//! `target` or starting with `.` are skipped.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use arch_chassis::ServiceDescriptor;
+use crossdb_policy::toml::{self, Value};
+use crossdb_policy::workspace::{self as cargo_ws, normalize};
+
+use crate::{Finding, Pos, code};
+
+/// The Cargo workspaces that may hold deployable Rust packages, relative to the repository root.
+pub const RUST_WORKSPACES: [&str; 3] = ["arch", "msg", "orm"];
+
+/// The keys `[workspace.metadata.arch]` may hold.
+pub const ARCH_KEYS: [&str; 1] = ["deployable-layers"];
+
+/// A project's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lang {
+    CSharp,
+    Rust,
+}
+
+/// A project that needs a descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// Its folder, relative to the repository root, with `/`.
+    pub dir: String,
+    /// Its project file (`.csproj` or `Cargo.toml`), relative to the repository root.
+    pub file: String,
+    pub lang: Lang,
+    /// Its references to other projects.
+    pub refs: Vec<ProjectRef>,
+}
+
+/// One reference from a project to another project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRef {
+    /// The referenced project's folder, relative to the repository root.
+    pub target_dir: String,
+    /// The file that declares the reference (the project file, or a `Directory.Build` file it imports).
+    pub file: String,
+    pub pos: Option<Pos>,
+}
+
+/// A descriptor that parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    /// The `service.cxd` file, relative to the repository root.
+    pub file: String,
+    /// Its folder.
+    pub dir: String,
+    pub desc: ServiceDescriptor,
+}
+
+/// What was read from the repository.
+#[derive(Debug, Default)]
+pub struct Repo {
+    pub projects: Vec<Project>,
+    pub descriptors: Vec<Described>,
+    /// Folders of Rust packages in layers that are not deployable, with the package name and layer, so a descriptor
+    /// next to one can be explained.
+    pub not_deployable: BTreeMap<String, (String, String)>,
+}
+
+/// Reads the repository at `root`. Problems reading it are findings; what could be read is returned.
+pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
+    let root = normalize(&if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(root))
+            .unwrap_or_else(|_| root.to_path_buf())
+    });
+    let mut repo = Repo::default();
+    let mut findings = Vec::new();
+    let mut cxd = Vec::new();
+
+    let mut src_files = Vec::new();
+    walk(&root.join("src"), &mut src_files);
+    for f in &src_files {
+        if f.extension().is_some_and(|e| e == "csproj") {
+            repo.projects.push(csharp(&root, f, &mut findings));
+        } else if is_descriptor(f) {
+            cxd.push(f.clone());
+        }
+    }
+
+    for ws in RUST_WORKSPACES {
+        let dir = root.join(ws);
+        if !dir.join("Cargo.toml").is_file() {
+            continue;
+        }
+        rust(&root, &dir, &mut repo, &mut findings);
+        let mut files = Vec::new();
+        walk(&dir, &mut files);
+        cxd.extend(files.into_iter().filter(|f| is_descriptor(f)));
+    }
+
+    for f in cxd {
+        let file = rel(&root, &f);
+        let dir = rel(&root, f.parent().unwrap_or(&root));
+        match fs::read(&f) {
+            Err(e) => findings.push(Finding::new(
+                &file,
+                None,
+                code::PROJECT_FILE,
+                format!("cannot be read: {e}"),
+            )),
+            Ok(bytes) => match arch_descriptor::parse(&bytes) {
+                Ok(desc) => repo.descriptors.push(Described { file, dir, desc }),
+                Err(e) => findings.push(Finding::new(&file, Some(e.pos), e.code, e.message)),
+            },
+        }
+    }
+    repo.projects.sort_by(|a, b| a.file.cmp(&b.file));
+    repo.descriptors.sort_by(|a, b| a.file.cmp(&b.file));
+    (repo, findings)
+}
+
+fn is_descriptor(f: &Path) -> bool {
+    f.file_name()
+        .is_some_and(|n| n == arch_descriptor::FILE_NAME)
+}
+
+/// Every file below `dir`, depth first, in name order; skips `bin`, `obj`, `target` and folders starting with `.`.
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            if !(name.starts_with('.') || name == "bin" || name == "obj" || name == "target") {
+                walk(&path, out);
+            }
+        } else if kind.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+/// `path` relative to `root`, with `/`.
+pub fn rel(root: &Path, path: &Path) -> String {
+    cargo_ws::relative(root, &normalize(path))
+}
+
+/// A C# project and its references.
+fn csharp(root: &Path, file: &Path, findings: &mut Vec<Finding>) -> Project {
+    let dir = file.parent().unwrap_or(root).to_path_buf();
+    let mut project = Project {
+        dir: rel(root, &dir),
+        file: rel(root, file),
+        lang: Lang::CSharp,
+        refs: Vec::new(),
+    };
+    let mut sources = vec![file.to_path_buf()];
+    for name in ["Directory.Build.props", "Directory.Build.targets"] {
+        if let Some(found) = nearest(root, &dir, name) {
+            sources.push(found);
+        }
+    }
+    for src in sources {
+        let src_rel = rel(root, &src);
+        let bytes = match fs::read(&src) {
+            Ok(b) => b,
+            Err(e) => {
+                findings.push(Finding::new(
+                    &src_rel,
+                    None,
+                    code::PROJECT_FILE,
+                    format!("cannot be read: {e}"),
+                ));
+                continue;
+            }
+        };
+        match arch_msbuild::references(&bytes) {
+            Err(e) => findings.push(Finding::new(
+                &src_rel,
+                Some(e.pos),
+                code::PROJECT_FILE,
+                format!("{}: {}", e.code, e.message),
+            )),
+            Ok(refs) => {
+                for r in refs {
+                    // Relative to the project's folder, even in an imported file
+                    // (https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-items).
+                    let target = normalize(&dir.join(r.path()));
+                    if !target.is_file() {
+                        findings.push(Finding::new(
+                            &src_rel,
+                            Some(r.pos),
+                            code::PROJECT_FILE,
+                            format!(
+                                "{} references {}, which does not exist",
+                                project.file, r.include
+                            ),
+                        ));
+                        continue;
+                    }
+                    project.refs.push(ProjectRef {
+                        target_dir: rel(root, target.parent().unwrap_or(root)),
+                        file: src_rel.clone(),
+                        pos: Some(r.pos),
+                    });
+                }
+            }
+        }
+    }
+    project
+}
+
+/// The nearest `name` in `dir` or a folder above it, up to and including `root`.
+fn nearest(root: &Path, dir: &Path, name: &str) -> Option<PathBuf> {
+    let mut d = Some(dir);
+    while let Some(here) = d {
+        let candidate = here.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if here == root {
+            return None;
+        }
+        d = here.parent().filter(|p| p.starts_with(root));
+    }
+    None
+}
+
+/// The deployable packages of one Cargo workspace.
+fn rust(root: &Path, ws_dir: &Path, repo: &mut Repo, findings: &mut Vec<Finding>) {
+    let ws_rel = rel(root, ws_dir);
+    let mut report = crossdb_policy::report::Report::default();
+    let loaded = cargo_ws::load(ws_dir, &mut report);
+    for f in &report.findings {
+        let file = rel(root, &ws_dir.join(&f.file));
+        let pos = f
+            .line
+            .map(|l| Pos::new(u32::try_from(l).unwrap_or(u32::MAX), 1));
+        findings.push(Finding::new(
+            file,
+            pos,
+            code::PROJECT_FILE,
+            f.message.clone(),
+        ));
+    }
+    let Some(ws) = loaded else { return };
+    let manifest_file = format!("{ws_rel}/Cargo.toml");
+    let deployable = deployable_layers(&ws, &manifest_file, findings);
+
+    for m in &ws.members {
+        let dir = rel(root, &m.dir);
+        let layer = m.layer.as_ref().map(|(l, _)| l.clone()).unwrap_or_default();
+        if !deployable.contains(&layer) {
+            repo.not_deployable.insert(dir, (m.name.clone(), layer));
+            continue;
+        }
+        let file = format!("{dir}/Cargo.toml");
+        let mut project = Project {
+            dir,
+            file: file.clone(),
+            lang: Lang::Rust,
+            refs: Vec::new(),
+        };
+        for d in &m.dependencies {
+            let pos = Some(Pos::new(u32::try_from(d.line).unwrap_or(u32::MAX), 1));
+            let target = match path_of(&d.spec) {
+                Some(p) => Some(normalize(&m.dir.join(p))),
+                None if uses_workspace(&d.spec) => {
+                    toml::lookup(&ws.manifest, &["workspace", "dependencies", &d.key])
+                        .and_then(|e| path_of(&e.value))
+                        .map(|p| normalize(&ws.root.join(p)))
+                }
+                None => None,
+            };
+            if let Some(t) = target {
+                project.refs.push(ProjectRef {
+                    target_dir: rel(root, &t),
+                    file: file.clone(),
+                    pos,
+                });
+            }
+        }
+        repo.projects.push(project);
+    }
+}
+
+fn path_of(spec: &Value) -> Option<&str> {
+    spec.as_table()?.get("path")?.value.as_str()
+}
+
+fn uses_workspace(spec: &Value) -> bool {
+    spec.as_table()
+        .and_then(|t| t.get("workspace"))
+        .and_then(|e| e.value.as_bool())
+        == Some(true)
+}
+
+/// `[workspace.metadata.arch] deployable-layers`. Fails closed: an unknown key, a value that is not an array of
+/// layer names, or a name that is not one of the workspace's own layers is a finding.
+fn deployable_layers(
+    ws: &cargo_ws::Workspace,
+    file: &str,
+    findings: &mut Vec<Finding>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Some(entry) = toml::lookup(&ws.manifest, &["workspace", "metadata", "arch"]) else {
+        return out;
+    };
+    let line = |l: usize| Some(Pos::new(u32::try_from(l).unwrap_or(u32::MAX), 1));
+    let Some(table) = entry.value.as_table() else {
+        findings.push(Finding::new(
+            file,
+            line(entry.line),
+            code::PROJECT_FILE,
+            "[workspace.metadata.arch] must be a table",
+        ));
+        return out;
+    };
+    for (key, e) in table {
+        if !ARCH_KEYS.contains(&key.as_str()) {
+            findings.push(Finding::new(
+                file,
+                line(e.line),
+                code::PROJECT_FILE,
+                format!(
+                    "[workspace.metadata.arch] {key} is not a setting. Use one of: {}.",
+                    ARCH_KEYS.join(", ")
+                ),
+            ));
+        }
+    }
+    let Some(e) = table.get("deployable-layers") else {
+        return out;
+    };
+    let names: Option<Vec<&str>> = e
+        .value
+        .as_array()
+        .and_then(|a| a.iter().map(Value::as_str).collect());
+    let Some(names) = names else {
+        findings.push(Finding::new(
+            file,
+            line(e.line),
+            code::PROJECT_FILE,
+            "[workspace.metadata.arch] deployable-layers must be an array of layer names",
+        ));
+        return out;
+    };
+    let own = ws.policy.layers.clone().unwrap_or_default();
+    for n in names {
+        if own.iter().any(|l| l == n) {
+            out.insert(n.to_string());
+        } else {
+            findings.push(Finding::new(
+                file,
+                line(e.line),
+                code::PROJECT_FILE,
+                format!(
+                    "[workspace.metadata.arch] deployable-layers: \"{n}\" is not one of the workspace's own layers in [workspace.metadata.policy] layers ({})",
+                    own.join(", ")
+                ),
+            ));
+        }
+    }
+    out
+}

@@ -1,0 +1,551 @@
+//! The checks across descriptors and projects (wiki ARCH-Service-Descriptor-Format, "Checks after parsing").
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use arch_chassis::{Kind, Mode, Published, Role, ServiceDescriptor, Tier};
+
+use crate::discover::{Described, Lang, Project, Repo};
+use crate::{Finding, code};
+
+/// The libraries a service may use (CLAUDE.md rule 1).
+pub const SERVICE_LIBRARIES: [&str; 3] = ["contracts", "infrastructure", "eventing"];
+/// The libraries `eventing` may use (rule 1).
+pub const EVENTING_LIBRARIES: [&str; 2] = ["contracts", "infrastructure"];
+
+/// How a descriptor is named in messages: a service with its context, so a dependency error names both contexts.
+pub fn label(d: &ServiceDescriptor) -> String {
+    match &d.role {
+        Role::Service(s) => format!("{} ({})", d.name.name, s.context),
+        Role::Library => format!("library {}", d.name.name),
+        Role::Host { .. } => format!("host {}", d.name.name),
+    }
+}
+
+/// Runs every check on what [`crate::discover::load`] read.
+pub fn run(repo: &Repo) -> Vec<Finding> {
+    let mut out = Vec::new();
+    pairing(repo, &mut out);
+    let names = names(repo, &mut out);
+    for d in &repo.descriptors {
+        references(d, &names, &mut out);
+    }
+    declared_equals_actual(repo, &names, &mut out);
+    rule_1(repo, &mut out);
+    cycles(&names, &mut out);
+    tiers(repo, &names, &mut out);
+    out
+}
+
+/// Every project has exactly one descriptor next to it, and every descriptor exactly one project.
+fn pairing(repo: &Repo, out: &mut Vec<Finding>) {
+    let mut projects: BTreeMap<&str, Vec<&Project>> = BTreeMap::new();
+    for p in &repo.projects {
+        projects.entry(p.dir.as_str()).or_default().push(p);
+    }
+    let described: BTreeSet<&str> = repo.descriptors.iter().map(|d| d.dir.as_str()).collect();
+    for p in &repo.projects {
+        if !described.contains(p.dir.as_str()) {
+            out.push(Finding::new(
+                &p.file,
+                None,
+                code::MISSING_DESCRIPTOR,
+                format!(
+                    "{} has no {} next to it",
+                    p.file,
+                    arch_descriptor::FILE_NAME
+                ),
+            ));
+        }
+    }
+    for d in &repo.descriptors {
+        match projects.get(d.dir.as_str()).map(Vec::as_slice) {
+            Some([_]) => {}
+            Some(many) => out.push(Finding::new(
+                &d.file,
+                None,
+                code::ORPHAN_DESCRIPTOR,
+                format!(
+                    "there are {} projects next to it ({}); a descriptor describes exactly one",
+                    many.len(),
+                    many.iter()
+                        .map(|p| p.file.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )),
+            None => {
+                let why = match repo.not_deployable.get(&d.dir) {
+                    Some((name, layer)) => format!(
+                        "it is next to the Cargo package {name}, whose layer \"{layer}\" is not in its workspace's [workspace.metadata.arch] deployable-layers"
+                    ),
+                    None => {
+                        "there is no .csproj or deployable Cargo package next to it".to_string()
+                    }
+                };
+                out.push(Finding::new(&d.file, None, code::ORPHAN_DESCRIPTOR, why));
+            }
+        }
+    }
+}
+
+/// Unique names. Returns each name's first descriptor.
+fn names<'a>(repo: &'a Repo, out: &mut Vec<Finding>) -> BTreeMap<&'a str, &'a Described> {
+    let mut map: BTreeMap<&str, &Described> = BTreeMap::new();
+    for d in &repo.descriptors {
+        let n = d.desc.name.name.as_str();
+        match map.get(n) {
+            Some(first) => out.push(Finding::new(
+                &d.file,
+                Some(d.desc.name.pos),
+                code::DUPLICATE_NAME,
+                format!("the name {n} is already used by {}", first.file),
+            )),
+            None => {
+                map.insert(n, d);
+            }
+        }
+    }
+    map
+}
+
+/// Every name a descriptor refers to exists, with the right kind, and every consumed contract is published.
+fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
+    let me = label(&d.desc);
+    let want = |r: &arch_chassis::Ref,
+                kind: Kind,
+                place: &str,
+                out: &mut Vec<Finding>|
+     -> Option<&Described> {
+        match names.get(r.name.as_str()) {
+            None => {
+                out.push(Finding::new(
+                    &d.file,
+                    Some(r.pos),
+                    code::UNKNOWN_NAME,
+                    format!(
+                        "{me} lists {} under {place}, but no descriptor has that name",
+                        r.name
+                    ),
+                ));
+                None
+            }
+            Some(t) if t.desc.kind() != kind => {
+                out.push(Finding::new(
+                    &d.file,
+                    Some(r.pos),
+                    code::WRONG_KIND,
+                    format!(
+                        "{me} lists {} under {place}, which must name a {kind}; {} is a {} ({})",
+                        r.name,
+                        r.name,
+                        t.desc.kind(),
+                        t.file
+                    ),
+                ));
+                None
+            }
+            Some(t) => Some(t),
+        }
+    };
+    for l in &d.desc.libraries {
+        want(l, Kind::Library, "libraries", out);
+    }
+    match &d.desc.role {
+        Role::Library => {}
+        Role::Host { services } => {
+            for s in services {
+                want(s, Kind::Service, "services", out);
+            }
+        }
+        Role::Service(svc) => {
+            for c in &svc.consumes {
+                let Some(up) = want(&c.from, Kind::Service, "consumes", out) else {
+                    continue;
+                };
+                let up_label = label(&up.desc);
+                let published = up
+                    .desc
+                    .service()
+                    .map(|s| s.publishes.as_slice())
+                    .unwrap_or(&[]);
+                match &c.mode {
+                    Mode::Sync(call) => {
+                        let ok = published
+                            .iter()
+                            .any(|p| matches!(p, Published::Api { contract, .. } if *contract == call.api));
+                        if !ok {
+                            out.push(Finding::new(
+                                &d.file,
+                                Some(call.api_pos),
+                                code::UNKNOWN_CONTRACT,
+                                format!("{me} calls the API {} of {up_label}, which does not publish it", call.api),
+                            ));
+                        }
+                    }
+                    Mode::Async { events } => {
+                        for (e, pos) in events {
+                            let ok = published
+                                .iter()
+                                .any(|p| matches!(p, Published::Event(v) if v == e));
+                            if !ok {
+                                out.push(Finding::new(
+                                    &d.file,
+                                    Some(*pos),
+                                    code::UNKNOWN_CONTRACT,
+                                    format!("{me} consumes the event {e} from {up_label}, which does not publish it"),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The descriptor at a project's folder, if exactly one project is there.
+fn descriptor_of<'a>(repo: &'a Repo, dir: &str) -> Option<&'a Described> {
+    repo.descriptors.iter().find(|d| d.dir == dir)
+}
+
+/// A project's references to other described projects are exactly its `libraries`, plus a host's `services`.
+fn declared_equals_actual(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
+    for p in &repo.projects {
+        let Some(d) = descriptor_of(repo, &p.dir) else {
+            continue;
+        };
+        if repo.projects.iter().filter(|q| q.dir == p.dir).count() != 1 {
+            continue;
+        }
+        let me = label(&d.desc);
+        let mut declared: BTreeMap<&str, (&arch_chassis::Ref, &str)> = BTreeMap::new();
+        for l in &d.desc.libraries {
+            declared.insert(&l.name, (l, "libraries"));
+        }
+        if let Role::Host { services } = &d.desc.role {
+            for s in services {
+                declared.insert(&s.name, (s, "services"));
+            }
+        }
+        let mut actual: BTreeSet<&str> = BTreeSet::new();
+        for r in &p.refs {
+            let Some(t) = descriptor_of(repo, &r.target_dir) else {
+                continue;
+            };
+            let tn = t.desc.name.name.as_str();
+            if !actual.insert(tn) {
+                continue;
+            }
+            if declared.contains_key(tn) {
+                continue;
+            }
+            // A service referencing another service is a rule 1 finding; so is a C# service referencing a library
+            // outside rule 1's three (Rust services may use any library: JAM-668 decision 27).
+            let csharp = p.lang == Lang::CSharp;
+            if d.desc.kind() == Kind::Service
+                && (t.desc.kind() != Kind::Library || (csharp && !SERVICE_LIBRARIES.contains(&tn)))
+            {
+                out.push(Finding::new(
+                    &r.file,
+                    r.pos,
+                    code::RULE_1,
+                    format!(
+                        "{me} references {} ({}). Under CLAUDE.md rule 1 a module references Contracts, Infrastructure and Eventing only, and talks to other modules through contracts and events",
+                        label(&t.desc),
+                        t.file.trim_end_matches(arch_descriptor::FILE_NAME).trim_end_matches('/')
+                    ),
+                ));
+                continue;
+            }
+            let place = if t.desc.kind() == Kind::Service {
+                "services"
+            } else {
+                "libraries"
+            };
+            out.push(Finding::new(
+                &r.file,
+                r.pos,
+                code::UNDECLARED,
+                format!(
+                    "{me} references {} in {}, but {} does not list {tn} under {place}",
+                    label(&t.desc),
+                    p.file,
+                    d.file
+                ),
+            ));
+        }
+        for (name, (r, place)) in declared {
+            if actual.contains(name) {
+                continue;
+            }
+            let Some(t) = names.get(name) else { continue };
+            out.push(Finding::new(
+                &d.file,
+                Some(r.pos),
+                code::NOT_REFERENCED,
+                format!(
+                    "{me} lists {} under {place}, but {} does not reference {}",
+                    label(&t.desc),
+                    p.file,
+                    t.dir
+                ),
+            ));
+        }
+    }
+}
+
+/// CLAUDE.md rule 1 on the declared libraries of C# projects. Rule 1 is about the C# module graph; a Rust service
+/// may list any library (JAM-668 decision 27).
+fn rule_1(repo: &Repo, out: &mut Vec<Finding>) {
+    for d in &repo.descriptors {
+        let csharp = repo
+            .projects
+            .iter()
+            .any(|p| p.dir == d.dir && p.lang == Lang::CSharp);
+        if !csharp {
+            continue;
+        }
+        let allowed: &[&str] = match (&d.desc.role, d.desc.name.name.as_str()) {
+            (Role::Service(_), _) => &SERVICE_LIBRARIES,
+            (Role::Library, "eventing") => &EVENTING_LIBRARIES,
+            (Role::Library, "infrastructure") => &[],
+            _ => continue,
+        };
+        for l in &d.desc.libraries {
+            if !allowed.contains(&l.name.as_str()) {
+                let rule = if allowed.is_empty() {
+                    "Infrastructure references no project".to_string()
+                } else {
+                    format!("{} may use only {}", label(&d.desc), allowed.join(", "))
+                };
+                out.push(Finding::new(
+                    &d.file,
+                    Some(l.pos),
+                    code::RULE_1,
+                    format!(
+                        "{} lists {} under libraries. Under CLAUDE.md rule 1, {rule}",
+                        label(&d.desc),
+                        l.name
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// No cycles between services through `consumes`. One finding per cycle group (strongly connected component), at
+/// the first consume of its alphabetically first service that stays in the group.
+fn cycles(names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
+    // The graph: service -> the services it consumes from.
+    let mut graph: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (&n, d) in names {
+        if let Some(s) = d.desc.service() {
+            let edges = graph.entry(n).or_default();
+            for c in &s.consumes {
+                if names
+                    .get(c.from.name.as_str())
+                    .is_some_and(|t| t.desc.kind() == Kind::Service)
+                {
+                    edges.push(c.from.name.as_str());
+                }
+            }
+        }
+    }
+    for group in strongly_connected(&graph) {
+        let first = group[0];
+        let self_loop = graph[first].contains(&first);
+        if group.len() == 1 && !self_loop {
+            continue;
+        }
+        let members: BTreeSet<&str> = group.iter().copied().collect();
+        let path = cycle_path(&graph, first, &members);
+        let d = names[first];
+        let next = path.get(1).copied().unwrap_or(first);
+        let pos = d
+            .desc
+            .service()
+            .and_then(|s| s.consumes.iter().find(|c| c.from.name == next))
+            .map(|c| c.from.pos);
+        let shown: Vec<String> = path.iter().map(|n| label(&names[n].desc)).collect();
+        out.push(Finding::new(
+            &d.file,
+            pos,
+            code::CYCLE,
+            format!(
+                "services consume each other in a cycle: {}",
+                shown.join(" -> ")
+            ),
+        ));
+    }
+}
+
+/// Tarjan's strongly connected components (Tarjan 1972, "Depth-first search and linear graph algorithms"), each
+/// sorted, iteratively so a deep graph cannot overflow the stack.
+fn strongly_connected<'a>(graph: &BTreeMap<&'a str, Vec<&'a str>>) -> Vec<Vec<&'a str>> {
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut low: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut on_stack: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = Vec::new();
+    let mut groups = Vec::new();
+    let mut next = 0;
+    for &start in graph.keys() {
+        if index.contains_key(start) {
+            continue;
+        }
+        // (node, next edge to visit)
+        let mut work: Vec<(&str, usize)> = vec![(start, 0)];
+        index.insert(start, next);
+        low.insert(start, next);
+        next += 1;
+        stack.push(start);
+        on_stack.insert(start);
+        while let Some(&mut (v, ref mut i)) = work.last_mut() {
+            let edges = graph.get(v).map(Vec::as_slice).unwrap_or(&[]);
+            if let Some(&w) = edges.get(*i) {
+                *i += 1;
+                if !index.contains_key(w) {
+                    index.insert(w, next);
+                    low.insert(w, next);
+                    next += 1;
+                    stack.push(w);
+                    on_stack.insert(w);
+                    work.push((w, 0));
+                } else if on_stack.contains(w) {
+                    let lw = index[w];
+                    let lv = low[v];
+                    low.insert(v, lv.min(lw));
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                let lv = low[v];
+                let lp = low[parent];
+                low.insert(parent, lp.min(lv));
+            }
+            if low[v] == index[v] {
+                let mut group = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack.remove(w);
+                    group.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                group.sort_unstable();
+                groups.push(group);
+            }
+        }
+    }
+    groups.sort();
+    groups
+}
+
+/// A cycle from `start` back to `start` inside `members`, by breadth-first search (so the shortest), with `start`
+/// at both ends.
+fn cycle_path<'a>(
+    graph: &BTreeMap<&'a str, Vec<&'a str>>,
+    start: &'a str,
+    members: &BTreeSet<&str>,
+) -> Vec<&'a str> {
+    let mut prev: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut seen = BTreeSet::from([start]);
+    while let Some(v) = queue.pop_front() {
+        for &w in graph.get(v).map(Vec::as_slice).unwrap_or(&[]) {
+            if !members.contains(w) {
+                continue;
+            }
+            if w == start {
+                // Walk back from v to start, then reverse: start, ..., v; then close the cycle.
+                let mut path = vec![v];
+                let mut at = v;
+                while at != start {
+                    at = prev[at];
+                    path.push(at);
+                }
+                path.reverse();
+                path.push(start);
+                return path;
+            }
+            if seen.insert(w) {
+                prev.insert(w, v);
+                queue.push_back(w);
+            }
+        }
+    }
+    vec![start, start]
+}
+
+/// No synchronous consume from a tier-1 service to a tier-3 service.
+fn tiers(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
+    for d in &repo.descriptors {
+        let Some(s) = d.desc.service() else { continue };
+        if s.tier != Tier::One {
+            continue;
+        }
+        for c in &s.consumes {
+            let Mode::Sync(call) = &c.mode else { continue };
+            let Some(up) = names.get(c.from.name.as_str()) else {
+                continue;
+            };
+            if up.desc.service().is_some_and(|u| u.tier == Tier::Three) {
+                out.push(Finding::new(
+                    &d.file,
+                    Some(c.from.pos),
+                    code::TIER,
+                    format!(
+                        "{} (tier 1) calls {} (tier 3) synchronously through {}; a tier-1 service may not depend synchronously on a tier-3 service. Consume its events instead, or change a tier",
+                        label(&d.desc),
+                        label(&up.desc),
+                        call.api
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graph<'a>(
+        edges: &[(&'a str, &'a str)],
+        nodes: &[&'a str],
+    ) -> BTreeMap<&'a str, Vec<&'a str>> {
+        let mut g: BTreeMap<&str, Vec<&str>> = nodes.iter().map(|n| (*n, Vec::new())).collect();
+        for (a, b) in edges {
+            g.get_mut(a).unwrap().push(b);
+        }
+        g
+    }
+
+    #[test]
+    fn finds_components_and_shortest_cycles() {
+        let g = graph(
+            &[("a", "b"), ("b", "c"), ("c", "a"), ("c", "d"), ("e", "e")],
+            &["a", "b", "c", "d", "e"],
+        );
+        let groups = strongly_connected(&g);
+        assert_eq!(groups, vec![vec!["a", "b", "c"], vec!["d"], vec!["e"]]);
+        let members = BTreeSet::from(["a", "b", "c"]);
+        assert_eq!(cycle_path(&g, "a", &members), vec!["a", "b", "c", "a"]);
+        assert_eq!(cycle_path(&g, "e", &BTreeSet::from(["e"])), vec!["e", "e"]);
+    }
+
+    #[test]
+    fn deep_chains_do_not_overflow() {
+        let names: Vec<String> = (0..100_000).map(|i| format!("n{i:06}")).collect();
+        let mut g: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for w in names.windows(2) {
+            g.entry(w[0].as_str()).or_default().push(w[1].as_str());
+        }
+        g.entry(names.last().unwrap().as_str())
+            .or_default()
+            .push(names[0].as_str());
+        let groups = strongly_connected(&g);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 100_000);
+    }
+}

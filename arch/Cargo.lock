@@ -18,11 +18,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-fitness"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-descriptor",
+ "arch-msbuild",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-fuzz"
 version = "0.1.0"
 dependencies = [
  "arch-descriptor",
+ "arch-msbuild",
 ]
+
+[[package]]
+name = "arch-msbuild"
+version = "0.1.0"
+dependencies = [
+ "decl-lex",
+]
+
+[[package]]
+name = "crossdb-policy"
+version = "0.1.0"
 
 [[package]]
 name = "decl-lex"

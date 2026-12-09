@@ -1,4 +1,4 @@
-//! `arch-fuzz`: fuzz targets for ARCH's formats (rule 13), one module per target under `src/targets/`, named in
+//! `arch-fuzz`: fuzz targets for ARCH's parsers (rules 13 and 19), one module per target under `src/targets/`, named in
 //! `[workspace.metadata.policy] fuzz-targets` and in `arch/formats.txt`.
 //!
 //! Until DB 6 (JAM-733) ships `crossdb-fuzz`'s reusable driver, each target is a [`Target`] of the same shape as

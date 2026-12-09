@@ -107,8 +107,12 @@ fn mutate(rng: &mut Rng, mut input: Vec<u8>, target: &Target) -> Vec<u8> {
     input
 }
 
-/// The golden inputs: valid ones (with a `.model` file) and invalid ones.
+/// The seed inputs, valid and invalid: the golden files of a format of ours, or for `msbuild-references` the
+/// repository's own MSBuild files plus a few the reader refuses.
 fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    if target.name == "msbuild-references" {
+        return msbuild_seeds();
+    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/arch-descriptor/golden")
         .join(target.name)
@@ -129,6 +133,37 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         }
     }
     assert!(!valid.is_empty() && !invalid.is_empty());
+    (valid, invalid)
+}
+
+fn msbuild_seeds() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut valid = vec![fs::read(repo.join("Directory.Build.props")).unwrap()];
+    let mut stack = vec![repo.join("src")];
+    let mut found = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|x| x.to_str()) == Some("csproj") {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    valid.extend(found.iter().map(|p| fs::read(p).unwrap()));
+    let invalid = [
+        "<Project><Import Project='a.props'/></Project>",
+        "<Project><ItemGroup Condition='x'><ProjectReference Include='a.csproj'/></ItemGroup></Project>",
+        "<Project><ItemGroup><ProjectReference Include='$(A)a.csproj'/></ItemGroup></Project>",
+        "<Project><ItemGroup><ProjectReference Include='a.csproj'></ItemGroup></Project>",
+        "<!DOCTYPE p><Project/>",
+    ]
+    .iter()
+    .map(|s| s.as_bytes().to_vec())
+    .collect();
+    assert!(valid.len() > 1);
     (valid, invalid)
 }
 

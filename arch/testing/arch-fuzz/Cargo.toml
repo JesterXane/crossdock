@@ -1,6 +1,6 @@
 [package]
 name = "arch-fuzz"
-description = "Fuzz targets for ARCH's formats (rule 13): the service descriptor parser (ARCH 1, JAM-668)."
+description = "Fuzz targets for ARCH's parsers (rules 13 and 19): the service descriptor and the MSBuild project-reference reader (ARCH 1, JAM-668)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,4 @@ layer = "test"
 
 [dependencies]
 arch-descriptor = { path = "../../crates/arch-descriptor" }
+arch-msbuild = { path = "../../crates/arch-msbuild" }
