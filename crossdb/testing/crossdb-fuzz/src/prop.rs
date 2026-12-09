@@ -290,25 +290,17 @@ where
         shrunk_size: shrunk.buf.len() as u64,
     });
     let mut report = format!(
-        "property `{name}` failed ({case}, seed {seed:#x}); shrunk from {} to {} bytes in {} runs
-",
+        "property `{name}` failed ({case}, seed {seed:#x}); shrunk from {} to {} bytes in {} runs\n",
         failing.len(),
         shrunk.buf.len(),
         shrunk.runs
     );
     for note in last.notes() {
-        report.push_str(&format!(
-            "  {note}
-"
-        ));
+        report.push_str(&format!("  {note}\n"));
     }
+    report.push_str(&format!("  error: {error}\n"));
     report.push_str(&format!(
-        "  error: {error}
-"
-    ));
-    report.push_str(&format!(
-        "  replay: CROSSDB_PROP_REPLAY={}
-",
+        "  replay: CROSSDB_PROP_REPLAY={}\n",
         to_hex(&shrunk.buf)
     ));
     Err(report)

@@ -972,22 +972,13 @@ mod tests {
             let dir = fuzz_targets_dir(&ws, &mut r);
             (dir, r.findings.len() - before)
         };
-        let ws = "[workspace]
-members = []
-";
+        let ws = "[workspace]\nmembers = []\n";
         assert_eq!(
             dir_of(ws, None),
             (FUZZ_TARGETS.to_string(), 0),
             "the default"
         );
-        let key = |v: &str| {
-            format!(
-                "{ws}
-[workspace.metadata.policy]
-fuzz-targets = {v}
-"
-            )
-        };
+        let key = |v: &str| format!("{ws}\n[workspace.metadata.policy]\nfuzz-targets = {v}\n");
         assert_eq!(
             dir_of(&key("\"fuzz/src/targets\""), Some("fuzz/src/targets")),
             ("fuzz/src/targets".to_string(), 0)
@@ -1012,27 +1003,20 @@ fuzz-targets = {v}
         let s = crate::scratch::Scratch::empty("formats-fuzz").unwrap();
         let mut r = Report::default();
         let e = parse(
-            &format!(
-                "{LINE}
-zigzag 1 c W g s varint
-rt 1 c W g s runtime-trace"
-            ),
+            &format!("{LINE}\nzigzag 1 c W g s varint\nrt 1 c W g s runtime-trace"),
             &mut r,
         );
         s.write(
             &format!("{FUZZ_TARGETS}/mod.rs"),
-            "pub const ALL: &[Target] = &[bitpack::TARGET, runtime_trace::TARGET];
-",
+            "pub const ALL: &[Target] = &[bitpack::TARGET, runtime_trace::TARGET];\n",
         );
         s.write(
             &format!("{FUZZ_TARGETS}/bitpack.rs"),
-            "pub const TARGET: Target = Target { name: \"bitpack\" };
-",
+            "pub const TARGET: Target = Target { name: \"bitpack\" };\n",
         );
         s.write(
             &format!("{FUZZ_TARGETS}/runtime_trace.rs"),
-            "pub const TARGET: Target = Target { name: \"rt\" };
-",
+            "pub const TARGET: Target = Target { name: \"rt\" };\n",
         );
         check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e, &mut r);
         let got: Vec<(Rule, Option<usize>, bool)> = r
@@ -1056,8 +1040,7 @@ rt 1 c W g s runtime-trace"
         let mut r = Report::default();
         s.write(
             &format!("{FUZZ_TARGETS}/mod.rs"),
-            "pub const ALL: &[Target] = &[];
-",
+            "pub const ALL: &[Target] = &[];\n",
         );
         check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e[..1], &mut r);
         assert_eq!(r.findings.len(), 1);

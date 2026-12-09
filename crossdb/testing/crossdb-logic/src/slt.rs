@@ -454,32 +454,7 @@ mod tests {
     use super::*;
 
     const SCRIPT: &str = "\
-# a comment
-hash-threshold 8
-
-statement ok
-CREATE TABLE t1(a INTEGER, b TEXT)
-
-onlyif mssql # not this one
-statement ok
-SELECT 1
-
-skipif sqlite
-query I nosort label-1
-SELECT a
-FROM t1
-----
-1
-2
-
-query IT rowsort
-SELECT a, b FROM t1
-----
-3 values hashing to 0123456789ABCDEF0123456789abcdef
-
-statement error
-SELEC
-";
+# a comment\nhash-threshold 8\n\nstatement ok\nCREATE TABLE t1(a INTEGER, b TEXT)\n\nonlyif mssql # not this one\nstatement ok\nSELECT 1\n\nskipif sqlite\nquery I nosort label-1\nSELECT a\nFROM t1\n----\n1\n2\n\nquery IT rowsort\nSELECT a, b FROM t1\n----\n3 values hashing to 0123456789ABCDEF0123456789abcdef\n\nstatement error\nSELEC\n";
 
     #[test]
     fn records_are_read_with_their_conditions() {

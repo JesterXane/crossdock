@@ -282,10 +282,7 @@ fn a_dev_dependency_on_a_higher_engine_layer_also_fails() {
     let s = copy();
     s.append(
         "crates/crossdb-sys/Cargo.toml",
-        "
-[dev-dependencies]
-crossdb-exec = { path = \"../crossdb-exec\" }
-",
+        "\n[dev-dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
     only(
         &check(&s.root),
@@ -304,27 +301,18 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     let s = copy();
     s.append(
         "crates/crossdb-sys/Cargo.toml",
-        "
-[dev-dependencies]
-crossdb-sim = { path = \"../../testing/crossdb-sim\" }
-",
+        "\n[dev-dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     s.append(
         "crates/crossdb-page/Cargo.toml",
-        "
-[target.'cfg(unix)'.dev-dependencies]
-crossdb-sim = { path = \"../../testing/crossdb-sim\" }
-",
+        "\n[target.'cfg(unix)'.dev-dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     let report = check(&s.root);
     assert!(report.is_clean(), "{:#?}", report.findings);
 
     s.append(
         "crates/crossdb-wal/Cargo.toml",
-        "
-[dependencies]
-crossdb-sim = { path = \"../../testing/crossdb-sim\" }
-",
+        "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
         &check(&s.root),
@@ -577,12 +565,7 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
         run(&["unsafe-crates", "--root", root.to_str().unwrap()]),
         (
             0,
-            "crossdb-fuzz
-crossdb-prims
-crossdb-prims-demo
-crossdb-sys
-"
-            .to_string(),
+            "crossdb-fuzz\ncrossdb-prims\ncrossdb-prims-demo\ncrossdb-sys\n".to_string(),
             String::new()
         )
     );
