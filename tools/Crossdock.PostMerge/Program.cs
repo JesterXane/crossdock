@@ -5,6 +5,8 @@ using Crossdock.PostMerge.Linear;
 //   check        --repo-root <dir>   read-only Linear preflight
 //   publish-wiki --repo-root <dir> --wiki-dir <dir>
 //   wrap-up      --repo-root <dir>
+//   bench-decisions --results <dir>                 closed bench tickets -> accept records (DB 9 decision 40, step 1)
+//   bench-triage    --results <dir> --new <dir>     open or update bench tickets for the new runs (step 3)
 // Merge facts come from environment variables set by .github/workflows/post-merge.yml.
 
 if (args.Length == 0)
@@ -60,6 +62,19 @@ try
                 var wrapUp = new WrapUp(
                     new LinearApi(http, Env("LINEAR_API_KEY")), Console.Out, path => File.Exists(Path.Combine(repoRoot, path)));
                 await wrapUp.RunAsync(merge, ProofDocument.Parse(File.ReadAllText(proofPath)), CancellationToken.None);
+            }
+            return 0;
+
+        case "bench-decisions":
+        case "bench-triage":
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) })
+            {
+                var triage = new BenchTriage(new LinearApi(http, Env("LINEAR_API_KEY")), Console.Out, repoUrl);
+                var results = Path.GetFullPath(options["results"]);
+                if (args[0] == "bench-decisions")
+                    Console.WriteLine($"bench-decisions: {await triage.RecordDecisionsAsync(results, CancellationToken.None)} accept records added");
+                else
+                    Console.WriteLine($"bench-triage: {await triage.FileTicketsAsync(results, Path.GetFullPath(options["new"]), CancellationToken.None)} runs added to tickets");
             }
             return 0;
 

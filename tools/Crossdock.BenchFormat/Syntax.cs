@@ -223,3 +223,20 @@ internal sealed class Fields
             ? Text(i)
             : throw new BenchFormatException(line.Number, FieldName(i), $"\"{Text(i)}\" is not one of {string.Join(", ", allowed)}");
 }
+
+/// <summary>The formats' field syntax, for other text that reuses it: the bench-triage marker in a Linear comment
+/// (DB 9 decision 38), whose leading word is not a record type.</summary>
+public static class RecordSyntax
+{
+    /// <summary><c>key=value</c> fields separated by one space, values written as text (bare or quoted).</summary>
+    public static string Format(params (string Key, string Value)[] fields) =>
+        string.Join(' ', fields.Select(f => $"{f.Key}={Syntax.Text(f.Value)}"));
+
+    /// <summary>The values of <paramref name="fields"/>, which must have exactly <paramref name="keys"/> in order;
+    /// throws <see cref="BenchFormatException"/> otherwise.</summary>
+    public static string[] Parse(string fields, params string[] keys)
+    {
+        var parsed = new Fields(Syntax.Tokenize(1, "fields " + fields), "fields", keys);
+        return keys.Select((_, i) => parsed.Text(i)).ToArray();
+    }
+}

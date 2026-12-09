@@ -7,9 +7,12 @@
 #    `crossdb-bench run --fio` (the paired fio gate, decisions 32-33), judges each benchmark against its machine
 #    class's baseline, writes the metric and verdict lines to the run summary, runs the harness's timing tests alone,
 #    and uploads its new run file. A regression or a failed gate fails the leg after the upload.
-# 3. The store job, the only one with write access, commits every leg's run file to bench-results in one commit
-#    and pushes (decision 34). It creates the branch on its first run, with `* -text` in .gitattributes so result
-#    files are stored byte for byte.
+# 3. The store job, the only one with write access, works in decision 40's order. (1) `bench-decisions` turns
+#    closed Linear tickets into accept records in each class's accepts.txt. (2) It commits every leg's run file and
+#    the accepts to bench-results in one commit and pushes (decision 34), creating the branch on its first run with
+#    `* -text` in .gitattributes so result files are stored byte for byte. (3) `bench-triage` opens or updates one
+#    Linear ticket per regressed benchmark or failed gate, with a chart (decisions 12, 38, 39, 42). If Linear fails,
+#    the results are still stored and the job fails at the end. Every step is safe to repeat.
 #
 # Scheduled and manual runs are full and stored. A push that changes this file or the harness runs the quick
 # settings on its branch, to validate the workflow, and stores nothing. Not a required check.
@@ -207,7 +210,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TOOL: tools/Crossdock.PostMerge
+      TREE: ${{ runner.temp }}/bench-results
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
     steps:
+      - name: Check out the triage tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build the triage tool
+        run: dotnet build "$TOOL" -c Release
+
       - name: Download the run files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -215,14 +233,13 @@ jobs:
           path: ${{ runner.temp }}/new
           merge-multiple: true
 
-      - name: Commit and push to bench-results
+      - name: Check out bench-results
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          dir="$RUNNER_TEMP/bench-results"
-          git init -q "$dir"
-          cd "$dir"
+          git init -q "$TREE"
+          cd "$TREE"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
@@ -235,6 +252,19 @@ jobs:
             git add .gitattributes
           fi
           cp -R "$RUNNER_TEMP/new/." .
+
+      # Step 1. A Linear failure doesn't stop the results being stored; the last step fails the job.
+      - name: Record the decisions of closed tickets
+        id: decisions
+        continue-on-error: true
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        run: dotnet run --project "$TOOL" -c Release --no-build -- bench-decisions --results "$TREE"
+
+      # Step 2.
+      - name: Commit and push to bench-results
+        run: |
+          cd "$TREE"
           git add -A
           if git diff --cached --quiet; then
             echo "No new run files." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -243,3 +273,17 @@ jobs:
           git diff --cached --name-only | tee -a "$GITHUB_STEP_SUMMARY"
           git commit -q -m "Benchmarks of ${GITHUB_SHA::12} ($(date -u +%Y-%m-%d))"
           git push -q origin bench-results
+
+      # Step 3.
+      - name: Open or update the regression tickets
+        id: tickets
+        continue-on-error: true
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        run: dotnet run --project "$TOOL" -c Release --no-build -- bench-triage --results "$TREE" --new "$RUNNER_TEMP/new"
+
+      - name: Fail if Linear failed
+        if: steps.decisions.outcome == 'failure' || steps.tickets.outcome == 'failure'
+        run: |
+          echo "::error::bench-decisions: ${{ steps.decisions.outcome }}, bench-triage: ${{ steps.tickets.outcome }}. The results are stored; fix the cause and re-run this job."
+          exit 1
