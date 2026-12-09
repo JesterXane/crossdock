@@ -8,6 +8,7 @@
 //! - [`root`]: an instance's root directory, built from store links.
 //! - [`rtnl`]: rtnetlink requests for routed veth networking.
 //! - [`seccomp`]: the system call allow-list compiler.
+//! - [`secrets`]: instances' secrets, kept in a memory-only tmpfs across a runner restart.
 //! - [`slots`]: instance slots, host uid ranges, addresses and interface names.
 //! - [`runlog`]: the run log, format 1 (wiki ARCH-Run-Log-Format).
 //! - [`state`]: the per-instance state file, format 1 (wiki ARCH-Run-State-Format).
@@ -22,5 +23,6 @@ pub mod root;
 pub mod rtnl;
 pub mod runlog;
 pub mod seccomp;
+pub mod secrets;
 pub mod slots;
 pub mod state;

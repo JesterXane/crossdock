@@ -11,7 +11,7 @@
 //! and `execve` it makes only async-signal-safe calls (`dup2`, `execve`, `_exit`) on memory prepared before the
 //! clone (`man 7 signal-safety`). Everything else here runs in a single-threaded init stage or in the runner itself.
 
-use crate::linux::{self as sys, SigInfo, StatvfsBuf};
+use crate::linux::{self as sys, SigInfo, StatfsBuf, StatvfsBuf};
 use std::ffi::{CString, c_char, c_int, c_long, c_ulong};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -335,6 +335,24 @@ pub fn mount_flags(path: &Path) -> io::Result<u64> {
     // SAFETY: `p` is a NUL-terminated path and `buf` is larger than either library's `struct statvfs`.
     check(unsafe { sys::statvfs(p.as_ptr(), &mut buf) })?;
     Ok(u64::from_ne_bytes(buf.0[72..80].try_into().unwrap()))
+}
+
+/// `TMPFS_MAGIC` (`linux/magic.h`): the `f_type` of a tmpfs.
+pub const TMPFS_MAGIC: u64 = 0x0102_1994;
+/// `PROC_SUPER_MAGIC` (`linux/magic.h`).
+pub const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+
+/// The type of the file system holding `path` (`statfs` `f_type`, compared with the `linux/magic.h` constants).
+pub fn file_system_type(path: &Path) -> io::Result<u64> {
+    let p = c_path(path)?;
+    let mut buf = StatfsBuf {
+        f_type: 0,
+        rest: [0; 31],
+    };
+    // SAFETY: `p` is a NUL-terminated path and `buf` (256 bytes) is larger than either library's `struct statfs`
+    // (120 bytes on LP64), whose first field is `f_type` in both.
+    check(unsafe { sys::statfs(p.as_ptr(), &mut buf) })?;
+    Ok(buf.f_type as u64)
 }
 
 /// Flags a remount inside a user namespace must keep when the source mount has them, because the kernel locks them
@@ -851,5 +869,19 @@ mod tests {
             "{f:#x}"
         );
         assert!(mount_flags(Path::new("/nonexistent/x")).is_err());
+    }
+
+    #[test]
+    fn file_system_types_tell_proc_and_tmpfs_apart() {
+        assert_eq!(
+            file_system_type(Path::new("/proc")).unwrap(),
+            PROC_SUPER_MAGIC
+        );
+        // /dev/shm is a tmpfs on every systemd distribution and in WSL (`man 7 file-hierarchy`, `man 7 shm_overview`).
+        assert_eq!(
+            file_system_type(Path::new("/dev/shm")).unwrap(),
+            TMPFS_MAGIC
+        );
+        assert!(file_system_type(Path::new("/nonexistent/x")).is_err());
     }
 }
