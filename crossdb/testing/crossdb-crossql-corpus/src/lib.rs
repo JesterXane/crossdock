@@ -12,6 +12,7 @@ pub mod analysis;
 pub mod corpus;
 pub mod ebnf;
 pub mod json;
+pub mod keywords;
 pub mod lex;
 pub mod recognize;
 pub mod value;

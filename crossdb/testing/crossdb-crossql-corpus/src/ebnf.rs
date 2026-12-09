@@ -12,7 +12,8 @@
 //! - `/*@ tokens NAME ... */`: the token rules of the default lexical mode, in priority order;
 //! - `/*@ keywords NAME */`: the token rule whose matches are keywords when their text, in capitals, is one;
 //! - `/*@ mode gql NAME=NAME ... */`: a lexical mode that replaces some token rules with others;
-//! - `/*@ ll2 Rule: reason */`: the choices inside `Rule` may need two tokens of lookahead (an LL(1) exception).
+//! - `/*@ llK Rule: reason */` (K = 2, 3 or 4): the choices inside `Rule` may need K tokens of lookahead (an LL(1)
+//!   exception).
 //!
 //! Rule names in capitals (`IDENTIFIER`, `CHARACTER_STRING_LITERAL`) are lexical: they match characters. Other rule
 //! names (`QueryExpression`) are syntactic: they match tokens. Precedence, from loosest: `|`, concatenation, `-`,
@@ -88,10 +89,12 @@ pub fn is_lexical_name(name: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// An LL(1) exception, `/*@ ll2 Rule: reason */`.
+/// An LL(1) exception, `/*@ llK Rule: reason */`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exception {
     pub rule: String,
+    /// The tokens of lookahead allowed: 2 to 4.
+    pub k: usize,
     pub reason: String,
     pub line: usize,
 }
@@ -105,6 +108,8 @@ pub struct Grammar {
     pub tokens: Vec<String>,
     /// The token rule whose matches become keywords.
     pub keyword_rule: Option<String>,
+    /// `/*@ prefer-names W ... */`: keywords the non-reserved word search tries first, in order.
+    pub prefer_names: Vec<String>,
     /// Mode name to `(replaced, replacement)` pairs.
     pub modes: BTreeMap<String, Vec<(String, String)>>,
     pub exceptions: Vec<Exception>,
@@ -601,6 +606,9 @@ fn directive(g: &mut Grammar, d: &str, line: usize, column: usize) -> Result<(),
         "skip" => g.skip.extend(words(rest)),
         "tokens" => g.tokens.extend(words(rest)),
         "keywords" => g.keyword_rule = Some(rest.trim().to_string()),
+        "prefer-names" => g
+            .prefer_names
+            .extend(words(rest).into_iter().map(|w| w.to_ascii_uppercase())),
         "mode" => {
             let mut w = words(rest);
             if w.is_empty() {
@@ -616,12 +624,13 @@ fn directive(g: &mut Grammar, d: &str, line: usize, column: usize) -> Result<(),
             }
             g.modes.insert(name, pairs);
         }
-        "ll2" => {
+        "ll2" | "ll3" | "ll4" => {
             let Some((rule, reason)) = rest.split_once(':') else {
-                return err(line, column, "ll2 needs 'Rule: reason'");
+                return err(line, column, format!("{head} needs 'Rule: reason'"));
             };
             g.exceptions.push(Exception {
                 rule: rule.trim().to_string(),
+                k: usize::from(head.as_bytes()[2] - b'0'),
                 reason: reason.trim().to_string(),
                 line,
             });

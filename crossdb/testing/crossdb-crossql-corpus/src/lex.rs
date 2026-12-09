@@ -154,7 +154,9 @@ impl<'g> Lexer<'g> {
         }
         for (mode, pairs) in &g.modes {
             for (a_, b) in pairs {
-                if !g.tokens.contains(a_) || !rules.contains_key(b.as_str()) {
+                if !(g.tokens.contains(a_) || g.skip.contains(a_))
+                    || !rules.contains_key(b.as_str())
+                {
                     return Err(format!("mode {mode}: {a_}={b} names an unknown rule"));
                 }
             }
@@ -182,10 +184,10 @@ impl<'g> Lexer<'g> {
         })
     }
 
-    fn mode_rules(&self, mode: Option<&str>) -> Vec<ModeRule<'g>> {
+    /// The rules a mode lexes with: each token or skip rule, or the mode's replacement for it.
+    fn mode_rules(&self, mode: Option<&str>, names: &'g [String]) -> Vec<ModeRule<'g>> {
         let pairs = mode.and_then(|m| self.g.modes.get(m));
-        self.g
-            .tokens
+        names
             .iter()
             .map(|t| {
                 let replaced = pairs
@@ -199,63 +201,110 @@ impl<'g> Lexer<'g> {
             .collect()
     }
 
-    /// Splits `input` into tokens in `mode` (`None` for the default mode), ending with the end-of-input token.
-    pub fn tokenize(&self, input: &str, mode: Option<&str>) -> Result<Vec<Token>, LexError> {
-        if let Some(m) = mode
-            && !self.g.modes.contains_key(m)
-        {
-            return Err(LexError {
-                start: 0,
-                line: 1,
-                column: 1,
-                message: format!("unknown lexical mode {m}"),
-            });
-        }
-        let chars: Vec<char> = input.chars().collect();
-        let mode_rules = self.mode_rules(mode);
-        let mut m = Matcher {
+    /// A cursor over `input` that lexes one token at a time, in a mode chosen per token.
+    pub fn cursor(&'g self, input: &str) -> Cursor<'g> {
+        Cursor {
             lexer: self,
-            input: &chars,
+            chars: input.chars().collect(),
             memo: HashMap::new(),
-        };
+            pos: 0,
+            line: 1,
+            col: 1,
+            touches: false,
+            started: false,
+        }
+    }
+
+    /// Splits `input` into tokens in `mode` (`None` for the default mode), ending with the end-of-input token.
+    pub fn tokenize(&'g self, input: &str, mode: Option<&str>) -> Result<Vec<Token>, LexError> {
+        let mut c = self.cursor(input);
         let mut out = Vec::new();
-        let (mut pos, mut line, mut col) = (0usize, 1usize, 1usize);
-        let mut touches = false;
-        let step = |from: usize, to: usize, line: &mut usize, col: &mut usize| {
-            for &c in &chars[from..to] {
-                if c == '\n' {
-                    *line += 1;
-                    *col = 1;
-                } else {
-                    *col += 1;
-                }
+        loop {
+            let t = c.next(mode)?;
+            let end = t.term == self.a.eof;
+            out.push(t);
+            if end {
+                return Ok(out);
             }
-        };
-        while pos < chars.len() {
-            // (end, priority, kind): a longer match wins; then the lower priority number.
-            let mut best: Option<(usize, usize, Option<&str>, bool)> = None;
+        }
+    }
+}
+
+/// Lexes one token at a time (see [`Lexer::cursor`]).
+pub struct Cursor<'g> {
+    lexer: &'g Lexer<'g>,
+    chars: Vec<char>,
+    /// Matches per `(rule, position)`; rules don't depend on the mode, so this is kept across mode changes.
+    memo: HashMap<(usize, usize), Vec<usize>>,
+    pos: usize,
+    line: usize,
+    col: usize,
+    touches: bool,
+    started: bool,
+}
+
+impl<'g> Cursor<'g> {
+    fn step(&mut self, to: usize) {
+        for &c in &self.chars[self.pos..to] {
+            if c == '\n' {
+                self.line += 1;
+                self.col = 1;
+            } else {
+                self.col += 1;
+            }
+        }
+        self.pos = to;
+    }
+
+    fn fail<T>(&self, message: String) -> Result<T, LexError> {
+        Err(LexError {
+            start: self.pos,
+            line: self.line,
+            column: self.col,
+            message,
+        })
+    }
+
+    /// The next token in `mode`, or the end-of-input token (again and again) at the end.
+    pub fn next(&mut self, mode: Option<&str>) -> Result<Token, LexError> {
+        let lx = self.lexer;
+        if let Some(m) = mode
+            && !lx.g.modes.contains_key(m)
+        {
+            return self.fail(format!("unknown lexical mode {m}"));
+        }
+        let tokens = lx.mode_rules(mode, &lx.g.tokens);
+        let skips = lx.mode_rules(mode, &lx.g.skip);
+        while self.pos < self.chars.len() {
+            let pos = self.pos;
+            let mut m = Matcher {
+                lexer: lx,
+                input: &self.chars,
+                memo: std::mem::take(&mut self.memo),
+            };
+            // (end, priority, token, skip): a longer match wins; then the lower priority number.
+            let mut best: Option<(usize, usize, Option<&'g str>, bool)> = None;
             let mut consider = |end: usize, prio: usize, token: Option<&'g str>, skip: bool| {
                 if end > pos && best.is_none_or(|(e, p, _, _)| end > e || (end == e && prio < p)) {
                     best = Some((end, prio, token, skip));
                 }
             };
-            for (i, r) in mode_rules.iter().enumerate() {
+            for (i, r) in tokens.iter().enumerate() {
                 if let Some(end) = m.longest(r.matcher, pos) {
                     consider(end, i, Some(r.token), false);
                 }
             }
-            for (i, s) in self.g.skip.iter().enumerate() {
-                if let Some(end) = m.longest(s, pos) {
-                    consider(end, mode_rules.len() + i, None, true);
+            for (i, r) in skips.iter().enumerate() {
+                if let Some(end) = m.longest(r.matcher, pos) {
+                    consider(end, tokens.len() + i, None, true);
                 }
             }
-            let mut punct: Option<usize> = None;
-            for p in &self.punctuation {
-                if chars[pos..].starts_with(p) {
-                    punct = Some(pos + p.len());
-                    break;
-                }
-            }
+            self.memo = m.memo;
+            let punct = lx
+                .punctuation
+                .iter()
+                .find(|p| self.chars[pos..].starts_with(p))
+                .map(|p| pos + p.len());
             // A punctuation literal wins only when it is strictly longer than every rule's match.
             let choice: Option<(usize, Option<&str>, bool)> = match (best, punct) {
                 (Some((e, ..)), Some(pe)) if pe > e => Some((pe, None, false)),
@@ -264,62 +313,51 @@ impl<'g> Lexer<'g> {
                 (None, None) => None,
             };
             let Some((end, token, skip)) = choice else {
-                return Err(LexError {
-                    start: pos,
-                    line,
-                    column: col,
-                    message: format!("no token starts with {:?}", chars[pos]),
-                });
+                return self.fail(format!("no token starts with {:?}", self.chars[pos]));
             };
             if skip {
-                step(pos, end, &mut line, &mut col);
-                pos = end;
-                touches = false;
+                self.step(end);
+                self.touches = false;
                 continue;
             }
-            let text: String = chars[pos..end].iter().collect();
+            let text: String = self.chars[pos..end].iter().collect();
             let term = match token {
-                None => self.a.term_id(&Term::Punct(text.clone())),
+                None => lx.a.term_id(&Term::Punct(text.clone())),
                 Some(t) => {
                     let upper = text.to_ascii_uppercase();
-                    if self.g.keyword_rule.as_deref() == Some(t) && self.keywords.contains(&upper) {
-                        self.a.term_id(&Term::Kw(upper))
+                    if lx.g.keyword_rule.as_deref() == Some(t) && lx.keywords.contains(&upper) {
+                        lx.a.term_id(&Term::Kw(upper))
                     } else {
-                        self.a.term_id(&Term::Token(t.to_string()))
+                        lx.a.term_id(&Term::Token(t.to_string()))
                     }
                 }
             };
             let Some(term) = term else {
-                return Err(LexError {
-                    start: pos,
-                    line,
-                    column: col,
-                    message: format!("{text:?} is not a token of the grammar"),
-                });
+                return self.fail(format!("{text:?} is not a token of the grammar"));
             };
-            out.push(Token {
+            let tok = Token {
                 term,
                 text,
                 start: pos,
                 end,
-                line,
-                column: col,
-                touches: touches && !out.is_empty(),
-            });
-            step(pos, end, &mut line, &mut col);
-            pos = end;
-            touches = true;
+                line: self.line,
+                column: self.col,
+                touches: self.touches && self.started,
+            };
+            self.step(end);
+            self.touches = true;
+            self.started = true;
+            return Ok(tok);
         }
-        out.push(Token {
-            term: self.a.eof,
+        Ok(Token {
+            term: lx.a.eof,
             text: String::new(),
-            start: pos,
-            end: pos,
-            line,
-            column: col,
+            start: self.pos,
+            end: self.pos,
+            line: self.line,
+            column: self.col,
             touches: false,
-        });
-        Ok(out)
+        })
     }
 }
 

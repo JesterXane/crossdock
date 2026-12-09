@@ -1,0 +1,703 @@
+/* == CrossQL 1 ==
+   The grammar of CrossQL 1, the query language of CrossDB (DB 167, JAM-894). This file is the single source: the
+   wiki page CrossDB-CrossQL-Reference is rendered from it (`crossdb-crossql-corpus render-grammar`), and
+   `crossdb-crossql-corpus check-grammar` checks that it is LL(1) apart from the listed `ll2` exceptions and that the
+   conformance corpus agrees with it.
+
+   Notation: W3C EBNF (XML 1.0 Fifth Edition, section 6), plus two extensions: `^'x'` (the terminal touches the token
+   before it) and `\p{Name}` in a character class (a Unicode property). Rule names in capitals are lexical; the
+   others match tokens. Keywords match without regard to case and are all reserved.
+
+   The grammar accepts a superset of CrossQL in a few documented places; the binder rejects what it must (wiki:
+   "Binder rules"). */
+
+/*@ start Script */
+/*@ tokens IDENTIFIER DELIMITED_IDENTIFIER UNICODE_DELIMITED_IDENTIFIER CHARACTER_STRING NATIONAL_STRING UNICODE_STRING BINARY_STRING EXACT_NUMBER APPROXIMATE_NUMBER PARAMETER */
+/*@ keywords IDENTIFIER */
+/*@ prefer-names TYPE KEY VALUE LEVEL FIRST LAST LABEL LABELS POSITION CURRENT NEXT COLUMN UNIQUE NO OBJECT ARRAY SCALAR KEYS ONE MEASURES MATCH FILTER GRAPH PROPERTY DEFAULT */
+/*@ skip WHITESPACE LINE_COMMENT BLOCK_COMMENT */
+/*@ mode gql DELIMITED_IDENTIFIER=GQL_DELIMITED_IDENTIFIER CHARACTER_STRING=GQL_CHARACTER_STRING EXACT_NUMBER=GQL_EXACT_NUMBER APPROXIMATE_NUMBER=GQL_APPROXIMATE_NUMBER PARAMETER=GQL_PARAMETER LINE_COMMENT=GQL_LINE_COMMENT BLOCK_COMMENT=GQL_BLOCK_COMMENT */
+
+/*@ ll2 FetchCount: ROW ONLY / ROW WITH (no count) vs ROW ( (a row value as the count) */
+/*@ ll2 JsonObjectArgs: NULL ON / ABSENT ON (the null clause) vs NULL VALUE / NULL : (a key) */
+/*@ ll2 JsonArrayArgs: NULL ON / ABSENT ON (the null clause) vs NULL , / NULL ) (an element) */
+/*@ ll2 PathFactor: { n or { , (a quantifier) vs { MATCH and the other statement starts (a nested statement block) */
+/*@ ll2 IntervalQualifier: TO DAY (the end field) vs TO and an expression (a document subscript range) */
+/*@ ll2 Navigated: AS and a type keyword (the path's type) vs AS and a name (an alias after the expression) */
+/*@ ll3 CallTail: FILTER ( WHERE (an aggregate filter) vs FILTER ( and a condition (the GQL FILTER statement after LET or FOR) */
+/*@ ll3 IsTestWord: IS JSON VALUE then WITH, or anything but a name and = (the JSON test) vs VALUE name = (a GQL VALUE binding after the test) */
+/*@ ll2 Unary: LEVEL OF (the hierarchy level) vs a column named level */
+/*@ ll2 CastUnary: LEVEL OF (the hierarchy level) vs a column named level */
+/*@ ll2 FrameBound: CURRENT ROW vs a column named current */
+/*@ ll2 AfterMatchSkip: TO NEXT ROW, TO FIRST x, TO LAST x vs a pattern variable named next, first or last */
+/*@ ll2 AlterTableAction: ADD COLUMN x, DROP COLUMN x, ALTER COLUMN x, ADD UNIQUE ( vs a column named column or unique */
+/*@ ll2 TableElement: UNIQUE ( (a constraint) vs a column named unique */
+/*@ ll2 GqlPartCommon: RETURN NO BINDINGS vs a returned column named no */
+/*@ ll2 DropStatement: DROP GRAPH TYPE x vs a graph named type */
+/*@ ll2 BaseType: TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY */
+
+/* == Lexical structure ==
+   CrossQL lexes as SQL does by default. Under DIALECT GQL (a statement header, or the session default), the rules in
+   the GQL lexical mode replace their SQL counterparts, so plain GQL runs unchanged. */
+
+/* Whitespace: the same characters in both modes (ISO/IEC 39075's list as given by the opengql grammar). */
+WHITESPACE ::= [#x20#x9#xA#xB#xC#xD#x1C-#x1F#xA0#x1680#x180E#x2000-#x200A#x2028#x2029#x202F#x205F#x3000]+
+
+/* `--` to the end of the line. */
+LINE_COMMENT ::= '--' [^#xA#xD]*
+
+/* Block comments, which nest, as in standard SQL. */
+BLOCK_COMMENT ::= '/*' BLOCK_COMMENT_ITEM* '*'* '*/'
+BLOCK_COMMENT_ITEM ::= BLOCK_COMMENT | [^*/] | '*'+ [^*/] | '/'+ [^*/] | '/'+ BLOCK_COMMENT
+
+/* GQL mode: `//` also starts a line comment, and block comments don't nest. */
+GQL_LINE_COMMENT ::= ('--' | '//') [^#xA#xD]*
+GQL_BLOCK_COMMENT ::= '/*' ([^*] | '*'+ [^*/])* '*'* '*/'
+
+/* A regular identifier: UAX #31 identifier syntax (ID_Start or connector punctuation, then ID_Continue). When its
+   text in capitals is a keyword, it is that keyword instead. */
+IDENTIFIER ::= [\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*
+
+/* `"..."`, with `""` for a quote. The name is the text between the quotes, compared exactly. */
+DELIMITED_IDENTIFIER ::= '"' ([^"] | '""')+ '"'
+/* `U&"..."` with Unicode escapes; `UESCAPE 'c'` after it, with whitespace between, is part of the token. */
+UNICODE_DELIMITED_IDENTIFIER ::= [Uu] '&"' ([^"] | '""')+ '"' UESCAPE_SPECIFIER?
+UESCAPE_SPECIFIER ::= [#x20#x9#xA#xB#xC#xD]* [Uu] [Ee] [Ss] [Cc] [Aa] [Pp] [Ee] [#x20#x9#xA#xB#xC#xD]* "'" [^'] "'"
+
+/* GQL mode: `"..."` or `` `...` ``, with backslash escapes unless prefixed with `@`. */
+GQL_DELIMITED_IDENTIFIER ::= '"' (GQL_ESCAPE | [^"#x5C#xA#xD] | '""')+ '"'
+                           | '`' (GQL_ESCAPE | [^`#x5C#xA#xD] | '``')+ '`'
+                           | '@"' ([^"#xA#xD] | '""')+ '"'
+                           | '@`' ([^`#xA#xD] | '``')+ '`'
+GQL_ESCAPE ::= #x5C ([#x5C#x27#x22#x60tbnrf] | 'u' HEX HEX HEX HEX | 'U' HEX HEX HEX HEX HEX HEX)
+HEX ::= [0-9A-Fa-f]
+
+/* `'...'`, with `''` for a quote; a backslash is an ordinary character. */
+CHARACTER_STRING ::= "'" ([^'] | "''")* "'"
+NATIONAL_STRING ::= [Nn] "'" ([^'] | "''")* "'"
+UNICODE_STRING ::= [Uu] "&'" ([^'] | "''")* "'" UESCAPE_SPECIFIER?
+BINARY_STRING ::= [Xx] "'" [0-9A-Fa-f#x20]* "'"
+
+/* GQL mode: backslash escapes, unless the string starts with `@`; no line breaks inside. */
+GQL_CHARACTER_STRING ::= "'" (GQL_ESCAPE | [^'#x5C#xA#xD] | "''")* "'"
+                       | "@'" ([^'#xA#xD] | "''")* "'"
+
+DIGITS ::= [0-9]+
+EXACT_NUMBER ::= DIGITS ('.' DIGITS?)? | '.' DIGITS
+APPROXIMATE_NUMBER ::= (DIGITS ('.' DIGITS?)? | '.' DIGITS) [Ee] [+-]? DIGITS
+
+/* GQL mode: `_` between digits, hexadecimal, octal and binary integers, and number suffixes (M exact; F, D
+   approximate). */
+GQL_DIGITS ::= [0-9] ('_'? [0-9])*
+GQL_COMMON ::= GQL_DIGITS ('.' GQL_DIGITS?)? | '.' GQL_DIGITS
+GQL_EXACT_NUMBER ::= GQL_COMMON ([Ee] [+-]? GQL_DIGITS)? [Mm] | GQL_COMMON
+                   | '0x' ('_'? [0-9A-Fa-f])+ | '0o' ('_'? [0-7])+ | '0b' ('_'? [01])+
+GQL_APPROXIMATE_NUMBER ::= GQL_COMMON [Ee] [+-]? GQL_DIGITS [FfDd]? | GQL_COMMON [FfDd]
+
+/* `$name` (named) or `$1` (numbered). `?` (positional) is punctuation. */
+PARAMETER ::= '$' ([\p{ID_Start}\p{Pc}] [\p{ID_Continue}]* | DIGITS)
+/* GQL mode: `$name`, and `$$name` for a substituted parameter (a catalog object). */
+GQL_PARAMETER ::= '$' '$'? ([\p{ID_Continue}]+ | GQL_DELIMITED_IDENTIFIER)
+
+/* == Scripts and statements == */
+
+Script ::= Statement? (';' Statement?)*
+
+/* `DIALECT ...` switches the language for one statement; `SET SESSION DIALECT` for the session. */
+Statement ::= ('DIALECT' DialectName)? StatementBody
+DialectName ::= 'CROSSQL' EXACT_NUMBER | 'GQL' | 'TSQL'
+
+StatementBody ::= Query
+                | GqlTop
+                | 'INSERT' ('INTO' SqlInsertRest | InsertGraphBody GqlBlockRest GqlAfter)
+                | 'SET' ('SESSION' SessionSettings | 'TRANSACTION' TransactionModes | SetGraphItems GqlBlockRest GqlAfter)
+                | 'DELETE' ('FROM' SqlDeleteRest | DeleteItems GqlBlockRest GqlAfter)
+                | UpdateStatement
+                | MergeStatement
+                | TruncateStatement
+                | CreateStatement
+                | AlterStatement
+                | DropStatement
+                | StartTransaction
+                | CommitStatement
+                | RollbackStatement
+                | SavepointStatement
+                | ReleaseStatement
+                | SessionStatement
+
+/* == Queries == */
+
+Query ::= WithClause? QueryPrimary QueryRest
+QueryRest ::= IntersectPart* UnionPart* QueryTail
+IntersectPart ::= 'INTERSECT' SetQuantifier? Corresponding? QueryPrimary
+UnionPart ::= ('UNION' | 'EXCEPT') SetQuantifier? Corresponding? QueryPrimary IntersectPart*
+QueryTail ::= OrderByClause? PagingClause? PipeStep*
+QueryPrimary ::= SimpleQuery | '(' Query ')'
+SimpleQuery ::= SelectQuery | FromClause | ValuesQuery | 'TABLE' Name
+SetQuantifier ::= 'ALL' | 'DISTINCT'
+Corresponding ::= 'BY' 'NAME' ('ON' '(' IdentifierList ')')?
+                | 'STRICT'? 'CORRESPONDING' ('BY' '(' IdentifierList ')')?
+
+SelectQuery ::= 'SELECT' SetQuantifier? SelectList FromClause? WhereClause? GroupByClause? HavingClause? WindowClause?
+SelectList ::= SelectItem (',' SelectItem)*
+SelectItem ::= '*' | Expr ('AS'? Identifier)?
+ValuesQuery ::= 'VALUES' Expr (',' Expr)*
+
+WithClause ::= 'WITH' 'RECURSIVE'? CommonTable (',' CommonTable)*
+CommonTable ::= Identifier ('(' IdentifierList ')')? 'AS' '(' Query ')' SearchClause? CycleClause?
+SearchClause ::= 'SEARCH' ('DEPTH' | 'BREADTH') 'FIRST' 'BY' IdentifierList 'SET' Identifier
+CycleClause ::= 'CYCLE' IdentifierList 'SET' Identifier ('TO' Literal 'DEFAULT' Literal)? 'USING' Identifier
+
+FromClause ::= 'FROM' TableReference (',' TableReference)*
+TableReference ::= TablePrimary JoinPart*
+JoinPart ::= 'CROSS' 'JOIN' TablePrimary
+           | 'NATURAL' JoinType? 'JOIN' TablePrimary
+           | JoinType? 'JOIN' TablePrimary JoinSpecification?
+JoinType ::= 'INNER' | ('LEFT' | 'RIGHT' | 'FULL') 'OUTER'?
+JoinSpecification ::= 'ON' Expr | 'USING' '(' IdentifierList ')' ('AS' Identifier)?
+
+TablePrimary ::= Name Alias? TableSample?
+               | 'LATERAL'? '(' ParenthesizedTable ')' Alias?
+               | 'UNNEST' '(' Expr (',' Expr)* ')' ('WITH' 'ORDINALITY')? Alias?
+               | JsonTable Alias?
+               | GraphTable Alias?
+/* Inside parentheses in FROM: a query, or a joined table. A parenthesized operand can continue as either. */
+ParenthesizedTable ::= WithClause? SimpleQuery QueryRest
+                     | TablePrimaryUnparenthesized JoinPart*
+                     | '(' ParenthesizedTable ')' ParenthesizedTail
+/* After a parenthesized operand: more of a query, or an alias and joins. */
+ParenthesizedTail ::= QueryContinuation | Alias? JoinPart*
+/* QueryRest that is not empty. */
+QueryContinuation ::= IntersectPart+ UnionPart* QueryTail
+                    | UnionPart+ QueryTail
+                    | OrderByClause PagingClause? PipeStep*
+                    | PagingClause PipeStep*
+                    | PipeStep+
+TablePrimaryUnparenthesized ::= Name Alias? TableSample?
+                              | 'LATERAL' '(' ParenthesizedTable ')' Alias?
+                              | 'UNNEST' '(' Expr (',' Expr)* ')' ('WITH' 'ORDINALITY')? Alias?
+                              | JsonTable Alias?
+                              | GraphTable Alias?
+Alias ::= ('AS' Identifier | Identifier) ('(' IdentifierList ')')?
+TableSample ::= 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
+
+WhereClause ::= 'WHERE' Expr
+GroupByClause ::= 'GROUP' 'BY' SetQuantifier? GroupingElement (',' GroupingElement)*
+GroupingElement ::= 'ROLLUP' '(' Expr (',' Expr)* ')'
+                  | 'CUBE' '(' Expr (',' Expr)* ')'
+                  | 'GROUPING' 'SETS' '(' GroupingElement (',' GroupingElement)* ')'
+                  | Expr
+HavingClause ::= 'HAVING' Expr
+WindowClause ::= 'WINDOW' WindowDefinition (',' WindowDefinition)*
+WindowDefinition ::= Identifier 'AS' '(' WindowSpecification ')'
+WindowSpecification ::= Identifier? ('PARTITION' 'BY' Expr (',' Expr)*)? OrderByClause? FrameClause?
+FrameClause ::= ('ROWS' | 'RANGE' | 'GROUPS') (FrameBound | 'BETWEEN' FrameBound 'AND' FrameBound) FrameExclusion?
+FrameBound ::= 'UNBOUNDED' ('PRECEDING' | 'FOLLOWING') | 'CURRENT' 'ROW' | Additive ('PRECEDING' | 'FOLLOWING')
+FrameExclusion ::= 'EXCLUDE' ('CURRENT' 'ROW' | 'GROUP' | 'TIES' | 'NO' 'OTHERS')
+
+OrderByClause ::= 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
+SortSpecification ::= Expr ('ASC' | 'ASCENDING' | 'DESC' | 'DESCENDING')? ('NULLS' ('FIRST' | 'LAST'))?
+PagingClause ::= 'LIMIT' Expr ('OFFSET' Expr)?
+               | ('OFFSET' | 'SKIP') Expr ('ROW' | 'ROWS')? FetchClause?
+               | FetchClause
+FetchClause ::= 'FETCH' ('FIRST' | 'NEXT') FetchCount
+FetchCount ::= ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
+             | Expr ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
+
+/* == Pipe steps ==
+   `|>` applies a step to the whole query before it (GoogleSQL pipe syntax; Shute et al., PVLDB 17(12), 2024). */
+
+PipeStep ::= '|>' PipeOperator
+PipeOperator ::= 'SELECT' SetQuantifier? SelectList
+               | 'EXTEND' SelectList
+               | 'SET' Identifier '=' Expr (',' Identifier '=' Expr)*
+               | 'DROP' IdentifierList
+               | 'RENAME' Identifier 'AS'? Identifier (',' Identifier 'AS'? Identifier)*
+               | 'AS' Identifier
+               | 'WHERE' Expr
+               | 'AGGREGATE' (AggregateItem (',' AggregateItem)*)? ('GROUP' ('AND' 'ORDER')? 'BY' AggregateItem (',' AggregateItem)*)?
+               | 'DISTINCT'
+               | 'JOIN' TablePrimary JoinSpecification?
+               | 'INNER' 'JOIN' TablePrimary JoinSpecification?
+               | 'CROSS' 'JOIN' TablePrimary
+               | 'NATURAL' JoinType? 'JOIN' TablePrimary
+               | 'RIGHT' 'OUTER'? 'JOIN' TablePrimary JoinSpecification?
+               | ('LEFT' | 'FULL') 'OUTER'? ('JOIN' TablePrimary JoinSpecification? | PipeSetOperation)
+               | PipeSetOperation
+               | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
+               | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
+               | 'WITH' CommonTable (',' CommonTable)*
+               | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
+               | 'UNPIVOT' (('INCLUDE' | 'EXCLUDE') 'NULLS')? '(' UnpivotColumns 'FOR' Identifier 'IN' '(' UnpivotSource (',' UnpivotSource)* ')' ')' Alias?
+               | 'MATCH_RECOGNIZE' '(' RowPatternRecognition ')' Alias?
+               | 'OPTIONAL'? 'MATCH' ('ON' GraphReference)? GraphPattern
+               | 'USE' GraphReference
+               | 'OUTER'? 'UNNEST' Expr 'AS' Identifier ('WITH' 'ORDINALITY' 'AS' Identifier)?
+               | ('ANCESTORS' | 'DESCENDANTS') 'OF' Expr 'INCLUSIVE'? 'AS' Identifier ('WITH' 'DEPTH' 'AS' Identifier)? ('MAX' 'DEPTH' Expr)?
+PipeSetOperation ::= ('UNION' | 'INTERSECT' | 'EXCEPT') SetQuantifier Corresponding? '(' Query ')' (',' '(' Query ')')*
+AggregateItem ::= Expr ('AS'? Identifier)? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
+PivotAggregate ::= Expr ('AS' Identifier)?
+PivotValue ::= Expr ('AS' Identifier)?
+UnpivotColumns ::= Identifier | '(' IdentifierList ')'
+UnpivotSource ::= (Identifier | '(' IdentifierList ')') ('AS' Literal)?
+
+/* Row pattern recognition (MATCH_RECOGNIZE). The pattern is read as a flat sequence: the binder checks that each
+   quantifier follows a pattern primary. */
+RowPatternRecognition ::= ('PARTITION' 'BY' Expr (',' Expr)*)? OrderByClause?
+                          ('MEASURES' Expr 'AS' Identifier (',' Expr 'AS' Identifier)*)?
+                          RowsPerMatch? AfterMatchSkip? ('INITIAL' | 'SEEK')?
+                          'PATTERN' '(' RowPattern ')'
+                          ('SUBSET' Identifier '=' '(' IdentifierList ')' (',' Identifier '=' '(' IdentifierList ')')*)?
+                          'DEFINE' Identifier 'AS' Expr (',' Identifier 'AS' Expr)*
+RowsPerMatch ::= 'ONE' 'ROW' 'PER' 'MATCH'
+               | 'ALL' 'ROWS' 'PER' 'MATCH' (('SHOW' | 'OMIT') 'EMPTY' 'MATCHES' | 'WITH' 'UNMATCHED' 'ROWS')?
+AfterMatchSkip ::= 'AFTER' 'MATCH' 'SKIP' ('PAST' 'LAST' 'ROW' | 'TO' ('NEXT' 'ROW' | ('FIRST' | 'LAST')? Identifier))
+RowPattern ::= RowPatternItem+ ('|' RowPatternItem+)*
+RowPatternItem ::= Identifier | '$' | '^' | '(' RowPattern? ')' | 'PERMUTE' '(' RowPattern (',' RowPattern)* ')'
+                 | '*' | '+' | '?' | '{' (^'-' RowPattern '-' ^'}' | RowPatternBounds '}')
+RowPatternBounds ::= EXACT_NUMBER (',' EXACT_NUMBER?)? | ',' EXACT_NUMBER
+
+/* == Data change ==
+   GQL's INSERT, SET and DELETE share their first keyword with SQL's; the second token tells them apart. */
+
+SqlInsertRest ::= Name ('AS' Identifier)? ('(' (IdentifierList ')' InsertSource | WithClause? SimpleQuery QueryRest ')' QueryRest | '(' Query ')' QueryRest ')' QueryRest) | InsertSource)
+InsertSource ::= 'DEFAULT' 'VALUES' | WithClause? SimpleQuery QueryRest
+UpdateStatement ::= 'UPDATE' Name Alias? 'SET' SetClause (',' SetClause)* WhereClause?
+SetClause ::= Identifier ('.' Identifier)* '=' Expr | '(' IdentifierList ')' '=' Expr
+SqlDeleteRest ::= Name Alias? WhereClause?
+MergeStatement ::= 'MERGE' 'INTO' Name Alias? 'USING' TablePrimary 'ON' Expr MergeWhen+
+MergeWhen ::= 'WHEN' 'NOT'? 'MATCHED' ('AND' Expr)? 'THEN' MergeAction
+MergeAction ::= 'UPDATE' 'SET' SetClause (',' SetClause)*
+              | 'DELETE'
+              | 'INSERT' ('(' IdentifierList ')')? ('VALUES' '(' Expr (',' Expr)* ')' | 'DEFAULT' 'VALUES')
+TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
+
+/* == Schema definition ==
+   Tables, indexes and graphs. Rule 5's declarations and rule 6's policies come with their own tickets. */
+
+CreateStatement ::= 'CREATE' ( 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')'
+                             | 'UNIQUE' 'INDEX' IndexRest
+                             | 'INDEX' IndexRest
+                             | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
+                             | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
+                             | 'OR' 'REPLACE' 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification)
+                             | 'SCHEMA' IfNotExists? SchemaPath )
+IfNotExists ::= 'IF' 'NOT' 'EXISTS'
+/* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
+   named type needs quotes. TYPE is a name everywhere else. */
+NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
+IfExists ::= 'IF' 'EXISTS'
+IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexColumn (',' IndexColumn)* ')'
+IndexColumn ::= Identifier ('ASC' | 'DESC')?
+
+TableElement ::= ColumnDefinition | TableConstraint
+ColumnDefinition ::= Identifier Type ColumnOption*
+ColumnOption ::= 'DEFAULT' DefaultValue
+               | 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' ('IDENTITY' | '(' Expr ')')
+               | 'COLLATE' Name
+               | ('CONSTRAINT' Identifier)? ColumnConstraint
+/* A default is a literal, a signed number, a datetime function, NULL or a parenthesized expression, as in the
+   standard's <default option> (a full expression would make `DEFAULT 1 NOT NULL` ambiguous). */
+DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
+               | 'CURRENT_DATE' | 'CURRENT_TIME' | 'CURRENT_TIMESTAMP' | 'LOCALTIME' | 'LOCALTIMESTAMP'
+               | '(' Expr ')'
+ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
+                   | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
+                   | 'CHECK' '(' Expr ')'
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+                                              | 'UNIQUE' '(' IdentifierList ')'
+                                              | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
+                                              | 'CHECK' '(' Expr ')' )
+ReferentialAction ::= 'ON' ('DELETE' | 'UPDATE') ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT'))
+DropBehavior ::= 'CASCADE' | 'RESTRICT'
+
+AlterStatement ::= 'ALTER' ( 'TABLE' Name AlterTableAction (',' AlterTableAction)*
+                           | 'PROPERTY' 'GRAPH' Name AlterGraphAction )
+AlterTableAction ::= 'ADD' ('COLUMN' ColumnDefinition | ColumnDefinition | TableConstraint)
+                   | 'DROP' ('COLUMN' Identifier | 'CONSTRAINT' Identifier | Identifier) DropBehavior?
+                   | 'ALTER' 'COLUMN'? Identifier ( 'SET' ('DEFAULT' DefaultValue | 'NOT' 'NULL' | 'DATA' 'TYPE' Type)
+                                                  | 'DROP' ('DEFAULT' | 'NOT' 'NULL') )
+                   | 'RENAME' ('COLUMN'? Identifier 'TO' Identifier | 'TO' Name | 'CONSTRAINT' Identifier 'TO' Identifier)
+AlterGraphAction ::= 'ADD' ( ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
+                           | ('EDGE' | 'RELATIONSHIP') 'TABLES' '(' EdgeTable (',' EdgeTable)* ')' )
+                   | 'DROP' ('VERTEX' | 'NODE' | 'EDGE' | 'RELATIONSHIP') 'TABLES' '(' Name (',' Name)* ')' DropBehavior?
+
+DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
+                         | 'INDEX' IfExists? Name
+                         | 'PROPERTY' 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName DropBehavior?)
+                         | 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName)
+                         | 'SCHEMA' IfExists? SchemaPath )
+
+/* SQL/PGQ property graphs: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the ISO text). */
+PropertyGraphTables ::= ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
+                        (('EDGE' | 'RELATIONSHIP') 'TABLES' '(' EdgeTable (',' EdgeTable)* ')')?
+VertexTable ::= Name ('AS' Identifier)? ('KEY' '(' IdentifierList ')')? ElementLabels?
+EdgeTable ::= Name ('AS' Identifier)? ('KEY' '(' IdentifierList ')')?
+              'SOURCE' EdgeEndpoint 'DESTINATION' EdgeEndpoint ElementLabels?
+EdgeEndpoint ::= ('KEY' '(' IdentifierList ')' 'REFERENCES')? Name ('(' IdentifierList ')')?
+ElementLabels ::= ElementLabel+ | ElementProperties
+ElementLabel ::= ('LABEL' Identifier | 'DEFAULT' 'LABEL') ElementProperties?
+ElementProperties ::= 'NO' 'PROPERTIES'
+                    | 'PROPERTIES' ('ALL' 'COLUMNS' ('EXCEPT' '(' IdentifierList ')')? | '(' Expr ('AS' Identifier)? (',' Expr ('AS' Identifier)?)* ')')
+
+/* GQL catalog statements are in the grammar; the binder rejects them (0A000), pointing to CREATE PROPERTY GRAPH. */
+/* A graph type given by a catalog path needs TYPED or `::`: GQL makes it optional, but then `CREATE GRAPH /a/b /c/t`
+   reads the same as the one path `/a/b/c/t`. */
+GqlGraphSpecification ::= 'LIKE' GraphReference GraphSource?
+                        | ('TYPED' | '::') (GraphTypeShape | CatalogName) GraphSource?
+                        | (GraphTypeShape | Name) GraphSource?
+GraphTypeShape ::= 'ANY' ('PROPERTY'? 'GRAPH')?
+                 | 'PROPERTY' 'GRAPH' NestedGraphType
+                 | 'GRAPH' NestedGraphType
+                 | NestedGraphType
+GraphSource ::= 'AS' 'COPY' 'OF' GraphReference
+GraphTypeRest ::= IfNotExists? CatalogName GraphTypeSource
+GraphTypeSource ::= 'AS'? ('COPY' 'OF' CatalogName | NestedGraphType) | 'LIKE' GraphReference
+NestedGraphType ::= '{' ElementType (',' ElementType)* '}'
+ElementType ::= NodeTypeReference EdgeTypeArc?
+              | ('NODE' | 'VERTEX') 'TYPE'? NodeTypeRest
+              | ('DIRECTED' | 'UNDIRECTED')? ('EDGE' | 'RELATIONSHIP') 'TYPE'? EdgeTypeRest
+NodeTypeReference ::= '(' Identifier? TypeLabelsAndProperties ')'
+/* A node or edge type named type needs quotes in GQL graph types, where NODE TYPE and EDGE TYPE are keywords. */
+NodeTypeRest ::= (Identifier - 'TYPE') (NodeTypeReference | TypeLabelsAndProperties ('AS' Identifier)?)
+               | TypeLabelsAndProperties ('AS' Identifier)?
+EdgeTypeArc ::= ( '-' ^'[' TypeLabelsAndProperties ']' ^'-' ^'>'
+                | '<' ^'-' ^'[' TypeLabelsAndProperties ']' ^'-'
+                | '~' ^'[' TypeLabelsAndProperties ']' ^'~' ) NodeTypeReference
+EdgeTypeRest ::= (Identifier - 'TYPE') (NodeTypeReference EdgeTypeArc | TypeLabelsAndProperties 'CONNECTING' EndpointPair)
+               | TypeLabelsAndProperties 'CONNECTING' EndpointPair
+EndpointPair ::= '(' Identifier ('-' ^'>' | 'TO' | '<' ^'-' | '~') Identifier ')'
+TypeLabelsAndProperties ::= LabelSetPhrase? PropertyTypes?
+LabelSetPhrase ::= 'LABEL' Identifier | 'LABELS' LabelSet | (':' | 'IS') LabelSet
+LabelSet ::= Identifier ('&' Identifier)*
+PropertyTypes ::= '{' (PropertyType (',' PropertyType)*)? '}'
+PropertyType ::= Identifier ('TYPED' | '::')? Type ('NOT' 'NULL')?
+
+/* == Transactions and sessions == */
+
+StartTransaction ::= 'START' 'TRANSACTION' TransactionModes? GqlTop?
+TransactionModes ::= TransactionMode (',' TransactionMode)*
+TransactionMode ::= 'ISOLATION' 'LEVEL' ('READ' ('UNCOMMITTED' | 'COMMITTED') | 'REPEATABLE' 'READ' | 'SERIALIZABLE')
+                  | 'READ' ('ONLY' | 'WRITE')
+CommitStatement ::= 'COMMIT' 'WORK'? ('AND' 'NO'? 'CHAIN')?
+RollbackStatement ::= 'ROLLBACK' 'WORK'? ('AND' 'NO'? 'CHAIN' | 'TO' 'SAVEPOINT' Identifier)?
+SavepointStatement ::= 'SAVEPOINT' Identifier
+ReleaseStatement ::= 'RELEASE' 'SAVEPOINT'? Identifier
+/* `SET SESSION DIALECT` is always lexed with the CrossQL rules, so it works from any dialect. */
+SessionSettings ::= 'DIALECT' DialectName | 'CHARACTERISTICS' 'AS' 'TRANSACTION' TransactionModes
+/* GQL session commands; several may follow each other without `;`. */
+SessionStatement ::= SessionCommand+
+SessionCommand ::= 'SESSION' ( 'SET' SessionSet | 'RESET' SessionReset? | 'CLOSE' )
+SessionSet ::= 'SCHEMA' SchemaReference
+             | 'PROPERTY'? 'GRAPH' (IfNotExists? PARAMETER ('TYPED' | '::')? '=' GraphReference | GraphReference)
+             | 'TIME' 'ZONE' CHARACTER_STRING
+             | 'VALUE' IfNotExists? PARAMETER (('TYPED' | '::')? Type)? '=' Expr
+             | 'BINDING'? 'TABLE' IfNotExists? PARAMETER '=' '{' GqlProcedureBody '}'
+SessionReset ::= 'ALL'? ('PARAMETERS' | 'CHARACTERISTICS') | 'SCHEMA' | 'PROPERTY'? 'GRAPH' | 'TIME' 'ZONE'
+               | 'PARAMETER'? PARAMETER
+
+/* == GQL ==
+   Plain GQL (ISO/IEC 39075:2024 as given by the opengql grammar; not verified against the ISO text). A GQL query
+   is a sequence of statements; `NEXT` chains blocks; set operators and OTHERWISE combine linear queries. GQL's
+   writes become inserts, updates and deletes on the tables a graph maps (DB 66, DB 68). */
+
+GqlTop ::= ('AT' SchemaReference BindingDefinition* | BindingDefinition+) GqlStatementBlock GqlAfter
+         | GqlPartCommon GqlBlockRest GqlAfter
+GqlAfter ::= PipeStep* ('COMMIT' | 'ROLLBACK')?
+GqlProcedureBody ::= ('AT' SchemaReference)? BindingDefinition* GqlStatementBlock
+BindingDefinition ::= 'PROPERTY'? 'GRAPH' Identifier ('TYPED' | '::')? '=' GraphReference
+                    | 'BINDING' 'TABLE' Identifier '=' '{' GqlProcedureBody '}'
+                    | 'VALUE' Identifier (('TYPED' | '::')? Type)? '=' Expr
+GqlStatementBlock ::= GqlPart GqlBlockRest
+GqlBlockRest ::= GqlPart* (QueryConjunction GqlPart+)* ('NEXT' YieldClause? GqlPart+ (QueryConjunction GqlPart+)*)*
+QueryConjunction ::= ('UNION' | 'EXCEPT' | 'INTERSECT') SetQuantifier? | 'OTHERWISE'
+GqlPart ::= GqlPartCommon | 'INSERT' InsertGraphBody | 'SET' SetGraphItems | 'DELETE' DeleteItems
+GqlPartCommon ::= 'USE' GraphReference
+                | MatchStatement
+                | 'OPTIONAL' (MatchStatement | '{' MatchStatement+ '}' | '(' MatchStatement+ ')' | CallStatement)
+                | 'LET' LetDefinition (',' LetDefinition)*
+                | 'FOR' Identifier 'IN' Additive ('WITH' ('ORDINALITY' | 'OFFSET') Identifier)?
+                | 'FILTER' 'WHERE'? Expr
+                | OrderByClause
+                | ('OFFSET' | 'SKIP') Expr
+                | 'LIMIT' Expr
+                | 'RETURN' ('NO' 'BINDINGS' | SetQuantifier? ('*' | ReturnItem (',' ReturnItem)*) GroupByClause?)
+                | 'FINISH'
+                | 'REMOVE' RemoveItem (',' RemoveItem)*
+                | ('DETACH' | 'NODETACH') 'DELETE' DeleteItems
+                | CallStatement
+                | '{' GqlProcedureBody '}'
+MatchStatement ::= 'MATCH' GraphPattern ('YIELD' Identifier (',' Identifier)*)?
+LetDefinition ::= 'VALUE' Identifier (('TYPED' | '::')? Type)? '=' Expr
+                | Identifier '=' Expr
+ReturnItem ::= Expr ('AS' Identifier)?
+YieldClause ::= 'YIELD' Identifier ('AS' Identifier)? (',' Identifier ('AS' Identifier)?)*
+/* Inline procedure calls only: named procedure calls run stored user code, which rule 6 bans. */
+CallStatement ::= 'CALL' ('(' IdentifierList? ')')? '{' GqlProcedureBody '}'
+InsertGraphBody ::= InsertPath (',' InsertPath)*
+InsertPath ::= InsertNode (InsertEdge InsertNode)*
+InsertNode ::= '(' InsertFiller ')'
+InsertEdge ::= '-' ^'[' InsertFiller ']' ^'-' ^'>'
+             | '<' ^'-' ^'[' InsertFiller ']' ^'-'
+             | '~' ^'[' InsertFiller ']' ^'~'
+InsertFiller ::= Identifier? ((':' | 'IS') LabelSet)? PropertyMap?
+PropertyMap ::= '{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'
+SetGraphItems ::= SetGraphItem (',' SetGraphItem)*
+SetGraphItem ::= Identifier ('.' Identifier '=' Expr | '=' PropertyMap | (':' | 'IS') Identifier)
+RemoveItem ::= Identifier ('.' Identifier | (':' | 'IS') Identifier)
+DeleteItems ::= Expr (',' Expr)*
+
+SchemaReference ::= SchemaPath | 'HOME_SCHEMA' | 'CURRENT_SCHEMA'
+SchemaPath ::= '/' (Identifier ('/' Identifier)*)?
+GraphReference ::= CatalogName | 'CURRENT_GRAPH' | 'CURRENT_PROPERTY_GRAPH' | 'HOME_GRAPH' | 'HOME_PROPERTY_GRAPH'
+CatalogName ::= Name | '/' Identifier ('/' Identifier)*
+
+/* == Graph patterns ==
+   Shared by GQL's MATCH, CrossQL's MATCH step and SQL/PGQ's GRAPH_TABLE. Arrows are written with single-character
+   tokens that must touch (`-[`, `]->`, `<-`, `~>` ...), so `a<-1` is still `a < -1` in an expression. */
+
+GraphPattern ::= MatchMode? PathPattern (',' PathPattern)* ('KEEP' PathPrefix)? ('WHERE' Expr)?
+MatchMode ::= 'REPEATABLE' ('ELEMENT' 'BINDINGS'? | 'ELEMENTS')
+            | 'DIFFERENT' ('EDGE' 'BINDINGS'? | 'EDGES' | 'RELATIONSHIP' 'BINDINGS'? | 'RELATIONSHIPS')
+PathPattern ::= (Identifier '=')? PathPrefix? PathPatternExpression
+PathPrefix ::= PathMode PathOrPaths?
+             | 'ALL' 'SHORTEST'? PathMode? PathOrPaths?
+             | 'ANY' ('SHORTEST' | PathCount)? PathMode? PathOrPaths?
+             | 'SHORTEST' PathCount? PathMode? PathOrPaths? ('GROUP' | 'GROUPS')?
+PathMode ::= 'WALK' | 'TRAIL' | 'SIMPLE' | 'ACYCLIC'
+PathOrPaths ::= 'PATH' | 'PATHS'
+PathCount ::= EXACT_NUMBER | PARAMETER
+/* `|` is path union and `|+|` multiset alternation. */
+PathPatternExpression ::= PathTerm ('|' (^'+' ^'|')? PathTerm)*
+PathTerm ::= PathFactor+
+PathFactor ::= PathPrimary GraphQuantifier?
+GraphQuantifier ::= '*' | '+' | '?' | '{' (EXACT_NUMBER (',' EXACT_NUMBER?)? | ',' EXACT_NUMBER) '}'
+PathPrimary ::= '(' ParenthesizedPathContent ')' | EdgePattern
+/* After `(`: a node pattern, or a parenthesized path pattern (which may name a subpath, `(p = ...)`). */
+ParenthesizedPathContent ::= Identifier ('=' SubpathBody | NodeFillerAfterVariable)
+                           | NodeFillerAfterVariable
+                           | PathMode PathOrPaths? PathPatternExpression ('WHERE' Expr)?
+                           | PathPatternExpression ('WHERE' Expr)?
+SubpathBody ::= (PathMode PathOrPaths?)? PathPatternExpression ('WHERE' Expr)?
+NodeFillerAfterVariable ::= ((':' | 'IS') LabelExpression)? ('WHERE' Expr | PropertyMap)?
+EdgePattern ::= '-' ( ^'[' ElementFiller ']' ^'-' ^'>'?
+                    | ^'/' SimplifiedContents '/' ^'-' ^'>'?
+                    | ^'>' )?
+              | '<' ( ^'-' (^'[' ElementFiller ']' ^'-' ^'>'? | ^'/' SimplifiedContents '/' ^'-' ^'>'? | ^'>')?
+                    | ^'~' (^'[' ElementFiller ']' ^'~' | ^'/' SimplifiedContents '/' ^'~')? )
+              | '~' ( ^'[' ElementFiller ']' ^'~' ^'>'?
+                    | ^'/' SimplifiedContents '/' ^'~' ^'>'?
+                    | ^'>' )?
+ElementFiller ::= Identifier? NodeFillerAfterVariable
+LabelExpression ::= LabelTerm ('|' LabelTerm)*
+LabelTerm ::= LabelFactor ('&' LabelFactor)*
+LabelFactor ::= '!' LabelFactor | Identifier | '%' | '(' LabelExpression ')'
+/* Simplified path patterns, `-/ :A :B /->`. */
+SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*
+SimplifiedTerm ::= SimplifiedConjunction+
+SimplifiedConjunction ::= SimplifiedTertiary GraphQuantifier? ('&' SimplifiedTertiary GraphQuantifier?)*
+SimplifiedTertiary ::= ('<' ^'~'? | '~' | '-')? '!'? (Identifier | '(' SimplifiedContents ')') '>'?
+
+/* SQL/PGQ: GRAPH_TABLE in FROM. */
+GraphTable ::= 'GRAPH_TABLE' '(' GraphReference 'MATCH' GraphPattern 'COLUMNS' '(' Expr ('AS' Identifier)? (',' Expr ('AS' Identifier)?)* ')' ')'
+
+/* == Expressions ==
+   Precedence, loosest first: OR, XOR, AND, NOT, predicates (comparisons, IS, IN, LIKE, BETWEEN, HAS, label tests),
+   `+ - ||`, `* / %`, unary signs, NAVIGATE, postfix (member access, subscripts, calls, COLLATE, AT TIME ZONE). */
+
+Expr ::= XorExpr ('OR' XorExpr)*
+XorExpr ::= AndExpr ('XOR' AndExpr)*
+AndExpr ::= NotExpr ('AND' NotExpr)*
+NotExpr ::= 'NOT' NotExpr | Predicate
+Predicate ::= Additive PredicateTail*
+PredicateTail ::= ComparisonOperator (('ALL' | 'ANY' | 'SOME') '(' Query ')' | Additive)
+                | 'IS' 'NOT'? IsTest
+                | 'NOT' NegatablePredicate
+                | NegatablePredicate
+                | ':' LabelExpression
+                | 'OVERLAPS' Additive
+NegatablePredicate ::= 'BETWEEN' ('ASYMMETRIC' | 'SYMMETRIC')? Additive 'AND' Additive
+                     | 'IN' Additive
+                     | 'LIKE' Additive ('ESCAPE' Additive)?
+                     | 'SIMILAR' 'TO' Additive ('ESCAPE' Additive)?
+                     | 'LIKE_REGEX' Additive ('FLAG' Additive)?
+                     | 'HAS' DocumentPath
+ComparisonOperator ::= '=' | '<>' | '!=' | '<' | '>' | '<=' | '>='
+IsTest ::= IsTestWord
+         | ('DISTINCT' 'FROM' | ('SOURCE' | 'DESTINATION' | 'ANCESTOR' | 'DESCENDANT') 'OF') Additive
+IsTestWord ::= 'NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN'
+             | 'JSON' ('VALUE' | 'ARRAY' | 'OBJECT' | 'SCALAR')? (('WITH' | 'WITHOUT') 'UNIQUE' 'KEYS'?)?
+             | 'LABELED' LabelExpression
+             | 'DIRECTED'
+             | 'TYPED' Type
+
+Additive ::= Multiplicative (('+' | '-' | '||') Multiplicative)*
+Multiplicative ::= Unary (('*' | '/' | '%') Unary)*
+Unary ::= ('+' | '-') Unary | 'LEVEL' 'OF' Unary | Navigated
+/* `doc NAVIGATE path`: a document path (DB 62), with JSON path semantics. `AS type` gives the value's type, as
+   JSON_VALUE's RETURNING does. */
+Navigated ::= Postfix ('NAVIGATE' DocumentPath ('AS' Type)?)*
+/* CAST's operand: the same expressions, except that a NAVIGATE path takes no `AS type` (CAST's own `AS` follows),
+   unless it is in parentheses: `CAST((d NAVIGATE p AS TEXT) AS INT)`. */
+CastOperand ::= CastXor ('OR' CastXor)*
+CastXor ::= CastAnd ('XOR' CastAnd)*
+CastAnd ::= CastNot ('AND' CastNot)*
+CastNot ::= 'NOT' CastNot | CastAdditive CastPredicateTail*
+CastPredicateTail ::= ComparisonOperator (('ALL' | 'ANY' | 'SOME') '(' Query ')' | CastAdditive)
+                    | 'IS' 'NOT'? CastIsTest
+                    | 'NOT' CastNegatable
+                    | CastNegatable
+                    | ':' LabelExpression
+                    | 'OVERLAPS' CastAdditive
+CastNegatable ::= 'BETWEEN' ('ASYMMETRIC' | 'SYMMETRIC')? CastAdditive 'AND' CastAdditive
+                | 'IN' CastAdditive
+                | 'LIKE' CastAdditive ('ESCAPE' CastAdditive)?
+                | 'SIMILAR' 'TO' CastAdditive ('ESCAPE' CastAdditive)?
+                | 'LIKE_REGEX' CastAdditive ('FLAG' CastAdditive)?
+                | 'HAS' DocumentPath
+CastIsTest ::= IsTestWord
+             | ('DISTINCT' 'FROM' | ('SOURCE' | 'DESTINATION' | 'ANCESTOR' | 'DESCENDANT') 'OF') CastAdditive
+CastAdditive ::= CastMultiplicative (('+' | '-' | '||') CastMultiplicative)*
+CastMultiplicative ::= CastUnary (('*' | '/' | '%') CastUnary)*
+CastUnary ::= ('+' | '-') CastUnary | 'LEVEL' 'OF' CastUnary | Postfix ('NAVIGATE' DocumentPath)*
+
+DocumentPath ::= ('LAX' | 'STRICT')? DocumentFirstStep DocumentStep*
+DocumentFirstStep ::= Identifier | '*' | '[' DocumentSubscript ']'
+DocumentStep ::= '.' (Identifier | '*') | '[' DocumentSubscript ']'
+/* `[*]`, `[0, 2 TO 4]`, and a filter on the elements selected: `[* WHERE qty > 1]`. */
+DocumentSubscript ::= ('*' | DocumentIndex (',' DocumentIndex)*) ('WHERE' Expr)?
+DocumentIndex ::= Additive ('TO' Additive)?
+
+Postfix ::= Primary PostfixOperator* ('COLLATE' Name)?
+/* A call follows a name, as in the standard's <routine invocation> and <method invocation>: `f(x)`, `s.f(x)`,
+   `v.m(x)`. */
+PostfixOperator ::= '.' (Identifier CallTail? | '*')
+                  | '[' Expr ']'
+                  | 'AT' ('TIME' 'ZONE' Primary | 'LOCAL')
+CallTail ::= '(' CallArguments? ')' CallModifier*
+CallArguments ::= '*' | SetQuantifier? Expr (',' Expr)* OrderByClause?
+CallModifier ::= 'FILTER' '(' 'WHERE' Expr ')'
+               | 'WITHIN' 'GROUP' '(' OrderByClause ')'
+               | 'OVER' (Identifier | '(' WindowSpecification ')')
+               | ('RESPECT' | 'IGNORE') 'NULLS'
+
+Primary ::= Literal
+          | PARAMETER
+          | '?'
+          | Identifier CallTail?
+          | '(' ParenthesizedExpr ')'
+          | '[' (Expr (',' Expr)*)? ']'
+          | 'LIST' '[' (Expr (',' Expr)*)? ']'
+          | 'ARRAY' ('[' (Expr (',' Expr)*)? ']' | '(' Query ')')
+          | 'PATH' '[' Expr (',' Expr)* ']'
+          | 'RECORD'? '{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'
+          | 'ROW' '(' Expr (',' Expr)* ')'
+          | 'CASE' Expr? ('WHEN' Expr 'THEN' Expr)+ ('ELSE' Expr)? 'END'
+          | 'CAST' '(' CastOperand 'AS' Type ')'
+          | 'EXTRACT' '(' DatetimeField 'FROM' Expr ')'
+          | 'SUBSTRING' '(' Expr 'FROM' Expr ('FOR' Expr)? ')'
+          | 'TRIM' '(' (('LEADING' | 'TRAILING' | 'BOTH') Expr? 'FROM' Expr | Expr ('FROM' Expr)?) ')'
+          | 'OVERLAY' '(' Expr 'PLACING' Expr 'FROM' Expr ('FOR' Expr)? ')'
+          | 'CURRENT_DATE' | 'CURRENT_TIME' | 'CURRENT_TIMESTAMP' | 'LOCALTIME' | 'LOCALTIMESTAMP'
+          | ('DATE' | 'TIME' | 'TIMESTAMP' | 'DATETIME' | 'DURATION') StringLiteral?
+          | 'INTERVAL' StringLiteral IntervalQualifier
+          | 'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')
+          | 'VALUE' '{' GqlProcedureBody '}'
+          | 'DEFAULT'
+          | JsonFunction
+/* In parentheses: a row value or scalar subquery; a parenthesized operand may continue as a query. */
+ParenthesizedExpr ::= WithClause? SimpleQuery QueryRest
+                    | Expr (',' Expr)* QueryRest
+Literal ::= StringLiteral | NATIONAL_STRING | UNICODE_STRING | BINARY_STRING
+          | EXACT_NUMBER | APPROXIMATE_NUMBER | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'NULL'
+/* Adjacent string literals are one string; the binder checks that a line break separates them. */
+StringLiteral ::= CHARACTER_STRING+
+DatetimeField ::= 'YEAR' | 'MONTH' | 'DAY' | 'HOUR' | 'MINUTE' | 'SECOND' | 'TIMEZONE_HOUR' | 'TIMEZONE_MINUTE'
+IntervalQualifier ::= DatetimeField ('(' EXACT_NUMBER ')')? ('TO' DatetimeField ('(' EXACT_NUMBER ')')?)?
+
+/* == SQL/JSON == */
+
+JsonFunction ::= 'JSON_VALUE' '(' JsonContext ',' Additive JsonPassing? ('RETURNING' Type)? JsonBehavior* ')'
+               | 'JSON_QUERY' '(' JsonContext ',' Additive JsonPassing? ('RETURNING' JsonOutputType)? JsonWrapper? JsonQuotes? JsonBehavior* ')'
+               | 'JSON_EXISTS' '(' JsonContext ',' Additive JsonPassing? JsonBehavior? ')'
+               | 'JSON_OBJECT' '(' JsonObjectArgs ')'
+               | 'JSON_ARRAY' '(' JsonArrayArgs ')'
+               | 'JSON_OBJECTAGG' '(' JsonKeyValue JsonNullClause? JsonUniqueKeys? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_ARRAYAGG' '(' Additive ('FORMAT' 'JSON')? OrderByClause? JsonNullClause? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_SERIALIZE' '(' Additive ('FORMAT' 'JSON')? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_SCALAR' '(' Expr ')'
+               | 'JSON' '(' Additive ('FORMAT' 'JSON')? JsonUniqueKeys? ')'
+JsonContext ::= Additive ('FORMAT' 'JSON')?
+JsonPassing ::= 'PASSING' Additive 'AS' Identifier (',' Additive 'AS' Identifier)*
+JsonBehavior ::= ('ERROR' | 'NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'EMPTY' ('ARRAY' | 'OBJECT')? | 'DEFAULT' Additive) 'ON' ('EMPTY' | 'ERROR')
+JsonWrapper ::= 'WITHOUT' 'ARRAY'? 'WRAPPER' | 'WITH' ('CONDITIONAL' | 'UNCONDITIONAL')? 'ARRAY'? 'WRAPPER'
+JsonQuotes ::= ('KEEP' | 'OMIT') 'QUOTES' ('ON' 'SCALAR' 'STRING')?
+JsonObjectArgs ::= JsonKeyValue (',' JsonKeyValue)* JsonConstructorOptions
+                 | JsonConstructorOptions
+JsonKeyValue ::= 'KEY'? Additive ('VALUE' | ':') Additive ('FORMAT' 'JSON')?
+JsonArrayArgs ::= Additive ('FORMAT' 'JSON')? (',' Additive ('FORMAT' 'JSON')?)* JsonConstructorOptions
+                | SimpleQuery QueryRest ('RETURNING' JsonOutputType)?
+                | JsonConstructorOptions
+JsonConstructorOptions ::= JsonNullClause? JsonUniqueKeys? ('RETURNING' JsonOutputType)?
+JsonNullClause ::= ('NULL' | 'ABSENT') 'ON' 'NULL'
+JsonUniqueKeys ::= ('WITH' | 'WITHOUT') 'UNIQUE' 'KEYS'?
+JsonOutputType ::= ('JSON' | 'DOCUMENT' | 'TEXT' | 'VARCHAR' ('(' EXACT_NUMBER ')')? | ('CHARACTER' | 'CHAR') ('VARYING' '(' EXACT_NUMBER ')')? | 'CLOB' | 'BLOB' | 'BYTES') ('FORMAT' 'JSON')?
+
+/* JSON_TABLE's paths are a string literal or a parameter, so `NESTED PATH [x]` can't be read two ways. */
+JsonTable ::= 'JSON_TABLE' '(' JsonContext ',' JsonTablePath ('AS' Identifier)? JsonPassing? 'COLUMNS' '(' JsonTableColumn (',' JsonTableColumn)* ')' (('ERROR' | 'EMPTY' ('ARRAY')?) 'ON' 'ERROR')? ')'
+JsonTablePath ::= StringLiteral | PARAMETER | '?'
+JsonTableColumn ::= Identifier ('FOR' 'ORDINALITY' | Type ('FORMAT' 'JSON')? ('EXISTS')? ('PATH' JsonTablePath)? JsonWrapper? JsonQuotes? JsonBehavior*)
+                  | 'NESTED' 'PATH'? JsonTablePath ('AS' Identifier)? 'COLUMNS' '(' JsonTableColumn (',' JsonTableColumn)* ')'
+
+/* == Types ==
+   The names here are the syntax; DB 23 defines the type system. GQL's type names are accepted so plain GQL parses. */
+
+Type ::= BaseType ('ARRAY' ('[' EXACT_NUMBER ']')? | 'MULTISET')*
+BaseType ::= 'BOOLEAN' | 'BOOL'
+           | 'SMALLINT' | 'INTEGER' | 'INT' | 'BIGINT'
+           | 'INT8' | 'INT16' | 'INT32' | 'INT64' | 'INT128' | 'INT256'
+           | 'UINT8' | 'UINT16' | 'UINT32' | 'UINT64' | 'UINT128' | 'UINT256' | 'USMALLINT' | 'UINT' | 'UBIGINT'
+           | ('DECIMAL' | 'DEC' | 'NUMERIC') ('(' EXACT_NUMBER (',' EXACT_NUMBER)? ')')?
+           | 'REAL' | 'DOUBLE' 'PRECISION'? | 'FLOAT' ('(' EXACT_NUMBER ')')?
+           | 'FLOAT16' | 'FLOAT32' | 'FLOAT64' | 'FLOAT128' | 'FLOAT256'
+           | ('CHARACTER' | 'CHAR') ('VARYING' '(' EXACT_NUMBER ')' | 'LARGE' 'OBJECT' | '(' EXACT_NUMBER ')')?
+           | 'VARCHAR' '(' EXACT_NUMBER ')' | 'CLOB' | 'TEXT' | 'STRING' ('(' EXACT_NUMBER ')')?
+           | 'BINARY' ('VARYING' '(' EXACT_NUMBER ')' | 'LARGE' 'OBJECT' | '(' EXACT_NUMBER ')')?
+           | 'VARBINARY' '(' EXACT_NUMBER ')' | 'BLOB' | 'BYTES' ('(' EXACT_NUMBER ')')?
+           | 'DATE'
+           | ('TIME' | 'TIMESTAMP') ('(' EXACT_NUMBER ')')? (('WITH' | 'WITHOUT') 'TIME' 'ZONE')?
+           | ('ZONED' | 'LOCAL') ('DATETIME' | 'TIME') | 'DATETIME'
+           | 'INTERVAL' IntervalQualifier? | 'DURATION' '(' DatetimeField 'TO' DatetimeField ')'
+           | 'UUID' | 'JSON' | 'DOCUMENT' | 'HIERARCHY'
+           | 'NODE' | 'VERTEX' | 'EDGE' | 'RELATIONSHIP' | 'PATH'
+           | 'ROW' '(' Identifier Type (',' Identifier Type)* ')'
+           | 'RECORD'
+           | 'LIST' '<' Type '>'
+           | 'ANY'
+
+/* == Names == */
+
+Identifier ::= IDENTIFIER | DELIMITED_IDENTIFIER | UNICODE_DELIMITED_IDENTIFIER | NonReservedWord
+/* == Reserved words ==
+   A keyword is reserved unless this rule lists it. The list is the largest that keeps the grammar LL(1) with its
+   exceptions: `check-grammar` checks that each word can be a name without a conflict and that no reserved word
+   could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alphabetical order. */
+NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
+                  | 'ANCESTORS' | 'ASCENDING' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK' | 'CLOSE'
+                  | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'CONDITIONAL' | 'CONSTRAINT' | 'COPY' | 'CORRESPONDING'
+                  | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA' | 'DEFINE' | 'DEPTH'
+                  | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
+                  | 'ELEMENT' | 'ELEMENTS' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXTEND' | 'FIRST' | 'FOLLOWING'
+                  | 'FOREIGN' | 'FORMAT' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE'
+                  | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED'
+                  | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT'
+                  | 'ONLY' | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'PARAMETER' | 'PARAMETERS'
+                  | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING' | 'PRIMARY'
+                  | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS' | 'RELEASE' | 'RENAME'
+                  | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS' | 'SHOW' | 'SOURCE' | 'START'
+                  | 'SUBSET' | 'TABLES' | 'TIES' | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL'
+                  | 'UNDIRECTED' | 'UNIQUE' | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT'
+                  | 'WORK' | 'WRAPPER' | 'WRITE' | 'YIELD' | 'ZONE'
+IdentifierList ::= Identifier (',' Identifier)*
+Name ::= Identifier ('.' Identifier)*

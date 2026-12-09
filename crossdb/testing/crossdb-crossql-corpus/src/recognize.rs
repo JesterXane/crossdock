@@ -1,5 +1,5 @@
 //! A grammar-driven recognizer (test-only): it decides whether a token sequence is a sentence of the syntactic
-//! grammar, using the decisions of the LL(1) analysis, and two tokens of lookahead at the listed exceptions. It
+//! grammar, using the decisions of the LL(1) analysis, and K tokens of lookahead at the listed exceptions. It
 //! builds no tree. Its only job is to check the corpus against the grammar file, and later to be DB 35's
 //! differential oracle.
 //!
@@ -7,7 +7,7 @@
 //! accept is where the input stops being a prefix of a sentence: that is the error position the corpus records.
 #![forbid(unsafe_code)]
 
-use crate::analysis::{Analysis, Decision, NONE, Node, NodeId, TermId};
+use crate::analysis::{Analysis, Decision, Node, NodeId, TermId};
 use crate::lex::Token;
 
 /// Why the recognizer stopped.
@@ -57,12 +57,22 @@ impl Run<'_> {
         r
     }
 
+    /// How many of the next tokens `seq` matches.
+    fn matched(&self, seq: &[TermId]) -> usize {
+        seq.iter()
+            .enumerate()
+            .take_while(|&(i, &t)| self.la(i) == t)
+            .count()
+    }
+
+    fn predicts(&self, seqs: &std::collections::BTreeSet<Vec<TermId>>) -> bool {
+        seqs.iter().any(|s| self.matched(s) == s.len())
+    }
+
     fn enter(&self, id: NodeId) -> bool {
         match self.a.decisions.get(&id) {
             Some(Decision::Ll1(p)) => p[0].contains(&self.la(0)),
-            Some(Decision::Ll2(p)) => p[0]
-                .iter()
-                .any(|&(x, y)| x == self.la(0) && (y == NONE || y == self.la(1))),
+            Some(Decision::Llk(p)) => self.predicts(&p[0]),
             None => false,
         }
     }
@@ -122,37 +132,41 @@ impl Run<'_> {
                 Ok(())
             }
             Node::Alt(items) => {
-                let (la0, la1) = (self.la(0), self.la(1));
+                let la0 = self.la(0);
                 let pick = match self.a.decisions.get(&id) {
                     Some(Decision::Ll1(p)) => p.iter().position(|s| s.contains(&la0)),
-                    Some(Decision::Ll2(p)) => p
-                        .iter()
-                        .position(|s| s.iter().any(|&(x, y)| x == la0 && (y == NONE || y == la1))),
+                    Some(Decision::Llk(p)) => p.iter().position(|s| self.predicts(s)),
                     None => None,
                 };
                 match pick {
                     Some(i) => self.node(items[i]),
                     None => {
-                        // At a two-token decision, a first token that some branch starts with is acceptable: the
-                        // error is the second token.
-                        if let Some(Decision::Ll2(p)) = self.a.decisions.get(&id)
-                            && p.iter().flatten().any(|&(x, _)| x == la0)
-                        {
-                            self.pos += 1;
-                            let r = self.fail(format!(
-                                "unexpected {} after {}",
-                                self.a.term(la1),
-                                self.a.term(la0)
-                            ));
-                            self.pos -= 1;
-                            return r;
+                        // At a K-token decision, the tokens that some branch's sequence starts with are acceptable:
+                        // the error is the first token no sequence accepts.
+                        if let Some(Decision::Llk(p)) = self.a.decisions.get(&id) {
+                            let m = p
+                                .iter()
+                                .flatten()
+                                .map(|s| self.matched(s))
+                                .max()
+                                .unwrap_or(0);
+                            if m > 0 {
+                                let after = self.a.term(self.la(m - 1)).to_string();
+                                let got = self.a.term(self.la(m)).to_string();
+                                self.pos += m;
+                                let r = self.fail(format!("unexpected {got} after {after}"));
+                                self.pos -= m;
+                                return r;
+                            }
                         }
                         let all: std::collections::BTreeSet<TermId> =
                             match self.a.decisions.get(&id) {
                                 Some(Decision::Ll1(p)) => p.iter().flatten().copied().collect(),
-                                Some(Decision::Ll2(p)) => {
-                                    p.iter().flatten().map(|&(x, _)| x).collect()
-                                }
+                                Some(Decision::Llk(p)) => p
+                                    .iter()
+                                    .flatten()
+                                    .filter_map(|s| s.first().copied())
+                                    .collect(),
                                 None => Default::default(),
                             };
                         self.fail(self.expected(&all))
