@@ -29,9 +29,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long the runner waits, after killing every process but init, for init to write the exit and end before it
-/// falls back to `cgroup.kill` (decision 82).
+/// falls back to `cgroup.kill` (decisions 82 and 86).
 pub const INIT_AFTER_KILL: Duration = Duration::from_millis(INIT_AFTER_KILL_MS);
-/// PENDING the user's decision (asked with this code): the "fixed time" of decision 82.
+/// Decision 86: 10 s. In that time init only reaps, writes the exit record and syncs the log once.
 pub const INIT_AFTER_KILL_MS: u64 = 10_000;
 
 /// What one start needs.
