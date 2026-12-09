@@ -4,7 +4,7 @@ This spike decides how DB 27's C ABI (`crossdb-ffi`, JAM-754) moves requests fro
 
 > **Decision (2026-12-09, user-approved): DB 27 builds the proven design.** Under rule 22 (MVP first), DB 27 (JAM-754) builds a completion queue drained through poll and wait exports, like libpq. Candidate 2 (shared-memory SQ/CQ rings with adaptive spin-then-park) was the provisional rule 18 winner on the local run; it is now a possible post-MVP switch, decided in the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). The caller on the engine core's sibling hardware thread (candidate 4) would be an opt-in placement hint in that switch, not the default.
 >
-> **The numbers in this report are not verified.** They come from the dev machine, where other agent sessions were building during the run (the user, 2026-12-09). Under rule 20 (optimize at the end of the project), the re-measurement on GitHub-hosted runners (`.github/workflows/crossdb-transport-spike.yml`, JAM-996) and the final choice are deferred to the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). If that choice differs, DB 27's transport changes with it.
+> **The numbers in this report are not verified.** They come from the dev machine, where other agent sessions were building during the run (the user, 2026-12-09). Under rule 20 (optimize at the end of the project), the re-measurement on GitHub-hosted runners (`.github/workflows/crossdb-transport-spike.yml`, JAM-996) and the final choice are deferred to the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). If JAM-997 chooses the rings, DB 27's transport changes then.
 
 ## Question and primary metric
 
