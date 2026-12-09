@@ -35,7 +35,8 @@
     <NativeLibName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libcrossdb_ffi_spike.dylib</NativeLibName>
   </PropertyGroup>
 
-  <Target Name="BuildCrossDbFfiSpike" BeforeTargets="Build">
+  <!-- CrossDbSpikeSkipNative=true skips cargo: for `merge`, which reads only CSV and text (the GitHub merge job). -->
+  <Target Name="BuildCrossDbFfiSpike" BeforeTargets="Build" Condition="'$(CrossDbSpikeSkipNative)' != 'true'">
     <Exec Command="&quot;$(CargoExe)&quot; build -p crossdb-ffi-spike --release --locked" WorkingDirectory="$(CrossDbDir)" />
     <Copy SourceFiles="$(CrossDbDir)target\release\$(NativeLibName)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>

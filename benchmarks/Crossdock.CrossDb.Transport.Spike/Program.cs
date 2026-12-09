@@ -20,7 +20,12 @@ if (command == "merge")
     // No native code here: merge only reads the jobs' CSV and machine facts.
     var input = opt.Str("in") ?? throw new ArgumentException("merge needs --in DIR");
     var output = opt.Str("out") ?? throw new ArgumentException("merge needs --out DIR");
-    foreach (var path in Bench.Merge(input, output, opt.Int("seed") ?? 951)) Console.WriteLine(path);
+    foreach (var path in Bench.Merge(input, output, opt.Int("seed") ?? 951))
+    {
+        Console.WriteLine(File.ReadAllText(path));
+        Console.WriteLine($"(written to {Path.GetFileName(path)})");
+        Console.WriteLine();
+    }
     return 0;
 }
 
