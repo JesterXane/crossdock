@@ -19,5 +19,14 @@ crossdb-unicode-tables = { path = "../../crossdb/testing/crossdb-unicode-tables"
 icu_collections = { version = "=2.4.0", features = ["alloc"] }
 zerovec = { version = "0.11", features = ["alloc"] }
 
+[[bin]]
+name = "crossdb-unicode-rivals"
+path = "src/main.rs"
+
 [profile.release]
 debug = 1
+
+# The run summary (runs.sh). Declared here because the repo's .NET .gitignore ignores every bin/ directory.
+[[bin]]
+name = "summarize"
+path = "src/summarize.rs"
