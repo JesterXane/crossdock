@@ -2,7 +2,7 @@
 
 Rule 18 spike for DB 24 ([JAM-751](https://linear.app/jgodowns/issue/JAM-751)): how `crossdb-unicode` stores per-code-point properties. Lane 3. Proof: [`docs/proof/JAM-942.md`](../proof/JAM-942.md).
 
-> **Status:** the measured results and the recommendation are pending the GitHub run of `.github/workflows/unicode-rivals.yml`. Every section below that does not depend on them is complete.
+> **Status:** complete. Run [48354803789](https://github.com/JesterXane/crossdock/actions/runs/48354803789) of `.github/workflows/unicode-rivals.yml`, 2026-12-09. **Decision (the user, 2026-12-09): adopt the combined record.**
 
 ## Question and decision rule
 
@@ -75,9 +75,103 @@ The limits (rule 17):
 
 ## Results
 
-Pending the GitHub run (`unicode-rivals` workflow). The summary (`summary-x86-64.md`, `summary-arm64.md`) will be copied into `docs/proof/media/JAM-942/`.
+Run [48354803789](https://github.com/JesterXane/crossdock/actions/runs/48354803789), 2026-12-09: 20 jobs, every one successful. The raw lines and the summaries are in `docs/proof/media/JAM-942/` (`raw-*.txt`, `summary-*.md`, `chart-*.png`).
 
-Already measured on the full 64 MiB mixed corpus (development machine, deterministic: a property of the corpus, not a timing): **the block cache's hit rate is 0.7897**, under conjecture A's 80% threshold, so conjecture A fails its first falsification test.
+The summaries in the run's own artifact were made by the `summarize` of the commit the run used. That version cut design names at the first space, so it merged the two variants of each design into one row. The summaries in the proof media were regenerated from the same raw lines with the fixed `summarize` (`benchmarks/crossdb-unicode-rivals/src/summarize.rs`, function `field`). No measurement was repeated or changed.
+
+**Machines.** Each job recorded its CPU model:
+
+| Arch | Runs | CPU models |
+| -- | -- | -- |
+| x86-64 | 10 | AMD EPYC 7763 (runs 1, 7, 8), EPYC 9V74 (2, 5, 6, 10), EPYC 9V45 (4), Intel Xeon 6975P-C (3), Xeon Platinum 8370C (9) |
+| Arm | 10 | Neoverse-V3 (runs 1, 3), Neoverse-N2 (the other 8) |
+
+The x86 runs span five CPU models, which widens every x86 interval (see Limitations).
+
+### Primary metric: UTF-8 text, mixed corpus, all ten properties
+
+Million code points per second, mean of the 10 process medians, with the 99% interval of the time per pass converted to a rate.
+
+| Design | x86-64 | Arm |
+| -- | --: | --: |
+| limit: read | 451.7 | 506.2 |
+| **combined record** | **194.5** | **244.7** |
+| UTF-8-driven | 188.7 | 173.5 |
+| flat (limit) | 202.3 | 221.9 |
+| ICU4X fast (rival) | 164.9 | 184.4 |
+| ICU4C fast (rival) | 124.9 | 129.1 |
+| block cache (conjecture A) | 122.3 | 120.3 |
+| CodePointTrie fast (proven) | 117.6 | 126.9 |
+| ICU4X small (rival) | 114.0 | 126.1 |
+| CodePointTrie small (proven) | 104.9 | 112.1 |
+| ICU4C small (rival) | 103.1 | 107.3 |
+| multi-stage tuned | 93.0 | 79.9 |
+| SIMD batches (conjecture B) | 71.3 | 82.7 |
+
+**Rule 18's test** (each design's own 99% interval of time per pass, summary column `rule 18`):
+
+| Candidate | vs proven (CodePointTrie fast), x86-64 | Arm | vs ICU4X fast, x86-64 | Arm |
+| -- | -- | -- | -- | -- |
+| combined record | 1.65×, intervals apart: **yes** | 1.93×: **yes** | 1.18×, intervals overlap: no | 1.33×, apart: **yes** |
+| UTF-8-driven | 1.60×: **yes** | 1.37×: **yes** | 1.14×, overlap: no | 0.94×: no |
+| block cache (A) | 1.04×: no | 0.95×: no | 0.74×: no | 0.65×: no |
+| multi-stage tuned | 0.79×: no | 0.63×: no | | |
+| SIMD batches (B) | 0.61×: no | 0.65×: no | | |
+
+**Paired speed-ups** (supplementary; `summarize`, section "Paired speed-ups"). Each candidate and baseline ran interleaved in the same process on the same CPU, so the per-process ratio cancels the differences between runner CPUs:
+
+| Candidate | Baseline | x86-64: mean [99% CI] (min to max) | Arm: mean [99% CI] (min to max) |
+| -- | -- | -- | -- |
+| combined record | CodePointTrie fast | 1.640 [1.489, 1.791] (1.334 to 1.930) | 1.934 [1.860, 2.008] (1.896 to 2.074) |
+| combined record | ICU4X fast | 1.172 [1.092, 1.252] (1.031 to 1.291) | 1.329 [1.296, 1.363] (1.308 to 1.396) |
+| UTF-8-driven | CodePointTrie fast | 1.596 [1.519, 1.672] (1.478 to 1.781) | 1.370 [1.322, 1.419] (1.339 to 1.460) |
+| UTF-8-driven | ICU4X fast | 1.142 [1.111, 1.172] (1.111 to 1.191) | 0.942 [0.921, 0.963] (0.927 to 0.983) |
+
+### Secondary workloads (combined lookup, Mcp/s)
+
+| Workload, mode | combined record x86 / Arm | UTF-8-driven x86 / Arm | CodePointTrie fast x86 / Arm | ICU4X fast x86 / Arm |
+| -- | -- | -- | -- | -- |
+| mixed, decoded code points | 197.2 / 290.7 | 175.3 / 179.6 | 133.8 / 163.5 | 192.9 / 243.2 |
+| ASCII-heavy, UTF-8 | 313.6 / 389.5 | 428.7 / 355.5 | 140.4 / 151.5 | 211.9 / 234.4 |
+| uniform over assigned, UTF-8 | 106.7 / 139.1 | 74.7 / 74.6 | 66.2 / 75.4 | 39.3 / 47.8 |
+
+Single-script runs, UTF-8 text: the combined record is the fastest design on every script whose letters are 3-byte UTF-8 (Bengali, Devanagari, Ethiopic, Georgian, Han, Hangul, Japanese, Khmer, Tamil, Thai) on both architectures. The UTF-8-driven design is the fastest on the scripts in U+0080 to U+07FF (Arabic, Armenian, Cyrillic, Greek, Hebrew) and on Latin, where its direct 2-byte table and ASCII array apply; on Arm, Latin's fastest is the block cache at 434.1, with the combined record at 418.7 and the UTF-8-driven design at 416.6, and their intervals overlap. Every per-script and per-property row is in the summaries.
+
+### Table size (bytes, all ten properties)
+
+| Design | Bytes |
+| -- | --: |
+| ICU4C small | 245,488 |
+| ICU4C fast | 270,640 |
+| CodePointTrie small (proven) | 298,995 |
+| multi-stage tuned | 300,324 |
+| CodePointTrie fast (proven) | 324,186 |
+| block cache | 422,567 |
+| SIMD batches | 565,481 |
+| UTF-8-driven | 576,701 |
+| combined record | 608,972 |
+| flat (limit) | 16,711,680 |
+
+ICU4X reads ICU4C's arrays, so its sizes are ICU4C's.
+
+### Conjectures
+
+- **A, block cache: falsified.** Its hit rate on the mixed corpus is 0.7897, under the 80% set in advance, and it is at most 1.04× faster than the same table without the cache (paired, x86), slower on Arm.
+- **B, SIMD batches: falsified.** 0.61× (x86) and 0.65× (Arm) of the proven design. With 8 of 10 properties stored in 8- or 16-bit elements, prims loads those lane by lane (see Limitations); the gathers did not make up for the extra passes over each batch.
+
+### Gaps to the limits (primary metric)
+
+| Arch | combined record | limit: read | Gap |
+| -- | --: | --: | -- |
+| x86-64 | 194.5 | 451.7 | 2.32× slower than decoding and summing alone |
+| Arm | 244.7 | 506.2 | 2.07× |
+
+`flat (limit)` is not a ceiling here: its 16.7 MB of tables do not fit in cache, and the combined record beats it on Arm (244.7 against 221.9) and on the uniform corpus on both architectures.
+
+### What else the run shows
+
+- **Our CodePointTrie is slower than ICU's own lookups of the same layout.** ICU4X's fast lookup reads the very arrays ICU4C built, and beats our from-scratch CodePointTrie by 1.40× (x86) and 1.45× (Arm). Our version has 32-bit index entries and no index-block overlap (see Baseline), and its lookup code was not tuned. The margins over the proven design above are therefore larger than a tuned version would give; the margins over ICU4X are the conservative figures.
+- The candidates' advantage is largest on the uniform corpus, where every lookup misses the fast paths: 1.61× (x86) and 1.84× (Arm) over the proven design for the combined record.
 
 ## Prior-art search
 
@@ -98,8 +192,11 @@ Already measured on the full 64 MiB mixed corpus (development machine, determini
 - GitHub's runners are shared VMs; the 10 processes of an architecture may run on different CPU models. Each process records its model; differences widen the confidence intervals. The comparisons between designs come from inside each process (interleaved), so they are less affected than the absolute times.
 - The development machine runs Linux under WSL2: pinning fixes a virtual CPU, not which physical core (P or E) Windows runs it on. Only the deterministic hit rate above comes from it.
 - Conjecture B tests the hardware gather only where `crossdb_prims::simd::gather` uses it: 4- and 8-byte elements on AVX2 and AVX-512 (`crossdb/crates/crossdb-prims/src/simd/gather.rs:1-3`). Its stage-1 index gathers and its 32-bit DUCET table use `vpgatherdd`; its eight 8- and 16-bit data tables, and every gather on Arm (NEON has no gather instruction in prims), load one value at a time. A wider data element (32-bit for every property) would put every load through the instruction at four times the data size; that variant was not built.
-- Our CodePointTrie prototype is larger than ICU's (32-bit index, no index-block overlap); a production version would close that.
+- Our CodePointTrie prototype is larger than ICU's (32-bit index, no index-block overlap) and its lookup slower than ICU4X's on the same arrays (Results); a production version would close both.
+- The x86 runners span five CPU models. Every x86 interval is wider than the Arm intervals for that reason; the paired ratios, computed within each process, are not affected by it.
 
-## Recommendation
+## Recommendation and decision
 
-Pending the results.
+By rule 18's decision rule, the **combined record** is recommended: with every differential test passing, it beats the proven design (our CodePointTrie fast) on the primary metric by 1.65× on x86-64 and 1.93× on Arm, and the 99% intervals do not overlap on either architecture. It is also the fastest design measured against both rivals: 1.33× ICU4X's fast lookup on Arm with intervals apart, and 1.18× on x86 where the intervals overlap (paired 1.17×, 99% CI 1.09 to 1.25). It costs 1.88× the proven design's table size (609 KB against 324 KB).
+
+**Decision (the user, 2026-12-09): adopt the combined record.** DB 24 (JAM-751) builds `crossdb-unicode`'s tables on it. The tech-debt tickets from this spike are listed in the proof's Open items.

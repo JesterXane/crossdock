@@ -159,9 +159,13 @@ bash benchmarks/crossdb-unicode-rivals/run.sh [--cpu 1] [--quick] [--seed <n>] [
 bash benchmarks/crossdb-unicode-rivals/runs.sh <out dir> [cpu] [runs]   # the spike protocol: 10 processes, then the summary
 ```
 
-`run.sh` builds ICU4C once (`build.sh`: static, clang `-O3 -march=native`, its strongest build) with a small C shim that builds each CodePointTrie with ICU's own builder from our values. It then builds the Rust harness for the baseline CPU, as CrossDB ships, and runs every case interleaved on the pinned CPU. Each line of the raw file is one case of one process. `summarize <raw file> [--chart <csv>]` prints the mean of the per-process medians per case, Student-t 99% confidence intervals, and the speed-up over the proven design; `--chart` also writes the input of TermRecord's `chart` command.
+`run.sh` builds ICU4C once (`build.sh`: static, clang `-O3 -march=native`, its strongest build) with a small C shim that builds each CodePointTrie with ICU's own builder from our values. It then builds the Rust harness for the baseline CPU, as CrossDB ships, and runs every case interleaved on the pinned CPU. Each line of the raw file is one case of one process. `summarize <raw file> [--chart <csv>]` prints the mean of the per-process medians per case, Student-t 99% confidence intervals, and the speed-up over the proven design; `--chart` also writes the input of TermRecord's `chart` command, and a last section gives paired speed-ups: per process, the baseline's time over the design's (both measured in the same process, so differences between runner CPUs cancel).
+
+`bash benchmarks/crossdb-unicode-rivals/demo.sh quick` runs the harness with 1 MiB corpora and prints the primary case's rates; `demo.sh summary <x86-64|arm64>` prints the GitHub run's primary case and paired speed-ups from `docs/proof/media/JAM-942/raw-<arch>.txt`. They are the steps of the spike's visual demo.
 
 The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml` runs the 10 processes as 10 parallel jobs on x86-64 (`ubuntu-latest`) and 10 on Arm (`ubuntu-24.04-arm`), each on its own runner VM and each building ICU4C itself, and a summary job writes `summary-x86-64.md` and `summary-arm64.md` into the artifact `unicode-rivals-summary`. It runs on demand and on any push that changes the workflow or the harness. It is not a required check.
+
+**Result (run 48354803789, 2026-12-09):** the combined record (one 12-byte record per distinct set of the ten properties) met rule 18 on both architectures, 1.65× (x86-64) and 1.93× (Arm) the proven design, and the user adopted it. See the [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md).
 
 ## Continuous integration
 
