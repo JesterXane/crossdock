@@ -65,6 +65,13 @@ name = "crossdb-crossql-corpus"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-crossql-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crossql-corpus",
+]
+
+[[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
 

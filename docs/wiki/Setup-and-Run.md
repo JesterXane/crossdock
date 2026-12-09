@@ -63,6 +63,7 @@ cargo run --release -p crossdb-format-demo                         # the DB 10 d
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
+cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
@@ -164,6 +165,7 @@ The specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). Fro
 - `cargo run -p crossdb-crossql-corpus -- check-corpus` checks the corpus files in `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`.
 - `cargo run -p crossdb-crossql-corpus -- render-grammar` rewrites the generated sections of the reference page after the grammar or the error catalogue changes; `render-grammar --check` fails if they differ. CI runs the check.
 - While editing the grammar: `keywords` prints the NonReservedWord rule to paste into the grammar, `why-conflict RULE` shows the token sequences that still predict more than one branch, `why-follow RULE TOKEN` where a token enters a rule's FOLLOW set, and `why-reserved WORD...` the conflicts that keep words reserved.
+- `cargo run --release -p crossdb-crossql-demo` runs the three checks above on copies in memory and prints five parts: the checks passing (with the cases per family), then three breakages, each caught by one check (an LL(1) conflict from PostgreSQL's `DISTINCT ON` added to `SetQuantifier`, a reject case given a lex error code instead of its parse error code, the reference page out of sync with a changed catalogue message), and last, that every file it read is unchanged. It exits 1 if a breakage is not caught. Its tests take minutes in a debug build, so they are ignored in a normal `cargo test`; run them with `cargo test --release -p crossdb-crossql-demo -- --ignored`, as CI does.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 

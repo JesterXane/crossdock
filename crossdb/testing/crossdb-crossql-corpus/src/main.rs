@@ -4,10 +4,9 @@
 
 use std::process::ExitCode;
 
-use crossdb_crossql_corpus::lex::{Lexer, Props};
 use crossdb_crossql_corpus::{
-    analysis, catalogue, check, corpus, ebnf, errors_path, grammar_path, keywords, render,
-    wiki_dir, workspace_root,
+    analysis, catalogue, check, ebnf, errors_path, gates, grammar_path, keywords, wiki_dir,
+    workspace_root,
 };
 
 fn read_catalogue(problems: &mut Vec<String>) -> Option<catalogue::Catalogue> {
@@ -36,22 +35,16 @@ fn finish(problems: &[String], summary: impl FnOnce() -> String) -> ExitCode {
     }
 }
 
+fn read(path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Writes the generated regions of the wiki page, or with `check`, fails if the page differs from them.
 fn render_grammar(check: bool) -> ExitCode {
     let page_path = wiki_dir().join("CrossDB-CrossQL-Reference.md");
     let result = (|| -> Result<(String, String), String> {
-        let source = std::fs::read_to_string(grammar_path())
-            .map_err(|e| format!("{}: {e}", grammar_path().display()))?;
-        let g = ebnf::parse(&source).map_err(|e| format!("{}: {e}", grammar_path().display()))?;
-        let errors = std::fs::read_to_string(errors_path())
-            .map_err(|e| format!("{}: {e}", errors_path().display()))?;
-        let c =
-            catalogue::read(&errors).map_err(|e| format!("{}: {e}", errors_path().display()))?;
-        let page = std::fs::read_to_string(&page_path)
-            .map_err(|e| format!("{}: {e}", page_path.display()))?;
-        let regions = render::regions(&source, &g, &c)?;
-        let out =
-            render::apply(&page, &regions).map_err(|e| format!("{}: {e}", page_path.display()))?;
+        let page = read(&page_path)?;
+        let out = gates::page(&read(&grammar_path())?, &read(&errors_path())?, &page)?;
         Ok((page, out))
     })();
     match result {
@@ -59,18 +52,19 @@ fn render_grammar(check: bool) -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
-        Ok((page, out)) if check => {
-            if page == out {
+        Ok((page, out)) if check => match gates::first_difference(&page, &out) {
+            None => {
                 println!("{} is up to date", page_path.display());
                 ExitCode::SUCCESS
-            } else {
+            }
+            Some((line, _, _)) => {
                 eprintln!(
-                    "{} differs from the grammar files: run render-grammar",
+                    "{} differs from the grammar files from line {line}: run render-grammar",
                     page_path.display()
                 );
                 ExitCode::FAILURE
             }
-        }
+        },
         Ok((_, out)) => match std::fs::write(&page_path, out) {
             Ok(()) => {
                 println!("wrote {}", page_path.display());
@@ -87,46 +81,20 @@ fn render_grammar(check: bool) -> ExitCode {
 /// The grammar's own checks (LL(1) with its exceptions, reserved words), then every corpus query through the
 /// lexer and the recognizer.
 fn check_grammar() -> ExitCode {
-    let path = grammar_path();
-    let g = match std::fs::read_to_string(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|s| ebnf::parse(&s).map_err(|e| e.to_string()))
-    {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("{}: {e}", path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let a = analysis::analyse(&g);
-    let mut problems: Vec<String> = a.problems.iter().map(ToString::to_string).collect();
-    if !problems.is_empty() {
-        return finish(&problems, String::new);
-    }
-    problems.extend(keywords::check(&g).iter().map(ToString::to_string));
-    let lexer = match Lexer::new(&g, &a, Props::pinned()) {
-        Ok(l) => l,
-        Err(e) => {
-            problems.push(format!("{}: {e}", path.display()));
-            return finish(&problems, String::new);
-        }
+    let mut problems = Vec::new();
+    let source = match read(&grammar_path()) {
+        Ok(s) => s,
+        Err(e) => return finish(&[e], String::new),
     };
     let catalogue = read_catalogue(&mut problems).unwrap_or_default();
     let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
-    let run = check::against_grammar(&files, &lexer, &a, &catalogue, &mut problems);
-    let words = keywords::keywords(&g);
-    let free = keywords::non_reserved(&g);
-    finish(&problems, || {
-        format!(
-            "{} rules, {} conflicts covered by exceptions; {} keywords ({} reserved); {} corpus queries accepted or rejected as expected, {} T-SQL cases wait for DB 50",
-            g.rules.len(),
-            a.conflicts.len(),
-            words.len(),
-            words.len() - free.len(),
-            run.checked,
-            run.skipped
-        )
-    })
+    match gates::grammar(&source, &catalogue, &files) {
+        Ok(report) => finish(&problems, || report.summary()),
+        Err(p) => {
+            problems.extend(p);
+            finish(&problems, String::new)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -137,16 +105,13 @@ fn main() -> ExitCode {
             let mut problems = Vec::new();
             let catalogue = read_catalogue(&mut problems);
             let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
-            if let Some(c) = &catalogue {
-                check::structure(&files, &wiki_dir(), c, &mut problems);
+            if let Some(c) = &catalogue
+                && let Err(p) = gates::corpus(&files, &wiki_dir(), c)
+            {
+                problems.extend(p);
             }
             finish(&problems, || {
-                let cases: usize = files
-                    .iter()
-                    .flat_map(|f| &f.file.items)
-                    .filter(|i| matches!(i, corpus::Item::Case(_)))
-                    .count();
-                format!("{} files, {cases} cases", files.len())
+                format!("{} files, {} cases", files.len(), gates::cases(&files))
             })
         }
         Some("render-grammar") if args.len() <= 2 => {

@@ -9,6 +9,7 @@
 //! - [`corpus`] and [`value`] read and write the corpus format `crossql-corpus/1` (wiki:
 //!   CrossDB-CrossQL-Corpus-Format), and [`json`] validates the JSON texts of its `DOCUMENT` values.
 //! - [`check`] runs the corpus checks, with the error [`catalogue`] and the wiki's heading [`anchors`].
+//! - [`gates`] runs the three CI gates on text in memory.
 //! - [`render`] writes the grammar, its exceptions, the reserved words and the error catalogue into the wiki.
 #![forbid(unsafe_code)]
 
@@ -18,6 +19,7 @@ pub mod catalogue;
 pub mod check;
 pub mod corpus;
 pub mod ebnf;
+pub mod gates;
 pub mod json;
 pub mod keywords;
 pub mod lex;

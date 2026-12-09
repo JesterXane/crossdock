@@ -13,7 +13,7 @@
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
 #   5. runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
-#      DB 4 primitives demo (the dispatch table of each runner); and runs the DB 2 demo against the network storage
+#      DB 4 primitives demo (the dispatch table of each runner) and the DB 167 CrossQL demo; and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
 #   6. installs fio (DB 3, JAM-730) and runs the DB 3 runtime demo. The random-read gate against fio (CrossDB at
 #      80% of fio's IOPS) moved to the nightly crossdb-bench.yml in DB 9 (JAM-736, decisions 19 and 32-33), where
@@ -230,6 +230,14 @@ jobs:
       # check fails.
       - name: Primitives demo
         run: cargo run -q --release -p crossdb-prims-demo --locked
+
+      # DB 167 (JAM-894): the CrossQL demo's tests run the whole grammar analysis and corpus, so they are ignored in
+      # the debug run and run here in release. Then the demo itself: the gates pass, three breakages made in memory
+      # are caught, and the checkout is unchanged. It exits 1 if a breakage is not caught.
+      - name: CrossQL demo
+        run: |
+          cargo test -q --release -p crossdb-crossql-demo --locked -- --ignored
+          cargo run -q --release -p crossdb-crossql-demo --locked
 
       - name: Demo against the network storage
         run: >
