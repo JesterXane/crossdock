@@ -142,7 +142,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "Miri: thousands of shrink attempts; the shrinker itself is checked under Miri in the library")]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri: thousands of shrink attempts; the shrinker itself is checked under Miri in the library"
+    )]
     fn a_crash_shrinks_through_the_checksum() {
         let mut long: Vec<(u8, &[u8])> = vec![(0x41, b"padding padding"); 20];
         long.extend([(0x10, &b"xy"[..]), (0x20, b"z"), (0x30, b"abcdefgh")]);
