@@ -1,4 +1,8 @@
-//! CrossDB platform: std-only crypto primitives (planned: DB 102).
+//! CrossDB platform: std-only crypto primitives (DB 102, JAM-829).
 //!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: platform.
+//! Layer: platform. The first slice, SHA-512 and Ed25519, was built for ARCH 59 (JAM-727), whose process runner signs
+//! and checks artifacts with them. CLAUDE.md rule 19 applies to everything here: each primitive implements a published
+//! standard, passes that standard's official vectors, and is fuzzed nightly against a reference implementation.
 #![forbid(unsafe_code)]
+
+pub mod sha512;

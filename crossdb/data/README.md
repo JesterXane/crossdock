@@ -8,6 +8,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 - `unicode/18.0.0/`: Unicode License v3, `unicode/18.0.0/license.txt`, fetched from https://www.unicode.org/license.txt. The Unicode terms of use (https://www.unicode.org/copyright.html, section 3.3) apply it to all Unicode Data Files under https://www.unicode.org/Public/.
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
+- `nist-cavp/`: works of the U.S. Government, published by NIST; under 17 U.S.C. 105 they are not subject to copyright in the United States (NIST's copyright statement: https://www.nist.gov/oism/copyrights). No licence file is needed.
 
 ## Unicode 18.0.0
 
@@ -89,3 +90,13 @@ CLDR 49 has no collation files for these languages' regions besides `de_AT.xml` 
 | `cldr/49/common/uca/CollationTest_CLDR_SHIFTED.txt` | 20125897 | `e0d088ef65ed9eaefb4b49250a59d8b205ee495369469915c1797021634d65d7` |
 | `cldr/49/common/uca/README.md` | 366 | `4b9c9539a5b51d3be639542ece3a434dd5cbbd78287a512f525340100be033ed` |
 | `cldr/49/common/uca/allkeys_CLDR.txt` | 2349368 | `cd5bc1048dfb692f0be1944f368905ea9651356dabb9e082cee713ee820cd39d` |
+
+## NIST CAVP: SHA-512
+
+The SHA-512 response files of NIST's Secure Hash Algorithm Validation System (SHAVS), the official conformance vectors for FIPS 180-4 (CLAUDE.md rule 19). Added by ARCH 59 (JAM-727, user-approved 2026-12-09) for `crossdb-crypto`'s SHA-512. Source: `shabytetestvectors.zip` (SHA-256 `929ef80b7b3418aca026643f6f248815913b60e01741a44bba9e118067f4c9b8`) from https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/shs/shabytetestvectors.zip, linked from https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing. The three files are extracted from it unchanged. Fetched 2026-12-09.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `nist-cavp/shs/SHA512LongMsg.rsp` | 1687845 | `b1f3f05d5c209777954d49521d7ea1349447c36a0c52849e044bc397a27dd410` |
+| `nist-cavp/shs/SHA512Monte.rsp` | 15215 | `8ca78659286c2f01667a98fc7accd32fc171ae7b24ac00f1a8ce6b77770247fa` |
+| `nist-cavp/shs/SHA512ShortMsg.rsp` | 36800 | `e53a36c03609e5a3e3cc4b6e117a499db7864c23ec825c6cec99503a45f40764` |

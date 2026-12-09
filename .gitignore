@@ -447,3 +447,7 @@ arch/target/
 benchmarks/crossdb-rivals/vendor/
 benchmarks/crossdb-rivals/target/
 benchmarks/crossdb-rivals/build/
+
+# ARCH 59 (JAM-727): NIST's CAVP response files are pinned test data (crossdb/data/README.md), not MSBuild response
+# files, so the *.rsp rule above must not hide them.
+!crossdb/data/nist-cavp/**/*.rsp
