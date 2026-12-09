@@ -1,6 +1,6 @@
 # ARCH Service Descriptor Format
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1). Format 1 was approved by the user on 2026-12-09._
+_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-668). Format 2, which adds the `run:` section ([Schema, format 2](#schema-format-2)), was approved on 2026-12-09 (JAM-727, option A of the canvas "ARCH 59: service.cxd run section options")._
 
 A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
 
@@ -127,11 +127,80 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 
 **`slo` block.** `availability: <percent>` and `latency: p<P> <duration>`, where P is `50`, `90`, `95`, `99` or `99.9`. Both optional; the block may not be empty.
 
+## Schema, format 2
+
+Format 2 is format 1 plus one optional block, `run:`, which says how ARCH 59's process runner starts the program: `arch-artifact build` turns it into the manifest of a signed artifact ([ARCH Artifact Format](ARCH-Artifact-Format)). Everything else is exactly as in format 1, and a reader of format 2 reads every format 1 file to the same model. A file says `format: 2` to use `run:`; in a `format: 1` file `run` is an `unknown-key` error.
+
+`run` is allowed for `kind: service` and `kind: host`, never for `kind: library`. The artifact's unit name is the descriptor's `name`, and its release comes from `arch-artifact build --release`.
+
+```
+format: 2
+kind: host
+name: app
+owner: crossdock-core
+...
+run:
+  runtime: dotnet-self-contained
+  entry: Crossdock.App
+  args:
+    - --urls
+    - http://0.0.0.0:8080
+  env:
+    - ASPNETCORE_ENVIRONMENT=Production
+  cpu:
+    weight: 100
+    quota: 200ms
+    period: 100ms
+  memory: 512MiB
+  io-weight: 100
+  pids: 256
+  ports:
+    - tcp 8080
+  identity: app.crossdock
+  syscalls:
+    - name: io_uring_setup
+      reason: DB 3 runtime creates its rings
+```
+
+| Key | Required | Type | Becomes (artifact field) |
+| -- | -- | -- | -- |
+| `runtime` | yes | `dotnet-self-contained` or `static-native` | runtime `1` or `2` |
+| `entry` | yes | path | entry |
+| `args` | no | list of arguments, at most 256 | args, in order |
+| `env` | no | list of environment entries, at most 256, names distinct | env, sorted by name |
+| `cpu` | yes | block, below | cpu weight, quota, period |
+| `memory` | yes | size | memory max |
+| `io-weight` | yes | integer 1 to 10000 | io weight |
+| `pids` | yes | integer 1 to 4294967295 | pids max |
+| `ports` | no | list of ports, at most 256, distinct | ports, sorted |
+| `identity` | yes | identity | identity |
+| `syscalls` | no | list of syscall items, at most 64, names distinct | extra syscalls, sorted by name |
+
+**`cpu` block.** `weight: <integer 1 to 10000>` (required), `period: <duration from 1ms to 1000ms>` (required) and `quota: <duration>` (optional; without it the unit has no CPU quota). Durations are the format 1 type, converted to microseconds.
+
+**`syscalls` items.** A mapping `- name: <syscall name>` then `reason: <text>`, both required.
+
+**Value types added in format 2.** All are format 1 text (quoted text is allowed where the value needs it, for example an empty argument `""` or a value holding ` #`), then checked as follows:
+
+| Type | Grammar | Example |
+| -- | -- | -- |
+| integer | decimal digits, no leading zero, in the key's range | `256` |
+| size | an integer, then `KiB`, `MiB`, `GiB` or `TiB` (the binary prefixes of IEC 80000-13: 2^10, 2^20, 2^30, 2^40 bytes); the byte count must be a multiple of 4096 and at most 2^64 − 4096 | `512MiB` |
+| port | `tcp` or `udp`, one space, an integer 1 to 65535 | `tcp 8080` |
+| path | the artifact path rules ([Files](ARCH-Artifact-Format#files)) | `bin/crossdb-server` |
+| argument | 0 to 4096 bytes, each 0x20 to 0x7E | `--urls` |
+| environment entry | a name of `A`–`Z`, `0`–`9`, `_` (1 to 128 bytes, not starting with a digit), `=`, then 0 to 4096 bytes of argument characters | `TZ=UTC` |
+| identity | 1 to 253 bytes of `a`–`z`, `0`–`9`, `.`, `-` | `app.crossdock` |
+| syscall name | 1 to 64 bytes of `a`–`z`, `0`–`9`, `_` | `io_uring_setup` |
+| reason | 1 to 512 bytes of argument characters | `DB 3 runtime creates its rings` |
+
+The limits are the artifact format's, so every valid `run:` block builds a valid manifest. Errors use format 1's codes: a value outside its type or range, or a duplicate name or port, is `bad-value` at that value.
+
 ## Checks after parsing
 
 Parsing checks one file. `arch-fitness` then checks the whole set:
 
-- every `.csproj` under `src/` has exactly one descriptor next to it. So does every Cargo package under `arch/`, `msg/` and `orm/` whose layer its workspace lists as deployable, in the root `Cargo.toml`'s `[workspace.metadata.arch] deployable-layers` (amended 2026-12-09, user-approved: tooling, test, tool and demo crates need none; `arch/` lists no deployable layer). Every descriptor has exactly one project next to it;
+- every `.csproj` under `src/` has exactly one descriptor next to it. So does every Cargo package under `arch/`, `msg/`, `orm/` and `crossdb/` whose layer its workspace lists as deployable, in the root `Cargo.toml`'s `[workspace.metadata.arch] deployable-layers` (amended 2026-12-09, user-approved: tooling, test, tool and demo crates need none; `arch/` lists no deployable layer). `crossdb/` was added in JAM-727 (ARCH 59, user-approved 2026-12-09): it lists `interfaces`, so `crossdb-server` (`kind: service`, with a `run:` section), `crossdb-wire`, `crossdb-ffi` and `crossdb-cli` (all `kind: library`) have descriptors. CrossDB crates name their layer in `[package.metadata.crossdb]`, the other workspaces in `[package.metadata.policy]`. Every descriptor has exactly one project next to it;
 - names are unique, and every name a descriptor refers to (`libraries`, `from`, `services`, consumed `api` and `events`) exists with the right kind;
 - declared equals actual: each project's references to other described projects are exactly its `libraries`, plus, for a host, its `services`. A service consuming another service by `sync` or `async` does not add a project reference: under rule 1 modules talk through contracts;
 - rule 1: a service's `libraries` are a subset of `contracts`, `infrastructure` and `eventing`; Eventing uses only Contracts and Infrastructure; Infrastructure uses nothing;
@@ -161,4 +230,4 @@ The fuzz target `service-descriptor` (`arch/testing/arch-fuzz/src/targets/servic
 
 ## Versioning
 
-The version is the `format` entry. A later format 2 must still read every format-1 golden file to the same model, and reject every format-1 invalid golden file with the same error code.
+The version is the `format` entry. Format 2 reads every format-1 golden file to the same model and rejects every format-1 invalid golden file with the same error code; its own golden files are in `arch/crates/arch-descriptor/golden/service-descriptor/v2/`. A later format must do the same for both.

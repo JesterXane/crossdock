@@ -92,6 +92,21 @@ Paths are strictly ascending by bytes, so no path appears twice. No path may als
 5. Only then parse the manifest, field by field, applying every rule above, and refuse trailing bytes.
 6. Re-encode the parsed manifest and refuse it unless the bytes are identical (the canonical check).
 
+## Signing key file
+
+`arch-artifact keygen` writes a signing key and `arch-artifact build` reads it (decision 33). The file is ASCII text, one line:
+
+```
+cxa-ed25519-seed-1 <64 lowercase hex digits>
+```
+
+- The 64 hex digits are the 32-byte Ed25519 secret seed (RFC 8032 section 5.1.5). The public key is derived from it, never stored beside it.
+- The line ends with one LF, or the file ends right after the digits (83 or 84 bytes). Anything else, including CRLF, upper-case hex, a second line or another prefix, is refused.
+- `keygen` creates the file new (it never overwrites one) with mode `0o600`. On Unix the reader refuses a key file that its group or others can read or write (any bit of `0o077`). Windows has no such mode bits, so the check runs on Unix only.
+- A key is read only from a file named on the command line, never from an environment variable or a command-line argument, which other processes on the machine can read ([proc_pid_environ(5)](https://man7.org/linux/man-pages/man5/proc_pid_environ.5.html), [proc_pid_cmdline(5)](https://man7.org/linux/man-pages/man5/proc_pid_cmdline.5.html)).
+
+The trusted-keys list a runner reads has the same form as the golden set's `trusted-keys`: one public key per line, 64 lowercase hex digits.
+
 ## Store layout
 
 A node's store and a directory source (decision 11) share one layout:
