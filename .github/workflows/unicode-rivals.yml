@@ -1,0 +1,196 @@
+# JAM-942 (rule 18 spike: code-point lookup tables): the head-to-head of CrossDB's table designs against ICU4C 79.1
+# and ICU4X 2.4 (benchmarks/crossdb-unicode-rivals), on x86-64 and on Arm (NEON), with the user-approved protocol:
+# 10 separate processes per architecture, each running every case interleaved on a pinned CPU, then Student-t 99%
+# confidence intervals over the 10 process medians (summarize). The 10 processes run as 10 parallel jobs, each on
+# its own runner VM, so the run takes about an hour instead of about 7 hours in series (user-approved 2026-12-09).
+# Each job builds ICU4C itself with -march=native, because the runner VMs need not share a CPU model; each job
+# records its CPU model, and the summary lists them.
+#
+# Runs on demand and on any push that changes this file or the harness (manual runs only start from the default
+# branch, so the push trigger runs it on its branch). Not a required check. Test-only: nothing here ships.
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: Unicode rivals
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/workflows/unicode-rivals.yml
+      - benchmarks/crossdb-unicode-rivals/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unicode-rivals-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The pinned UCD and CLDR data (Git LFS) is fetched once, through the same object cache as crossdb.yml, and handed
+  # to the 20 run jobs as an artifact, so the runs do not spend 20 times the repository's LFS bandwidth.
+  data:
+    name: Data
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: LFS object IDs of crossdb/data
+        id: lfs-ids
+        run: |
+          ids=$(git lfs ls-files --long --include="crossdb/data/**" | sort)
+          test -n "$ids"
+          echo "key=unicode-rivals-data-lfs-$(printf '%s\n' "$ids" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the LFS objects of crossdb/data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs/objects
+          key: ${{ steps.lfs-ids.outputs.key }}
+
+      - name: Fetch the LFS files of crossdb/data
+        run: |
+          git lfs pull --include="crossdb/data/**"
+          ! git lfs ls-files --include="crossdb/data/**" | grep -q ' - '
+
+      - name: Upload crossdb/data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossdb-data
+          path: crossdb/data
+          if-no-files-found: error
+
+  run:
+    name: ${{ matrix.arch }} run ${{ matrix.run }}
+    needs: data
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64, arm64]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        include:
+          - arch: x86-64
+            os: ubuntu-latest
+            rustup-target: x86_64-unknown-linux-gnu
+            rustup-sha256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+          - arch: arm64
+            os: ubuntu-24.04-arm
+            rustup-target: aarch64-unknown-linux-gnu
+            rustup-sha256: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_VERSION: 1.29.3
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The harness reads the pinned UCD and CLDR data, including the CLDR locale files the corpus is made from.
+      - name: Download crossdb/data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crossdb-data
+          path: crossdb/data
+
+      # As in crossdb.yml: rustup-init at a pinned version, checked against its published SHA-256.
+      - name: Install the pinned Rust toolchain
+        env:
+          RUSTUP_TARGET: ${{ matrix.rustup-target }}
+          RUSTUP_SHA256: ${{ matrix.rustup-sha256 }}
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crossdb/rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_TARGET}/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Machine and toolchain
+        run: |
+          lscpu
+          clang --version | head -n 1
+          rustc --version
+
+      - name: Fetch and build ICU4C 79.1
+        working-directory: benchmarks/crossdb-unicode-rivals
+        run: |
+          bash fetch.sh
+          bash build.sh
+
+      # The run itself, pinned to CPU 1 (CPU 0 takes more of the runner's interrupts). The machine line goes into the
+      # raw file so the summary shows which CPU model each process ran on.
+      - name: Run ${{ matrix.run }} of 10
+        working-directory: benchmarks/crossdb-unicode-rivals
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          raw="$RUNNER_TEMP/raw-${{ matrix.arch }}-${{ matrix.run }}.txt"
+          model=$(lscpu | sed -n 's/^Model name: *//p' | head -n 1)
+          echo "machine: run=${{ matrix.run }} arch=${{ matrix.arch }} cpu=\"$model\" vcpus=$(nproc)" > "$raw"
+          bash run.sh --cpu 1 --run ${{ matrix.run }} --out "$raw" > /dev/null
+          grep -c ' bench: ' "$raw"
+
+      - name: Upload the raw lines
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-${{ matrix.arch }}-${{ matrix.run }}
+          path: ${{ runner.temp }}/raw-${{ matrix.arch }}-${{ matrix.run }}.txt
+          if-no-files-found: error
+
+  summary:
+    name: Summary
+    needs: run
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_VERSION: 1.29.3
+      RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crossdb/rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Download the raw lines
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: raw
+          pattern: raw-*
+          merge-multiple: true
+
+      # The summary is std-only, so rustc compiles it alone, without cargo or ICU.
+      - name: Summarize
+        run: |
+          rustc --edition 2024 -O benchmarks/crossdb-unicode-rivals/src/summarize.rs -o "$RUNNER_TEMP/summarize"
+          for arch in x86-64 arm64; do
+            cat raw/raw-$arch-*.txt > "raw-$arch.txt"
+            "$RUNNER_TEMP/summarize" "raw-$arch.txt" > "summary-$arch.md"
+          done
+          head -c 60000 summary-x86-64.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the summaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unicode-rivals-summary
+          path: |
+            raw-*.txt
+            summary-*.md
+          if-no-files-found: error

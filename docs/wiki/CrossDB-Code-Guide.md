@@ -20,11 +20,12 @@ crossdb/
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
                           the rest are empty shells
-  testing/crossdb-*       8 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       9 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
-                          harness, DB 9), crossdb-bench-format (the result files, DB 9) and
-                          crossdb-golden (the golden-file harness, DB 10) are built, the rest are
-                          empty shells
+                          harness, DB 9), crossdb-bench-format (the result files, DB 9),
+                          crossdb-golden (the golden-file harness, DB 10) and
+                          crossdb-unicode-tables (the table design prototypes, spike JAM-942)
+                          are built, the rest are empty shells
   formats.txt             the format registry (DB 10)
   data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
@@ -40,7 +41,7 @@ crossdb/
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
 ```
 
-Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
+Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
 
 The engine crates not yet built are empty: each `src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`. The two interface binaries, `crossdb-server` and `crossdb-cli`, also have a `src/main.rs` with an empty `main`.
 
