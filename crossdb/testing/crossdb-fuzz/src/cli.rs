@@ -530,6 +530,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri: it reads Cargo.toml files")]
     fn crossdb_paths_come_from_the_package_and_its_workspace() {
         let t = Tool::CROSSDB;
         let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

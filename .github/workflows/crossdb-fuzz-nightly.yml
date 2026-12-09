@@ -108,13 +108,15 @@ jobs:
         run: |
           expect=()
           if [ "$TARGET" = planted ]; then expect=(--expect crash); fi
-          before=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f 2>/dev/null | wc -l)
+          # A target with no committed corpus (md5, planted) starts from an empty folder; find would fail without it.
+          mkdir -p "testing/crossdb-fuzz/corpus/$TARGET"
+          before=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f | wc -l)
           status=0
           cargo run -q -p crossdb-fuzz --locked -- run "$TARGET" \
             --seconds "$FUZZ_SECONDS" --jobs "$(nproc)" --seed "$GITHUB_RUN_ID" "${expect[@]}" \
             > "$RUNNER_TEMP/fuzz.out" 2> "$RUNNER_TEMP/fuzz.log" || status=$?
           cat "$RUNNER_TEMP/fuzz.out"
-          after=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f 2>/dev/null | wc -l)
+          after=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f | wc -l)
           {
             echo "### Fuzz \`$TARGET\` ($(nproc) jobs, $FUZZ_SECONDS s)"
             echo
