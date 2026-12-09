@@ -3,8 +3,10 @@
 //! layouts follow the PostgreSQL documentation, "Frontend/Backend Protocol", chapters "Message Flow" and "Message
 //! Formats" (<https://www.postgresql.org/docs/current/protocol.html>).
 //!
-//! Each engine works in its own schema, `crossdb_logic`, which [`Engine::reset`] drops and creates again, so nothing
-//! outside it is touched.
+//! Each connection works in its own schema, `crossdb_logic_<backend process ID>`, which [`Engine::reset`] drops and
+//! creates again and closing the connection drops, so nothing outside it is touched and tests running in parallel
+//! never share tables. The server sends the backend's process ID in BackendKeyData at login, and no two live
+//! connections to one server share it.
 //!
 //! Configuration: `CROSSDB_PG_ADDR` (for example `127.0.0.1:5432`; unset means no PostgreSQL), `CROSSDB_PG_USER`
 //! (default `postgres`) and `CROSSDB_PG_DB` (default: the user name).
@@ -19,7 +21,8 @@ use crate::value::{Row, Value};
 
 /// Protocol version 3.0: major 3 in the high 16 bits, minor 0 in the low.
 pub const PROTOCOL_3_0: i32 = 196_608;
-const SCHEMA: &str = "crossdb_logic";
+/// The prefix of each connection's working schema.
+const SCHEMA_PREFIX: &str = "crossdb_logic";
 
 /// Type OIDs from `pg_type` that the client maps to typed values; every other type is read as text.
 mod oid {
@@ -258,6 +261,8 @@ fn typed(text: &str, t: u32) -> io::Result<Value> {
 pub struct Postgres {
     reader: BufReader<TcpStream>,
     writer: BufWriter<TcpStream>,
+    /// This connection's working schema.
+    schema: String,
 }
 
 impl Postgres {
@@ -271,6 +276,7 @@ impl Postgres {
         let mut pg = Postgres {
             reader: BufReader::new(stream.try_clone()?),
             writer: BufWriter::new(stream),
+            schema: String::new(),
         };
         pg.writer.write_all(&startup_message(user, database))?;
         pg.writer.flush()?;
@@ -296,14 +302,25 @@ impl Postgres {
                 b'v' => {
                     return Err(EngineError::new("the server cannot speak protocol 3.0"));
                 }
+                b'K' => {
+                    // BackendKeyData: the backend's process ID, then its secret key.
+                    let pid = Cursor::new(&m.body).i32()?;
+                    pg.schema = format!("{SCHEMA_PREFIX}_{pid}");
+                }
                 b'Z' => break,
-                // ParameterStatus, BackendKeyData and notices are not needed.
+                // ParameterStatus and notices are not needed.
                 _ => {}
             }
         }
+        if pg.schema.is_empty() {
+            return Err(EngineError::new(
+                "PostgreSQL sent no BackendKeyData, so the connection has no process ID to name its schema",
+            ));
+        }
+        let schema = pg.schema.clone();
         pg.sql(&format!(
-            "SET client_min_messages = warning; DROP SCHEMA IF EXISTS {SCHEMA} CASCADE; CREATE SCHEMA {SCHEMA}; \
-             SET search_path TO {SCHEMA}"
+            "SET client_min_messages = warning; DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; \
+             SET search_path TO {schema}"
         ))?;
         Ok(pg)
     }
@@ -352,6 +369,12 @@ impl Postgres {
 
 impl Drop for Postgres {
     fn drop(&mut self) {
+        // Best effort: drop the working schema, then Terminate. A schema left by a crash is dropped by the next
+        // connection that gets the same backend process ID.
+        if !self.schema.is_empty() {
+            let schema = self.schema.clone();
+            let _ = self.sql(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+        }
         let _ = self.writer.write_all(&frontend_message(b'X', &[]));
         let _ = self.writer.flush();
     }
@@ -372,8 +395,9 @@ impl Engine for Postgres {
     }
 
     fn reset(&mut self) -> Result<(), EngineError> {
+        let schema = self.schema.clone();
         self.sql(&format!(
-            "DROP SCHEMA IF EXISTS {SCHEMA} CASCADE; CREATE SCHEMA {SCHEMA}; SET search_path TO {SCHEMA}"
+            "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}"
         ))
         .map(|_| ())
     }
