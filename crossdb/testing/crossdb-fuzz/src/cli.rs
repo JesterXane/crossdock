@@ -17,6 +17,9 @@
 //! Defaults: 5-second time limit per execution (decision M), 2 GiB live-heap limit (decision L), one job, stop at the
 //! first crash (decision K). Corpus: `crossdb/testing/crossdb-fuzz/corpus/<target>/`; regressions:
 //! `crossdb/testing/crossdb-fuzz/regressions/<target>/`.
+//!
+//! Another workspace's fuzz binary (for example arch's) reuses this command line through [`main_for`] with its own
+//! [`Tool`]: its package, binary, folder and the crates to instrument (approved 2026-12-09).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,25 +32,79 @@ use crate::supervise::{self, Campaign, ChildArgs, Isolation};
 use crate::target::Target;
 use crate::wrapper;
 
-/// The folder of the `crossdb-fuzz` package.
-pub fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// One fuzz binary that uses this command line: where it lives and which crates its fuzz build instruments.
+#[derive(Clone, Copy, Debug)]
+pub struct Tool {
+    /// The cargo package that holds the binary, for example `crossdb-fuzz`.
+    pub package: &'static str,
+    /// The binary's name, for example `crossdb-fuzz`. Messages start with it.
+    pub bin: &'static str,
+    /// The package's folder: the caller's `env!("CARGO_MANIFEST_DIR")`. `corpus/` and `regressions/` are under it, and
+    /// cargo builds from the nearest folder above it whose `Cargo.toml` has a `[workspace]` table.
+    pub dir: &'static str,
+    /// Crate-name prefixes (`-` written as `_`) of the crates under test: each crate whose name starts with one gets
+    /// `--cfg fuzzing` and the coverage counters. The binary's own crate must match one. The `crossdb_fuzz` library
+    /// (the fuzz engine) always gets `--cfg fuzzing` and never the counters.
+    pub instrument: &'static [&'static str],
 }
 
-/// The committed corpus folder of a target.
+impl Tool {
+    /// CrossDB's own `crossdb-fuzz`, which instruments every CrossDB crate.
+    pub const CROSSDB: Tool = Tool {
+        package: "crossdb-fuzz",
+        bin: "crossdb-fuzz",
+        dir: env!("CARGO_MANIFEST_DIR"),
+        instrument: &["crossdb_"],
+    };
+
+    /// The package's folder.
+    pub fn package_dir(&self) -> PathBuf {
+        PathBuf::from(self.dir)
+    }
+
+    /// The committed corpus folder of a target.
+    pub fn corpus_dir(&self, target: &str) -> PathBuf {
+        self.package_dir().join("corpus").join(target)
+    }
+
+    /// The committed regressions folder (one sub-folder per target).
+    pub fn regressions_root(&self) -> PathBuf {
+        self.package_dir().join("regressions")
+    }
+
+    /// The nearest folder at or above the package whose `Cargo.toml` declares `[workspace]`.
+    pub fn workspace_dir(&self) -> Result<PathBuf, String> {
+        let dir = self.package_dir();
+        dir.ancestors()
+            .find(|d| {
+                std::fs::read_to_string(d.join("Cargo.toml"))
+                    .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
+            })
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("no Cargo workspace above {}", dir.display()))
+    }
+
+    /// Where fuzz builds and their scratch files go: `<workspace>/target/fuzz`.
+    pub fn fuzz_target_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.workspace_dir()?.join("target").join("fuzz"))
+    }
+}
+
+/// The committed corpus folder of one of `crossdb-fuzz`'s targets.
 pub fn corpus_dir(target: &str) -> PathBuf {
-    package_dir().join("corpus").join(target)
+    Tool::CROSSDB.corpus_dir(target)
 }
 
-/// The committed regressions folder (one sub-folder per target).
+/// `crossdb-fuzz`'s committed regressions folder.
 pub fn regressions_root() -> PathBuf {
-    package_dir().join("regressions")
+    Tool::CROSSDB.regressions_root()
 }
 
-fn usage() -> i32 {
+fn usage(tool: &Tool) -> i32 {
     eprintln!(
-        "usage: crossdb-fuzz list | run <target> [options] | replay <target> [path ...] | \
-         shrink <target> <file> | minimize <target>"
+        "usage: {} list | run <target> [options] | replay <target> [path ...] | \
+         shrink <target> <file> | minimize <target>",
+        tool.bin
     );
     2
 }
@@ -115,12 +172,18 @@ fn find<'t>(targets: &'t [Target], name: &str) -> Option<&'t Target> {
 
 /// The entry point of the `crossdb-fuzz` binary. `targets` is the binary's registry.
 pub fn main(targets: &[Target]) -> i32 {
+    main_for(&Tool::CROSSDB, targets)
+}
+
+/// The entry point of any fuzz binary built on this command line. `targets` is the binary's registry. The binary also
+/// sets `crossdb_fuzz::alloc::Counting` as its global allocator, for the memory limit.
+pub fn main_for(tool: &Tool, targets: &[Target]) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if std::env::var_os(wrapper::ENV).is_some() {
-        return wrapper::run(&args);
+        return wrapper::run(tool, &args);
     }
     let Some((command, rest)) = args.split_first() else {
-        return usage();
+        return usage(tool);
     };
     let flags = parse(rest);
     let target = flags.positional.first().and_then(|n| find(targets, n));
@@ -134,21 +197,21 @@ pub fn main(targets: &[Target]) -> i32 {
             }
             Ok(0)
         }
-        "run" | "minimize" if !cfg!(fuzzing) => build_and_rerun(&args),
+        "run" | "minimize" if !cfg!(fuzzing) => build_and_rerun(tool, &args),
         "run" => match target {
-            Some(t) => run(t, &flags),
+            Some(t) => run(tool, t, &flags),
             None => Err(unknown(&flags, targets)),
         },
         "minimize" => match target {
-            Some(t) => minimize(t),
+            Some(t) => minimize(tool, t),
             None => Err(unknown(&flags, targets)),
         },
         "replay" => match target {
-            Some(t) => replay(t, &flags),
+            Some(t) => replay(tool, t, &flags),
             None => Err(unknown(&flags, targets)),
         },
         "shrink" => match target {
-            Some(t) => shrink(t, &flags),
+            Some(t) => shrink(tool, t, &flags),
             None => Err(unknown(&flags, targets)),
         },
         "__child" => match target {
@@ -163,12 +226,12 @@ pub fn main(targets: &[Target]) -> i32 {
             Some(t) => exec(t, &flags),
             None => Err(unknown(&flags, targets)),
         },
-        _ => return usage(),
+        _ => return usage(tool),
     };
     match result {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("crossdb-fuzz: {e}");
+            eprintln!("{}: {e}", tool.bin);
             2
         }
     }
@@ -183,7 +246,7 @@ fn unknown(flags: &Flags, targets: &[Target]) -> String {
 }
 
 /// Builds the instrumented fuzz binary and runs it with the same arguments.
-fn build_and_rerun(args: &[String]) -> Result<i32, String> {
+fn build_and_rerun(tool: &Tool, args: &[String]) -> Result<i32, String> {
     if !cfg!(target_os = "linux") {
         return Err(
             "coverage fuzzing runs on Linux only: rustc's coverage counters do not link on Windows (MSVC). \
@@ -191,12 +254,13 @@ fn build_and_rerun(args: &[String]) -> Result<i32, String> {
                 .to_string(),
         );
     }
-    let workspace = package_dir().join("..").join("..");
-    let target_dir = workspace.join("target").join("fuzz");
+    let workspace = tool.workspace_dir()?;
+    let target_dir = tool.fuzz_target_dir()?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     eprintln!(
-        "crossdb-fuzz: building the instrumented fuzz binary in {}",
+        "{}: building the instrumented fuzz binary in {}",
+        tool.bin,
         target_dir.display()
     );
     let status = Command::new(cargo)
@@ -206,9 +270,9 @@ fn build_and_rerun(args: &[String]) -> Result<i32, String> {
             "--release",
             "--locked",
             "-p",
-            "crossdb-fuzz",
+            tool.package,
             "--bin",
-            "crossdb-fuzz",
+            tool.bin,
             "--config",
             "profile.release.debug-assertions=true",
             "--config",
@@ -222,7 +286,10 @@ fn build_and_rerun(args: &[String]) -> Result<i32, String> {
     if !status.success() {
         return Err("building the fuzz binary failed".to_string());
     }
-    let inner = target_dir.join("release").join("crossdb-fuzz");
+    let inner =
+        target_dir
+            .join("release")
+            .join(format!("{}{}", tool.bin, std::env::consts::EXE_SUFFIX));
     let status = Command::new(&inner)
         .args(args)
         .status()
@@ -230,7 +297,7 @@ fn build_and_rerun(args: &[String]) -> Result<i32, String> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn run(target: &Target, flags: &Flags) -> Result<i32, String> {
+fn run(tool: &Tool, target: &Target, flags: &Flags) -> Result<i32, String> {
     let expect = flags.get("--expect");
     if !matches!(expect, None | Some("crash") | Some("none")) {
         return Err("--expect takes crash or none".to_string());
@@ -240,12 +307,12 @@ fn run(target: &Target, flags: &Flags) -> Result<i32, String> {
         seed: flags.num("--seed")?.unwrap_or(1),
         runs: flags.num("--runs")?,
         duration: flags.num("--seconds")?.map(Duration::from_secs),
-        corpus_dir: (!flags.has("--no-corpus")).then(|| corpus_dir(target.name)),
-        regressions_dir: regressions_root(),
+        corpus_dir: (!flags.has("--no-corpus")).then(|| tool.corpus_dir(target.name)),
+        regressions_dir: tool.regressions_root(),
         timeout: Duration::from_millis(flags.num("--timeout-ms")?.unwrap_or(5_000)),
         memory_bytes: (flags.num("--memory-mb")?.unwrap_or(2048) as usize) << 20,
         blind: flags.has("--blind"),
-        work_dir: work_dir(),
+        work_dir: work_dir(tool)?,
     };
     if campaign.runs.is_none() && campaign.duration.is_none() {
         return Err("give --seconds or --runs".to_string());
@@ -253,13 +320,14 @@ fn run(target: &Target, flags: &Flags) -> Result<i32, String> {
     let sink = WriterSink::stderr();
     let result = supervise::supervise(target, &campaign, &sink).map_err(|e| e.to_string())?;
     println!(
-        "crossdb-fuzz: target={} execs={}",
-        target.name, result.execs
+        "{}: target={} execs={}",
+        tool.bin, target.name, result.execs
     );
     match (&result.crash, expect) {
         (Some(c), _) => {
             println!(
-                "crossdb-fuzz: crash kind={} at={} input={} bytes shrunk={} bytes saved={}",
+                "{}: crash kind={} at={} input={} bytes shrunk={} bytes saved={}",
+                tool.bin,
                 c.kind.label(),
                 c.location.as_deref().unwrap_or("-"),
                 c.input.len(),
@@ -267,60 +335,58 @@ fn run(target: &Target, flags: &Flags) -> Result<i32, String> {
                 c.saved.display()
             );
             if !c.message.is_empty() {
-                println!("crossdb-fuzz: message: {}", c.message);
+                println!("{}: message: {}", tool.bin, c.message);
             }
             println!(
-                "crossdb-fuzz: reproduce with: cargo run -p crossdb-fuzz -- replay {} {}",
+                "{}: reproduce with: cargo run -p {} -- replay {} {}",
+                tool.bin,
+                tool.package,
                 target.name,
                 c.saved.display()
             );
             Ok(if expect == Some("crash") { 0 } else { 1 })
         }
         (None, Some("crash")) => {
-            println!("crossdb-fuzz: no crash found, but one was expected");
+            println!("{}: no crash found, but one was expected", tool.bin);
             Ok(1)
         }
         (None, _) => Ok(0),
     }
 }
 
-fn work_dir() -> PathBuf {
-    package_dir()
-        .join("..")
-        .join("..")
-        .join("target")
-        .join("fuzz")
-        .join("work")
+fn work_dir(tool: &Tool) -> Result<PathBuf, String> {
+    Ok(tool.fuzz_target_dir()?.join("work"))
 }
 
-fn isolation(flags: &Flags) -> Result<Isolation, String> {
+fn isolation(tool: &Tool, flags: &Flags) -> Result<Isolation, String> {
     Ok(Isolation {
         exe: std::env::current_exe().map_err(|e| e.to_string())?,
-        work_dir: work_dir(),
+        work_dir: work_dir(tool)?,
         timeout: Duration::from_millis(flags.num("--timeout-ms")?.unwrap_or(5_000)),
         memory_bytes: (flags.num("--memory-mb")?.unwrap_or(2048) as usize) << 20,
     })
 }
 
-fn replay(target: &Target, flags: &Flags) -> Result<i32, String> {
+fn replay(tool: &Tool, target: &Target, flags: &Flags) -> Result<i32, String> {
     let mut paths: Vec<PathBuf> = flags.positional[1..].iter().map(PathBuf::from).collect();
     if paths.is_empty() {
         paths = [
-            corpus_dir(target.name),
-            regressions_root().join(target.name),
+            tool.corpus_dir(target.name),
+            tool.regressions_root().join(target.name),
         ]
         .into_iter()
         .filter(|p| p.exists())
         .collect();
     }
     let results =
-        supervise::replay(target, &isolation(flags)?, &paths).map_err(|e| e.to_string())?;
+        supervise::replay(target, &isolation(tool, flags)?, &paths).map_err(|e| e.to_string())?;
     let mut crashes = 0;
     for (path, r) in &results {
         if let Some(kind) = r.kind {
             crashes += 1;
             println!(
-                "crossdb-fuzz: {} crashes: kind={} at={} {}",
+                "{}: {} crashes: kind={} at={} {}",
+                tool.bin,
                 path.display(),
                 kind.label(),
                 r.location.as_deref().unwrap_or("-"),
@@ -329,7 +395,8 @@ fn replay(target: &Target, flags: &Flags) -> Result<i32, String> {
         }
     }
     println!(
-        "crossdb-fuzz: replay {}: {} input(s), {} crashing",
+        "{}: replay {}: {} input(s), {} crashing",
+        tool.bin,
         target.name,
         results.len(),
         crashes
@@ -339,19 +406,20 @@ fn replay(target: &Target, flags: &Flags) -> Result<i32, String> {
 
 /// `shrink`: shrinks a crash file, as a campaign does (the target runs only in child processes), and saves the
 /// result under `regressions/<target>/`.
-fn shrink(target: &Target, flags: &Flags) -> Result<i32, String> {
+fn shrink(tool: &Tool, target: &Target, flags: &Flags) -> Result<i32, String> {
     let file = flags.positional.get(1).ok_or("name the crash file")?;
     let data = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    let iso = isolation(flags)?;
+    let iso = isolation(tool, flags)?;
     let first = supervise::exec_isolated(target, &iso, &data).map_err(|e| e.to_string())?;
     let Some(kind) = first.kind else {
         return Err(format!("{file} does not crash"));
     };
     let shrunk = supervise::shrink_input(target, &iso, kind, first.location.as_deref(), &data);
-    let dir = regressions_root().join(target.name);
+    let dir = tool.regressions_root().join(target.name);
     let hash = crate::corpus::save(&dir, &shrunk).map_err(|e| e.to_string())?;
     println!(
-        "crossdb-fuzz: {} crash shrunk from {} to {} bytes: {}",
+        "{}: {} crash shrunk from {} to {} bytes: {}",
+        tool.bin,
         kind.label(),
         data.len(),
         shrunk.len(),
@@ -376,9 +444,9 @@ fn shrink_child(target: &Target, flags: &Flags) -> Result<i32, String> {
 }
 
 /// Keeps the smallest set of corpus files that reaches every feature the whole corpus reaches; deletes the rest.
-fn minimize(target: &Target) -> Result<i32, String> {
+fn minimize(tool: &Tool, target: &Target) -> Result<i32, String> {
     use crate::coverage::{CounterMap, Hits};
-    let dir = corpus_dir(target.name);
+    let dir = tool.corpus_dir(target.name);
     let mut files = crate::corpus::list(&dir).map_err(|e| e.to_string())?;
     let mut inputs: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for f in files.drain(..) {
@@ -407,7 +475,8 @@ fn minimize(target: &Target) -> Result<i32, String> {
         std::fs::remove_file(p).map_err(|e| e.to_string())?;
     }
     println!(
-        "crossdb-fuzz: minimize {}: kept {}, removed {}",
+        "{}: minimize {}: kept {}, removed {}",
+        tool.bin,
         target.name,
         keep.len(),
         drop.len()
@@ -458,5 +527,22 @@ mod tests {
         assert!(f.has("--blind"));
         assert!(!f.has("--no-corpus"));
         assert!(parse(&["--runs".into(), "x".into()]).num("--runs").is_err());
+    }
+
+    #[test]
+    fn crossdb_paths_come_from_the_package_and_its_workspace() {
+        let t = Tool::CROSSDB;
+        let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(t.corpus_dir("varint"), pkg.join("corpus").join("varint"));
+        assert_eq!(t.regressions_root(), pkg.join("regressions"));
+        // crossdb/testing/crossdb-fuzz -> crossdb
+        let ws = pkg.parent().unwrap().parent().unwrap();
+        assert_eq!(t.workspace_dir().unwrap(), ws);
+        assert_eq!(t.fuzz_target_dir().unwrap(), ws.join("target").join("fuzz"));
+        let lost = Tool {
+            dir: "/no/such/place/at/all",
+            ..Tool::CROSSDB
+        };
+        assert!(lost.workspace_dir().is_err());
     }
 }
