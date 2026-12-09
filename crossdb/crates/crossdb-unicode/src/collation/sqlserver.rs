@@ -19,6 +19,13 @@
 //! - `_SC` and `_UTF8` are accepted and change nothing: CrossDB is always UTF-8 and covers every code point;
 //! - designators map to the shipped CLDR collations listed in [`DESIGNATORS`].
 //!
+//! CrossDB extensions (approved 2026-12-09, after JAM-947's independent review): every designator takes every
+//! version and every flag combination of the grammar above, including combinations SQL Server rejects. Microsoft
+//! Learn, "Collation and Unicode support": `_VSS` exists only on `Japanese_Bushu_Kakusu_140` and
+//! `Japanese_XJIS_140`; `_UTF8` cannot be applied to a collation without `_SC` or `_VSS` support, nor to `_BIN`.
+//! So `Latin1_General_CI_AS_VSS`, `Latin1_General_CI_AS_UTF8` and `Latin1_General_BIN_UTF8` resolve here but not
+//! in SQL Server. The CrossDB SQL Reference wiki page lists them.
+//!
 //! Matching is ASCII case-insensitive. The canonical name uses Microsoft's spelling of the designator and drops
 //! the version, `_SC` and `_UTF8`, since none of them changes the order; `_BIN` becomes `_BIN2`.
 
@@ -65,6 +72,9 @@ fn resolve(
     let fail = |reason: &str| Error::new(name, reason);
     let upper = rest.to_ascii_uppercase();
     let mut parts: Vec<&str> = upper.split('_').collect();
+    if parts.first().is_some_and(|p| p.is_empty()) {
+        return Err(fail("empty part between underscores"));
+    }
     if parts.first().is_some_and(|p| VERSIONS.contains(p)) {
         parts.remove(0);
     } else if parts
@@ -221,5 +231,20 @@ mod tests {
             "flags out of order"
         );
         assert!(parse("Latin1_General_CI_AS_XX").unwrap().is_err());
+        let empty = parse("Latin1_General__CI_AS").unwrap().unwrap_err();
+        assert!(empty.reason.contains("empty"), "{empty}");
+    }
+
+    #[test]
+    fn extensions_sql_server_rejects_are_accepted() {
+        // Approved 2026-12-09: kept as documented CrossDB extensions.
+        for name in [
+            "Latin1_General_CI_AS_VSS",
+            "Latin1_General_CI_AS_UTF8",
+            "Latin1_General_BIN_UTF8",
+            "Latin1_General_140_CI_AS",
+        ] {
+            assert!(parse(name).unwrap().is_ok(), "{name}");
+        }
     }
 }

@@ -41,6 +41,10 @@ pub fn generate(data: &Path) -> Result<Vec<(String, String)>, String> {
     }
     let mut files = vec![("mod.rs".to_string(), module_file())];
     files.push(("collation.rs".to_string(), collation_file(data)?));
+    files.push((
+        "locale.rs".to_string(),
+        crate::locale::locale_file(data, HEADER)?,
+    ));
     files.push(("props.rs".to_string(), props_file(&ucd_dir)?));
     files.push(("case.rs".to_string(), case_file(&ucd_dir)?));
     Ok(files)
@@ -50,7 +54,7 @@ fn module_file() -> String {
     format!(
         "{HEADER}\n//! Raw Unicode {UNICODE_VERSION} tables, generated from the Unicode Character Database.\n\
          //!\n//! Each table is sorted by code point and searched by binary search.\n\n\
-         pub mod case;\npub mod collation;\npub mod props;\n\n\
+         pub mod case;\npub mod collation;\npub mod locale;\npub mod props;\n\n\
          /// The Unicode version these tables were generated from.\n\
          pub const UNICODE_VERSION: &str = \"{UNICODE_VERSION}\";\n"
     )

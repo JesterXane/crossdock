@@ -223,10 +223,12 @@ pub fn describe(c: &Collation) -> String {
 }
 
 /// The names scene 3 resolves.
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 9] = [
     "de-AT-u-ks-level1-co-phonebk",
     "sv-u-kn",
     "DA",
+    "de-DD-u-ks-primary",
+    "sv-u-co-phonebk",
     "und-u-co-ducet",
     "Finnish_Swedish_100_CS_AS_KS",
     "Danish_Norwegian_CI_AI",
@@ -236,7 +238,7 @@ pub const NAMES: [&str; 7] = [
 /// The names scene 3 rejects.
 pub const REJECTED: [&str; 4] = [
     "fr-CA",
-    "de-u-ks-primary",
+    "de-ZY",
     "de-u-kr-grek",
     "Latin1_General_CI_AS_WS_KS",
 ];
@@ -367,7 +369,8 @@ mod tests {
             "{all:?}"
         );
         assert_eq!(all[0].1.as_ref().unwrap().0, "de-AT-u-co-phonebk-ks-level1");
-        assert_eq!(all[6].1.as_ref().unwrap().0, "Latin1_General_BIN2");
+        assert_eq!(all[3].1.as_ref().unwrap().0, "de-DE-u-ks-level1");
+        assert_eq!(all[8].1.as_ref().unwrap().0, "Latin1_General_BIN2");
     }
 
     #[test]

@@ -4,12 +4,17 @@
 //! by `-` (or `_`, which UTS 35 also accepts) and are case-insensitive. Accepted, approved for DB 24 (2026-12-08):
 //! - languages: `und` (CLDR root; `root` is an alias) and the shipped languages cs, da, de, es, fr, nb, no, pl, sv,
 //!   tr;
-//! - an optional region (two letters or three digits): resolved by CLDR inheritance, so `de-AT` uses CLDR's
-//!   `de_AT` data and `de-CH` uses `de`'s; a region whose CLDR data needs an unsupported setting (`fr-CA`, which
-//!   sets backwards secondary weights) is rejected;
-//! - keys, with the canonical values of CLDR `common/bcp47/collation.xml` (an LDML alias such as `ks-primary`
-//!   is rejected, naming the canonical value): `co` (`standard`, `phonebk` where
-//!   shipped, `ducet` with `und` only), `ka`, `kc`, `kf`, `kn`, `ks`.
+//! - an optional region (two letters or three digits), canonicalized and validated with CLDR's data (an alias is
+//!   replaced: `DD` becomes `DE`; a region not in `common/validity/region.xml` is rejected), then resolved by
+//!   CLDR inheritance (`parentLocales`, else truncation), so `de-AT` uses CLDR's `de_AT` data, `de-CH` uses
+//!   `de`'s and `es-AR` uses `es`'s through `es_419`; a region whose CLDR data needs an unsupported setting
+//!   (`fr-CA`, which sets backwards secondary weights) is rejected. `root` takes no region;
+//! - keys, with the values of CLDR `common/bcp47/collation.xml`; an LDML alias such as `ks-primary` is mapped to
+//!   its canonical value: `co` (`standard`, `phonebk` where shipped, `ducet` with `und` only; a type the locale
+//!   does not have in CLDR falls back to `standard`, UTS 35 Part 5), `ka`, `kc`, `kf`, `kn`, `ks`.
+//!
+//! Approved 2026-12-09 after JAM-947's independent review: region validation and inheritance, the type fallback
+//! and alias mapping.
 //!
 //! Rejected with a reason: script and variant subtags, extensions other than `-u-`, private use, `-u-` attributes,
 //! keys that are not collation keys, the unsupported collation keys `kb`, `kh`, `kk`, `kr`, `kv` and `vt`, and
@@ -19,8 +24,67 @@
 //! region, keys in alphabetical order, canonical values, and the value `true` omitted.
 
 use super::{
-    Alternate, Base, CaseFirst, Collation, Error, Settings, Strength, tailoring, tailoring_settings,
+    Alternate, Base, CaseFirst, Collation, Error, Settings, Strength, TAILORINGS, tailoring,
+    tailoring_settings,
 };
+use crate::generated::locale::{
+    AVAILABLE_TYPES, COLLATION_TYPES, LIKELY_REGIONS, PARENT_LOCALES, REGION_ALIASES, REGIONS,
+    VALUE_ALIASES,
+};
+
+/// The value of a sorted `(key, value)` table.
+fn lookup<V: Copy>(table: &[(&str, V)], key: &str) -> Option<V> {
+    table
+        .binary_search_by(|(k, _)| (*k).cmp(key))
+        .ok()
+        .map(|i| table[i].1)
+}
+
+/// The canonical region (UTS 35 Part 1, Annex C): an alias is replaced (`DD` becomes `DE`, `276` becomes `DE`);
+/// an alias with several replacements takes the language's likely region if it is one of them, else the first
+/// ("territory exception"). The result must be a region of `common/validity/region.xml`.
+fn canonical_region(language: &str, region: &str) -> Result<String, String> {
+    let region = match lookup(REGION_ALIASES, region) {
+        None => region,
+        Some([only]) => only,
+        Some(list) => {
+            let likely = lookup(LIKELY_REGIONS, language);
+            likely
+                .and_then(|l| list.iter().find(|r| **r == l))
+                .unwrap_or(&list[0])
+        }
+    };
+    if REGIONS.binary_search(&region).is_err() {
+        return Err(format!(
+            "region {region} is not a valid region (CLDR {} validity data)",
+            super::CLDR_VERSION
+        ));
+    }
+    Ok(region.to_string())
+}
+
+/// The shipped CLDR locale a name's language and region inherit their collations from: `language_REGION`, then
+/// its parent locale (`parentLocales`, else truncation), up to the language (UTS 35 Part 1, "Parent Locales").
+/// Every locale on the way that has CLDR collation data of its own is shipped (`crossdb/data/README.md`).
+fn shipped_locale(language: &str, region: Option<&str>) -> String {
+    let mut current = match region {
+        Some(r) => format!("{language}_{r}"),
+        None => return language.to_string(),
+    };
+    while current != language {
+        if TAILORINGS.iter().any(|t| t.locale == current) {
+            return current;
+        }
+        current = match lookup(PARENT_LOCALES, &current) {
+            Some(p) => p.to_string(),
+            None => match current.rfind('_') {
+                Some(at) => current[..at].to_string(),
+                None => return language.to_string(),
+            },
+        };
+    }
+    current
+}
 
 /// The shipped languages, besides `und`.
 const LANGUAGES: [&str; 10] = ["cs", "da", "de", "es", "fr", "nb", "no", "pl", "sv", "tr"];
@@ -69,19 +133,6 @@ pub(super) fn apply(settings: &mut Settings, key: &str, value: &str) -> Result<(
     Ok(())
 }
 
-/// The canonical value of an alias in CLDR `common/bcp47/collation.xml` (`alias` attributes). The aliases are the
-/// older LDML keyword names; only canonical values are accepted in a tag, and an alias gets an error naming the
-/// canonical value. Only aliases that can reach here are listed: a value must be 3 to 8 characters to be read as a
-/// value (a 2-character subtag is a key, so `no` is never a value), and `phonebook` is 9.
-fn alias_of(key: &str, value: &str) -> Option<&'static str> {
-    Some(match (key, value) {
-        ("kc" | "kn" | "kb" | "kh" | "kk", "yes") => "true",
-        ("ks", "primary") => "level1",
-        ("ks", "tertiary") => "level3",
-        _ => return None,
-    })
-}
-
 fn is_alpha(s: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
     lengths.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic())
 }
@@ -100,6 +151,11 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
     }
     let mut it = subtags.iter().copied().peekable();
     let language = match it.next() {
+        Some("root") if subtags.len() > 1 && !matches!(subtags[1], "u" | "x") => {
+            return Err(fail(
+                "root is CLDR's root locale and takes no region or other subtags; use und".into(),
+            ));
+        }
         Some("root" | "und") => "und",
         Some(l) if LANGUAGES.contains(&l) => l,
         Some(l) if is_alpha(l, 2..=3) || is_alpha(l, 5..=8) => {
@@ -116,7 +172,7 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
             return Err(fail(format!("script subtag {s:?} is not supported")));
         }
         if is_alpha(s, 2..=2) || (s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit())) {
-            region = Some(s.to_ascii_uppercase());
+            region = Some(canonical_region(language, &s.to_ascii_uppercase()).map_err(fail)?);
             it.next();
         }
     }
@@ -179,11 +235,14 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
         if canonical.iter().any(|(c, _)| *c == k) {
             return Err(fail(format!("key {k} is repeated")));
         }
-        if let Some(canonical) = alias_of(&k, &v) {
-            return Err(fail(format!(
-                "{k}-{v} is an LDML alias; use {k}-{canonical}"
-            )));
-        }
+        // LDML value aliases map to their canonical value (UTS 35 Part 1, Annex C): `ks-primary` is `ks-level1`.
+        let v = match VALUE_ALIASES
+            .iter()
+            .find(|(key, alias, _)| *key == k && *alias == v)
+        {
+            Some((_, _, canonical)) => canonical.to_string(),
+            None => v,
+        };
         let v = if v.is_empty() { "true".to_string() } else { v };
         match k.as_str() {
             "co" | "ka" | "kc" | "kf" | "kn" | "ks" => {}
@@ -210,40 +269,44 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
         .iter()
         .find(|(k, _)| k == "co")
         .map_or("standard", |(_, v)| v.as_str());
-    let base = match (language, co) {
-        ("und", "ducet") => Base::Ducet,
-        (_, "ducet") => return Err(fail("co-ducet is only available with und".into())),
-        ("und", "standard") => Base::Cldr(None),
-        (_, "standard" | "phonebk") => {
-            let kind = if co == "phonebk" {
-                "phonebook"
-            } else {
-                "standard"
-            };
-            let regional = region.as_ref().map(|r| format!("{language}_{r}"));
-            let found = regional
-                .as_deref()
-                .filter(|l| super::TAILORINGS.iter().any(|t| t.locale == *l))
-                .and_then(|l| tailoring(l, kind))
-                .or_else(|| tailoring(language, kind));
-            match found {
-                Some(t) => {
-                    if let Some(reason) = t.unsupported {
-                        return Err(fail(format!(
-                            "CLDR's {} collation is not supported: {reason}",
-                            t.locale
-                        )));
-                    }
-                    Base::Cldr(Some(t))
-                }
-                None => return Err(fail(format!("co-{co} is not shipped for {language}"))),
-            }
+    // UTS 35 Part 5, "Collation Element": a type the locale does not have, even by inheritance, falls back to the
+    // default type ("'da/phonebook' resolves to 'da/standard'"). A type CLDR has for the locale but CrossDB does
+    // not ship is rejected. `ducet` is the plain DUCET order, offered with `und` only (approved for DB 24).
+    let kind = lookup(COLLATION_TYPES, co)
+        .ok_or_else(|| fail(format!("co-{co} is not a CLDR collation type")))?;
+    let base = if co == "ducet" {
+        if language != "und" {
+            return Err(fail("co-ducet is only available with und".into()));
         }
-        _ => {
+        Base::Ducet
+    } else if language == "und" {
+        let root = lookup(AVAILABLE_TYPES, "root").unwrap_or(&[]);
+        if kind != "standard" && root.contains(&kind) {
             return Err(fail(format!(
-                "co-{co} is not shipped; shipped: standard, phonebk (de), ducet (und)"
+                "co-{co} is in CLDR's root collation but is not shipped; shipped: standard, ducet"
             )));
         }
+        Base::Cldr(None)
+    } else {
+        let locale = shipped_locale(language, region.as_deref());
+        let available = lookup(AVAILABLE_TYPES, &locale).unwrap_or(&[]);
+        let found = match tailoring(&locale, kind) {
+            Some(t) => t,
+            None if available.contains(&kind) => {
+                return Err(fail(format!(
+                    "co-{co} is in CLDR for {locale} but is not shipped"
+                )));
+            }
+            None => tailoring(&locale, "standard")
+                .ok_or_else(|| fail(format!("{locale} has no standard collation")))?,
+        };
+        if let Some(reason) = found.unsupported {
+            return Err(fail(format!(
+                "CLDR's {} collation is not supported: {reason}",
+                found.locale
+            )));
+        }
+        Base::Cldr(Some(found))
     };
 
     let mut settings = match base {
@@ -321,6 +384,40 @@ mod tests {
     }
 
     #[test]
+    fn missing_types_fall_back_to_standard() {
+        // UTS 35 Part 5: sv has no phonebook collation, even by inheritance, so it resolves to sv's standard.
+        let sv = parse("sv-u-co-phonebk").unwrap();
+        assert_eq!(sv.name, "sv-u-co-phonebk");
+        assert_eq!(sv.base, parse("sv").unwrap().base);
+        assert_eq!(sv.version(), parse("sv").unwrap().version());
+        assert_eq!(parse("und-u-co-phonebk").unwrap().base, Base::Cldr(None));
+        // fr-CA's fallback is fr_CA's standard, which is unsupported.
+        assert!(reason("fr-CA-u-co-phonebk").contains("backwards"));
+    }
+
+    #[test]
+    fn aliases_map_to_canonical_values() {
+        assert_eq!(name("de-u-ks-primary"), "de-u-ks-level1");
+        assert_eq!(name("de-u-kn-yes"), "de-u-kn");
+    }
+
+    #[test]
+    fn regions_are_validated_and_canonical() {
+        assert_eq!(name("de-DD"), "de-DE");
+        assert_eq!(name("de-276"), "de-DE");
+        // CS (Serbia and Montenegro) is RS or ME; German's likely region (DE) is neither, so the first.
+        assert_eq!(name("de-CS"), "de-RS");
+        assert_eq!(name("und-DE"), "und-DE");
+        assert_eq!(name("root-u-ks-level1"), "und-u-ks-level1");
+        // es-AR inherits through es_419 (parentLocales), which has no collation data of its own, to es.
+        assert!(matches!(parse("es-AR").unwrap().base, Base::Cldr(Some(t)) if t.locale == "es"));
+        // An alias to a region with its own data uses that data.
+        assert!(
+            matches!(parse("de-040").unwrap().base, Base::Cldr(Some(t)) if t.locale == "de_AT")
+        );
+    }
+
+    #[test]
     fn settings() {
         let s = parse("sv-u-ka-shifted-kc-kf-lower-kn-ks-level4")
             .unwrap()
@@ -346,12 +443,14 @@ mod tests {
         assert!(reason("de-u-ca-gregory").contains("not a collation key"));
         assert!(reason("de-u-ks-level2-ks-level3").contains("repeated"));
         assert!(reason("de-u-ks-level9").contains("level1"));
-        assert!(reason("sv-u-co-phonebk").contains("not shipped"));
         assert!(reason("de-u-co-ducet").contains("und"));
         assert!(reason("de-u-co-search").contains("not shipped"));
         assert!(reason("de--u").contains("empty"));
-        assert!(reason("de-u-ks-primary").contains("use ks-level1"));
-        assert!(reason("de-u-kn-yes").contains("use kn-true"));
+        assert!(reason("es-u-co-trad").contains("not shipped"));
+        assert!(reason("und-u-co-search").contains("not shipped"));
+        assert!(reason("de-u-co-xyz").contains("not a CLDR collation type"));
+        assert!(reason("de-ZY").contains("not a valid region"));
+        assert!(reason("root-DE").contains("root"));
         assert!(reason("de-u-attr-ks-level1").contains("attribute"));
     }
 }

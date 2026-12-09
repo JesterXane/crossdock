@@ -47,6 +47,11 @@ Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://
 - `common/main/`: locale data, used only for its exemplar characters, by the benchmark workload generator.
 - `common/bcp47/collation.xml`: the valid values of the BCP 47 `-u-` collation keys (`co`, `ka`, `kb`, `kc`, `kf`, `kh`, `kk`, `kn`, `kr`, `ks`, `kv`, `vt`), used to validate collation names.
 - `common/supplemental/supplementalData.xml`: parent locales.
+- `common/supplemental/supplementalMetadata.xml`: region aliases (`territoryAlias`), used to canonicalize the region of a collation name (UTS 35 Part 1, Annex C). Fetched 2026-12-09.
+- `common/supplemental/likelySubtags.xml`: the likely region of each shipped language, used to choose among several replacement regions of an alias (UTS 35 Part 1, Annex C, "territory exception"). Fetched 2026-12-09.
+- `common/validity/region.xml`: the valid region subtags (UTS 35 Part 1, "Validity Data"); a collation name with a region not listed there is rejected. Fetched 2026-12-09.
+
+CLDR 49 has no collation files for these languages' regions besides `de_AT.xml` and `fr_CA.xml`: checked against the listing of `common/collation/` at tag `release-49` (`gh api "repos/unicode-org/cldr/contents/common/collation?ref=release-49"`, 2026-12-09). So every region of a shipped language inherits from one of the pinned files.
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
@@ -77,6 +82,9 @@ Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://
 | `cldr/49/common/main/sv.xml` | 559373 | `e5eff098ff812aa897b67394132ae1319b923dc3cab5bb41f2d6f44552ba35d0` |
 | `cldr/49/common/main/tr.xml` | 492155 | `5193729c7cc9e12034f8ad405ca1a58f5c558f44f1e9ce8c7246b65dfda30ad4` |
 | `cldr/49/common/supplemental/supplementalData.xml` | 394860 | `745150ec1408d50e1a272b65654a5dd645f3e60f5cc2898b576f725b28538d1a` |
+| `cldr/49/common/supplemental/likelySubtags.xml` | 928588 | `114019e183cffd98262c8c137d40d215124f80d9ba474a594d6ffa1b551b0a96` |
+| `cldr/49/common/supplemental/supplementalMetadata.xml` | 179885 | `b06614fc2c9aab3b9a9f7e8bf9328f4f7a95d89b2d2dbb300d0caff0f885c164` |
+| `cldr/49/common/validity/region.xml` | 1905 | `e751e0eedd46b52c38f3cdb72b0fab61ac8b48e052e8b28ba74b6ac26c4c8cb1` |
 | `cldr/49/common/uca/CollationTest_CLDR_NON_IGNORABLE.txt` | 18782901 | `950b89cb252015170530fde6a3f4fcc1a61f8f650ed5664ac41e3a514481616e` |
 | `cldr/49/common/uca/CollationTest_CLDR_SHIFTED.txt` | 20125897 | `e0d088ef65ed9eaefb4b49250a59d8b205ee495369469915c1797021634d65d7` |
 | `cldr/49/common/uca/README.md` | 366 | `4b9c9539a5b51d3be639542ece3a434dd5cbbd78287a512f525340100be033ed` |

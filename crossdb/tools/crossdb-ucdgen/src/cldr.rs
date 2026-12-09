@@ -180,7 +180,7 @@ pub fn component_parent_locales(
 
 /// The parent of a locale: its `parentLocales` entry, else the locale with its last subtag removed, else root
 /// (UTS 35 Part 1, "Inheritance and Validity").
-fn parent(parents: &BTreeMap<String, String>, locale: &str) -> String {
+pub fn parent(parents: &BTreeMap<String, String>, locale: &str) -> String {
     if let Some(p) = parents.get(locale) {
         return p.clone();
     }
