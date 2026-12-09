@@ -1,0 +1,6 @@
+# Pins the Rust toolchain for orm/, as global.json pins the .NET SDK. rustup reads this file when a cargo or
+# rustc command runs inside orm/. It matches crossdb/rust-toolchain.toml; CI installs the same version (.github/workflows/orm.yml).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

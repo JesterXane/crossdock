@@ -1,0 +1,14 @@
+[package]
+name = "orm-gates"
+description = "Proves the ORM workspace's gates: a crate dependency (rule 12) and an unjustified unsafe block (rule 15) are refused (ORM 1, JAM-958)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[dev-dependencies]
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }
