@@ -61,7 +61,10 @@ fn main() {
     let mut sizes: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut meta = Vec::new();
     for line in text.lines() {
-        if line.starts_with("meta:") || line.starts_with("workload:") {
+        if line.starts_with("meta:")
+            || line.starts_with("machine:")
+            || line.starts_with("workload:")
+        {
             meta.push(line.to_string());
         } else if line.starts_with("size:") {
             let k = (
@@ -89,7 +92,7 @@ fn main() {
     let mut seen = std::collections::BTreeSet::new();
     println!("# JAM-942 summary\n");
     for m in &meta {
-        if m.starts_with("meta:") || seen.insert(m.clone()) {
+        if m.starts_with("meta:") || m.starts_with("machine:") || seen.insert(m.clone()) {
             println!("    {m}");
         }
     }
