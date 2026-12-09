@@ -11,5 +11,6 @@ For a component on this list, no design is adopted until its spike has run. The 
 | Code-point lookup tables (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-942 | [`unicode-tables.md`](unicode-tables.md) | the combined record (the user, 2026-12-09) |
 | Unicode normalization (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-943 | `unicode-normalization.md` (planned) | pending |
 | Collation sort-key generation (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-944 | `collation-sort-keys.md` (planned) | pending |
+| General-purpose compression codec, LZ77 plus entropy (`crossdb-compress`) | DB 79 (JAM-806) design round, 2026-12-09 | JAM-983 | `general-codec.md` (planned) | pending |
 
 Components are added during an epic's stack prediction or a ticket's design round.
