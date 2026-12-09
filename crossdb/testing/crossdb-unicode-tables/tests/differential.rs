@@ -127,6 +127,12 @@ fn simd_batches() {
     let ps = properties();
     let text = sample();
     let c = Combined::<SimdBatched>::build(ps);
+    let cps = corpus::code_points(&text);
+    assert_eq!(
+        c.fold_cps_batched(&cps),
+        c.fold_cps(&cps),
+        "combined fold_cps_batched"
+    );
     assert_eq!(
         c.fold_batched(&text),
         c.fold_text(&text),

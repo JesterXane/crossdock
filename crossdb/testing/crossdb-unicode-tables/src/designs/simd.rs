@@ -131,30 +131,53 @@ impl<T: Elem> Table for SimdTable<T> {
 }
 
 impl Combined<SimdBatched> {
-    /// The combined fold a batch at a time: the text is decoded once per batch, and each of the ten tables runs
-    /// its gathers over the batch.
+    /// One batch of code points through all ten tables.
+    fn fold_one(
+        &self,
+        b: &[u32],
+        s: &mut Scratch,
+        o8: &mut [u8],
+        o16: &mut [u16],
+        o32: &mut [u32],
+    ) -> u64 {
+        let mut sum = 0u64;
+        for t in [
+            &self.gcb,
+            &self.wb,
+            &self.sb,
+            &self.incb,
+            &self.extpict,
+            &self.ccc,
+            &self.quick_check,
+        ] {
+            sum = sum.wrapping_add(t.fold_batch(b, s, o8));
+        }
+        for t in [&self.case, &self.decomposition] {
+            sum = sum.wrapping_add(t.fold_batch(b, s, o16));
+        }
+        sum.wrapping_add(self.ducet.fold_batch(b, s, o32))
+    }
+
+    /// The combined fold over UTF-8 text a batch at a time: the text is decoded once per batch, and each of the
+    /// ten tables runs its gathers over the batch.
     #[inline(never)]
     pub fn fold_batched(&self, text: &str) -> u64 {
         let mut s = Scratch::new();
         let (mut o8, mut o16, mut o32) = (vec![0u8; BATCH], vec![0u16; BATCH], vec![0u32; BATCH]);
         let mut sum = 0u64;
         batches(text, |b| {
-            for t in [
-                &self.gcb,
-                &self.wb,
-                &self.sb,
-                &self.incb,
-                &self.extpict,
-                &self.ccc,
-                &self.quick_check,
-            ] {
-                sum = sum.wrapping_add(t.fold_batch(b, &mut s, &mut o8));
-            }
-            for t in [&self.case, &self.decomposition] {
-                sum = sum.wrapping_add(t.fold_batch(b, &mut s, &mut o16));
-            }
-            sum = sum.wrapping_add(self.ducet.fold_batch(b, &mut s, &mut o32));
+            sum = sum.wrapping_add(self.fold_one(b, &mut s, &mut o8, &mut o16, &mut o32));
         });
         sum
+    }
+
+    /// The combined fold over decoded code points a batch at a time.
+    #[inline(never)]
+    pub fn fold_cps_batched(&self, cps: &[u32]) -> u64 {
+        let mut s = Scratch::new();
+        let (mut o8, mut o16, mut o32) = (vec![0u8; BATCH], vec![0u16; BATCH], vec![0u32; BATCH]);
+        cps.chunks(BATCH)
+            .map(|b| self.fold_one(b, &mut s, &mut o8, &mut o16, &mut o32))
+            .fold(0u64, u64::wrapping_add)
     }
 }
