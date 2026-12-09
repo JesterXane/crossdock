@@ -252,6 +252,15 @@ The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH**
 
 `.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). Each leg also runs the DB 3 runtime demo, with its random reads against fio. A manual run also records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
 
+`.github/workflows/crossdb-transport-spike.yml` (JAM-996) runs the C ABI transport spike's harness, `benchmarks/Crossdock.CrossDb.Transport.Spike` (JAM-951), on GitHub-hosted runners. Benchmarks are not run on the dev machine, where other agent sessions build at the same time. It runs only by hand: `gh workflow run crossdb-transport-spike.yml --ref <branch>`, with optional inputs `runs`, `ops`, `warmup`, `seed`, `shapes`, `designs` and `runners` (`-f name=value`). Until JAM-951 merges, the harness exists only on JAM-951's branch, so the workflow is run against that branch. Its jobs:
+
+- **plan** builds the matrix: each runner asked for (`linux-x86_64` on `ubuntu-latest`, `linux-aarch64` on `ubuntu-24.04-arm`, `windows-x86_64` on `windows-latest`) × each shape. By default that is 3 × 6 = 18 jobs.
+- **measure**, one job per runner and shape, builds the harness (its MSBuild target builds `crossdb-ffi-spike` with the pinned Rust toolchain), prints `info`, runs the exactly-once `check`, then `run` for its one shape with every design interleaved. It uploads `summary.md`, `runs.csv` and `meta.txt` (the runner's CPU, counter rate, stamp cost and hardware limit) as the artifact `spike-<runner>-<shape>`. Rule 18 compares designs within a shape, so within one VM; shapes are never compared across jobs.
+- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`.
+- **demo** records the harness's short `demo` with TermRecord on `windows-latest` and uploads it as `spike-demo`.
+
+It is not a required check and stores nothing outside its artifacts.
+
 **Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`. It checks the build and the tests only and runs no benchmark; the nightly workflows above never start on a push (JAM-1001). A manual run of one can start on any branch once the workflow is on `main`: `gh workflow run <file> --ref <branch>`.
 
 ## Secrets
