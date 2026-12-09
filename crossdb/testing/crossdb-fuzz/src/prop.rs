@@ -148,6 +148,19 @@ where
     check_with(name, Config::default(), &WriterSink::stderr(), property);
 }
 
+/// Checks `property` on `cases` cases (still overridden by `CROSSDB_PROP_CASES`), with the rest of the default
+/// [`Config`]. For tests that keep a case count of their own, such as the randomized tests moved from DB 4.
+pub fn check_cases<F>(name: &str, cases: u64, property: F)
+where
+    F: Fn(&mut Choices) -> Result<(), String>,
+{
+    let config = Config {
+        cases,
+        ..Config::default()
+    };
+    check_with(name, config, &WriterSink::stderr(), property);
+}
+
 /// Checks `property` with `config`, emitting `prop.failed` to `sink` on failure. Panics with the failure report.
 pub fn check_with<F>(name: &str, config: Config, sink: &dyn EventSink, property: F)
 where
@@ -168,38 +181,106 @@ pub fn find_failure<F>(
 where
     F: Fn(&mut Choices) -> Result<(), String>,
 {
-    let seed = env_u64("CROSSDB_PROP_SEED").unwrap_or_else(|| xxh3_64(name.as_bytes(), 0));
     let cases = env_u64("CROSSDB_PROP_CASES").unwrap_or(config.cases);
+    search(name, config, sink, property, |case, _| case < cases).map(|_| ())
+}
+
+/// Checks `property` until the cases together cover `inputs` inputs: the property returns how many inputs its case
+/// covered (for example the elements of one column chunk). Returns the inputs covered, at least `inputs`.
+/// `config.cases` is ignored; a failure is shrunk, emitted and reported as in [`check_with`].
+pub fn check_until<F>(
+    name: &str,
+    config: Config,
+    sink: &dyn EventSink,
+    inputs: u64,
+    property: F,
+) -> u64
+where
+    F: Fn(&mut Choices) -> Result<u64, String>,
+{
+    match search(name, config, sink, &property, |_, covered| covered < inputs) {
+        Ok(covered) => covered,
+        Err(report) => panic!("{report}"),
+    }
+}
+
+/// The base seed a property named `name` runs with: `CROSSDB_PROP_SEED` if set, otherwise a hash of the name.
+pub fn seed_of(name: &str) -> u64 {
+    env_u64("CROSSDB_PROP_SEED").unwrap_or_else(|| xxh3_64(name.as_bytes(), 0))
+}
+
+/// A property's outcome for one case: `Ok` with the inputs it covered.
+trait Outcome {
+    fn covered(self) -> Result<u64, String>;
+}
+
+impl Outcome for Result<(), String> {
+    fn covered(self) -> Result<u64, String> {
+        self.map(|()| 1)
+    }
+}
+
+impl Outcome for Result<u64, String> {
+    fn covered(self) -> Result<u64, String> {
+        self
+    }
+}
+
+/// Generates cases while `go(cases run, inputs covered)` holds (or replays `CROSSDB_PROP_REPLAY`), then shrinks and
+/// reports the first failure. Returns the inputs covered.
+fn search<F, R>(
+    name: &str,
+    config: Config,
+    sink: &dyn EventSink,
+    property: &F,
+    go: impl Fn(u64, u64) -> bool,
+) -> Result<u64, String>
+where
+    F: Fn(&mut Choices) -> R,
+    R: Outcome,
+{
+    let unit = |c: &mut Choices| property(c).covered().map(|_| ());
+    let seed = seed_of(name);
+    let mut covered = 0u64;
 
     let failing = if let Ok(hex) = std::env::var("CROSSDB_PROP_REPLAY") {
         let buf = from_hex(&hex).ok_or("CROSSDB_PROP_REPLAY is not a hex string")?;
         let mut c = Choices::replay(&buf);
-        match run_case(property, &mut c) {
-            Ok(()) => return Ok(()),
-            Err(_) => Some((u64::MAX, c.consumed().to_vec())),
+        match run_case(&unit, &mut c) {
+            Ok(()) => return Ok(0),
+            Err(_) => Some(("replayed".to_string(), c.consumed().to_vec())),
         }
     } else {
         let mut seeds = SplitMix64::new(seed);
         let mut found = None;
-        for case in 0..cases {
+        let mut case = 0u64;
+        while go(case, covered) {
             let mut c = Choices::generate(seeds.next_u64(), config.max_len);
-            if run_case(property, &mut c).is_err() {
-                found = Some((case, c.consumed().to_vec()));
-                break;
+            let outcome = match quietly(|| property(&mut c).covered()) {
+                Ok(outcome) => outcome,
+                Err(panic) => Err(format!("panicked: {panic}")),
+            };
+            match outcome {
+                Ok(n) => covered += n,
+                Err(_) => {
+                    found = Some((format!("case {case}"), c.consumed().to_vec()));
+                    break;
+                }
             }
+            case += 1;
         }
         found
     };
     let Some((case, failing)) = failing else {
-        return Ok(());
+        return Ok(covered);
     };
 
     let shrunk = shrink(&failing, config.shrink_runs, |c| {
-        run_case(property, c).is_err()
+        run_case(&unit, c).is_err()
     });
     let mut last = Choices::replay(&shrunk.buf);
     last.keep_notes();
-    let error = run_case(property, &mut last).err().unwrap_or_else(|| {
+    let error = run_case(&unit, &mut last).err().unwrap_or_else(|| {
         "the shrunk case passed on its final run: the property is not deterministic".into()
     });
 
@@ -208,23 +289,26 @@ where
         seed,
         shrunk_size: shrunk.buf.len() as u64,
     });
-    let case = if case == u64::MAX {
-        "replayed".to_string()
-    } else {
-        format!("case {case} of {cases}")
-    };
     let mut report = format!(
-        "property `{name}` failed ({case}, seed {seed:#x}); shrunk from {} to {} bytes in {} runs\n",
+        "property `{name}` failed ({case}, seed {seed:#x}); shrunk from {} to {} bytes in {} runs
+",
         failing.len(),
         shrunk.buf.len(),
         shrunk.runs
     );
     for note in last.notes() {
-        report.push_str(&format!("  {note}\n"));
+        report.push_str(&format!(
+            "  {note}
+"
+        ));
     }
-    report.push_str(&format!("  error: {error}\n"));
     report.push_str(&format!(
-        "  replay: CROSSDB_PROP_REPLAY={}\n",
+        "  error: {error}
+"
+    ));
+    report.push_str(&format!(
+        "  replay: CROSSDB_PROP_REPLAY={}
+",
         to_hex(&shrunk.buf)
     ));
     Err(report)
@@ -289,6 +373,47 @@ mod tests {
         let report = find_failure("x stays small", Config::default(), &sink, &property)
             .expect_err("the property is false");
         assert!(report.contains("panicked: x was 200"), "{report}");
+    }
+
+    #[test]
+    fn check_until_runs_cases_until_the_inputs_are_covered() {
+        let runs = Cell::new(0u64);
+        let covered = check_until(
+            "chunks",
+            Config::default(),
+            &RecordingSink::new(),
+            1000,
+            |c| {
+                runs.set(runs.get() + 1);
+                Ok(c.int_in(1, 100))
+            },
+        );
+        assert!(covered >= 1000, "{covered}");
+        assert!(runs.get() >= 10, "{}", runs.get());
+    }
+
+    #[test]
+    fn check_until_shrinks_a_failing_chunk() {
+        let sink = RecordingSink::new();
+        let failure = quietly(|| {
+            check_until(
+                "no chunk holds 77",
+                Config::default(),
+                &sink,
+                1_000_000,
+                |c| {
+                    let chunk = c.list(0, 200, 100, |c| c.int_in(0, 255));
+                    if chunk.contains(&77) {
+                        c.note(|| format!("chunk={chunk:?}"));
+                        return Err("77".into());
+                    }
+                    Ok(chunk.len() as u64)
+                },
+            )
+        })
+        .expect_err("some chunk holds 77");
+        assert!(failure.contains("chunk=[77]"), "{failure}");
+        assert_eq!(sink.events().len(), 1);
     }
 
     #[test]
