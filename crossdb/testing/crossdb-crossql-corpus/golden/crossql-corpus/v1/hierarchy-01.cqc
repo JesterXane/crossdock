@@ -1,0 +1,59 @@
+crossql-corpus 1
+# Hierarchy steps and predicates. The text form of a HIERARCHY value comes with DB 69, so these cases insert no
+# rows and check no results.
+
+case hierarchy-descendants-step
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+FROM category AS c
+|> WHERE c.name = 'Fasteners'
+|> DESCENDANTS OF c.pos AS d WITH DEPTH AS lvl MAX DEPTH 3
+|> SELECT d, lvl
+====
+
+case hierarchy-ancestors-inclusive
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+FROM category AS c
+|> WHERE c.name = 'Bolts'
+|> ANCESTORS OF c.pos INCLUSIVE AS a WITH DEPTH AS up
+|> SELECT a, up
+====
+
+case hierarchy-predicates-and-level
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+SELECT a.name
+FROM category AS a, category AS b
+WHERE a.pos IS DESCENDANT OF b.pos
+  AND b.pos IS ANCESTOR OF a.pos
+  AND LEVEL OF a.pos = LEVEL OF b.pos + 1
+  AND b.name = 'Fasteners'
+====
+
+case hierarchy-level-as-a-name
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+SELECT LEVEL OF pos AS level FROM category
+|> WHERE level < 2
+====
+
+case hierarchy-negative-max-depth
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect error 22023 CQ-HIER-0002 2:40-2:42
+FROM category AS c
+|> DESCENDANTS OF c.pos AS d MAX DEPTH -1
+====
+
+case hierarchy-operand-not-hierarchy
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect error 42804 CQ-HIER-0001 2:19-2:25
+FROM category AS c
+|> DESCENDANTS OF c.name AS d
+====

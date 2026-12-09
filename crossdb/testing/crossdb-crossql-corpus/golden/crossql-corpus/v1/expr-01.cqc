@@ -1,0 +1,193 @@
+crossql-corpus 1
+# Value expressions, predicates, conversions and three-valued logic.
+
+case expr-precedence
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+SELECT 1 + 2 * 3 = 7 AND NOT FALSE OR FALSE XOR TRUE AS b
+====
+
+case expr-three-valued-logic
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+SELECT NULL = NULL IS UNKNOWN AS a, (NULL AND FALSE) IS FALSE AS b, (NULL OR TRUE) IS TRUE AS c
+----
+order exact
+column a BOOLEAN
+column b BOOLEAN
+column c BOOLEAN
+row TRUE, TRUE, TRUE
+====
+
+case expr-predicates
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given orders-basic
+expect valid
+SELECT id FROM orders
+WHERE id BETWEEN SYMMETRIC 10300 AND 10200
+  AND status NOT IN ('open', 'closed')
+  AND status LIKE 'l%' ESCAPE '!'
+  AND status NOT SIMILAR TO '(x|y)%'
+  AND status LIKE_REGEX '^l' FLAG 'i'
+  AND id IS DISTINCT FROM NULL
+  AND status IS NOT NULL
+====
+
+case expr-case
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given orders-basic
+expect valid
+SELECT id, CASE status WHEN 'late' THEN 1 WHEN 'open' THEN 2 ELSE 3 END AS k,
+       CASE WHEN id > 10240 THEN 'new' END AS age
+FROM orders
+====
+
+case expr-cast
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+SELECT CAST('12' AS INTEGER) + CAST(1 AS INTEGER) AS n, CAST(2.5 AS DOUBLE PRECISION) AS d, CAST(NULL AS DATE) AS dt
+----
+order exact
+column n INTEGER
+column d DOUBLE PRECISION
+column dt DATE
+row 13, 2.5E0, NULL
+====
+
+case expr-string-functions
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+SELECT SUBSTRING('crossdock' FROM 6 FOR 4) AS a,
+       TRIM(LEADING 'x' FROM 'xxab') AS b,
+       TRIM('  c  ') AS c,
+       OVERLAY('abcdef' PLACING 'ZZ' FROM 2 FOR 3) AS d,
+       'cross' || 'dock' AS e,
+       position('d' IN 'crossdock') AS f
+====
+
+case expr-datetime
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+SELECT EXTRACT(YEAR FROM DATE '2026-12-09') AS y,
+       CURRENT_DATE AS today,
+       TIMESTAMP '2026-12-09 10:00:00' AT TIME ZONE 'UTC' AS utc,
+       DATE '2026-12-09' + INTERVAL '1' DAY AS tomorrow
+====
+
+case expr-aggregates-with-modifiers
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given customer-orders
+expect valid
+SELECT COUNT(DISTINCT customer_id) AS customers,
+       SUM(total) FILTER (WHERE status = 'late') AS late_total,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY total) AS median,
+       STRING_AGG(status, ',' ORDER BY id) AS statuses,
+       FIRST_VALUE(total) IGNORE NULLS OVER (ORDER BY id) AS first_total
+FROM customer_orders
+====
+
+case expr-row-and-collection-values
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+SELECT ROW(1, 'a') AS r, ARRAY[1, 2, 3] AS a, [1, 2] AS l, {x: 1, y: 2} AS rec
+====
+
+case expr-untyped-literal-takes-context-type
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect valid
+SELECT status FROM orders WHERE id = '10231'
+----
+order exact
+column status TEXT
+row 'late'
+====
+
+case expr-number-widens
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+SELECT CAST(1 AS SMALLINT) + CAST(2 AS BIGINT) AS a, CAST(1 AS INTEGER) * 1.5E0 AS b
+----
+order exact
+column a BIGINT
+column b DOUBLE PRECISION
+row 3, 1.5E0
+====
+
+case expr-no-implicit-cross-family
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect error 42804 CQ-TYPE-0001 1:29-1:40
+SELECT id FROM orders WHERE id = status
+====
+
+case expr-malformed-untyped-literal
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect error 22P02 CQ-RUN-0003 1:34-1:39
+SELECT id FROM orders WHERE id = 'abc'
+====
+
+case expr-division-by-zero
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22012 CQ-RUN-0001 1:8-1:13
+SELECT 1 / 0 AS x
+====
+
+case expr-out-of-range
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22003 CQ-RUN-0002 1:8-1:32
+SELECT CAST(100000 AS SMALLINT) AS x
+====
+
+case expr-bad-date
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22008 CQ-RUN-0005 1:8-1:25
+SELECT DATE '2026-13-01' AS d
+====
+
+case expr-unknown-function
+spec CrossDB-CrossQL-Reference#name-resolution
+expect error 42883 CQ-NAME-0004 1:8-1:18
+SELECT no_such_fn(1) AS x
+====
+
+case expr-unknown-column
+spec CrossDB-CrossQL-Reference#name-resolution
+given orders-basic
+expect error 42703 CQ-NAME-0002 1:8-1:13
+SELECT total FROM orders
+====
+
+case expr-untyped-parameter
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect error 42P18 CQ-TYPE-0002 1:8-1:10
+SELECT $1 AS x
+====
+
+case expr-missing-parameter-value
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+expect error 42P02 CQ-PARAM-0002 1:34-1:41
+SELECT id FROM orders WHERE id = $wanted
+====
+
+case expr-bad-regex
+spec CrossDB-CrossQL-Reference#error-catalogue
+given orders-basic
+expect error 2201B CQ-RUN-0006 1:47-1:50
+SELECT id FROM orders WHERE status LIKE_REGEX '('
+====
+
+case expr-bad-like-escape
+spec CrossDB-CrossQL-Reference#error-catalogue
+given orders-basic
+expect error 22025 CQ-RUN-0007 1:41-1:46
+SELECT id FROM orders WHERE status LIKE 'ab!' ESCAPE '!'
+====
+
+case expr-bad-date-format
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22007 CQ-RUN-0004 1:8-1:28
+SELECT DATE 'yesterday-ish' AS d
+====

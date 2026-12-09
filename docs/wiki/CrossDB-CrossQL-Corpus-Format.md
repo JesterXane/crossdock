@@ -65,7 +65,7 @@ The **query** follows the `expect` line: every line up to the next line that is 
 - `expect error <sqlstate> <code> <span>`: the query fails with this error.
   - `<sqlstate>` is the five-character SQLSTATE: two class characters and three subclass characters, each a digit or an uppercase letter.
   - `<code>` is a CrossQL error code from the [error catalogue](CrossDB-CrossQL-Reference#error-catalogue), for example `CQ-SYN-0003`. The catalogue gives each code its SQLSTATE, and the two must match.
-  - `<span>` is `<line>:<col>-<line>:<col>`, where the error starts and ends in the query text. Lines and columns count from 1. Columns count Unicode scalar values (not bytes, and not grapheme clusters). The start is inclusive and the end exclusive, so `2:1-2:3` covers the first two characters of line 2. The start must come before the end.
+  - `<span>` is `<line>:<col>-<line>:<col>`, where the error starts and ends in the query text. Lines and columns count from 1. Columns count Unicode scalar values (not bytes, and not grapheme clusters). The start is inclusive and the end exclusive, so `2:1-2:3` covers the first two characters of line 2. The start must come before the end, with one exception: an error at the end of the input (`CQ-SYN-0002`, unexpected end of input) has an empty span just after the last character, such as `1:15-1:15` for `SELECT id FROM`. An empty span anywhere else is an error.
 
 ## Setups
 
@@ -79,7 +79,7 @@ INSERT INTO orders VALUES (10231, 'late'), (10244, 'late'), (10260, 'open');
 ```
 
 - The first line is `setup <id>`. The statements follow, kept byte for byte, up to a line that is exactly `====`. They are in the `crossql-1` dialect, separated by `;`.
-- A case may name a setup from any file in the corpus, but only one defined earlier in reading order: files in name order, items in file order.
+- A case may name a setup from any file in the corpus, before or after it: the checker reads every file before it resolves `given` lines. (An `equiv` must still name an earlier case, in reading order: files in name order, items in file order.)
 
 ## Expected results
 
@@ -92,14 +92,14 @@ order exact
 column id BIGINT
 column ship_to DOCUMENT
 column route PATH graph=supply labels=Customer|Warehouse
-row 10231, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_FROM, 1), NODE(supply, Warehouse, 'W-02'))
+row 10231, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02'))
 ====
 ```
 
 - `order exact` or `order any` comes first. `exact` means the rows must come back in this order, because the query orders them. `any` means they're compared as a multiset.
 - Then one or more `column <name> <type> [<key>=<value> ...]` lines, one per result column, in order. This is the self-describing schema of the [result model](CrossDB-CrossQL-Reference#result-model) (R1).
   - `<name>` is an identifier: a regular identifier, or a `"`-delimited one.
-  - `<type>` is a CrossQL data type, written as the grammar's `DataType` rule accepts it (for example `DECIMAL(10,2)` or `DOUBLE PRECISION`). It runs up to the first following token that contains `=`.
+  - `<type>` is a CrossQL data type, written as the grammar's `Type` rule accepts it (for example `DECIMAL(10,2)` or `DOUBLE PRECISION`). It runs up to the first following token that contains `=`.
   - The metadata keys are `graph=<identifier>`, `labels=<label>|<label>...` and `shape=<string>`, each at most once, in that order. `graph` and `labels` apply to NODE, EDGE and PATH columns. `shape` applies to DOCUMENT columns. Its string is not interpreted in version 1, because the document shape notation is DB 62's (JAM-789).
 - Then zero or more `row <value>, <value>, ...` lines, one value per column.
 
@@ -122,7 +122,7 @@ Values in `row` and `param` lines use this notation. Each value has exactly one 
 | Binary | `X'` then an even number of uppercase hex digits, then `'` | `X'00FF'` |
 | Document | `DOCUMENT` then a text value that holds one JSON text ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259)) | `DOCUMENT '{"a":[1,null]}'` |
 | Graph node | `NODE(<graph>, <label>, <key>)`: the node's identity (R4). `<key>` is a value. | `NODE(supply, Customer, 'C-88')` |
-| Graph edge | `EDGE(<graph>, <label>, <key>)` | `EDGE(supply, SHIPS_FROM, 1)` |
+| Graph edge | `EDGE(<graph>, <label>, <key>)` | `EDGE(supply, SHIPS_TO, 1)` |
 | Path | `PATH(` then nodes and edges, alternating, starting and ending with a node, then `)` | see above |
 
 - Graph and label names are identifiers, written as in `column` names.
@@ -163,7 +163,7 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 - any file that doesn't read (the error names the file, the line, the byte offset and the field);
 - a file that doesn't write back to the same bytes;
 - a file name that isn't `<family>-<nn>.cqc` with a known family, or a family with no file;
-- a duplicate id, a `given` or `equiv` that names no earlier setup or case, or an `equiv` where either side isn't `expect valid`;
+- a duplicate id, a `given` that names no setup, an `equiv` that names no earlier case, or an `equiv` where either side isn't `expect valid`;
 - a `spec` anchor that isn't a heading on that page;
 - an error code that isn't in the catalogue, or whose SQLSTATE differs from the catalogue's;
 - a result row whose value count differs from its column count.

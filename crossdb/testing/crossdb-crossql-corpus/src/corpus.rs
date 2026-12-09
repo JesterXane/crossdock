@@ -252,7 +252,14 @@ fn span(s: &str) -> Option<Span> {
         start: pos(a)?,
         end: pos(b)?,
     };
-    (sp.start < sp.end).then_some(sp)
+    // An empty span is only allowed at the end of the query, which the case reader checks.
+    (sp.start <= sp.end).then_some(sp)
+}
+
+/// The position just after the last character of `query`: where an end-of-input error points.
+fn end_of(query: &str) -> (usize, usize) {
+    let last = query.rsplit('\n').next().unwrap_or("");
+    (query.matches('\n').count() + 1, last.chars().count() + 1)
 }
 
 fn is_marker(m: &str) -> bool {
@@ -444,6 +451,7 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
         }
         None => return ls.fail("expect", "expected the expect line"),
     };
+    let expect_line = ls.i;
     ls.next();
     let query_line = ls.line_no();
     let (query, fence) = verbatim(ls, "query", &[RESULT, END])?;
@@ -461,6 +469,17 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
         (&result, &expect)
     {
         return ls.fail("result", "a case that expects an error has no result");
+    }
+    if let Expect::Error { span, .. } = &expect
+        && span.start == span.end
+        && span.start != end_of(&query)
+    {
+        ls.i = expect_line;
+        return ls.fail_at(
+            "expect",
+            7,
+            "an empty span is only allowed at the end of the query (an end-of-input error)",
+        );
     }
     Ok(Case {
         id: id.to_string(),
@@ -770,6 +789,17 @@ affected 1
     }
 
     #[test]
+    fn an_empty_span_points_at_the_end_of_the_query() {
+        let text = "crossql-corpus 1\ncase a\nspec P#a\nexpect error 42601 CQ-SYN-0002 2:5-2:5\nx\nabcd\n====\n";
+        let f = read(text.as_bytes()).unwrap();
+        assert_eq!(write(&f), text.as_bytes());
+        let e = err(
+            "crossql-corpus 1\ncase a\nspec P#a\nexpect error 42601 CQ-SYN-0002 2:4-2:4\nx\nabcd\n====\n",
+        );
+        assert_eq!((e.line, e.field.as_str()), (4, "expect"));
+    }
+
+    #[test]
     fn rejects_bad_cases_with_line_and_field() {
         let cases = [
             ("case Bad\n", "case"),
@@ -789,7 +819,7 @@ affected 1
                 "expect",
             ),
             (
-                "case a\nspec P#a\nexpect error 42601 CQ-SYN-0001 1:2-1:2\nx\n====\n",
+                "case a\nspec P#a\nexpect error 42601 CQ-SYN-0001 1:1-1:1\nx\n====\n",
                 "expect",
             ),
             (

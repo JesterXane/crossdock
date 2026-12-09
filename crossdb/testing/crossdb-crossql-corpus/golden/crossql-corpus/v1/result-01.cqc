@@ -1,0 +1,68 @@
+crossql-corpus 1
+# The result model: one relation of typed values, each column with its type and model metadata (R1, R4, R7).
+# A statement that returns several relations (TEE, FORK) can't be written in crossql-corpus/1, which has one
+# result per case.
+
+case result-mixed-models
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+given customer-orders
+expect valid
+FROM customer_orders AS o
+|> WHERE o.id = 500
+|> MATCH ON supply p = (c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)
+|> SELECT o.id AS order_id, JSON_OBJECT('city' VALUE w.city RETURNING DOCUMENT) AS ship_to, p AS route
+----
+order exact
+column order_id BIGINT
+column ship_to DOCUMENT
+column route PATH graph=supply labels=Customer|SHIPS_TO|Warehouse
+row 500, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02'))
+====
+
+case result-node-identity
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse {id: 'W-02'})
+RETURN DISTINCT w
+----
+order exact
+column w NODE graph=supply labels=Warehouse
+row NODE(supply, Warehouse, 'W-02')
+====
+
+case result-document-only-query
+spec CrossDB-CrossQL-Reference#result-model
+expect valid
+SELECT JSON('{"a":[1,null]}') AS d
+====
+
+case result-gql-returns-a-relation
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (w:Warehouse)
+RETURN w.city AS city
+ORDER BY city
+----
+order exact
+column city TEXT
+row 'Leeds'
+row 'York'
+====
+
+case result-empty-relation
+spec CrossDB-CrossQL-Reference#result-model
+given orders-basic
+expect valid
+SELECT id FROM orders WHERE status = 'cancelled'
+----
+order any
+column id BIGINT
+====

@@ -1,0 +1,61 @@
+crossql-corpus 1
+# Transaction control.
+
+case txn-start-commit
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect valid
+START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE;
+UPDATE orders SET status = 'open' WHERE id = 10231;
+COMMIT WORK
+====
+
+case txn-savepoints
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect valid
+START TRANSACTION;
+DELETE FROM orders WHERE id = 10231;
+SAVEPOINT before_second;
+DELETE FROM orders WHERE id = 10244;
+ROLLBACK TO SAVEPOINT before_second;
+RELEASE SAVEPOINT before_second;
+COMMIT AND NO CHAIN
+====
+
+case txn-set-transaction-and-characteristics
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+expect valid
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET TRANSACTION READ ONLY;
+START TRANSACTION;
+ROLLBACK
+====
+
+case txn-already-active
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+expect error 25001 CQ-TXN-0001 2:1-2:18
+START TRANSACTION;
+START TRANSACTION
+====
+
+case txn-none-active
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+expect error 25P01 CQ-TXN-0002 1:1-1:30
+ROLLBACK TO SAVEPOINT nowhere
+====
+
+case txn-unknown-savepoint
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+expect error 3B001 CQ-TXN-0003 2:23-2:30
+START TRANSACTION;
+ROLLBACK TO SAVEPOINT nowhere
+====
+
+case txn-read-only
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect error 25006 CQ-TXN-0004 2:1-2:36
+START TRANSACTION READ ONLY;
+DELETE FROM orders WHERE id = 10231
+====

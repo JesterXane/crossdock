@@ -108,6 +108,15 @@ pub fn structure(files: &[Loaded], wiki: &Path, catalogue: &Catalogue, problems:
         }
     }
     let mut anchors: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+    // `given` resolves against every setup of the corpus, wherever it is.
+    let all_setups: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|f| &f.file.items)
+        .filter_map(|i| match i {
+            Item::Setup(s) => Some(s.id.as_str()),
+            _ => None,
+        })
+        .collect();
     // Every id seen so far: setups, and cases with whether they expect valid.
     let mut setups = BTreeSet::new();
     let mut cases: BTreeMap<String, bool> = BTreeMap::new();
@@ -126,9 +135,8 @@ pub fn structure(files: &[Loaded], wiki: &Path, catalogue: &Catalogue, problems:
                         problems.push(format!("{}: duplicate id {}", at(c.line), c.id));
                     }
                     for g in &c.given {
-                        if !setups.contains(g) {
-                            problems
-                                .push(format!("{}: given {g} names no earlier setup", at(c.line)));
+                        if !all_setups.contains(g.as_str()) {
+                            problems.push(format!("{}: given {g} names no setup", at(c.line)));
                         }
                     }
                     let valid = matches!(c.expect, Expect::Valid);

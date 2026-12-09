@@ -93,13 +93,14 @@ The lexer emits `<`, `-`, `>`, `[`, `]` and `~` as one-character tokens, and rec
 
 A **keyword** is a word the grammar uses, such as `SELECT` or `NAVIGATE`. Keywords match without regard to case. A **reserved** keyword can never be an unquoted name: a column called `select` must be written `"select"`. A **non-reserved** keyword can also be a name wherever a name fits.
 
-CrossQL 1 reserves only the words it must. `crossdb-crossql-corpus check-grammar` proves that the list is as short as it can be: every non-reserved word can be a name without making the grammar ambiguous, and making any reserved word non-reserved would create a conflict. `crossdb-crossql-corpus why-reserved WORD` shows the conflict that keeps a word reserved. Where the choice between two words mattered, common column names were freed first: `TYPE`, `KEY`, `VALUE`, `LEVEL`, `FIRST`, `LAST`, `LABEL`, `CURRENT`, `NEXT`, `COLUMN`, `UNIQUE` and `NO`, among others.
+CrossQL 1 reserves only the words it must. `crossdb-crossql-corpus check-grammar` proves that the list is as short as it can be: every non-reserved word can be a name without making the grammar ambiguous, and making any reserved word non-reserved would create a conflict. `crossdb-crossql-corpus why-reserved WORD` shows the conflict that keeps a word reserved. Where the choice between two words mattered, common column names were freed first, so `TYPE`, `LEVEL`, `FIRST`, `LAST`, `CURRENT`, `NEXT`, `COLUMN`, `UNIQUE` and `NO` are names.
 
 Some common words stay reserved because a real ambiguity needs them:
 
 - `VALUE`, `KEY`, `DEFAULT`, `OBJECT` and `ARRAY`: for example, `x IS JSON VALUE` would otherwise also read as `x IS JSON` followed by an alias named `value`.
 - Type names (`TEXT`, `DATE`, `PATH` and the others): `expr AS type` gives a NAVIGATE path its type, and `expr AS name` is an alias.
 - The date parts `YEAR` to `SECOND`.
+- Many words of the graph and document syntax, such as `NODE`, `EDGE`, `LABEL`, `MATCH` and `GRAPH`. `why-reserved` names the conflict for each.
 - `TYPE` is a name everywhere except right after `CREATE [PROPERTY] GRAPH` and inside GQL graph types, where `GRAPH TYPE`, `NODE TYPE` and `EDGE TYPE` are keywords. A graph named `type` is written `"type"` there.
 
 <!-- crossql:begin keywords -->
@@ -276,7 +277,7 @@ A `HIERARCHY` value is a node's position in a tree (DB 69). T-SQL's `HIERARCHYID
 ```sql
 FROM category AS c
 |> WHERE c.name = 'Fasteners'
-|> DESCENDANTS OF c.node AS d WITH DEPTH AS lvl MAX DEPTH 3
+|> DESCENDANTS OF c.pos AS d WITH DEPTH AS lvl MAX DEPTH 3
 ```
 
 | Syntax | Means |
