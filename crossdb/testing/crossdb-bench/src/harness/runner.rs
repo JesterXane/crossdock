@@ -32,6 +32,7 @@ use std::time::Duration;
 use crossdb_prims::rng::Xoshiro256StarStar;
 
 use crate::harness::clock::{Clock, ClockReport};
+use crate::harness::driver::MacroBenchmark;
 use crate::harness::stats::{self, Interval};
 
 /// What one sample of a benchmark measures.
@@ -62,6 +63,7 @@ pub enum Role {
 enum Body {
     Batch(Box<dyn FnMut(u64)>),
     Single(Box<dyn FnMut()>),
+    Macro(Box<MacroBenchmark>),
 }
 
 /// One thing to measure.
@@ -110,6 +112,23 @@ impl Benchmark {
         }
     }
 
+    /// A macro benchmark (`harness::driver`): run after the suites' rounds, once, as a closed loop and open loops;
+    /// each phase is its own result, named `<name> closed`, `<name> open 50%`, ....
+    pub fn macro_bench(m: MacroBenchmark) -> Benchmark {
+        Benchmark {
+            name: m.name.clone(),
+            kind: Kind::Throughput,
+            elements: m.elements,
+            bytes: m.bytes,
+            role: Role::Measure { bounded_by: None },
+            body: Body::Macro(Box::new(m)),
+        }
+    }
+
+    fn is_macro(&self) -> bool {
+        matches!(self.body, Body::Macro(_))
+    }
+
     /// Declares that the limit benchmark `limit` (in the same suite) bounds this one.
     pub fn bounded_by(mut self, limit: impl Into<String>) -> Benchmark {
         self.role = Role::Measure {
@@ -150,6 +169,9 @@ pub struct Config {
     pub seed: u64,
     /// Planted slowdowns: full benchmark name (`suite/name`) to a fraction (0.10 for 10%).
     pub plant: BTreeMap<String, f64>,
+    /// Macro benchmarks: when set, replace each one's own warm-up and measured duration (for `--quick`).
+    pub macro_warmup: Option<Duration>,
+    pub macro_duration: Option<Duration>,
 }
 
 impl Default for Config {
@@ -165,6 +187,8 @@ impl Default for Config {
             latency_floor_factor: 10.0,
             seed: 0x00DB_0009,
             plant: BTreeMap::new(),
+            macro_warmup: None,
+            macro_duration: None,
         }
     }
 }
@@ -177,6 +201,8 @@ impl Config {
             rounds: 31,
             warmup_min: Duration::from_millis(20),
             warmup_max: Duration::from_millis(500),
+            macro_warmup: Some(Duration::from_millis(200)),
+            macro_duration: Some(Duration::from_secs(1)),
             ..Config::default()
         }
     }
@@ -260,6 +286,7 @@ fn round(clock: &Clock, overhead_ns: f64, s: &mut State, out: &mut Vec<f64>) {
             let t1 = clock.now();
             out.push(((clock.nanos(t0, t1) - overhead_ns) / reps as f64).max(0.0));
         }
+        Body::Macro(_) => {}
         Body::Single(f) => {
             for _ in 0..s.reps {
                 let t0 = clock.now();
@@ -282,6 +309,7 @@ fn warm_up(clock: &Clock, overhead_ns: f64, cfg: &Config, s: &mut State) {
         let t0 = clock.now();
         match &mut s.bench.body {
             Body::Batch(f) => f(n),
+            Body::Macro(_) => {}
             Body::Single(f) => {
                 for _ in 0..n {
                     f();
@@ -365,7 +393,7 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
         })
         .collect();
 
-    for s in &mut states {
+    for s in states.iter_mut().filter(|s| !s.bench.is_macro()) {
         warm_up(&clock, overhead_ns, cfg, s);
         if s.bench.kind == Kind::Latency && s.op_ns < floor {
             s.refused = Some(format!(
@@ -379,7 +407,7 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
 
     let mut rng = Xoshiro256StarStar::seed_from_u64(cfg.seed);
     let mut order: Vec<usize> = (0..states.len())
-        .filter(|&i| states[i].refused.is_none())
+        .filter(|&i| states[i].refused.is_none() && !states[i].bench.is_macro())
         .collect();
     for _ in 0..cfg.rounds {
         for i in (1..order.len()).rev() {
@@ -396,14 +424,28 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
 
     let results = states
         .into_iter()
-        .map(|s| {
+        .flat_map(|mut s| {
+            let planted = cfg.plant.get(&s.full).copied().unwrap_or(0.0);
+            if let Body::Macro(m) = &mut s.bench.body {
+                m.warmup = cfg.macro_warmup.unwrap_or(m.warmup);
+                m.duration = cfg.macro_duration.unwrap_or(m.duration);
+                // A macro benchmark's planted fraction applies to each of its phases.
+                return match m.run(&s.suite, cfg.seed, planted) {
+                    Ok(out) => out,
+                    Err(e) => {
+                        let mut r = macro_failed(&s.suite, &s.bench, planted);
+                        r.refused = Some(format!("the driver failed: {e}"));
+                        vec![r]
+                    }
+                };
+            }
             let sorted = if s.samples.is_empty() {
                 vec![f64::NAN]
             } else {
                 stats::sorted(&s.samples)
             };
             let measured = !s.samples.is_empty();
-            Measured {
+            vec![Measured {
                 suite: s.suite,
                 name: s.bench.name,
                 kind: s.bench.kind,
@@ -423,10 +465,10 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
                 ops_per_round: s.reps,
                 warmup: s.warmup,
                 steady: s.steady,
-                planted: cfg.plant.get(&s.full).copied().unwrap_or(0.0),
+                planted,
                 refused: s.refused,
                 samples: s.samples,
-            }
+            }]
         })
         .collect();
     RunResult {
@@ -434,6 +476,29 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
         overhead_ns,
         seed: cfg.seed,
         results,
+    }
+}
+
+/// The result of a macro benchmark whose driver failed.
+fn macro_failed(suite: &str, b: &Benchmark, planted: f64) -> Measured {
+    Measured {
+        suite: suite.to_string(),
+        name: b.name.clone(),
+        kind: b.kind,
+        elements: b.elements,
+        bytes: b.bytes,
+        role: b.role.clone(),
+        samples: Vec::new(),
+        median_ns: f64::NAN,
+        p99_ns: f64::NAN,
+        median_interval: None,
+        p99_interval: None,
+        p999_ns: None,
+        ops_per_round: 0,
+        warmup: Duration::ZERO,
+        steady: false,
+        planted,
+        refused: None,
     }
 }
 

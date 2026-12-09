@@ -3,6 +3,7 @@
 //!
 //! - [`clock`]: `Instant` and the CPU's counter, measured, with the faster usable one chosen.
 //! - [`compare`]: a run against its class's trailing baseline: the regression gate's verdicts.
+//! - [`driver`]: macro benchmarks: the `Driver` trait, workloads, closed and open loops.
 //! - [`machine`]: the hardware fingerprint, the machine class, and the machine's state around a run.
 //! - [`results`]: a run as a result file; the format itself is the crate `crossdb-bench-format`.
 //! - [`runner`]: suites and benchmarks, warm-up, interleaved shuffled rounds, planted slowdowns.
@@ -10,6 +11,7 @@
 
 pub mod clock;
 pub mod compare;
+pub mod driver;
 pub mod machine;
 pub mod results;
 pub mod runner;

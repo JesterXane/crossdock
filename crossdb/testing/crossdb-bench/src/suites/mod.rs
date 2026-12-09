@@ -7,6 +7,7 @@ use crate::harness::runner::Suite;
 pub mod format;
 pub mod harness;
 pub mod prims;
+pub mod randread;
 
 /// A suite's constructor.
 pub type SuiteFn = fn() -> Suite;
@@ -17,6 +18,7 @@ pub fn all() -> Vec<(&'static str, SuiteFn)> {
         ("harness", harness::suite),
         ("prims", prims::suite),
         ("format", format::suite),
+        ("randread", randread::suite),
     ]
 }
 

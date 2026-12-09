@@ -1,12 +1,20 @@
 //! CrossDB's side of the gate: 4 KiB direct random reads, `depth` in flight, on one pinned core.
+//!
+//! [`RandReadDriver`] is the same job as a macro-benchmark driver (DB 9, decision 14's reference driver): the
+//! harness's closed loop gives the peak, and its open loops the latency at 50% and 90% of it, measured from each
+//! read's scheduled start (suite `randread`, `crate::suites::randread`).
 
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossdb_prims::rng::Xoshiro256StarStar;
+use crossdb_rt::yield_now;
+
+use crate::harness::driver::{Driver, Keys, Plan, Recorder, Workload};
 use crossdb_rt::metrics::{Histogram, HistogramSnapshot};
 use crossdb_rt::{
     Buf, OpenOptions, ReactorChoice, ReactorKind, RealRuntime, Runtime, RuntimeConfig,
@@ -137,8 +145,162 @@ pub fn run(job: &RandRead) -> io::Result<RandReadResult> {
     })?
 }
 
+/// DB 3's random read as a [`Driver`]: the workload's keys are block numbers of the file.
+#[derive(Debug, Clone)]
+pub struct RandReadDriver {
+    pub file: PathBuf,
+    pub size: u64,
+    pub block: usize,
+    pub reactor: ReactorChoice,
+}
+
+impl RandReadDriver {
+    /// The DB 3 job: a 1 GiB file of 4 KiB blocks in the system temporary directory.
+    pub fn new() -> RandReadDriver {
+        RandReadDriver {
+            file: std::env::temp_dir().join("crossdb-bench-randread.dat"),
+            size: 1 << 30,
+            block: 4096,
+            reactor: ReactorChoice::Auto,
+        }
+    }
+
+    /// Uniform reads over every block of the file, as DB 3's job does.
+    pub fn workload(&self, seed: u64) -> Workload {
+        Workload {
+            mix: vec![("read", 1)],
+            keys: Keys::Uniform {
+                n: self.size / self.block as u64,
+            },
+            seed,
+        }
+    }
+}
+
+impl Default for RandReadDriver {
+    fn default() -> Self {
+        RandReadDriver::new()
+    }
+}
+
+impl Driver for RandReadDriver {
+    fn setup(&mut self, _: &Workload) -> io::Result<()> {
+        crate::prepare_file(&self.file, self.size).map(|_| ())
+    }
+
+    fn run(&mut self, workload: &Workload, plan: &Plan, rec: Arc<Recorder>) -> io::Result<()> {
+        let depth = plan.in_flight();
+        if depth == 0 || self.block == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "in-flight and block must be above zero",
+            ));
+        }
+        let config = RuntimeConfig {
+            cores: 1,
+            pin_threads: true,
+            reactor: self.reactor,
+            registered_buffers: depth,
+            registered_buffer_size: self.block,
+            ..RuntimeConfig::default()
+        };
+        let (file, block, workload) = (self.file.clone(), self.block, workload.clone());
+        RealRuntime::block_on(config, move |rt| async move {
+            let options = OpenOptions::read().direct(true);
+            let file = Rc::new(rt.open(&file, &options)?);
+            let blocks = rt.file_len(&file)? / block as u64;
+            if let Keys::Uniform { n } | Keys::Zipfian { n, .. } = workload.keys
+                && n > blocks
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("the workload has {n} keys, the file {blocks} blocks"),
+                ));
+            }
+            let sampler = Rc::new(RefCell::new(workload.sampler()));
+            let mut workers = Vec::new();
+            for _ in 0..depth {
+                let (rt2, file, sampler, rec) = (
+                    rt.clone(),
+                    Rc::clone(&file),
+                    Rc::clone(&sampler),
+                    Arc::clone(&rec),
+                );
+                workers.push(rt.spawn(async move {
+                    let mut buf = match rt2.registered_buffer() {
+                        Some(b) => b,
+                        None => Buf::aligned(block, 4096)?,
+                    };
+                    while let Some(at) = rec.next() {
+                        // Open loop: wait for the scheduled start by yielding, so completions keep being reaped
+                        // and no timer's granularity is charged as latency.
+                        while Instant::now() < at {
+                            yield_now().await;
+                        }
+                        let offset = sampler.borrow_mut().key() * block as u64;
+                        let (res, back) = rt2.read_at(&file, buf, offset).await;
+                        buf = back;
+                        if res? != block {
+                            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short read"));
+                        }
+                        rec.done(at);
+                    }
+                    Ok::<(), io::Error>(())
+                }));
+            }
+            for w in workers {
+                w.await.map_err(|e| io::Error::other(e.to_string()))??;
+            }
+            Ok(())
+        })?
+    }
+
+    fn teardown(&mut self) -> io::Result<()> {
+        // The file is kept: `prepare_file` reuses it on the next run, as DB 3's gate does.
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::harness::driver::MacroBenchmark;
+
+    #[test]
+    fn the_driver_runs_closed_and_open_loops_on_a_small_file() {
+        let mut d = RandReadDriver::new();
+        d.file = std::env::temp_dir().join(format!(
+            "crossdb-bench-randread-driver-{}",
+            std::process::id()
+        ));
+        d.size = 4 << 20;
+        let w = d.workload(1);
+        let file = d.file.clone();
+        let mut m = MacroBenchmark {
+            name: "randread".into(),
+            elements: 1,
+            bytes: 4096,
+            driver: Box::new(d),
+            workload: w,
+            in_flight: 4,
+            warmup: Duration::from_millis(100),
+            duration: Duration::from_millis(500),
+            open_fractions: vec![0.5],
+        };
+        let out = m.run("randread", 1, 0.0).unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(
+            out[0].refused.is_none() && out[0].median_ns > 0.0,
+            "{:?}",
+            out[0]
+        );
+        assert!(
+            out[1].refused.is_none() && out[1].median_ns > 0.0,
+            "{:?}",
+            out[1]
+        );
+        std::fs::remove_file(&file).unwrap();
+    }
+
     use super::*;
 
     #[test]
