@@ -4,8 +4,8 @@
 
 use crossdb_unicode_tables::corpus;
 use crossdb_unicode_tables::designs::{
-    BlockCached, Combined, CpTrieFast, CpTrieSmall, Design, Flat, MultiStage, Record, Table,
-    Utf8Driven,
+    BlockCached, Combined, CpTrieFast, CpTrieSmall, Design, Flat, MultiStage, Record, SimdBatched,
+    Table, Utf8Driven,
 };
 use crossdb_unicode_tables::props::{self, Property};
 use std::sync::OnceLock;
@@ -119,4 +119,17 @@ fn combined_record() {
     let flat = Combined::<Flat>::build(ps);
     assert_eq!(r.fold_cps(&cps), flat.fold_cps(&cps));
     assert_eq!(r.fold_text(&text), flat.fold_text(&text));
+}
+
+#[test]
+fn simd_batches() {
+    check_design::<SimdBatched>();
+    let ps = properties();
+    let text = sample();
+    let c = Combined::<SimdBatched>::build(ps);
+    assert_eq!(
+        c.fold_batched(&text),
+        c.fold_text(&text),
+        "combined fold_batched"
+    );
 }

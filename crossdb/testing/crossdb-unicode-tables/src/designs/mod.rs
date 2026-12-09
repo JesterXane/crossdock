@@ -13,12 +13,14 @@ mod cptrie;
 mod flat;
 mod multistage;
 mod record;
+mod simd;
 mod utf8;
 
 pub use cptrie::{CpTrieFast, CpTrieSmall};
 pub use flat::Flat;
 pub use multistage::{BlockCached, MultiStage};
 pub use record::{Record, RecordTable};
+pub use simd::SimdBatched;
 pub use utf8::Utf8Driven;
 
 use std::collections::HashMap;
@@ -26,7 +28,10 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 /// A table element: the stored value type (8, 16 or 32 bits).
-pub trait Elem: Copy + Default + Eq + Hash + Debug + Send + Sync + 'static {
+/// Every element is also a `crossdb_prims` SIMD [`Element`](crossdb_prims::simd::Element), for the gathers of conjecture B.
+pub trait Elem:
+    crossdb_prims::simd::Element + Copy + Default + Eq + Hash + Debug + Send + Sync + 'static
+{
     fn from_u32(v: u32) -> Self;
     fn to_u32(self) -> u32;
 }

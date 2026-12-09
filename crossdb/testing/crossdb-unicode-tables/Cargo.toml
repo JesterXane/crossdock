@@ -13,3 +13,5 @@ layer = "test"
 [dependencies]
 # The generated Unicode 18.0.0 tables (segmentation, case, ccc): the property values every design stores.
 crossdb-unicode = { path = "../../crates/crossdb-unicode" }
+# The checked SIMD gather (AVX2 / AVX-512 hardware gathers) of the SIMD-batch candidate (conjecture B).
+crossdb-prims = { path = "../../crates/crossdb-prims" }
