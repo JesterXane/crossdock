@@ -526,9 +526,10 @@ pub enum Settled {
     EndedWhileDown,
 }
 
-/// Reattach step 2 for one instance, given whether its init is still alive in its cgroup. An instance that ended is
-/// changed to exited with no known exit; the caller saves it and records the event.
-pub fn settle(s: &mut InstanceState, alive: bool) -> Settled {
+/// Reattach step 2 for one instance, given whether its init is still alive in its cgroup and the exit its run log
+/// records ([`Exit::None`] if the log has no exit record). An instance that ended is changed to exited with that exit
+/// (decision 80: init writes it); the caller saves it and records the event.
+pub fn settle(s: &mut InstanceState, alive: bool, logged: Exit) -> Settled {
     if s.state == State::Exited {
         return Settled::Idle;
     }
@@ -537,7 +538,7 @@ pub fn settle(s: &mut InstanceState, alive: bool) -> Settled {
     }
     s.state = State::Exited;
     s.init_pid = 0;
-    s.exit = Exit::None;
+    s.exit = logged;
     Settled::EndedWhileDown
 }
 
@@ -621,15 +622,21 @@ mod tests {
     #[test]
     fn settle_marks_an_instance_that_ended_while_the_runner_was_down() {
         let mut s = sample();
-        assert_eq!(settle(&mut s, true), Settled::Alive);
+        assert_eq!(settle(&mut s, true, Exit::None), Settled::Alive);
         assert_eq!(s, sample());
-        assert_eq!(settle(&mut s, false), Settled::EndedWhileDown);
+        assert_eq!(settle(&mut s, false, Exit::None), Settled::EndedWhileDown);
         assert_eq!(
             (s.state, s.init_pid, s.exit),
             (State::Exited, 0, Exit::None)
         );
         assert!(encode(&s).is_ok());
-        assert_eq!(settle(&mut s, false), Settled::Idle);
+        assert_eq!(settle(&mut s, false, Exit::Code(3)), Settled::Idle);
+        let mut t = sample();
+        assert_eq!(
+            settle(&mut t, false, Exit::Signal(9)),
+            Settled::EndedWhileDown
+        );
+        assert_eq!(t.exit, Exit::Signal(9), "the exit init logged");
     }
 
     #[test]

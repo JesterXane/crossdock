@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-727 decision 76). Its writer and reader are `arch/tools/arch-run` (`src/state.rs`)._
 
-The process runner `arch-run` keeps one **state file** per instance, so its instances survive a restart of the runner itself (decision 70). The systemd unit sets `KillMode=process`, so stopping the runner leaves the instances running. When the runner starts again, it reads every state file, reattaches to each instance that is still running (its process, its cgroup, its run log), and holds its slot again (decision 71).
+The process runner `arch-run` keeps one **state file** per instance, so its instances survive a restart of the runner itself (decision 70). The systemd unit sets `KillMode=process`, so stopping the runner leaves the instances running. When the runner starts again, it reads every state file, reattaches to each instance that is still running (its process and its cgroup; its init keeps writing its run log), and holds its slot again (decision 71).
 
 Rule 14 applies: this page is written before the code, the format is versioned, and golden files (`arch/tools/arch-run/golden/run-state/v1/`) must be read the same way by every later version. Only the runner writes these files, as root, in a directory only root can open. They are still checked strictly when read, and a file that fails the checks is never trusted.
 
@@ -54,7 +54,7 @@ Nothing follows the checksum.
 For each file that reads without error, in instance ID order:
 
 1. The runner holds the file's slot. If the slot, uid base or address disagrees with what the current flags (`--first-uid`, `--instance-subnet`, `--max-instances`) give that slot, the runner refuses to start: changing those flags needs every instance removed first.
-2. If the state is 1, 2 or 3, the runner opens the init pid with `pidfd_open` and checks that `/proc/<pid>/cgroup` names the instance's cgroup. If both hold, the instance is still running: the runner reopens its run log for appending, waits on its pidfd again and goes on reading its output. Otherwise the instance ended while the runner was down: its state becomes 4 with exit kind 0 (the exit is not known), and the runner records an `exited` event.
+2. If the state is 1, 2 or 3, the runner opens the init pid with `pidfd_open` and checks that `/proc/<pid>/cgroup` names the instance's cgroup. If both hold, the instance is still running, and its init is still writing its run log (decision 80): the runner waits on its pidfd again and, when init ends, reads the exit from the run log's last record. Otherwise the instance ended while the runner was down: its state becomes 4 with the exit from the run log's `exit` record, or exit kind 0 (not known) if the log has none, and the runner records an `exited` event.
 3. If the state is 4, nothing runs; the instance waits for `start`, `restart` or `remove`.
 
 A file that fails to read is moved to `<state>/instances/broken/` with its error code, and the runner logs it and starts without that instance. The slot it named stays free, so an operator decides what to do with the instance's leftovers.
