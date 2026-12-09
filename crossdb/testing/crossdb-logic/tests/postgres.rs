@@ -2,7 +2,7 @@
 //! PostgreSQL, and SQLite against PostgreSQL.
 //!
 //! These need a server that trusts local logins, named by `CROSSDB_PG_ADDR` (CI installs one). Without it they skip,
-//! unless `CROSSDB_ORACLES_REQUIRED=1`, where they fail.
+//! unless `CROSSDB_PG_REQUIRED=1`, where they fail.
 #![forbid(unsafe_code)]
 #![cfg(not(miri))]
 
@@ -19,8 +19,8 @@ use crossdb_sys::events::NoopSink;
 fn postgres() -> Option<Postgres> {
     match Postgres::from_env() {
         Some(p) => Some(p.expect("PostgreSQL connects")),
-        None if oracles::required() => {
-            panic!("CROSSDB_ORACLES_REQUIRED=1 but CROSSDB_PG_ADDR is not set")
+        None if oracles::pg_required() => {
+            panic!("CROSSDB_PG_REQUIRED=1 but CROSSDB_PG_ADDR is not set")
         }
         None => {
             eprintln!("skipped: CROSSDB_PG_ADDR is not set");

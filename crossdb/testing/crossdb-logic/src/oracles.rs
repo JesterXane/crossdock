@@ -57,6 +57,12 @@ pub fn required() -> bool {
     std::env::var("CROSSDB_ORACLES_REQUIRED").is_ok_and(|v| v == "1")
 }
 
+/// Whether a PostgreSQL server is required: with `CROSSDB_PG_REQUIRED=1` (set in CI on the Linux legs, which install
+/// one; approved 2026-12-09) a missing `CROSSDB_PG_ADDR` fails the PostgreSQL tests instead of skipping them.
+pub fn pg_required() -> bool {
+    std::env::var("CROSSDB_PG_REQUIRED").is_ok_and(|v| v == "1")
+}
+
 fn run(cmd: &mut Command, what: &str) -> io::Result<Vec<u8>> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| {
         io::Error::new(
