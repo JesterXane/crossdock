@@ -89,6 +89,9 @@ fn main() {
     type Key = (String, String, String);
     let mut cases: BTreeMap<Key, BTreeMap<String, (Vec<f64>, f64)>> = BTreeMap::new();
     let mut sizes: BTreeMap<(String, String), String> = BTreeMap::new();
+    // (mode, workload, property, design) -> run -> ns, for the paired ratios.
+    let mut by_run: BTreeMap<(String, String, String, String), BTreeMap<u32, f64>> =
+        BTreeMap::new();
     let mut meta = Vec::new();
     for line in text.lines() {
         if line.starts_with("meta:")
@@ -117,6 +120,15 @@ fn main() {
                 .entry(g("tier"))
                 .or_insert((Vec::new(), cps));
             e.0.push(ns);
+            let run: u32 = line
+                .strip_prefix("run=")
+                .and_then(|r| r.split(' ').next())
+                .and_then(|r| r.parse().ok())
+                .unwrap_or_else(|| panic!("run= in {line}"));
+            by_run
+                .entry((g("group"), g("size"), g("name"), g("tier")))
+                .or_default()
+                .insert(run, ns);
         }
     }
     if let Some(out) = chart {
@@ -185,6 +197,7 @@ fn main() {
         }
         println!();
     }
+    paired(&by_run);
 }
 
 /// The chart's group of a design: ours (candidates), the rivals, our proven design, or a limit. Context rows are left
@@ -225,8 +238,21 @@ fn chart_csv(cases: &Cases) -> String {
         )) else {
             continue;
         };
+        // Over decoded code points, "limit: read" only sums an array: it is many times every design's rate and
+        // would flatten the panel's bars, so it is named in the panel's title instead of drawn.
+        let read = designs
+            .get("limit: read")
+            .map(|(ns, cps)| cps * 10.0 / stat(ns).mean * 1e3);
+        let off_scale = mode == "cps";
+        let title = match (off_scale, read) {
+            (true, Some(r)) => format!("{title} (limit: read {r:.0} M lookups/s - off scale)"),
+            _ => title.to_string(),
+        };
         let mut rows: Vec<(f64, String)> = Vec::new();
         for (design, (ns, cps)) in designs {
+            if off_scale && design == "limit: read" {
+                continue;
+            }
             let Some(g) = group(design) else { continue };
             let s = stat(ns);
             // Ten lookups per code point; time per pass in ns, so lookups per ns times 1e3 is millions per second.
@@ -253,4 +279,63 @@ fn chart_csv(cases: &Cases) -> String {
         }
     }
     out
+}
+
+type ByRun = BTreeMap<(String, String, String, String), BTreeMap<u32, f64>>;
+
+/// The paired speed-ups of our new designs over a baseline on the combined lookup: per process, the baseline's
+/// median over the design's, then the mean of those ratios with a Student-t 99% interval. Both designs ran
+/// interleaved in the same process on the same CPU, so the ratio cancels differences between runner CPUs. This is
+/// supplementary to rule 18's test, which compares the two designs' own intervals.
+fn paired(by_run: &ByRun) {
+    const BASELINES: [&str; 2] = ["CodePointTrie fast (proven)", "icu4x fast"];
+    println!(
+        "
+## Paired speed-ups (supplementary)
+"
+    );
+    println!(
+        "Combined lookup. Per process: the baseline's median time over the design's; then the mean of the ratios and          its Student-t 99% interval. Both ran interleaved in the same process, so the ratio cancels differences          between runner CPUs. Rule 18's own test is the `rule 18` column of the case tables above.
+"
+    );
+    println!(
+        "| mode / workload | design | baseline | runs | speed-up | 99% CI | min | max |
+| -- | -- | -- | --: | --: | -- | --: | --: |"
+    );
+    let keys: std::collections::BTreeSet<(String, String)> = by_run
+        .keys()
+        .filter(|k| k.2 == "combined")
+        .map(|k| (k.0.clone(), k.1.clone()))
+        .collect();
+    for (mode, workload) in &keys {
+        for ((m, w, p, design), runs) in by_run {
+            if m != mode
+                || w != workload
+                || p != "combined"
+                || group(design) != Some("candidates (ours)")
+            {
+                continue;
+            }
+            for base in BASELINES {
+                let Some(b) = by_run.get(&(m.clone(), w.clone(), p.clone(), base.to_string()))
+                else {
+                    continue;
+                };
+                let r: Vec<f64> = runs
+                    .iter()
+                    .filter_map(|(k, ns)| b.get(k).map(|bn| bn / ns))
+                    .collect();
+                if r.len() < 2 {
+                    continue;
+                }
+                let s = stat(&r);
+                let min = r.iter().copied().fold(f64::INFINITY, f64::min);
+                let max = r.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                println!(
+                    "| {mode} / {workload} | {design} | {base} | {} | {:.3} | {:.3} to {:.3} | {min:.3} | {max:.3} |",
+                    s.n, s.mean, s.lo, s.hi
+                );
+            }
+        }
+    }
 }
