@@ -151,7 +151,7 @@ unsafe extern "C" {
 // ---- process isolation (ARCH 59, JAM-727 decision 8; safe wrappers in `isolation.rs`) ----
 
 // SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
-// `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `fcntl`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
+// `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
 // `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`, and `statvfs`, `man 3 statvfs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
 // `size_t` is `usize`, `ssize_t` is `isize`, `socklen_t` is 32-bit, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
 // every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
@@ -179,7 +179,6 @@ unsafe extern "C" {
         arg5: std::ffi::c_ulong,
     ) -> c_int;
     pub fn dup2(old: c_int, new: c_int) -> c_int;
-    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     pub fn execve(
         path: *const c_char,
         argv: *const *const c_char,

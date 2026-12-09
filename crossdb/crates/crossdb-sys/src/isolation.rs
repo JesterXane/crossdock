@@ -18,6 +18,13 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+// SAFETY: this matches the glibc and musl prototype `int fcntl(int fd, int cmd, ...)` (`man 2 fcntl`); every call here
+// passes one `int` argument (F_DUPFD_CLOEXEC's lowest number, F_SETFD's flags). It is declared here rather than in
+// `linux.rs`, with the same signature lane 1 (DB 17a) adds there, so the two declarations never clash.
+unsafe extern "C" {
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+}
+
 // ---- namespaces (`linux/sched.h`) ----
 
 pub const CLONE_NEWNS: u64 = 0x0002_0000;
@@ -231,7 +238,7 @@ pub fn spawn(
     let mut high: Vec<OwnedFd> = Vec::with_capacity(fds.len());
     for (fd, _) in &fds {
         // SAFETY: `fd` is open; F_DUPFD_CLOEXEC returns a new descriptor (>= HIGH_FD) that we own from here on.
-        let n = check(unsafe { sys::fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, HIGH_FD) })?;
+        let n = check(unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, HIGH_FD) })?;
         // SAFETY: `n` was just returned by fcntl, so it is open and owned by nobody else.
         high.push(unsafe { OwnedFd::from_raw_fd(n) });
     }
@@ -562,7 +569,7 @@ pub fn adopt_inherited_fd(fd: RawFd) -> io::Result<OwnedFd> {
         )));
     }
     // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) on a plain integer descriptor; it fails with EBADF if `fd` is not open.
-    check(unsafe { sys::fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
+    check(unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
     // SAFETY: `fd` is open (checked above), was inherited at exec (the caller adopts at the start of main, before
     // opening anything), and the ADOPTED bit makes this the only OwnedFd ever made for it here.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -571,7 +578,7 @@ pub fn adopt_inherited_fd(fd: RawFd) -> io::Result<OwnedFd> {
 /// Marks a descriptor close-on-exec.
 pub fn set_cloexec(fd: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) on an open descriptor borrowed for the call.
-    check(unsafe { sys::fcntl(fd.as_raw_fd(), F_SETFD, FD_CLOEXEC) }).map(drop)
+    check(unsafe { fcntl(fd.as_raw_fd(), F_SETFD, FD_CLOEXEC) }).map(drop)
 }
 
 // ---- rtnetlink sockets (`man 7 netlink`, `man 7 rtnetlink`; JAM-727 decision 65) ----
