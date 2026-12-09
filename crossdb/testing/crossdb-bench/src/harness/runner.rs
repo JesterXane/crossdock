@@ -492,6 +492,25 @@ mod tests {
     }
 
     #[test]
+    fn a_planted_slowdown_is_recorded_on_its_benchmark_only() {
+        let (c, r) = clock();
+        let mut cfg = Config::quick();
+        cfg.rounds = 3;
+        cfg.plant.insert("t/planted".into(), 0.10);
+        let suite = Suite {
+            name: "t",
+            benchmarks: vec![
+                Benchmark::throughput("plain", 1, 0, work(5)),
+                Benchmark::throughput("planted", 1, 0, work(5)),
+            ],
+        };
+        let run = run(vec![suite], c, r, &cfg);
+        assert_eq!(run.results[0].planted, 0.0);
+        assert_eq!(run.results[1].planted, 0.10);
+    }
+
+    #[test]
+    #[ignore = "timing target: needs a quiet machine; the nightly runs it alone (--ignored --test-threads=1)"]
     fn a_planted_slowdown_makes_the_benchmark_slower_by_about_that_much() {
         let (c, r) = clock();
         let mut cfg = Config::quick();
@@ -540,8 +559,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing target: needs a quiet machine; the nightly runs it alone (--ignored --test-threads=1)"]
     fn an_empty_benchmark_measures_within_a_tick_of_zero() {
-        // Decision 18: after the overhead is subtracted, timing nothing reads as zero, within one clock tick.
+        // Decision 18: after the overhead is subtracted, timing nothing reads as zero, within one clock tick. With
+        // other tests running in parallel, the clock's read cost drifts after the overhead is measured (measured:
+        // 63 ns against a 51 ns tick, with a release build of crossdb-prims' tests on the same machine), so this
+        // runs only in the nightly benchmark job, alone.
         let (c, r) = clock();
         let tick = r.chosen_measure().resolution_ns;
         let suite = Suite {

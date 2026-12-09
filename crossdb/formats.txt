@@ -25,3 +25,5 @@ fastlanes-transpose 1 crossdb-prims CrossDB-Storage-Format#fastlanes-transpose1 
 seq-pack 1 crossdb-prims CrossDB-Storage-Format#seq-pack1 crates/crossdb-prims/golden/seq-pack/v1 crates/crossdb-prims/src/bitpack/seq.rs bitpack
 runtime-trace 1 crossdb-rt CrossDB-Runtime-Trace-Format crates/crossdb-rt/golden/runtime-trace/v1 crates/crossdb-rt/src/trace.rs runtime-trace
 probe-journal 1 crossdb-probe CrossDB-Probe-Journal-Format testing/crossdb-probe/golden/probe-journal/v1 testing/crossdb-probe/src/lib.rs probe-journal
+bench-result 1 crossdb-bench CrossDB-Bench-Result-Format#run-file-bench-result1 testing/crossdb-bench/golden/bench-result/v1 testing/crossdb-bench/src/harness/results.rs bench-result
+bench-accepts 1 crossdb-bench CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1 testing/crossdb-bench/golden/bench-accepts/v1 testing/crossdb-bench/src/harness/results.rs bench-accepts

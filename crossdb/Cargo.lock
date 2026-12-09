@@ -96,6 +96,7 @@ dependencies = [
 name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
+ "crossdb-bench",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",

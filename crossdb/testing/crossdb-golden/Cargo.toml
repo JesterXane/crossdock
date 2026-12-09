@@ -11,6 +11,7 @@ publish.workspace = true
 layer = "test"
 
 [dependencies]
+crossdb-bench = { path = "../crossdb-bench" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 crossdb-probe = { path = "../crossdb-probe" }
 crossdb-rt = { path = "../../crates/crossdb-rt" }
