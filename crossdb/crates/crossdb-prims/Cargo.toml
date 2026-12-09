@@ -13,3 +13,7 @@ layer = "platform"
 [dependencies]
 # The OS random source keys `RandomSipState`; the CPU features feed the dispatch report. Same layer.
 crossdb-sys = { path = "../crossdb-sys" }
+
+[dev-dependencies]
+# The property-testing helper (DB 6, JAM-733) for the randomized tests. A test crate, allowed as a dev-dependency only.
+crossdb-fuzz = { path = "../../testing/crossdb-fuzz" }

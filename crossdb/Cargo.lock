@@ -165,6 +165,7 @@ version = "0.1.0"
 name = "crossdb-prims"
 version = "0.1.0"
 dependencies = [
+ "crossdb-fuzz",
  "crossdb-sys",
 ]
 
