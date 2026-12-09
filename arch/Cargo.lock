@@ -36,6 +36,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-fitness-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-fitness",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-fuzz"
 version = "0.1.0"
 dependencies = [

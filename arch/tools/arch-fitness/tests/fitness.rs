@@ -297,7 +297,7 @@ fn a_tier_1_sync_call_to_tier_3_fails() {
     );
     let f = only(&s, code::TIER);
     assert!(
-        f.message.contains("a (Alpha) (tier 1)") && f.message.contains("b (Beta) (tier 3)"),
+        f.message.contains("a (Alpha, tier 1)") && f.message.contains("b (Beta, tier 3)"),
         "{}",
         f.message
     );

@@ -495,9 +495,11 @@ fn tiers(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>
                     Some(c.from.pos),
                     code::TIER,
                     format!(
-                        "{} (tier 1) calls {} (tier 3) synchronously through {}; a tier-1 service may not depend synchronously on a tier-3 service. Consume its events instead, or change a tier",
-                        label(&d.desc),
-                        label(&up.desc),
+                        "{} ({}, tier 1) calls {} ({}, tier 3) synchronously through {}; a tier-1 service may not depend synchronously on a tier-3 service. Consume its events instead, or change a tier",
+                        d.desc.name.name,
+                        s.context,
+                        up.desc.name.name,
+                        up.desc.service().map_or("", |u| u.context.as_str()),
                         call.api
                     ),
                 ));
