@@ -1,0 +1,36 @@
+# Crossdock service descriptor
+format: 1
+kind: service
+name: pim
+context: Product information
+owner: crossdock-core
+tier: 2
+
+libraries:
+  - contracts
+  - infrastructure
+
+stores:
+  - relational: pim
+
+publishes:
+  - event: ItemCreated v1
+  - api: PimHttp v1 http
+
+consumes:
+  - from: partners
+    mode: sync
+    pattern: acl
+    api: PartnerLookup v1
+    reason: Check the supplier when an item is created
+    deadline: 200ms
+    policy: standard
+    fallback: Use the last supplier record read
+  - from: orders
+    mode: async
+    pattern: conformist
+    events: OrderPlaced v1, OrderCancelled v1
+
+slo:
+  availability: 99.9%
+  latency: p99 50ms

@@ -1,0 +1,9 @@
+format: 1
+kind: host
+name: app
+owner: crossdock-core
+libraries:
+  - contracts
+services:
+  - orders
+  - pim

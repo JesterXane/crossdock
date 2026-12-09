@@ -1,0 +1,7 @@
+format: 1
+kind: library
+name: eventing
+owner: crossdock-core
+libraries:
+  - contracts
+  - infrastructure

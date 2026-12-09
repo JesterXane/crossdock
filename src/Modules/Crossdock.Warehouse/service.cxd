@@ -1,0 +1,10 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: service
+name: warehouse
+context: Warehouse
+owner: crossdock-core
+tier: 1
+
+libraries:
+  - contracts

@@ -4,6 +4,7 @@ paths:
   - "msg/**"
   - "arch/**"
   - ".github/workflows/crossdb*.yml"
+  - ".github/workflows/arch*.yml"
   - "docs/wiki/CrossDB-*.md"
   - "docs/wiki/*-Format.md"
   - "**/*.tla"
@@ -20,7 +21,7 @@ CrossDB is Crossdock's own multi-model database engine, written in Rust with the
 - `crossdb/crates/crossdb-*`: engine crates. Each declares its layer in `[package.metadata.crossdb] layer` (platform < storage < transactions < catalog < query < autonomy < distribution < interfaces) and depends only on its own or lower layers.
 - `crossdb/testing/`: test crates (simulation, fuzzing, Jepsen, certification, benchmarks). They may depend on any engine layer.
 - `crossdb/tools/`: CI tools that never ship.
-  - `crossdb-policy`: the std-only, crate-layering and `unsafe` gates, the counterpart of `ModuleBoundaryTests`; and the format gate (`formats`, rule 14, DB 10).
+  - `crossdb-policy`: the std-only, crate-layering and `unsafe` gates, the counterpart of `arch-fitness`'s rule 1 check; and the format gate (`formats`, rule 14, DB 10).
   - `crossdb-testreport`: test results and durations for the run summary.
 - `crossdb/demos/`: demo programs for visual demos, for example `crossdb-gates-demo`.
 - CI:
@@ -42,6 +43,30 @@ cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features 
 ```
 
 For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
+
+## arch/
+
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (foundation < model < catalog < checks; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none.
+
+- `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
+- `crates/arch-chassis` (model): the `ServiceDescriptor` model.
+- `crates/arch-descriptor` (catalog): the `service.cxd` parser (format 1, wiki ARCH-Service-Descriptor-Format), with golden files.
+- `crates/arch-msbuild` (catalog): reads `.csproj` project references through an XML subset reader that fails closed.
+- `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map and Services pages.
+- `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
+
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone):
+
+```
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root ../arch
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo run -p arch-fitness -- check --root ..
+cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewrites the two wiki pages
+```
 
 ## Rules
 

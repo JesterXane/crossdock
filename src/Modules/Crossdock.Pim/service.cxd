@@ -1,0 +1,17 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: service
+name: pim
+context: Product information
+owner: crossdock-core
+tier: 2
+
+libraries:
+  - contracts
+  - infrastructure
+
+stores:
+  - relational: pim
+
+publishes:
+  - api: PimHttp v1 http
