@@ -32,7 +32,7 @@ use std::time::Duration;
 use crossdb_prims::rng::Xoshiro256StarStar;
 
 use crate::harness::clock::{Clock, ClockReport};
-use crate::harness::driver::MacroBenchmark;
+use crate::harness::driver::{MacroBenchmark, MacroRun};
 use crate::harness::stats::{self, Interval};
 
 /// What one sample of a benchmark measures.
@@ -63,7 +63,7 @@ pub enum Role {
 enum Body {
     Batch(Box<dyn FnMut(u64)>),
     Single(Box<dyn FnMut()>),
-    Macro(Box<MacroBenchmark>),
+    Macro(Box<dyn MacroRun>),
 }
 
 /// One thing to measure.
@@ -122,6 +122,23 @@ impl Benchmark {
             bytes: m.bytes,
             role: Role::Measure { bounded_by: None },
             body: Body::Macro(Box::new(m)),
+        }
+    }
+
+    /// A composite benchmark (`harness::driver::MacroRun`), run like a macro benchmark; it names its own results.
+    pub fn composite(
+        name: impl Into<String>,
+        elements: u64,
+        bytes: u64,
+        r: impl MacroRun + 'static,
+    ) -> Benchmark {
+        Benchmark {
+            name: name.into(),
+            kind: Kind::Throughput,
+            elements,
+            bytes,
+            role: Role::Measure { bounded_by: None },
+            body: Body::Macro(Box::new(r)),
         }
     }
 
@@ -427,10 +444,14 @@ pub fn run(suites: Vec<Suite>, clock: Clock, report: ClockReport, cfg: &Config) 
         .flat_map(|mut s| {
             let planted = cfg.plant.get(&s.full).copied().unwrap_or(0.0);
             if let Body::Macro(m) = &mut s.bench.body {
-                m.warmup = cfg.macro_warmup.unwrap_or(m.warmup);
-                m.duration = cfg.macro_duration.unwrap_or(m.duration);
                 // A macro benchmark's planted fraction applies to each of its phases.
-                return match m.run(&s.suite, cfg.seed, planted) {
+                return match m.run_all(
+                    &s.suite,
+                    cfg.seed,
+                    planted,
+                    cfg.macro_warmup,
+                    cfg.macro_duration,
+                ) {
                     Ok(out) => out,
                     Err(e) => {
                         let mut r = macro_failed(&s.suite, &s.bench, planted);

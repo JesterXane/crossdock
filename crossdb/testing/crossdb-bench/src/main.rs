@@ -1,7 +1,7 @@
 //! `crossdb-bench`: the benchmark harness's commands (DB 9), and DB 3's random-read benchmark and fio gate.
 //!
 //! ```text
-//! crossdb-bench run [--suite <name>]... [harness flags]
+//! crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]
 //! crossdb-bench prims [harness flags] [--only <group>] [--summary <markdown file to append>]
 //! crossdb-bench format [harness flags] [--summary <markdown file to append>]
 //! crossdb-bench clocks [--cpu 0]
@@ -18,8 +18,12 @@
 //! benchmark regressed. `prims` and `format` run their suite the same way and add their own views: the cross-core
 //! ping-pong limit, and each header check's overhead over the CRC32C limit with its 99% interval.
 //!
-//! `gate` prepares the file, runs fio, then CrossDB, on the same file and job, prints both and exits 1 if CrossDB
-//! is below the threshold.
+//! `run --fio <path>` adds the paired fio gate to the `randread` suite (`crossdb_bench::gate`, DB 9 decisions 32-33):
+//! 9 pairs of fio and CrossDB on the same file, judged by an exact rank-sum test; it prints an `event=bench.gate` line
+//! and exits 1 when the gate fails. The nightly runs it.
+//!
+//! `gate` is DB 3's single pair: it prepares the file, runs fio, then CrossDB, on the same file and job, prints
+//! both and exits 1 if CrossDB is below the threshold.
 #![forbid(unsafe_code)]
 
 use std::io::Write;
@@ -45,7 +49,7 @@ struct Args {
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
-  crossdb-bench run [--suite <name>]... [harness flags]
+  crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]
   crossdb-bench prims [harness flags] [--only <group>] [--summary <file>]
   crossdb-bench format [harness flags] [--summary <file>]
   crossdb-bench clocks [--cpu 0]
@@ -410,28 +414,61 @@ fn format_main(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `crossdb-bench run [--suite <name>]... [harness flags]`: runs suites on the harness, prints each benchmark and
-/// the rule 8 lines and, with `--results <tree>`, compares with the class's baseline and stores the run. Exits 1
-/// when a benchmark regressed.
+/// `crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]`: runs suites on the harness, prints each
+/// benchmark and the rule 8 lines and, with `--results <tree>`, compares with the class's baseline and stores the
+/// run. With `--fio`, adds and judges the paired fio gate. Exits 1 when a benchmark regressed or the gate failed.
 fn run_main(args: &[String]) -> ExitCode {
-    let Some(h) = harness_args(args, &["--suite"], &[]) else {
+    let Some(h) = harness_args(args, &["--suite", "--fio"], &[]) else {
         return usage();
     };
     let only: Vec<String> = rest(&h, "--suite")
         .into_iter()
         .map(str::to_string)
         .collect();
-    let suites = match crossdb_bench::suites::select(&only) {
+    let mut suites = match crossdb_bench::suites::select(&only) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    match run_suites(suites, &h) {
-        Some(s) if s.regressed() => ExitCode::FAILURE,
-        Some(_) => ExitCode::SUCCESS,
-        None => ExitCode::FAILURE,
+    let fio = rest(&h, "--fio").last().map(PathBuf::from);
+    if let Some(fio) = &fio {
+        match crossdb_bench::fio::version(fio) {
+            Ok(v) => println!("fio version: {v}"),
+            Err(e) => {
+                eprintln!("cannot run {}: {e}", fio.display());
+                return ExitCode::FAILURE;
+            }
+        }
+        let Some(rr) = suites.iter_mut().find(|s| s.name == "randread") else {
+            eprintln!("--fio adds the paired gate to the randread suite, which is not selected");
+            return ExitCode::from(2);
+        };
+        rr.benchmarks
+            .push(crossdb_bench::suites::randread::gate(fio.clone()));
+    }
+    let Some(s) = run_suites(suites, &h) else {
+        return ExitCode::FAILURE;
+    };
+    let mut failed = s.regressed();
+    if fio.is_some() {
+        use crossdb_bench::gate::{THRESHOLD, paired_verdict};
+        match paired_verdict(&s.file.benches, THRESHOLD) {
+            Some(v) => {
+                println!("{}", v.kv_line());
+                failed |= !v.pass;
+            }
+            None => {
+                println!("event=bench.gate name=randread result=fail reason=\"no paired result\"");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

@@ -166,9 +166,115 @@ pub fn permutation_test(a: &[f64], b: &[f64], permutations: usize, seed: u64) ->
     }
 }
 
+/// The exact one-sided Wilcoxon-Mann-Whitney rank-sum test of "`a` tends to be larger than `b`" (Mann and Whitney,
+/// "On a test of whether one of two random variables is stochastically larger than the other", Annals of
+/// Mathematical Statistics 18(1), 1947). The statistic is the sum of `a`'s ranks in the pooled sample, ties taking
+/// their mid-rank; the p-value is the share of all C(n + m, n) ways to choose `n` of the pooled ranks whose sum is at
+/// least the observed one, counted exactly by dynamic programming over the doubled ranks (so mid-ranks stay whole).
+/// Returns `None` when a group is empty or the pooled sample is above 50 values.
+pub fn rank_sum_p(a: &[f64], b: &[f64]) -> Option<f64> {
+    let (n, total) = (a.len(), a.len() + b.len());
+    if a.is_empty() || b.is_empty() || total > 50 {
+        return None;
+    }
+    let mut pooled: Vec<(f64, bool)> = a
+        .iter()
+        .map(|&x| (x, true))
+        .chain(b.iter().map(|&x| (x, false)))
+        .collect();
+    pooled.sort_by(|x, y| x.0.total_cmp(&y.0));
+    // Doubled mid-ranks: a run of ties at 1-based positions i..=j gets i + j.
+    let mut doubled = vec![0usize; total];
+    let mut i = 0;
+    while i < total {
+        let mut j = i;
+        while j + 1 < total && pooled[j + 1].0.total_cmp(&pooled[i].0).is_eq() {
+            j += 1;
+        }
+        for d in &mut doubled[i..=j] {
+            *d = (i + 1) + (j + 1);
+        }
+        i = j + 1;
+    }
+    let observed: usize = (0..total)
+        .filter(|&k| pooled[k].1)
+        .map(|k| doubled[k])
+        .sum();
+    // ways[k][s]: subsets of k of the ranks seen so far with doubled sum s. Every count is at most C(50, 25), about
+    // 1.3e14, below 2^53, so the f64 counts are exact integers.
+    let max: usize = doubled.iter().sum();
+    let mut ways = vec![vec![0f64; max + 1]; n + 1];
+    ways[0][0] = 1.0;
+    for &r in &doubled {
+        for k in (1..=n).rev() {
+            for s in (r..=max).rev() {
+                ways[k][s] += ways[k - 1][s - r];
+            }
+        }
+    }
+    let all: f64 = ways[n].iter().sum();
+    let tail: f64 = ways[n][observed..].iter().sum();
+    Some(tail / all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rank-sum p-value by listing every split (the definition), for checking the counting.
+    fn rank_sum_brute(a: &[f64], b: &[f64]) -> f64 {
+        let pooled: Vec<f64> = a.iter().chain(b).copied().collect();
+        let rank = |x: f64| {
+            let below = pooled.iter().filter(|&&y| y < x).count() as f64;
+            let equal = pooled.iter().filter(|&&y| y == x).count() as f64;
+            below + (equal + 1.0) / 2.0
+        };
+        let observed: f64 = a.iter().map(|&x| rank(x)).sum();
+        let (n, total) = (a.len(), pooled.len());
+        let (mut hit, mut all) = (0u64, 0u64);
+        for mask in 0u32..(1 << total) {
+            if mask.count_ones() as usize != n {
+                continue;
+            }
+            all += 1;
+            let s: f64 = (0..total)
+                .filter(|i| mask >> i & 1 == 1)
+                .map(|i| rank(pooled[i]))
+                .sum();
+            if s >= observed - 1e-9 {
+                hit += 1;
+            }
+        }
+        hit as f64 / all as f64
+    }
+
+    #[test]
+    fn the_rank_sum_test_matches_its_definition_and_the_published_extremes() {
+        // Full separation, 5 against 5: only 1 of C(10, 5) = 252 splits is as extreme.
+        let low = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let high = [6.0, 7.0, 8.0, 9.0, 10.0];
+        assert!((rank_sum_p(&high, &low).unwrap() - 1.0 / 252.0).abs() < 1e-12);
+        // One swap: 2 of 252.
+        let swapped = [5.0, 7.0, 8.0, 9.0, 10.0];
+        let rest = [1.0, 2.0, 3.0, 4.0, 6.0];
+        assert!((rank_sum_p(&swapped, &rest).unwrap() - 2.0 / 252.0).abs() < 1e-12);
+        // Full separation, 9 against 9: 1 of C(18, 9) = 48,620.
+        let lo: Vec<f64> = (0..9).map(f64::from).collect();
+        let hi: Vec<f64> = (9..18).map(f64::from).collect();
+        assert!((rank_sum_p(&hi, &lo).unwrap() - 1.0 / 48_620.0).abs() < 1e-15);
+        assert_eq!(rank_sum_p(&[], &lo), None);
+        // Random groups with many ties, against the definition.
+        let mut rng = crossdb_prims::rng::SplitMix64::new(11);
+        for _ in 0..200 {
+            let n = 1 + (rng.next_u64() % 7) as usize;
+            let m = 1 + (rng.next_u64() % 7) as usize;
+            let a: Vec<f64> = (0..n).map(|_| (rng.next_u64() % 5) as f64).collect();
+            let b: Vec<f64> = (0..m).map(|_| (rng.next_u64() % 5) as f64).collect();
+            let fast = rank_sum_p(&a, &b).unwrap();
+            let slow = rank_sum_brute(&a, &b);
+            assert!((fast - slow).abs() < 1e-12, "{a:?} {b:?}: {fast} != {slow}");
+        }
+    }
 
     /// Uniform in (0, 1), never 0.
     fn uniform(rng: &mut Xoshiro256StarStar) -> f64 {

@@ -435,6 +435,35 @@ impl Recorder {
     }
 }
 
+/// A benchmark the runner runs once, after the suites' rounds, and that makes its own results: a
+/// [`MacroBenchmark`], or a composite such as the paired fio gate (`crate::gate::PairedGate`). `warmup` and
+/// `duration`, when set, replace its own (`--quick`).
+pub trait MacroRun {
+    fn run_all(
+        &mut self,
+        suite: &str,
+        seed: u64,
+        plant: f64,
+        warmup: Option<Duration>,
+        duration: Option<Duration>,
+    ) -> io::Result<Vec<Measured>>;
+}
+
+impl MacroRun for MacroBenchmark {
+    fn run_all(
+        &mut self,
+        suite: &str,
+        seed: u64,
+        plant: f64,
+        warmup: Option<Duration>,
+        duration: Option<Duration>,
+    ) -> io::Result<Vec<Measured>> {
+        self.warmup = warmup.unwrap_or(self.warmup);
+        self.duration = duration.unwrap_or(self.duration);
+        self.run(suite, seed, plant)
+    }
+}
+
 /// Something a macro benchmark drives (module documentation).
 pub trait Driver {
     /// Prepares the system for `workload` (create files, load data). Not timed.
@@ -460,15 +489,17 @@ pub struct MacroBenchmark {
 }
 
 /// What every phase of one macro benchmark shares.
-struct Shape<'a> {
-    suite: &'a str,
-    elements: u64,
-    bytes: u64,
-    warmup: Duration,
-    planted: f64,
+/// What every result of a macro benchmark shares.
+pub(crate) struct Shape<'a> {
+    pub(crate) suite: &'a str,
+    pub(crate) elements: u64,
+    pub(crate) bytes: u64,
+    pub(crate) warmup: Duration,
+    pub(crate) planted: f64,
 }
 
-fn summarize(
+/// One result from `samples`, with the order-statistic intervals of the runner.
+pub(crate) fn summarize(
     s: &Shape<'_>,
     name: String,
     kind: Kind,

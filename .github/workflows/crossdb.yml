@@ -12,8 +12,9 @@
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
 #      DB 4 primitives demo (the dispatch table of each runner); and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
-#   6. installs fio (DB 3, JAM-730) and runs the random-read gate: CrossDB must reach 80% of fio's IOPS on the
-#      same runner; then runs the DB 3 runtime demo;
+#   6. installs fio (DB 3, JAM-730) and runs the DB 3 runtime demo. The random-read gate against fio (CrossDB at
+#      80% of fio's IOPS) moved to the nightly crossdb-bench.yml in DB 9 (JAM-736, decisions 19 and 32-33), where
+#      it runs as 9 judged pairs;
 #   7. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
 #      all three legs made byte-identical traces, equal to the committed golden files.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
@@ -223,13 +224,6 @@ jobs:
           if (-not $fio) { throw "fio.exe was not found after the install" }
           & $fio.FullName --version
           "FIO=$($fio.FullName)" >> $env:GITHUB_ENV
-
-      # The DB 3 done-when: CrossDB's 4 KiB random reads (one pinned core, 32 in flight, direct I/O) reach at least
-      # 80% of fio's IOPS for the same job, run back to back on this runner. The figures go to the run summary.
-      - name: Random-read gate against fio
-        run: >
-          cargo run -q --release -p crossdb-bench --locked --
-          gate --file "$RUNNER_TEMP/crossdb-randread.dat" --fio "$FIO" --summary "$GITHUB_STEP_SUMMARY"
 
       # The DB 3 visual demo, in this runner's log: probe, random reads against fio, replay, metrics.
       - name: Runtime demo
