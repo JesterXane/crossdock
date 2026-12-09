@@ -21,6 +21,8 @@ pub mod fio;
 pub mod format;
 pub mod gate;
 pub mod harness;
+pub mod mvcc;
+pub mod mvcc_limits;
 pub mod prims;
 pub mod randread;
 pub mod session;

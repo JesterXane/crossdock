@@ -15,6 +15,7 @@ name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-mvcc-spike",
  "crossdb-prims",
  "crossdb-rt",
  "crossdb-sys",
@@ -142,6 +143,13 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-mvcc"
 version = "0.1.0"
+
+[[package]]
+name = "crossdb-mvcc-spike"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+]
 
 [[package]]
 name = "crossdb-opt"

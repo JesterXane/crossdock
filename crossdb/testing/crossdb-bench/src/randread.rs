@@ -209,7 +209,8 @@ impl Driver for RandReadDriver {
             let options = OpenOptions::read().direct(true);
             let file = Rc::new(rt.open(&file, &options)?);
             let blocks = rt.file_len(&file)? / block as u64;
-            if let Keys::Uniform { n } | Keys::Zipfian { n, .. } = workload.keys
+            if let Keys::Uniform { n } | Keys::Zipfian { n, .. } | Keys::ScrambledZipfian { n } =
+                workload.keys
                 && n > blocks
             {
                 return Err(io::Error::new(

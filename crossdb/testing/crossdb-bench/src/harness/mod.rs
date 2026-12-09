@@ -8,6 +8,7 @@
 //! - [`results`]: a run as a result file; the format itself is the crate `crossdb-bench-format`.
 //! - [`runner`]: suites and benchmarks, warm-up, interleaved shuffled rounds, planted slowdowns.
 //! - [`stats`]: quantiles, exact order-statistic confidence intervals and the permutation test.
+//! - [`ycsb`]: YCSB's scrambled-Zipfian key chooser, copied under the Apache License 2.0.
 
 pub mod clock;
 pub mod compare;
@@ -16,3 +17,4 @@ pub mod machine;
 pub mod results;
 pub mod runner;
 pub mod stats;
+pub mod ycsb;

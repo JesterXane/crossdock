@@ -29,7 +29,9 @@
 //! quantiles. The count of all operations measured is kept too (`ops_per_round` of the result).
 //!
 //! **Key distributions** ([`Keys`]): uniform, or Zipfian by the method of Gray, Sundaresan, Englert, Baclawski and
-//! Weinberger, "Quickly Generating Billion-Record Synthetic Databases", SIGMOD 1994, §3 (the generator YCSB uses).
+//! Weinberger, "Quickly Generating Billion-Record Synthetic Databases", SIGMOD 1994, §3 (the generator YCSB uses),
+//! or YCSB's scrambled Zipfian, the key chooser of its core workloads with `requestdistribution=zipfian`
+//! ([`scrambled_zipfian`]).
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -55,7 +57,13 @@ pub enum Keys {
     Uniform { n: u64 },
     /// Key `k` in `0..n` with probability proportional to `1 / (k + 1)^theta`; `0 < theta < 1`.
     Zipfian { n: u64, theta: f64 },
+    /// YCSB's `ScrambledZipfianGenerator` over `0..n` with its default constant 0.99: a Zipfian draw over 10^10 + 1
+    /// items, hashed with YCSB's `fnvhash64` and reduced modulo `n`, so the popular keys are spread over the key
+    /// space. See [`scrambled_zipfian`].
+    ScrambledZipfian { n: u64 },
 }
+
+pub use crate::harness::ycsb as scrambled_zipfian;
 
 /// What a driver does: a mix of named operations, the keys they touch, and the seed of both choices.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +89,10 @@ enum KeySampler {
         theta: f64,
         alpha: f64,
         zetan: f64,
+        eta: f64,
+    },
+    Scrambled {
+        n: u64,
         eta: f64,
     },
 }
@@ -127,6 +139,16 @@ impl Workload {
                     eta,
                 }
             }
+            Keys::ScrambledZipfian { n } => {
+                assert!(
+                    n > 0 && n <= i64::MAX as u64,
+                    "a scrambled Zipfian needs 0 < n <= i64::MAX"
+                );
+                KeySampler::Scrambled {
+                    n,
+                    eta: scrambled_zipfian::eta(),
+                }
+            }
         };
         Sampler {
             rng: Xoshiro256StarStar::seed_from_u64(self.seed),
@@ -165,6 +187,12 @@ impl Sampler {
                 } else {
                     ((n as f64 * (eta * u - eta + 1.0).powf(alpha)) as u64).min(n - 1)
                 }
+            }
+            KeySampler::Scrambled { n, eta } => {
+                // Java's `nextDouble` is 53 random bits over 2^53; the bits come from the workload's seed instead of
+                // `ThreadLocalRandom`, so runs repeat.
+                let u = (self.rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+                scrambled_zipfian::key(u, eta, n)
             }
         }
     }
@@ -683,6 +711,59 @@ mod tests {
         let zeros = (0..n).filter(|_| s.key() == 0).count() as f64 / n as f64;
         let expect = 1.0 / zeta(1000, 0.99);
         assert!((zeros - expect).abs() < 0.01, "{zeros} vs {expect}");
+    }
+
+    /// FNV-1a, 64-bit, as specified by its authors (<http://www.isthe.com/chongo/tech/comp/fnv/index.html>).
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    #[test]
+    fn fnvhash64_is_fnv1a_over_the_octets_then_java_abs() {
+        // Reference vectors of the FNV-1a 64-bit hash, from the FNV test suite.
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+        let mut rng = Xoshiro256StarStar::seed_from_u64(7);
+        for v in [0i64, 1, 255, 256, -1, i64::MAX, i64::MIN, 10_000_000_000]
+            .into_iter()
+            .chain((0..1000).map(|_| rng.next_u64() as i64))
+        {
+            let h = fnv1a64(&v.to_le_bytes()) as i64;
+            assert_eq!(scrambled_zipfian::fnvhash64(v), h.wrapping_abs(), "{v}");
+        }
+    }
+
+    #[test]
+    fn the_scrambled_zipfian_spreads_ycsb_hot_keys() {
+        let n = 1_000_000u64;
+        let w = Workload {
+            keys: Keys::ScrambledZipfian { n },
+            ..workload()
+        };
+        let mut s = w.sampler();
+        let draws = 200_000;
+        let hot = scrambled_zipfian::fnvhash64(0) as u64 % n;
+        let mut hits = 0;
+        for _ in 0..draws {
+            let k = s.key();
+            assert!(k < n);
+            hits += u64::from(k == hot);
+        }
+        // The inner draw is 0 with probability 1 / ZETAN, about 0.0378, and nothing else maps to the same key often.
+        let freq = hits as f64 / draws as f64;
+        let expect = 1.0 / scrambled_zipfian::ZETAN;
+        assert!((freq - expect).abs() < 0.003, "{freq} vs {expect}");
+        // The hottest key isn't key 0: scrambling moves it.
+        assert_ne!(hot, 0);
+        // The same seed gives the same keys.
+        let (mut a, mut b) = (w.sampler(), w.sampler());
+        assert!((0..1000).all(|_| a.key() == b.key()));
     }
 
     #[test]

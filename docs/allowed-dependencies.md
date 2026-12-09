@@ -33,7 +33,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
   - TLC (the TLA+ model checker) and the Java runtime it needs
   - Miri
   - `fio`
-  - the YCSB tool
+  - the YCSB tool, and code copied from it into `crossdb-bench`'s benchmark harness: its scrambled-Zipfian key chooser (`fnvhash64` and three constants), at commit `ae02b31`, kept with YCSB's Apache-2.0 copyright notice and a copy of the licence (`crossdb/testing/crossdb-bench/src/harness/ycsb.rs`, `LICENSE-YCSB.txt`; user-approved 2026-12-09, JAM-954)
   - Apache Arrow and DuckDB, as reference readers (DuckDB also as a speed competitor)
   - SQLite's public-domain sqllogictest scripts
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`
