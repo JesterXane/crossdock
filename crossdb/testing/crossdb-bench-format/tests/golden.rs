@@ -1,7 +1,7 @@
 //! Golden files of `bench-result/1` and `bench-accepts/1` (rule 14; wiki: CrossDB-Bench-Result-Format): every later
 //! version of the parser must read them, and version 1's writer reproduces them byte for byte. crossdb-golden checks
 //! them too. To regenerate after an intentional change of the *examples* (never of v1's syntax), run
-//! `cargo test -p crossdb-bench --test golden -- --ignored write_golden_files`, delete the
+//! `cargo test -p crossdb-bench-format --test golden -- --ignored write_golden_files`, delete the
 //! changed files' lines from `DIGESTS`, run `cargo run -p crossdb-policy -- formats --write-digests`, and review the
 //! diff.
 #![cfg(not(miri))]
@@ -9,9 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crossdb_bench::harness::results::{
-    Accepts, RunFile, example_accepts, example_minimal_run, example_run,
-};
+use crossdb_bench_format::{Accepts, RunFile, example_accepts, example_minimal_run, example_run};
 
 fn dir(kind: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

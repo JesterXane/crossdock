@@ -19,8 +19,9 @@ crossdb/
                           crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; the rest are empty shells
-  testing/crossdb-*       7 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
-                          DB 3; the primitive benchmarks, DB 4; the header check, DB 10) and
+  testing/crossdb-*       8 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+                          DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
+                          harness, DB 9), crossdb-bench-format (the result files, DB 9) and
                           crossdb-golden (the golden-file harness, DB 10) are built, the rest are
                           empty shells
   formats.txt             the format registry (DB 10)

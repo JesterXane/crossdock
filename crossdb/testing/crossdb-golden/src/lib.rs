@@ -636,7 +636,7 @@ fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
 /// The golden check of every registered format version.
 /// Every bench-result file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
-    use crossdb_bench::harness::results::{RunFile, example_minimal_run, example_run};
+    use crossdb_bench_format::{RunFile, example_minimal_run, example_run};
     check_text_files(dir, |name, text| {
         let parsed = RunFile::parse(text).map_err(|e| (e.to_string(), e.line))?;
         let expected = match name {
@@ -653,7 +653,7 @@ fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
 
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
-    use crossdb_bench::harness::results::Accepts;
+    use crossdb_bench_format::Accepts;
     check_text_files(dir, |_, text| {
         Accepts::parse(text)
             .map(|a| a.write())

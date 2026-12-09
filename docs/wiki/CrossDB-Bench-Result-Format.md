@@ -2,9 +2,9 @@
 
 _Last updated: 2026-12-09, during JAM-736 (DB 9)._
 
-The benchmark harness (`crossdb-bench`, `crossdb/testing/crossdb-bench`) writes one **run file** per run, and keeps one **accepts ledger** per machine class. The nightly regression gate reads both from the `bench-results` branch ([CrossDB Architecture, "Benchmarking"](CrossDB-Architecture#benchmarking-db-9)). The crate is in the `test` layer and never ships.
+The benchmark harness (`crossdb-bench`, `crossdb/testing/crossdb-bench`) writes one **run file** per run, and keeps one **accepts ledger** per machine class. The nightly regression gate reads both from the `bench-results` branch ([CrossDB Architecture, "Benchmarking"](CrossDB-Architecture#benchmarking-db-9)). The format's records, parser and writer are their own crate, `crossdb-bench-format` (`crossdb/testing/crossdb-bench-format`, std only), so the harness and crossdb-fuzz's targets can both use it (proof decision 25). Both crates are in the `test` layer and never ship.
 
-Rule 14 still applies: this page was written before the code, each file kind is versioned, and golden files in `crossdb/testing/crossdb-bench/golden/` must be read by every later version. Rule 19 is applied too, by the user's decision (proof decision 23 of `docs/proof/JAM-736.md`): the parser rejects bad input with the line, field and reason, never panics, and has a fuzz target. The format was approved by the user on 2026-12-09 (proof decision 13).
+Rule 14 still applies: this page was written before the code, each file kind is versioned, and golden files in `crossdb/testing/crossdb-bench-format/golden/` must be read by every later version. Rule 19 is applied too, by the user's decision (proof decision 23 of `docs/proof/JAM-736.md`): the parser rejects bad input with the line, field and reason, never panics, and has a fuzz target. The format was approved by the user on 2026-12-09 (proof decision 13).
 
 | Format | Version | File | Header line |
 | -- | -- | -- | -- |
@@ -161,4 +161,4 @@ After the header, zero or more `accept` records, appended in the order they were
 
 ## Versions
 
-A new key, record type or value form is a new version, specified here first, with its own golden directory. Version 1's golden files are in `crossdb/testing/crossdb-bench/golden/bench-result/v1/` and `golden/bench-accepts/v1/`.
+A new key, record type or value form is a new version, specified here first, with its own golden directory. Version 1's golden files are in `crossdb/testing/crossdb-bench-format/golden/bench-result/v1/` and `golden/bench-accepts/v1/`.

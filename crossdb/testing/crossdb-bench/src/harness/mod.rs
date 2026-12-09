@@ -3,7 +3,7 @@
 //!
 //! - [`clock`]: `Instant` and the CPU's counter, measured, with the faster usable one chosen.
 //! - [`machine`]: the hardware fingerprint, the machine class, and the machine's state around a run.
-//! - [`results`]: the result files (`bench-result/1`, `bench-accepts/1`): writer and strict parser.
+//! - [`results`]: a run as a result file; the format itself is the crate `crossdb-bench-format`.
 //! - [`runner`]: suites and benchmarks, warm-up, interleaved shuffled rounds, planted slowdowns.
 //! - [`stats`]: quantiles, exact order-statistic confidence intervals and the permutation test.
 

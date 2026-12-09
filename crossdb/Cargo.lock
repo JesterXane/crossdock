@@ -14,10 +14,15 @@ version = "0.1.0"
 name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
+ "crossdb-bench-format",
  "crossdb-prims",
  "crossdb-rt",
  "crossdb-sys",
 ]
+
+[[package]]
+name = "crossdb-bench-format"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-buffer"
@@ -96,7 +101,7 @@ dependencies = [
 name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
- "crossdb-bench",
+ "crossdb-bench-format",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",
