@@ -76,7 +76,8 @@ jobs:
     # Benchmarks run on the schedule and by hand only; a push runs the demo job alone.
     if: github.event_name != 'push'
     runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 120
+    # 240 minutes (JAM-954, user decision E, 2026-12-09): the MVCC spike's rival installs and per-run reloads.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -227,6 +228,77 @@ jobs:
             echo "CROSSDB_PG_SOCKET_DIR=$sock"
             echo "CROSSDB_PG_PORT=5439"
           } >> "$GITHUB_ENV"
+
+      # SQL Server 2025 Enterprise Developer (17.0.1000.7), on the Windows leg only (JAM-954, user decisions B and C,
+      # 2026-12-09): SQL Server 2025 on Linux supports only Ubuntu 22.04/24.04 and RHEL 9/10 on x86-64, so the Linux
+      # legs refuse both SQL Server cells. The media comes from Microsoft's SSEI bootstrapper (pinned by SHA-256) and
+      # is kept in the Actions cache, keyed by the media's recorded SHA-256s; cached or downloaded, the media is
+      # checked against them, so a changed media file fails the night.
+      - name: Restore the SQL Server media (Windows)
+        if: runner.os == 'Windows'
+        id: sqlmedia
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sqlserver-media
+          key: sqlserver-2025-entdev-093a9ee300ac0793da6b986fe5d524c4cfcdba293811bf43433df774b46cdac8-1838284215d4c48530519de7c8cc5edf44bbddbeb98c65c2b5bd82403fba4345
+
+      - name: Install and start SQL Server (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SSEI_URL: https://download.microsoft.com/download/4ba126fc-a6a0-4810-80e9-c0182d3e1f62/SQL2025-SSEI-EntDev.exe
+          SSEI_SHA256: 20dc88a334b8e9344042f3b8780b803bd3ae40c5e38b7da0a13384b8ea5c1ccd
+          BOX_SHA256: 093a9ee300ac0793da6b986fe5d524c4cfcdba293811bf43433df774b46cdac8
+          EXTRACTOR_SHA256: 1838284215d4c48530519de7c8cc5edf44bbddbeb98c65c2b5bd82403fba4345
+          CACHE_HIT: ${{ steps.sqlmedia.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $media = Join-Path $env:RUNNER_TEMP 'sqlserver-media'
+          $box = Join-Path $media 'SQLServer2025-ENTDEV-x64-ENU.box'
+          $exe = Join-Path $media 'SQLServer2025-ENTDEV-x64-ENU.exe'
+          if ($env:CACHE_HIT -ne 'true') {
+            $ssei = Join-Path $env:RUNNER_TEMP 'SQL2025-SSEI-EntDev.exe'
+            Invoke-WebRequest -Uri $env:SSEI_URL -OutFile $ssei
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $ssei).Hash.ToLowerInvariant()
+            if ($hash -ne $env:SSEI_SHA256) { throw "the SSEI bootstrapper's SHA-256 is $hash, expected $env:SSEI_SHA256" }
+            New-Item -ItemType Directory -Force $media | Out-Null
+            $p = Start-Process -FilePath $ssei -ArgumentList @('/ACTION=Download', "/MEDIAPATH=`"$media`"", '/MEDIATYPE=CAB', '/QUIET') -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw "the SSEI download exited with $($p.ExitCode)" }
+          }
+          foreach ($f in @(@($box, $env:BOX_SHA256), @($exe, $env:EXTRACTOR_SHA256))) {
+            if (-not (Test-Path $f[0])) { throw "$($f[0]) is missing from the SQL Server media" }
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $f[0]).Hash.ToLowerInvariant()
+            if ($hash -ne $f[1]) { throw "$($f[0])'s SHA-256 is $hash, expected $($f[1])" }
+          }
+          $setupDir = Join-Path $env:RUNNER_TEMP 'sqlserver-setup'
+          $p = Start-Process -FilePath $exe -ArgumentList @('/q', "/x:`"$setupDir`"") -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "extracting the SQL Server media exited with $($p.ExitCode)" }
+          # A random sa password per run, masked in the log and kept in a file only this job reads.
+          $sets = 'ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '-_.+='
+          $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+          $chars = foreach ($i in 0..23) { $set = $sets[$i % 4]; $b = New-Object byte[] 4; $rng.GetBytes($b); $set[[BitConverter]::ToUInt32($b, 0) % $set.Length] }
+          $password = -join $chars
+          "::add-mask::$password"
+          $pwFile = Join-Path $env:RUNNER_TEMP 'sa-password.txt'
+          Set-Content -Path $pwFile -Value $password -NoNewline
+          $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+          # The same unattended parameters as the desktop's install script (Microsoft Learn, "Install and configure
+          # SQL Server on Windows from the command prompt"): the Database Engine, the default instance, SQL
+          # authentication, TCP on, instant file initialization, no update check.
+          $setupArgs = @(
+            '/Q', '/ACTION=Install', '/FEATURES=SQLEngine', '/INSTANCENAME=MSSQLSERVER',
+            "/SQLSYSADMINACCOUNTS=`"$me`"", '/SECURITYMODE=SQL', "/SAPWD=`"$password`"",
+            '/TCPENABLED=1', '/SQLSVCINSTANTFILEINIT=True', '/UpdateEnabled=False',
+            '/IACCEPTSQLSERVERLICENSETERMS', '/SUPPRESSPRIVACYSTATEMENTNOTICE'
+          )
+          $p = Start-Process -FilePath (Join-Path $setupDir 'setup.exe') -ArgumentList $setupArgs -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) {
+            Get-ChildItem 'C:\Program Files\Microsoft SQL Server\170\Setup Bootstrap\Log' -Recurse -Filter Summary*.txt -ErrorAction SilentlyContinue | Select-Object -First 1 | Get-Content -Tail 40
+            throw "SQL Server setup exited with $($p.ExitCode)"
+          }
+          Restart-Service -Name MSSQLSERVER
+          "CROSSDB_MSSQL_ADDR=127.0.0.1:1433" >> $env:GITHUB_ENV
+          "CROSSDB_MSSQL_SA_PASSWORD_FILE=$pwFile" >> $env:GITHUB_ENV
 
       # The baseline: the bench-results branch, read-only. Before its first stored run it does not exist, and every
       # benchmark is judged no-baseline.

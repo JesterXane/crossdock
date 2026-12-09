@@ -103,6 +103,16 @@ pub struct Rival {
     reader: Option<usize>,
     /// Keeps an in-process database open for the sessions.
     _db: Option<duckdb::Database>,
+    /// SQL Server: the process affinity was set for this run and is reset to `AUTO` when the run ends.
+    reset_affinity: bool,
+}
+
+impl Drop for Rival {
+    fn drop(&mut self) {
+        if self.reset_affinity {
+            reset_mssql_affinity();
+        }
+    }
 }
 
 impl Rival {
@@ -118,8 +128,17 @@ impl Rival {
         let n = writers + 1;
         let (sessions, db): (Vec<Box<dyn Session>>, _) = match design {
             Design::Postgres => (postgres(&schema, n, &cpus)?, None),
-            Design::SqlServerDisk => (sqlserver(&schema, n, &cpus, false)?, None),
-            Design::SqlServerInMemory => (sqlserver(&schema, n, &cpus, true)?, None),
+            Design::SqlServerDisk | Design::SqlServerInMemory => {
+                let in_memory = design == Design::SqlServerInMemory;
+                match sqlserver(&schema, n, &cpus, in_memory) {
+                    Ok(s) => (s, None),
+                    Err(e) => {
+                        // The affinity may already be set; don't leave it behind.
+                        reset_mssql_affinity();
+                        return Err(e);
+                    }
+                }
+            }
             Design::DuckDb => {
                 let (s, db) = duck(&schema, n)?;
                 (s, Some(db))
@@ -136,6 +155,7 @@ impl Rival {
             sessions: sessions.into_iter().map(Mutex::new).collect(),
             reader: Some(writers),
             _db: db,
+            reset_affinity: matches!(design, Design::SqlServerDisk | Design::SqlServerInMemory),
         })
     }
 
@@ -366,6 +386,18 @@ impl Session for PgSession {
 // ---------------------------------------------------------------------------------------------------------------
 // SQL Server
 
+/// Resets SQL Server's process affinity to `AUTO` (user decision 2026-12-09: the server is not left pinned after
+/// the suite's SQL Server cells). A failure is reported, not raised, because it runs on cleanup paths.
+fn reset_mssql_affinity() {
+    let reset = mssql_connect("master").and_then(|mut c| {
+        c.batch("ALTER SERVER CONFIGURATION SET PROCESS AFFINITY CPU = AUTO")?;
+        Ok(())
+    });
+    if let Err(e) = reset {
+        eprintln!("sql server: resetting the process affinity to AUTO failed: {e}");
+    }
+}
+
 fn mssql_connect(database: &str) -> io::Result<tds::Tds> {
     let addr = std::env::var("CROSSDB_MSSQL_ADDR").unwrap_or_else(|_| "127.0.0.1:1433".to_string());
     let file = std::env::var("CROSSDB_MSSQL_SA_PASSWORD_FILE").map_err(|_| {
@@ -403,7 +435,7 @@ fn sqlserver(
          ALTER DATABASE {MSSQL_DB} SET MEMORY_OPTIMIZED_ELEVATE_TO_SNAPSHOT = ON"
     ))?;
     // Q9: the whole SQL Server process on the P-cores' logical CPUs. The setting persists in the server's
-    // configuration.
+    // configuration, so `Rival`'s drop resets it to AUTO when the run ends.
     let list: Vec<String> = cpus.iter().map(usize::to_string).collect();
     admin.batch(&format!(
         "ALTER SERVER CONFIGURATION SET PROCESS AFFINITY CPU = {}",
@@ -725,6 +757,14 @@ mod tests {
             "field0 bytea NOT NULL, field1 bytea NOT NULL"
         );
         assert_eq!(field_list(&s), "field0, field1");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn sql_server_is_refused_off_windows() {
+        for d in [Design::SqlServerDisk, Design::SqlServerInMemory] {
+            assert!(available(d).unwrap_err().contains("Windows only"));
+        }
     }
 
     #[test]
