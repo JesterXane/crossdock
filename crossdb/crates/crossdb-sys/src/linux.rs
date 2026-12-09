@@ -152,7 +152,7 @@ unsafe extern "C" {
 
 // SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
 // `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `fcntl`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
-// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
+// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`, and `statvfs`, `man 3 statvfs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
 // `size_t` is `usize`, `ssize_t` is `isize`, `socklen_t` is 32-bit, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
 // every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
 // Neither exports `clone3`, `pidfd_send_signal`, `seccomp`, `rt_sigprocmask` or `rt_sigtimedwait` wrappers that
@@ -197,7 +197,14 @@ unsafe extern "C" {
     pub fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
     pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
     pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+    pub fn statvfs(path: *const c_char, buf: *mut StatvfsBuf) -> c_int;
 }
+
+/// Room for `struct statvfs` (112 bytes in glibc and musl on LP64). Only `f_flag` is read: an `unsigned long` at byte
+/// 72, after eight 8-byte counts and the 8-byte `f_fsid` in both libraries' headers (`bits/statvfs.h`, musl
+/// `include/sys/statvfs.h`, where the `f_fsid` padding is zero bits wide on 64-bit targets).
+#[repr(C, align(8))]
+pub struct StatvfsBuf(pub [u8; 128]);
 
 /// Room for `siginfo_t` (128 bytes on every Linux architecture, `asm-generic/siginfo.h` `SI_MAX_SIZE`). On LP64 the
 /// SIGCHLD fields start at byte 16: `si_pid` (16), `si_uid` (20), `si_status` (24); `si_code` is at byte 8.

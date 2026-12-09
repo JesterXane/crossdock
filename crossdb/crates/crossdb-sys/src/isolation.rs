@@ -11,7 +11,7 @@
 //! and `execve` it makes only async-signal-safe calls (`dup2`, `execve`, `_exit`) on memory prepared before the
 //! clone (`man 7 signal-safety`). Everything else here runs in a single-threaded init stage or in the runner itself.
 
-use crate::linux::{self as sys, SigInfo};
+use crate::linux::{self as sys, SigInfo, StatvfsBuf};
 use std::ffi::{CString, c_char, c_int, c_long, c_ulong};
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -318,6 +318,33 @@ pub fn mount(
         )
     })
     .map(drop)
+}
+
+/// The mount flags of the file system holding `path` (`statvfs` `f_flag`; the `ST_*` bits equal the `MS_*` bits
+/// they report, `man 3 statvfs`).
+pub fn mount_flags(path: &Path) -> io::Result<u64> {
+    let p = c_path(path)?;
+    let mut buf = StatvfsBuf([0; 128]);
+    // SAFETY: `p` is a NUL-terminated path and `buf` is larger than either library's `struct statvfs`.
+    check(unsafe { sys::statvfs(p.as_ptr(), &mut buf) })?;
+    Ok(u64::from_ne_bytes(buf.0[72..80].try_into().unwrap()))
+}
+
+/// Flags a remount inside a user namespace must keep when the source mount has them, because the kernel locks them
+/// (`man 7 mount_namespaces`, "Restrictions on mount namespaces"): nosuid, nodev, noexec and the atime flags.
+const LOCKED: u64 = MS_NOSUID | MS_NODEV | MS_NOEXEC | (1 << 10) | (1 << 11) | (1 << 21);
+
+/// Remounts the bind mount at `target` read-only, keeping its locked flags and adding `extra` (for example
+/// `MS_NOSUID | MS_NODEV`).
+pub fn remount_read_only(target: &Path, extra: u64) -> io::Result<()> {
+    let keep = mount_flags(target)? & LOCKED;
+    mount(
+        None,
+        target,
+        None,
+        MS_REMOUNT | MS_BIND | MS_RDONLY | keep | extra,
+        None,
+    )
 }
 
 /// `umount2(2)`.
@@ -805,5 +832,17 @@ mod tests {
             kind == 16 || kind == 3,
             "RTM_NEWLINK or NLMSG_DONE, got {kind}"
         );
+    }
+
+    #[test]
+    fn mount_flags_read_the_nosuid_nodev_noexec_bits_of_proc() {
+        // /proc is mounted nosuid, nodev and noexec on every Linux distribution and in WSL.
+        let f = mount_flags(Path::new("/proc")).unwrap();
+        assert_eq!(
+            f & (MS_NOSUID | MS_NODEV | MS_NOEXEC),
+            MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            "{f:#x}"
+        );
+        assert!(mount_flags(Path::new("/nonexistent/x")).is_err());
     }
 }
