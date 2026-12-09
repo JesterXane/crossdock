@@ -1,0 +1,16 @@
+ddl-01.cqc len=4332 xxh64=abc2e48615813274
+dialect-01.cqc len=1209 xxh64=69b9c05177f26e25
+dml-01.cqc len=2942 xxh64=bb4d8602d0e5de22
+document-01.cqc len=6791 xxh64=a7f70646e387e3fe
+error-01.cqc len=2004 xxh64=5568326fd68b926f
+expr-01.cqc len=5196 xxh64=f856d7bd1267309e
+fixture-01.cqc len=1831 xxh64=3d0cdcd47df4e59e
+gql-01.cqc len=3720 xxh64=f523e77810cf60c2
+hierarchy-01.cqc len=1492 xxh64=c4ff8c0830128032
+lexical-01.cqc len=4153 xxh64=84643bd950053290
+match-01.cqc len=2934 xxh64=c9a36dfc2198d419
+pgq-01.cqc len=1308 xxh64=fd061e8080e1704a
+pipe-01.cqc len=8351 xxh64=b9e7d2352b39166d
+query-01.cqc len=6815 xxh64=f8f50630750c8565
+result-01.cqc len=1794 xxh64=cba36132a5ae31b4
+txn-01.cqc len=1559 xxh64=7eb25d464eef7334

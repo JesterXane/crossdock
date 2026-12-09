@@ -178,4 +178,5 @@ The reader handles hostile input: it never panics, it uses memory bounded by its
 
 | Version | Since | Change |
 | -- | -- | -- |
+| 1 | DB 167 (JAM-894) | First version. |
 | 1 | DB 167 (JAM-894) | First version |

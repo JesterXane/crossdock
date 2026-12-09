@@ -4,6 +4,9 @@ docs/proof/media/** filter=lfs diff=lfs merge=lfs -text
 
 # CrossDB golden files (rule 14) are exact bytes: never convert line endings, never diff as text.
 crossdb/**/golden/** binary
+# The CrossQL corpus files (crossql-corpus/1, DB 167) are text: GitHub diffs them as text. Line endings are still
+# never converted (`binary` already unset `text`).
+crossdb/testing/crossdb-crossql-corpus/golden/** diff
 
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
