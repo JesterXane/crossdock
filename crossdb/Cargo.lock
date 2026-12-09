@@ -106,6 +106,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-fuzz-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-logic",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-gates-demo"
 version = "0.1.0"
 dependencies = [

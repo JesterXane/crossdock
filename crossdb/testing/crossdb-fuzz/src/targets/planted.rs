@@ -99,10 +99,21 @@ fn fields(data: &[u8]) -> Vec<Field> {
     while at + 3 <= end {
         let len = u16::from_le_bytes([data[at + 1], data[at + 2]]) as usize;
         f.push(field(at, at + 1, FieldKind::Int(Endian::Little)));
-        f.push(field(at + 1, at + 3, FieldKind::Len(Endian::Little)));
         let v_end = (at + 3 + len).min(end);
         if v_end > at + 3 {
+            // The length measures the value, the next field.
+            let of = f.len() + 1;
+            f.push(field(
+                at + 1,
+                at + 3,
+                FieldKind::LenOf {
+                    endian: Endian::Little,
+                    of,
+                },
+            ));
             f.push(field(at + 3, v_end, FieldKind::Bytes));
+        } else {
+            f.push(field(at + 1, at + 3, FieldKind::Len(Endian::Little)));
         }
         at = at + 3 + len;
     }
@@ -156,6 +167,23 @@ mod tests {
         let shrunk = crossdb_fuzz::supervise::shrink_repairing(&TARGET, &input, 20_000, fails);
         assert!(fails(&shrunk));
         // Header 7, three 3-byte record heads, a 4-byte value, a 4-byte checksum.
+        assert_eq!(shrunk.len(), 7 + 9 + 4 + 4, "{shrunk:02x?}");
+    }
+
+    /// The crash's own records carry long values: shrinking them needs the record length lowered in the same step as
+    /// the value bytes are deleted, which the layout's `LenOf` link allows (approved 2026-12-09).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri: thousands of shrink attempts; the shrinker itself is checked under Miri in the library"
+    )]
+    fn long_values_inside_the_crash_records_shrink_away() {
+        let (a, b, c) = (vec![0u8; 200], vec![0u8; 120], vec![7u8; 60]);
+        let input = encode(&[(0x10, &a), (0x20, &b), (0x30, &c)]);
+        let fails = |d: &[u8]| crossdb_fuzz::prop::quietly(|| run(d)).is_err();
+        assert!(fails(&input));
+        let shrunk = crossdb_fuzz::supervise::shrink_repairing(&TARGET, &input, 20_000, fails);
+        assert!(fails(&shrunk));
         assert_eq!(shrunk.len(), 7 + 9 + 4 + 4, "{shrunk:02x?}");
     }
 

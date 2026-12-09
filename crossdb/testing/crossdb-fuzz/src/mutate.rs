@@ -43,6 +43,10 @@ pub enum FieldKind {
     Int(Endian),
     /// A length or count: mutated toward boundaries around the input's real size.
     Len(Endian),
+    /// The byte length of another field of the same input, `of` being that field's index in the layout's field list
+    /// (approved 2026-12-09). Mutated like `Len`, and also around the measured field's real length. The shrinker
+    /// deletes bytes from the measured field and lowers this length in the same step.
+    LenOf { endian: Endian, of: usize },
     /// Opaque bytes.
     Bytes,
     /// A checksum the fix-up recomputes. Mutating it directly tests the rejection path.
@@ -124,7 +128,8 @@ impl Mutator {
         data.truncate(self.max_len);
     }
 
-    fn put_int(data: &mut [u8], at: usize, width: usize, value: u64, endian: Endian) {
+    /// Writes `value` as a `width`-byte integer at `at`.
+    pub fn put_int(data: &mut [u8], at: usize, width: usize, value: u64, endian: Endian) {
         let le = value.to_le_bytes();
         for k in 0..width {
             data[at + k] = match endian {
@@ -134,7 +139,8 @@ impl Mutator {
         }
     }
 
-    fn get_int(data: &[u8], at: usize, width: usize, endian: Endian) -> u64 {
+    /// Reads the `width`-byte integer at `at`.
+    pub fn get_int(data: &[u8], at: usize, width: usize, endian: Endian) -> u64 {
         let mut v = 0u64;
         for k in 0..width {
             let b = match endian {
@@ -306,9 +312,11 @@ impl Mutator {
 
     /// One edit aimed at a field of the layout.
     fn field_edit(&mut self, data: &mut Vec<u8>, layout: &Layout) {
-        let fields = (layout.fields)(data);
-        let fields: Vec<Field> = fields
-            .into_iter()
+        // `all` keeps the layout's own numbering, which `LenOf { of }` refers to.
+        let all = (layout.fields)(data);
+        let fields: Vec<Field> = all
+            .iter()
+            .copied()
             .filter(|f| f.start < f.end && f.end <= data.len())
             .collect();
         if fields.is_empty() {
@@ -324,17 +332,26 @@ impl Mutator {
                     data[i] ^= 1 << self.below(8);
                 }
             }
-            FieldKind::Int(endian) | FieldKind::Len(endian) if width <= 8 => {
+            FieldKind::Int(endian) | FieldKind::Len(endian) | FieldKind::LenOf { endian, .. }
+                if width <= 8 =>
+            {
                 let current = Self::get_int(data, f.start, width, endian);
                 let v = match self.below(4) {
                     0 => self.interesting(width),
                     1 => current.wrapping_add(1 + self.below(16) as u64),
                     2 => current.wrapping_sub(1 + self.below(16) as u64),
                     _ => {
-                        if matches!(f.kind, FieldKind::Len(_)) {
-                            // Around the real sizes: what remains after the field, and the whole input.
+                        if !matches!(f.kind, FieldKind::Int(_)) {
+                            // Around the real sizes: what remains after the field, the whole input, and for `LenOf`
+                            // the measured field's own length.
                             let rest = (data.len() - f.end) as u64;
-                            let around = [rest, data.len() as u64, 0];
+                            let measured = match f.kind {
+                                FieldKind::LenOf { of, .. } => {
+                                    all.get(of).map_or(0, |m| (m.end - m.start) as u64)
+                                }
+                                _ => 0,
+                            };
+                            let around = [rest, data.len() as u64, measured];
                             let base = around[self.below(3)];
                             base.wrapping_add(self.below(3) as u64).wrapping_sub(1)
                         } else {

@@ -513,7 +513,9 @@ pub fn supervise(
 
 /// Shrinks an input on which `fails` returns true. When the target has a layout, every candidate is repaired with the
 /// layout's fix-up (its checksums recomputed) before it runs, so deleting or lowering bytes does not merely break a
-/// checksum; the result is returned repaired.
+/// checksum. A layout's `LenOf` fields also get their own pass ([`shrink_lengths`]): bytes deleted from the measured
+/// field with the length lowered in the same candidate. The passes alternate until neither helps or `budget` calls are
+/// spent; the result is returned repaired.
 pub fn shrink_repairing(
     target: &Target,
     input: &[u8],
@@ -527,13 +529,89 @@ pub fn shrink_repairing(
         }
         c
     };
-    let shrunk = shrink_bytes(input, budget, |d| fails(&repair(d))).buf;
-    let repaired = repair(&shrunk);
+    let mut best = input.to_vec();
+    let mut runs = 0u64;
+    while runs < budget {
+        let before = best.clone();
+        let s = shrink_bytes(&best, budget - runs, |d| fails(&repair(d)));
+        runs += s.runs;
+        best = s.buf;
+        if let Some(layout) = target.layout {
+            best = shrink_lengths(&layout, &best, budget, &mut runs, |d| fails(&repair(d)));
+        }
+        if best == before {
+            break;
+        }
+    }
+    let repaired = repair(&best);
     if fails(&repaired) {
         repaired
     } else {
         input.to_vec()
     }
+}
+
+/// The `LenOf` pass: for each length field that measures another field, deletes the last `k` bytes of the measured
+/// field and lowers the length by `k` in the same candidate, for `k` from the whole field down by halves. Counts its
+/// calls in `runs`, up to `budget`.
+pub fn shrink_lengths(
+    layout: &crate::mutate::Layout,
+    input: &[u8],
+    budget: u64,
+    runs: &mut u64,
+    mut fails: impl FnMut(&[u8]) -> bool,
+) -> Vec<u8> {
+    use crate::mutate::{FieldKind, Mutator};
+    let mut best = input.to_vec();
+    // The n-th `LenOf` field of the current best; fields are found again after every accepted step.
+    let mut n = 0;
+    while *runs < budget {
+        let fields = (layout.fields)(&best);
+        let Some((len, endian, measured)) = fields
+            .iter()
+            .filter_map(|f| match f.kind {
+                FieldKind::LenOf { endian, of } => fields.get(of).map(|m| (*f, endian, *m)),
+                _ => None,
+            })
+            .nth(n)
+        else {
+            break;
+        };
+        let width = len.end - len.start;
+        let valid = |f: &crate::mutate::Field| f.start <= f.end && f.end <= best.len();
+        if width == 0 || width > 8 || !valid(&len) || !valid(&measured) {
+            n += 1;
+            continue;
+        }
+        let current = Mutator::get_int(&best, len.start, width, endian);
+        let mut k =
+            (measured.end - measured.start).min(usize::try_from(current).unwrap_or(usize::MAX));
+        let mut improved = false;
+        while k > 0 && *runs < budget {
+            let cut = measured.end - k..measured.end;
+            let mut c = Vec::with_capacity(best.len() - k);
+            c.extend_from_slice(&best[..cut.start]);
+            c.extend_from_slice(&best[cut.end..]);
+            // A length field after the deleted bytes has moved back by `k`.
+            let at = if len.start >= cut.end {
+                len.start - k
+            } else {
+                len.start
+            };
+            Mutator::put_int(&mut c, at, width, current - k as u64, endian);
+            *runs += 1;
+            if fails(&c) {
+                best = c;
+                improved = true;
+                break;
+            }
+            k /= 2;
+        }
+        if !improved {
+            n += 1;
+        }
+    }
+    best
 }
 
 /// How long the panic shrinker may run before the parent keeps its best result so far.
@@ -723,5 +801,51 @@ mod tests {
             read_crash_kind(None, STATE_RUNNING, false),
             Some(FuzzCrashKind::Abort)
         );
+    }
+
+    /// A length placed after the field it measures: the pass deletes from the value, moves the length back with it,
+    /// and lowers it.
+    #[test]
+    fn a_length_after_its_value_is_shrunk_with_it() {
+        use crate::mutate::{Endian, Field, FieldKind, Layout};
+        // Format: value bytes, then a 1-byte length of the value.
+        fn fields(d: &[u8]) -> Vec<Field> {
+            if d.is_empty() {
+                return Vec::new();
+            }
+            let n = d.len() - 1;
+            vec![
+                Field {
+                    start: 0,
+                    end: n,
+                    kind: FieldKind::Bytes,
+                },
+                Field {
+                    start: n,
+                    end: d.len(),
+                    kind: FieldKind::LenOf {
+                        endian: Endian::Little,
+                        of: 0,
+                    },
+                },
+            ]
+        }
+        let layout = Layout {
+            fields,
+            fix: |_| {},
+        };
+        let mut input = vec![0u8; 40];
+        input[3] = 0xAA;
+        input.push(40);
+        // Fails while the length is right and the value still starts with 3 zeros and 0xAA.
+        let fails = |d: &[u8]| {
+            let n = d.len() - 1;
+            usize::from(d[n]) == n && n >= 4 && d[..4] == [0, 0, 0, 0xAA]
+        };
+        assert!(fails(&input));
+        let mut runs = 0;
+        let out = shrink_lengths(&layout, &input, 1_000, &mut runs, fails);
+        assert_eq!(out, vec![0, 0, 0, 0xAA, 4]);
+        assert!(runs <= 1_000);
     }
 }
