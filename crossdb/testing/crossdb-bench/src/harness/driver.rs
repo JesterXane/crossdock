@@ -6,6 +6,12 @@
 //! scheduled start of each operation, starts it no earlier than that, and calls [`Recorder::done`] when it
 //! completes. The harness owns the schedule, the windows, the sample and the statistics.
 //!
+//! **Warm-up (decision 31).** Each phase warms up for at least the plan's warm-up, then until the completions
+//! of the last 5 windows of 100 ms agree within 5%, or until [`warmup_cap`]; hitting the cap marks the result not
+//! steady. The measured period starts there. A disk still writing back a data file that setup just created is
+//! the case this exists for (measured on the dev desktop: 12.6k random reads/s right after creating the 1 GiB
+//! file, 146k and 149k on the next runs).
+//!
 //! **Closed loop** ([`Plan::Closed`]): `in_flight` operations at a time, each starting when the previous one ends,
 //! for peak throughput. The result is a throughput benchmark whose samples are the nanoseconds per operation of
 //! each 100 ms window of the measured period.
@@ -26,7 +32,7 @@
 //! Weinberger, "Quickly Generating Billion-Record Synthetic Databases", SIGMOD 1994, §3 (the generator YCSB uses).
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -203,12 +209,30 @@ impl Plan {
     }
 }
 
+/// Warm-up (decision 31): after at least the plan's warm-up, the measured period starts once the last
+/// [`STEADY_WINDOWS`] windows' completion counts agree within [`STEADY_TOLERANCE`] of their median, or at the cap,
+/// [`warmup_cap`], when they never do (the result is then marked not steady).
+pub const STEADY_WINDOWS: usize = 5;
+pub const STEADY_TOLERANCE: f64 = 0.05;
+
+/// The warm-up cap for a minimum warm-up `min`: 12 times it, at least 1 s and at most 60 s (60 s for the 5 s
+/// warm-up of the random-read suite).
+pub fn warmup_cap(min: Duration) -> Duration {
+    (min * 12).clamp(Duration::from_secs(1), Duration::from_secs(60))
+}
+
+const UNDECIDED: u64 = u64::MAX;
+
 /// Records one phase of a driver's run (module documentation). Shared through an `Arc`, so a driver may record
 /// from its runtime's thread or from several threads.
 pub struct Recorder {
     start: Instant,
-    measure_from: Instant,
-    stop_at: Instant,
+    min_warmup: Duration,
+    cap: Duration,
+    duration: Duration,
+    /// Nanoseconds from `start` to the measured period's start, or [`UNDECIDED`] during the warm-up.
+    measure_from_ns: AtomicU64,
+    steady: AtomicBool,
     /// Open loop: nanoseconds between scheduled starts.
     interval_ns: Option<f64>,
     issued: AtomicU64,
@@ -223,14 +247,16 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// A recorder of `plan` starting now.
+    /// A recorder of `plan` starting now. A zero warm-up measures from the start.
     pub fn new(plan: &Plan, seed: u64, plant: f64) -> Recorder {
-        let start = Instant::now();
-        let measure_from = start + plan.warmup();
+        let zero = plan.warmup().is_zero();
         Recorder {
-            start,
-            measure_from,
-            stop_at: measure_from + plan.duration(),
+            start: Instant::now(),
+            min_warmup: plan.warmup(),
+            cap: warmup_cap(plan.warmup()),
+            duration: plan.duration(),
+            measure_from_ns: AtomicU64::new(if zero { 0 } else { UNDECIDED }),
+            steady: AtomicBool::new(zero),
             interval_ns: match *plan {
                 Plan::Open { rate, .. } => Some(1e9 / rate),
                 Plan::Closed { .. } => None,
@@ -247,21 +273,54 @@ impl Recorder {
         }
     }
 
+    fn ns(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.start).as_nanos() as u64
+    }
+
+    /// The measured period's start and end, in nanoseconds from `start`, once decided.
+    fn period(&self) -> Option<(u64, u64)> {
+        let from = self.measure_from_ns.load(Ordering::Acquire);
+        (from != UNDECIDED).then(|| (from, from + self.duration.as_nanos() as u64))
+    }
+
+    /// Ends the warm-up at `now_ns` (only the first call counts).
+    fn decide(&self, now_ns: u64, steady: bool) {
+        if self
+            .measure_from_ns
+            .compare_exchange(UNDECIDED, now_ns, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.steady.store(steady, Ordering::Release);
+        }
+    }
+
+    /// Whether the run is over at `now_ns`; ends a warm-up that reached its cap.
+    fn over(&self, now_ns: u64) -> bool {
+        if self.period().is_none() && now_ns >= self.cap.as_nanos() as u64 {
+            self.decide(now_ns, false);
+        }
+        self.period().is_some_and(|(_, to)| now_ns >= to)
+    }
+
     /// The scheduled start of the next operation, or `None` when the plan is over. Closed loop: now. Open loop:
     /// the next slot of the schedule, which may be in the past (start at once) or the future (wait until then).
     pub fn next(&self) -> Option<Instant> {
+        let now = Instant::now();
+        if self.over(self.ns(now)) {
+            return None;
+        }
         match self.interval_ns {
             None => {
-                let at = Instant::now();
-                (at < self.stop_at).then(|| {
-                    self.issued.fetch_add(1, Ordering::Relaxed);
-                    at
-                })
+                self.issued.fetch_add(1, Ordering::Relaxed);
+                Some(now)
             }
             Some(step) => {
                 let i = self.issued.fetch_add(1, Ordering::Relaxed);
                 let at = self.start + Duration::from_nanos((i as f64 * step) as u64);
-                (at < self.stop_at).then_some(at)
+                match self.period() {
+                    Some((_, to)) if self.ns(at) >= to => None,
+                    _ => Some(at),
+                }
             }
         }
     }
@@ -269,12 +328,14 @@ impl Recorder {
     /// Records the completion, now, of the operation scheduled at `scheduled`.
     pub fn done(&self, scheduled: Instant) {
         let mut now = Instant::now();
-        if self.plant > 0.0 && now >= self.measure_from {
+        if self.plant > 0.0
+            && let Some((from, _)) = self.period()
+            && self.ns(now) >= from
+        {
             let ns = *self.plant_ns.get_or_init(|| {
                 // The planted work per operation: the fraction of the warm-up's time per completion.
                 let warm: u64 = self.windows.lock().expect("recorder lock").iter().sum();
-                self.plant * self.measure_from.duration_since(self.start).as_nanos() as f64
-                    / warm.max(1) as f64
+                self.plant * from as f64 / warm.max(1) as f64
             });
             let until = now + Duration::from_nanos(ns as u64);
             while Instant::now() < until {
@@ -282,15 +343,31 @@ impl Recorder {
             }
             now = Instant::now();
         }
-        let w = (now.duration_since(self.start).as_nanos() / WINDOW.as_nanos()) as usize;
+        let now_ns = self.ns(now);
+        let w = (now_ns / WINDOW.as_nanos() as u64) as usize;
         {
             let mut windows = self.windows.lock().expect("recorder lock");
             if windows.len() <= w {
                 windows.resize(w + 1, 0);
+                // A new window began: check the last complete ones for steadiness.
+                if self.period().is_none()
+                    && now_ns >= self.min_warmup.as_nanos() as u64
+                    && w >= STEADY_WINDOWS
+                {
+                    let last = &windows[w - STEADY_WINDOWS..w];
+                    let s = stats::sorted(&last.iter().map(|&c| c as f64).collect::<Vec<_>>());
+                    let mid = stats::quantile(&s, 0.5);
+                    if mid > 0.0 && (s[s.len() - 1] - s[0]) / mid <= STEADY_TOLERANCE {
+                        self.decide(now_ns, true);
+                    }
+                }
             }
             windows[w] += 1;
         }
-        if scheduled < self.measure_from || now > self.stop_at {
+        let Some((from, to)) = self.period() else {
+            return;
+        };
+        if self.ns(scheduled) < from || now_ns > to {
             return;
         }
         let latency = now.duration_since(scheduled).as_nanos() as f64;
@@ -313,9 +390,20 @@ impl Recorder {
         self.reservoir.lock().expect("recorder lock").0.clone()
     }
 
-    /// When the measured period starts.
-    pub fn measure_from(&self) -> Instant {
-        self.measure_from
+    /// When the measured period starts, once the warm-up has ended.
+    pub fn measure_from(&self) -> Option<Instant> {
+        self.period()
+            .map(|(from, _)| self.start + Duration::from_nanos(from))
+    }
+
+    /// Whether the warm-up ended steady rather than at its cap.
+    pub fn steady(&self) -> bool {
+        self.steady.load(Ordering::Acquire)
+    }
+
+    /// How long the warm-up took.
+    pub fn warmup(&self) -> Duration {
+        Duration::from_nanos(self.period().map_or(0, |(from, _)| from))
     }
 
     /// Operations completed in the measured period.
@@ -323,37 +411,27 @@ impl Recorder {
         self.measured.load(Ordering::Relaxed)
     }
 
-    /// Operations scheduled to start in the measured period (open loop), or issued in it (closed loop).
+    /// Operations scheduled to start in the measured period (open loop), or completed in it (closed loop).
     fn scheduled_in_period(&self) -> u64 {
         match self.interval_ns {
-            Some(step) => {
-                (self.stop_at.duration_since(self.measure_from).as_nanos() as f64 / step) as u64
-            }
-            None => self.measured.load(Ordering::Relaxed),
+            Some(step) => (self.duration.as_nanos() as f64 / step) as u64,
+            None => self.measured(),
         }
     }
 
-    /// Closed loop: nanoseconds per completion in each whole window of the measured period, and in the last 5
-    /// windows of the warm-up.
-    fn window_ns(&self) -> (Vec<f64>, Vec<f64>) {
-        let w = WINDOW.as_nanos() as u64;
-        let first = self.measure_from.duration_since(self.start).as_nanos() as u64 / w;
-        let last = self.stop_at.duration_since(self.start).as_nanos() as u64 / w;
-        let windows = self.windows.lock().expect("recorder lock");
-        let ns = |i: u64| {
-            let c = windows.get(i as usize).copied().unwrap_or(0);
-            if c == 0 {
-                f64::NAN
-            } else {
-                w as f64 / c as f64
-            }
+    /// Closed loop: nanoseconds per completion in each whole window of the measured period.
+    fn window_ns(&self) -> Vec<f64> {
+        let Some((from, to)) = self.period() else {
+            return Vec::new();
         };
-        let measured = (first..last).map(ns).filter(|x| x.is_finite()).collect();
-        let warm = (first.saturating_sub(5)..first)
-            .map(ns)
-            .filter(|x| x.is_finite())
-            .collect();
-        (measured, warm)
+        let w = WINDOW.as_nanos() as u64;
+        let windows = self.windows.lock().expect("recorder lock");
+        (from.div_ceil(w)..to / w)
+            .filter_map(|i| {
+                let c = windows.get(i as usize).copied().unwrap_or(0);
+                (c > 0).then(|| w as f64 / c as f64)
+            })
+            .collect()
     }
 }
 
@@ -464,21 +542,19 @@ impl MacroBenchmark {
         };
         let rec = Arc::new(Recorder::new(&closed, seed, plant));
         self.driver.run(&self.workload, &closed, rec.clone())?;
-        let (samples, warm) = rec.window_ns();
-        let steady = warm.len() >= 2 && {
-            let s = stats::sorted(&warm);
-            let mid = stats::quantile(&s, 0.5);
-            mid > 0.0 && (s[s.len() - 1] - s[0]) / mid <= 0.02
-        };
+        let samples = rec.window_ns();
+        let steady = rec.steady();
         let peak = rec.measured() as f64 / self.duration.as_secs_f64();
-        out.push(summarize(
+        let mut m = summarize(
             &shape,
             format!("{} closed", self.name),
             Kind::Throughput,
             samples,
             rec.measured(),
             steady,
-        ));
+        );
+        m.warmup = rec.warmup();
+        out.push(m);
         for &f in &self.open_fractions {
             let name = format!("{} open {:.0}%", self.name, f * 100.0);
             if peak <= 0.0 {
@@ -497,16 +573,12 @@ impl MacroBenchmark {
             let rec = Arc::new(Recorder::new(&open, seed ^ f.to_bits(), plant));
             self.driver.run(&self.workload, &open, rec.clone())?;
             // Steady: the system kept up with the schedule (at least 99% of the scheduled operations completed).
-            let steady = rec.measured() as f64 >= 0.99 * rec.scheduled_in_period() as f64;
+            let steady =
+                rec.steady() && rec.measured() as f64 >= 0.99 * rec.scheduled_in_period() as f64;
             let samples = rec.sample();
-            out.push(summarize(
-                &shape,
-                name,
-                Kind::Latency,
-                samples,
-                rec.measured(),
-                steady,
-            ));
+            let mut m = summarize(&shape, name, Kind::Latency, samples, rec.measured(), steady);
+            m.warmup = rec.warmup();
+            out.push(m);
         }
         Ok(out)
     }
@@ -595,7 +667,7 @@ mod tests {
         for i in 0..100_000u64 {
             // `done` measures from `scheduled` to now; schedule each in the past by i ns.
             let at = base.checked_sub(Duration::from_nanos(i)).unwrap_or(base);
-            rec.done(at.max(rec.measure_from()));
+            rec.done(at);
         }
         assert_eq!(rec.sample().len(), RESERVOIR);
         assert_eq!(rec.measured(), 100_000);
@@ -652,7 +724,7 @@ mod tests {
                     while Instant::now() < at {
                         std::hint::spin_loop();
                     }
-                    if !stalled && at >= rec.measure_from() {
+                    if !stalled && rec.measure_from().is_some_and(|f| at >= f) {
                         stalled = true;
                         std::thread::sleep(Duration::from_millis(50));
                     }
@@ -678,6 +750,50 @@ mod tests {
             over_25ms >= 40,
             "a closed loop would charge one operation; got {over_25ms} over 25 ms"
         );
+    }
+
+    #[test]
+    fn the_warm_up_waits_until_a_slow_start_has_settled() {
+        // Operations speed up gradually for 600 ms, as a disk finishing write-back does: with a 100 ms minimum
+        // warm-up, the measured period starts only once they have settled, so the result is the settled speed.
+        struct SlowStart;
+        impl Driver for SlowStart {
+            fn setup(&mut self, _: &Workload) -> io::Result<()> {
+                Ok(())
+            }
+            fn run(&mut self, _: &Workload, _: &Plan, rec: Arc<Recorder>) -> io::Result<()> {
+                let begin = Instant::now();
+                while let Some(at) = rec.next() {
+                    // Falls linearly from 500 µs to 50 µs over the first 600 ms, then stays.
+                    let f = (begin.elapsed().as_secs_f64() / 0.6).min(1.0);
+                    let service = Duration::from_nanos((500_000.0 - 450_000.0 * f) as u64);
+                    let until = Instant::now() + service;
+                    while Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                    rec.done(at);
+                }
+                Ok(())
+            }
+            fn teardown(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let plan = Plan::Closed {
+            in_flight: 1,
+            warmup: Duration::from_millis(100),
+            duration: Duration::from_millis(500),
+        };
+        let rec = Arc::new(Recorder::new(&plan, 1, 0.0));
+        SlowStart.run(&workload(), &plan, rec.clone()).unwrap();
+        assert!(rec.steady());
+        assert!(
+            rec.warmup() >= Duration::from_millis(600),
+            "{:?}",
+            rec.warmup()
+        );
+        let s = stats::sorted(&rec.window_ns());
+        assert!(stats::quantile(&s, 0.5) < 150_000.0, "{s:?}");
     }
 
     #[test]
