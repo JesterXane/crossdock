@@ -7,7 +7,8 @@
 #   2. compiles crossdb-policy with plain rustc and runs the std-only, crate-layering and unsafe gates, before any
 #      cargo command, so an external crate fails here before cargo could download it;
 #   3. builds with --locked, checks that the generated Unicode tables match the pinned data (DB 24), lints with
-#      clippy and checks formatting, all with warnings as errors;
+#      clippy and checks formatting, all with warnings as errors; on x86_64 Linux also lints and tests crossdb-sys
+#      for the static musl target and checks crossdb-server links statically (ARCH 59, JAM-727);
 #   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
 #   5. runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
@@ -156,6 +157,18 @@ jobs:
       # product build has it off.
       - name: Clippy without fault injection
         run: cargo clippy -p crossdb-prims -p crossdb-sys -p crossdb-io --lib --locked -- -D warnings
+
+      # ARCH 59 (JAM-727): static binaries link musl. crossdb-sys builds for it (link_name binds musl's plain
+      # large-file names), its tests run against musl, and crossdb-server must link statically. The target comes
+      # from the pinned toolchain; only this leg adds it.
+      - name: Static musl build (x86_64 Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo clippy -p crossdb-sys -p crossdb-server --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings
+          cargo test -p crossdb-sys --locked --target x86_64-unknown-linux-musl
+          cargo build -p crossdb-server --release --locked --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/crossdb-server | tee /dev/stderr | grep -q "static"
 
       - name: Format
         run: cargo fmt --all --check

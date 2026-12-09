@@ -1,4 +1,5 @@
-//! Linux bindings: hand-written `extern "C"` declarations against glibc, which `std` already links.
+//! Linux bindings: hand-written `extern "C"` declarations against the C library `std` already links: glibc, or musl
+//! for static binaries (JAM-727).
 //!
 //! Constants come from the kernel UAPI headers (`asm-generic/fcntl.h`, `arch/arm64/include/uapi/asm/fcntl.h`,
 //! `asm-generic/mman-common.h`, `linux/mman.h`, `linux/fcntl.h`, `linux/stat.h`, `linux/random.h`). Where x86_64 and
@@ -105,14 +106,22 @@ pub struct StatfsBuf {
 // `fallocate`, `ftruncate`, `statx`, `fstatfs`, `mmap`, `munmap`, `madvise`, `mprotect`, `getrandom`,
 // `sched_setaffinity` with `cpu_set_t *` as a byte pointer) on LP64 Linux,
 // where `off64_t` is `i64`, `size_t` is `usize` and `ssize_t` is `isize`. The `*64` symbols are glibc's large-file
-// names, which exist on both x86_64 and aarch64.
+// names, which exist on both x86_64 and aarch64. the pinned toolchain's musl `libc.a` defines no `*64` symbols (checked with `nm`); its
+// `off_t` is `int64_t` on every architecture, so its plain `open`, `pread`, `pwrite`, `fallocate`, `ftruncate`,
+// `fstatfs` and `mmap` have exactly these signatures, and `link_name` binds the same Rust names to them. musl's
+// `struct statfs` also starts with `f_type` as an `unsigned long` and is smaller than `StatfsBuf`.
 unsafe extern "C" {
+    #[cfg_attr(target_env = "musl", link_name = "open")]
     pub fn open64(path: *const c_char, flags: c_int, ...) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "pread")]
     pub fn pread64(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
+    #[cfg_attr(target_env = "musl", link_name = "pwrite")]
     pub fn pwrite64(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
     pub fn fdatasync(fd: c_int) -> c_int;
     pub fn fsync(fd: c_int) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "fallocate")]
     pub fn fallocate64(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "ftruncate")]
     pub fn ftruncate64(fd: c_int, length: i64) -> c_int;
     pub fn statx(
         dirfd: c_int,
@@ -121,7 +130,9 @@ unsafe extern "C" {
         mask: c_uint,
         buf: *mut Statx,
     ) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "fstatfs")]
     pub fn fstatfs64(fd: c_int, buf: *mut StatfsBuf) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "mmap")]
     pub fn mmap64(
         addr: *mut c_void,
         len: usize,

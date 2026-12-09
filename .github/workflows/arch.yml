@@ -9,7 +9,8 @@
 #   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
 #   4. runs the tests: the parsers, the golden files, 20,000 fuzz inputs per target, and arch-fitness on this
 #      repository;
-#   5. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
+#   5. on Linux, lints the workspace for the static musl target and checks arch-artifact links statically (ARCH 59);
+#   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
 #      Services wiki pages are up to date.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
@@ -94,6 +95,16 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      # ARCH 59 (JAM-727): the runner and arch-artifact ship as static binaries linked against musl. The target comes
+      # from the pinned toolchain; only the Linux leg adds it.
+      - name: Static musl build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings
+          cargo build -p arch-artifact --release --locked --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/arch-artifact | tee /dev/stderr | grep -q "static"
 
       - name: Architecture fitness functions (CLAUDE.md rule 1)
         run: cargo run -q -p arch-fitness --locked -- check --root .. --github

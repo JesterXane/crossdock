@@ -21,7 +21,9 @@
 //! - [`net`]: TCP sockets (glibc on Linux, Winsock on Windows).
 //! - [`thread`]: pinning a thread to a CPU.
 //!
-//! Supported targets: x86_64 and aarch64 Linux with glibc, and x86_64 Windows. Anything else fails to compile.
+//! Supported targets: x86_64 and aarch64 Linux with glibc or musl, and x86_64 Windows. Anything else fails to compile.
+//! musl was added by ARCH 59 (JAM-727) for static binaries: its `off_t` is always 64 bits, so where glibc has a
+//! `*64` large-file name, musl's plain name is the same call (`linux.rs` links it with `link_name`).
 //!
 //! **Flushes are never retried.** On Linux, after `fsync` or `fdatasync` reports an error the kernel may already have
 //! dropped the dirty pages, so a retry can "succeed" with the data lost (`fsync(2)`; the PostgreSQL "fsyncgate"
@@ -31,13 +33,13 @@
 #[cfg(not(any(
     all(
         target_os = "linux",
-        target_env = "gnu",
+        any(target_env = "gnu", target_env = "musl"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(windows, target_arch = "x86_64"),
 )))]
 compile_error!(
-    "crossdb-sys supports x86_64 and aarch64 Linux (glibc) and x86_64 Windows only (DB 2, JAM-729)"
+    "crossdb-sys supports x86_64 and aarch64 Linux (glibc or musl) and x86_64 Windows only (DB 2, JAM-729; musl: JAM-727)"
 );
 
 #[cfg(target_os = "linux")]
