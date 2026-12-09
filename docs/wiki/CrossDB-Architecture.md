@@ -17,7 +17,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 6 test crates. |
+| `crossdb/testing/` | The 9 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
 | `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10) and `crossdb-unicode-demo` (DB 24a). |
@@ -43,7 +43,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10) | DB 5, DB 6, DB 8, DB 12, DB 9 |
+| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
 | – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 24a) |
 
@@ -278,11 +278,12 @@ Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-benc
 | -- | -- | -- | -- |
 | Pinned data | `crossdb/data/unicode/18.0.0/`, `crossdb/data/cldr/49/` | The UCD, UCA and CLDR files the code is generated from and tested against, each with its SHA-256 in `crossdb/data/README.md` | the checksums |
 | Table generator | `crossdb/tools/crossdb-ucdgen` | Parses the pinned files and writes `crates/crossdb-unicode/src/generated/`: property range tables, case tables, the shipped CLDR tailorings, and the CLDR locale data that collation names are resolved with (valid regions, region aliases, likely regions, parent locales, `-u-` types and value aliases). `generate` writes the files; `check` regenerates them in memory and fails if a committed file differs. It stops on anything it does not understand: a UCD that is not final, an unknown casing context, a tailoring rule it cannot parse | parser unit tests; every shipped tailoring parsed |
-| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim: the layout is decided by spike JAM-942 | unit tests |
+| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim. Spike JAM-942 chose the combined record; DB 24 replaces this layout with it | unit tests |
 | Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
 | Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
 | Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations) | unit tests per rule and rejection |
 | Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
+| Table design prototypes (spike JAM-942) | `crossdb/testing/crossdb-unicode-tables` | The candidate layouts for code-point property lookups (CodePointTrie fast and small, a tuned multi-stage table, a block cache, a UTF-8-driven table, one 12-byte record per code point, SIMD gather batches), behind one interface, and the seeded CLDR-exemplar corpus they are timed on. Test-only. The [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md) chose the combined record (adopted by the user on 2026-12-09); DB 24 builds the shipped tables on it | every design against the property tables for all 1,114,112 code points (`tests/differential.rs`) |
 
 Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
 
