@@ -13,6 +13,11 @@ using Crossdock.TermRecord;
 //       Draws files as one still picture, in the order given: <path>.svg and <path>.png. --in is text (escape sequences
 //       allowed); --markdown is a benchmark report in GitHub Markdown (BenchmarkDotNet's *-report-github.md, or the
 //       append latency report), drawn with its tables aligned.
+//
+//   chart --out <path> --csv <file> --unit <text> [--title <text>] --group <name> [...] [--neutral <name> ...]
+//       Draws a horizontal bar chart with confidence-interval whiskers (CSV header: panel,label,group,value,low,high)
+//       as <path>.svg and <path>.png. Each --group takes the next categorical color, in the order given (at most 3);
+//       each --neutral group is drawn in gray.
 return await Cli.RunAsync(args, Console.Out, Console.Error);
 
 namespace Crossdock.TermRecord
@@ -25,9 +30,12 @@ namespace Crossdock.TermRecord
     {
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
         {
+            if (args.Length > 0 && args[0] == "chart")
+                return await ChartAsync(args.Skip(1).ToArray(), output, error);
+
             if (args.Length == 0 || args[0] is not ("record" or "render"))
             {
-                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...]");
+                error.WriteLine("usage: record --out <path> --command \"<command line>\" [...] | render --out <path> (--in <file> | --markdown <file>) [...] | chart --out <path> --csv <file> --unit <text> --group <name> [...]");
                 return 2;
             }
 
@@ -96,6 +104,60 @@ namespace Crossdock.TermRecord
             output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{pngPath}: {new FileInfo(pngPath).Length:N0} bytes"));
 
             return exitCode;
+        }
+
+        /// <summary>The <c>chart</c> command: a bar chart with confidence-interval whiskers, as an SVG and a PNG.</summary>
+        internal static async Task<int> ChartAsync(string[] args, TextWriter output, TextWriter error)
+        {
+            string? outPath = null, csvPath = null, unit = null;
+            var title = "Crossdock";
+            var groups = new List<string>();
+            var neutral = new List<string>();
+            for (var i = 0; i < args.Length; i++)
+            {
+                string Value() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value");
+                try
+                {
+                    switch (args[i])
+                    {
+                        case "--out": outPath = Value(); break;
+                        case "--csv": csvPath = Value(); break;
+                        case "--unit": unit = Value(); break;
+                        case "--title": title = Value(); break;
+                        case "--group": groups.Add(Value()); break;
+                        case "--neutral": neutral.Add(Value()); break;
+                        default: throw new ArgumentException($"unknown option {args[i]}");
+                    }
+                }
+                catch (ArgumentException e)
+                {
+                    error.WriteLine(e.Message);
+                    return 2;
+                }
+            }
+
+            if (outPath is null || csvPath is null || unit is null || groups.Count == 0)
+            {
+                error.WriteLine("chart needs --out, --csv, --unit and at least one --group.");
+                return 2;
+            }
+
+            BarChart chart;
+            try
+            {
+                chart = new BarChart(Theme.Dark, BarChart.ParseCsv(await File.ReadAllTextAsync(csvPath)), groups, neutral, unit);
+            }
+            catch (ArgumentException e)
+            {
+                error.WriteLine($"{csvPath}: {e.Message}");
+                return 2;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+            await File.WriteAllTextAsync(outPath + ".svg", chart.RenderSvg(title), new UTF8Encoding(false));
+            await File.WriteAllBytesAsync(outPath + ".png", chart.RenderPng(title, GlyphSources.Default));
+            output.WriteLine($"{outPath}.svg, {outPath}.png");
+            return 0;
         }
 
         /// <summary>

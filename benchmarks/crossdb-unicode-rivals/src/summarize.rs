@@ -4,8 +4,12 @@
 //! faster of our two CodePointTrie variants) and whether it meets rule 18's decision rule: at least 10% faster and
 //! non-overlapping 99% intervals.
 //!
+//! With `--chart <file>`, it also writes the input of TermRecord's `chart` command: million lookups per second
+//! (code points times properties, over the time per pass) with their 99% intervals, for the combined lookup on the
+//! mixed corpus in both modes and on the ASCII-heavy and uniform corpora over UTF-8.
+//!
 //! ```text
-//! summarize <raw.txt>
+//! summarize <raw.txt> [--chart <chart.csv>]
 //! ```
 
 use std::collections::BTreeMap;
@@ -18,14 +22,31 @@ const T995: [f64; 30] = [
     2.771, 2.763, 2.756, 2.750,
 ];
 
+/// The value of `key=` in a raw line: quoted (`name="..."`), or else everything up to the next ` word=` (the design
+/// names in `tier=` contain spaces and are not quoted).
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let at = line.find(&format!(" {key}="))? + key.len() + 2;
     let rest = &line[at..];
     if let Some(r) = rest.strip_prefix('"') {
-        r.split('"').next()
-    } else {
-        rest.split(' ').next()
+        return r.split('"').next();
     }
+    let b = rest.as_bytes();
+    let mut end = rest.len();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b' ' {
+            let w = b[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_lowercase() || **c == b'_')
+                .count();
+            if w > 0 && b.get(i + 1 + w) == Some(&b'=') {
+                end = i;
+                break;
+            }
+        }
+        i += 1;
+    }
+    Some(&rest[..end])
 }
 
 struct Stat {
@@ -53,7 +74,16 @@ fn stat(v: &[f64]) -> Stat {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("summarize <raw.txt>");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = args
+        .first()
+        .expect("summarize <raw.txt> [--chart <file>]")
+        .clone();
+    let chart = match args.get(1).map(String::as_str) {
+        Some("--chart") => Some(args.get(2).expect("--chart <file>").clone()),
+        Some(other) => panic!("unknown argument {other}"),
+        None => None,
+    };
     let text = std::fs::read_to_string(&path).expect("read raw");
     // (mode, workload, property) -> design -> (ns per run, code points)
     type Key = (String, String, String);
@@ -89,6 +119,9 @@ fn main() {
             e.0.push(ns);
         }
     }
+    if let Some(out) = chart {
+        std::fs::write(&out, chart_csv(&cases)).expect("write the chart CSV");
+    }
     let mut seen = std::collections::BTreeSet::new();
     println!("# JAM-942 summary\n");
     for m in &meta {
@@ -105,7 +138,7 @@ fn main() {
     println!(
         "Per case: mean of the per-process medians (ns per pass), 99% CI, million code points per second (Mcp/s), and \
          the speed-up over the proven design (the faster CodePointTrie variant of ours on that row). `rule 18` is \
-         yes when the speed-up is at least 1.10 and the 99% intervals do not overlap.\n"
+         yes (our new designs only; - for the rest) when the speed-up is at least 1.10 and the 99% intervals do not overlap.\n"
     );
     for ((mode, workload, prop), designs) in &cases {
         println!("### {mode} / {workload} / {prop}\n");
@@ -128,10 +161,14 @@ fn main() {
                     let sp = p.mean / s.mean;
                     (
                         format!("{sp:.3}"),
-                        if sp >= 1.10 && s.hi < p.lo {
-                            "yes"
-                        } else {
-                            "no"
+                        // Rule 18's decision applies to our new designs only.
+                        match (
+                            group(d) == Some("candidates (ours)"),
+                            sp >= 1.10 && s.hi < p.lo,
+                        ) {
+                            (false, _) => "-",
+                            (true, true) => "yes",
+                            (true, false) => "no",
                         },
                     )
                 }
@@ -148,4 +185,72 @@ fn main() {
         }
         println!();
     }
+}
+
+/// The chart's group of a design: ours (candidates), the rivals, our proven design, or a limit. Context rows are left
+/// out.
+fn group(design: &str) -> Option<&'static str> {
+    if design.contains("context") {
+        None
+    } else if design.starts_with("limit") || design.starts_with("flat") {
+        Some("limit")
+    } else if design.starts_with("icu4") {
+        Some("rivals")
+    } else if design.starts_with("CodePointTrie") {
+        Some("proven (ours)")
+    } else {
+        Some("candidates (ours)")
+    }
+}
+
+type Cases = BTreeMap<(String, String, String), BTreeMap<String, (Vec<f64>, f64)>>;
+
+fn chart_csv(cases: &Cases) -> String {
+    let panels = [
+        ("utf8", "mixed", "primary: mixed corpus - UTF-8 text"),
+        ("cps", "mixed", "mixed corpus - decoded code points"),
+        ("utf8", "ascii-heavy", "ASCII-heavy corpus - UTF-8 text"),
+        (
+            "utf8",
+            "uniform-assigned",
+            "uniform over assigned code points - UTF-8 text",
+        ),
+    ];
+    let mut out = String::from("panel,label,group,value,low,high\n");
+    for (mode, workload, title) in panels {
+        let Some(designs) = cases.get(&(
+            mode.to_string(),
+            workload.to_string(),
+            "combined".to_string(),
+        )) else {
+            continue;
+        };
+        let mut rows: Vec<(f64, String)> = Vec::new();
+        for (design, (ns, cps)) in designs {
+            let Some(g) = group(design) else { continue };
+            let s = stat(ns);
+            // Ten lookups per code point; time per pass in ns, so lookups per ns times 1e3 is millions per second.
+            let rate = |t: f64| cps * 10.0 / t * 1e3;
+            let (lo, hi) = if s.n > 1 {
+                (rate(s.hi), rate(s.lo.max(f64::MIN_POSITIVE)))
+            } else {
+                (rate(s.mean), rate(s.mean))
+            };
+            rows.push((
+                rate(s.mean),
+                format!(
+                    "{title},{design},{g},{:.3},{:.3},{:.3}",
+                    rate(s.mean),
+                    lo,
+                    hi
+                ),
+            ));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, r) in rows {
+            out.push_str(&r);
+            out.push('\n');
+        }
+    }
+    out
 }
