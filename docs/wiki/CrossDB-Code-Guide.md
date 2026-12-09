@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
+_Last updated: 2026-12-09, during JAM-996._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -870,6 +870,15 @@ Run files live on `bench-results`, a branch with no shared history with `main`, 
 
 The class is the OS, architecture, physical and logical cores, memory, and a hash of the CPU and disk models. Kernel build, rustc and microcode are recorded but not in the class, so a routine OS update doesn't start a new baseline. The logical core count comes from `crossdb_sys::machine::logical_cores`, not `std::thread::available_parallelism`, because the harness pins its thread first and the standard library then counts one CPU on Linux (decision 50).
 
+#### Performance cores (JAM-1000)
+
+`crossdb_sys::machine::performance_cores` (`crossdb/crates/crossdb-sys/src/machine.rs:67`) returns one logical CPU per physical core of the fastest core type, the lowest-numbered of each core, in the form `crossdb_sys::thread::pin_current_thread` takes. Benchmarks that need each thread on its own fast core (the MVCC spike, JAM-954) pin to these. Each OS lists its CPUs with a rank (`imp::cpus`), and one shared function keeps the highest rank and one CPU per core (`fastest_one_per_core`, `machine.rs:120`). `performance_core_cpus` (`machine.rs:83`) returns every logical CPU of those cores instead, both SMT siblings of each two-thread performance core, sorted (`fastest_all`, `machine.rs:112`; requested by Lane 4 for the JAM-954 spike, decision 5):
+
+- **Windows:** the rank is the core's `EfficiencyClass` from `GetLogicalProcessorInformationEx(RelationProcessorCore)`; a higher class is a faster core ([PROCESSOR_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship)). Only cores in the calling thread's processor group (`GetThreadGroupAffinity`) are returned, because `pin_current_thread` names a CPU within that group (decision 1). The record parser (`parse_core_records`, `machine.rs:174`) is shared with `physical_cores` and `logical_cores`.
+- **Linux:** on hybrid Intel, membership of `/sys/bus/event_source/devices/cpu_core/cpus`, the performance cores' PMU ([intel-hybrid.txt](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/intel-hybrid.txt)); else `cpu_capacity` when every CPU has one (Arm big.LITTLE and similar, [sysfs-devices-system-cpu](https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-devices-system-cpu)); else one rank for all (decision 2). Cores are (`physical_package_id`, `core_id`) pairs.
+
+On the development laptop (Core Ultra 9 185H) Windows returns `[0, 10, 12, 14, 16, 18]`: its six two-thread cores have class 1, and its ten single-thread cores class 0. WSL2 shows no hybrid information, so it returns one CPU per virtual core.
+
 ### 3. Stack concepts
 
 - **`std::hint::black_box`** keeps the compiler from deleting a benchmark's work whose result is unused. [Documentation](https://doc.rust-lang.org/std/hint/fn.black_box.html).
@@ -1348,3 +1357,62 @@ demos/crossdb-unicode-demo/             the visual demo
 4. **Resolve names:** in a test, resolve `"de-at-u-co-phonebk"` and `"German_PhoneBook_100_CI_AS"`. Are their versions equal? *Answer:* no. The first uses `de_AT`'s phonebook rules, and the second uses `de`'s, with SQL flags.
 5. **Fallback or rejection:** why does `sv-u-co-phonebk` resolve, while `es-u-co-trad` fails? *Answer:* Swedish has no phonebook collation in CLDR, even by inheritance, so the type falls back to Swedish standard (UTS 35 Part 5). Spanish does have a traditional collation in CLDR, but CrossDB doesn't ship it, so the error is "co-trad is in CLDR for es but is not shipped".
 6. **Make it quadratic:** in `segment.rs`, replace `ri[i - 1] % 2 == 1` in GB12/GB13 with a backward count of the run, and run `cargo test -p crossdb-unicode --test segmentation_scaling`. *Answer:* the regional-indicator test slows down sharply (and can exceed its 20-second bound), while the conformance tests still pass. That is why the scaling test exists.
+
+## JAM-996: the C ABI transport spike's GitHub Actions workflow
+
+Benchmarks run on GitHub-hosted runners, not on the dev machine. This chapter teaches the workflow that runs spike JAM-951's harness there. The harness itself is taught in JAM-951's chapter, when it merges.
+
+### Code map and flow
+
+One file: `.github/workflows/crossdb-transport-spike.yml`. It runs code that lives on JAM-951's branch until JAM-951 merges: the harness `benchmarks/Crossdock.CrossDb.Transport.Spike` (`Program.cs` commands `info`, `check`, `run`, `merge`, `demo`) and the Rust library `crossdb/testing/crossdb-ffi-spike`.
+
+One dispatch flows like this:
+
+1. **plan** (`crossdb-transport-spike.yml:68`) reads the `runners` and `shapes` inputs from environment variables (`:78`), checks each shape against `^[0-9]+x[0-9]+$`, and prints a JSON list of `{label, image, shape}` objects to the job output `jobs`.
+2. **measure** (`:100`) expands that list into its matrix with `fromJSON` (`:109`), so each object becomes one job on its `image`. Each job installs the pinned Rust toolchain, then runs `dotnet build` on the harness. The harness's MSBuild target `BuildCrossDbFfiSpike` runs `cargo build -p crossdb-ffi-spike --release --locked` and copies the library beside the program. Then `info`, `check` and `run --scenarios <shape> --label <runner>` run, and `summary.md`, `runs.csv` and `meta.txt` are uploaded as `spike-<runner>-<shape>`.
+3. **merge** (`:178`) runs after every measure job, even failed ones (`if: always() && … != 'cancelled'`). It downloads every `spike-*` artifact, builds the harness with `-p:CrossDbSpikeSkipNative=true` (no cargo: `merge` reads only CSV and text, `:204`), and records `merge` with TermRecord (`:210`). `merge` groups the jobs by `label`, re-bootstraps each design's intervals from `runs.csv`, and writes one report per runner. It puts each shape's machine facts above its table, because each shape ran on its own VM.
+4. **demo** (`:227`) builds everything on `windows-latest` and records the harness's short `demo` with TermRecord.
+
+### Designs and why
+
+- **One job per runner × shape.** Rule 18 compares designs against each other within one shape, so every design of a shape runs interleaved in one job, on one VM. A job may run for at most 6 hours on a GitHub-hosted runner (GitHub Actions usage limits); one shape per job keeps each job well inside that (`timeout-minutes: 355`, `:105`). Rejected: one job per runner, where one timeout loses the whole runner's results.
+- **A plan job builds the matrix.** A static matrix can't be filtered by an input. With a computed matrix, a dispatch can run one shape or one runner (for example `-f shapes=1x1 -f runners=windows-x86_64`).
+- **Inputs go through `env:`, never pasted into `run:` scripts.** A value pasted into a script with `${{ }}` becomes part of the script's text. GitHub's security hardening guide recommends an intermediate environment variable instead.
+- **Manual dispatch only.** A full run is 18 jobs of up to several hours each, so it never runs on a push. Rejected: running it on push or nightly (user decision 3).
+- **The workflow file ships before the code it runs.** GitHub only offers a `workflow_dispatch` workflow when its file is on the default branch. `gh workflow run --ref <branch>` then runs the workflow file and the code of that branch.
+
+### Stack concepts
+
+- **`workflow_dispatch` and inputs**: a manual trigger with typed inputs, read as `inputs.<name>` (docs.github.com, "Events that trigger workflows").
+- **Job outputs and `fromJSON`**: a step writes `name=value` to `$GITHUB_OUTPUT`; a later job reads it through `needs.<job>.outputs`, and `fromJSON` turns a JSON string into a matrix (docs.github.com, "Using a matrix for your jobs").
+- **Artifacts**: `actions/upload-artifact` and `actions/download-artifact` pass files between jobs. `pattern: spike-*` downloads every matching artifact, each into its own folder.
+- **`$GITHUB_STEP_SUMMARY`**: Markdown appended to it shows on the run's summary page.
+- **MSBuild conditions**: `Condition="'$(CrossDbSpikeSkipNative)' != 'true'"` on a target skips it when the property is set on the command line with `-p:`.
+
+### Change it yourself
+
+- **Add a runner** (for example a self-hosted one): add a `case` line in the plan job mapping a label to its `runs-on` image, and a rustup-init SHA-256 if it is a new host type.
+- **Add a shape**: no workflow change. Pass it in `shapes`; `merge` orders the known shapes first.
+- **Change the run size for a quick check**: `gh workflow run crossdb-transport-spike.yml --ref <branch> -f runs=5 -f ops=100000 -f shapes=1x1`. Numbers from a run that small are not used for a decision.
+- **What can break**: a step that pastes an input into a script (use `env:`); an action not pinned to a full commit SHA; a measure job that runs past 6 hours, which GitHub cancels.
+
+### Explain it
+
+- **2 minutes.** Our benchmark numbers have to come from a quiet machine, and the dev machine isn't one: several coding agents build there at once. So the transport spike runs on GitHub's hosted runners instead. One workflow fans out into 18 jobs: three kinds of machine (Linux on Intel or AMD, Linux on Arm, Windows) times six workload shapes. Each job compares every design for its shape on one machine, then a final job combines them into one report per machine, with each machine's hardware limit beside its numbers.
+- **10 minutes.** Add: why designs are compared only within a job (each job gets a different VM, so numbers from different jobs aren't comparable); the 6-hour job limit and how the split stays inside it; how the plan job makes the matrix from inputs; why inputs pass through environment variables; and the chicken-and-egg problem of `workflow_dispatch`, solved by shipping the workflow first.
+
+### Q&A drill
+
+- **Q: Hosted runners are shared VMs. Aren't their numbers noisy too?** A: Yes, they can be. Two things limit it: every design of a shape is interleaved in the same job, and the intervals come from 30 runs. Rule 18 needs the 99% intervals not to overlap, so noise shows up as wide intervals, not as a false win.
+- **Q: Why not one job that runs everything?** A: One timeout or runner failure would lose everything, and a full run may not fit in 6 hours.
+- **Q: How does the merge job get each runner's CPU?** A: Each measure job writes `meta.txt` (CPU name, logical processors, counter rate, stamp cost, ping-pong limit, commit, run URL), and `merge` prints it above each table.
+
+### Glossary
+
+- **Runner**: the VM GitHub starts for one job. **Leg**: one kind of runner in the matrix. **Shape**: entries in flight × statements per entry. **Artifact**: files a job uploads to its workflow run. **Dispatch**: a manual start of a workflow.
+
+### Exercises
+
+1. Read the plan job and work out the `jobs` output for `runners=windows-x86_64` and `shapes=1x1,64x64`. *Answer:* two objects, both `windows-x86_64` on `windows-latest`, with shapes `1x1` and `64x64`.
+2. Run `merge` locally over a folder holding one `runs.csv` and one `meta.txt` (see the JAM-951 harness). *Answer:* it prints one report, named after `label`.
+3. Remove `-p:CrossDbSpikeSkipNative=true` from the merge job. What changes? *Answer:* the merge job would need cargo, which it doesn't install, so its build fails.
