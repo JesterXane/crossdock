@@ -42,7 +42,8 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
   crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]
-  crossdb-bench format [--cpu 0] [--quick] [--summary <file>]"
+  crossdb-bench format [--cpu 0] [--quick] [--summary <file>]
+  crossdb-bench clocks [--cpu 0]"
     );
     ExitCode::from(2)
 }
@@ -334,6 +335,28 @@ One `format::count`: {:.2} ns (median).
     ExitCode::SUCCESS
 }
 
+/// `crossdb-bench clocks [--cpu N]`: both clocks' read cost and resolution, and which one the harness chooses.
+fn clocks_main(args: &[String]) -> ExitCode {
+    match args {
+        [] => {}
+        [flag, cpu] if flag == "--cpu" => match cpu.parse::<usize>() {
+            Ok(c) => {
+                if let Err(e) = crossdb_sys::thread::pin_current_thread(c) {
+                    eprintln!("cannot pin to CPU {c}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(_) => return usage(),
+        },
+        _ => return usage(),
+    }
+    let (_, report) = crossdb_bench::harness::clock::choose(Duration::from_millis(50));
+    println!("{}", report.instant.kv());
+    println!("{}", report.counter.kv());
+    println!("chosen={}", report.chosen.label());
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("prims") {
@@ -341,6 +364,9 @@ fn main() -> ExitCode {
     }
     if raw.first().map(String::as_str) == Some("format") {
         return format_main(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("clocks") {
+        return clocks_main(&raw[1..]);
     }
     let Some(a) = parse() else {
         return usage();
