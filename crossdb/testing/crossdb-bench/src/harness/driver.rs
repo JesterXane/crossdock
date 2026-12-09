@@ -784,6 +784,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing target: needs a quiet machine; the nightly runs it alone (--ignored --test-threads=1)"]
     fn the_warm_up_waits_until_a_slow_start_has_settled() {
         // Operations speed up gradually for 600 ms, as a disk finishing write-back does: with a 100 ms minimum
         // warm-up, the measured period starts only once they have settled, so the result is the settled speed.

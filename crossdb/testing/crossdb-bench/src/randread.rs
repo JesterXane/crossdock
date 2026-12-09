@@ -266,6 +266,7 @@ mod tests {
     use crate::harness::driver::MacroBenchmark;
 
     #[test]
+    #[ignore = "direct I/O on a fresh file: no read completed in 1 s on the shared GitHub Windows runner (JAM-736); the nightly runs it alone (--ignored --test-threads=1)"]
     fn the_driver_runs_closed_and_open_loops_on_a_small_file() {
         let mut d = RandReadDriver::new();
         d.file = std::env::temp_dir().join(format!(
@@ -304,6 +305,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "direct I/O on a fresh file: no read completed in 1 s on the shared GitHub Windows runner (JAM-736); the nightly runs it alone (--ignored --test-threads=1)"]
     fn a_short_run_reads_and_counts() {
         let path = std::env::temp_dir().join("crossdb-bench-randread");
         crate::prepare_file(&path, 4 << 20).unwrap();

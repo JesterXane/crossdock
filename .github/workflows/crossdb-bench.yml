@@ -204,7 +204,8 @@ jobs:
           if-no-files-found: error
 
       # The harness's timing targets (an empty benchmark within a tick of zero; a planted slowdown measured as
-      # planted), ignored in the per-PR tests because they need a quiet machine; here they run alone.
+      # planted), the macro warm-up test, and the direct-I/O tests of the random-read driver and the paired gate
+      # (decision 52): ignored in the per-PR tests because they need a quiet machine; here they run alone.
       - name: Timing tests
         run: cargo test -q --release --locked -p crossdb-bench --lib -- --ignored --test-threads=1
 
