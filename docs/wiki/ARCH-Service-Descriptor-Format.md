@@ -131,7 +131,7 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 
 Parsing checks one file. `arch-fitness` then checks the whole set:
 
-- every `.csproj` under `src/` and every `Cargo.toml` package under `arch/`, `msg/` and `orm/` has exactly one descriptor next to it, and every descriptor has exactly one project next to it;
+- every `.csproj` under `src/` has exactly one descriptor next to it. So does every Cargo package under `arch/`, `msg/` and `orm/` whose layer its workspace lists as deployable, in the root `Cargo.toml`'s `[workspace.metadata.arch] deployable-layers` (amended 2026-12-09, user-approved: tooling, test, tool and demo crates need none; `arch/` lists no deployable layer). Every descriptor has exactly one project next to it;
 - names are unique, and every name a descriptor refers to (`libraries`, `from`, `services`, consumed `api` and `events`) exists with the right kind;
 - declared equals actual: each project's references to other described projects are exactly its `libraries`, plus, for a host, its `services`. A service consuming another service by `sync` or `async` does not add a project reference: under rule 1 modules talk through contracts;
 - rule 1: a service's `libraries` are a subset of `contracts`, `infrastructure` and `eventing`; Eventing uses only Contracts and Infrastructure; Infrastructure uses nothing;
