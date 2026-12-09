@@ -11,7 +11,7 @@ internal static class ChartCommand
     {
         if (args.Length == 0 || args[0] is not ("history" or "bars"))
         {
-            error.WriteLine("usage: chart history --results <tree> --class <class> --bench <suite/name> --out <path> [--last 30] | chart bars --run <file> [--suite <name>] --out <path>");
+            error.WriteLine("usage: chart history --results <tree> --class <class> --bench <suite/name> --out <path> [--last 30] | chart bars --run <file> [--suite <name>] --out <path> | chart csv --out <path> --csv <file> --unit <text> --group <name> [...]");
             return 2;
         }
 
