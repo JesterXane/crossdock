@@ -370,8 +370,8 @@ impl Lines {
     }
 }
 
-/// Appends records to one run log file under its size cap. Not shared between threads: the runner gives each
-/// instance one writer behind a lock.
+/// Appends records to one run log file under its size cap. Init holds the only writer of its instance's file, behind a
+/// lock its two stream readers share (decision 80).
 pub struct Writer {
     file: File,
     size: u64,
@@ -381,8 +381,9 @@ pub struct Writer {
 }
 
 impl Writer {
-    /// Creates the file (never replacing one) and writes the header.
-    pub fn create(path: &Path, header: &Header, max_bytes: u64) -> io::Result<Writer> {
+    /// Creates the file (never replacing one) and writes the header. The runner does this, then hands the open file
+    /// to the instance's init stage, which appends the records (decision 80).
+    pub fn create_file(path: &Path, header: &Header) -> io::Result<File> {
         let head = header
             .encode()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
@@ -391,13 +392,24 @@ impl Writer {
             .create_new(true)
             .open(path)?;
         file.write_all(&head)?;
+        Ok(file)
+    }
+
+    /// Continues a file that holds only its header, positioned at its end: the first record gets sequence 1.
+    pub fn after_header(file: File, max_bytes: u64) -> io::Result<Writer> {
+        let size = file.metadata()?.len();
         Ok(Writer {
             file,
-            size: head.len() as u64,
+            size,
             max: max_bytes.max(MIN_MAX_BYTES),
             seq: 0,
             dropped: 0,
         })
+    }
+
+    /// Creates the file, writes the header and returns a writer for its records.
+    pub fn create(path: &Path, header: &Header, max_bytes: u64) -> io::Result<Writer> {
+        Writer::after_header(Writer::create_file(path, header)?, max_bytes)
     }
 
     fn append(&mut self, body: Body) -> io::Result<()> {

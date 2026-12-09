@@ -45,6 +45,8 @@ pub struct Handoff {
     pub gid: u32,
     pub net: Option<Net>,
     pub seccomp: Vec<Insn>,
+    /// The run log's size cap (`--log-max-bytes`): init writes the log (decision 80).
+    pub log_max_bytes: u64,
 }
 
 /// Secrets' values never appear (decision 17): [`Secret`]'s own `Debug` hides them.
@@ -65,6 +67,7 @@ impl fmt::Debug for Handoff {
                 "seccomp",
                 &format_args!("<{} instructions>", self.seccomp.len()),
             )
+            .field("log_max_bytes", &self.log_max_bytes)
             .finish()
     }
 }
@@ -95,6 +98,9 @@ impl W {
     fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
     fn bytes(&mut self, b: &[u8]) {
         self.u32(b.len() as u32);
         self.0.extend_from_slice(b);
@@ -123,6 +129,9 @@ impl<'a> R<'a> {
     }
     fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
     fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
         let n = self.u32()? as usize;
@@ -195,6 +204,7 @@ impl Handoff {
             w.u8(i.jf);
             w.u32(i.k);
         }
+        w.u64(self.log_max_bytes);
         w.0
     }
 
@@ -260,6 +270,7 @@ impl Handoff {
                 k: r.u32()?,
             });
         }
+        let log_max_bytes = r.u64()?;
         if !r.0.is_empty() {
             return Err(DecodeError("trailing bytes"));
         }
@@ -275,6 +286,7 @@ impl Handoff {
             gid,
             net,
             seccomp,
+            log_max_bytes,
         })
     }
 }
@@ -402,6 +414,7 @@ mod tests {
                     k: 0x7fff_0000,
                 },
             ],
+            log_max_bytes: 1 << 30,
         }
     }
 

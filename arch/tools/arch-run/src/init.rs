@@ -1,29 +1,35 @@
-//! The init stage: `arch-run init`, PID 1 of an instance's new namespaces (JAM-727 decisions 43, 51 to 55, 63 to 66).
+//! The init stage: `arch-run init`, PID 1 of an instance's new namespaces (JAM-727 decisions 43, 51 to 55, 63 to 66,
+//! 80 and 82).
 //!
-//! The runner starts it with `clone3` and these descriptors: 0 `/dev/null`, 1 and 2 the output pipes, 3 the handoff
-//! (read to its end, which arrives only after the runner has written the uid and gid maps and moved init into the
-//! instance's cgroup), 4 the status pipe. Init then:
+//! The runner starts it with `clone3` and these descriptors: 0, 1 and 2 `/dev/null`, 3 the handoff (read to its end,
+//! which arrives only after the runner has written the uid and gid maps, moved init into the instance's cgroup and
+//! set its `oom_score_adj` to -1000), 4 the status pipe, 5 the run log, holding only its header. Init then:
 //!
 //! 1. blocks CHLD, TERM, INT, HUP and QUIT, so they queue for `rt_sigtimedwait` (decision 66);
 //! 2. builds the mount tree: everything private, the root bind-mounted, `/tmp` and `/dev` as tmpfs, the device
 //!    nodes bind-mounted, a fresh `/proc`, the volumes, the secrets tmpfs; then the root read-only and `pivot_root`;
 //! 3. sets the host name, and the network over rtnetlink (decision 65);
-//! 4. forks the entry, which drops every capability, becomes uid and gid 1000, sets `no_new_privs` and seccomp,
-//!    unblocks every signal and execs;
-//! 5. forwards TERM, INT, HUP and QUIT to the entry, reaps every child, and when the entry exits writes its status
-//!    on fd 4 and exits, which ends every process left in the namespace.
+//! 4. forks the entry with its standard output and error on two pipes; the entry drops every capability, becomes uid
+//!    and gid 1000, sets `no_new_privs` and seccomp, unblocks every signal and execs;
+//! 5. reads both pipes in two threads and appends each line to the run log (decision 80), forwards TERM, INT, HUP
+//!    and QUIT to the entry and reaps every child. When the entry exits, init kills every process left in the
+//!    namespace, so the pipes reach their end, writes the remaining lines, `dropped` and the `exit` record, syncs
+//!    the log, writes the exit on fd 4 and exits. The runner never kills init in a stop or an OOM kill
+//!    (decision 82), so the log always ends with the entry's exit.
 //!
 //! Any failure before the exec is written on fd 4 as "setup failed" with the step that failed, and init exits 1.
 
 use crate::api::Exit;
 use crate::handoff::{Handoff, Net, Status};
 use crate::rtnl;
+use crate::runlog::{Lines, Stream, Writer};
 use crossdb_sys::isolation::{self as iso, WaitStatus};
 use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{PermissionsExt, chown, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const FORWARDED: [i32; 4] = [iso::SIGTERM, iso::SIGINT, iso::SIGHUP, iso::SIGQUIT];
 const DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "tty"];
@@ -48,6 +54,7 @@ pub fn main() -> ! {
     // Adopt the inherited descriptors first, before anything else opens a file (decision 63).
     let handoff = iso::adopt_inherited_fd(3);
     let status = iso::adopt_inherited_fd(4);
+    let log = iso::adopt_inherited_fd(5);
     let mut status = match status {
         Ok(fd) => File::from(fd),
         Err(_) => iso::exit_now(1),
@@ -64,18 +71,27 @@ pub fn main() -> ! {
     };
     let mut blocked = vec![iso::SIGCHLD];
     blocked.extend(FORWARDED);
-    let entry = iso::block_signals(&blocked)
-        .map_err(|e| Failed(format!("block signals: {e}")))
-        .and_then(|()| setup(&handoff))
-        .and_then(|()| start_entry(&handoff, &status));
-    let entry = match entry {
-        Ok(pid) => pid,
+    let started = log
+        .map_err(|e| Failed(format!("run log descriptor: {e}")))
+        .and_then(|fd| {
+            step(
+                || "open the run log".into(),
+                Writer::after_header(File::from(fd), handoff.log_max_bytes),
+            )
+        })
+        .and_then(|w| {
+            step(|| "block signals".into(), iso::block_signals(&blocked))?;
+            setup(&handoff)?;
+            Ok((w, start_entry(&handoff, &status)?))
+        });
+    let (writer, entry) = match started {
+        Ok(s) => s,
         Err(Failed(m)) => {
             report(&mut status, &Status::SetupFailed(m));
             iso::exit_now(1)
         }
     };
-    let exit = supervise(entry, &blocked);
+    let exit = supervise(entry, &blocked, writer);
     report(&mut status, &Status::Exited(exit));
     iso::exit_now(0)
 }
@@ -293,16 +309,29 @@ fn network(n: &Net) -> Result<(), Failed> {
     )
 }
 
+/// The running entry: its pid, and the read ends of its standard output and error.
+struct Entry {
+    pid: i32,
+    out: PipeReader,
+    err: PipeReader,
+}
+
 /// Forks the entry (step 4). The child never returns: it execs or reports why it could not.
-fn start_entry(h: &Handoff, status: &File) -> Result<i32, Failed> {
+fn start_entry(h: &Handoff, status: &File) -> Result<Entry, Failed> {
     let last_cap = step(
         || "read cap_last_cap".into(),
         iso::read_number(Path::new("/proc/sys/kernel/cap_last_cap")),
     )?;
+    // Both ends are close-on-exec; the child's copies on 1 and 2 are not.
+    let (out, out_w) = step(|| "stdout pipe".into(), std::io::pipe())?;
+    let (err, err_w) = step(|| "stderr pipe".into(), std::io::pipe())?;
     match step(|| "fork the entry".into(), iso::fork_single_threaded())? {
-        Some(pid) => Ok(pid),
+        Some(pid) => {
+            drop((out_w, err_w));
+            Ok(Entry { pid, out, err })
+        }
         None => {
-            let failed = entry_child(h, last_cap as u32);
+            let failed = entry_child(h, last_cap as u32, &out_w, &err_w);
             let mut s = status;
             let _ = s.write_all(&Status::SetupFailed(failed).encode());
             iso::exit_now(127)
@@ -311,8 +340,10 @@ fn start_entry(h: &Handoff, status: &File) -> Result<i32, Failed> {
 }
 
 /// In the forked child: drop privileges, filter system calls, exec. Returns only the reason it failed.
-fn entry_child(h: &Handoff, last_cap: u32) -> String {
+fn entry_child(h: &Handoff, last_cap: u32, out: &PipeWriter, err: &PipeWriter) -> String {
     let r = (|| -> Result<std::io::Error, Failed> {
+        step(|| "stdout".into(), iso::redirect_stdio(out.as_fd(), 1))?;
+        step(|| "stderr".into(), iso::redirect_stdio(err.as_fd(), 2))?;
         step(
             || "drop the bounding set".into(),
             iso::drop_bounding_set(last_cap),
@@ -348,8 +379,61 @@ fn entry_child(h: &Handoff, last_cap: u32) -> String {
     }
 }
 
-/// Step 5: waits for signals until the entry has exited, and returns how it ended.
-fn supervise(entry: i32, blocked: &[i32]) -> Exit {
+/// Reads one stream to its end, appending each line to the log.
+fn pump(stream: Stream, mut pipe: PipeReader, log: &Mutex<Writer>) {
+    let mut lines = Lines::default();
+    let mut buf = vec![0u8; 65_536];
+    let put = |parts: Vec<(Vec<u8>, bool)>| {
+        if parts.is_empty() {
+            return;
+        }
+        let mut w = log.lock().unwrap_or_else(|p| p.into_inner());
+        for (bytes, open) in parts {
+            // A full disk or another write error loses the line; there is no one to tell but the log itself.
+            let _ = w.line(stream, bytes, open);
+        }
+    };
+    loop {
+        match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => put(lines.feed(&buf[..n])),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    put(lines.finish().into_iter().collect());
+}
+
+/// Step 5: logs the entry's output, forwards signals until the entry has exited, then ends the log with its exit.
+fn supervise(entry: Entry, blocked: &[i32], writer: Writer) -> Exit {
+    let log = Arc::new(Mutex::new(writer));
+    let readers: Vec<_> = [(Stream::Stdout, entry.out), (Stream::Stderr, entry.err)]
+        .into_iter()
+        .map(|(stream, pipe)| {
+            let log = Arc::clone(&log);
+            // Threads start with this thread's signal mask, so the blocked signals still queue for wait_signal.
+            std::thread::spawn(move || pump(stream, pipe, &log))
+        })
+        .collect();
+    let exit = wait_for_entry(entry.pid, blocked);
+    // Anything the entry left behind still holds the pipes' write ends; as PID 1, kill(-1) reaches every other
+    // process in the namespace (`man 2 kill`), so the pipes reach their end.
+    let _ = iso::kill(-1, iso::SIGKILL);
+    while let Ok(Some(_)) = iso::reap(true) {}
+    for r in readers {
+        let _ = r.join();
+    }
+    if let Ok(m) = Arc::try_unwrap(log) {
+        let _ = m
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+            .finish(exit);
+    }
+    exit
+}
+
+/// Waits for signals until the entry has exited, and returns how it ended.
+fn wait_for_entry(entry: i32, blocked: &[i32]) -> Exit {
     loop {
         let sig = match iso::wait_signal(blocked) {
             Ok(s) => s,
