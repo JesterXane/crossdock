@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "arch-artifact"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crypto",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "arch-bench"
 version = "0.1.0"
 dependencies = [
@@ -59,7 +67,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-crypto"
+version = "0.1.0"
+dependencies = [
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-policy"
+version = "0.1.0"
+
+[[package]]
+name = "crossdb-sys"
 version = "0.1.0"
 
 [[package]]
