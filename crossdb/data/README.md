@@ -44,7 +44,7 @@ Released 2026-10-22 (https://cldr.unicode.org/index/downloads). Source: https://
 
 - `common/collation/`: the tailorings that ship (DB 24: de, da, nb, no, sv, fr, es, pl, cs, tr) and `root.xml`, plus the two region files CLDR 49 has for these languages: `de_AT.xml` (its own phonebook tailoring, shipped) and `fr_CA.xml` (`[backwards 2]`, which DB 24 does not support, so `fr-CA` is rejected; the generator reads the file to decide this). `nb` has no rules of its own; its parent locale is `no` (`common/supplemental/supplementalData.xml`, `<parentLocale parent="no" locales="nb nn no_NO"/>`).
 - `common/uca/`: CLDR root collation (`allkeys_CLDR.txt`) and its conformance files.
-- `common/main/`: locale data, used only for its exemplar characters, by the benchmark workload generator. Every locale CLDR 49 rates "modern" in `common/properties/coverageLevels.txt` (100 locales, fetched 2026-12-09 for spike JAM-942), plus `nb.xml` and `root.xml` from DB 24. All are in Git LFS, whatever their size (user-approved 2026-12-09), and CI does not fetch them.
+- `common/main/`: locale data, used only for its exemplar characters, by the benchmark workload generator. Every locale CLDR 49 rates "modern" in `common/properties/coverageLevels.txt` (100 locales, fetched 2026-12-09 for spike JAM-942), plus `nb.xml` and `root.xml` from DB 24, and `en_001.xml` and `en_IN.xml`, the parents `hi_Latn` inherits its unstated exemplar sets from (`supplementalData.xml` parentLocales: hi_Latn → en_IN → en_001 → en). All are in Git LFS, whatever their size (user-approved 2026-12-09), and CI does not fetch them.
 - `common/properties/coverageLevels.txt`: each locale's coverage level; the corpus generator takes the locales rated `modern`. Fetched 2026-12-09.
 - `common/bcp47/collation.xml`: the valid values of the BCP 47 `-u-` collation keys (`co`, `ka`, `kb`, `kc`, `kf`, `kh`, `kk`, `kn`, `kr`, `ks`, `kv`, `vt`), used to validate collation names.
 - `common/supplemental/supplementalData.xml`: parent locales.
@@ -91,6 +91,8 @@ CLDR 49 has no collation files for these languages' regions besides `de_AT.xml` 
 | `cldr/49/common/main/dsb.xml` | 503695 | `f911c1bf8e57853db5846de362f01588825db6e19067c095d90fe63c71a7a547` |
 | `cldr/49/common/main/el.xml` | 587180 | `b9b4a664a07ca53e841973f3931c05ae2bf8f5681ce7ff9f1b5ca559c218c334` |
 | `cldr/49/common/main/en.xml` | 486056 | `f8cbf26964d0e349fc96d9e5a56292edcbaab25c8e64177ca4f111773dfb79cf` |
+| `cldr/49/common/main/en_001.xml` | 87294 | `02a4ae24fe45e4d359b382574b4a70a50b3f310cdbba33e30b32fee5d00effbb` |
+| `cldr/49/common/main/en_IN.xml` | 457541 | `d8225305f54e23c81dc84bda75b16d34e575321d004a1e5de621d46ff93c4358` |
 | `cldr/49/common/main/es.xml` | 499185 | `85eb95dea0f020b13f7f615b09c86ebe568d71fd71f59c3720e23a65b9cddf50` |
 | `cldr/49/common/main/et.xml` | 463295 | `5d9576325e08bdc63e18c6137366b071374abab148da5e007165097ca5ab9fab` |
 | `cldr/49/common/main/eu.xml` | 793425 | `3f2fc2130296ad9f5350926e992a81e49c580173c6b5585d426608f572ce68c4` |

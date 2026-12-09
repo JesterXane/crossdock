@@ -1,0 +1,15 @@
+[package]
+name = "crossdb-unicode-tables"
+description = "CrossDB testing: the code-point lookup table designs of spike JAM-942 (rule 18), their builders, the benchmark corpus generator and the differential tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[dependencies]
+# The generated Unicode 18.0.0 tables (segmentation, case, ccc): the property values every design stores.
+crossdb-unicode = { path = "../../crates/crossdb-unicode" }

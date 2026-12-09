@@ -236,6 +236,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-unicode-tables"
+version = "0.1.0"
+dependencies = [
+ "crossdb-unicode",
+]
+
+[[package]]
 name = "crossdb-wal"
 version = "0.1.0"
 
