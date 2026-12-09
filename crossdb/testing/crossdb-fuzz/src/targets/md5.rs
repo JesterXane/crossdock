@@ -2,13 +2,16 @@
 //! tooling, never shipped, and not used for security.
 //!
 //! - the digest equals an independent reference written here straight from RFC 1321's section 3 (the whole message
-//!   padded up front, then the four rounds as the RFC's `FF`, `GG`, `HH` and `II` steps);
+//!   padded up front, then the four rounds as the RFC's `FF`, `GG`, `HH` and `II` steps), sharing no code or table
+//!   with `crossdb-md5`: its `T` table is computed here from `f64::sin`;
 //! - feeding the input in pieces of any size gives the one-shot digest.
 //!
 //! Input: one byte giving the piece size (1 to 256), then the message.
 
 use crossdb_fuzz::target::Target;
-use crossdb_md5::{Md5, T, digest};
+use std::sync::OnceLock;
+
+use crossdb_md5::{Md5, digest};
 
 /// The target.
 pub const TARGET: Target = Target {
@@ -21,13 +24,15 @@ pub const TARGET: Target = Target {
 };
 
 fn seeds() -> Vec<Vec<u8>> {
-    // RFC 1321 appendix A.5's inputs, and the padding edges (55, 56, 63, 64 bytes).
+    // RFC 1321 appendix A.5's seven inputs, and the padding edges (55, 56, 63, 64, 119, 120 bytes).
     let mut v: Vec<Vec<u8>> = [
         &b""[..],
         b"a",
         b"abc",
         b"message digest",
         b"abcdefghijklmnopqrstuvwxyz",
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+        b"12345678901234567890123456789012345678901234567890123456789012345678901234567890",
     ]
     .iter()
     .map(|m| [&[7u8][..], m].concat())
@@ -80,6 +85,14 @@ fn i(x: u32, y: u32, z: u32) -> u32 {
     y ^ (x | !z)
 }
 
+/// RFC 1321 section 3.4's `T[1..=64]`, computed rather than copied: the integer part of `4294967296 * abs(sin(i))`.
+fn table() -> &'static [u32; 64] {
+    static TABLE: OnceLock<[u32; 64]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        std::array::from_fn(|i| (4_294_967_296.0 * ((i + 1) as f64).sin().abs()) as u32)
+    })
+}
+
 /// RFC 1321 section 3, step by step: pad, append the length, then process each 16-word block.
 pub fn reference(message: &[u8]) -> [u8; 16] {
     let mut m = message.to_vec();
@@ -94,12 +107,13 @@ pub fn reference(message: &[u8]) -> [u8; 16] {
         0x98ba_dcfeu32,
         0x1032_5476u32,
     );
+    let table = table();
     // `[abcd k s i]` means a = b + ((a + fun(b,c,d) + X[k] + T[i]) <<< s), with T 1-based as in the RFC.
     let step = |fun: Aux, a: u32, b: u32, c: u32, d: u32, x: u32, s: u32, t: usize| {
         b.wrapping_add(
             a.wrapping_add(fun(b, c, d))
                 .wrapping_add(x)
-                .wrapping_add(T[t - 1])
+                .wrapping_add(table[t - 1])
                 .rotate_left(s),
         )
     };
@@ -143,9 +157,20 @@ mod tests {
 
     #[test]
     fn the_reference_passes_the_rfc_1321_test_suite() {
+        // All seven of RFC 1321 appendix A.5.
         for (input, want) in [
             ("", "d41d8cd98f00b204e9800998ecf8427e"),
+            ("a", "0cc175b9c0f1b6a831c399e269772661"),
             ("abc", "900150983cd24fb0d6963f7d28e17f72"),
+            ("message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+            (
+                "abcdefghijklmnopqrstuvwxyz",
+                "c3fcd3d76192e4007dfb496cca67e13b",
+            ),
+            (
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+                "d174ab98d277d9f5a5611c2c9f419d9f",
+            ),
             (
                 "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
                 "57edf4a22be3c955ac49da2e2107b67a",

@@ -267,6 +267,11 @@ jobs:
           --log "$RUNNER_TEMP/crossdb-test.log"
           -- cargo test --workspace --all-features --locked
 
+      # DB 6 (JAM-733, rule 19): our MD5 against `openssl dgst -md5` on 512 MiB + 1 byte, past 2^32 bits of input,
+      # where the length's high word is used. Ignored in the normal run for its size.
+      - name: MD5 past 2^32 bits against OpenSSL
+        run: cargo test --release -p crossdb-md5 --locked --test rfc1321 -- --ignored
+
       # DB 4 (JAM-731): every SIMD tier this runner has against the scalar tier, on 10^8 inputs per kernel, element
       # type and tier. The tests are ignored in the normal run; the counts, seeds and tiers go to the run summary.
       - name: SIMD differential tests (10^8 inputs)

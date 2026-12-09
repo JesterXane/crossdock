@@ -3,8 +3,10 @@
 //! SQLite's sqllogictest scripts record large results as "N values hashing to <MD5>" (the hash of every value
 //! followed by a newline), so checking them needs MD5. MD5 is broken for security (RFC 6151): this crate is a checksum
 //! of test output, never used for anything an attacker controls, and never shipped. It is still held to rule 19
-//! (decision W): RFC 1321's own test suite, a differential test against `openssl dgst -md5`, a nightly fuzz target
-//! (`md5` in crossdb-fuzz) and an independent review. It is not constant-time, since it guards no secret.
+//! (decision W): RFC 1321's own test suite; differential tests against `openssl dgst -md5` (they skip where OpenSSL is
+//! missing, unless `CROSSDB_ORACLES_REQUIRED=1`, which CI sets on every leg), including one past 2^32 bits of input;
+//! a nightly fuzz target (`md5` in crossdb-fuzz) against an independent reference; and an independent review,
+//! recorded in DB 6's proof. It is not constant-time, since it guards no secret.
 #![forbid(unsafe_code)]
 
 /// The 64 sine-derived constants `T[1..=64]` of RFC 1321 section 3.4: `T[i]` is the integer part of

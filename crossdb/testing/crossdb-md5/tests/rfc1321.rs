@@ -1,5 +1,6 @@
-//! RFC 1321's test suite (appendix A.5), the constant table, incremental feeding, and a differential test against
-//! `openssl dgst -md5` (rule 19, DB 6 decision W).
+//! RFC 1321's test suite (appendix A.5), the constant table, incremental feeding, and differential tests against
+//! `openssl dgst -md5` (rule 19, DB 6 decision W). The long one (512 MiB + 1 byte, past 2^32 bits) is ignored in the
+//! normal run; CI runs it in a release build.
 #![forbid(unsafe_code)]
 
 use crossdb_md5::{Md5, T, digest, hex};
@@ -98,4 +99,57 @@ fn the_digest_agrees_with_openssl() {
         assert_eq!(hex(&digest(&data[..len])), want, "length {len}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// OpenSSL's MD5 of `len` bytes of `byte_at`, streamed through its standard input, and ours, fed in pieces.
+fn openssl_and_ours(len: u64, byte_at: fn(u64) -> u8) -> Option<(String, String)> {
+    use std::io::Write;
+    let mut child = match std::process::Command::new("openssl")
+        .args(["dgst", "-md5", "-r"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            if std::env::var("CROSSDB_ORACLES_REQUIRED").is_ok_and(|v| v == "1") {
+                panic!("openssl is not available: {e}");
+            }
+            eprintln!("skipped: openssl is not available ({e})");
+            return None;
+        }
+    };
+    let mut stdin = child.stdin.take().unwrap();
+    let mut ours = Md5::new();
+    let mut chunk = vec![0u8; 1 << 20];
+    let mut at = 0u64;
+    while at < len {
+        let n = (len - at).min(chunk.len() as u64) as usize;
+        for (k, b) in chunk[..n].iter_mut().enumerate() {
+            *b = byte_at(at + k as u64);
+        }
+        ours.update(&chunk[..n]);
+        stdin.write_all(&chunk[..n]).unwrap();
+        at += n as u64;
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "openssl failed");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let theirs = text.split_whitespace().next().unwrap().to_string();
+    Some((theirs, hex(&ours.finish())))
+}
+
+/// RFC 1321 section 3.2: the length is the bit count modulo 2^64, as 64 bits. 2^29 + 1 bytes is 2^32 + 8 bits, so the
+/// length's high word is non-zero: a 32-bit length would differ.
+#[test]
+#[ignore = "hashes 512 MiB; CI runs it in a release build"]
+#[cfg_attr(miri, ignore = "runs openssl")]
+fn the_digest_agrees_with_openssl_past_2_to_the_32_bits() {
+    let len = (1u64 << 29) + 1;
+    if let Some((theirs, ours)) =
+        openssl_and_ours(len, |i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+    {
+        assert_eq!(ours, theirs, "{len} bytes");
+    }
 }
