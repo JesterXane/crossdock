@@ -651,6 +651,26 @@ fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     })
 }
 
+/// Every lock-holder file decodes to its example record (wiki: CrossDB-Lock-Holder-Format).
+fn check_lock_holder(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_io::holder::golden_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let record = crossdb_io::HolderRecord::decode(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &record != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "record",
+                format!("decodes to {record:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_bench_format::Accepts;
@@ -780,6 +800,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "bench-accepts",
         version: 1,
         check: check_bench_accepts,
+    },
+    Golden {
+        id: "lock-holder",
+        version: 1,
+        check: check_lock_holder,
     },
 ];
 
