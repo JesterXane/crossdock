@@ -217,8 +217,11 @@ jobs:
       RUSTUP_SHA256_X86_64_LINUX: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
-      OUT: ${{ runner.temp }}/demo
     steps:
+      # The runner context isn't available in a job's env, so the output folder is set here.
+      - name: Paths
+        run: echo "OUT=$RUNNER_TEMP/demo" >> "$GITHUB_ENV"
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -282,9 +285,12 @@ jobs:
       contents: write
     env:
       TOOL: tools/Crossdock.PostMerge
-      TREE: ${{ runner.temp }}/bench-results
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}
     steps:
+      # The runner context isn't available in a job's env, so the paths under the runner's temp folder are set here.
+      - name: Paths
+        run: echo "TREE=$RUNNER_TEMP/bench-results" >> "$GITHUB_ENV"
+
       - name: Check out the triage tool
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
