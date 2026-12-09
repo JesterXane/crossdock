@@ -2,7 +2,7 @@
 
 This spike decides how DB 27's C ABI (`crossdb-ffi`, JAM-754) moves requests from a caller (the ORM's C# wrapper, JAM-956, and any C program) to a CrossDB engine core in the same process, and completions back (CLAUDE.md rule 18).
 
-> **Decision (2026-12-09, user-approved, provisional): candidate 2.** DB 27 builds shared-memory SQ/CQ rings with adaptive spin-then-park as its functional design. The caller on the engine core's sibling hardware thread (candidate 4) is an opt-in placement hint, not the default.
+> **Decision (2026-12-09, user-approved): DB 27 builds the proven design.** Under rule 22 (MVP first), DB 27 (JAM-754) builds a completion queue drained through poll and wait exports, like libpq. Candidate 2 (shared-memory SQ/CQ rings with adaptive spin-then-park) was the provisional rule 18 winner on the local run; it is now a possible post-MVP switch, decided in the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). The caller on the engine core's sibling hardware thread (candidate 4) would be an opt-in placement hint in that switch, not the default.
 >
 > **The numbers in this report are not verified.** They come from the dev machine, where other agent sessions were building during the run (the user, 2026-12-09). Under rule 20 (optimize at the end of the project), the re-measurement on GitHub-hosted runners (`.github/workflows/crossdb-transport-spike.yml`, JAM-996) and the final choice are deferred to the final-phase ticket [JAM-997](https://linear.app/jgodowns/issue/JAM-997). If that choice differs, DB 27's transport changes with it.
 
@@ -300,7 +300,9 @@ Rule 19 does not apply. The transport is an in-process interface between the eng
 
 Under rule 18's decision rule, candidates 2 and 4 both qualify; candidates 1 and 3 do not.
 
-**Recommended and approved by the user (2026-12-09), provisional:** DB 27's v1 transport is candidate 2, shared-memory SQ/CQ rings with adaptive spin-then-park.
-- Provisional because the run was on the dev machine (not verified). Under rule 20, DB 27 builds candidate 2 now, and the final choice is measured on GitHub in JAM-997.
-- Candidate 4's sibling-thread placement becomes an opt-in placement hint, through the target-core field DB 27 already reserves. It is not the default, because it trades engine throughput for latency.
-- The ring layout is specified on the wiki as a CrossDB format before DB 27 builds it (rule 14).
+**Recommended and approved by the user (2026-12-09), provisional:** candidate 2, shared-memory SQ/CQ rings with adaptive spin-then-park, with candidate 4's sibling-thread placement as an opt-in hint.
+
+**Superseded the same day by rule 22 (MVP first, user-approved, 2026-12-09):** DB 27 builds the proven design, a completion queue drained through poll and wait exports, like libpq. This spike is machinery and runs separately from the MVP.
+- The local numbers are not verified: the run was on the dev machine while other sessions were building. Under rule 20, the re-measurement on GitHub-hosted runners and the final choice are deferred to the final-phase ticket JAM-997.
+- Candidate 2 is a possible post-MVP switch, decided in JAM-997 on the GitHub numbers. If JAM-997 adopts it, candidate 4's sibling-thread placement would be an opt-in placement hint through the target-core field DB 27 reserves, not the default, because it trades engine throughput for latency.
+- If the rings are adopted, their layout is specified on the wiki as a CrossDB format before they are built (rule 14).

@@ -15,5 +15,6 @@ For a component on this list, no design is adopted until its spike has run. The 
 | C ABI async transport (`crossdb-ffi`) | DB 27 (JAM-754) design round, 2026-12-09 | JAM-951 | `ffi-async-transport.md` (planned) | pending |
 | C ABI async transport (`crossdb-ffi`) | DB 27 (JAM-754) design round, 2026-12-09 | JAM-951 | `ffi-async-transport.md` | Candidate 2 (SQ/CQ rings, adaptive spin-then-park); sibling-thread placement opt-in (user, 2026-12-09) |
 | C ABI async transport (`crossdb-ffi`) | DB 27 (JAM-754) design round, 2026-12-09 | JAM-951 | `ffi-async-transport.md` | Provisional: candidate 2 (SQ/CQ rings, adaptive spin-then-park); sibling-thread placement opt-in (user, 2026-12-09). Local numbers not verified; final choice in JAM-997 (rule 20) |
+| C ABI async transport (`crossdb-ffi`) | DB 27 (JAM-754) design round, 2026-12-09 | JAM-951 | `ffi-async-transport.md` | DB 27 builds the proven design (completion queue drained through poll/wait exports), rule 22 (user, 2026-12-09). Candidate 2 (SQ/CQ rings, adaptive spin-then-park) won the local run, which is not verified; it is a possible post-MVP switch decided in JAM-997 (rule 20) |
 
 Components are added during an epic's stack prediction or a ticket's design round.
