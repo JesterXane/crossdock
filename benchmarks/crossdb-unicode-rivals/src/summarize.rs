@@ -93,6 +93,9 @@ fn main() {
     let mut by_run: BTreeMap<(String, String, String, String), BTreeMap<u32, f64>> =
         BTreeMap::new();
     let mut meta = Vec::new();
+    // Results whose warm-up reached its cap before the round means settled (DB 9's runner: `steady=false`).
+    let mut not_steady: Vec<String> = Vec::new();
+    let mut results = 0usize;
     for line in text.lines() {
         if line.starts_with("meta:")
             || line.starts_with("machine:")
@@ -125,6 +128,16 @@ fn main() {
                 .and_then(|r| r.split(' ').next())
                 .and_then(|r| r.parse().ok())
                 .unwrap_or_else(|| panic!("run= in {line}"));
+            results += 1;
+            if field(line, "steady") == Some("false") {
+                not_steady.push(format!(
+                    "{} / {} / {} / {} (run {run})",
+                    g("group"),
+                    g("size"),
+                    g("name"),
+                    g("tier")
+                ));
+            }
             by_run
                 .entry((g("group"), g("size"), g("name"), g("tier")))
                 .or_default()
@@ -140,6 +153,13 @@ fn main() {
         if m.starts_with("meta:") || m.starts_with("machine:") || seen.insert(m.clone()) {
             println!("    {m}");
         }
+    }
+    println!(
+        "\nNot steady (warm-up reached its cap before the round means settled): {} of {results} results.",
+        not_steady.len()
+    );
+    for n in &not_steady {
+        println!("- {n}");
     }
     println!("\n## Table sizes (bytes)\n");
     println!("| design | property | bytes |\n| -- | -- | --: |");

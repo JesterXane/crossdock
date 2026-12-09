@@ -6,10 +6,15 @@ version = 4
 name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
+ "crossdb-bench-format",
  "crossdb-prims",
  "crossdb-rt",
  "crossdb-sys",
 ]
+
+[[package]]
+name = "crossdb-bench-format"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-prims"

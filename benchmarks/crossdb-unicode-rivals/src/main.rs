@@ -1,6 +1,7 @@
 //! The JAM-942 head-to-head (CLAUDE.md rules 17 and 18): CrossDB's code-point table designs against ICU4C 79.1 and
 //! ICU4X 2.4, on the same property values (built from the pinned UCD 18.0.0 data by `crossdb-unicode-tables`), the
-//! same corpora, in one process, interleaved round by round with `crossdb_bench::prims::run`.
+//! same corpora, in one process, on DB 9's runner (`crossdb_bench::harness::runner`): warm-up to steady state, rounds
+//! in a seeded shuffled order, and the clock's own cost subtracted.
 //!
 //! - ICU's tries are built by ICU4C's own builder from our values; ICU4X reads the very same arrays (its format is
 //!   ICU4C's), so the two rivals differ only in their lookup code.
@@ -23,7 +24,8 @@ use std::io::Write;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crossdb_bench::prims::{Case, Config, run};
+use crossdb_bench::harness::{clock, runner};
+use crossdb_bench::prims::Case;
 use crossdb_unicode_tables::corpus::{self, Exemplars};
 use crossdb_unicode_tables::designs::{
     BlockCached, Combined, CpTrieFast, CpTrieSmall, Design, Flat, MultiStage, PROPERTY_NAMES,
@@ -400,17 +402,15 @@ fn main() {
     }
     crossdb_sys::thread::pin_current_thread(cpu).expect("pin to the CPU");
     let target = if quick { 1 << 20 } else { 64 << 20 };
-    let cfg = if quick {
-        Config {
-            sample: Duration::from_millis(1),
-            rounds: 3,
-        }
-    } else {
-        Config {
-            sample: Duration::from_millis(4),
-            rounds: 7,
-        }
+    // The spike's protocol (rounds per process, round length) on DB 9's runner; warm-up and the rest are DB 9's
+    // defaults. The round-order shuffle is seeded with the corpus seed and the run number, so each process differs.
+    let cfg = runner::Config {
+        round: Duration::from_millis(if quick { 1 } else { 4 }),
+        rounds: if quick { 3 } else { 7 },
+        seed: seed ^ run_label.parse::<u64>().unwrap_or(0),
+        ..runner::Config::default()
     };
+    let (clk, clock_report) = clock::choose(Duration::from_millis(50));
     // SAFETY: the shim returns a static C string.
     let icu_version = unsafe { CStr::from_ptr(ffi::rv_icu_version()) }.to_string_lossy();
     let log = |line: String| {
@@ -426,9 +426,12 @@ fn main() {
     };
     log(format!(
         "meta: run={run_label} cpu={cpu} seed={seed} generator={} target_bytes={target} rounds={} icu4c={icu_version} \
-         icu4x=2.4.0",
+         icu4x=2.4.0 runner=db9 round_ms={} shuffle_seed={} {}",
         corpus::GENERATOR_VERSION,
-        cfg.rounds
+        cfg.rounds,
+        cfg.round.as_millis(),
+        cfg.seed,
+        clock_report.chosen_measure().kv()
     ));
 
     let props = props::all().expect("pinned UCD data");
@@ -639,8 +642,33 @@ fn main() {
                 push("api: gcb+wb+sb+ccc", "icu4c api (context)", &f, None);
             }
         }
-        for s in run(cases, cfg) {
-            log(format!("run={run_label} {}", s.line()));
+        let ids: Vec<_> = cases
+            .iter()
+            .map(|c| (c.group, c.name.clone(), c.tier, c.size, c.elements, c.bytes))
+            .collect();
+        let suite = runner::Suite {
+            name: "unicode",
+            benchmarks: cases.into_iter().map(Case::into_benchmark).collect(),
+        };
+        let result = runner::run(vec![suite], clk, clock_report.clone(), &cfg);
+        assert_eq!(
+            result.results.len(),
+            ids.len(),
+            "one result per case, in order"
+        );
+        for ((group, name, tier, size, elements, bytes), m) in ids.into_iter().zip(&result.results)
+        {
+            let min_ns = m.samples.iter().copied().fold(f64::INFINITY, f64::min);
+            log(format!(
+                "run={run_label} bench: group={group} name=\"{name}\" tier={tier} size={size} elements={elements} \
+                 bytes={bytes} median_ns={:.1} min_ns={min_ns:.1} elements_per_s={:.3e} gb_per_s={:.3} steady={} \
+                 warmup_ms={}",
+                m.median_ns,
+                elements as f64 / m.median_ns * 1e9,
+                bytes as f64 / m.median_ns,
+                m.steady,
+                m.warmup.as_millis()
+            ));
         }
     }
 }
