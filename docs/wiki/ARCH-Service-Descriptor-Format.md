@@ -4,7 +4,7 @@ _Last updated: 2026-12-09, during JAM-668 (ARCH 1). Format 1 was approved by the
 
 A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
 
-Rule 14 applies: this page is written before the parser, the format is versioned, and golden files (planned: `arch/crates/arch-descriptor/golden/v1/`) must be read the same way by every later version.
+Rule 14 applies: this page is written before the parser, the format is versioned, and golden files in `arch/crates/arch-descriptor/golden/service-descriptor/v1/` must be read the same way by every later version (see [Golden files](#golden-files)).
 
 The syntax is a small indented-key language of Crossdock's own (option B of the syntax canvas, approved 2026-12-09). It looks like YAML but is **not** YAML: only the forms on this page exist. No anchors, no flow style (`{}` / `[]`), no multi-line strings and no type guessing.
 
@@ -57,7 +57,7 @@ The values are illustrative. Today no module consumes another module (each refer
 - **Size.** A file is at most 64 KiB. Larger files are rejected before parsing, so memory use is bounded.
 - **Line endings.** LF or CRLF, mixed freely (Windows checkouts). A lone CR is an error.
 - **Lines.** Each line is blank, a comment, or an entry. A comment is `#` after optional indentation. An entry may end with a comment: one or more spaces, then `#`, outside quotes.
-- **Indentation.** Spaces only, two per level. A tab anywhere outside quoted text is an error. A line may be indented at most one level deeper than the line that opens its block, and only after a line that opens a block.
+- **Indentation.** Spaces only, two per level. A tab anywhere outside quoted text is an error. A line may be indented at most one level deeper than the line that opens its block, and only after a line that opens a block. Nesting deeper than 16 levels is an `indent` error, which keeps the parser's memory and recursion bounded; format 1 itself never nests deeper than 3.
 - **Keys.** `[a-z][a-z0-9-]*`, followed by `:`. A key the format does not allow at that place is an error that lists the allowed keys. A duplicate key in one mapping is an error.
 
 ## Entry forms
@@ -142,7 +142,22 @@ Each error names the file, line and column, and, for a dependency error, both co
 
 ## Errors
 
-The parser stops at the first error in a file and reports `path:line:column: code: message`. Codes are stable across versions, so tests can match them: `encoding`, `too-large`, `line-ending`, `tab`, `indent`, `syntax`, `unknown-key`, `duplicate-key`, `missing-key`, `bad-value`, `format-version`.
+The parser stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1; the column counts bytes, so after non-ASCII text it is larger than the number of characters. Codes are stable across versions, so tests can match them: `encoding`, `too-large`, `line-ending`, `tab`, `indent`, `syntax`, `unknown-key`, `duplicate-key`, `missing-key`, `bad-value`, `format-version`.
+
+## Golden files
+
+`arch/crates/arch-descriptor/golden/service-descriptor/v1/`, checked by `version_1_golden_files_parse_to_their_model_or_error` (`arch/crates/arch-descriptor/tests/golden.rs`) and registered in `arch/formats.txt`, so `crossdb-policy formats --root arch` freezes them. Git treats them as binary (`.gitattributes`), so line endings are never converted.
+
+Each `<name>.cxd` has exactly one of:
+
+- `<name>.model`: the canonical model the file reads to (`arch_descriptor::canonical`: one fact per line, with the positions of references). The set covers the example on this page (also as a CRLF copy, which must read to the same model), a library, a host, a minimal service, quoted text with escapes, non-ASCII text and a tab inside quotes, the largest version and deadline, and several async events.
+- `<name>.error`: the code and `line:column` every reader must report. Every error code on this page is pinned by at least one file.
+
+Every valid file also round-trips: writing its model (`arch_descriptor::write`) and parsing that gives the same facts.
+
+## Fuzzing
+
+The fuzz target `service-descriptor` (`arch/testing/arch-fuzz/src/targets/service_descriptor.rs`, rule 13) checks that every input is either rejected with one of this page's error codes, or accepted and round-tripped through the writer. Until DB 6's coverage-guided driver can run targets from other workspaces, `cargo test` drives it with a seeded mutator over the golden files (`arch/testing/arch-fuzz/tests/mutate.rs`, 20,000 inputs by default).
 
 ## Versioning
 

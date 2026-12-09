@@ -1,0 +1,4 @@
+# Warnings are errors in every build, as Directory.Build.props makes them for .NET. CI also sets RUSTFLAGS to the
+# same value; an environment RUSTFLAGS replaces this setting rather than adding to it.
+[build]
+rustflags = ["-D", "warnings"]

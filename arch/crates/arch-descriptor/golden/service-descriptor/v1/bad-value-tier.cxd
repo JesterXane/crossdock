@@ -1,0 +1,6 @@
+format: 1
+kind: service
+name: a
+context: A
+owner: o
+tier: 4

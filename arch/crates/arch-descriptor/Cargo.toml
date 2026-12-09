@@ -1,0 +1,15 @@
+[package]
+name = "arch-descriptor"
+description = "The service descriptor format (service.cxd, format 1): parser and schema checks (ARCH 1, JAM-668)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "catalog"
+
+[dependencies]
+decl-lex = { path = "../decl-lex" }
+arch-chassis = { path = "../arch-chassis" }
