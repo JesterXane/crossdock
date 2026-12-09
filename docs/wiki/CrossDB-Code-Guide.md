@@ -62,16 +62,16 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | `tools/crossdb-policy/src/safety.rs:227` | `find_unsafe`: classifies each `unsafe` keyword |
 | `tools/crossdb-policy/tests/gates.rs` | 25 tests: the real workspace passes, and each broken rule fails with its message |
 | `.github/workflows/crossdb.yml` | the CI legs |
-| `.github/workflows/ci.yml` | how "Build and test" needs CrossDB and fails if CrossDB did not succeed |
+| `.github/workflows/ci.yml` | how "Build and test" needs the .NET, CrossDB and ARCH jobs and fails unless each succeeded |
 
 #### Flow 1: CI on a pull request
 
-1. `ci.yml` starts two jobs. `crossdb` calls the reusable workflow `crossdb.yml`. `build-and-test` waits for it (`needs: crossdb`) and runs unless the run is cancelled.
+1. `ci.yml` starts three jobs at once: `dotnet`, `crossdb` (the reusable workflow `crossdb.yml`) and `arch` (`arch.yml`). Since JAM-1001 it runs on pull requests and on pushes to `main`, once per push. `build-and-test` waits for all three (`needs: [dotnet, crossdb, arch]`) and runs unless the run is cancelled.
 2. Each CrossDB leg (Linux and Windows) installs the pinned toolchain: download `rustup-init` 1.29.3, `sha256sum --check`, install the channel read from `rust-toolchain.toml`.
 3. **Policy gates** step: `rustc` compiles `tools/crossdb-policy/src/lib.rs` into an rlib, then `src/main.rs` against it, and runs `crossdb-policy check --github crossdb/`. Exit code 1 on any finding stops the leg before cargo runs.
 4. `cargo build --workspace --all-targets --locked`, then clippy and `cargo fmt --check`.
 5. **Test** step: `target/debug/crossdb-testreport run ... -- cargo test --workspace --locked` streams the output, appends the summary to `$GITHUB_STEP_SUMMARY`, writes the log, and returns cargo's exit code.
-6. Back in `build-and-test`: the secret scan and the .NET build and tests run; the last step, **CrossDB result**, fails the required check unless `needs.crossdb.result == 'success'`.
+6. Meanwhile the `dotnet` job runs the secret scan and the .NET build and tests. Then `build-and-test` runs three short steps, **.NET result**, **CrossDB result** and **ARCH result**; each fails the required check unless its job's result is `success`.
 
 #### Flow 2: one `crossdb-policy check`
 
