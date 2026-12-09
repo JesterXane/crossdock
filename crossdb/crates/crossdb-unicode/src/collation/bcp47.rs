@@ -228,7 +228,7 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
                 Some(t) => {
                     if let Some(reason) = t.unsupported {
                         return Err(fail(format!(
-                            "CLDR's {} collation needs {reason}",
+                            "CLDR's {} collation is not supported: {reason}",
                             t.locale
                         )));
                     }

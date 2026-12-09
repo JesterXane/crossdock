@@ -180,9 +180,9 @@ fn bcp47(setting: &Setting) -> Result<(&'static str, &'static str), String> {
         Setting::CaseFirst(None) => ("kf", "false"),
         Setting::NumericOrdering(on) => ("kn", if *on { "true" } else { "false" }),
         Setting::Backwards => {
-            return Err("[backwards 2] (backwards secondary weights) is not supported".into());
+            return Err("it sets [backwards 2] (backwards secondary weights)".into());
         }
-        other => return Err(format!("the setting {other:?} is not supported")),
+        other => return Err(format!("it sets {other:?}")),
     })
 }
 
