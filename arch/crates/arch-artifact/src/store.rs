@@ -1,5 +1,7 @@
 //! The content-addressed file store (wiki ARCH-Artifact-Format, "Store layout"): one read-only file per distinct
-//! content, named by its SHA-512. A node's store and a directory source (ARCH 59 decision 11) share the layout.
+//! content and mode, named by its SHA-512 (with `.x` for the executable copy, mode 0o555; JAM-727 decision 62). A
+//! node's store and a directory source (ARCH 59 decision 11) share the layout. An instance's root is built from hard
+//! links to these files, and a link shares its file's mode, so an executable needs its own blob.
 //!
 //! A file enters the store only through [`Store::ingest`], which hashes it while copying it to a temporary name in the
 //! blob's own directory, syncs it, checks the hash, makes it read-only and renames it into place, then syncs the
@@ -50,10 +52,15 @@ impl Store {
         &self.root
     }
 
-    /// Where the blob with this SHA-512 lives.
-    pub fn blob_path(&self, sha512: &[u8; 64]) -> PathBuf {
+    /// Where the blob with this SHA-512 and mode lives.
+    pub fn blob_path(&self, sha512: &[u8; 64], executable: bool) -> PathBuf {
         let h = hex(sha512);
-        self.root.join("blobs").join(&h[..2]).join(&h)
+        let name = if executable {
+            format!("{h}.x")
+        } else {
+            h.clone()
+        };
+        self.root.join("blobs").join(&h[..2]).join(name)
     }
 
     /// Where a directory source keeps an artifact file.
@@ -66,16 +73,18 @@ impl Store {
 
     /// Whether the blob is present. The name is the hash and only verified files are ever renamed into place, so
     /// presence means the content is right.
-    pub fn has(&self, sha512: &[u8; 64]) -> bool {
-        self.blob_path(sha512).is_file()
+    pub fn has(&self, sha512: &[u8; 64], executable: bool) -> bool {
+        self.blob_path(sha512, executable).is_file()
     }
 
-    /// Copies `src` into the store, hashing as it goes, and returns its SHA-512 and size. If `expect` is given, the
-    /// copy is refused (and nothing enters the store) unless the content has that hash and size.
+    /// Copies `src` into the store as a blob of mode 0o444, or 0o555 if `executable`, hashing as it goes, and returns
+    /// its SHA-512 and size. If `expect` is given, the copy is refused (and nothing enters the store) unless the content
+    /// has that hash and size.
     pub fn ingest(
         &self,
         src: &Path,
         expect: Option<(&[u8; 64], u64)>,
+        executable: bool,
     ) -> io::Result<([u8; 64], u64)> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let mut input = File::open(src)?;
@@ -120,14 +129,14 @@ impl Store {
                 return Err(e);
             }
         };
-        let dest = self.blob_path(&sha);
+        let dest = self.blob_path(&sha, executable);
         if dest.is_file() {
             fs::remove_file(&tmp)?;
             return Ok((sha, size));
         }
         let dir = dest.parent().expect("a blob has a directory");
         fs::create_dir_all(dir)?;
-        set_read_only(&tmp)?;
+        set_read_only(&tmp, executable)?;
         fs::rename(&tmp, &dest)?;
         crossdb_sys::sync_dir(dir)?;
         Ok((sha, size))
@@ -137,11 +146,15 @@ impl Store {
     pub fn fill_from(&self, source: &Store, m: &Manifest) -> io::Result<FillReport> {
         let mut r = FillReport::default();
         for f in &m.files {
-            if self.has(&f.sha512) {
+            if self.has(&f.sha512, f.executable) {
                 r.present += 1;
                 continue;
             }
-            self.ingest(&source.blob_path(&f.sha512), Some((&f.sha512, f.size)))?;
+            self.ingest(
+                &source.blob_path(&f.sha512, f.executable),
+                Some((&f.sha512, f.size)),
+                f.executable,
+            )?;
             r.fetched += 1;
             r.bytes += f.size;
         }
@@ -150,13 +163,16 @@ impl Store {
 }
 
 #[cfg(unix)]
-fn set_read_only(p: &Path) -> io::Result<()> {
+fn set_read_only(p: &Path, executable: bool) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o444))
+    fs::set_permissions(
+        p,
+        fs::Permissions::from_mode(if executable { 0o555 } else { 0o444 }),
+    )
 }
 
 #[cfg(not(unix))]
-fn set_read_only(p: &Path) -> io::Result<()> {
+fn set_read_only(p: &Path, _executable: bool) -> io::Result<()> {
     let mut perm = fs::metadata(p)?.permissions();
     perm.set_readonly(true);
     fs::set_permissions(p, perm)

@@ -57,8 +57,8 @@ pub fn from_dir(dir: &Path, source: &Store, mut spec: Spec) -> Result<Manifest, 
     let mut files = Vec::with_capacity(paths.len());
     for rel in paths {
         let full = dir.join(&rel);
-        let (sha512, size) = source.ingest(&full, None)?;
         let executable = rel == spec.entry || has_exec_bit(&full)?;
+        let (sha512, size) = source.ingest(&full, None, executable)?;
         files.push(FileEntry {
             path: rel,
             executable,

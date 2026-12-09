@@ -113,9 +113,12 @@ A node's store and a directory source (decision 11) share one layout:
 
 ```
 <root>/
-  blobs/<first 2 hex digits>/<128 hex digits of the SHA-512>   one file per distinct content, mode 0o444
-  artifacts/<unit>/<release>.cxa                             artifact files (directory source only)
+  blobs/<first 2 hex digits>/<128 hex digits of the SHA-512>     a file listed as not executable, mode 0o444
+  blobs/<first 2 hex digits>/<128 hex digits of the SHA-512>.x   a file listed as executable, mode 0o555
+  artifacts/<unit>/<release>.cxa                               artifact files (directory source only)
 ```
+
+There is one blob per distinct content and mode. The runner builds an instance's root from hard links to blobs, and a hard link shares its file's mode, so a content listed as executable in one artifact and not in another is stored twice (JAM-727 decision 62, 2026-12-09). The builder writes each file into a directory source under the name for its mode, and a node copies it under the same name.
 
 A file enters the store only after its SHA-512 is checked while it is copied in, and it is written to a temporary name in the same directory, synced, then renamed into place, so a crash never leaves a partial blob under a real name.
 

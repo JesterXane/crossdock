@@ -44,14 +44,17 @@ fn ingest_names_blobs_by_hash_and_dedupes() {
     let store = Store::open(&d.join("store")).unwrap();
     fs::write(d.join("a"), b"same bytes").unwrap();
     fs::write(d.join("b"), b"same bytes").unwrap();
-    let (sha_a, size) = store.ingest(&d.join("a"), None).unwrap();
-    let (sha_b, _) = store.ingest(&d.join("b"), None).unwrap();
+    let (sha_a, size) = store.ingest(&d.join("a"), None, false).unwrap();
+    let (sha_b, _) = store.ingest(&d.join("b"), None, false).unwrap();
     assert_eq!(sha_a, Sha512::digest(b"same bytes"));
     assert_eq!((sha_a, size), (sha_b, 10));
-    assert!(store.has(&sha_a));
-    assert_eq!(fs::read(store.blob_path(&sha_a)).unwrap(), b"same bytes");
+    assert!(store.has(&sha_a, false));
+    assert_eq!(
+        fs::read(store.blob_path(&sha_a, false)).unwrap(),
+        b"same bytes"
+    );
     assert!(
-        fs::metadata(store.blob_path(&sha_a))
+        fs::metadata(store.blob_path(&sha_a, false))
             .unwrap()
             .permissions()
             .readonly()
@@ -71,10 +74,12 @@ fn ingest_with_a_wrong_expected_hash_stores_nothing() {
     let store = Store::open(&d.join("store")).unwrap();
     fs::write(d.join("f"), b"tampered").unwrap();
     let want = Sha512::digest(b"original");
-    let e = store.ingest(&d.join("f"), Some((&want, 8))).unwrap_err();
+    let e = store
+        .ingest(&d.join("f"), Some((&want, 8)), false)
+        .unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
-    assert!(!store.has(&want));
-    assert!(!store.has(&Sha512::digest(b"tampered")));
+    assert!(!store.has(&want, false));
+    assert!(!store.has(&Sha512::digest(b"tampered"), false));
 }
 
 #[test]
@@ -114,4 +119,25 @@ fn build_refuses_a_bad_file_name() {
     let source = Store::open(&d.join("source")).unwrap();
     let e = from_dir(&app, &source, spec("run")).unwrap_err();
     assert!(e.to_string().starts_with("has space.txt"), "{e}");
+}
+
+#[test]
+fn the_same_content_as_executable_and_as_data_is_two_blobs() {
+    let d = scratch("modes");
+    let store = Store::open(&d.join("store")).unwrap();
+    fs::write(d.join("f"), b"#!/bin/sh\n").unwrap();
+    let (sha, _) = store.ingest(&d.join("f"), None, false).unwrap();
+    assert!(store.has(&sha, false) && !store.has(&sha, true));
+    store.ingest(&d.join("f"), Some((&sha, 10)), true).unwrap();
+    assert!(store.has(&sha, true));
+    let x = store.blob_path(&sha, true);
+    assert!(x.to_string_lossy().ends_with(".x"));
+    assert_eq!(x.parent(), store.blob_path(&sha, false).parent());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&store.blob_path(&sha, false)), 0o444);
+        assert_eq!(mode(&x), 0o555);
+    }
 }
