@@ -180,6 +180,17 @@ pub fn load(root: &Path, report: &mut Report) -> Option<Workspace> {
     Some(ws)
 }
 
+/// Loads one workspace without its `path-workspaces` siblings (`siblings` stays empty), for tools that read only
+/// this workspace's members, such as `arch-fitness` (ARCH 1, JAM-668).
+pub fn load_alone(root: &Path, report: &mut Report) -> Option<Workspace> {
+    let root = normalize(&if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(root)
+    });
+    load_one(&root, report)
+}
+
 /// The path from `from` to `to`, with `/` and `..`, for messages about sibling workspaces.
 pub fn relative_from(from: &Path, to: &Path) -> String {
     let f: Vec<_> = from.components().collect();

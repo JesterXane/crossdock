@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "arch-bench"
+version = "0.1.0"
+dependencies = [
+ "arch-fitness",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-chassis"
 version = "0.1.0"
 dependencies = [

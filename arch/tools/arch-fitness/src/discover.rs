@@ -92,9 +92,15 @@ pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
 
     let mut src_files = Vec::new();
     walk(&root.join("src"), &mut src_files);
+    // Every file under src/, so existence checks there need no system call per lookup.
+    let known = Known {
+        root: root.clone(),
+        src: root.join("src"),
+        files: src_files.iter().cloned().collect(),
+    };
     for f in &src_files {
         if f.extension().is_some_and(|e| e == "csproj") {
-            repo.projects.push(csharp(&root, f, &mut findings));
+            repo.projects.push(csharp(&known, f, &mut findings));
         } else if is_descriptor(f) {
             cxd.push(f.clone());
         }
@@ -105,10 +111,11 @@ pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
         if !dir.join("Cargo.toml").is_file() {
             continue;
         }
-        rust(&root, &dir, &mut repo, &mut findings);
         let mut files = Vec::new();
         walk(&dir, &mut files);
-        cxd.extend(files.into_iter().filter(|f| is_descriptor(f)));
+        let found: Vec<PathBuf> = files.into_iter().filter(|f| is_descriptor(f)).collect();
+        rust(&root, &dir, !found.is_empty(), &mut repo, &mut findings);
+        cxd.extend(found);
     }
 
     for f in cxd {
@@ -164,8 +171,27 @@ pub fn rel(root: &Path, path: &Path) -> String {
     cargo_ws::relative(root, &normalize(path))
 }
 
+/// The files found by the walk of `src/`: a lookup under `src/` is answered from the set; anything else asks the
+/// file system.
+struct Known {
+    root: PathBuf,
+    src: PathBuf,
+    files: BTreeSet<PathBuf>,
+}
+
+impl Known {
+    fn is_file(&self, p: &Path) -> bool {
+        if p.starts_with(&self.src) {
+            self.files.contains(p)
+        } else {
+            p.is_file()
+        }
+    }
+}
+
 /// A C# project and its references.
-fn csharp(root: &Path, file: &Path, findings: &mut Vec<Finding>) -> Project {
+fn csharp(known: &Known, file: &Path, findings: &mut Vec<Finding>) -> Project {
+    let root = known.root.as_path();
     let dir = file.parent().unwrap_or(root).to_path_buf();
     let mut project = Project {
         dir: rel(root, &dir),
@@ -175,7 +201,7 @@ fn csharp(root: &Path, file: &Path, findings: &mut Vec<Finding>) -> Project {
     };
     let mut sources = vec![file.to_path_buf()];
     for name in ["Directory.Build.props", "Directory.Build.targets"] {
-        if let Some(found) = nearest(root, &dir, name) {
+        if let Some(found) = nearest(known, &dir, name) {
             sources.push(found);
         }
     }
@@ -205,7 +231,7 @@ fn csharp(root: &Path, file: &Path, findings: &mut Vec<Finding>) -> Project {
                     // Relative to the project's folder, even in an imported file
                     // (https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-items).
                     let target = normalize(&dir.join(r.path()));
-                    if !target.is_file() {
+                    if !known.is_file(&target) {
                         findings.push(Finding::new(
                             &src_rel,
                             Some(r.pos),
@@ -230,11 +256,12 @@ fn csharp(root: &Path, file: &Path, findings: &mut Vec<Finding>) -> Project {
 }
 
 /// The nearest `name` in `dir` or a folder above it, up to and including `root`.
-fn nearest(root: &Path, dir: &Path, name: &str) -> Option<PathBuf> {
+fn nearest(known: &Known, dir: &Path, name: &str) -> Option<PathBuf> {
+    let root = known.root.as_path();
     let mut d = Some(dir);
     while let Some(here) = d {
         let candidate = here.join(name);
-        if candidate.is_file() {
+        if known.is_file(&candidate) {
             return Some(candidate);
         }
         if here == root {
@@ -245,11 +272,56 @@ fn nearest(root: &Path, dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// The deployable packages of one Cargo workspace.
-fn rust(root: &Path, ws_dir: &Path, repo: &mut Repo, findings: &mut Vec<Finding>) {
+/// The deployable packages of one Cargo workspace. Its members are loaded only when it lists a deployable layer or
+/// holds a descriptor (`has_descriptors`), and never its `path-workspaces` siblings, which hold no deployable package
+/// of this workspace.
+fn rust(
+    root: &Path,
+    ws_dir: &Path,
+    has_descriptors: bool,
+    repo: &mut Repo,
+    findings: &mut Vec<Finding>,
+) {
     let ws_rel = rel(root, ws_dir);
+    let manifest_file = format!("{ws_rel}/Cargo.toml");
+    let manifest = match fs::read_to_string(ws_dir.join("Cargo.toml")).map(|t| toml::parse(&t)) {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => {
+            let pos = Some(Pos::new(u32::try_from(e.line).unwrap_or(u32::MAX), 1));
+            findings.push(Finding::new(
+                &manifest_file,
+                pos,
+                code::PROJECT_FILE,
+                format!("cannot be parsed: {}", e.message),
+            ));
+            return;
+        }
+        Err(e) => {
+            findings.push(Finding::new(
+                &manifest_file,
+                None,
+                code::PROJECT_FILE,
+                format!("cannot be read: {e}"),
+            ));
+            return;
+        }
+    };
+    // Nothing to read when the table is absent or is exactly `deployable-layers = []`; anything else is loaded and
+    // checked, so a bad setting still fails closed.
+    let nothing_deployable = match toml::lookup(&manifest, &["workspace", "metadata", "arch"]) {
+        None => true,
+        Some(e) => e.value.as_table().is_some_and(|t| {
+            t.len() == 1
+                && t.get("deployable-layers")
+                    .and_then(|d| d.value.as_array())
+                    .is_some_and(<[Value]>::is_empty)
+        }),
+    };
+    if nothing_deployable && !has_descriptors {
+        return;
+    }
     let mut report = crossdb_policy::report::Report::default();
-    let loaded = cargo_ws::load(ws_dir, &mut report);
+    let loaded = cargo_ws::load_alone(ws_dir, &mut report);
     for f in &report.findings {
         let file = rel(root, &ws_dir.join(&f.file));
         let pos = f
@@ -263,7 +335,6 @@ fn rust(root: &Path, ws_dir: &Path, repo: &mut Repo, findings: &mut Vec<Finding>
         ));
     }
     let Some(ws) = loaded else { return };
-    let manifest_file = format!("{ws_rel}/Cargo.toml");
     let deployable = deployable_layers(&ws, &manifest_file, findings);
 
     for m in &ws.members {

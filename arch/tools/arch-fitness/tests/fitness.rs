@@ -680,3 +680,10 @@ fn codes_are_unique() {
         assert!(!code::ALL.contains(&c), "{c}");
     }
 }
+
+#[test]
+fn an_empty_deployable_list_with_an_unknown_key_still_fails() {
+    let s = clean_repo();
+    rust_workspace(&s, "deployable-layers = []\nother = 1");
+    assert_eq!(codes(&s), [code::PROJECT_FILE]);
+}
