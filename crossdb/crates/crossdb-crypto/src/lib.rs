@@ -5,4 +5,7 @@
 //! standard, passes that standard's official vectors, and is fuzzed nightly against a reference implementation.
 #![forbid(unsafe_code)]
 
+pub mod ed25519;
+mod field;
+mod scalar;
 pub mod sha512;
