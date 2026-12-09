@@ -22,6 +22,8 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
 - [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
 - [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format): the `service.cxd` format every project declares itself in, and the checks `arch-fitness` runs on it
+- [ARCH Artifact Format](ARCH-Artifact-Format): the signed `.cxa` file the process runner starts (manifest, files by SHA-512, Ed25519 signature), the signing key file and the node's content-addressed store
+- [ARCH Run API Format](ARCH-Run-API-Format): the messages the node agent and the `arch-run` command send the process runner over its local socket, and the events it streams back
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
