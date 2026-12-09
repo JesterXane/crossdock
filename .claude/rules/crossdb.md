@@ -75,6 +75,7 @@ cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewri
 `orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list starts empty, so only the built-in `test`, `tool` and `demo` layers exist; each ORM ticket adds the layer of the crate it creates. Its format registry, `orm/formats.txt`, is empty until ORM 2 registers the schema language.
 
 - `testing/orm-gates` (test): proves the gates on `orm/`. The real workspace passes; throwaway workspaces on `orm/`'s own root `Cargo.toml` with a crates.io dependency (rule 12) or an `unsafe` block without `// SAFETY:` (rule 15) are refused.
+- `demos/orm-gates-demo` (demo): ORM 1's visual demo of the same steps, built on `orm-gates`' library.
 
 Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
 
