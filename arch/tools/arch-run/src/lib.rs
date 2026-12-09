@@ -10,6 +10,7 @@
 //! - [`seccomp`]: the system call allow-list compiler.
 //! - [`slots`]: instance slots, host uid ranges, addresses and interface names.
 //! - [`runlog`]: the run log, format 1 (wiki ARCH-Run-Log-Format).
+//! - [`state`]: the per-instance state file, format 1 (wiki ARCH-Run-State-Format).
 #![forbid(unsafe_code)]
 
 pub mod api;
@@ -22,3 +23,4 @@ pub mod rtnl;
 pub mod runlog;
 pub mod seccomp;
 pub mod slots;
+pub mod state;

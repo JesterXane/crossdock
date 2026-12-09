@@ -1,15 +1,15 @@
 # ARCH Run State Format
 
-_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 is a draft awaiting the user's approval. Its writer and reader will be `arch/tools/arch-run`._
+_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-727 decision 76). Its writer and reader are `arch/tools/arch-run` (`src/state.rs`)._
 
 The process runner `arch-run` keeps one **state file** per instance, so its instances survive a restart of the runner itself (decision 70). The systemd unit sets `KillMode=process`, so stopping the runner leaves the instances running. When the runner starts again, it reads every state file, reattaches to each instance that is still running (its process, its cgroup, its run log), and holds its slot again (decision 71).
 
-Rule 14 applies: this page is written before the code, the format is versioned, and golden files (planned: `arch/tools/arch-run/golden/run-state/v1/`) must be read the same way by every later version. Only the runner writes these files, as root, in a directory only root can open. They are still checked strictly when read, and a file that fails the checks is never trusted.
+Rule 14 applies: this page is written before the code, the format is versioned, and golden files (`arch/tools/arch-run/golden/run-state/v1/`) must be read the same way by every later version. Only the runner writes these files, as root, in a directory only root can open. They are still checked strictly when read, and a file that fails the checks is never trusted.
 
 ## What it holds, and what it never holds
 
 - It holds what the runner cannot work out again after a restart: the instance's ID, unit and release, its slot and what the slot gave it (host uid range, address), its start and restart counts, its state, the host process ID of its init stage, its last exit, its out-of-memory kill count and its volumes.
-- It never holds a secret's value (decision 17). Where secrets are kept across a runner restart is a separate question, asked with this draft.
+- It never holds a secret's value (decision 17). Secrets are kept across a runner restart in a memory-only tmpfs, `/run/arch-run/secrets/<instance>/` (decision 77), never in this file.
 - It holds no wall-clock time, so the format needs no date or time handling (rule 19).
 
 ## Where the files are
@@ -47,6 +47,8 @@ Integers are little-endian. **Text** is a u16 byte length followed by that many 
 
 Nothing follows the checksum.
 
+**Reading order.** A reader checks fields 1 to 17 in order, each against its own rule, then the rules that tie fields together (init pid and exit against the state, volume order), then the checksum, and last that nothing follows it. The first check that fails gives the error code, so a file cut short is `truncated`, never `bad-checksum`. Every error golden file is broken in exactly one way, with its checksum made good again, so the order matters only for files broken in more than one way.
+
 ## Reattaching at start
 
 For each file that reads without error, in instance ID order:
@@ -73,7 +75,7 @@ A file that fails to read is moved to `<state>/instances/broken/` with its error
 
 ## Golden files
 
-`arch/tools/arch-run/golden/run-state/v1/` (planned), registered in `arch/formats.txt`. Each `<name>.cxs` has exactly one of `<name>.model` (what it reads to, one fact per line) or `<name>.error` (the code every reader must report). The valid files cover every state, every exit kind, no volumes and 64 volumes, and the largest values of every field. Every error code is pinned by at least one file.
+`arch/tools/arch-run/golden/run-state/v1/`, registered in `arch/formats.txt`. Each `<name>.cxs` has exactly one of `<name>.model` (what it reads to, one fact per line) or `<name>.error` (the code every reader must report). The valid files cover every state, every exit kind, no volumes and 64 volumes, and the largest values of every field. Every error code is pinned by at least one file.
 
 ## Versioning
 

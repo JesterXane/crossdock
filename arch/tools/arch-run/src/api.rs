@@ -367,7 +367,8 @@ fn under(path: &str, root: &str) -> bool {
     path == root || (path.starts_with(root) && path.as_bytes()[root.len()] == b'/')
 }
 
-fn check_volumes(v: &[Volume]) -> Result<(), Error> {
+/// The run API's volume rules: sorted by mount path, none reserved, none inside another (wiki ARCH-Run-API-Format).
+pub fn check_volumes(v: &[Volume]) -> Result<(), Error> {
     for w in v.windows(2) {
         if w[0].mount.as_bytes() >= w[1].mount.as_bytes() {
             return Err(Error::NotSorted("volumes"));
