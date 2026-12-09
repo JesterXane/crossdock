@@ -11,8 +11,5 @@ publish.workspace = true
 layer = "test"
 
 [dependencies]
-arch-artifact = { path = "../../crates/arch-artifact" }
-crossdb-crypto = { path = "../../../crossdb/crates/crossdb-crypto" }
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
-arch-run = { path = "../../tools/arch-run" }

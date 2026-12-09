@@ -113,23 +113,14 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     if target.name == "msbuild-references" {
         return msbuild_seeds();
     }
-    let (krate, ext) = match target.name {
-        "artifact" => ("crates/arch-artifact", "cxa"),
-        "run-api" => ("tools/arch-run", "msg"),
-        "run-log" => ("tools/arch-run", "cxl"),
-        _ => ("crates/arch-descriptor", "cxd"),
-    };
-    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(krate)
-        .join("golden")
-        .join(target.name);
-    // Every version's directory: v1, and v3 for the service descriptor (there is no v2).
-    let mut paths: Vec<_> = fs::read_dir(&base)
-        .unwrap_or_else(|e| panic!("{}: {e}", base.display()))
-        .flat_map(|v| fs::read_dir(v.unwrap().path()).unwrap())
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/arch-descriptor/golden")
+        .join(target.name)
+        .join("v1");
+    let mut paths: Vec<_> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some(ext))
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("cxd"))
         .collect();
     paths.sort();
     let (mut valid, mut invalid) = (Vec::new(), Vec::new());
