@@ -9,7 +9,8 @@
 //! - **PRELOGIN** (2.2.6.5) with the `VERSION`, `ENCRYPTION`, `INSTOPT`, `THREADID` and `MARS` options, then
 //!   **LOGIN7** (2.2.6.4) with SQL Server authentication. The encryption the client offers is a parameter; this
 //!   module has no TLS, so it refuses any answer that would need it.
-//! - **SQL batches** (2.2.6.7) and **RPC requests** (2.2.6.6), by procedure name or by the well-known procedure IDs
+//! - **SQL batches** (2.2.6.7), **bulk loads** (2.2.6.1, `INSERT BULK` then a streamed `BULK_LOAD` message) and
+//!   **RPC requests** (2.2.6.6), by procedure name or by the well-known procedure IDs
 //!   (`sp_prepare`, `sp_execute`), each with the transaction-descriptor header of `ALL_HEADERS` (2.2.5.3).
 //! - The **token stream** of the response (2.2.7): `COLMETADATA`, `ROW`, `NBCROW`, `RETURNSTATUS`, `RETURNVALUE`,
 //!   `ERROR`, `INFO`, `ENVCHANGE`, `LOGINACK`, `FEATUREEXTACK`, `ORDER` and the three `DONE` tokens. Column and
@@ -26,6 +27,7 @@ use crate::stream::Stream;
 /// Packet types (2.2.3.1.1).
 mod packet {
     pub const SQL_BATCH: u8 = 0x01;
+    pub const BULK_LOAD: u8 = 0x07;
     pub const RPC: u8 = 0x03;
     pub const LOGIN7: u8 = 0x10;
     pub const PRELOGIN: u8 = 0x12;
@@ -281,6 +283,8 @@ pub struct Tds {
     scratch: Vec<u8>,
     columns: Vec<Column>,
     cells: Vec<Cell>,
+    /// The last `COLMETADATA` token as received, for a bulk load to send back.
+    colmetadata: Vec<u8>,
     packet_id: u8,
 }
 
@@ -313,6 +317,7 @@ impl Tds {
             scratch: Vec::new(),
             columns: Vec::new(),
             cells: Vec::new(),
+            colmetadata: Vec::new(),
             packet_id: 1,
         };
         tds.wbuf.clear();
@@ -409,25 +414,99 @@ impl Tds {
         self.rpc(Proc::Id(ProcId::Execute), &all[..=params.len()], on_row)
     }
 
+    /// Loads rows into `table` with a bulk load (2.2.6.1, "Bulk Load BCP"): the SQL batch `INSERT BULK table
+    /// (columns)`, then one `BULK_LOAD` message of `COLMETADATA`, `ROW` tokens and `DONE`. The column metadata is
+    /// the server's own, from `SELECT TOP 0` of the same columns. `columns` pairs each column name with its SQL type
+    /// as `INSERT BULK` takes it, for example `("k", "bigint")`. `fill` appends one row to the [`BulkRow`] per call
+    /// and returns `false` when there are no more rows; the message is sent in packets as it grows. Returns the
+    /// number of rows the server loaded.
+    pub fn bulk_load(
+        &mut self,
+        table: &str,
+        columns: &[(&str, &str)],
+        mut fill: impl FnMut(&mut BulkRow<'_>) -> Result<bool>,
+    ) -> Result<u64> {
+        let names: Vec<&str> = columns.iter().map(|c| c.0).collect();
+        self.batch(&format!("SELECT TOP 0 {} FROM {table}", names.join(", ")))?;
+        if self.columns.len() != columns.len() {
+            return Err(bad("SELECT TOP 0 returned other columns than asked for"));
+        }
+        let decl: Vec<String> = columns.iter().map(|(n, t)| format!("{n} {t}")).collect();
+        self.batch(&format!("INSERT BULK {table} ({})", decl.join(", ")))?;
+        let layouts: Vec<Layout> = self.columns.iter().map(|c| c.layout).collect();
+        self.wbuf.clear();
+        self.wbuf.extend_from_slice(&self.colmetadata);
+        loop {
+            let more = {
+                let mut row = BulkRow {
+                    out: &mut self.wbuf,
+                    layouts: &layouts,
+                    next: 0,
+                };
+                row.out.push(0xD1); // ROW
+                let more = fill(&mut row)?;
+                if row.next != layouts.len() {
+                    return Err(bad(format!(
+                        "a bulk-load row has {} of {} columns",
+                        row.next,
+                        layouts.len()
+                    )));
+                }
+                more
+            };
+            if self.wbuf.len() >= 256 * 1024 {
+                self.flush(packet::BULK_LOAD, false)?;
+            }
+            if !more {
+                break;
+            }
+        }
+        // DONE: status 0, CurCmd 0, row count 0.
+        self.wbuf.extend_from_slice(&[0xFD, 0, 0, 0, 0]);
+        self.wbuf.extend_from_slice(&0u64.to_le_bytes());
+        self.send(packet::BULK_LOAD)?;
+        let out = self.response(&mut |_| {})?;
+        Ok(out.rows.unwrap_or(0))
+    }
+
     /// Writes `wbuf` as one message of packet type `ty`.
     fn send(&mut self, ty: u8) -> Result<()> {
+        self.flush(ty, true)
+    }
+
+    /// Writes `wbuf` as packets of type `ty`. With `last`, everything is sent and the final packet ends the message;
+    /// otherwise only whole packets are sent, keeping at least one byte back for the final packet, and the rest stays
+    /// in `wbuf`. This lets a bulk load stream a message of any size.
+    fn flush(&mut self, ty: u8, last: bool) -> Result<()> {
         let max = self.packet_size - HEADER;
+        let n = if last {
+            self.wbuf.len()
+        } else if self.wbuf.len() <= max {
+            return Ok(());
+        } else {
+            (self.wbuf.len() - 1) / max * max
+        };
         let mut packets = std::mem::take(&mut self.pbuf);
         packets.clear();
-        let mut chunks = self.wbuf.chunks(max).peekable();
-        if chunks.peek().is_none() {
+        if last && n == 0 {
             // An empty message is still one packet.
             header(&mut packets, ty, EOM, HEADER, self.packet_id);
             self.packet_id = self.packet_id.wrapping_add(1);
         }
+        let mut chunks = self.wbuf[..n].chunks(max).peekable();
         while let Some(c) = chunks.next() {
-            let status = if chunks.peek().is_none() { EOM } else { 0 };
+            let status = if last && chunks.peek().is_none() {
+                EOM
+            } else {
+                0
+            };
             header(&mut packets, ty, status, HEADER + c.len(), self.packet_id);
             packets.extend_from_slice(c);
             self.packet_id = self.packet_id.wrapping_add(1);
         }
         let r = self.stream.write_all(&packets);
         self.pbuf = packets;
+        self.wbuf.drain(..n);
         Ok(r?)
     }
 
@@ -486,6 +565,7 @@ impl Tds {
             match token {
                 // COLMETADATA (2.2.7.4)
                 0x81 => {
+                    let start = r.at - 1;
                     let n = r.u16()?;
                     self.columns.clear();
                     if n != 0xFFFF {
@@ -497,6 +577,8 @@ impl Tds {
                             self.columns.push(Column { ty, name, layout });
                         }
                     }
+                    self.colmetadata.clear();
+                    self.colmetadata.extend_from_slice(&msg[start..r.at]);
                 }
                 // ROW (2.2.7.20) and NBCROW (2.2.7.15)
                 0xD1 | 0xD2 => {
@@ -633,6 +715,65 @@ impl Tds {
             // Commit, rollback, and transaction ended (types 9, 10 and 17).
             9 | 10 | 17 => self.txn = 0,
             _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// One row of a bulk load, filled column by column in the table's order, each value encoded as the server's
+/// column metadata says (2.2.5.2.3).
+pub struct BulkRow<'a> {
+    out: &'a mut Vec<u8>,
+    layouts: &'a [Layout],
+    next: usize,
+}
+
+impl BulkRow<'_> {
+    fn layout(&mut self) -> Result<Layout> {
+        let l = *self
+            .layouts
+            .get(self.next)
+            .ok_or_else(|| bad("more bulk-load values than columns"))?;
+        self.next += 1;
+        Ok(l)
+    }
+
+    /// An integer column of 1, 2, 4 or 8 bytes (the low bytes of `v`).
+    pub fn int(&mut self, v: i64) -> Result<()> {
+        let b = v.to_le_bytes();
+        match self.layout()? {
+            Layout::Fixed(n) if matches!(n, 1 | 2 | 4 | 8) => self.out.extend_from_slice(&b[..n]),
+            Layout::ByteLen => {
+                // INTN: the metadata's length decides the width; a bulk load of bigint columns uses 8.
+                self.out.push(8);
+                self.out.extend_from_slice(&b);
+            }
+            l => return Err(unsupported(format!("an integer value for a {l:?} column"))),
+        }
+        Ok(())
+    }
+
+    /// A binary or character column's bytes (character columns in the column's own encoding).
+    pub fn bytes(&mut self, v: &[u8]) -> Result<()> {
+        match self.layout()? {
+            Layout::UShortLen if v.len() < 0xFFFF => {
+                self.out.extend_from_slice(&(v.len() as u16).to_le_bytes());
+                self.out.extend_from_slice(v);
+            }
+            Layout::Plp => {
+                self.out.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                if !v.is_empty() {
+                    self.out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                    self.out.extend_from_slice(v);
+                }
+                self.out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            l => {
+                return Err(unsupported(format!(
+                    "a {}-byte value for a {l:?} column",
+                    v.len()
+                )));
+            }
         }
         Ok(())
     }
@@ -1240,10 +1381,85 @@ mod tests {
         t.batch("DROP TABLE #rc").unwrap();
     }
 
+    #[test]
+    fn messages_stream_as_packets_and_only_the_last_ends_the_message() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut tds = offline_to(&l);
+        let (mut peer, _) = l.accept().unwrap();
+        tds.packet_size = HEADER + 8;
+        tds.wbuf.extend(0u8..20);
+        tds.flush(packet::BULK_LOAD, false).unwrap();
+        // Two whole packets went out; 4 bytes stay for the final packet.
+        assert_eq!(tds.wbuf, [16, 17, 18, 19]);
+        tds.send(packet::BULK_LOAD).unwrap();
+        let mut got = vec![0u8; 3 * HEADER + 20];
+        peer.read_exact(&mut got).unwrap();
+        assert_eq!(&got[..HEADER], &[0x07, 0, 0, 16, 0, 0, 1, 0]);
+        assert_eq!(&got[HEADER..16], &[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(&got[16..16 + HEADER], &[0x07, 0, 0, 16, 0, 0, 2, 0]);
+        assert_eq!(&got[32..32 + HEADER], &[0x07, EOM, 0, 12, 0, 0, 3, 0]);
+        assert_eq!(&got[40..], &[16, 17, 18, 19]);
+    }
+
+    #[test]
+    fn bulk_rows_follow_the_column_layouts() {
+        let mut out = Vec::new();
+        let layouts = [Layout::Fixed(8), Layout::ByteLen, Layout::UShortLen];
+        let mut row = BulkRow {
+            out: &mut out,
+            layouts: &layouts,
+            next: 0,
+        };
+        row.int(1).unwrap();
+        row.int(2).unwrap();
+        row.bytes(&[7, 7]).unwrap();
+        assert!(row.bytes(&[1]).is_err(), "one value too many");
+        let mut want = 1i64.to_le_bytes().to_vec();
+        want.push(8);
+        want.extend_from_slice(&2i64.to_le_bytes());
+        want.extend_from_slice(&[2, 0, 7, 7]);
+        assert_eq!(out, want);
+    }
+
+    /// Needs a running server (see `live`): bulk-loads a disk table and reads it back.
+    #[test]
+    #[ignore = "needs a SQL Server (see `live`)"]
+    fn bulk_load_against_a_server() {
+        let mut t = live().expect("set CROSSDB_MSSQL_* to a server");
+        t.batch(
+            "IF OBJECT_ID('dbo.rc_bulk') IS NOT NULL DROP TABLE dbo.rc_bulk; \
+             CREATE TABLE dbo.rc_bulk (k bigint NOT NULL PRIMARY KEY, v binary(100) NOT NULL)",
+        )
+        .unwrap();
+        let mut k = 0i64;
+        let n = t
+            .bulk_load(
+                "dbo.rc_bulk",
+                &[("k", "bigint"), ("v", "binary(100)")],
+                |row| {
+                    row.int(k)?;
+                    row.bytes(&[k as u8; 100])?;
+                    k += 1;
+                    Ok(k < 50_000)
+                },
+            )
+            .unwrap();
+        assert_eq!(n, 50_000);
+        let mut count = None;
+        t.batch_rows("SELECT count_big(*) FROM dbo.rc_bulk", |r| count = r.int(0))
+            .unwrap();
+        assert_eq!(count, Some(50_000));
+        t.batch("DROP TABLE dbo.rc_bulk").unwrap();
+    }
+
     /// A connection object with no server behind it, for the token-stream tests: a TCP listener on loopback that
     /// is never written to.
     fn offline() -> Tds {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        offline_to(&l)
+    }
+
+    fn offline_to(l: &std::net::TcpListener) -> Tds {
         let stream = Stream::tcp(&l.local_addr().unwrap().to_string()).unwrap();
         Tds {
             stream,
@@ -1257,6 +1473,7 @@ mod tests {
             scratch: Vec::new(),
             columns: Vec::new(),
             cells: Vec::new(),
+            colmetadata: Vec::new(),
             packet_id: 1,
         }
     }
