@@ -451,14 +451,11 @@ fn run_main(args: &[String]) -> ExitCode {
     let Some(s) = run_suites(suites, &h) else {
         return ExitCode::FAILURE;
     };
-    let mut failed = s.regressed();
+    let mut failed = s.regressed() || s.gate_failed();
     if fio.is_some() {
         use crossdb_bench::gate::{THRESHOLD, paired_verdict};
         match paired_verdict(&s.file.benches, THRESHOLD) {
-            Some(v) => {
-                println!("{}", v.kv_line());
-                failed |= !v.pass;
-            }
+            Some(v) => println!("{}", v.kv_line()),
             None => {
                 println!("event=bench.gate name=randread result=fail reason=\"no paired result\"");
                 failed = true;

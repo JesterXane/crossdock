@@ -406,6 +406,17 @@ pub struct VerdictRecord {
     pub threshold: f64,
 }
 
+/// A gate's pass or fail (wiki: "`gate`").
+#[derive(Debug, Clone, PartialEq)]
+pub struct GateRecord {
+    pub name: String,
+    pub limit: String,
+    pub ratio: f64,
+    pub threshold: f64,
+    pub p_value: Option<f64>,
+    pub result: String,
+}
+
 /// One run, as stored (wiki: "Run file").
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunFile {
@@ -417,6 +428,7 @@ pub struct RunFile {
     pub counter: ClockInfo,
     pub benches: Vec<BenchRecord>,
     pub verdicts: Vec<VerdictRecord>,
+    pub gates: Vec<GateRecord>,
 }
 
 const RUN_KEYS: [&str; 14] = [
@@ -498,6 +510,8 @@ const VERDICT_KEYS: [&str; 7] = [
     "p_value",
     "threshold",
 ];
+const GATE_KEYS: [&str; 6] = ["name", "limit", "ratio", "threshold", "p_value", "result"];
+pub const GATE_RESULTS: [&str; 2] = ["pass", "fail"];
 pub const VERDICTS: [&str; 6] = [
     "pass",
     "watch",
@@ -724,6 +738,35 @@ impl VerdictRecord {
     }
 }
 
+impl GateRecord {
+    fn write(&self) -> String {
+        record(
+            "gate",
+            &GATE_KEYS,
+            &[
+                text(&self.name),
+                text(&self.limit),
+                num(self.ratio),
+                num(self.threshold),
+                opt_num(self.p_value),
+                text(&self.result),
+            ],
+        )
+    }
+
+    fn parse(line: &Line) -> Result<GateRecord, ParseError> {
+        let f = Fields::new(line, "gate", &GATE_KEYS)?;
+        Ok(GateRecord {
+            name: f.text(0),
+            limit: f.text(1),
+            ratio: f.number(2)?,
+            threshold: f.number(3)?,
+            p_value: f.opt_number(4)?,
+            result: f.one_of(5, &GATE_RESULTS)?,
+        })
+    }
+}
+
 /// What a caller knows about a run that the harness doesn't: the commit and date (passed in by the nightly).
 #[derive(Debug, Clone, Default)]
 pub struct RunLabels {
@@ -814,6 +857,9 @@ impl RunFile {
         for v in &self.verdicts {
             s.push_str(&v.write());
         }
+        for g in &self.gates {
+            s.push_str(&g.write());
+        }
         s.push_str(&record(
             "end",
             &["benches"],
@@ -875,10 +921,11 @@ impl RunFile {
 
         let mut benches: Vec<BenchRecord> = Vec::new();
         let mut verdicts = Vec::new();
+        let mut gates: Vec<GateRecord> = Vec::new();
         let end = loop {
             let l = next("end")?;
             match l.kind.as_str() {
-                "bench" if verdicts.is_empty() => {
+                "bench" if verdicts.is_empty() && gates.is_empty() => {
                     let s = next("samples")?;
                     let b = BenchRecord::parse(l, s)?;
                     if benches.iter().any(|x| x.name == b.name) {
@@ -890,7 +937,7 @@ impl RunFile {
                     }
                     benches.push(b);
                 }
-                "verdict" => {
+                "verdict" if gates.is_empty() => {
                     let v = VerdictRecord::parse(l)?;
                     if !benches.iter().any(|b| b.name == v.name) {
                         return Err(err(
@@ -900,6 +947,19 @@ impl RunFile {
                         ));
                     }
                     verdicts.push(v);
+                }
+                "gate" => {
+                    let g = GateRecord::parse(l)?;
+                    for (field, bench) in [("gate.name", &g.name), ("gate.limit", &g.limit)] {
+                        if !benches.iter().any(|b| &b.name == bench) {
+                            return Err(err(
+                                l.number,
+                                Some(field.into()),
+                                format!("{bench:?} is not a benchmark of this run"),
+                            ));
+                        }
+                    }
+                    gates.push(g);
                 }
                 "end" => break l,
                 other => {
@@ -927,6 +987,7 @@ impl RunFile {
             counter,
             benches,
             verdicts,
+            gates,
         })
     }
 }
@@ -997,7 +1058,7 @@ impl Accepts {
 // ---------------------------------------------------------------------------------------------------------------
 // Examples (golden files and tests).
 
-/// A small, fully populated run file: two benchmarks (one refused), one verdict. It is the golden file
+/// A small, fully populated run file: two benchmarks (one refused), one verdict, one gate. It is the golden file
 /// `golden/bench-result/v1/full.txt` and the parser tests' starting point.
 pub fn example_run() -> RunFile {
     RunFile {
@@ -1122,14 +1183,23 @@ pub fn example_run() -> RunFile {
             p_value: Some(0.2731),
             threshold: 0.05,
         }],
+        gates: vec![GateRecord {
+            name: "demo/a".into(),
+            limit: "demo/b c".into(),
+            ratio: 0.75,
+            threshold: 0.8,
+            p_value: Some(0.000020567667626491157),
+            result: "fail".into(),
+        }],
     }
 }
 
-/// [`example_run`] with no benchmarks and no verdicts: the golden file `golden/bench-result/v1/minimal.txt`.
+/// [`example_run`] with no benchmarks, verdicts or gates: the golden file `golden/bench-result/v1/minimal.txt`.
 pub fn example_minimal_run() -> RunFile {
     let mut r = example_run();
     r.benches.clear();
     r.verdicts.clear();
+    r.gates.clear();
     r.run.commit = None;
     r.run.date = None;
     r.run.id = "local-1796786220".into();
@@ -1273,8 +1343,30 @@ mod tests {
                 "not one of",
             ),
             (
-                edit(&good, "end benches=2", "end benches=3"),
+                edit(&good, r#"limit="demo/b c""#, "limit=demo/z"),
                 13,
+                Some("gate.limit"),
+                "not a benchmark of this run",
+            ),
+            (
+                edit(&good, "result=fail", "result=maybe"),
+                13,
+                Some("gate.result"),
+                "not one of",
+            ),
+            (
+                edit(
+                    &good,
+                    "\nend ",
+                    "\nverdict name=demo/a result=pass baseline_runs=0 baseline_median_ns=none change=none p_value=none threshold=0.05\nend ",
+                ),
+                14,
+                None,
+                "unexpected verdict record",
+            ),
+            (
+                edit(&good, "end benches=2", "end benches=3"),
+                14,
                 Some("end.benches"),
                 "says 3",
             ),
@@ -1300,7 +1392,7 @@ mod tests {
                 None,
                 "one space",
             ),
-            (format!("{good}extra x=1\n"), 14, None, "after the end"),
+            (format!("{good}extra x=1\n"), 15, None, "after the end"),
         ];
         for (text, line, field, msg) in cases {
             let e = RunFile::parse(&text).expect_err(msg);

@@ -70,6 +70,11 @@ impl Session {
     pub fn regressed(&self) -> bool {
         self.file.verdicts.iter().any(|v| v.result == "regression")
     }
+
+    /// Whether a gate failed (decision 37).
+    pub fn gate_failed(&self) -> bool {
+        self.file.gates.iter().any(|g| g.result == "fail")
+    }
 }
 
 fn invalid(path: &Path, e: impl std::fmt::Display) -> io::Error {
@@ -138,6 +143,10 @@ pub fn execute(suites: Vec<Suite>, opts: &Options) -> io::Result<Session> {
         suites: names,
     };
     let mut file = run_file(&run, &ctx);
+    // A paired gate's pass or fail goes in the file (decision 37), with or without a results tree.
+    if let Some(v) = crate::gate::paired_verdict(&file.benches, crate::gate::THRESHOLD) {
+        file.gates.push(v.record());
+    }
     let mut path = None;
     if let Some(tree) = &opts.results {
         let dir = tree.join(&file.machine.class);

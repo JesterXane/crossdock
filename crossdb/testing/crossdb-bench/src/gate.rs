@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossdb_bench_format::BenchRecord;
+use crossdb_bench_format::{BenchRecord, GateRecord};
 use crossdb_prims::rng::Xoshiro256StarStar;
 use crossdb_prims::xxhash::xxh64;
 
@@ -209,6 +209,9 @@ impl MacroRun for PairedGate {
 /// The paired gate's outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairedVerdict {
+    /// The full names of the paired benchmark and of fio's limit benchmark.
+    pub name: String,
+    pub limit: String,
     pub crossdb_iops: f64,
     pub fio_iops: f64,
     pub ratio: f64,
@@ -219,6 +222,18 @@ pub struct PairedVerdict {
 }
 
 impl PairedVerdict {
+    /// The run file's `gate` record (decision 37).
+    pub fn record(&self) -> GateRecord {
+        GateRecord {
+            name: self.name.clone(),
+            limit: self.limit.clone(),
+            ratio: self.ratio,
+            threshold: self.threshold,
+            p_value: self.p_value,
+            result: if self.pass { "pass" } else { "fail" }.to_string(),
+        }
+    }
+
     /// The rule 8 line.
     pub fn kv_line(&self) -> String {
         format!(
@@ -249,6 +264,8 @@ pub fn paired_verdict(benches: &[BenchRecord], threshold: f64) -> Option<PairedV
     let (crossdb_iops, fio_iops) = (1e9 / ours_ns, 1e9 / fio_ns);
     let ratio = crossdb_iops / fio_iops;
     let mut v = PairedVerdict {
+        name: ours.name.clone(),
+        limit: fio.name.clone(),
         crossdb_iops,
         fio_iops,
         ratio,

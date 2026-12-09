@@ -36,7 +36,8 @@ Records, in this order:
 4. two `clock`: `kind=instant`, then `kind=counter`;
 5. for each benchmark, in run order: one `bench` and the `samples` line with the same `name`;
 6. zero or more `verdict` (only in files written by the comparison, one per benchmark compared);
-7. one `end`, the last line.
+7. zero or more `gate` (only in runs with a paired gate: `crossdb-bench run --fio`);
+8. one `end`, the last line.
 
 ### `run`
 
@@ -141,6 +142,20 @@ All times are nanoseconds per operation.
 | `change` | optional number | `median_ns / baseline_median_ns - 1`. |
 | `p_value` | optional number | The one-sided permutation test's p-value. |
 | `threshold` | number | The slowdown threshold applied, as a fraction. |
+
+### `gate`
+
+A gate's pass or fail, as `crossdb-bench run` decided it (DB 9 decisions 32, 33 and 37). The random-read gate: CrossDB's
+median IOPS must reach `threshold` of fio's, unless the shortfall is not significant.
+
+| Key | Type | Meaning |
+| -- | -- | -- |
+| `name` | text | The measured benchmark of this run, for example `randread/4KiB direct random read paired with fio`. |
+| `limit` | text | The reference it is held to, a `limit` benchmark of this run, for example `randread/fio 4KiB direct random read`. |
+| `ratio` | number | The median rate of `name` over that of `limit`: the limit's median time per operation over the benchmark's. |
+| `threshold` | number | The ratio required, as a fraction (0.8). |
+| `p_value` | optional number | When `ratio` is below `threshold`: the exact one-sided Wilcoxon-Mann-Whitney rank-sum p-value of "`name`'s time per operation is larger than `limit`'s divided by `threshold`"; otherwise `none`. |
+| `result` | text | `pass`, or `fail` (`ratio` below `threshold` and `p_value` at most 0.01). |
 
 ### `end`
 

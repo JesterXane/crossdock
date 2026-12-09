@@ -138,5 +138,6 @@ pub fn run_file(run: &RunResult, ctx: &RunContext<'_>) -> RunFile {
         counter: clock_info(counter),
         benches: run.results.iter().map(bench_record).collect(),
         verdicts: Vec::new(),
+        gates: Vec::new(),
     }
 }
