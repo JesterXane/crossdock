@@ -305,7 +305,9 @@ The crate is in the `test` layer and never ships. The recognizer is a reference 
 ## CI
 
 ```
-ci.yml
+ci.yml  (every PR into main and every push to main, once per push; the three jobs below start together)
+  .NET: secret scan -> restore, build, test, coverage
+  ARCH  (uses arch.yml): gates, build, clippy, fmt, tests, fitness functions on Linux and Windows
   CrossDB  (uses crossdb.yml, a reusable workflow)
     CrossDB (ubuntu-latest)     ┐  each: fetch crossdb/data LFS files (cached) -> install pinned toolchain
     CrossDB (ubuntu-24.04-arm)  │        -> policy gates (rustc only) -> format gate -> build --locked
@@ -313,22 +315,20 @@ ci.yml
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> SIMD differential tests
                                             (10^8 inputs) -> primitives demo -> demo against the share
-                                            -> install fio -> runtime demo
                                             -> deterministic traces of the golden workloads (uploaded)
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
-  Build and test  (needs: CrossDB; the single required check)
-    secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
-crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change this file)
+  Build and test  (needs: .NET, CrossDB, ARCH; the single required check)
+    ".NET result", "CrossDB result", "ARCH result": fails unless each succeeded
+crossdb-nightly.yml  (03:17 UTC daily and on demand; never on a push, JAM-1001)
   Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
   report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB nightly")
-crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the harness, the demo or TermRecord
-                    runs the demo job alone)
+crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
   plan:  the runners: Linux x86_64, Linux aarch64, Windows, and the self-hosted runner when
          the variable CROSSDB_BENCH_SELF_HOSTED is 'true'
   bench (one per runner): read bench-results -> crossdb-bench run --fio -> run summary -> upload the run file
-         -> timing tests -> fail on a regression or a failed gate
+         -> timing tests -> runtime demo (random reads against fio) -> fail on a regression or a failed gate
   store: Linear decisions -> accept records -> commit and push bench-results -> open or update tickets
-  demo (not on the schedule): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
+  demo (manual runs only): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
   report-failure: a scheduled run that failed other than at a Verdict step -> its Linear ticket
                   ("DB nightly failed: CrossDB benchmarks")
 ```
@@ -336,12 +336,12 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the h
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
 - **Gates before cargo.** CI compiles `crossdb-policy` with `rustc` alone and runs it before any cargo command. A cargo-built checker would come too late: cargo resolves, and would try to download, an external crate before building anything.
 - **Warnings are errors:** `RUSTFLAGS=-D warnings`, `cargo clippy -- -D warnings`, and `cargo fmt --all --check`.
-- **One required check.** "Build and test" `needs:` the CrossDB job, so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and its last step fails it if CrossDB's result is not `success`.
+- **One required check.** "Build and test" `needs:` the .NET, CrossDB and ARCH jobs, which run in parallel (JAM-1001), so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and fails if any of the three results is not `success`.
 - **Test results and durations (rule 8).** `crossdb-testreport` runs `cargo test --workspace --locked`, streams the output, and writes a table per test binary (passed, failed, ignored, time) and the failed test names to the run summary. The full log is uploaded as the `crossdb-test-log-<os>` artifact. Stable Rust's test runner prints text only: its JSON output and `--report-time` need `-Z unstable-options` ([libtest](https://doc.rust-lang.org/rustc/tests/index.html)), so the tool reads the text.
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
 - **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2, and `crossdb-prims-demo` since DB 4 (it retires raw pointers as a lock-free structure does). It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
-- **fio (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. The runtime demo uses it. The random-read gate itself moved to the nightly benchmarks in DB 9, run with the harness's statistics; a failure opens a ticket instead of blocking a pull request.
+- **fio (DB 3).** Each nightly benchmark leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. The random-read gate moved to the nightly benchmarks in DB 9, run with the harness's statistics; a failure opens a ticket instead of blocking a pull request. The runtime demo, with its random reads against fio, followed it in JAM-1001: the per-PR check runs no benchmark.
 - **Nightly benchmarks (DB 9).** `crossdb-bench.yml`, above. Only its `store` job may write to the repository, and only to the `bench-results` branch; the `LINEAR_API_KEY` secret is used there alone. If Linear fails, the results are still pushed and the job fails at its last step. Each leg then runs crossdb-bench's ignored tests alone (`--ignored --test-threads=1`): the harness's timing targets, the macro warm-up test, and the direct-I/O tests of the random-read driver, DB 3's random read and the paired gate. They need a quiet machine, so the per-PR tests skip them.
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
 - **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.

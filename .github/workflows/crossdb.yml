@@ -15,11 +15,11 @@
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
 #      DB 4 primitives demo (the dispatch table of each runner) and the DB 167 CrossQL demo; and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
-#   6. installs fio (DB 3, JAM-730) and runs the DB 3 runtime demo. The random-read gate against fio (CrossDB at
-#      80% of fio's IOPS) moved to the nightly crossdb-bench.yml in DB 9 (JAM-736, decisions 19 and 32-33), where
-#      it runs as 9 judged pairs;
-#   7. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
+#   6. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
 #      all three legs made byte-identical traces, equal to the committed golden files.
+# It runs no benchmark (JAM-1001): the DB 3 runtime demo, with its random reads against fio, and the fio install run in
+# the nightly crossdb-bench.yml, beside the random-read gate against fio that DB 9 moved there (JAM-736, decisions 19
+# and 32-33).
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB
@@ -246,41 +246,6 @@ jobs:
           --work "$RUNNER_TEMP/durability-demo"
           --network "$CROSSDB_TEST_NETWORK_DIR"
           --network-label "$CROSSDB_NETWORK_LABEL"
-
-      # fio is a CrossDB test-only reference tool (CLAUDE.md rule 12); it never ships. On Linux it comes from the
-      # Ubuntu package (version logged); on Windows from the official axboe/fio MSI, pinned by version and SHA-256.
-      - name: Install fio (Linux, Ubuntu package)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y -q fio
-          dpkg-query -W -f='fio package ${Version}\n' fio
-          fio --version
-          echo "FIO=$(command -v fio)" >> "$GITHUB_ENV"
-
-      - name: Install fio (Windows, official MSI)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          FIO_VERSION: "3.43"
-          FIO_MSI_SHA256: 8299e6e6fbc024d3b74aa1ce62fb94ef6960b45629fbfa678b720834b6eb34aa
-        run: |
-          $msi = Join-Path $env:RUNNER_TEMP "fio-$env:FIO_VERSION-x64.msi"
-          Invoke-WebRequest -Uri "https://github.com/axboe/fio/releases/download/fio-$env:FIO_VERSION/fio-$env:FIO_VERSION-x64.msi" -OutFile $msi
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $msi).Hash.ToLowerInvariant()
-          if ($hash -ne $env:FIO_MSI_SHA256) { throw "the fio MSI's SHA-256 is $hash, expected $env:FIO_MSI_SHA256" }
-          $log = Join-Path $env:RUNNER_TEMP "fio-install.log"
-          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/l*v', "`"$log`"") -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec exited with $($p.ExitCode)" }
-          $fio = Get-ChildItem -Path $env:ProgramFiles, ${env:ProgramFiles(x86)} -Recurse -Filter fio.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $fio) { throw "fio.exe was not found after the install" }
-          & $fio.FullName --version
-          "FIO=$($fio.FullName)" >> $env:GITHUB_ENV
-
-      # The DB 3 visual demo, in this runner's log: probe, random reads against fio, replay, metrics.
-      - name: Runtime demo
-        run: >
-          cargo run -q --release -p crossdb-runtime-demo --locked --
-          --work "$RUNNER_TEMP/runtime-demo" --fio "$FIO"
 
       # The deterministic traces of the golden workloads, made on this leg; the traces job compares the legs.
       - name: Deterministic traces of this leg

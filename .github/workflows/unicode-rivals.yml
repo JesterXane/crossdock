@@ -6,19 +6,15 @@
 # Each job builds ICU4C itself with -march=native, because the runner VMs need not share a CPU model; each job
 # records its CPU model, and the summary lists them.
 #
-# Runs on demand and on any push that changes this file or the harness (manual runs only start from the default
-# branch, so the push trigger runs it on its branch). Not a required check. Test-only: nothing here ships.
+# Runs every night and on demand, never on a push (JAM-1001: benchmarks run in the night). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`). Not a required check. Test-only: nothing here ships.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: Unicode rivals
 
 on:
+  schedule:
+    - cron: "17 5 * * *" # 05:17 UTC every day, an hour after the CrossDB benchmarks start
   workflow_dispatch:
-  push:
-    branches: ["**"]
-    paths:
-      - .github/workflows/unicode-rivals.yml
-      - benchmarks/crossdb-unicode-rivals/**
 
 permissions:
   contents: read
