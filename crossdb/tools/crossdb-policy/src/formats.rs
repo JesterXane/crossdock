@@ -541,7 +541,8 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
             check_digests(root, g, write_digests, report);
         }
     }
-    check_fuzz_targets(root, &entries, report);
+    let dir = fuzz_targets_dir(ws, report);
+    check_fuzz_targets(root, &dir, &entries, report);
     for folder in golden_folders(ws) {
         let mut files = Vec::new();
         walk_files(root, &folder, &mut files);
@@ -560,15 +561,58 @@ pub fn check(ws: &Workspace, wiki: &Path, write_digests: bool, report: &mut Repo
     entries
 }
 
-/// Where the fuzz targets live, relative to the workspace root.
+/// Where the fuzz targets live, relative to the workspace root, unless the workspace says otherwise.
 pub const FUZZ_TARGETS: &str = "testing/crossdb-fuzz/src/targets";
 
-/// Rule 13's fuzz gate: every format names a fuzz target that exists and is registered.
-pub fn check_fuzz_targets(root: &Path, entries: &[Entry], report: &mut Report) {
-    let registry = fs::read_to_string(root.join(FUZZ_TARGETS).join("mod.rs")).unwrap_or_default();
+/// The workspace manifest key that moves the fuzz targets: `[workspace.metadata.policy] fuzz-targets = "<dir>"`, a
+/// path relative to the workspace root (approved 2026-12-09, for workspaces such as `arch/` whose fuzz binary is not
+/// `crossdb-fuzz`).
+pub const FUZZ_TARGETS_KEY: [&str; 4] = ["workspace", "metadata", "policy", "fuzz-targets"];
+
+/// The fuzz-target folder of `ws`: [`FUZZ_TARGETS_KEY`] if set, else [`FUZZ_TARGETS`]. A value that is not a relative
+/// path to a folder is reported, and the default is used.
+pub fn fuzz_targets_dir(ws: &Workspace, report: &mut Report) -> String {
+    let Some(entry) = crate::toml::lookup(&ws.manifest, &FUZZ_TARGETS_KEY) else {
+        return FUZZ_TARGETS.to_string();
+    };
+    let mut bad = |msg: String| {
+        report.add(
+            Rule::Fuzz,
+            "Cargo.toml",
+            Some(entry.line),
+            format!("[workspace.metadata.policy] fuzz-targets {msg}"),
+        );
+        FUZZ_TARGETS.to_string()
+    };
+    let Some(dir) = entry.value.as_str() else {
+        return bad(format!(
+            "must be a string, not a {}",
+            entry.value.type_name()
+        ));
+    };
+    let path = Path::new(dir);
+    if dir.is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return bad(format!(
+            "must be a relative path inside the workspace, with no `.` or `..`, not {dir:?}"
+        ));
+    }
+    if !ws.root.join(path).is_dir() {
+        return bad(format!("names {dir:?}, which is not a folder"));
+    }
+    dir.trim_end_matches('/').to_string()
+}
+
+/// Rule 13's fuzz gate: every format names a fuzz target that exists and is registered in `dir` (relative to `root`).
+pub fn check_fuzz_targets(root: &Path, dir: &str, entries: &[Entry], report: &mut Report) {
+    let registry = fs::read_to_string(root.join(dir).join("mod.rs")).unwrap_or_default();
     for e in entries {
         let module = e.fuzz_target.replace('-', "_");
-        let file = format!("{FUZZ_TARGETS}/{module}.rs");
+        let file = format!("{dir}/{module}.rs");
         let mut bad = |msg: String| {
             report.add(
                 Rule::Fuzz,
@@ -591,7 +635,7 @@ pub fn check_fuzz_targets(root: &Path, entries: &[Entry], report: &mut Report) {
         }
         if !registry.contains(&format!("{module}::TARGET")) {
             bad(format!(
-                "is not listed in {FUZZ_TARGETS}/mod.rs (expected `{module}::TARGET` in `ALL`)"
+                "is not listed in {dir}/mod.rs (expected `{module}::TARGET` in `ALL`)"
             ));
         }
     }
@@ -914,6 +958,56 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_can_move_the_fuzz_targets() {
+        let dir_of = |manifest: &str, folder: Option<&str>| {
+            let s = crate::scratch::Scratch::empty("formats-fuzz-key").unwrap();
+            s.write("Cargo.toml", manifest);
+            if let Some(f) = folder {
+                s.write(&format!("{f}/mod.rs"), "");
+            }
+            let mut r = Report::default();
+            let ws = crate::workspace::load(&s.path(""), &mut r).expect("the workspace loads");
+            // The scratch workspace has no lock file or members; count only what the key adds.
+            let before = r.findings.len();
+            let dir = fuzz_targets_dir(&ws, &mut r);
+            (dir, r.findings.len() - before)
+        };
+        let ws = "[workspace]
+members = []
+";
+        assert_eq!(
+            dir_of(ws, None),
+            (FUZZ_TARGETS.to_string(), 0),
+            "the default"
+        );
+        let key = |v: &str| {
+            format!(
+                "{ws}
+[workspace.metadata.policy]
+fuzz-targets = {v}
+"
+            )
+        };
+        assert_eq!(
+            dir_of(&key("\"fuzz/src/targets\""), Some("fuzz/src/targets")),
+            ("fuzz/src/targets".to_string(), 0)
+        );
+        for bad in [
+            "\"fuzz/missing\"",
+            "\"../elsewhere\"",
+            "\"/abs\"",
+            "\"\"",
+            "3",
+        ] {
+            assert_eq!(
+                dir_of(&key(bad), None),
+                (FUZZ_TARGETS.to_string(), 1),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn every_format_needs_a_registered_fuzz_target() {
         let s = crate::scratch::Scratch::empty("formats-fuzz").unwrap();
         let mut r = Report::default();
@@ -940,7 +1034,7 @@ rt 1 c W g s runtime-trace"
             "pub const TARGET: Target = Target { name: \"rt\" };
 ",
         );
-        check_fuzz_targets(&s.path(""), &e, &mut r);
+        check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e, &mut r);
         let got: Vec<(Rule, Option<usize>, bool)> = r
             .findings
             .iter()
@@ -965,7 +1059,7 @@ rt 1 c W g s runtime-trace"
             "pub const ALL: &[Target] = &[];
 ",
         );
-        check_fuzz_targets(&s.path(""), &e[..1], &mut r);
+        check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e[..1], &mut r);
         assert_eq!(r.findings.len(), 1);
         assert!(
             r.findings[0].message.contains("is not listed"),
