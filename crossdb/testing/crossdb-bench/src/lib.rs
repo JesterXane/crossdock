@@ -20,6 +20,7 @@
 pub mod fio;
 pub mod format;
 pub mod gate;
+pub mod harness;
 pub mod prims;
 pub mod randread;
 
