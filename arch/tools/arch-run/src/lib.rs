@@ -3,9 +3,11 @@
 //!
 //! - [`api`]: the run API's frames and messages, format 1.
 //! - [`cgroup`]: cgroup v2 limits and counters for instances, in the runner's delegated subtree.
+//! - [`handoff`]: what the runner tells an instance's init stage, and the status init reports back.
 //! - [`runlog`]: the run log, format 1 (wiki ARCH-Run-Log-Format).
 #![forbid(unsafe_code)]
 
 pub mod api;
 pub mod cgroup;
+pub mod handoff;
 pub mod runlog;
