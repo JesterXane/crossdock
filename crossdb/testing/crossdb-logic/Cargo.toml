@@ -1,0 +1,19 @@
+[package]
+name = "crossdb-logic"
+description = "CrossDB testing: query logic oracles (TLP, NoREC, PQS), a deliberately breakable tiny engine, and SQLite and PostgreSQL as reference oracles (DB 6). Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[dependencies]
+# The choice stream that generates and shrinks queries, and the property runner.
+crossdb-fuzz = { path = "../crossdb-fuzz" }
+# XXH3-64 for query hashes in `logic.mismatch` events.
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+# The `logic.mismatch` event and its sinks.
+crossdb-sys = { path = "../../crates/crossdb-sys" }

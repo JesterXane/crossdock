@@ -36,6 +36,8 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
   - the YCSB tool
   - Apache Arrow and DuckDB, as reference readers (DuckDB also as a speed competitor)
   - SQLite's public-domain sqllogictest scripts
+  - the platform C compiler, to build the `sqlite3` oracle from SQLite's official amalgamation (DB 6, JAM-733, approved 2026-12-09): the system `cc` (gcc) on Linux and MSVC `cl.exe` (Visual Studio Build Tools) on Windows. The DB 4 rival harness also builds its reference C with the system compiler
+  - the OpenSSL command line (`openssl dgst -sha3-256`), to check the SQLite download against the SHA3-256 that sqlite.org publishes (DB 6, JAM-733, approved 2026-12-09)
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`
   - the Linux NFS server (`nfs-kernel-server`), for loopback network-storage tests in CI
   - ICU4C (the Unicode Consortium's International Components for Unicode for C/C++), built locally from a pinned source and never committed: the differential fuzzing reference for `crossdb-unicode` (CLAUDE.md rule 19) and the rival in its spikes (user-approved 2026-12-08, DB 24, JAM-751)

@@ -146,6 +146,15 @@ name = "crossdb-lock"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-logic"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-mvcc"
 version = "0.1.0"
 
