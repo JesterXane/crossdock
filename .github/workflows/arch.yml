@@ -11,7 +11,9 @@
 #      repository;
 #   5. on Linux, lints the workspace for the static musl target and checks arch-artifact links statically (ARCH 59);
 #   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
-#      Services wiki pages are up to date.
+#      Services wiki pages are up to date;
+#   7. on Linux, runs the process runner's isolation tests as root (JAM-727 decision 21), last and in their own
+#      target directory, so no root-owned file is left where the steps before write.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -111,3 +113,16 @@ jobs:
 
       - name: Generated wiki pages are up to date
         run: cargo run -q -p arch-fitness --locked -- pages --root .. --check --github
+
+      # ARCH 59 (JAM-727 decision 21): the isolation tests start real instances (namespaces, a cgroup, a veth pair),
+      # which needs root. The static probe they run is built first, as the runner user.
+      - name: Isolation tests as root (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-isolation
+        run: |
+          cargo build -q -p arch-run-probe --locked --target x86_64-unknown-linux-musl
+          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
+            ARCH_RUN_PROBE="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/debug/arch-run-probe" \
+            cargo test -p arch-run --test isolation --locked -- --ignored --test-threads 1
