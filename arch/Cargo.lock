@@ -6,6 +6,8 @@ version = 4
 name = "arch-artifact"
 version = "0.1.0"
 dependencies = [
+ "arch-chassis",
+ "arch-descriptor",
  "crossdb-crypto",
  "crossdb-sys",
 ]
