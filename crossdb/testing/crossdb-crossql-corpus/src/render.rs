@@ -6,7 +6,7 @@
 //! The regions:
 //!
 //! - `grammar`: from the first section comment of the grammar file on. A comment that starts with `/* ==`, at the
-//!   start of a line, is a section: `/* == Title == text */` becomes a `###` heading and a paragraph. Everything up
+//!   start of a line, is a section: `/* == Title == text */` becomes a `### Grammar: Title` heading and a paragraph. Everything up
 //!   to the next section goes, verbatim, into an `ebnf` code block, apart from directive comments (`/*@ ... */`).
 //! - `exceptions`: a table of the `llK` exceptions.
 //! - `keywords`: the reserved and non-reserved words.
@@ -84,7 +84,7 @@ pub fn grammar(source: &str) -> Result<String, String> {
                 para.push(rest.trim().to_string());
             }
             para.extend(text[1..].iter().filter(|t| !t.is_empty()).cloned());
-            out.push_str(&format!("### {}\n\n", title.trim()));
+            out.push_str(&format!("### Grammar: {}\n\n", title.trim()));
             if !para.is_empty() {
                 out.push_str(&para.join("\n"));
                 out.push_str("\n\n");
@@ -206,7 +206,7 @@ mod tests {
         let md = grammar(SRC).unwrap();
         assert_eq!(
             md,
-            "### Queries\n\nHow queries\nread.\n\n```ebnf\nS ::= 'a' /* x */\n\n/* A note. */\nT ::= 'b'\n```\n\n### Names\n\n```ebnf\nN ::= 'c'\n```\n\n"
+            "### Grammar: Queries\n\nHow queries\nread.\n\n```ebnf\nS ::= 'a' /* x */\n\n/* A note. */\nT ::= 'b'\n```\n\n### Grammar: Names\n\n```ebnf\nN ::= 'c'\n```\n\n"
         );
     }
 

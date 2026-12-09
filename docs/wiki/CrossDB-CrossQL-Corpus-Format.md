@@ -28,11 +28,12 @@ A case is one query and what must happen when it runs:
 
 ```
 case pipe-where-after-from
-spec CrossDB-CrossQL-Reference#where
+spec CrossDB-CrossQL-Reference#pipe-syntax
 given orders-basic
 expect valid
 FROM orders
 |> WHERE status = 'late'
+|> SELECT id
 ----
 order any
 column id BIGINT
@@ -167,7 +168,7 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 - an error code that isn't in the catalogue, or whose SQLSTATE differs from the catalogue's;
 - a result row whose value count differs from its column count.
 
-`crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. Errors of later stages (`bind`, `run`) are only checked against the catalogue until DB 167a.
+`crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. A case whose code is of a later stage (`bind`, `run`) must be accepted by the grammar, since those errors come after parsing; its code and span are checked by DB 36 and DB 167a. T-SQL cases (`dialect tsql`) are skipped until DB 50 brings the T-SQL grammar.
 
 ## Robustness (rule 19)
 

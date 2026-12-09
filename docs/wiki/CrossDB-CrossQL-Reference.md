@@ -1,0 +1,1416 @@
+# CrossDB CrossQL Reference
+
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+
+**CrossQL** is CrossDB's query language. It combines SQL, pipe syntax, graph queries (GQL and SQL/PGQ), document paths and hierarchy steps in one language, so a single query can join tables, follow a graph, read inside documents and walk a tree. This page is the **specification of CrossQL 1**: its grammar, its meaning, its result model and its errors.
+
+**Status: specified, not yet built.** No CrossQL parser or executor exists yet: DB 35 (parser), DB 36 (binder) and DB 37 (plans) implement this page, and DB 167a runs queries end to end. What exists today is the grammar file and its checker, the error catalogue and the conformance corpus (see [Conformance](#conformance)). Every statement below about what a query *does* is a requirement on those tickets.
+
+For the engine, see [CrossDB Architecture](CrossDB-Architecture). The conformance corpus's file format is on [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format).
+
+## Version and compatibility
+
+This page specifies **CrossQL 1**. The promise:
+
+- A statement that is valid in CrossQL 1 keeps the same meaning in every later version of CrossQL 1. A new minor revision may only add: new statements, new steps, new functions, new non-reserved words. It never changes or removes anything.
+- A change that would break a valid statement needs a new major version, CrossQL 2, chosen with `DIALECT CROSSQL 2` (see [Dialects](#dialects)).
+- The conformance corpus is frozen like golden files: a merged case never changes (`crossdb-policy formats` rejects the change). New cases go in new files.
+
+The grammar file, `crossdb/crates/crossdb-crossql/grammar/crossql-1.ebnf`, is the single source of the syntax. The [Grammar](#grammar) section of this page is generated from it.
+
+## Sources
+
+CrossQL follows a published standard wherever one defines the behaviour, and says where it differs. The ISO standards' texts are not public, so this page cites what can be read and checked, and marks the rest **not verified against the ISO text**.
+
+| Part of CrossQL | Follows | Source used |
+| -- | -- | -- |
+| SQL core (queries, data change, schema, transactions) | ISO/IEC 9075 (SQL) | PostgreSQL and SQLite documentation where they describe the standard; not verified against the ISO text |
+| Pipe syntax | GoogleSQL pipe query syntax | [GoogleSQL "Pipe query syntax"](https://github.com/google/zetasql/blob/master/docs/pipe-syntax.md) (read 2026-12-09); Shute et al., "SQL Has Problems. We Can Fix Them: Pipe Syntax In SQL", PVLDB 17(12), 2024 |
+| Plain graph queries | ISO/IEC 39075:2024 (GQL) | The [openGQL grammar](https://github.com/opengql/grammar), derived from the standard's BNF; not verified against the ISO text |
+| `GRAPH_TABLE`, property graphs | ISO/IEC 9075-16 (SQL/PGQ) | Not verified against the ISO text |
+| SQL/JSON functions and paths | ISO/IEC 9075-2 (SQL/JSON) | PostgreSQL's [JSON functions](https://www.postgresql.org/docs/current/functions-json.html); not verified against the ISO text |
+| Grammar notation | W3C EBNF | [XML 1.0 (Fifth Edition), section 6, "Notation"](https://www.w3.org/TR/xml/#sec-notation) |
+| Identifiers | Unicode identifier syntax | [UAX #31, Unicode Identifiers and Syntax](https://www.unicode.org/reports/tr31/) |
+| SQLSTATE values and names | ISO/IEC 9075 and PostgreSQL | [PostgreSQL Appendix A, "Error Codes"](https://www.postgresql.org/docs/current/errcodes-appendix.html) |
+
+CrossQL's own additions (`NAVIGATE`, `HAS`, the hierarchy steps, the pipe `MATCH`, `USE` and `UNNEST` steps, `EXPORT DATA ... TO`, the result model) are defined on this page alone.
+
+## Dialects
+
+Every statement is read in a **dialect**:
+
+| Dialect | Name in `DIALECT` | What it is |
+| -- | -- | -- |
+| CrossQL 1 | `CROSSQL 1` | The default. Everything on this page. |
+| GQL | `GQL` | CrossQL 1 with GQL's lexical rules, so plain GQL runs unchanged (see [Lexical structure](#lexical-structure)). |
+| T-SQL | `TSQL` | **Planned (DB 50).** T-SQL syntax. Until DB 50, a T-SQL statement is read with CrossQL's lexical rules and rejected by the binder with `CQ-DIAL-0002`. |
+
+- **The session default** is `CROSSQL 1` unless set. It is set at connect time (the C ABI's open options, DB 27, and the wire protocol's startup settings, DB 51), and changed with `SET SESSION DIALECT GQL` or `SET SESSION DIALECT CROSSQL 1`, which takes effect from the next statement. `SET SESSION DIALECT` is always read with CrossQL's rules, so it works from any dialect.
+- **A statement header** overrides the session for one statement: `DIALECT GQL MATCH (n) RETURN n`. The header is part of the query text, so it shows in the Query Store fingerprint (DB 44) and in `EXPLAIN`.
+- `DIALECT CROSSQL n` with any version but 1 is `CQ-DIAL-0001`.
+
+## Lexical structure
+
+The lexical rules are the capitalized rules of the [grammar](#grammar). By default CrossQL lexes as SQL does. Under `DIALECT GQL`, the GQL lexical mode replaces six rules with GQL's own: delimited identifiers, character strings, numbers, parameters and both kinds of comment.
+
+| Text | CrossQL 1 | Under `DIALECT GQL` |
+| -- | -- | -- |
+| `'C:\temp'` | The 7 characters as written: a backslash is ordinary | `\t` is a tab, as GQL's escapes say; `@'C:\temp'` keeps the backslash |
+| `"x"` | Always an identifier | An identifier in name positions; a string in value positions (see [Binder rules](#binder-rules)) |
+| `` `x` `` | Not a token | An identifier |
+| `1_000`, `0x1F`, `1.5e3f` | Not numbers | Numbers |
+| `//` | Not a comment | Starts a line comment |
+| `/* /* */ */` | One comment: block comments nest, as in standard SQL | Block comments don't nest |
+
+### Identifiers and case
+
+- A regular identifier follows [UAX #31](https://www.unicode.org/reports/tr31/)'s default identifier syntax: a character with `ID_Start` (or connector punctuation, such as `_`), then characters with `ID_Continue`.
+- **Unquoted identifiers are case-insensitive, and the catalog keeps their spelling.** `Orders`, `ORDERS` and `orders` name the same table, compared with Unicode default case folding (DB 24). The table keeps the spelling it was created with. Two unquoted names that differ only in case can't both exist. This is meant to match how SQL Server and SQLite treat names, so schemas from them behave the same (not verified against their documentation in this ticket). PostgreSQL instead folds unquoted names to lower case, and its documentation says this "is incompatible with the SQL standard, which says that unquoted names should be folded to upper case" ([Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html)).
+- **Quoted identifiers are exact:** `"Orders"` and `"orders"` are different names. `""` inside quotes is one quote. `U&"..."` takes Unicode escapes, with an optional `UESCAPE 'c'` that is part of the same token.
+- A keyword's text is an identifier only if the word is non-reserved (see [Reserved words](#reserved-words)), or if it is quoted.
+
+### Literals
+
+- Character strings are `'...'` with `''` for a quote. `N'...'` is a national string, `U&'...'` takes Unicode escapes, `X'...'` is a binary string. Two string literals separated only by whitespace that includes a line break are one string. PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) documents this rule and says it "is specified by SQL".
+- Exact numbers are `12`, `12.5`, `.5`; approximate numbers have an exponent, `1.5E3`.
+- Typed literals: `DATE '2026-12-09'`, `TIME '...'`, `TIMESTAMP '...'`, `INTERVAL '3' DAY`, and GQL's `DATETIME '...'` and `DURATION '...'`.
+
+### Parameters
+
+| Marker | Kind | From |
+| -- | -- | -- |
+| `$name` | Named | GQL |
+| `$1`, `$2` | Numbered | Named markers with numbers as names |
+| `?` | Positional | SQL |
+
+One statement can't mix named or numbered markers with `?` (`CQ-PARAM-0001`). Under `DIALECT GQL`, `$$name` is GQL's substituted parameter. T-SQL's `@name` comes with DB 50.
+
+### Graph arrows
+
+The lexer emits `<`, `-`, `>`, `[`, `]` and `~` as one-character tokens, and records whether each touches the token before it. Inside a graph pattern, an arrow such as `-[`, `]->` or `<-` is its characters with nothing between them, exactly as GQL accepts. In an expression the same characters are ordinary operators, so `a<-1` means `a < -1`. The grammar marks the touching pieces with `^` (see [Grammar notation](#grammar-notation)). Spaces inside an arrow are `CQ-SYN-0003`.
+
+## Reserved words
+
+A **keyword** is a word the grammar uses, such as `SELECT` or `NAVIGATE`. Keywords match without regard to case. A **reserved** keyword can never be an unquoted name: a column called `select` must be written `"select"`. A **non-reserved** keyword can also be a name wherever a name fits.
+
+CrossQL 1 reserves only the words it must. `crossdb-crossql-corpus check-grammar` proves that the list is as short as it can be: every non-reserved word can be a name without making the grammar ambiguous, and making any reserved word non-reserved would create a conflict. `crossdb-crossql-corpus why-reserved WORD` shows the conflict that keeps a word reserved. Where the choice between two words mattered, common column names were freed first: `TYPE`, `KEY`, `VALUE`, `LEVEL`, `FIRST`, `LAST`, `LABEL`, `CURRENT`, `NEXT`, `COLUMN`, `UNIQUE` and `NO`, among others.
+
+Some common words stay reserved because a real ambiguity needs them:
+
+- `VALUE`, `KEY`, `DEFAULT`, `OBJECT` and `ARRAY`: for example, `x IS JSON VALUE` would otherwise also read as `x IS JSON` followed by an alias named `value`.
+- Type names (`TEXT`, `DATE`, `PATH` and the others): `expr AS type` gives a NAVIGATE path its type, and `expr AS name` is an alias.
+- The date parts `YEAR` to `SECOND`.
+- `TYPE` is a name everywhere except right after `CREATE [PROPERTY] GRAPH` and inside GQL graph types, where `GRAPH TYPE`, `NODE TYPE` and `EDGE TYPE` are keywords. A graph named `type` is written `"type"` there.
+
+<!-- crossql:begin keywords -->
+<!-- Generated by `crossdb-crossql-corpus render-grammar` from `crossdb/crates/crossdb-crossql/grammar/`: edit those files, not this region. -->
+
+**Reserved words** (235): `ACYCLIC`, `ALL`, `AND`, `ANY`, `ARRAY`, `AS`, `ASC`, `ASYMMETRIC`, `AT`, `BETWEEN`, `BIGINT`, `BINARY`, `BINDING`, `BINDINGS`, `BLOB`, `BOOL`, `BOOLEAN`, `BOTH`, `BYTES`, `CALL`, `CASCADE`, `CASE`, `CAST`, `CHAR`, `CHARACTER`, `CLOB`, `COLLATE`, `COMMIT`, `CONNECTING`, `CROSS`, `CUBE`, `CURRENT_DATE`, `CURRENT_GRAPH`, `CURRENT_PROPERTY_GRAPH`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `DATE`, `DATETIME`, `DAY`, `DEC`, `DECIMAL`, `DEFAULT`, `DELETE`, `DESC`, `DETACH`, `DIFFERENT`, `DISTINCT`, `DOCUMENT`, `DOUBLE`, `DROP`, `DURATION`, `EDGE`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXISTS`, `EXTRACT`, `FALSE`, `FETCH`, `FILTER`, `FINISH`, `FLAG`, `FLOAT`, `FLOAT128`, `FLOAT16`, `FLOAT256`, `FLOAT32`, `FLOAT64`, `FOR`, `FROM`, `FULL`, `GRAPH`, `GRAPH_TABLE`, `GROUP`, `GROUPING`, `GROUPS`, `HAS`, `HAVING`, `HIERARCHY`, `HOME_GRAPH`, `HOME_PROPERTY_GRAPH`, `HOUR`, `IF`, `IGNORE`, `IN`, `INITIAL`, `INNER`, `INSERT`, `INT`, `INT128`, `INT16`, `INT256`, `INT32`, `INT64`, `INT8`, `INTEGER`, `INTERSECT`, `INTERVAL`, `IS`, `JOIN`, `JSON`, `JSON_ARRAY`, `JSON_ARRAYAGG`, `JSON_EXISTS`, `JSON_OBJECT`, `JSON_OBJECTAGG`, `JSON_QUERY`, `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`, `JSON_VALUE`, `KEY`, `KEYS`, `LABEL`, `LABELS`, `LATERAL`, `LAX`, `LEADING`, `LEFT`, `LET`, `LIKE`, `LIKE_REGEX`, `LIMIT`, `LIST`, `LOCAL`, `LOCALTIME`, `LOCALTIMESTAMP`, `MATCH`, `MEASURES`, `MINUTE`, `MONTH`, `MULTISET`, `NATURAL`, `NESTED`, `NODE`, `NODETACH`, `NOT`, `NULL`, `NULLS`, `NUMERIC`, `OBJECT`, `OF`, `OFFSET`, `ON`, `ONE`, `OPTIONAL`, `OR`, `ORDER`, `OVERLAPS`, `OVERLAY`, `PARTITION`, `PATH`, `PATTERN`, `PERMUTE`, `PLACING`, `PRECISION`, `PROPERTY`, `RANGE`, `REAL`, `RECORD`, `RECURSIVE`, `RELATIONSHIP`, `REMOVE`, `REPEATABLE`, `RESPECT`, `RESTRICT`, `RETURN`, `RETURNING`, `RIGHT`, `ROLLBACK`, `ROLLUP`, `ROW`, `ROWS`, `SAVEPOINT`, `SCALAR`, `SECOND`, `SEEK`, `SELECT`, `SESSION`, `SET`, `SHORTEST`, `SIMILAR`, `SIMPLE`, `SKIP`, `SMALLINT`, `SOME`, `STRICT`, `STRING`, `SUBSTRING`, `SYMMETRIC`, `TABLE`, `TABLESAMPLE`, `TEXT`, `THEN`, `TIME`, `TIMESTAMP`, `TIMEZONE_HOUR`, `TIMEZONE_MINUTE`, `TO`, `TRAIL`, `TRAILING`, `TRANSACTION`, `TRIM`, `TRUE`, `TYPED`, `UBIGINT`, `UINT`, `UINT128`, `UINT16`, `UINT256`, `UINT32`, `UINT64`, `UINT8`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `USE`, `USING`, `USMALLINT`, `UUID`, `VALUE`, `VALUES`, `VARBINARY`, `VARCHAR`, `VERTEX`, `WALK`, `WHEN`, `WHERE`, `WINDOW`, `WITH`, `XOR`, `YEAR`, `ZONED`.
+
+**Non-reserved words** (136): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALTER`, `ALWAYS`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `BREADTH`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FOREIGN`, `FORK`, `FORMAT`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
+
+<!-- crossql:end keywords -->
+
+## Statements
+
+A script is statements separated by `;`. Each statement is one of:
+
+| Class | Statements |
+| -- | -- |
+| Queries | `SELECT`, `FROM ...`, `VALUES`, `TABLE t`, set operations, `WITH`, pipe steps, plain GQL queries |
+| Data change | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, and GQL's `INSERT`, `SET`, `REMOVE`, `DELETE` on graphs |
+| Schema | `CREATE`, `ALTER` and `DROP` for tables, indexes, property graphs and schemas |
+| Transactions | `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `SET TRANSACTION` |
+| Session | `SET SESSION DIALECT`, `SET SESSION CHARACTERISTICS`, GQL's `SESSION SET`, `SESSION RESET`, `SESSION CLOSE` |
+
+Rule 5's declarations (functional dependencies, business keys, query paths), rule 6's declarative engine policies and security statements (`GRANT`, `DENY`) are not in CrossQL 1. Their tickets (DB 25, 26, 47, 57, 83, 103, 104) add them in a later revision.
+
+## Queries
+
+The SQL query core follows ISO SQL as PostgreSQL and SQLite document it: `SELECT` with `FROM`, `WHERE`, `GROUP BY` (with `ROLLUP`, `CUBE`, `GROUPING SETS`), `HAVING`, `WINDOW`; joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`, `NATURAL`, `LATERAL`); `UNION`, `INTERSECT`, `EXCEPT` with `ALL`, `DISTINCT`, `CORRESPONDING` and `BY NAME`; `WITH [RECURSIVE]` with `SEARCH` and `CYCLE`; `ORDER BY`, `LIMIT`/`OFFSET` and `FETCH FIRST`; window functions with frames; `TABLESAMPLE`; `MATCH_RECOGNIZE`.
+
+A query can also start with `FROM`. `FROM orders` alone returns every row of `orders`, and pipe steps can follow, as in GoogleSQL.
+
+## Pipe syntax
+
+`query |> step` applies a step to the whole result of the query before it. Steps chain left to right, so a query reads in the order it runs:
+
+```sql
+FROM orders AS o
+|> WHERE o.status = 'late'
+|> AGGREGATE COUNT(*) AS late_orders GROUP BY o.customer_id
+|> ORDER BY late_orders DESC
+|> LIMIT 10
+```
+
+CrossQL 1 adopts every operator of [GoogleSQL's pipe syntax](https://github.com/google/zetasql/blob/master/docs/pipe-syntax.md) with its documented meaning, except the two listed under [Dropped pipe operators](#dropped-pipe-operators). Pipe steps can follow any query. As GoogleSQL says, "A pipe operator can reference only columns from its immediate input table. Columns from earlier in the same query aren't visible."
+
+| Step | Does |
+| -- | -- |
+| `SELECT list` | Replaces the columns with the list |
+| `EXTEND list` | Adds computed columns, window functions included |
+| `SET col = expr, ...` | Replaces the values of existing columns |
+| `DROP cols` | Removes columns |
+| `RENAME a AS b, ...` | Renames columns |
+| `AS alias` | Gives the whole row a new table alias; earlier aliases are removed |
+| `WHERE cond` | Keeps the rows where cond is true; also replaces `HAVING` and `QUALIFY` |
+| `AGGREGATE items [GROUP [AND ORDER] BY keys]` | Aggregates the whole input, or per group; `ASC`/`DESC` on an item orders by it |
+| `DISTINCT` | Removes duplicate rows |
+| `[join type] JOIN source [ON or USING]` | Joins the input (left) with the source (right) |
+| `UNION`, `INTERSECT`, `EXCEPT` | Set operations with one or more parenthesized queries |
+| `RECURSIVE UNION {ALL or DISTINCT} [BY NAME] (query or subpipeline) [AS alias]` | Runs a recursive query, like `WITH RECURSIVE` |
+| `ORDER BY`, `LIMIT [OFFSET]` | Sorts; limits |
+| `TABLESAMPLE` | A random sample of rows |
+| `WITH name AS (query), ...` | Defines common table expressions; the input passes through |
+| `PIVOT`, `UNPIVOT` | Rows to columns, columns to rows |
+| `MATCH_RECOGNIZE (...)` | Row pattern matching |
+| `ASSERT cond [, payload, ...]` | Passes the input through if cond is true for every row; otherwise the statement fails with `CQ-PIPE-0004` |
+| `DESCRIBE` | Returns the input's columns without running anything (see below) |
+| `IF cond THEN (subpipeline) [ELSEIF ...] [ELSE (...)]` | Runs the first subpipeline whose condition is true; with none, passes the input through |
+| `TEE [(subpipeline), ...]` | Returns each subpipeline's result, then continues with the input |
+| `FORK (subpipeline), ...` | Terminal: returns each subpipeline's result |
+| `FINISH` | Terminal: runs the input and returns no result |
+| `CREATE [OR REPLACE] [TEMPORARY] TABLE ...` | Terminal: creates a table from the input (see [Schema definition](#schema-definition)) |
+| `INSERT INTO target [(columns)]` | Terminal: inserts the input, as `INSERT INTO target [(columns)] query` does |
+| `EXPORT DATA TO path FORMAT name [OVERWRITE] [COMPRESSION codec]` | Terminal: writes the input to a CrossDB FS file (see below) |
+
+CrossQL adds its own steps, described with their models: [`MATCH` and `USE`](#graphs), [`UNNEST`](#documents), and [`ANCESTORS OF` and `DESCENDANTS OF`](#hierarchies).
+
+**Subpipelines** are zero or more steps in parentheses, applied to the step's input: `(|> WHERE x > 1 |> SELECT x)`. `()` returns the input unchanged.
+
+**Terminal steps** (`FORK`, `FINISH`, `CREATE TABLE`, `INSERT`, `EXPORT DATA`) must be the last step of the statement, and can't be used in a subquery (`CQ-PIPE-0005`).
+
+**Several results.** A statement returns one or more relations, in order. `TEE` returns its subpipelines' results in the order written, then the result of the rest of the main pipeline. `FORK` returns its subpipelines' results in the order written. Every other statement returns one relation, or none (`FINISH`, data change without a result, schema statements).
+
+**`IF` conditions** are `TRUE`, `FALSE`, a `BOOLEAN` parameter, or `NOT` of one of those (`CQ-PIPE-0006`). They are known before the statement runs, so the plan is chosen once per execution. GoogleSQL doesn't allow parameters here; CrossQL does, so a query sent from the ORM can switch steps on and off.
+
+**`DESCRIBE`** doesn't run its input. It returns one row per input column, in order, with the columns `position INTEGER`, `name TEXT`, `type TEXT` and `model DOCUMENT` (the column's model metadata, see [Result model](#result-model)).
+
+**`ASSERT`** fails with SQLSTATE `P0004` (`assert_failure`) and code `CQ-PIPE-0004` when the condition is `FALSE` or `NULL` for any row. The message is the payload values joined by spaces, or `assertion failed` when there is no payload.
+
+**`EXPORT DATA`** writes the input to a file in CrossDB FS. The path is a string literal or a parameter. `FORMAT` names a file format from DB 85's list (CSV, JSON, Parquet, ORC and CrossDB's columnar format) and `COMPRESSION` a codec from DB 79's list. The binder checks both names (`CQ-PIPE-0008`), so adding a format never changes the grammar. `OVERWRITE` replaces an existing file; without it, an existing file is an error. **Planned:** until CrossDB FS (DB 127) and the file formats (DB 85) exist, `EXPORT DATA` is rejected with `CQ-PIPE-0007`.
+
+### Dropped pipe operators
+
+| GoogleSQL operator | Why it isn't in CrossQL 1 |
+| -- | -- |
+| `CALL` | It calls a table-valued function, which is user code stored in the database; rule 6 bans it |
+| `WINDOW` | GoogleSQL deprecates it in favour of `EXTEND`, which takes window functions |
+
+GoogleSQL's pipe `CREATE TABLE` options `PARTITION BY`, `CLUSTER BY` and `OPTIONS (...)`, and its pipe `INSERT` options `OR IGNORE`, `OR REPLACE`, `OR UPDATE`, `ASSERT_ROWS_MODIFIED` and `THEN RETURN`, are not in CrossQL 1 either. Partitioning is a rule 6 engine policy that comes with its ticket, and an upsert is written with `MERGE`.
+
+## Graphs
+
+A **property graph** in CrossQL is a mapping over normalized tables (SQL/PGQ, ISO/IEC 9075-16; not verified against the ISO text): `CREATE PROPERTY GRAPH supply NODE TABLES (...) EDGE TABLES (...)` names which tables hold nodes and edges, their keys, labels and properties. The data stays in the tables, so rule 5 holds and the mapping is rule 6's property-graph policy. DB 66 builds graphs and DB 68 GQL.
+
+GQL's own catalog statements (`CREATE GRAPH`, graph types) are in the grammar so plain GQL parses, but the binder rejects them with `CQ-GRAPH-0003`, which points to `CREATE PROPERTY GRAPH`.
+
+A query reads a graph in three ways:
+
+1. **Plain GQL**: `MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse) RETURN c.name, w.name`, with the graph chosen by `USE`, `SESSION SET GRAPH`, or the session.
+2. **`GRAPH_TABLE`** in `FROM` (SQL/PGQ): `FROM GRAPH_TABLE (supply MATCH (c)-[:SHIPS_TO]->(w) COLUMNS (c.name, w.name))`.
+3. **The `MATCH` pipe step**, which is CrossQL's own:
+
+```sql
+FROM orders AS o
+|> WHERE o.status = 'late'
+|> MATCH ON supply (c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)
+|> SELECT o.id, w.name
+```
+
+- `MATCH` runs once per input row, like `LATERAL`. The input's columns can be used in the pattern (`o.customer_id`).
+- Its output is the input columns plus one column per pattern variable, typed `NODE`, `EDGE` or `PATH`.
+- A row with no match is dropped. `OPTIONAL MATCH` keeps it, with nulls for the pattern variables.
+- `MATCH ON graph` names the graph for one step. `|> USE graph` sets the graph for the steps after it. `ON` wins over `USE`. With neither, the session graph is used, and with no session graph the step is `CQ-GRAPH-0002`.
+- A pattern variable can't have the name of an input column or alias that the step can see (`CQ-GRAPH-0005`). Names are never shadowed silently.
+
+GQL's write statements (`INSERT`, `SET`, `REMOVE`, `DELETE` on nodes and edges) are accepted. They become inserts, updates and deletes on the tables the graph maps, with the same validation as SQL data change. A write the mapping can't express is a bind error.
+
+## Documents
+
+A `DOCUMENT` value is a JSON value stored in normalized tables and served through duality views (rule 5). CrossQL reads it with keywords, each of which maps to one plan operator.
+
+### NAVIGATE
+
+`doc NAVIGATE path` follows a path into a document:
+
+```sql
+FROM orders AS o
+|> SELECT o.id, o.doc NAVIGATE shipping[0].zip AS TEXT AS zip
+```
+
+- The path starts at the value: no `$.`. Steps are `.name`, `.*`, `[n]`, `[n TO m]`, `[a, b]` and `[*]`, with the meaning of the same SQL/JSON path steps (not verified against the ISO text).
+- A filter keeps some elements: `items[* WHERE qty > 1]`. Inside the filter, bare names are fields of the element, and `@` is the element itself, as `@` is the current item in SQL/JSON path filters: `tags[* WHERE @ = 'red']`. `@` anywhere else is `CQ-DOC-0007`.
+- `LAX` is the default, as in SQL/JSON; `STRICT` right after `NAVIGATE` makes a missing member or an index out of range an error (`CQ-DOC-0001`, `CQ-DOC-0002`).
+- Without `AS type`, the result is a `DOCUMENT`. `AS type` converts it to that type, as `JSON_VALUE ... RETURNING type` does (`CQ-DOC-0003` to `CQ-DOC-0005` when it can't).
+- In `CAST(x AS type)`, the `AS` belongs to `CAST`. To give a path a type inside a CAST, use parentheses: `CAST((d NAVIGATE price AS TEXT) AS INT)`.
+
+### Missing and null
+
+A document can lack a field, or have it set to JSON `null`. CrossQL keeps SQL's one `NULL` and its three-valued logic unchanged:
+
+- A missing path gives SQL `NULL`.
+- A JSON `null` stays a `DOCUMENT` value (the JSON `null`) while you navigate. It becomes SQL `NULL` only when converted with `AS type`.
+- `doc HAS path` tells the two apart. It is true when the path exists, even when its value is JSON `null`, with `JSON_EXISTS`'s meaning.
+
+### UNNEST
+
+The `UNNEST` step gives one row per element of an array inside a document:
+
+```sql
+FROM orders AS o
+|> UNNEST o.doc NAVIGATE lines AS line WITH ORDINALITY AS n
+|> SELECT o.id, n, line NAVIGATE sku AS TEXT AS sku
+```
+
+It keeps the input columns and adds the element (and its position, with `WITH ORDINALITY`). A row whose array is empty or missing is dropped; `OUTER UNNEST` keeps it, with nulls. `UNNEST (...)` in `FROM` works as in SQL.
+
+### SQL/JSON functions
+
+The standard functions are in CrossQL 1 with their standard meaning: `JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS`, `JSON_TABLE`, `JSON_OBJECT`, `JSON_ARRAY`, `JSON_OBJECTAGG`, `JSON_ARRAYAGG`, `JSON_SERIALIZE`, `JSON_SCALAR`, `JSON(...)` and the `IS JSON` predicate. Their paths are SQL/JSON path strings, written as a string literal or a parameter. `JSON_TABLE`'s paths, including `NESTED PATH`, are always a string literal or a parameter.
+
+## Hierarchies
+
+A `HIERARCHY` value is a node's position in a tree (DB 69). T-SQL's `HIERARCHYID` is an alias for it under `DIALECT TSQL` (DB 50).
+
+```sql
+FROM category AS c
+|> WHERE c.name = 'Fasteners'
+|> DESCENDANTS OF c.node AS d WITH DEPTH AS lvl MAX DEPTH 3
+```
+
+| Syntax | Means |
+| -- | -- |
+| `\|> DESCENDANTS OF x [INCLUSIVE] AS d [WITH DEPTH AS n] [MAX DEPTH k]` | One row per descendant of x; `INCLUSIVE` adds x itself, so it gives a whole subtree |
+| `\|> ANCESTORS OF x [INCLUSIVE] AS a [WITH DEPTH AS n] [MAX DEPTH k]` | One row per ancestor of x |
+| `a IS DESCENDANT OF b`, `a IS ANCESTOR OF b` | Predicates |
+| `LEVEL OF x` | x's depth: the root is at level 0 |
+
+`WITH DEPTH` counts edges from the start node: a child (or parent) is at depth 1, and the start node itself, with `INCLUSIVE`, at depth 0. `MAX DEPTH k` keeps the rows up to depth k.
+
+A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY` is `CQ-HIER-0001`.
+
+## Data change
+
+`INSERT`, `UPDATE`, `DELETE`, `MERGE` and `TRUNCATE` follow ISO SQL. Every change is change-logged (rule 7), except row changes to a temporary table (see below). GQL's `INSERT`, `SET`, `REMOVE` and `DELETE` share their first keyword with SQL's statements, and the second token tells them apart.
+
+## Schema definition
+
+`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs and schemas. A table is created with `CREATE TABLE name (elements)`, where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
+
+### Temporary tables
+
+`CREATE TEMPORARY TABLE` (or `TEMP`) makes a table that only its session can see. It is dropped when the session ends. It lives in the session's own temporary schema, so it can have the name of a permanent table, which it then hides for that session. PostgreSQL behaves the same way: its [CREATE TABLE](https://www.postgresql.org/docs/current/sql-createtable.html) says "identically named existing permanent tables are not chosen for new plans while the temporary table exists".
+
+- `ON COMMIT PRESERVE ROWS` (the default) keeps its rows across transactions; `ON COMMIT DELETE ROWS` empties it at each commit. `ON COMMIT` on a table that isn't temporary is `CQ-DDL-0004`.
+- Creating and dropping it are change-logged like any schema change. Changes to its rows are not: they are session scratch data that never becomes shared state. This is the one exception to rule 7 for tables.
+- ISO SQL's `GLOBAL` and `LOCAL` temporary tables are not in CrossQL 1.
+
+### CREATE OR REPLACE
+
+`CREATE OR REPLACE [TEMPORARY] TABLE t ...` runs, in one transaction, `DROP TABLE t RESTRICT` (if t exists) and then `CREATE TABLE t ...`. If another object depends on t, such as another table's foreign key or a property graph's mapping, the statement fails with `CQ-DDL-0003` and nothing changes. t's own indexes and constraints are dropped with it. `OR REPLACE` and `IF NOT EXISTS` can't be used together.
+
+### The pipe CREATE TABLE
+
+`query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
+
+## Transactions and sessions
+
+`START TRANSACTION` with isolation level and access mode, `COMMIT [AND [NO] CHAIN]`, `ROLLBACK [TO SAVEPOINT]`, `SAVEPOINT` and `RELEASE SAVEPOINT` follow ISO SQL. GQL's `START TRANSACTION`, `COMMIT` and `ROLLBACK` forms after a GQL statement are accepted too. DB 28 to DB 34 build transactions.
+
+## Types and conversions
+
+The [type names](#grammar-types) are the syntax. DB 23 defines the type system itself: each type's values, sizes and encodings. CrossQL accepts the ISO SQL names, GQL's names (such as `INT32`, `FLOAT64`, `ZONED DATETIME`, `DURATION`) so plain GQL parses, and its own model types:
+
+| Type | Holds |
+| -- | -- |
+| `DOCUMENT` | A JSON value (`JSON` is the SQL/JSON type name for the same values) |
+| `NODE`, `EDGE` | A graph element, with its identity: graph, label and key |
+| `PATH` | A graph path: nodes and edges in order |
+| `HIERARCHY` | A position in a tree |
+
+**Implicit conversions** happen only within a type family:
+
+- numbers widen to numbers (exact to exact, exact to approximate);
+- character strings to character strings;
+- datetimes as the standard's assignment rules allow.
+
+A **string literal with no type of its own takes the type its context needs**, as in PostgreSQL ([Type Conversion, Overview](https://www.postgresql.org/docs/current/typeconv-overview.html): "the placeholder type `unknown` is assigned initially, to be resolved in later stages"): in `qty = '5'`, `'5'` is read as `qty`'s type, and a malformed literal is `CQ-RUN-0003`. Any other mix, such as a `TEXT` column compared with an `INTEGER` column, is `CQ-TYPE-0001` and needs a `CAST`. SQLite converts more freely by column affinity; the tests where that gives different results are listed as known differences in DB 167a.
+
+**Comparing model values:**
+
+- Two `DOCUMENT` values are equal when they are the same JSON value: objects as unordered sets of members, arrays in order, numbers by numeric value, strings by code points. So `=`, `<>`, `DISTINCT`, `GROUP BY` and set operations work on documents. `<`, `>` and `ORDER BY` on a `DOCUMENT` are `CQ-TYPE-0001`; order by a typed path instead.
+- Two `NODE` or `EDGE` values are equal when they have the same identity (graph, label, key). Two rows that reach the same node hold equal values.
+
+## Name resolution
+
+- Unquoted names compare case-insensitively, quoted names exactly (see [Identifiers and case](#identifiers-and-case)).
+- In a pipe query, a step sees the columns and aliases of its input only, as GoogleSQL specifies.
+- A `MATCH` step's pattern variables can't reuse a visible name (`CQ-GRAPH-0005`).
+- Inside a NAVIGATE filter, bare names are fields of the current element, and `@` is the element.
+- Under `DIALECT GQL`, `"x"` is a string in a value expression (where it isn't followed by `.` or `(`), and an identifier in name positions: labels, property keys, graph names, after `AS`, and variable declarations. A variable with special characters is written with backticks. Not verified against the ISO text.
+
+## Result model
+
+**A statement returns relations: rows of typed values.** One query can mix models, and its result is still one relation, whose values can be graph elements or documents next to ordinary columns:
+
+| Column | Type | Model metadata |
+| -- | -- | -- |
+| `order_id` | `BIGINT` | |
+| `ship_to` | `DOCUMENT` | the document's shape |
+| `route` | `PATH` | graph `supply`, labels |
+
+- **R1, self-describing schema:** every result column carries its type and its model metadata: the graph name and the pattern's labels for `NODE`, `EDGE` and `PATH`, and the declared or inferred shape for `DOCUMENT` (DB 62). Clients read it; nothing is guessed from text.
+- **R4, identity for graph values:** `NODE` and `EDGE` values carry a stable identity (graph, label, key), so equal nodes compare equal, and the wire protocol (DB 51) can send each node once.
+- **R7, model-native queries stay relations:** a plain GQL query, a document-only query or a hierarchy query still returns a relation, for example one `DOCUMENT` column.
+
+A statement with `TEE` or `FORK` returns several relations, in order (see [Pipe syntax](#pipe-syntax)). The wire protocol's requirements (large values by handle, typed column batches) are on DB 51. The front end's views come with OBS 86.
+
+## Error model
+
+Every CrossQL error carries:
+
+- a **SQLSTATE**, the standard five-character code, so drivers and the ORM behave normally;
+- a **CrossQL code**, `CQ-<AREA>-<NNNN>`, from the [error catalogue](#error-catalogue). A code is never reused or renumbered once merged;
+- the **span**, `line:column` to `line:column` in the statement text;
+- for an error in a pipe step, the **step's index and keyword**;
+- the **model** the error belongs to (`relational`, `graph`, `document`, `hierarchy`), where there is one;
+- a **message**, and an optional "did you mean".
+
+Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
+
+### Error catalogue
+
+The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`. SQLSTATE values and their names are PostgreSQL's ([Appendix A](https://www.postgresql.org/docs/current/errcodes-appendix.html)), which includes the standard's codes.
+
+<!-- crossql:begin errors -->
+<!-- Generated by `crossdb-crossql-corpus render-grammar` from `crossdb/crates/crossdb-crossql/grammar/`: edit those files, not this region. -->
+
+| Code | SQLSTATE | Stage | Model | Message |
+| -- | -- | -- | -- | -- |
+| `CQ-DDL-0001` | `42P07` | bind | relational | a table with this name already exists |
+| `CQ-DDL-0002` | `42710` | bind | - | an index or graph with this name already exists |
+| `CQ-DDL-0003` | `2BP01` | run | relational | other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse |
+| `CQ-DDL-0004` | `42P16` | bind | relational | ON COMMIT is only for a TEMPORARY table |
+| `CQ-DDL-0005` | `42P16` | bind | relational | a column of the pipe's CREATE TABLE list isn't a column of its input |
+| `CQ-DIAL-0001` | `0A000` | bind | - | this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version |
+| `CQ-DIAL-0002` | `0A000` | bind | - | the T-SQL dialect isn't available yet (DB 50) |
+| `CQ-DML-0001` | `42601` | bind | relational | INSERT has a different number of values than target columns |
+| `CQ-DML-0002` | `23502` | run | relational | a NOT NULL column would get a null |
+| `CQ-DML-0003` | `23505` | run | relational | a unique key would be duplicated |
+| `CQ-DML-0004` | `23503` | run | relational | a foreign key would reference no row |
+| `CQ-DML-0005` | `23514` | run | relational | a CHECK constraint would be false |
+| `CQ-DML-0006` | `21000` | run | relational | MERGE matched one target row with more than one source row |
+| `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
+| `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
+| `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
+| `CQ-DOC-0004` | `2203F` | run | document | the path found an object or array where its type needs a scalar |
+| `CQ-DOC-0005` | `2203G` | run | document | the item can't be converted to the path's type |
+| `CQ-DOC-0006` | `42804` | bind | document | NAVIGATE needs a DOCUMENT or JSON operand |
+| `CQ-DOC-0007` | `42601` | bind | document | `@` is only valid inside a NAVIGATE filter |
+| `CQ-GRAPH-0001` | `42704` | bind | graph | no graph has this name |
+| `CQ-GRAPH-0002` | `42704` | bind | graph | MATCH has no graph: give MATCH ON, USE, or a session graph |
+| `CQ-GRAPH-0003` | `0A000` | bind | graph | GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables |
+| `CQ-GRAPH-0004` | `42804` | bind | graph | a variable bound to a node is used as an edge, or the other way round |
+| `CQ-GRAPH-0005` | `42712` | bind | graph | a MATCH pattern variable has the name of a column or alias visible to the step |
+| `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
+| `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
+| `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
+| `CQ-JSON-0002` | `22032` | run | document | the text isn't valid JSON |
+| `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
+| `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
+| `CQ-LEX-0003` | `42601` | lex | - | no token starts with this character |
+| `CQ-NAME-0001` | `42P01` | bind | relational | no table has this name |
+| `CQ-NAME-0002` | `42703` | bind | - | no column has this name |
+| `CQ-NAME-0003` | `42702` | bind | - | the column name matches more than one column |
+| `CQ-NAME-0004` | `42883` | bind | - | no function has this name and these argument types |
+| `CQ-NAME-0005` | `42704` | bind | - | no index has this name |
+| `CQ-PARAM-0001` | `42601` | bind | - | a statement can't mix named ($name, $1) and positional (?) parameters |
+| `CQ-PARAM-0002` | `42P02` | run | - | the parameter has no value |
+| `CQ-PIPE-0001` | `42803` | bind | relational | AGGREGATE: the expression is neither aggregated nor grouped |
+| `CQ-PIPE-0002` | `42703` | bind | relational | the pipe step names a column its input doesn't have |
+| `CQ-PIPE-0003` | `42601` | bind | relational | the queries of a set operation have different numbers of columns |
+| `CQ-PIPE-0004` | `P0004` | run | - | ASSERT: the condition is FALSE or NULL for a row |
+| `CQ-PIPE-0005` | `42601` | bind | - | FORK, FINISH, CREATE TABLE, INSERT and EXPORT DATA must be the last step, outside subqueries |
+| `CQ-PIPE-0006` | `42601` | bind | - | an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those |
+| `CQ-PIPE-0007` | `0A000` | bind | - | EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85) |
+| `CQ-PIPE-0008` | `42704` | bind | - | no file format or compression codec has this name |
+| `CQ-QRY-0001` | `42803` | bind | relational | the column must be grouped or used in an aggregate |
+| `CQ-QRY-0002` | `42601` | bind | relational | the queries of a set operation have different numbers of columns |
+| `CQ-QRY-0003` | `42P19` | bind | relational | WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part |
+| `CQ-QRY-0004` | `42P20` | bind | relational | a window function is used where windows aren't allowed |
+| `CQ-QRY-0005` | `42P10` | bind | relational | ORDER BY position is out of range |
+| `CQ-RUN-0001` | `22012` | run | - | division by zero |
+| `CQ-RUN-0002` | `22003` | run | - | the number is out of range for its type |
+| `CQ-RUN-0003` | `22P02` | run | - | the text isn't a valid value of the target type |
+| `CQ-RUN-0004` | `22007` | run | - | the text isn't a valid date or time |
+| `CQ-RUN-0005` | `22008` | run | - | a date or time field is out of range |
+| `CQ-RUN-0006` | `2201B` | run | - | the regular expression isn't valid |
+| `CQ-RUN-0007` | `22025` | run | - | the LIKE pattern has an escape character with nothing valid after it |
+| `CQ-RUN-0008` | `21000` | run | relational | a scalar subquery returned more than one row |
+| `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
+| `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
+| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow must touch |
+| `CQ-SYN-0004` | `42601` | parse | - | a reserved word can't be a name unless it is quoted |
+| `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
+| `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
+| `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
+| `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
+| `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
+| `CQ-TXN-0004` | `25006` | run | - | the transaction is READ ONLY |
+| `CQ-TXN-0005` | `40001` | run | - | the transaction can't be serialized with others: retry it |
+| `CQ-TYPE-0001` | `42804` | bind | - | the types don't match |
+| `CQ-TYPE-0002` | `42P18` | bind | - | the parameter's type can't be inferred |
+
+<!-- crossql:end errors -->
+
+## Binder rules
+
+The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or to give a better error. The binder (DB 36) rejects the rest:
+
+| Rule | Error |
+| -- | -- |
+| Terminal pipe steps come last, outside subqueries | `CQ-PIPE-0005` |
+| `IF` conditions are known before the statement runs | `CQ-PIPE-0006` |
+| `ON COMMIT` only on a temporary table | `CQ-DDL-0004` |
+| `@` only inside a NAVIGATE filter | `CQ-DOC-0007` |
+| One statement uses named or positional parameters, not both | `CQ-PARAM-0001` |
+| GQL catalog statements (`CREATE GRAPH`, graph types) are rejected | `CQ-GRAPH-0003` |
+| `DIALECT TSQL` is rejected until DB 50 | `CQ-DIAL-0002` |
+| `EXPORT DATA` is rejected until DB 85 and DB 127 | `CQ-PIPE-0007` |
+| Adjacent string literals are separated by a line break | `CQ-SYN-0005` |
+| A `MATCH_RECOGNIZE` quantifier follows a pattern primary | `CQ-SYN-0006` |
+| `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
+| Under `DIALECT GQL`, `"x"` is a string or a name by position (see [Name resolution](#name-resolution)) | none |
+
+## Grammar notation
+
+The grammar uses W3C EBNF, the notation of [XML 1.0 (Fifth Edition), section 6](https://www.w3.org/TR/xml/#sec-notation): `A ::= ...` defines a rule, `'x'` is a terminal, `A?`, `A*` and `A+` are optional, zero or more and one or more, `A | B` is a choice, `[a-z]` and `[^a]` are character classes, and `#xN` is a character by code point. CrossQL adds:
+
+- `^'x'`: the terminal must touch the token before it, with no whitespace or comment between (graph arrows).
+- `\p{Name}` in a character class: the characters with that Unicode property, such as `\p{ID_Start}`.
+- `A - B` in a syntactic rule, where both sides are sets of single tokens: A's tokens except B's. `(Identifier - 'TYPE')` is a name that isn't `TYPE`.
+- Directive comments, starting with `/*@`, which the checker reads:
+  - `start Rule`: the rule a script matches.
+  - `tokens ...` and `keywords RULE`: the token rules, and the rule whose text can be a keyword.
+  - `skip ...`: tokens the parser never sees (whitespace and comments).
+  - `mode gql A=B ...`: under `DIALECT GQL`, lexical rule B replaces A.
+  - `ll2 Rule: reason` (or `ll3`, `ll4`): Rule may look at 2 (3, 4) tokens to choose a branch; see [LL(1) exceptions](#ll1-exceptions).
+  - `prefer-names ...`: the order in which words are tried as names when the reserved-word list is computed.
+
+Rule names in capitals are lexical rules, which match characters; the others match tokens.
+
+## Grammar
+
+The grammar is LL(1): a parser chooses every branch from the next token, so parsing takes linear time with no backtracking. The few places that need more lookahead are listed below. `crossdb-crossql-corpus check-grammar` checks all of it mechanically on every CI run.
+
+<!-- crossql:begin grammar -->
+<!-- Generated by `crossdb-crossql-corpus render-grammar` from `crossdb/crates/crossdb-crossql/grammar/`: edit those files, not this region. -->
+
+### Grammar: CrossQL 1
+
+The grammar of CrossQL 1, the query language of CrossDB (DB 167, JAM-894). This file is the single source: the
+wiki page CrossDB-CrossQL-Reference is rendered from it (`crossdb-crossql-corpus render-grammar`), and
+`crossdb-crossql-corpus check-grammar` checks that it is LL(1) apart from the listed `llK` exceptions, that no
+reserved word could be a name, and that the conformance corpus agrees with it.
+Notation: W3C EBNF (XML 1.0 Fifth Edition, section 6), with the extensions listed on the wiki page ("Grammar
+notation"): `^'x'` (the terminal touches the token before it), `\p{Name}` in a character class (a Unicode
+property), `A - B` between token sets in syntactic rules, and the directive comments that start with `/*@`. Rule names in capitals are lexical; the others match tokens. Keywords
+match without regard to case. The words in NonReservedWord can also be names; every other keyword is reserved.
+The grammar accepts a superset of CrossQL in a few documented places; the binder rejects what it must (wiki:
+"Binder rules").
+
+### Grammar: Lexical structure
+
+CrossQL lexes as SQL does by default. Under DIALECT GQL (a statement header, or the session default), the rules in
+the GQL lexical mode replace their SQL counterparts, so plain GQL runs unchanged.
+
+```ebnf
+/* Whitespace: the same characters in both modes (ISO/IEC 39075's list as given by the opengql grammar). */
+WHITESPACE ::= [#x20#x9#xA#xB#xC#xD#x1C-#x1F#xA0#x1680#x180E#x2000-#x200A#x2028#x2029#x202F#x205F#x3000]+
+
+/* `--` to the end of the line. */
+LINE_COMMENT ::= '--' [^#xA#xD]*
+
+/* Block comments, which nest, as in standard SQL. */
+BLOCK_COMMENT ::= '/*' BLOCK_COMMENT_ITEM* '*'* '*/'
+BLOCK_COMMENT_ITEM ::= BLOCK_COMMENT | [^*/] | '*'+ [^*/] | '/'+ [^*/] | '/'+ BLOCK_COMMENT
+
+/* GQL mode: `//` also starts a line comment, and block comments don't nest. */
+GQL_LINE_COMMENT ::= ('--' | '//') [^#xA#xD]*
+GQL_BLOCK_COMMENT ::= '/*' ([^*] | '*'+ [^*/])* '*'* '*/'
+
+/* A regular identifier: UAX #31 identifier syntax (ID_Start or connector punctuation, then ID_Continue). When its
+   text in capitals is a keyword, it is that keyword instead. */
+IDENTIFIER ::= [\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*
+
+/* `"..."`, with `""` for a quote. The name is the text between the quotes, compared exactly. */
+DELIMITED_IDENTIFIER ::= '"' ([^"] | '""')+ '"'
+/* `U&"..."` with Unicode escapes; `UESCAPE 'c'` after it, with whitespace between, is part of the token. */
+UNICODE_DELIMITED_IDENTIFIER ::= [Uu] '&"' ([^"] | '""')+ '"' UESCAPE_SPECIFIER?
+UESCAPE_SPECIFIER ::= [#x20#x9#xA#xB#xC#xD]* [Uu] [Ee] [Ss] [Cc] [Aa] [Pp] [Ee] [#x20#x9#xA#xB#xC#xD]* "'" [^'] "'"
+
+/* GQL mode: `"..."` or `` `...` ``, with backslash escapes unless prefixed with `@`. */
+GQL_DELIMITED_IDENTIFIER ::= '"' (GQL_ESCAPE | [^"#x5C#xA#xD] | '""')+ '"'
+                           | '`' (GQL_ESCAPE | [^`#x5C#xA#xD] | '``')+ '`'
+                           | '@"' ([^"#xA#xD] | '""')+ '"'
+                           | '@`' ([^`#xA#xD] | '``')+ '`'
+GQL_ESCAPE ::= #x5C ([#x5C#x27#x22#x60tbnrf] | 'u' HEX HEX HEX HEX | 'U' HEX HEX HEX HEX HEX HEX)
+HEX ::= [0-9A-Fa-f]
+
+/* `'...'`, with `''` for a quote; a backslash is an ordinary character. */
+CHARACTER_STRING ::= "'" ([^'] | "''")* "'"
+NATIONAL_STRING ::= [Nn] "'" ([^'] | "''")* "'"
+UNICODE_STRING ::= [Uu] "&'" ([^'] | "''")* "'" UESCAPE_SPECIFIER?
+BINARY_STRING ::= [Xx] "'" [0-9A-Fa-f#x20]* "'"
+
+/* GQL mode: backslash escapes, unless the string starts with `@`; no line breaks inside. */
+GQL_CHARACTER_STRING ::= "'" (GQL_ESCAPE | [^'#x5C#xA#xD] | "''")* "'"
+                       | "@'" ([^'#xA#xD] | "''")* "'"
+
+DIGITS ::= [0-9]+
+EXACT_NUMBER ::= DIGITS ('.' DIGITS?)? | '.' DIGITS
+APPROXIMATE_NUMBER ::= (DIGITS ('.' DIGITS?)? | '.' DIGITS) [Ee] [+-]? DIGITS
+
+/* GQL mode: `_` between digits, hexadecimal, octal and binary integers, and number suffixes (M exact; F, D
+   approximate). */
+GQL_DIGITS ::= [0-9] ('_'? [0-9])*
+GQL_COMMON ::= GQL_DIGITS ('.' GQL_DIGITS?)? | '.' GQL_DIGITS
+GQL_EXACT_NUMBER ::= GQL_COMMON ([Ee] [+-]? GQL_DIGITS)? [Mm] | GQL_COMMON
+                   | '0x' ('_'? [0-9A-Fa-f])+ | '0o' ('_'? [0-7])+ | '0b' ('_'? [01])+
+GQL_APPROXIMATE_NUMBER ::= GQL_COMMON [Ee] [+-]? GQL_DIGITS [FfDd]? | GQL_COMMON [FfDd]
+
+/* `$name` (named) or `$1` (numbered). `?` (positional) is punctuation. */
+PARAMETER ::= '$' ([\p{ID_Start}\p{Pc}] [\p{ID_Continue}]* | DIGITS)
+/* GQL mode: `$name`, and `$$name` for a substituted parameter (a catalog object). */
+GQL_PARAMETER ::= '$' '$'? ([\p{ID_Continue}]+ | GQL_DELIMITED_IDENTIFIER)
+```
+
+### Grammar: Scripts and statements
+
+```ebnf
+Script ::= Statement? (';' Statement?)*
+
+/* `DIALECT ...` switches the language for one statement; `SET SESSION DIALECT` for the session. */
+Statement ::= ('DIALECT' DialectName)? StatementBody
+DialectName ::= 'CROSSQL' EXACT_NUMBER | 'GQL' | 'TSQL'
+
+StatementBody ::= Query
+                | GqlTop
+                | 'INSERT' ('INTO' SqlInsertRest | InsertGraphBody GqlBlockRest GqlAfter)
+                | 'SET' ('SESSION' SessionSettings | 'TRANSACTION' TransactionModes | SetGraphItems GqlBlockRest GqlAfter)
+                | 'DELETE' ('FROM' SqlDeleteRest | DeleteItems GqlBlockRest GqlAfter)
+                | UpdateStatement
+                | MergeStatement
+                | TruncateStatement
+                | CreateStatement
+                | AlterStatement
+                | DropStatement
+                | StartTransaction
+                | CommitStatement
+                | RollbackStatement
+                | SavepointStatement
+                | ReleaseStatement
+                | SessionStatement
+```
+
+### Grammar: Queries
+
+```ebnf
+Query ::= WithClause? QueryPrimary QueryRest
+QueryRest ::= IntersectPart* UnionPart* QueryTail
+IntersectPart ::= 'INTERSECT' SetQuantifier? Corresponding? QueryPrimary
+UnionPart ::= ('UNION' | 'EXCEPT') SetQuantifier? Corresponding? QueryPrimary IntersectPart*
+QueryTail ::= OrderByClause? PagingClause? PipeStep*
+QueryPrimary ::= SimpleQuery | '(' Query ')'
+SimpleQuery ::= SelectQuery | FromClause | ValuesQuery | 'TABLE' Name
+SetQuantifier ::= 'ALL' | 'DISTINCT'
+Corresponding ::= 'BY' 'NAME' ('ON' '(' IdentifierList ')')?
+                | 'STRICT'? 'CORRESPONDING' ('BY' '(' IdentifierList ')')?
+
+SelectQuery ::= 'SELECT' SetQuantifier? SelectList FromClause? WhereClause? GroupByClause? HavingClause? WindowClause?
+SelectList ::= SelectItem (',' SelectItem)*
+SelectItem ::= '*' | Expr ('AS'? Identifier)?
+ValuesQuery ::= 'VALUES' Expr (',' Expr)*
+
+WithClause ::= 'WITH' 'RECURSIVE'? CommonTable (',' CommonTable)*
+CommonTable ::= Identifier ('(' IdentifierList ')')? 'AS' '(' Query ')' SearchClause? CycleClause?
+SearchClause ::= 'SEARCH' ('DEPTH' | 'BREADTH') 'FIRST' 'BY' IdentifierList 'SET' Identifier
+CycleClause ::= 'CYCLE' IdentifierList 'SET' Identifier ('TO' Literal 'DEFAULT' Literal)? 'USING' Identifier
+
+FromClause ::= 'FROM' TableReference (',' TableReference)*
+TableReference ::= TablePrimary JoinPart*
+JoinPart ::= 'CROSS' 'JOIN' TablePrimary
+           | 'NATURAL' JoinType? 'JOIN' TablePrimary
+           | JoinType? 'JOIN' TablePrimary JoinSpecification?
+JoinType ::= 'INNER' | ('LEFT' | 'RIGHT' | 'FULL') 'OUTER'?
+JoinSpecification ::= 'ON' Expr | 'USING' '(' IdentifierList ')' ('AS' Identifier)?
+
+TablePrimary ::= Name Alias? TableSample?
+               | 'LATERAL'? '(' ParenthesizedTable ')' Alias?
+               | 'UNNEST' '(' Expr (',' Expr)* ')' ('WITH' 'ORDINALITY')? Alias?
+               | JsonTable Alias?
+               | GraphTable Alias?
+/* Inside parentheses in FROM: a query, or a joined table. A parenthesized operand can continue as either. */
+ParenthesizedTable ::= WithClause? SimpleQuery QueryRest
+                     | TablePrimaryUnparenthesized JoinPart*
+                     | '(' ParenthesizedTable ')' ParenthesizedTail
+/* After a parenthesized operand: more of a query, or an alias and joins. */
+ParenthesizedTail ::= QueryContinuation | Alias? JoinPart*
+/* QueryRest that is not empty. */
+QueryContinuation ::= IntersectPart+ UnionPart* QueryTail
+                    | UnionPart+ QueryTail
+                    | OrderByClause PagingClause? PipeStep*
+                    | PagingClause PipeStep*
+                    | PipeStep+
+TablePrimaryUnparenthesized ::= Name Alias? TableSample?
+                              | 'LATERAL' '(' ParenthesizedTable ')' Alias?
+                              | 'UNNEST' '(' Expr (',' Expr)* ')' ('WITH' 'ORDINALITY')? Alias?
+                              | JsonTable Alias?
+                              | GraphTable Alias?
+Alias ::= ('AS' Identifier | Identifier) ('(' IdentifierList ')')?
+TableSample ::= 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
+
+WhereClause ::= 'WHERE' Expr
+GroupByClause ::= 'GROUP' 'BY' SetQuantifier? GroupingElement (',' GroupingElement)*
+GroupingElement ::= 'ROLLUP' '(' Expr (',' Expr)* ')'
+                  | 'CUBE' '(' Expr (',' Expr)* ')'
+                  | 'GROUPING' 'SETS' '(' GroupingElement (',' GroupingElement)* ')'
+                  | Expr
+HavingClause ::= 'HAVING' Expr
+WindowClause ::= 'WINDOW' WindowDefinition (',' WindowDefinition)*
+WindowDefinition ::= Identifier 'AS' '(' WindowSpecification ')'
+WindowSpecification ::= Identifier? ('PARTITION' 'BY' Expr (',' Expr)*)? OrderByClause? FrameClause?
+FrameClause ::= ('ROWS' | 'RANGE' | 'GROUPS') (FrameBound | 'BETWEEN' FrameBound 'AND' FrameBound) FrameExclusion?
+FrameBound ::= 'UNBOUNDED' ('PRECEDING' | 'FOLLOWING') | 'CURRENT' 'ROW' | Additive ('PRECEDING' | 'FOLLOWING')
+FrameExclusion ::= 'EXCLUDE' ('CURRENT' 'ROW' | 'GROUP' | 'TIES' | 'NO' 'OTHERS')
+
+OrderByClause ::= 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
+SortSpecification ::= Expr ('ASC' | 'ASCENDING' | 'DESC' | 'DESCENDING')? ('NULLS' ('FIRST' | 'LAST'))?
+PagingClause ::= 'LIMIT' Expr ('OFFSET' Expr)?
+               | ('OFFSET' | 'SKIP') Expr ('ROW' | 'ROWS')? FetchClause?
+               | FetchClause
+FetchClause ::= 'FETCH' ('FIRST' | 'NEXT') FetchCount
+FetchCount ::= ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
+             | Expr ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
+```
+
+### Grammar: Pipe steps
+
+`|>` applies a step to the whole query before it (GoogleSQL pipe syntax; Shute et al., PVLDB 17(12), 2024). The
+terminal steps (FORK, FINISH, CREATE TABLE, INSERT, EXPORT DATA) must come last and can't be used in a subquery:
+the grammar accepts them anywhere and the binder checks it.
+
+```ebnf
+PipeStep ::= '|>' PipeOperator
+/* Zero or more pipe steps in parentheses, applied to the step's input. */
+Subpipeline ::= '(' PipeStep* ')'
+PipeOperator ::= 'SELECT' SetQuantifier? SelectList
+               | 'EXTEND' SelectList
+               | 'SET' Identifier '=' Expr (',' Identifier '=' Expr)*
+               | 'DROP' IdentifierList
+               | 'RENAME' Identifier 'AS'? Identifier (',' Identifier 'AS'? Identifier)*
+               | 'AS' Identifier
+               | 'WHERE' Expr
+               | 'AGGREGATE' (AggregateItem (',' AggregateItem)*)? ('GROUP' ('AND' 'ORDER')? 'BY' AggregateItem (',' AggregateItem)*)?
+               | 'DISTINCT'
+               | 'JOIN' TablePrimary JoinSpecification?
+               | 'INNER' 'JOIN' TablePrimary JoinSpecification?
+               | 'CROSS' 'JOIN' TablePrimary
+               | 'NATURAL' JoinType? 'JOIN' TablePrimary
+               | 'RIGHT' 'OUTER'? 'JOIN' TablePrimary JoinSpecification?
+               | ('LEFT' | 'FULL') 'OUTER'? ('JOIN' TablePrimary JoinSpecification? | PipeSetOperation)
+               | PipeSetOperation
+               | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
+               | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
+               | 'WITH' CommonTable (',' CommonTable)*
+               | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
+               | 'UNPIVOT' (('INCLUDE' | 'EXCLUDE') 'NULLS')? '(' UnpivotColumns 'FOR' Identifier 'IN' '(' UnpivotSource (',' UnpivotSource)* ')' ')' Alias?
+               | 'MATCH_RECOGNIZE' '(' RowPatternRecognition ')' Alias?
+               | 'OPTIONAL'? 'MATCH' ('ON' GraphReference)? GraphPattern
+               | 'USE' GraphReference
+               | 'OUTER'? 'UNNEST' Expr 'AS' Identifier ('WITH' 'ORDINALITY' 'AS' Identifier)?
+               | ('ANCESTORS' | 'DESCENDANTS') 'OF' Expr 'INCLUSIVE'? 'AS' Identifier ('WITH' 'DEPTH' 'AS' Identifier)? ('MAX' 'DEPTH' Expr)?
+               | 'RECURSIVE' 'UNION' SetQuantifier ('BY' 'NAME')? '(' (Query | PipeStep*) ')' ('AS' Identifier)?
+               | 'ASSERT' Expr (',' Expr)*
+               | 'DESCRIBE'
+               | 'IF' Expr 'THEN' Subpipeline ('ELSEIF' Expr 'THEN' Subpipeline)* ('ELSE' Subpipeline)?
+               | 'TEE' (Subpipeline (',' Subpipeline)*)?
+               | 'FORK' Subpipeline (',' Subpipeline)*
+               | 'FINISH'
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'INSERT' 'INTO' Name ('(' IdentifierList ')')?
+               | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' FileFormatName 'OVERWRITE'? ('COMPRESSION' Identifier)?
+/* A file format name, checked by the binder against DB 85's list. JSON is a keyword elsewhere, so it is listed. */
+FileFormatName ::= Identifier | 'JSON'
+PipeSetOperation ::= ('UNION' | 'INTERSECT' | 'EXCEPT') SetQuantifier Corresponding? '(' Query ')' (',' '(' Query ')')*
+AggregateItem ::= Expr ('AS'? Identifier)? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
+PivotAggregate ::= Expr ('AS' Identifier)?
+PivotValue ::= Expr ('AS' Identifier)?
+UnpivotColumns ::= Identifier | '(' IdentifierList ')'
+UnpivotSource ::= (Identifier | '(' IdentifierList ')') ('AS' Literal)?
+
+/* Row pattern recognition (MATCH_RECOGNIZE). The pattern is read as a flat sequence: the binder checks that each
+   quantifier follows a pattern primary. */
+RowPatternRecognition ::= ('PARTITION' 'BY' Expr (',' Expr)*)? OrderByClause?
+                          ('MEASURES' Expr 'AS' Identifier (',' Expr 'AS' Identifier)*)?
+                          RowsPerMatch? AfterMatchSkip? ('INITIAL' | 'SEEK')?
+                          'PATTERN' '(' RowPattern ')'
+                          ('SUBSET' Identifier '=' '(' IdentifierList ')' (',' Identifier '=' '(' IdentifierList ')')*)?
+                          'DEFINE' Identifier 'AS' Expr (',' Identifier 'AS' Expr)*
+RowsPerMatch ::= 'ONE' 'ROW' 'PER' 'MATCH'
+               | 'ALL' 'ROWS' 'PER' 'MATCH' (('SHOW' | 'OMIT') 'EMPTY' 'MATCHES' | 'WITH' 'UNMATCHED' 'ROWS')?
+AfterMatchSkip ::= 'AFTER' 'MATCH' 'SKIP' ('PAST' 'LAST' 'ROW' | 'TO' ('NEXT' 'ROW' | ('FIRST' | 'LAST')? Identifier))
+RowPattern ::= RowPatternItem+ ('|' RowPatternItem+)*
+RowPatternItem ::= Identifier | '$' | '^' | '(' RowPattern? ')' | 'PERMUTE' '(' RowPattern (',' RowPattern)* ')'
+                 | '*' | '+' | '?' | '{' (^'-' RowPattern '-' ^'}' | RowPatternBounds '}')
+RowPatternBounds ::= EXACT_NUMBER (',' EXACT_NUMBER?)? | ',' EXACT_NUMBER
+```
+
+### Grammar: Data change
+
+GQL's INSERT, SET and DELETE share their first keyword with SQL's; the second token tells them apart.
+
+```ebnf
+SqlInsertRest ::= Name ('AS' Identifier)? ('(' (IdentifierList ')' InsertSource | WithClause? SimpleQuery QueryRest ')' QueryRest | '(' Query ')' QueryRest ')' QueryRest) | InsertSource)
+InsertSource ::= 'DEFAULT' 'VALUES' | WithClause? SimpleQuery QueryRest
+UpdateStatement ::= 'UPDATE' Name Alias? 'SET' SetClause (',' SetClause)* WhereClause?
+SetClause ::= Identifier ('.' Identifier)* '=' Expr | '(' IdentifierList ')' '=' Expr
+SqlDeleteRest ::= Name Alias? WhereClause?
+MergeStatement ::= 'MERGE' 'INTO' Name Alias? 'USING' TablePrimary 'ON' Expr MergeWhen+
+MergeWhen ::= 'WHEN' 'NOT'? 'MATCHED' ('AND' Expr)? 'THEN' MergeAction
+MergeAction ::= 'UPDATE' 'SET' SetClause (',' SetClause)*
+              | 'DELETE'
+              | 'INSERT' ('(' IdentifierList ')')? ('VALUES' '(' Expr (',' Expr)* ')' | 'DEFAULT' 'VALUES')
+TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
+```
+
+### Grammar: Schema definition
+
+Tables, indexes and graphs. Rule 5's declarations and rule 6's policies come with their own tickets.
+
+```ebnf
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                             | 'UNIQUE' 'INDEX' IndexRest
+                             | 'INDEX' IndexRest
+                             | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
+                             | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
+                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                                              | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
+                             | 'SCHEMA' IfNotExists? SchemaPath )
+IfNotExists ::= 'IF' 'NOT' 'EXISTS'
+/* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
+   COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
+CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
+                  | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
+TemporaryWord ::= 'TEMPORARY' | 'TEMP'
+OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
+   named type needs quotes. TYPE is a name everywhere else. */
+NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
+IfExists ::= 'IF' 'EXISTS'
+IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexColumn (',' IndexColumn)* ')'
+IndexColumn ::= Identifier ('ASC' | 'DESC')?
+
+TableElement ::= ColumnDefinition | TableConstraint
+ColumnDefinition ::= Identifier Type ColumnOption*
+ColumnOption ::= 'DEFAULT' DefaultValue
+               | 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' ('IDENTITY' | '(' Expr ')')
+               | 'COLLATE' Name
+               | ('CONSTRAINT' Identifier)? ColumnConstraint
+/* A default is a literal, a signed number, a datetime function, NULL or a parenthesized expression, as in the
+   standard's <default option> (a full expression would make `DEFAULT 1 NOT NULL` ambiguous). */
+DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
+               | 'CURRENT_DATE' | 'CURRENT_TIME' | 'CURRENT_TIMESTAMP' | 'LOCALTIME' | 'LOCALTIMESTAMP'
+               | '(' Expr ')'
+ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
+                   | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
+                   | 'CHECK' '(' Expr ')'
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+                                              | 'UNIQUE' '(' IdentifierList ')'
+                                              | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
+                                              | 'CHECK' '(' Expr ')' )
+ReferentialAction ::= 'ON' ('DELETE' | 'UPDATE') ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT'))
+DropBehavior ::= 'CASCADE' | 'RESTRICT'
+
+AlterStatement ::= 'ALTER' ( 'TABLE' Name AlterTableAction (',' AlterTableAction)*
+                           | 'PROPERTY' 'GRAPH' Name AlterGraphAction )
+AlterTableAction ::= 'ADD' ('COLUMN' ColumnDefinition | ColumnDefinition | TableConstraint)
+                   | 'DROP' ('COLUMN' Identifier | 'CONSTRAINT' Identifier | Identifier) DropBehavior?
+                   | 'ALTER' 'COLUMN'? Identifier ( 'SET' ('DEFAULT' DefaultValue | 'NOT' 'NULL' | 'DATA' 'TYPE' Type)
+                                                  | 'DROP' ('DEFAULT' | 'NOT' 'NULL') )
+                   | 'RENAME' ('COLUMN'? Identifier 'TO' Identifier | 'TO' Name | 'CONSTRAINT' Identifier 'TO' Identifier)
+AlterGraphAction ::= 'ADD' ( ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
+                           | ('EDGE' | 'RELATIONSHIP') 'TABLES' '(' EdgeTable (',' EdgeTable)* ')' )
+                   | 'DROP' ('VERTEX' | 'NODE' | 'EDGE' | 'RELATIONSHIP') 'TABLES' '(' Name (',' Name)* ')' DropBehavior?
+
+DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
+                         | 'INDEX' IfExists? Name
+                         | 'PROPERTY' 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName DropBehavior?)
+                         | 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName)
+                         | 'SCHEMA' IfExists? SchemaPath )
+
+/* SQL/PGQ property graphs: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the ISO text). */
+PropertyGraphTables ::= ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
+                        (('EDGE' | 'RELATIONSHIP') 'TABLES' '(' EdgeTable (',' EdgeTable)* ')')?
+VertexTable ::= Name ('AS' Identifier)? ('KEY' '(' IdentifierList ')')? ElementLabels?
+EdgeTable ::= Name ('AS' Identifier)? ('KEY' '(' IdentifierList ')')?
+              'SOURCE' EdgeEndpoint 'DESTINATION' EdgeEndpoint ElementLabels?
+EdgeEndpoint ::= ('KEY' '(' IdentifierList ')' 'REFERENCES')? Name ('(' IdentifierList ')')?
+ElementLabels ::= ElementLabel+ | ElementProperties
+ElementLabel ::= ('LABEL' Identifier | 'DEFAULT' 'LABEL') ElementProperties?
+ElementProperties ::= 'NO' 'PROPERTIES'
+                    | 'PROPERTIES' ('ALL' 'COLUMNS' ('EXCEPT' '(' IdentifierList ')')? | '(' Expr ('AS' Identifier)? (',' Expr ('AS' Identifier)?)* ')')
+
+/* GQL catalog statements are in the grammar; the binder rejects them (0A000), pointing to CREATE PROPERTY GRAPH. */
+/* A graph type given by a catalog path needs TYPED or `::`: GQL makes it optional, but then `CREATE GRAPH /a/b /c/t`
+   reads the same as the one path `/a/b/c/t`. */
+GqlGraphSpecification ::= 'LIKE' GraphReference GraphSource?
+                        | ('TYPED' | '::') (GraphTypeShape | CatalogName) GraphSource?
+                        | (GraphTypeShape | Name) GraphSource?
+GraphTypeShape ::= 'ANY' ('PROPERTY'? 'GRAPH')?
+                 | 'PROPERTY' 'GRAPH' NestedGraphType
+                 | 'GRAPH' NestedGraphType
+                 | NestedGraphType
+GraphSource ::= 'AS' 'COPY' 'OF' GraphReference
+GraphTypeRest ::= IfNotExists? CatalogName GraphTypeSource
+GraphTypeSource ::= 'AS'? ('COPY' 'OF' CatalogName | NestedGraphType) | 'LIKE' GraphReference
+NestedGraphType ::= '{' ElementType (',' ElementType)* '}'
+ElementType ::= NodeTypeReference EdgeTypeArc?
+              | ('NODE' | 'VERTEX') 'TYPE'? NodeTypeRest
+              | ('DIRECTED' | 'UNDIRECTED')? ('EDGE' | 'RELATIONSHIP') 'TYPE'? EdgeTypeRest
+NodeTypeReference ::= '(' Identifier? TypeLabelsAndProperties ')'
+/* A node or edge type named type needs quotes in GQL graph types, where NODE TYPE and EDGE TYPE are keywords. */
+NodeTypeRest ::= (Identifier - 'TYPE') (NodeTypeReference | TypeLabelsAndProperties ('AS' Identifier)?)
+               | TypeLabelsAndProperties ('AS' Identifier)?
+EdgeTypeArc ::= ( '-' ^'[' TypeLabelsAndProperties ']' ^'-' ^'>'
+                | '<' ^'-' ^'[' TypeLabelsAndProperties ']' ^'-'
+                | '~' ^'[' TypeLabelsAndProperties ']' ^'~' ) NodeTypeReference
+EdgeTypeRest ::= (Identifier - 'TYPE') (NodeTypeReference EdgeTypeArc | TypeLabelsAndProperties 'CONNECTING' EndpointPair)
+               | TypeLabelsAndProperties 'CONNECTING' EndpointPair
+EndpointPair ::= '(' Identifier ('-' ^'>' | 'TO' | '<' ^'-' | '~') Identifier ')'
+TypeLabelsAndProperties ::= LabelSetPhrase? PropertyTypes?
+LabelSetPhrase ::= 'LABEL' Identifier | 'LABELS' LabelSet | (':' | 'IS') LabelSet
+LabelSet ::= Identifier ('&' Identifier)*
+PropertyTypes ::= '{' (PropertyType (',' PropertyType)*)? '}'
+PropertyType ::= Identifier ('TYPED' | '::')? Type ('NOT' 'NULL')?
+```
+
+### Grammar: Transactions and sessions
+
+```ebnf
+StartTransaction ::= 'START' 'TRANSACTION' TransactionModes? GqlTop?
+TransactionModes ::= TransactionMode (',' TransactionMode)*
+TransactionMode ::= 'ISOLATION' 'LEVEL' ('READ' ('UNCOMMITTED' | 'COMMITTED') | 'REPEATABLE' 'READ' | 'SERIALIZABLE')
+                  | 'READ' ('ONLY' | 'WRITE')
+CommitStatement ::= 'COMMIT' 'WORK'? ('AND' 'NO'? 'CHAIN')?
+RollbackStatement ::= 'ROLLBACK' 'WORK'? ('AND' 'NO'? 'CHAIN' | 'TO' 'SAVEPOINT' Identifier)?
+SavepointStatement ::= 'SAVEPOINT' Identifier
+ReleaseStatement ::= 'RELEASE' 'SAVEPOINT'? Identifier
+/* `SET SESSION DIALECT` is always lexed with the CrossQL rules, so it works from any dialect. */
+SessionSettings ::= 'DIALECT' DialectName | 'CHARACTERISTICS' 'AS' 'TRANSACTION' TransactionModes
+/* GQL session commands; several may follow each other without `;`. */
+SessionStatement ::= SessionCommand+
+SessionCommand ::= 'SESSION' ( 'SET' SessionSet | 'RESET' SessionReset? | 'CLOSE' )
+SessionSet ::= 'SCHEMA' SchemaReference
+             | 'PROPERTY'? 'GRAPH' (IfNotExists? PARAMETER ('TYPED' | '::')? '=' GraphReference | GraphReference)
+             | 'TIME' 'ZONE' CHARACTER_STRING
+             | 'VALUE' IfNotExists? PARAMETER (('TYPED' | '::')? Type)? '=' Expr
+             | 'BINDING'? 'TABLE' IfNotExists? PARAMETER '=' '{' GqlProcedureBody '}'
+SessionReset ::= 'ALL'? ('PARAMETERS' | 'CHARACTERISTICS') | 'SCHEMA' | 'PROPERTY'? 'GRAPH' | 'TIME' 'ZONE'
+               | 'PARAMETER'? PARAMETER
+```
+
+### Grammar: GQL
+
+Plain GQL (ISO/IEC 39075:2024 as given by the opengql grammar; not verified against the ISO text). A GQL query
+is a sequence of statements; `NEXT` chains blocks; set operators and OTHERWISE combine linear queries. GQL's
+writes become inserts, updates and deletes on the tables a graph maps (DB 66, DB 68).
+
+```ebnf
+GqlTop ::= ('AT' SchemaReference BindingDefinition* | BindingDefinition+) GqlStatementBlock GqlAfter
+         | GqlPartCommon GqlBlockRest GqlAfter
+GqlAfter ::= PipeStep* ('COMMIT' | 'ROLLBACK')?
+GqlProcedureBody ::= ('AT' SchemaReference)? BindingDefinition* GqlStatementBlock
+BindingDefinition ::= 'PROPERTY'? 'GRAPH' Identifier ('TYPED' | '::')? '=' GraphReference
+                    | 'BINDING' 'TABLE' Identifier '=' '{' GqlProcedureBody '}'
+                    | 'VALUE' Identifier (('TYPED' | '::')? Type)? '=' Expr
+GqlStatementBlock ::= GqlPart GqlBlockRest
+GqlBlockRest ::= GqlPart* (QueryConjunction GqlPart+)* ('NEXT' YieldClause? GqlPart+ (QueryConjunction GqlPart+)*)*
+QueryConjunction ::= ('UNION' | 'EXCEPT' | 'INTERSECT') SetQuantifier? | 'OTHERWISE'
+GqlPart ::= GqlPartCommon | 'INSERT' InsertGraphBody | 'SET' SetGraphItems | 'DELETE' DeleteItems
+GqlPartCommon ::= 'USE' GraphReference
+                | MatchStatement
+                | 'OPTIONAL' (MatchStatement | '{' MatchStatement+ '}' | '(' MatchStatement+ ')' | CallStatement)
+                | 'LET' LetDefinition (',' LetDefinition)*
+                | 'FOR' Identifier 'IN' Additive ('WITH' ('ORDINALITY' | 'OFFSET') Identifier)?
+                | 'FILTER' 'WHERE'? Expr
+                | OrderByClause
+                | ('OFFSET' | 'SKIP') Expr
+                | 'LIMIT' Expr
+                | 'RETURN' ('NO' 'BINDINGS' | SetQuantifier? ('*' | ReturnItem (',' ReturnItem)*) GroupByClause?)
+                | 'FINISH'
+                | 'REMOVE' RemoveItem (',' RemoveItem)*
+                | ('DETACH' | 'NODETACH') 'DELETE' DeleteItems
+                | CallStatement
+                | '{' GqlProcedureBody '}'
+MatchStatement ::= 'MATCH' GraphPattern ('YIELD' Identifier (',' Identifier)*)?
+LetDefinition ::= 'VALUE' Identifier (('TYPED' | '::')? Type)? '=' Expr
+                | Identifier '=' Expr
+ReturnItem ::= Expr ('AS' Identifier)?
+YieldClause ::= 'YIELD' Identifier ('AS' Identifier)? (',' Identifier ('AS' Identifier)?)*
+/* Inline procedure calls only: named procedure calls run stored user code, which rule 6 bans. */
+CallStatement ::= 'CALL' ('(' IdentifierList? ')')? '{' GqlProcedureBody '}'
+InsertGraphBody ::= InsertPath (',' InsertPath)*
+InsertPath ::= InsertNode (InsertEdge InsertNode)*
+InsertNode ::= '(' InsertFiller ')'
+InsertEdge ::= '-' ^'[' InsertFiller ']' ^'-' ^'>'
+             | '<' ^'-' ^'[' InsertFiller ']' ^'-'
+             | '~' ^'[' InsertFiller ']' ^'~'
+InsertFiller ::= Identifier? ((':' | 'IS') LabelSet)? PropertyMap?
+PropertyMap ::= '{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'
+SetGraphItems ::= SetGraphItem (',' SetGraphItem)*
+SetGraphItem ::= Identifier ('.' Identifier '=' Expr | '=' PropertyMap | (':' | 'IS') Identifier)
+RemoveItem ::= Identifier ('.' Identifier | (':' | 'IS') Identifier)
+DeleteItems ::= Expr (',' Expr)*
+
+SchemaReference ::= SchemaPath | 'HOME_SCHEMA' | 'CURRENT_SCHEMA'
+SchemaPath ::= '/' (Identifier ('/' Identifier)*)?
+GraphReference ::= CatalogName | 'CURRENT_GRAPH' | 'CURRENT_PROPERTY_GRAPH' | 'HOME_GRAPH' | 'HOME_PROPERTY_GRAPH'
+CatalogName ::= Name | '/' Identifier ('/' Identifier)*
+```
+
+### Grammar: Graph patterns
+
+Shared by GQL's MATCH, CrossQL's MATCH step and SQL/PGQ's GRAPH_TABLE. Arrows are written with single-character
+tokens that must touch (`-[`, `]->`, `<-`, `~>` ...), so `a<-1` is still `a < -1` in an expression.
+
+```ebnf
+GraphPattern ::= MatchMode? PathPattern (',' PathPattern)* ('KEEP' PathPrefix)? ('WHERE' Expr)?
+MatchMode ::= 'REPEATABLE' ('ELEMENT' 'BINDINGS'? | 'ELEMENTS')
+            | 'DIFFERENT' ('EDGE' 'BINDINGS'? | 'EDGES' | 'RELATIONSHIP' 'BINDINGS'? | 'RELATIONSHIPS')
+PathPattern ::= (Identifier '=')? PathPrefix? PathPatternExpression
+PathPrefix ::= PathMode PathOrPaths?
+             | 'ALL' 'SHORTEST'? PathMode? PathOrPaths?
+             | 'ANY' ('SHORTEST' | PathCount)? PathMode? PathOrPaths?
+             | 'SHORTEST' PathCount? PathMode? PathOrPaths? ('GROUP' | 'GROUPS')?
+PathMode ::= 'WALK' | 'TRAIL' | 'SIMPLE' | 'ACYCLIC'
+PathOrPaths ::= 'PATH' | 'PATHS'
+PathCount ::= EXACT_NUMBER | PARAMETER
+/* `|` is path union and `|+|` multiset alternation. */
+PathPatternExpression ::= PathTerm ('|' (^'+' ^'|')? PathTerm)*
+PathTerm ::= PathFactor+
+PathFactor ::= PathPrimary GraphQuantifier?
+GraphQuantifier ::= '*' | '+' | '?' | '{' (EXACT_NUMBER (',' EXACT_NUMBER?)? | ',' EXACT_NUMBER) '}'
+PathPrimary ::= '(' ParenthesizedPathContent ')' | EdgePattern
+/* After `(`: a node pattern, or a parenthesized path pattern (which may name a subpath, `(p = ...)`). */
+ParenthesizedPathContent ::= Identifier ('=' SubpathBody | NodeFillerAfterVariable)
+                           | NodeFillerAfterVariable
+                           | PathMode PathOrPaths? PathPatternExpression ('WHERE' Expr)?
+                           | PathPatternExpression ('WHERE' Expr)?
+SubpathBody ::= (PathMode PathOrPaths?)? PathPatternExpression ('WHERE' Expr)?
+NodeFillerAfterVariable ::= ((':' | 'IS') LabelExpression)? ('WHERE' Expr | PropertyMap)?
+EdgePattern ::= '-' ( ^'[' ElementFiller ']' ^'-' ^'>'?
+                    | ^'/' SimplifiedContents '/' ^'-' ^'>'?
+                    | ^'>' )?
+              | '<' ( ^'-' (^'[' ElementFiller ']' ^'-' ^'>'? | ^'/' SimplifiedContents '/' ^'-' ^'>'? | ^'>')?
+                    | ^'~' (^'[' ElementFiller ']' ^'~' | ^'/' SimplifiedContents '/' ^'~')? )
+              | '~' ( ^'[' ElementFiller ']' ^'~' ^'>'?
+                    | ^'/' SimplifiedContents '/' ^'~' ^'>'?
+                    | ^'>' )?
+ElementFiller ::= Identifier? NodeFillerAfterVariable
+LabelExpression ::= LabelTerm ('|' LabelTerm)*
+LabelTerm ::= LabelFactor ('&' LabelFactor)*
+LabelFactor ::= '!' LabelFactor | Identifier | '%' | '(' LabelExpression ')'
+/* Simplified path patterns, `-/ :A :B /->`. */
+SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*
+SimplifiedTerm ::= SimplifiedConjunction+
+SimplifiedConjunction ::= SimplifiedTertiary GraphQuantifier? ('&' SimplifiedTertiary GraphQuantifier?)*
+SimplifiedTertiary ::= ('<' ^'~'? | '~' | '-')? '!'? (Identifier | '(' SimplifiedContents ')') '>'?
+
+/* SQL/PGQ: GRAPH_TABLE in FROM. */
+GraphTable ::= 'GRAPH_TABLE' '(' GraphReference 'MATCH' GraphPattern 'COLUMNS' '(' Expr ('AS' Identifier)? (',' Expr ('AS' Identifier)?)* ')' ')'
+```
+
+### Grammar: Expressions
+
+Precedence, loosest first: OR, XOR, AND, NOT, predicates (comparisons, IS, IN, LIKE, BETWEEN, HAS, label tests),
+`+ - ||`, `* / %`, unary signs, NAVIGATE, postfix (member access, subscripts, calls, COLLATE, AT TIME ZONE).
+
+```ebnf
+Expr ::= XorExpr ('OR' XorExpr)*
+XorExpr ::= AndExpr ('XOR' AndExpr)*
+AndExpr ::= NotExpr ('AND' NotExpr)*
+NotExpr ::= 'NOT' NotExpr | Predicate
+Predicate ::= Additive PredicateTail*
+PredicateTail ::= ComparisonOperator (('ALL' | 'ANY' | 'SOME') '(' Query ')' | Additive)
+                | 'IS' 'NOT'? IsTest
+                | 'NOT' NegatablePredicate
+                | NegatablePredicate
+                | ':' LabelExpression
+                | 'OVERLAPS' Additive
+NegatablePredicate ::= 'BETWEEN' ('ASYMMETRIC' | 'SYMMETRIC')? Additive 'AND' Additive
+                     | 'IN' Additive
+                     | 'LIKE' Additive ('ESCAPE' Additive)?
+                     | 'SIMILAR' 'TO' Additive ('ESCAPE' Additive)?
+                     | 'LIKE_REGEX' Additive ('FLAG' Additive)?
+                     | 'HAS' DocumentPath
+ComparisonOperator ::= '=' | '<>' | '!=' | '<' | '>' | '<=' | '>='
+IsTest ::= IsTestWord
+         | ('DISTINCT' 'FROM' | ('SOURCE' | 'DESTINATION' | 'ANCESTOR' | 'DESCENDANT') 'OF') Additive
+IsTestWord ::= 'NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN'
+             | 'JSON' ('VALUE' | 'ARRAY' | 'OBJECT' | 'SCALAR')? (('WITH' | 'WITHOUT') 'UNIQUE' 'KEYS'?)?
+             | 'LABELED' LabelExpression
+             | 'DIRECTED'
+             | 'TYPED' Type
+
+Additive ::= Multiplicative (('+' | '-' | '||') Multiplicative)*
+Multiplicative ::= Unary (('*' | '/' | '%') Unary)*
+Unary ::= ('+' | '-') Unary | 'LEVEL' 'OF' Unary | Navigated
+/* `doc NAVIGATE path`: a document path (DB 62), with JSON path semantics. `AS type` gives the value's type, as
+   JSON_VALUE's RETURNING does. */
+Navigated ::= Postfix ('NAVIGATE' DocumentPath ('AS' Type)?)*
+/* CAST's operand: the same expressions, except that a NAVIGATE path takes no `AS type` (CAST's own `AS` follows),
+   unless it is in parentheses: `CAST((d NAVIGATE p AS TEXT) AS INT)`. */
+CastOperand ::= CastXor ('OR' CastXor)*
+CastXor ::= CastAnd ('XOR' CastAnd)*
+CastAnd ::= CastNot ('AND' CastNot)*
+CastNot ::= 'NOT' CastNot | CastAdditive CastPredicateTail*
+CastPredicateTail ::= ComparisonOperator (('ALL' | 'ANY' | 'SOME') '(' Query ')' | CastAdditive)
+                    | 'IS' 'NOT'? CastIsTest
+                    | 'NOT' CastNegatable
+                    | CastNegatable
+                    | ':' LabelExpression
+                    | 'OVERLAPS' CastAdditive
+CastNegatable ::= 'BETWEEN' ('ASYMMETRIC' | 'SYMMETRIC')? CastAdditive 'AND' CastAdditive
+                | 'IN' CastAdditive
+                | 'LIKE' CastAdditive ('ESCAPE' CastAdditive)?
+                | 'SIMILAR' 'TO' CastAdditive ('ESCAPE' CastAdditive)?
+                | 'LIKE_REGEX' CastAdditive ('FLAG' CastAdditive)?
+                | 'HAS' DocumentPath
+CastIsTest ::= IsTestWord
+             | ('DISTINCT' 'FROM' | ('SOURCE' | 'DESTINATION' | 'ANCESTOR' | 'DESCENDANT') 'OF') CastAdditive
+CastAdditive ::= CastMultiplicative (('+' | '-' | '||') CastMultiplicative)*
+CastMultiplicative ::= CastUnary (('*' | '/' | '%') CastUnary)*
+CastUnary ::= ('+' | '-') CastUnary | 'LEVEL' 'OF' CastUnary | Postfix ('NAVIGATE' DocumentPath)*
+
+DocumentPath ::= ('LAX' | 'STRICT')? DocumentFirstStep DocumentStep*
+DocumentFirstStep ::= Identifier | '*' | '[' DocumentSubscript ']'
+DocumentStep ::= '.' (Identifier | '*') | '[' DocumentSubscript ']'
+/* `[*]`, `[0, 2 TO 4]`, and a filter on the elements selected: `[* WHERE qty > 1]`. In the filter, bare names are
+   fields of the element and `@` is the element itself, as in SQL/JSON paths; `@` anywhere else is a bind error. */
+DocumentSubscript ::= ('*' | DocumentIndex (',' DocumentIndex)*) ('WHERE' Expr)?
+DocumentIndex ::= Additive ('TO' Additive)?
+
+Postfix ::= Primary PostfixOperator* ('COLLATE' Name)?
+/* A call follows a name, as in the standard's <routine invocation> and <method invocation>: `f(x)`, `s.f(x)`,
+   `v.m(x)`. */
+PostfixOperator ::= '.' (Identifier CallTail? | '*')
+                  | '[' Expr ']'
+                  | 'AT' ('TIME' 'ZONE' Primary | 'LOCAL')
+CallTail ::= '(' CallArguments? ')' CallModifier*
+CallArguments ::= '*' | SetQuantifier? Expr (',' Expr)* OrderByClause?
+CallModifier ::= 'FILTER' '(' 'WHERE' Expr ')'
+               | 'WITHIN' 'GROUP' '(' OrderByClause ')'
+               | 'OVER' (Identifier | '(' WindowSpecification ')')
+               | ('RESPECT' | 'IGNORE') 'NULLS'
+
+Primary ::= Literal
+          | PARAMETER
+          | '?'
+          | '@'
+          | Identifier CallTail?
+          | '(' ParenthesizedExpr ')'
+          | '[' (Expr (',' Expr)*)? ']'
+          | 'LIST' '[' (Expr (',' Expr)*)? ']'
+          | 'ARRAY' ('[' (Expr (',' Expr)*)? ']' | '(' Query ')')
+          | 'PATH' '[' Expr (',' Expr)* ']'
+          | 'RECORD'? '{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'
+          | 'ROW' '(' Expr (',' Expr)* ')'
+          | 'CASE' Expr? ('WHEN' Expr 'THEN' Expr)+ ('ELSE' Expr)? 'END'
+          | 'CAST' '(' CastOperand 'AS' Type ')'
+          | 'EXTRACT' '(' DatetimeField 'FROM' Expr ')'
+          | 'SUBSTRING' '(' Expr 'FROM' Expr ('FOR' Expr)? ')'
+          | 'TRIM' '(' (('LEADING' | 'TRAILING' | 'BOTH') Expr? 'FROM' Expr | Expr ('FROM' Expr)?) ')'
+          | 'OVERLAY' '(' Expr 'PLACING' Expr 'FROM' Expr ('FOR' Expr)? ')'
+          | 'CURRENT_DATE' | 'CURRENT_TIME' | 'CURRENT_TIMESTAMP' | 'LOCALTIME' | 'LOCALTIMESTAMP'
+          | ('DATE' | 'TIME' | 'TIMESTAMP' | 'DATETIME' | 'DURATION') StringLiteral?
+          | 'INTERVAL' StringLiteral IntervalQualifier
+          | 'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')
+          | 'VALUE' '{' GqlProcedureBody '}'
+          | 'DEFAULT'
+          | JsonFunction
+/* In parentheses: a row value or scalar subquery; a parenthesized operand may continue as a query. */
+ParenthesizedExpr ::= WithClause? SimpleQuery QueryRest
+                    | Expr (',' Expr)* QueryRest
+Literal ::= StringLiteral | NATIONAL_STRING | UNICODE_STRING | BINARY_STRING
+          | EXACT_NUMBER | APPROXIMATE_NUMBER | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'NULL'
+/* Adjacent string literals are one string; the binder checks that a line break separates them. */
+StringLiteral ::= CHARACTER_STRING+
+DatetimeField ::= 'YEAR' | 'MONTH' | 'DAY' | 'HOUR' | 'MINUTE' | 'SECOND' | 'TIMEZONE_HOUR' | 'TIMEZONE_MINUTE'
+IntervalQualifier ::= DatetimeField ('(' EXACT_NUMBER ')')? ('TO' DatetimeField ('(' EXACT_NUMBER ')')?)?
+```
+
+### Grammar: SQL/JSON
+
+```ebnf
+JsonFunction ::= 'JSON_VALUE' '(' JsonContext ',' Additive JsonPassing? ('RETURNING' Type)? JsonBehavior* ')'
+               | 'JSON_QUERY' '(' JsonContext ',' Additive JsonPassing? ('RETURNING' JsonOutputType)? JsonWrapper? JsonQuotes? JsonBehavior* ')'
+               | 'JSON_EXISTS' '(' JsonContext ',' Additive JsonPassing? JsonBehavior? ')'
+               | 'JSON_OBJECT' '(' JsonObjectArgs ')'
+               | 'JSON_ARRAY' '(' JsonArrayArgs ')'
+               | 'JSON_OBJECTAGG' '(' JsonKeyValue JsonNullClause? JsonUniqueKeys? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_ARRAYAGG' '(' Additive ('FORMAT' 'JSON')? OrderByClause? JsonNullClause? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_SERIALIZE' '(' Additive ('FORMAT' 'JSON')? ('RETURNING' JsonOutputType)? ')'
+               | 'JSON_SCALAR' '(' Expr ')'
+               | 'JSON' '(' Additive ('FORMAT' 'JSON')? JsonUniqueKeys? ')'
+JsonContext ::= Additive ('FORMAT' 'JSON')?
+JsonPassing ::= 'PASSING' Additive 'AS' Identifier (',' Additive 'AS' Identifier)*
+JsonBehavior ::= ('ERROR' | 'NULL' | 'TRUE' | 'FALSE' | 'UNKNOWN' | 'EMPTY' ('ARRAY' | 'OBJECT')? | 'DEFAULT' Additive) 'ON' ('EMPTY' | 'ERROR')
+JsonWrapper ::= 'WITHOUT' 'ARRAY'? 'WRAPPER' | 'WITH' ('CONDITIONAL' | 'UNCONDITIONAL')? 'ARRAY'? 'WRAPPER'
+JsonQuotes ::= ('KEEP' | 'OMIT') 'QUOTES' ('ON' 'SCALAR' 'STRING')?
+JsonObjectArgs ::= JsonKeyValue (',' JsonKeyValue)* JsonConstructorOptions
+                 | JsonConstructorOptions
+JsonKeyValue ::= 'KEY'? Additive ('VALUE' | ':') Additive ('FORMAT' 'JSON')?
+JsonArrayArgs ::= Additive ('FORMAT' 'JSON')? (',' Additive ('FORMAT' 'JSON')?)* JsonConstructorOptions
+                | SimpleQuery QueryRest ('RETURNING' JsonOutputType)?
+                | JsonConstructorOptions
+JsonConstructorOptions ::= JsonNullClause? JsonUniqueKeys? ('RETURNING' JsonOutputType)?
+JsonNullClause ::= ('NULL' | 'ABSENT') 'ON' 'NULL'
+JsonUniqueKeys ::= ('WITH' | 'WITHOUT') 'UNIQUE' 'KEYS'?
+JsonOutputType ::= ('JSON' | 'DOCUMENT' | 'TEXT' | 'VARCHAR' ('(' EXACT_NUMBER ')')? | ('CHARACTER' | 'CHAR') ('VARYING' '(' EXACT_NUMBER ')')? | 'CLOB' | 'BLOB' | 'BYTES') ('FORMAT' 'JSON')?
+
+/* JSON_TABLE's paths are a string literal or a parameter, so `NESTED PATH [x]` can't be read two ways. */
+JsonTable ::= 'JSON_TABLE' '(' JsonContext ',' JsonTablePath ('AS' Identifier)? JsonPassing? 'COLUMNS' '(' JsonTableColumn (',' JsonTableColumn)* ')' (('ERROR' | 'EMPTY' ('ARRAY')?) 'ON' 'ERROR')? ')'
+JsonTablePath ::= StringLiteral | PARAMETER | '?'
+JsonTableColumn ::= Identifier ('FOR' 'ORDINALITY' | Type ('FORMAT' 'JSON')? ('EXISTS')? ('PATH' JsonTablePath)? JsonWrapper? JsonQuotes? JsonBehavior*)
+                  | 'NESTED' 'PATH'? JsonTablePath ('AS' Identifier)? 'COLUMNS' '(' JsonTableColumn (',' JsonTableColumn)* ')'
+```
+
+### Grammar: Types
+
+The names here are the syntax; DB 23 defines the type system. GQL's type names are accepted so plain GQL parses.
+
+```ebnf
+Type ::= BaseType ('ARRAY' ('[' EXACT_NUMBER ']')? | 'MULTISET')*
+BaseType ::= 'BOOLEAN' | 'BOOL'
+           | 'SMALLINT' | 'INTEGER' | 'INT' | 'BIGINT'
+           | 'INT8' | 'INT16' | 'INT32' | 'INT64' | 'INT128' | 'INT256'
+           | 'UINT8' | 'UINT16' | 'UINT32' | 'UINT64' | 'UINT128' | 'UINT256' | 'USMALLINT' | 'UINT' | 'UBIGINT'
+           | ('DECIMAL' | 'DEC' | 'NUMERIC') ('(' EXACT_NUMBER (',' EXACT_NUMBER)? ')')?
+           | 'REAL' | 'DOUBLE' 'PRECISION'? | 'FLOAT' ('(' EXACT_NUMBER ')')?
+           | 'FLOAT16' | 'FLOAT32' | 'FLOAT64' | 'FLOAT128' | 'FLOAT256'
+           | ('CHARACTER' | 'CHAR') ('VARYING' '(' EXACT_NUMBER ')' | 'LARGE' 'OBJECT' | '(' EXACT_NUMBER ')')?
+           | 'VARCHAR' '(' EXACT_NUMBER ')' | 'CLOB' | 'TEXT' | 'STRING' ('(' EXACT_NUMBER ')')?
+           | 'BINARY' ('VARYING' '(' EXACT_NUMBER ')' | 'LARGE' 'OBJECT' | '(' EXACT_NUMBER ')')?
+           | 'VARBINARY' '(' EXACT_NUMBER ')' | 'BLOB' | 'BYTES' ('(' EXACT_NUMBER ')')?
+           | 'DATE'
+           | ('TIME' | 'TIMESTAMP') ('(' EXACT_NUMBER ')')? (('WITH' | 'WITHOUT') 'TIME' 'ZONE')?
+           | ('ZONED' | 'LOCAL') ('DATETIME' | 'TIME') | 'DATETIME'
+           | 'INTERVAL' IntervalQualifier? | 'DURATION' '(' DatetimeField 'TO' DatetimeField ')'
+           | 'UUID' | 'JSON' | 'DOCUMENT' | 'HIERARCHY'
+           | 'NODE' | 'VERTEX' | 'EDGE' | 'RELATIONSHIP' | 'PATH'
+           | 'ROW' '(' Identifier Type (',' Identifier Type)* ')'
+           | 'RECORD'
+           | 'LIST' '<' Type '>'
+           | 'ANY'
+```
+
+### Grammar: Names
+
+```ebnf
+Identifier ::= IDENTIFIER | DELIMITED_IDENTIFIER | UNICODE_DELIMITED_IDENTIFIER | NonReservedWord
+```
+
+### Grammar: Reserved words
+
+A keyword is reserved unless this rule lists it. The list is the largest that keeps the grammar LL(1) with its
+exceptions: `check-grammar` checks that each word can be a name without a conflict and that no reserved word
+could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alphabetical order.
+
+```ebnf
+NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
+                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK'
+                  | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION' | 'CONDITIONAL' | 'CONSTRAINT'
+                  | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA'
+                  | 'DEFINE' | 'DEPTH' | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION'
+                  | 'DIALECT' | 'DIRECTED' | 'EDGES' | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR'
+                  | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST' | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT'
+                  | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO'
+                  | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES'
+                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT' | 'ONLY'
+                  | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER'
+                  | 'PARAMETERS' | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING'
+                  | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS'
+                  | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
+                  | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
+                  | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
+                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
+                  | 'WRITE' | 'YIELD' | 'ZONE'
+IdentifierList ::= Identifier (',' Identifier)*
+Name ::= Identifier ('.' Identifier)*
+```
+
+
+<!-- crossql:end grammar -->
+
+### LL(1) exceptions
+
+Each exception lets one rule look at more than one token to choose a branch. Every other rule is decided by one token, and the checker fails on any conflict that isn't listed here, or on an exception that no longer resolves a conflict.
+
+<!-- crossql:begin exceptions -->
+<!-- Generated by `crossdb-crossql-corpus render-grammar` from `crossdb/crates/crossdb-crossql/grammar/`: edit those files, not this region. -->
+
+| Rule | Tokens of lookahead | Why |
+| -- | -- | -- |
+| `FetchCount` | 2 | ROW ONLY / ROW WITH (no count) vs ROW ( (a row value as the count) |
+| `JsonObjectArgs` | 2 | NULL ON / ABSENT ON (the null clause) vs NULL VALUE / NULL : (a key) |
+| `JsonArrayArgs` | 2 | NULL ON / ABSENT ON (the null clause) vs NULL , / NULL ) (an element) |
+| `PathFactor` | 2 | { n or { , (a quantifier) vs { MATCH and the other statement starts (a nested statement block) |
+| `IntervalQualifier` | 2 | TO DAY (the end field) vs TO and an expression (a document subscript range) |
+| `Navigated` | 2 | AS and a type keyword (the path's type) vs AS and a name (an alias after the expression) |
+| `CallTail` | 3 | FILTER ( WHERE (an aggregate filter) vs FILTER ( and a condition (the GQL FILTER statement after LET or FOR) |
+| `IsTestWord` | 3 | IS JSON VALUE then WITH, or anything but a name and = (the JSON test) vs VALUE name = (a GQL VALUE binding after the test) |
+| `Unary` | 2 | LEVEL OF (the hierarchy level) vs a column named level |
+| `CastUnary` | 2 | LEVEL OF (the hierarchy level) vs a column named level |
+| `FrameBound` | 2 | CURRENT ROW vs a column named current |
+| `AfterMatchSkip` | 2 | TO NEXT ROW, TO FIRST x, TO LAST x vs a pattern variable named next, first or last |
+| `AlterTableAction` | 2 | ADD COLUMN x, DROP COLUMN x, ALTER COLUMN x, ADD UNIQUE ( vs a column named column or unique |
+| `TableElement` | 2 | UNIQUE ( (a constraint) vs a column named unique |
+| `GqlPartCommon` | 2 | RETURN NO BINDINGS vs a returned column named no |
+| `DropStatement` | 2 | DROP GRAPH TYPE x vs a graph named type |
+| `BaseType` | 2 | TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY |
+
+<!-- crossql:end exceptions -->
+
+## Conformance
+
+The **conformance corpus** pins down what CrossQL 1 accepts, rejects and returns. Every implementation must agree with every case. Its files are in `crossdb/testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`, in the [CrossQL corpus format](CrossDB-CrossQL-Corpus-Format), and they are frozen like golden files.
+
+| Command (from `crossdb/`) | Checks |
+| -- | -- |
+| `cargo run -p crossdb-crossql-corpus -- check-grammar` | The grammar is LL(1) apart from its exceptions; the reserved-word list is as short as it can be; every corpus query and setup lexes and parses as its case expects |
+| `cargo run -p crossdb-crossql-corpus -- check-corpus` | The corpus files: names, ids, references, spec anchors on this page, error codes against the catalogue |
+| `cargo run -p crossdb-crossql-corpus -- render-grammar --check` | The generated sections of this page match the grammar file and the error catalogue |
+
+The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. Those need DB 35, DB 36 and DB 167a, which must pass the same corpus.
+
+## Collations
+
+A collation decides how text is compared and sorted: which letters are equal, which come first, and whether case and accents matter. In CrossDB a collation is named by a string. The planned `COLLATE` clause and index definitions take this string. Today `crossdb_unicode::collation::Collation::resolve` turns a name into a resolved collation (`crossdb/crates/crossdb-unicode/src/collation/mod.rs`).
+
+Two naming forms are accepted: BCP 47 language tags with Unicode collation keys, and SQL Server Windows collation names. A name that is a SQL Server name is read as one; any other name is read as BCP 47.
+
+The comparison itself (collation elements and sort keys) is built in DB 24 (JAM-751), after spike JAM-944. Until then, names resolve, and versions identify the order, but strings are not yet compared by a collation.
+
+### BCP 47 names
+
+The syntax is the Unicode locale identifier of [UTS 35 Part 1](https://www.unicode.org/reports/tr35/#Unicode_locale_identifier), with collation keys from [UTS 35 Part 5, "Collation Settings"](https://www.unicode.org/reports/tr35/tr35-collation.html#Setting_Options).
+
+```
+<language>[-<region>][-u-<key>[-<value>]...]
+```
+
+- Subtags are case-insensitive. `-` and `_` both separate them.
+- A key with no value means `true`: `sv-u-kn` is `sv-u-kn-true`.
+
+**Languages.**
+
+| Tag | Collation |
+| -- | -- |
+| `und` (also `root`, which takes no region) | The CLDR 49 root collation |
+| `cs`, `da`, `de`, `es`, `fr`, `nb`, `no`, `pl`, `sv`, `tr` | The CLDR 49 tailoring of that language. `de` and `fr` use the root order. `nb` has no rules of its own and uses `no`'s, through CLDR's parent locales. |
+
+**Regions.** A region is two letters or three digits.
+- **Canonical region.** An alias in CLDR's `territoryAlias` data is replaced, as [UTS 35 Part 1, Annex C](https://www.unicode.org/reports/tr35/#LocaleId_Canonicalization) says: `de-DD` becomes `de-DE`, and `de-276` becomes `de-DE`.
+  - An alias with several replacements takes the language's likely region if it is one of them, and otherwise the first. For example, `de-CS` becomes `de-RS`, because German's likely region, DE, is neither RS nor ME.
+- **Validity.** The region must then be listed in CLDR's `common/validity/region.xml` ([UTS 35 Part 1, "Validity Data"](https://www.unicode.org/reports/tr35/#Validity_Data)); otherwise the name is rejected (`de-ZY`).
+- **Inheritance.** The region then follows CLDR inheritance: its `parentLocales` entry, else truncation, up to the language. For example, `es-AR` goes to `es_419`, which has no collation data of its own, and then to `es`.
+- CLDR 49 has its own collation data for two regions of these languages:
+  - `de-AT`: its phonebook order makes ä, ö and ü separate letters. It is supported, and so is `de-040`, its alias.
+  - `fr-CA`: it sets backwards secondary weights, which CrossDB does not support, so `fr-CA` is rejected.
+- Any other region, for example `de-CH`, uses its language's collation.
+- The canonical name keeps the canonical region.
+
+**Keys.** Values are the canonical values of CLDR's `common/bcp47/collation.xml`.
+
+| Key | Values | Default | Meaning |
+| -- | -- | -- | -- |
+| `co` | `standard`; `phonebk` (de, de-AT); `ducet` (und only) | `standard` | The collation type. `und-u-co-ducet` is the plain DUCET order of [UTS 10](https://www.unicode.org/reports/tr10/). A type the locale does not have in CLDR, even by inheritance, falls back to `standard`, as [UTS 35 Part 5, "Collation Element"](https://www.unicode.org/reports/tr35/tr35-collation.html#Collation_Element) says. For example, `sv-u-co-phonebk` is Swedish standard order. |
+| `ks` | `level1`, `level2`, `level3`, `level4`, `identic` | `level3` | Strength: base letters only; plus accents; plus case and variants; plus the quaternary level; plus code points. |
+| `ka` | `noignore`, `shifted` | `noignore` | Whether spaces and punctuation are ignored (`shifted`) or compared (`noignore`). |
+| `kc` | `true`, `false` | `false` | A case level between the secondary and tertiary levels. |
+| `kf` | `upper`, `lower`, `false` | `false`, except `da`: `upper` | Whether upper or lower case sorts first. |
+| `kn` | `true`, `false` | `false` | Numeric ordering: digit sequences compare by value, so `A-21` sorts before `A-123`. |
+
+The defaults are CLDR's (UTS 35 Part 5, "Collation Settings"). A language's own CLDR settings apply on top of them, for example Danish `[caseFirst upper]`, and keys in the name apply last.
+
+**Not accepted, with the reason given in the error:**
+- `kb` (backwards secondary weights);
+- `kk` (normalization setting);
+- `kr` (script reordering);
+- `kv` and `vt` (variable top);
+- `kh` (deprecated by CLDR);
+- `co` types that CLDR has for the locale but CrossDB does not ship, for example `search`, `eor`, or `trad` for Spanish and Swedish;
+- `co` values that are not CLDR collation types;
+- keys that are not collation keys, for example `ca`;
+- script and variant subtags;
+- extensions other than `-u-`, private use, and `-u-` attributes;
+- repeated keys.
+
+An older LDML alias value, for example `ks-primary` or `kn-yes`, is mapped to its canonical value (`ks-level1`, `kn-true`), as UTS 35 Part 1, Annex C says. Aliases longer than 8 characters, for example `secondary`, cannot be a subtag, so they never reach this step.
+
+**Canonical form.** The canonical form follows [UTS 35 Part 1](https://www.unicode.org/reports/tr35/#Canonical_Unicode_Locale_Identifiers): lowercase language, the canonical region in uppercase, keys in alphabetical order, canonical values, and `true` values omitted. A `co` type that fell back keeps the value given, so `sv-u-co-phonebk` stays as written; its version is the same as `sv`'s. For example, `DE_at-U-KS-Level1-CO-phonebk` becomes `de-AT-u-co-phonebk-ks-level1`.
+
+### SQL Server names
+
+SQL Server Windows collation names are accepted as aliases ([Windows collation name (Transact-SQL)](https://learn.microsoft.com/en-us/sql/t-sql/statements/windows-collation-name-transact-sql)):
+
+```
+<designator>[_<version>]_{CI|CS}_{AI|AS}[_KS][_WS][_VSS][_SC][_UTF8]
+<designator>[_<version>]_{BIN|BIN2}[_UTF8]
+```
+
+Matching is case-insensitive. The flags must come in this order.
+
+| Designator | CrossDB collation |
+| -- | -- |
+| `Latin1_General` | CLDR root (`und`) |
+| `German_PhoneBook` | `de-u-co-phonebk` |
+| `Finnish_Swedish` | `sv` |
+| `Modern_Spanish` | `es` |
+| `French` | `fr` |
+| `Polish` | `pl` |
+| `Turkish` | `tr` |
+| `Czech` | `cs` |
+| `Norwegian` | `no` |
+| `Danish_Norwegian`, `Danish_Greenlandic` | `da` |
+
+- **Flags.** `CI`/`CS` (case), `AI`/`AS` (accents), `KS` (kana type), `WS` (width) and `VSS` (variation selectors) are kept exactly as given. UCA strengths cannot express every combination: `CS_AS` without `WS` is case-sensitive but width-insensitive, while UCA's tertiary level distinguishes both. So CrossDB adds its own comparison options for these flags. Their weights are designed in spike JAM-944.
+- **Version.** None (version 80), `90`, `100` or `140`. Every version maps to CrossDB's current tables (Unicode 18.0.0 and CLDR 49), not to Microsoft's tables for that version. The order can therefore differ from SQL Server's for the same name.
+- **`_BIN` and `_BIN2`** both mean code point order, which for UTF-8 is byte order. SQL Server's legacy `_BIN` order compares the first character as a UTF-16 code unit and then bytes ([Collation and Unicode support](https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support)); CrossDB does not reproduce it.
+- **`_SC` and `_UTF8`** are accepted and change nothing: CrossDB stores UTF-8 and covers every code point.
+- **CrossDB extensions.** Every designator takes every version and every flag combination of the grammar above, including combinations SQL Server rejects. This was approved on 2026-12-09. According to [Collation and Unicode support](https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support):
+  - `_VSS` exists only on `Japanese_Bushu_Kakusu_140` and `Japanese_XJIS_140`;
+  - `_UTF8` cannot be applied to a collation without supplementary-character (`_SC`) or `_VSS` support, nor to the `_BIN` collations.
+
+  So `Latin1_General_CI_AS_VSS`, `Latin1_General_CI_AS_UTF8` and `Latin1_General_BIN_UTF8` resolve in CrossDB but not in SQL Server. The same goes for a version that SQL Server does not have for a designator.
+- **Canonical form.** Microsoft's spelling of the designator and the flags, without the version, `_SC` or `_UTF8`. `_BIN` is written `_BIN2`. For example, `finnish_swedish_140_cs_ai_ks_ws_vss` becomes `Finnish_Swedish_CS_AI_KS_WS_VSS`.
+
+`Norwegian` and `Danish_Greenlandic` are named on Microsoft Learn's System Center VMM collation mapping page. The SQL Server collation pages listed above do not list them; this is not verified against a SQL Server instance.
+
+### Versions and rebuilds
+
+Every resolved collation has a version: format 1, plus an XXH3-128 hash of everything its order depends on. That is the Unicode and CLDR versions, the base order, the tailoring rules, and the resolved settings and flags (`crossdb/crates/crossdb-unicode/src/collation/version.rs`).
+
+- Two names with the same order have the same version. For example, `nb` and `no` share one, and so do `de`, `fr` and `und`.
+- An index records the version it was built with. `affected()` lists the indexes to rebuild: those whose recorded version differs from the current one, or whose name no longer resolves.
+- Rebuilds run on request. Automatic rebuild is planned (JAM-946).
+- Versions are not yet written to disk. When the catalog stores them (DB 25), their encoding becomes a registered format (rule 14).
+
+## Version history
+
+| Version | Since | Change |
+| -- | -- | -- |
+| CrossQL 1 | DB 167 (JAM-894) | First version. The Collations section moved here unchanged from CrossDB SQL Reference (DB 24a). |

@@ -1,12 +1,13 @@
 /* == CrossQL 1 ==
    The grammar of CrossQL 1, the query language of CrossDB (DB 167, JAM-894). This file is the single source: the
    wiki page CrossDB-CrossQL-Reference is rendered from it (`crossdb-crossql-corpus render-grammar`), and
-   `crossdb-crossql-corpus check-grammar` checks that it is LL(1) apart from the listed `ll2` exceptions and that the
-   conformance corpus agrees with it.
+   `crossdb-crossql-corpus check-grammar` checks that it is LL(1) apart from the listed `llK` exceptions, that no
+   reserved word could be a name, and that the conformance corpus agrees with it.
 
-   Notation: W3C EBNF (XML 1.0 Fifth Edition, section 6), plus two extensions: `^'x'` (the terminal touches the token
-   before it) and `\p{Name}` in a character class (a Unicode property). Rule names in capitals are lexical; the
-   others match tokens. Keywords match without regard to case and are all reserved.
+   Notation: W3C EBNF (XML 1.0 Fifth Edition, section 6), with the extensions listed on the wiki page ("Grammar
+   notation"): `^'x'` (the terminal touches the token before it), `\p{Name}` in a character class (a Unicode
+   property), `A - B` between token sets in syntactic rules, and the directive comments that start with `/*@`. Rule names in capitals are lexical; the others match tokens. Keywords
+   match without regard to case. The words in NonReservedWord can also be names; every other keyword is reserved.
 
    The grammar accepts a superset of CrossQL in a few documented places; the binder rejects what it must (wiki:
    "Binder rules"). */
@@ -205,9 +206,13 @@ FetchCount ::= ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
              | Expr ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES')
 
 /* == Pipe steps ==
-   `|>` applies a step to the whole query before it (GoogleSQL pipe syntax; Shute et al., PVLDB 17(12), 2024). */
+   `|>` applies a step to the whole query before it (GoogleSQL pipe syntax; Shute et al., PVLDB 17(12), 2024). The
+   terminal steps (FORK, FINISH, CREATE TABLE, INSERT, EXPORT DATA) must come last and can't be used in a subquery:
+   the grammar accepts them anywhere and the binder checks it. */
 
 PipeStep ::= '|>' PipeOperator
+/* Zero or more pipe steps in parentheses, applied to the step's input. */
+Subpipeline ::= '(' PipeStep* ')'
 PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'EXTEND' SelectList
                | 'SET' Identifier '=' Expr (',' Identifier '=' Expr)*
@@ -235,6 +240,18 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'USE' GraphReference
                | 'OUTER'? 'UNNEST' Expr 'AS' Identifier ('WITH' 'ORDINALITY' 'AS' Identifier)?
                | ('ANCESTORS' | 'DESCENDANTS') 'OF' Expr 'INCLUSIVE'? 'AS' Identifier ('WITH' 'DEPTH' 'AS' Identifier)? ('MAX' 'DEPTH' Expr)?
+               | 'RECURSIVE' 'UNION' SetQuantifier ('BY' 'NAME')? '(' (Query | PipeStep*) ')' ('AS' Identifier)?
+               | 'ASSERT' Expr (',' Expr)*
+               | 'DESCRIBE'
+               | 'IF' Expr 'THEN' Subpipeline ('ELSEIF' Expr 'THEN' Subpipeline)* ('ELSE' Subpipeline)?
+               | 'TEE' (Subpipeline (',' Subpipeline)*)?
+               | 'FORK' Subpipeline (',' Subpipeline)*
+               | 'FINISH'
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'INSERT' 'INTO' Name ('(' IdentifierList ')')?
+               | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' FileFormatName 'OVERWRITE'? ('COMPRESSION' Identifier)?
+/* A file format name, checked by the binder against DB 85's list. JSON is a keyword elsewhere, so it is listed. */
+FileFormatName ::= Identifier | 'JSON'
 PipeSetOperation ::= ('UNION' | 'INTERSECT' | 'EXCEPT') SetQuantifier Corresponding? '(' Query ')' (',' '(' Query ')')*
 AggregateItem ::= Expr ('AS'? Identifier)? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?
 PivotAggregate ::= Expr ('AS' Identifier)?
@@ -276,14 +293,21 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 /* == Schema definition ==
    Tables, indexes and graphs. Rule 5's declarations and rule 6's policies come with their own tickets. */
 
-CreateStatement ::= 'CREATE' ( 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')'
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
                              | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
-                             | 'OR' 'REPLACE' 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification)
+                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                                              | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
                              | 'SCHEMA' IfNotExists? SchemaPath )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
+/* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
+   COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
+CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
+                  | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
+TemporaryWord ::= 'TEMPORARY' | 'TEMP'
+OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
@@ -565,7 +589,8 @@ CastUnary ::= ('+' | '-') CastUnary | 'LEVEL' 'OF' CastUnary | Postfix ('NAVIGAT
 DocumentPath ::= ('LAX' | 'STRICT')? DocumentFirstStep DocumentStep*
 DocumentFirstStep ::= Identifier | '*' | '[' DocumentSubscript ']'
 DocumentStep ::= '.' (Identifier | '*') | '[' DocumentSubscript ']'
-/* `[*]`, `[0, 2 TO 4]`, and a filter on the elements selected: `[* WHERE qty > 1]`. */
+/* `[*]`, `[0, 2 TO 4]`, and a filter on the elements selected: `[* WHERE qty > 1]`. In the filter, bare names are
+   fields of the element and `@` is the element itself, as in SQL/JSON paths; `@` anywhere else is a bind error. */
 DocumentSubscript ::= ('*' | DocumentIndex (',' DocumentIndex)*) ('WHERE' Expr)?
 DocumentIndex ::= Additive ('TO' Additive)?
 
@@ -585,6 +610,7 @@ CallModifier ::= 'FILTER' '(' 'WHERE' Expr ')'
 Primary ::= Literal
           | PARAMETER
           | '?'
+          | '@'
           | Identifier CallTail?
           | '(' ParenthesizedExpr ')'
           | '[' (Expr (',' Expr)*)? ']'
@@ -684,20 +710,22 @@ Identifier ::= IDENTIFIER | DELIMITED_IDENTIFIER | UNICODE_DELIMITED_IDENTIFIER 
    exceptions: `check-grammar` checks that each word can be a name without a conflict and that no reserved word
    could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alphabetical order. */
 NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
-                  | 'ANCESTORS' | 'ASCENDING' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK' | 'CLOSE'
-                  | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'CONDITIONAL' | 'CONSTRAINT' | 'COPY' | 'CORRESPONDING'
-                  | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA' | 'DEFINE' | 'DEPTH'
-                  | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
-                  | 'ELEMENT' | 'ELEMENTS' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXTEND' | 'FIRST' | 'FOLLOWING'
-                  | 'FOREIGN' | 'FORMAT' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE'
-                  | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED'
-                  | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT'
-                  | 'ONLY' | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'PARAMETER' | 'PARAMETERS'
-                  | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING' | 'PRIMARY'
-                  | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS' | 'RELEASE' | 'RENAME'
-                  | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS' | 'SHOW' | 'SOURCE' | 'START'
-                  | 'SUBSET' | 'TABLES' | 'TIES' | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL'
-                  | 'UNDIRECTED' | 'UNIQUE' | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT'
-                  | 'WORK' | 'WRAPPER' | 'WRITE' | 'YIELD' | 'ZONE'
+                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK'
+                  | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION' | 'CONDITIONAL' | 'CONSTRAINT'
+                  | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA'
+                  | 'DEFINE' | 'DEPTH' | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION'
+                  | 'DIALECT' | 'DIRECTED' | 'EDGES' | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR'
+                  | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST' | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT'
+                  | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO'
+                  | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES'
+                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT' | 'ONLY'
+                  | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER'
+                  | 'PARAMETERS' | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING'
+                  | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS'
+                  | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
+                  | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
+                  | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
+                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
+                  | 'WRITE' | 'YIELD' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*

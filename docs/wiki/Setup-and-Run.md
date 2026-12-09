@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-08, during JAM-737 (DB 10)._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 ## Prerequisites
 
@@ -118,12 +118,21 @@ The pull request template (`.github/pull_request_template.md`) has the format-ch
 
 ### Unicode: data, tables and the demo (DB 24a)
 
-The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-db-24a) and the accepted collation names on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations). From `crossdb/`:
+The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-db-24a) and the accepted collation names on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations). From `crossdb/`:
 
 - `cargo run -p crossdb-ucdgen -- generate` reads `data/unicode/18.0.0/` and `data/cldr/49/` and writes `crates/crossdb-unicode/src/generated/`. It stops with an error if a file is missing or does not parse (an LFS pointer left in place of a file does not parse; the read error suggests `git lfs pull`), if the UCD is not final, or if it meets a casing context or tailoring rule it does not understand.
 - `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
 - `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
 - `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+
+### CrossQL: grammar, corpus and reference page (DB 167)
+
+The specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). From `crossdb/`:
+
+- `cargo run --release -p crossdb-crossql-corpus -- check-grammar` checks `crates/crossdb-crossql/grammar/crossql-1.ebnf` (LL(1) with its listed exceptions, the reserved words) and runs every corpus case through the grammar. It took 11 seconds in a release build on the development machine (Windows 11, measured once with `time`); a debug build is much slower.
+- `cargo run -p crossdb-crossql-corpus -- check-corpus` checks the corpus files in `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`.
+- `cargo run -p crossdb-crossql-corpus -- render-grammar` rewrites the generated sections of the reference page after the grammar or the error catalogue changes; `render-grammar --check` fails if they differ. CI runs the check.
+- While editing the grammar: `keywords` prints the NonReservedWord rule to paste into the grammar, `why-conflict RULE` shows the token sequences that still predict more than one branch, `why-follow RULE TOKEN` where a token enters a rule's FOLLOW set, and `why-reserved WORD...` the conflicts that keep words reserved.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 

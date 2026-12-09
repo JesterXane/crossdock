@@ -1,6 +1,6 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation; and the first part of its Unicode layer (DB 24a): pinned Unicode 18.0.0 and CLDR 49 data, generated property tables, case mapping and folding, UAX 29 segmentation, and collation names and versions. This page describes that as built, and marks everything else as planned.
 
@@ -260,10 +260,24 @@ The pull request template (`.github/pull_request_template.md`) holds the format-
 | Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim: the layout is decided by spike JAM-942 | unit tests |
 | Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
 | Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
-| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations) | unit tests per rule and rejection |
+| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations) | unit tests per rule and rejection |
 | Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
 
 Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+
+## CrossQL 1: the specification (DB 167)
+
+CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. No parser or executor exists yet: DB 35, DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Grammar | `crossdb/crates/crossdb-crossql/grammar/crossql-1.ebnf` | The single source of CrossQL 1's syntax, in W3C EBNF with a few documented extensions | `check-grammar` |
+| Error catalogue | `crossdb/crates/crossdb-crossql/grammar/errors-1.txt` | Every CrossQL error code with its SQLSTATE, stage and model | its reader's tests; `check-corpus` |
+| Grammar checker | `crossdb/testing/crossdb-crossql-corpus` (`check-grammar`) | Checks the grammar is LL(1) apart from its listed exceptions (strong LL(K) for those), that every rule is defined and reachable, and that no reserved word could be a name; then runs every corpus query through a grammar-driven lexer and recognizer | unit tests on small grammars |
+| Corpus checker | same crate (`check-corpus`) | Reads and writes the [corpus format](CrossDB-CrossQL-Corpus-Format), and checks file names, ids, references, the spec anchors on the reference page and the error codes | unit tests; round trip on every file |
+| Page renderer | same crate (`render-grammar`) | Writes the grammar, its exceptions, the reserved words and the error catalogue into the reference page; `--check` fails when the page differs | unit tests |
+
+The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
 
 ## CI
 
