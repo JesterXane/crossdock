@@ -84,6 +84,8 @@ const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
 /// Log every action except allow (`man 2 seccomp`), so a refused call shows in the kernel log (decision 15).
 const SECCOMP_FILTER_FLAG_LOG: c_ulong = 2;
 const F_DUPFD_CLOEXEC: c_int = 1030;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
 /// The lowest descriptor number the sources of [`spawn`]'s descriptor moves are copied to, so no source can be
 /// overwritten by an earlier move's target.
 const HIGH_FD: c_int = 100;
@@ -483,16 +485,143 @@ pub fn reset_signal(sig: c_int) -> io::Result<()> {
     }
 }
 
+/// How many threads the calling process has: the entries of `/proc/self/task` (`man 5 proc`).
+pub fn thread_count() -> io::Result<usize> {
+    Ok(std::fs::read_dir("/proc/self/task")?.count())
+}
+
+fn single_threaded() -> io::Result<()> {
+    match thread_count()? {
+        1 => Ok(()),
+        n => Err(io::Error::other(format!(
+            "the process has {n} threads; this call needs exactly one"
+        ))),
+    }
+}
+
 /// Forks the calling process. Returns `Some(child pid)` in the parent and `None` in the child.
 ///
-/// # Safety
-///
-/// The calling process must have exactly one thread, so the child's copy of memory has no lock held by a thread that
-/// no longer exists. The init stage calls it before it starts any thread.
-pub unsafe fn fork_single_threaded() -> io::Result<Option<i32>> {
-    // SAFETY: the caller guarantees one thread; fork takes no arguments.
+/// Refuses unless the process has exactly one thread (JAM-727 decision 63): with one thread, the child's copy of
+/// memory holds no lock taken by a thread that no longer exists. The check cannot race, because only the one thread
+/// that is making this call could start another.
+pub fn fork_single_threaded() -> io::Result<Option<i32>> {
+    single_threaded()?;
+    // SAFETY: checked just above that this is the only thread, and no other thread can appear before fork returns;
+    // fork takes no arguments.
     let r = check(unsafe { sys::fork() })?;
     Ok(if r == 0 { None } else { Some(r) })
+}
+
+/// Bit `n` set once descriptor `n` has been adopted.
+static ADOPTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Takes ownership of descriptor `fd` (3 to 63), which the process inherited at exec, and marks it close-on-exec.
+///
+/// Refuses (JAM-727 decision 63) unless the process has exactly one thread, the descriptor is open, and it has not
+/// been adopted before. Call it at the start of `main`, before anything opens a file: a descriptor opened by this
+/// process could otherwise take a number that was not inherited.
+pub fn adopt_inherited_fd(fd: RawFd) -> io::Result<OwnedFd> {
+    if !(3..64).contains(&fd) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only descriptors 3 to 63 can be adopted",
+        ));
+    }
+    single_threaded()?;
+    let bit = 1u64 << fd;
+    if ADOPTED.fetch_or(bit, std::sync::atomic::Ordering::SeqCst) & bit != 0 {
+        return Err(io::Error::other(format!(
+            "descriptor {fd} was already adopted"
+        )));
+    }
+    // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) on a plain integer descriptor; it fails with EBADF if `fd` is not open.
+    check(unsafe { sys::fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
+    // SAFETY: `fd` is open (checked above), was inherited at exec (the caller adopts at the start of main, before
+    // opening anything), and the ADOPTED bit makes this the only OwnedFd ever made for it here.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Marks a descriptor close-on-exec.
+pub fn set_cloexec(fd: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: fcntl(F_SETFD, FD_CLOEXEC) on an open descriptor borrowed for the call.
+    check(unsafe { sys::fcntl(fd.as_raw_fd(), F_SETFD, FD_CLOEXEC) }).map(drop)
+}
+
+// ---- rtnetlink sockets (`man 7 netlink`, `man 7 rtnetlink`; JAM-727 decision 65) ----
+
+const AF_NETLINK: c_int = 16;
+const SOCK_RAW: c_int = 3;
+const SOCK_CLOEXEC: c_int = 0o2000000;
+const NETLINK_ROUTE: c_int = 0;
+
+/// `struct sockaddr_nl`: family, padding, port ID, multicast groups.
+#[repr(C)]
+struct SockaddrNl {
+    family: u16,
+    pad: u16,
+    pid: u32,
+    groups: u32,
+}
+
+/// A `NETLINK_ROUTE` socket bound to the kernel (port 0). The caller builds and parses the messages.
+#[derive(Debug)]
+pub struct RouteSocket {
+    fd: OwnedFd,
+}
+
+impl RouteSocket {
+    /// Opens a socket in the caller's network namespace.
+    pub fn open() -> io::Result<RouteSocket> {
+        // SAFETY: socket(int, int, int) with plain integers; a successful return is a new descriptor we own.
+        let fd = check(unsafe { sys::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE) })?;
+        // SAFETY: `fd` was just returned by socket, so it is open and owned by nobody else.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let addr = SockaddrNl {
+            family: AF_NETLINK as u16,
+            pad: 0,
+            pid: 0,
+            groups: 0,
+        };
+        // SAFETY: `addr` is a live sockaddr_nl and its size is passed with it.
+        check(unsafe {
+            sys::bind(
+                fd.as_raw_fd(),
+                (&addr as *const SockaddrNl).cast(),
+                std::mem::size_of::<SockaddrNl>() as u32,
+            )
+        })?;
+        Ok(RouteSocket { fd })
+    }
+
+    /// Sends one buffer of netlink messages to the kernel (the default destination of a bound netlink socket).
+    pub fn send(&self, msg: &[u8]) -> io::Result<()> {
+        // SAFETY: `msg` is live for the call, with its length passed alongside.
+        let n = unsafe { sys::send(self.fd.as_raw_fd(), msg.as_ptr().cast(), msg.len(), 0) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n as usize != msg.len() {
+            return Err(io::Error::other("netlink: short send"));
+        }
+        Ok(())
+    }
+
+    /// Receives one datagram of netlink messages into `buf` and returns its length.
+    pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            // SAFETY: `buf` is live and writable for `buf.len()` bytes.
+            let n =
+                unsafe { sys::recv(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                return Err(e);
+            }
+            return Ok(n as usize);
+        }
+    }
 }
 
 /// Replaces the process image; returns only on failure.
@@ -637,5 +766,44 @@ mod tests {
             .is_err()
         );
         assert!(spawn(1, Path::new("/bin/true"), &[b"true"], &[], vec![]).is_err());
+    }
+
+    #[test]
+    fn fork_and_adopt_refuse_a_multithreaded_process() {
+        // The test harness runs each test on its own thread, so this process always has more than one.
+        assert!(thread_count().unwrap() > 1);
+        assert!(
+            fork_single_threaded()
+                .unwrap_err()
+                .to_string()
+                .contains("threads")
+        );
+        assert!(adopt_inherited_fd(5).is_err());
+        assert_eq!(
+            adopt_inherited_fd(2).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn a_route_socket_answers_a_link_dump() {
+        // RTM_GETLINK (18) with NLM_F_REQUEST | NLM_F_DUMP (0x301): any process may list its namespace's links.
+        let s = RouteSocket::open().unwrap();
+        let mut req = Vec::new();
+        req.extend_from_slice(&32u32.to_ne_bytes());
+        req.extend_from_slice(&18u16.to_ne_bytes());
+        req.extend_from_slice(&0x301u16.to_ne_bytes());
+        req.extend_from_slice(&1u32.to_ne_bytes());
+        req.extend_from_slice(&0u32.to_ne_bytes());
+        req.extend_from_slice(&[0u8; 16]); // struct ifinfomsg
+        s.send(&req).unwrap();
+        let mut buf = vec![0u8; 1 << 16];
+        let n = s.recv(&mut buf).unwrap();
+        assert!(n >= 16);
+        let kind = u16::from_ne_bytes([buf[4], buf[5]]);
+        assert!(
+            kind == 16 || kind == 3,
+            "RTM_NEWLINK or NLMSG_DONE, got {kind}"
+        );
     }
 }

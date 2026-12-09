@@ -152,8 +152,8 @@ unsafe extern "C" {
 
 // SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
 // `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `fcntl`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
-// `waitpid`, `getpid`, `signal`, `syscall`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
-// `size_t` is `usize`, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
+// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
+// `size_t` is `usize`, `ssize_t` is `isize`, `socklen_t` is 32-bit, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
 // every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
 // Neither exports `clone3`, `pidfd_send_signal`, `seccomp`, `rt_sigprocmask` or `rt_sigtimedwait` wrappers that
 // match the kernel's interface, so those go through `syscall` with the kernel's argument types.
@@ -193,6 +193,10 @@ unsafe extern "C" {
     pub fn getpid() -> c_int;
     pub fn signal(sig: c_int, handler: usize) -> usize;
     pub fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    pub fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    pub fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
+    pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+    pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
 }
 
 /// Room for `siginfo_t` (128 bytes on every Linux architecture, `asm-generic/siginfo.h` `SI_MAX_SIZE`). On LP64 the
