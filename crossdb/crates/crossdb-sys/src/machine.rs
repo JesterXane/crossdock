@@ -9,6 +9,8 @@
 //! - [`cpu_times`]: cumulative idle and total CPU time of the whole machine, to tell whether it was busy.
 //! - [`raise_priority`]: raises this process's (and on Windows this thread's) scheduling priority.
 //! - [`performance_cores`]: one logical CPU per physical core of the fastest core type, for pinning (JAM-1000).
+//! - [`performance_core_cpus`]: every logical CPU of the fastest core type, SMT siblings included (JAM-1000, for
+//!   Lane 4's JAM-954 spike).
 //!
 //! On Linux these read `/proc` and `/sys` and call `setpriority(2)`; on Windows they call `GlobalMemoryStatusEx`,
 //! `GetLogicalProcessorInformationEx`, `RtlGetVersion`, `GetSystemTimes`, `SetPriorityClass`,
@@ -73,7 +75,23 @@ pub fn performance_cores() -> io::Result<Vec<usize>> {
     Ok(fastest_one_per_core(&cpus))
 }
 
-/// One logical CPU as [`performance_cores`] sees it.
+/// Every logical CPU of the fastest core type, SMT siblings included (both hardware threads of each two-thread
+/// performance core), in ascending order, each in the form [`crate::thread::pin_current_thread`] accepts
+/// (JAM-1000, requested by Lane 4 for the JAM-954 MVCC spike). The fastest type and the Windows processor-group
+/// limit are those of [`performance_cores`], which returns one CPU of each of these cores. A machine whose cores are
+/// all one type gives every logical CPU (of the calling thread's processor group on Windows).
+pub fn performance_core_cpus() -> io::Result<Vec<usize>> {
+    let cpus = imp::cpus()?;
+    if cpus.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the OS described no CPU",
+        ));
+    }
+    Ok(fastest_all(&cpus))
+}
+
+/// One logical CPU as [`performance_cores`] and [`performance_core_cpus`] see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cpu {
     /// The index `pin_current_thread` takes.
@@ -84,13 +102,24 @@ struct Cpu {
     rank: u64,
 }
 
+/// The CPUs whose rank is the highest present.
+fn fastest(cpus: &[Cpu]) -> impl Iterator<Item = &Cpu> {
+    let best = cpus.iter().map(|c| c.rank).max();
+    cpus.iter().filter(move |c| Some(c.rank) == best)
+}
+
+/// Every CPU whose rank is the highest present, in ascending order, without duplicates.
+fn fastest_all(cpus: &[Cpu]) -> Vec<usize> {
+    let mut out: Vec<usize> = fastest(cpus).map(|c| c.index).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The lowest-numbered CPU of each core whose rank is the highest present, in ascending order.
 fn fastest_one_per_core(cpus: &[Cpu]) -> Vec<usize> {
-    let Some(best) = cpus.iter().map(|c| c.rank).max() else {
-        return Vec::new();
-    };
     let mut first: BTreeMap<(u64, u64), usize> = BTreeMap::new();
-    for c in cpus.iter().filter(|c| c.rank == best) {
+    for c in fastest(cpus) {
         first
             .entry(c.core)
             .and_modify(|i| *i = (*i).min(c.index))
@@ -567,10 +596,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_fastest_type_gives_one_cpu_per_core() {
-        // A synthetic hybrid machine with three core types: 6 two-thread performance cores (CPUs 0-11, rank 2), 8
-        // efficient cores (12-19, rank 1) and 2 low-power cores (20-21, rank 0), listed out of order.
+    /// A synthetic hybrid machine with three core types: 6 two-thread performance cores (CPUs 0-11, rank 2), 8
+    /// efficient cores (12-19, rank 1) and 2 low-power cores (20-21, rank 0), listed out of order.
+    fn hybrid() -> Vec<Cpu> {
         let mut cpus = Vec::new();
         for c in 0..6 {
             cpus.push(cpu(2 * c + 1, c as u64, 2));
@@ -579,6 +607,12 @@ mod tests {
         cpus.extend((12..20).map(|i| cpu(i, i as u64, 1)));
         cpus.extend((20..22).map(|i| cpu(i, i as u64, 0)));
         cpus.reverse();
+        cpus
+    }
+
+    #[test]
+    fn the_fastest_type_gives_one_cpu_per_core() {
+        let cpus = hybrid();
         assert_eq!(fastest_one_per_core(&cpus), vec![0, 2, 4, 6, 8, 10]);
         // One core type: one CPU per core, the lower sibling.
         let flat: Vec<Cpu> = (0..8).map(|i| cpu(i, (i % 4) as u64, 0)).collect();
@@ -598,6 +632,33 @@ mod tests {
             },
         ];
         assert_eq!(fastest_one_per_core(&two), vec![0, 1]);
+    }
+
+    #[test]
+    fn the_fastest_type_gives_every_cpu_of_its_cores() {
+        // The same hybrid machine: both siblings of each performance core, and no efficient or low-power CPU.
+        let cpus = hybrid();
+        assert_eq!(fastest_all(&cpus), (0..12).collect::<Vec<_>>());
+        // It is a superset of one CPU per core, and every core contributes.
+        let all = fastest_all(&cpus);
+        assert!(fastest_one_per_core(&cpus).iter().all(|c| all.contains(c)));
+        let mut cores: Vec<_> = cpus
+            .iter()
+            .filter(|c| all.contains(&c.index))
+            .map(|c| c.core)
+            .collect();
+        cores.sort_unstable();
+        cores.dedup();
+        assert_eq!(cores.len(), 6);
+        // One core type: every CPU, both siblings of each core.
+        let flat: Vec<Cpu> = (0..8).map(|i| cpu(i, (i % 4) as u64, 0)).collect();
+        assert_eq!(fastest_all(&flat), (0..8).collect::<Vec<_>>());
+        assert!(fastest_all(&[]).is_empty());
+        // A CPU listed twice appears once.
+        assert_eq!(
+            fastest_all(&[cpu(3, 0, 1), cpu(3, 0, 1), cpu(1, 0, 1)]),
+            vec![1, 3]
+        );
     }
 
     #[test]
@@ -658,6 +719,39 @@ mod tests {
                 .unwrap();
         }
         eprintln!("performance cores: {p:?} of {cores} cores, {logical} logical");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri cannot call the OS.
+    fn the_performance_core_cpus_are_distinct_pinnable_cpus_of_those_cores() {
+        let all = performance_core_cpus().unwrap();
+        let one = performance_cores().unwrap();
+        let logical = logical_cores().unwrap();
+        assert!(
+            !all.is_empty() && all.len() <= logical,
+            "{all:?} of {logical}"
+        );
+        assert!(all.windows(2).all(|w| w[0] < w[1]), "{all:?}");
+        assert!(all.iter().all(|&c| c < logical), "{all:?} of {logical}");
+        // A superset of one CPU per core.
+        assert!(
+            one.iter().all(|c| all.contains(c)),
+            "{one:?} not in {all:?}"
+        );
+        // Every core in it contributes at least one CPU: its CPUs belong to exactly the cores `performance_cores`
+        // names, so their cores are those of `one`.
+        let cpus = imp::cpus().unwrap();
+        let core_of = |i: usize| cpus.iter().find(|c| c.index == i).map(|c| c.core).unwrap();
+        let mut cores: Vec<_> = all.iter().map(|&i| core_of(i)).collect();
+        cores.sort_unstable();
+        cores.dedup();
+        assert_eq!(cores.len(), one.len(), "{all:?} against {one:?}");
+        for &c in &all {
+            std::thread::spawn(move || crate::thread::pin_current_thread(c).unwrap())
+                .join()
+                .unwrap();
+        }
+        eprintln!("performance core CPUs: {all:?} (one per core: {one:?}), {logical} logical");
     }
 
     #[test]
