@@ -64,12 +64,12 @@ jobs:
       # DB 24 (JAM-751): the pinned Unicode and CLDR data files over 1 MB are in Git LFS (crossdb/data/README.md).
       # Only crossdb/data/ is fetched, and the objects are cached under a key made from their LFS object IDs, so a
       # runner downloads them again only when the pinned data changes.
-      # The CLDR locale files in common/main are left out: only the benchmark corpus generator reads them (JAM-942).
+      # This includes the CLDR locale files in common/main: the corpus generator and its tests (JAM-942) read them.
       - name: LFS object IDs of crossdb/data
         id: lfs-ids
         working-directory: .
         run: |
-          ids=$(git lfs ls-files --long --include="crossdb/data/**" --exclude="crossdb/data/cldr/*/common/main/**" | sort)
+          ids=$(git lfs ls-files --long --include="crossdb/data/**" | sort)
           test -n "$ids"
           echo "key=crossdb-data-lfs-$(printf '%s\n' "$ids" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
 
@@ -82,9 +82,9 @@ jobs:
       - name: Fetch the LFS files of crossdb/data
         working-directory: .
         run: |
-          git lfs pull --include="crossdb/data/**" --exclude="crossdb/data/cldr/*/common/main/**"
+          git lfs pull --include="crossdb/data/**"
           # Every LFS file under crossdb/data must now be its content, not a pointer ("-" would mark a pointer).
-          ! git lfs ls-files --include="crossdb/data/**" --exclude="crossdb/data/cldr/*/common/main/**" | grep -q ' - '
+          ! git lfs ls-files --include="crossdb/data/**" | grep -q ' - '
 
       # rustup-init is downloaded at a pinned version and checked against its published SHA-256, so no
       # third-party action and no unpinned installer script runs. It installs the version in rust-toolchain.toml.
