@@ -1,0 +1,13 @@
+[package]
+name = "crossdb-rival-clients"
+description = "CrossDB testing: our own std-only clients for the rival products the benchmarks compare against (JAM-954): PostgreSQL's wire protocol v3, SQL Server's TDS, and DuckDB's C API loaded at run time. Test-only; never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[dependencies]
