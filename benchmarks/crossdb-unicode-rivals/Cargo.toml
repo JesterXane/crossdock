@@ -1,0 +1,32 @@
+# The JAM-942 rival harness (rule 18 spike: code-point lookup tables): runs CrossDB's table designs, ICU4C and ICU4X
+# in one process, on the same corpora and the same property values, interleaved, with crossdb-bench's method
+# (CLAUDE.md rule 17). Outside the std-only crossdb workspace on purpose: it links ICU4C (build.sh) and depends on
+# ICU4X from crates.io. Test-only, never shipped (rule 12). The spikes JAM-943 and JAM-944 reuse it.
+[package]
+name = "crossdb-unicode-rivals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, so cargo never treats it as part of another.
+[workspace]
+
+[dependencies]
+crossdb-bench = { path = "../../crossdb/testing/crossdb-bench" }
+crossdb-sys = { path = "../../crossdb/crates/crossdb-sys" }
+crossdb-unicode-tables = { path = "../../crossdb/testing/crossdb-unicode-tables" }
+# ICU4X 2.4 (user-approved 2026-12-09): its CodePointTrie, and the zero-copy vectors it is built from.
+icu_collections = { version = "=2.4.0", features = ["alloc"] }
+zerovec = { version = "0.11", features = ["alloc"] }
+
+[[bin]]
+name = "crossdb-unicode-rivals"
+path = "src/main.rs"
+
+[profile.release]
+debug = 1
+
+# The run summary (runs.sh). Declared here because the repo's .NET .gitignore ignores every bin/ directory.
+[[bin]]
+name = "summarize"
+path = "src/summarize.rs"

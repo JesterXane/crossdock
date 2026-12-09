@@ -67,7 +67,7 @@ cargo run --release -p crossdb-unicode-demo                        # the DB 24a 
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
 
-Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 47 crates and 168 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, and the tests report 353 passed, 0 failed, 9 ignored on Windows (local run for JAM-947); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 50 crates and 203 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, and the tests report 353 passed, 0 failed, 9 ignored on Windows (local run for JAM-947); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
 
 To run Miri the way the nightly workflow does: `cargo run -p crossdb-policy -- unsafe-crates` lists the crates that use `unsafe` (`crossdb-prims` and `crossdb-sys` since DB 2; DB 3's new `unsafe` code, the io_uring, IOCP and socket bindings and the SPSC ring, is in those two crates); for each, `cargo +nightly-2026-12-06 miri test -p <crate>`. The workflow then runs them a second time with `RUSTFLAGS="-C target-feature=+sse4.2"`, so Miri also interprets the SSE4.2 CRC32C path. Tests that call the OS are skipped under Miri, which cannot call foreign functions.
 
@@ -178,6 +178,26 @@ bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|va
 
 `run.sh` builds the rivals once (`build.sh`, each with `-O3 -march=native`, its strongest build), builds the harness and CrossDB for the baseline x86-64 CPU, as CrossDB ships (its kernels pick their tier at run time), checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `CROSSDB_RIVALS_NATIVE=1 bash benchmarks/crossdb-rivals/run.sh` builds the harness with `-C target-cpu=native` instead, in its own target directory; the varint-simd crate only uses SIMD when its target features are enabled at compile time, so its rows count only in that build. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
 
+### Unicode table spike: designs and the ICU head-to-head (JAM-942)
+
+The table design prototypes are in `crossdb/testing/crossdb-unicode-tables`. `cargo test -p crossdb-unicode-tables` checks every design against the property tables for all 1,114,112 code points, and checks that the corpus generator reads the 100 "modern" CLDR 49 locales.
+
+The head-to-head against ICU4C 79.1 and ICU4X 2.4 (test-only, never shipped) is outside the workspace, in `benchmarks/crossdb-unicode-rivals/`, and runs on Linux with clang and make installed (WSL Ubuntu 24.04 and the GitHub runner images were used):
+
+```
+bash benchmarks/crossdb-unicode-rivals/fetch.sh             # ICU4C at release-79.1 (pinned commit) into vendor/ (git-ignored)
+bash benchmarks/crossdb-unicode-rivals/run.sh [--cpu 1] [--quick] [--seed <n>] [--run <k>] [--out <raw file>]
+bash benchmarks/crossdb-unicode-rivals/runs.sh <out dir> [cpu] [runs]   # the spike protocol: 10 processes, then the summary
+```
+
+`run.sh` builds ICU4C once (`build.sh`: static, clang `-O3 -march=native`, its strongest build) with a small C shim that builds each CodePointTrie with ICU's own builder from our values. It then builds the Rust harness for the baseline CPU, as CrossDB ships, and times every case on the pinned CPU with DB 9's runner (`crossdb_bench::harness::runner`): warm-up until steady, rounds in a seeded shuffled order, the clock's read cost subtracted; 7 rounds of a 4 ms target per process (3 of 1 ms with `--quick`). Each line of the raw file is one case of one process. `summarize <raw file> [--chart <csv>]` prints the mean of the per-process medians per case, Student-t 99% confidence intervals, and the speed-up over the proven design; `--chart` also writes the input of TermRecord's `chart` command, and a last section gives paired speed-ups: per process, the baseline's time over the design's (both measured in the same process, so differences between runner CPUs cancel).
+
+`bash benchmarks/crossdb-unicode-rivals/demo.sh quick` runs the harness with 1 MiB corpora and prints the primary case's rates; `demo.sh summary <x86-64|arm64>` prints the GitHub run's primary case and paired speed-ups from `docs/proof/media/JAM-942/raw-<arch>.txt`. They are the steps of the spike's visual demo.
+
+The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml` runs the 10 processes as 10 parallel jobs on x86-64 (`ubuntu-latest`) and 10 on Arm (`ubuntu-24.04-arm`), each on its own runner VM and each building ICU4C itself, and a summary job writes `summary-x86-64.md` and `summary-arm64.md` into the artifact `unicode-rivals-summary`. It runs every night at 05:17 UTC and on demand, never on a push (JAM-1001). It is not a required check.
+
+**Result (run 48354803789 at `ba304e6`, 2026-12-09, timed with DB 4's loop before the move to DB 9's runner; not rerun):** the combined record (one 12-byte record per distinct set of the ten properties) met rule 18 on both architectures, 1.65× (x86-64) and 1.93× (Arm) the proven design, and the user adopted it. See the [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md).
+
 ## ARCH
 
 ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1). From `arch/`, the checks CI runs:
@@ -204,7 +224,7 @@ cargo run -p arch-fitness -- pages --root .. --check
 
 [![CI](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml)
 
-`.github/workflows/ci.yml` runs on every push to any branch and on every PR into `main`, on Ubuntu:
+`.github/workflows/ci.yml` runs on every PR into `main` and every push to `main`, once per push (JAM-1001). Its **.NET** job, on Ubuntu:
 
 1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check.
 1. Restore, with NuGet packages cached between runs.
@@ -213,15 +233,15 @@ cargo run -p arch-fitness -- pages --root .. --check
 4. Add a coverage summary (ReportGenerator) to the run summary.
 5. Upload the TRX results and the coverage report as the `test-results` artifact.
 
-The same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the CrossDB job, runs unless the run is cancelled, and its last step, **CrossDB result**, fails it if CrossDB did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
+In parallel, the same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the .NET, CrossDB and ARCH jobs, runs unless the run is cancelled, and its steps **.NET result**, **CrossDB result** and **ARCH result** fail it if any of them did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
 
-The workflow also calls `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. **Build and test** needs the ARCH job too, and its **ARCH result** step fails it if ARCH did not succeed. `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC, with a first seed from the date; it is not a required check.
+The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC and on demand, with a first seed from the date; it is not a required check.
 
-`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change the workflow file. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
+`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC and on demand. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
 
-`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). A push that changes it, the harness, the demo or TermRecord runs only its demo job, which records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact; it stores nothing. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
+`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). Each leg also runs the DB 3 runtime demo, with its random reads against fio. A manual run also records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
 
-**Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
+**Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`. It checks the build and the tests only and runs no benchmark; the nightly workflows above never start on a push (JAM-1001). A manual run of one can start on any branch once the workflow is on `main`: `gh workflow run <file> --ref <branch>`.
 
 ## Secrets
 
@@ -575,6 +595,12 @@ dotnet run --project demos/Crossdock.Messaging.Demo -- outbox-duplicate
 Each command runs in a pseudo-terminal of the recording's size, so it sees a real terminal and keeps its colors and layout: on Windows a pseudoconsole (ConPTY, Windows 10 1809 or later), on Linux a pty (glibc). Elsewhere output is read from pipes, and the recorder sets the variables that ask programs to keep their colors (`DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION`, `FORCE_COLOR`, `CLICOLOR_FORCE`, `TERM`); through pipes, a program that colors only a real terminal (the `dotnet test` console logger is one) is recorded without colors. The recorder prints which it used. It also shortens pauses longer than 2 seconds (`--max-idle`) and shows the home directory as `~`, also inside lines the pseudoconsole wrapped and across output chunks (`tools/Crossdock.TermRecord/Recording/OutputReplacements.cs`).
 
 The PNG is drawn with the X11 misc-fixed 9x18 bitmap font (public domain, from Markus Kuhn's ucs-fonts), embedded in the tool; see `tools/Crossdock.TermRecord/Fonts/NOTICE.txt`.
+
+`chart csv` (JAM-942) draws a horizontal bar chart from any CSV, with a 99% confidence-interval whisker on each bar, as an SVG (with a tooltip per bar) and a PNG in the same window style. Its input is CSV with the header `panel,label,group,value,low,high`; panels and bars keep their file order. Each `--group` takes the next color of a categorical palette validated for color-vision deficiencies against the window's background (at most three), and each `--neutral` group is drawn gray:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- chart csv --out <path> --csv <file> --unit "M lookups/s" --title "<title>" --group "candidates (ours)" --group rivals --group "proven (ours)" --neutral limit
+```
 
 The JAM-156 media were made with these commands, from the repo root, after `dotnet build` and the two benchmark runs above (`render --markdown` reads their reports from `BenchmarkDotNet.Artifacts/results/`):
 

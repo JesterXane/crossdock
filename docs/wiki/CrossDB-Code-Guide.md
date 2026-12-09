@@ -20,11 +20,12 @@ crossdb/
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
                           the rest are empty shells
-  testing/crossdb-*       8 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       9 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
-                          harness, DB 9), crossdb-bench-format (the result files, DB 9) and
-                          crossdb-golden (the golden-file harness, DB 10) are built, the rest are
-                          empty shells
+                          harness, DB 9), crossdb-bench-format (the result files, DB 9),
+                          crossdb-golden (the golden-file harness, DB 10) and
+                          crossdb-unicode-tables (the table design prototypes, spike JAM-942)
+                          are built, the rest are empty shells
   formats.txt             the format registry (DB 10)
   data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
@@ -40,7 +41,7 @@ crossdb/
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
 ```
 
-Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
+Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
 
 The engine crates not yet built are empty: each `src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`. The two interface binaries, `crossdb-server` and `crossdb-cli`, also have a `src/main.rs` with an empty `main`.
 
@@ -61,16 +62,16 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | `tools/crossdb-policy/src/safety.rs:227` | `find_unsafe`: classifies each `unsafe` keyword |
 | `tools/crossdb-policy/tests/gates.rs` | 25 tests: the real workspace passes, and each broken rule fails with its message |
 | `.github/workflows/crossdb.yml` | the CI legs |
-| `.github/workflows/ci.yml` | how "Build and test" needs CrossDB and fails if CrossDB did not succeed |
+| `.github/workflows/ci.yml` | how "Build and test" needs the .NET, CrossDB and ARCH jobs and fails unless each succeeded |
 
 #### Flow 1: CI on a pull request
 
-1. `ci.yml` starts two jobs. `crossdb` calls the reusable workflow `crossdb.yml`. `build-and-test` waits for it (`needs: crossdb`) and runs unless the run is cancelled.
+1. `ci.yml` starts three jobs at once: `dotnet`, `crossdb` (the reusable workflow `crossdb.yml`) and `arch` (`arch.yml`). Since JAM-1001 it runs on pull requests and on pushes to `main`, once per push. `build-and-test` waits for all three (`needs: [dotnet, crossdb, arch]`) and runs unless the run is cancelled.
 2. Each CrossDB leg (Linux and Windows) installs the pinned toolchain: download `rustup-init` 1.29.3, `sha256sum --check`, install the channel read from `rust-toolchain.toml`.
 3. **Policy gates** step: `rustc` compiles `tools/crossdb-policy/src/lib.rs` into an rlib, then `src/main.rs` against it, and runs `crossdb-policy check --github crossdb/`. Exit code 1 on any finding stops the leg before cargo runs.
 4. `cargo build --workspace --all-targets --locked`, then clippy and `cargo fmt --check`.
 5. **Test** step: `target/debug/crossdb-testreport run ... -- cargo test --workspace --locked` streams the output, appends the summary to `$GITHUB_STEP_SUMMARY`, writes the log, and returns cargo's exit code.
-6. Back in `build-and-test`: the secret scan and the .NET build and tests run; the last step, **CrossDB result**, fails the required check unless `needs.crossdb.result == 'success'`.
+6. Meanwhile the `dotnet` job runs the secret scan and the .NET build and tests. Then `build-and-test` runs three short steps, **.NET result**, **CrossDB result** and **ARCH result**; each fails the required check unless its job's result is `success`.
 
 #### Flow 2: one `crossdb-policy check`
 
