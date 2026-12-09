@@ -51,7 +51,7 @@ internal static class ChartCommand
                 var allowed = new[] { "run", "suite", "out" };
                 if (options.Keys.FirstOrDefault(k => !allowed.Contains(k)) is { } unknown)
                     throw new ArgumentException($"Unknown option '--{unknown}'.");
-                var run = RunFile.Parse(await File.ReadAllTextAsync(Required("run")));
+                var run = RunFile.Parse(await File.ReadAllBytesAsync(Required("run")));
                 chart = BenchCharts.Bars(run, options.GetValueOrDefault("suite"));
             }
         }

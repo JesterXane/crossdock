@@ -55,6 +55,10 @@ public sealed record RunFile(
     /// <summary>The benchmark called <paramref name="name"/>, if the run has it.</summary>
     public BenchRecord? Bench(string name) => Benches.FirstOrDefault(b => b.Name == name);
 
+    /// <summary>Parses a file's bytes as the Rust reader does: strict UTF-8, with a byte order mark kept (so it fails
+    /// the header check) and invalid UTF-8 rejected.</summary>
+    public static RunFile Parse(byte[] bytes) => Parse(Syntax.Decode(bytes));
+
     public static RunFile Parse(string text)
     {
         var lines = Syntax.Lines(text, Header).Select(l => Syntax.Tokenize(l.Number, l.Text)).ToList();
@@ -74,6 +78,8 @@ public sealed record RunFile(
         var counter = Clock(Next("clock"), "counter");
 
         var benches = new List<BenchRecord>();
+        // The names so far, so the duplicate and reference checks are linear in the file.
+        var names = new HashSet<string>(StringComparer.Ordinal);
         var verdicts = new List<VerdictRecord>();
         var gates = new List<GateRecord>();
         RecordLine end;
@@ -83,7 +89,7 @@ public sealed record RunFile(
             if (l.Kind == "bench" && verdicts.Count == 0 && gates.Count == 0)
             {
                 var b = Bench(l, Next("samples"));
-                if (benches.Any(x => x.Name == b.Name))
+                if (!names.Add(b.Name))
                     throw new BenchFormatException(l.Number, "bench.name", $"\"{b.Name}\" appears twice");
                 benches.Add(b);
             }
@@ -92,7 +98,7 @@ public sealed record RunFile(
                 var v = new Fields(l, "verdict", VerdictKeys);
                 var verdict = new VerdictRecord(v.Text(0), v.OneOf(1, VerdictResults), v.Int(2), v.OptNumber(3), v.OptNumber(4),
                     v.OptNumber(5), v.Number(6));
-                if (benches.All(b => b.Name != verdict.Name))
+                if (!names.Contains(verdict.Name))
                     throw new BenchFormatException(l.Number, "verdict.name", $"\"{verdict.Name}\" is not a benchmark of this run");
                 verdicts.Add(verdict);
             }
@@ -101,7 +107,7 @@ public sealed record RunFile(
                 var g = new Fields(l, "gate", GateKeys);
                 var gate = new GateRecord(g.Text(0), g.Text(1), g.Number(2), g.Number(3), g.OptNumber(4), g.OneOf(5, GateResults));
                 foreach (var (field, bench) in new[] { ("gate.name", gate.Name), ("gate.limit", gate.Limit) })
-                    if (benches.All(b => b.Name != bench))
+                    if (!names.Contains(bench))
                         throw new BenchFormatException(l.Number, field, $"\"{bench}\" is not a benchmark of this run");
                 gates.Add(gate);
             }
@@ -160,7 +166,7 @@ public sealed record RunFile(
         var steady = f.Bool(17);
         var planted = f.Number(18);
         var refused = f.OptText(19);
-        if (refused is not null && medianNs is not null)
+        if (refused is not null && new[] { medianNs, medianLow, medianHigh, medianCoverage, p99Ns, p99Low, p99High, p99Coverage, p999Ns }.Any(v => v is not null))
             throw new BenchFormatException(bench.Number, "bench.refused", "a refused benchmark has no statistics");
 
         var s = new Fields(samplesLine, "samples", SamplesKeys);

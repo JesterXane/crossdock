@@ -201,7 +201,7 @@ public sealed class BenchTriage(IBenchLinear linear, TextWriter log, string repo
             return Accepts.Empty;
         try
         {
-            return Accepts.Parse(File.ReadAllText(path));
+            return Accepts.Parse(File.ReadAllBytes(path));
         }
         catch (BenchFormatException e)
         {
@@ -213,7 +213,7 @@ public sealed class BenchTriage(IBenchLinear linear, TextWriter log, string repo
     {
         try
         {
-            return RunFile.Parse(File.ReadAllText(path));
+            return RunFile.Parse(File.ReadAllBytes(path));
         }
         catch (BenchFormatException e)
         {

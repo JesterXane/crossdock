@@ -13,6 +13,9 @@
 #    `* -text` in .gitattributes so result files are stored byte for byte. (3) `bench-triage` opens or updates one
 #    Linear ticket per regressed benchmark or failed gate, with a chart (decisions 12, 38, 39, 42). If Linear fails,
 #    the results are still stored and the job fails at the end. Every step is safe to repeat.
+# 4. The demo job records the DB 9 visual demo (crossdb-bench-demo) with TermRecord on a fresh GitHub-hosted VM,
+#    charts its results tree, and uploads the recording, the chart and the run files as the artifact
+#    crossdb-bench-demo. It runs on manual runs and on pushes, not on the schedule, and stores nothing.
 #
 # Scheduled and manual runs are full and stored. A push that changes this file or the harness runs the quick
 # settings on its branch, to validate the workflow, and stores nothing. Not a required check.
@@ -30,6 +33,8 @@ on:
       - .github/workflows/crossdb-bench.yml
       - crossdb/testing/crossdb-bench/**
       - crossdb/testing/crossdb-bench-format/**
+      - crossdb/demos/crossdb-bench-demo/**
+      - tools/Crossdock.TermRecord/**
 
 permissions:
   contents: read
@@ -200,6 +205,71 @@ jobs:
         if: steps.run.outputs.status != '0'
         run: |
           echo "crossdb-bench exited with ${{ steps.run.outputs.status }}: a benchmark regressed or the fio gate failed (see the run summary)."
+          exit 1
+
+  demo:
+    name: Record the demo
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTUP_VERSION: 1.29.3
+      RUSTUP_SHA256_X86_64_LINUX: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      OUT: ${{ runner.temp }}/demo
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        working-directory: crossdb
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256_X86_64_LINUX}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: |
+          cargo build -q --release --locked --manifest-path crossdb/Cargo.toml -p crossdb-bench-demo
+          dotnet build tools/Crossdock.TermRecord -c Release
+
+      # The demo exits 1 when the planted slowdown isn't flagged; the recording and its files are uploaded either way.
+      - name: Record the demo
+        id: record
+        run: |
+          mkdir -p "$OUT"
+          set +e
+          dotnet run --project tools/Crossdock.TermRecord -c Release --no-build -- record --out "$OUT/bench-demo"             --title "CrossDB DB 9: benchmark harness and regression gate" --cols 132 --rows 48             --command "crossdb/target/release/crossdb-bench-demo --results $OUT/results"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Chart the run history
+        run: |
+          class=$(ls "$OUT/results")
+          dotnet run --project tools/Crossdock.TermRecord -c Release --no-build -- chart history --results "$OUT/results"             --class "$class" --bench "format/check + match [hw, 4KiB]" --out "$OUT/history"
+          last=$(ls "$OUT/results/$class"/local-*.txt | sort | tail -n 1)
+          dotnet run --project tools/Crossdock.TermRecord -c Release --no-build -- chart bars --run "$last" --out "$OUT/bars"
+
+      - name: Upload the recording, charts and run files
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossdb-bench-demo
+          path: ${{ runner.temp }}/demo
+          if-no-files-found: error
+
+      - name: Verdict
+        if: steps.record.outputs.status != '0'
+        run: |
+          echo "The demo exited with ${{ steps.record.outputs.status }}: the planted slowdown was not flagged (see the recording)."
           exit 1
 
   store:

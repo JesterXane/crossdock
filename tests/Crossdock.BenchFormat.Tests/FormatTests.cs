@@ -161,6 +161,54 @@ public class FormatTests
     public void Non_numbers_and_non_finite_numbers_are_rejected(string text) => Assert.Null(Syntax.Number(text));
 
     [Fact]
+    public void Only_a_bare_none_is_absent_and_a_quoted_none_is_text()
+    {
+        var quoted = RunFile.Parse(Edit(Full, "noisy=none", "noisy=\"none\""));
+        Assert.Equal("none", quoted.Run.Noisy);
+        Assert.Null(RunFile.Parse(Full).Run.Noisy);
+        // A quoted "none" is not an absent number either.
+        var e = Assert.Throws<BenchFormatException>(() => RunFile.Parse(Edit(Full, "p99_low=none", "p99_low=\"none\"")));
+        Assert.Equal("bench.p99_low", e.Field);
+    }
+
+    [Theory]
+    [InlineData("median_low")]
+    [InlineData("median_coverage")]
+    [InlineData("p99_ns")]
+    [InlineData("p99_high")]
+    [InlineData("p999_ns")]
+    public void A_refused_benchmark_has_no_optional_number(string key)
+    {
+        var line = Full.Split('\n').First(l => l.Contains("refused=\"", StringComparison.Ordinal));
+        var bad = line.Replace($"{key}=none", $"{key}=1", StringComparison.Ordinal);
+        Assert.NotEqual(line, bad);
+        var e = Assert.Throws<BenchFormatException>(() => RunFile.Parse(Full.Replace(line, bad, StringComparison.Ordinal)));
+        Assert.Equal("bench.refused", e.Field);
+    }
+
+    [Fact]
+    public void Bytes_are_read_as_strict_UTF8_like_the_Rust_reader()
+    {
+        var good = Encoding.UTF8.GetBytes(Full);
+        Assert.Equal(RunFile.Parse(Full).Run, RunFile.Parse(good).Run);
+        // A byte order mark fails the header check, as in Rust.
+        var bom = Assert.Throws<BenchFormatException>(() => RunFile.Parse([0xEF, 0xBB, 0xBF, .. good]));
+        Assert.Equal(1, bom.Line);
+        // Invalid UTF-8 is rejected, not replaced.
+        var invalid = (byte[])good.Clone();
+        invalid[Full.IndexOf("demo/a", StringComparison.Ordinal)] = 0xFF;
+        Assert.Contains("UTF-8", Assert.Throws<BenchFormatException>(() => RunFile.Parse(invalid)).Message);
+        Assert.Throws<BenchFormatException>(() => Accepts.Parse([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(Accepts.Header + "\n")]));
+    }
+
+    [Fact]
+    public void An_unpaired_surrogate_is_rejected()
+    {
+        Assert.Throws<BenchFormatException>(() => RecordSyntax.Parse("run=a\uD800b class=c name=n", "run", "class", "name"));
+        Assert.Equal(["a\U0001F600", "c", "n"], RecordSyntax.Parse("run=a\U0001F600 class=c name=n", "run", "class", "name"));
+    }
+
+    [Fact]
     public void Damaged_input_is_rejected_with_the_format_exception_only()
     {
         // Every truncation and every single-byte change of a valid file either parses or throws BenchFormatException,

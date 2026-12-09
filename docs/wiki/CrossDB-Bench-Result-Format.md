@@ -24,7 +24,7 @@ Rule 14 still applies: this page was written before the code, each file kind is 
   - **integer**: an unsigned decimal integer that fits in 64 bits, with no sign and no leading zeros (except `0` itself);
   - **number**: a finite decimal number in the syntax Rust's `f64::from_str` accepts, written by the harness with Rust's `Display` for `f64`, which the golden test checks reads back to the same bits;
   - **bool**: `true` or `false`;
-  - **optional**: the value, or the bare word `none` when it is absent.
+  - **optional**: the value, or the bare word `none` when it is absent. A quoted `"none"` is the text none, not an absent value, so the writer quotes an optional text whose value is the word `none`.
 
 ## Run file: `bench-result/1`
 

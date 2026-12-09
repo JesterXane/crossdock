@@ -36,7 +36,12 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     let h = (sorted.len() - 1) as f64 * q.clamp(0.0, 1.0);
     let lo = h.floor() as usize;
     let hi = (lo + 1).min(sorted.len() - 1);
-    sorted[lo] + (h - lo as f64) * (sorted[hi] - sorted[lo])
+    let frac = h - lo as f64;
+    // Exactly on an order statistic: that value, also when a neighbour is infinite (0 * inf would be NaN).
+    if frac == 0.0 || lo == hi {
+        return sorted[lo];
+    }
+    sorted[lo] + frac * (sorted[hi] - sorted[lo])
 }
 
 /// The cumulative probabilities `P(B <= i)` for `i` in `0..=n`, `B ~ Binomial(n, q)`, `0 < q < 1`. The probability
@@ -102,14 +107,19 @@ pub fn quantile_interval(sorted: &[f64], q: f64, level: f64) -> Option<Interval>
     })
 }
 
-/// The fewest samples for which [`quantile_interval`] gives an interval for the `q`-quantile at `level`.
-pub fn min_samples(q: f64, level: f64) -> usize {
-    let mut n = 1;
-    let probe: Vec<f64> = (0..1 << 20).map(f64::from).collect();
-    while quantile_interval(&probe[..n], q, level).is_none() {
-        n += 1;
-    }
-    n
+/// The fewest samples for which [`quantile_interval`] gives an interval for the `q`-quantile at `level`, if one
+/// up to `max` samples does. `q` and `level` must lie strictly between 0 and 1.
+pub fn min_samples(q: f64, level: f64, max: usize) -> Option<usize> {
+    assert!(
+        q > 0.0 && q < 1.0,
+        "q = {q} is not strictly between 0 and 1"
+    );
+    assert!(
+        level > 0.0 && level < 1.0,
+        "level = {level} is not strictly between 0 and 1"
+    );
+    let probe: Vec<f64> = (0..max).map(|i| i as f64).collect();
+    (1..=max).find(|&n| quantile_interval(&probe[..n], q, level).is_some())
 }
 
 /// The median of `v`, reordering it (`select_nth_unstable_by`, linear time).
@@ -140,12 +150,25 @@ pub struct Permutation {
 /// p-value is `1 / (1 + P)`, so resolving 0.01 needs at least 99; the gate uses 9,999.
 pub fn permutation_test(a: &[f64], b: &[f64], permutations: usize, seed: u64) -> Permutation {
     assert!(!a.is_empty() && !b.is_empty(), "both groups need samples");
-    let observed = median_in_place(&mut a.to_vec()) - median_in_place(&mut b.to_vec());
+    let (ma, mb) = (
+        median_in_place(&mut a.to_vec()),
+        median_in_place(&mut b.to_vec()),
+    );
+    let observed = ma - mb;
+    if !observed.is_finite() {
+        // No finite difference to test (a NaN or infinite sample): never significant.
+        return Permutation {
+            observed,
+            p_value: 1.0,
+            permutations,
+        };
+    }
     let mut pooled: Vec<f64> = a.iter().chain(b).copied().collect();
     let total = pooled.len();
     let mut rng = Xoshiro256StarStar::seed_from_u64(seed);
-    // Equal differences count as "at least as large"; the tolerance absorbs rounding in the median of two values.
-    let bar = observed - observed.abs() * 1e-12;
+    // Equal differences count as "at least as large"; the tolerance absorbs rounding in the medians (a few ulps
+    // of their magnitude), not of the difference, which can be far smaller.
+    let bar = observed - ma.abs().max(mb.abs()) * 1e-12;
     let mut count = 0usize;
     for _ in 0..permutations {
         // A uniformly random choice of `a.len()` elements into the front (partial Fisher-Yates).
@@ -188,7 +211,8 @@ pub fn rank_sum_p(a: &[f64], b: &[f64]) -> Option<f64> {
     let mut i = 0;
     while i < total {
         let mut j = i;
-        while j + 1 < total && pooled[j + 1].0.total_cmp(&pooled[i].0).is_eq() {
+        // Ties by value (`==`), so -0.0 and 0.0 tie, as the brute-force check in the tests counts them.
+        while j + 1 < total && pooled[j + 1].0 == pooled[i].0 {
             j += 1;
         }
         for d in &mut doubled[i..=j] {
@@ -354,9 +378,10 @@ mod tests {
     #[test]
     fn p99_needs_528_samples_at_99_percent() {
         // The upper bound needs P(B = n) = 0.99^n <= 0.005: 0.99^527 = 0.00501, 0.99^528 = 0.00496.
-        assert_eq!(min_samples(0.99, 0.99), 528);
+        assert_eq!(min_samples(0.99, 0.99, 1 << 12), Some(528));
         // The median: (min, max) of 8 covers 1 - 2/256 = 0.9922; of 7, 1 - 2/128 = 0.9844.
-        assert_eq!(min_samples(0.5, 0.99), 8);
+        assert_eq!(min_samples(0.5, 0.99, 1 << 12), Some(8));
+        assert_eq!(min_samples(0.999, 0.99, 100), None);
         let d: Vec<f64> = (0..528).map(f64::from).collect();
         let i = quantile_interval(&d, 0.99, 0.99).unwrap();
         assert_eq!(i.high_rank, 528);
@@ -441,5 +466,20 @@ mod tests {
         let b = [1.0; 5];
         let p = permutation_test(&a, &b, 99, 1);
         assert!(p.p_value >= 0.01 - 1e-12);
+    }
+
+    #[test]
+    fn edge_values_do_not_make_nan_or_false_significance() {
+        // On an order statistic next to an infinity, the quantile is that statistic.
+        assert_eq!(quantile(&[1.0, f64::INFINITY], 0.0), 1.0);
+        assert_eq!(quantile(&[f64::INFINITY], 0.5), f64::INFINITY);
+        // A NaN difference is never significant.
+        let p = permutation_test(&[f64::NAN, 1.0], &[1.0, 1.0], 99, 1);
+        assert_eq!(p.p_value, 1.0);
+        // -0.0 and 0.0 tie in the rank-sum test: the same p as all zeros.
+        assert_eq!(
+            rank_sum_p(&[-0.0, 1.0], &[0.0, 1.0]),
+            rank_sum_p(&[0.0, 1.0], &[0.0, 1.0])
+        );
     }
 }

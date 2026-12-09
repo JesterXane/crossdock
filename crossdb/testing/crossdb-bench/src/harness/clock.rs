@@ -118,39 +118,56 @@ fn read_cost(clock: &Clock, reads: u32) -> f64 {
     t.elapsed().as_nanos() as f64 / f64::from(reads)
 }
 
-/// The smallest non-zero step between consecutive reads, in ticks, over `reads` reads.
-fn smallest_step(clock: &Clock, reads: u32) -> u64 {
+/// The smallest non-zero step between consecutive reads, in ticks, over `reads` reads; `None` when the clock never
+/// advanced.
+fn smallest_step(clock: &Clock, reads: u32) -> Option<u64> {
     let mut last = clock.now();
-    let mut best = u64::MAX;
+    let mut best = None;
     for _ in 0..reads {
         let t = clock.now();
         if t > last {
-            best = best.min(t - last);
+            best = Some(best.map_or(t - last, |b: u64| b.min(t - last)));
         }
         last = t;
     }
     best
 }
 
-/// Counter ticks per nanosecond over a `window` measured by `Instant`.
+/// Counter ticks per nanosecond over a `window` measured by `Instant`; NaN when the counter went backwards or no
+/// time passed, which [`choose`] reports as unusable.
 fn calibrate_once(window: Duration) -> f64 {
     let (i0, c0) = (Instant::now(), crossdb_sys::clock::read());
     while i0.elapsed() < window {
         std::hint::spin_loop();
     }
     let (c1, i1) = (crossdb_sys::clock::read(), Instant::now());
-    (c1 - c0) as f64 / (i1 - i0).as_nanos() as f64
+    let elapsed = (i1 - i0).as_nanos();
+    match c1.checked_sub(c0) {
+        Some(ticks) if elapsed > 0 => ticks as f64 / elapsed as f64,
+        _ => f64::NAN,
+    }
 }
 
+/// Reads per measurement of the read cost and the resolution.
+const READS: u32 = 200_000;
+
+/// The read cost and the resolution, medians over `rounds`; the resolution is NaN when the clock never advanced.
 fn measure(clock: &Clock, rounds: usize) -> (f64, f64) {
-    let reads: Vec<f64> = (0..rounds).map(|_| read_cost(clock, 200_000)).collect();
+    let reads: Vec<f64> = (0..rounds).map(|_| read_cost(clock, READS)).collect();
     let steps: Vec<f64> = (0..rounds)
-        .map(|_| smallest_step(clock, 200_000) as f64 * clock.ns_per_tick)
+        .filter_map(|_| smallest_step(clock, READS).map(|s| s as f64 * clock.ns_per_tick))
         .collect();
-    (
-        stats::quantile(&stats::sorted(&reads), 0.5),
-        stats::quantile(&stats::sorted(&steps), 0.5),
-    )
+    let resolution = if steps.is_empty() {
+        f64::NAN
+    } else {
+        stats::quantile(&stats::sorted(&steps), 0.5)
+    };
+    (stats::quantile(&stats::sorted(&reads), 0.5), resolution)
+}
+
+/// Why a clock whose resolution `measure` couldn't find is unusable.
+fn never_advanced(rounds: usize) -> String {
+    format!("the clock did not advance in {rounds} runs of {READS} reads")
 }
 
 /// Measures both clocks and chooses the faster usable one. `window` is each calibration's length; the runner uses
@@ -160,7 +177,7 @@ pub fn choose(window: Duration) -> (Clock, ClockReport) {
     let (read_ns, resolution_ns) = measure(&instant_clock, 7);
     let instant = ClockMeasure {
         kind: ClockKind::Instant,
-        unusable: None,
+        unusable: resolution_ns.is_nan().then(|| never_advanced(7)),
         read_ns,
         resolution_ns,
         ticks_per_ns: None,
@@ -184,7 +201,10 @@ pub fn choose(window: Duration) -> (Clock, ClockReport) {
             let spread = (rates[rates.len() - 1] - rates[0]) / rate;
             counter.ticks_per_ns = Some(rate);
             counter.calibration_spread = Some(spread);
-            if !(rate > 0.0 && rate.is_finite()) {
+            if rates.iter().any(|r| !r.is_finite()) {
+                counter.unusable =
+                    Some("a calibration saw the counter go backwards or no time pass".to_string());
+            } else if rate <= 0.0 {
                 counter.unusable = Some(format!("calibration gave {rate} ticks per ns"));
             } else {
                 let clock = Clock {
@@ -195,7 +215,9 @@ pub fn choose(window: Duration) -> (Clock, ClockReport) {
                 let (read_ns, resolution_ns) = measure(&clock, 7);
                 counter.read_ns = read_ns;
                 counter.resolution_ns = resolution_ns;
-                if spread > CALIBRATION_TOLERANCE {
+                if resolution_ns.is_nan() {
+                    counter.unusable = Some(never_advanced(7));
+                } else if spread > CALIBRATION_TOLERANCE {
                     counter.unusable = Some(format!(
                         "calibrations disagree by {:.3}% (limit {:.1}%)",
                         spread * 100.0,
@@ -209,7 +231,9 @@ pub fn choose(window: Duration) -> (Clock, ClockReport) {
     }
 
     let (clock, chosen) = match counter_clock {
-        Some(c) if counter.read_ns < instant.read_ns => (c, ClockKind::Counter),
+        Some(c) if instant.unusable.is_some() || counter.read_ns < instant.read_ns => {
+            (c, ClockKind::Counter)
+        }
         _ => (instant_clock, ClockKind::Instant),
     };
     (
@@ -236,7 +260,7 @@ impl ClockMeasure {
             s += &format!(" ticks_per_ns={r:.6} calibration_spread={sp:.6}");
         }
         if let Some(why) = &self.unusable {
-            s += &format!(" reason=\"{why}\"");
+            s += &format!(" reason={why:?}");
         }
         s
     }

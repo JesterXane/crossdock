@@ -17,6 +17,9 @@ public sealed record Accepts(IReadOnlyList<Accept> Entries)
 
     public static Accepts Empty { get; } = new([]);
 
+    /// <summary>Parses a file's bytes as strict UTF-8 (see <see cref="RunFile.Parse(byte[])"/>).</summary>
+    public static Accepts Parse(byte[] bytes) => Parse(Syntax.Decode(bytes));
+
     public static Accepts Parse(string text)
     {
         var entries = new List<Accept>();

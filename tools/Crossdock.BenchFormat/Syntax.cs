@@ -15,7 +15,7 @@ public sealed class BenchFormatException(int line, string? field, string reason)
 }
 
 /// <summary>One record line: its type and its fields, values unquoted.</summary>
-internal sealed record RecordLine(int Number, string Kind, IReadOnlyList<(string Key, string Value)> Fields);
+internal sealed record RecordLine(int Number, string Kind, IReadOnlyList<(string Key, string Value, bool Quoted)> Fields);
 
 /// <summary>The syntax both kinds of file share (wiki CrossDB-Bench-Result-Format, "Syntax").</summary>
 internal static class Syntax
@@ -43,6 +43,22 @@ internal static class Syntax
         return sb.Append('"').ToString();
     }
 
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>A file's bytes as text: strict UTF-8, as Rust's <c>String::from_utf8</c>. A byte order mark is kept
+    /// as U+FEFF (<c>GetString</c> never strips one), so it fails the header check as it does in Rust.</summary>
+    public static string Decode(byte[] bytes)
+    {
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new BenchFormatException(0, null, "the file is not valid UTF-8");
+        }
+    }
+
     /// <summary>Splits a file into numbered lines after the header, checking line feeds and carriage returns.</summary>
     public static List<(int Number, string Text)> Lines(string text, string header)
     {
@@ -60,12 +76,21 @@ internal static class Syntax
 
     public static RecordLine Tokenize(int number, string line)
     {
+        // A .NET string can hold an unpaired surrogate, which no UTF-8 text (and no Rust string) can.
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (char.IsHighSurrogate(line[i]) && i + 1 < line.Length && char.IsLowSurrogate(line[i + 1]))
+                i++;
+            else if (char.IsSurrogate(line[i]))
+                throw new BenchFormatException(number, null, "an unpaired UTF-16 surrogate");
+        }
+
         var space = line.IndexOf(' ');
         var kind = space < 0 ? line : line[..space];
         var rest = space < 0 ? "" : line[(space + 1)..];
         if (kind.Length == 0 || !kind.All(c => c is >= 'a' and <= 'z'))
             throw new BenchFormatException(number, null, $"bad record type \"{kind}\"");
-        var fields = new List<(string, string)>();
+        var fields = new List<(string, string, bool)>();
         while (rest.Length > 0)
         {
             var eq = rest.IndexOf('=');
@@ -77,7 +102,8 @@ internal static class Syntax
             var field = $"{kind}.{key}";
             var after = rest[(eq + 1)..];
             string value, next;
-            if (after.StartsWith('"'))
+            var quoted = after.StartsWith('"');
+            if (quoted)
             {
                 var sb = new StringBuilder();
                 var i = 1;
@@ -120,7 +146,7 @@ internal static class Syntax
                 value = v;
                 next = after[v.Length..];
             }
-            fields.Add((key, value));
+            fields.Add((key, value, quoted));
             if (next.Length == 0)
                 rest = "";
             else if (!next.StartsWith(' ') || next.StartsWith("  ", StringComparison.Ordinal))
@@ -195,7 +221,11 @@ internal sealed class Fields
 
     public string Text(int i) => line.Fields[i].Value;
 
-    public string? OptText(int i) => Text(i) == "none" ? null : Text(i);
+    /// <summary>Whether the field is the bare word <c>none</c>: an absent optional value. A quoted
+    /// <c>"none"</c> is the text none.</summary>
+    public bool Absent(int i) => !line.Fields[i].Quoted && line.Fields[i].Value == "none";
+
+    public string? OptText(int i) => Absent(i) ? null : Text(i);
 
     public ulong Int(int i)
     {
@@ -209,7 +239,7 @@ internal sealed class Fields
     public double Number(int i) =>
         Syntax.Number(Text(i)) ?? throw new BenchFormatException(line.Number, FieldName(i), $"\"{Text(i)}\" is not a finite number");
 
-    public double? OptNumber(int i) => Text(i) == "none" ? null : Number(i);
+    public double? OptNumber(int i) => Absent(i) ? null : Number(i);
 
     public bool Bool(int i) => Text(i) switch
     {

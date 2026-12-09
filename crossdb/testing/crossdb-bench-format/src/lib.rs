@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::fmt;
 
 pub const RESULT_HEADER: &str = "crossdb-bench-result 1";
@@ -73,8 +74,14 @@ pub fn text(s: &str) -> String {
     out
 }
 
+/// An optional text as the format writes it: `none` when absent; the text otherwise, quoted when it is the word
+/// `none`, so that it is not read back as absent (wiki: "Syntax", optional).
 fn opt_text(s: Option<&str>) -> String {
-    s.map_or_else(|| "none".to_string(), text)
+    match s {
+        None => "none".to_string(),
+        Some("none") => "\"none\"".to_string(),
+        Some(v) => text(v),
+    }
 }
 
 /// A number as the format writes it: Rust's `Display` for `f64` (wiki: "Syntax", number).
@@ -95,11 +102,11 @@ pub fn opt_num(x: Option<f64>) -> String {
     }
 }
 
-/// One parsed line: its type, and its fields with the values unquoted.
+/// One parsed line: its type, and its fields with the values unquoted and whether each was quoted.
 struct Line {
     number: usize,
     kind: String,
-    fields: Vec<(String, String)>,
+    fields: Vec<(String, String, bool)>,
 }
 
 /// Splits a record line into its type and fields (wiki: "Syntax").
@@ -126,7 +133,7 @@ fn tokenize(number: usize, line: &str) -> Result<Line, ParseError> {
         }
         let field = Some(format!("{kind}.{key}"));
         let after = &rest[eq + 1..];
-        let (value, next) = if let Some(quoted) = after.strip_prefix('"') {
+        let (value, next, quoted) = if let Some(quoted) = after.strip_prefix('"') {
             let mut value = String::new();
             let mut chars = quoted.char_indices();
             let mut end = None;
@@ -149,16 +156,16 @@ fn tokenize(number: usize, line: &str) -> Result<Line, ParseError> {
             let Some(end) = end else {
                 return Err(err(number, field, "unterminated quoted value"));
             };
-            (value, &quoted[end..])
+            (value, &quoted[end..], true)
         } else {
             let end = after.find(' ').unwrap_or(after.len());
             let v = &after[..end];
             if !is_bare(v) {
                 return Err(err(number, field, format!("bad bare value {v:?}")));
             }
-            (v.to_string(), &after[end..])
+            (v.to_string(), &after[end..], false)
         };
-        fields.push((key.to_string(), value));
+        fields.push((key.to_string(), value, quoted));
         rest = match next.strip_prefix(' ') {
             Some(r) if r.starts_with(' ') => {
                 return Err(err(number, None, "fields must be separated by one space"));
@@ -190,7 +197,7 @@ impl<'a> Fields<'a> {
                 format!("expected a {kind} record, found {}", line.kind),
             ));
         }
-        let got: Vec<&str> = line.fields.iter().map(|(k, _)| k.as_str()).collect();
+        let got: Vec<&str> = line.fields.iter().map(|(k, _, _)| k.as_str()).collect();
         if got != keys {
             return Err(err(
                 line.number,
@@ -206,8 +213,14 @@ impl<'a> Fields<'a> {
     }
 
     fn raw(&self, i: usize) -> (&str, Option<String>) {
-        let (k, v) = &self.line.fields[i];
+        let (k, v, _) = &self.line.fields[i];
         (v.as_str(), Some(format!("{}.{k}", self.line.kind)))
+    }
+
+    /// Whether the field is the bare word `none`: an absent optional value. A quoted `"none"` is the text none.
+    fn absent(&self, i: usize) -> bool {
+        let (_, v, quoted) = &self.line.fields[i];
+        !quoted && v == "none"
     }
 
     fn text(&self, i: usize) -> String {
@@ -215,8 +228,7 @@ impl<'a> Fields<'a> {
     }
 
     fn opt_text(&self, i: usize) -> Option<String> {
-        let v = self.raw(i).0;
-        (v != "none").then(|| v.to_string())
+        (!self.absent(i)).then(|| self.text(i))
     }
 
     fn int(&self, i: usize) -> Result<u64, ParseError> {
@@ -246,7 +258,7 @@ impl<'a> Fields<'a> {
     }
 
     fn opt_number(&self, i: usize) -> Result<Option<f64>, ParseError> {
-        if self.raw(i).0 == "none" {
+        if self.absent(i) {
             Ok(None)
         } else {
             self.number(i).map(Some)
@@ -666,7 +678,18 @@ impl BenchRecord {
             refused: f.opt_text(19),
             samples: Vec::new(),
         };
-        if b.refused.is_some() && b.median_ns.is_some() {
+        let stats = [
+            b.median_ns,
+            b.median_low,
+            b.median_high,
+            b.median_coverage,
+            b.p99_ns,
+            b.p99_low,
+            b.p99_high,
+            b.p99_coverage,
+            b.p999_ns,
+        ];
+        if b.refused.is_some() && stats.iter().any(Option::is_some) {
             return Err(err(
                 bench.number,
                 Some("bench.refused".into()),
@@ -920,6 +943,8 @@ impl RunFile {
         let counter = ClockInfo::parse(next("clock")?, "counter")?;
 
         let mut benches: Vec<BenchRecord> = Vec::new();
+        // The names so far, so the duplicate and reference checks are linear in the file.
+        let mut names: HashSet<String> = HashSet::new();
         let mut verdicts = Vec::new();
         let mut gates: Vec<GateRecord> = Vec::new();
         let end = loop {
@@ -928,7 +953,7 @@ impl RunFile {
                 "bench" if verdicts.is_empty() && gates.is_empty() => {
                     let s = next("samples")?;
                     let b = BenchRecord::parse(l, s)?;
-                    if benches.iter().any(|x| x.name == b.name) {
+                    if !names.insert(b.name.clone()) {
                         return Err(err(
                             l.number,
                             Some("bench.name".into()),
@@ -939,7 +964,7 @@ impl RunFile {
                 }
                 "verdict" if gates.is_empty() => {
                     let v = VerdictRecord::parse(l)?;
-                    if !benches.iter().any(|b| b.name == v.name) {
+                    if !names.contains(&v.name) {
                         return Err(err(
                             l.number,
                             Some("verdict.name".into()),
@@ -951,7 +976,7 @@ impl RunFile {
                 "gate" => {
                     let g = GateRecord::parse(l)?;
                     for (field, bench) in [("gate.name", &g.name), ("gate.limit", &g.limit)] {
-                        if !benches.iter().any(|b| &b.name == bench) {
+                        if !names.contains(bench) {
                             return Err(err(
                                 l.number,
                                 Some(field.into()),
@@ -1258,6 +1283,41 @@ mod tests {
         assert_eq!(a.decision("r1", "s/b c"), Some("accepted"));
         assert_eq!(a.decision("r2", "s/b c"), None);
         assert_eq!(Accepts::parse(ACCEPTS_HEADER).unwrap_err().line, 0);
+    }
+
+    #[test]
+    fn optional_text_holding_the_word_none_round_trips_and_only_bare_none_is_absent() {
+        let mut r = example_run();
+        r.run.commit = Some("none".into());
+        r.run.noisy = Some("none".into());
+        r.benches[1].refused = Some("none".into());
+        let text = r.write();
+        assert!(text.contains(r#"commit="none""#), "{text}");
+        let back = RunFile::parse(&text).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(back.write(), text);
+        // A quoted none is the text; the bare word is absent.
+        assert_eq!(back.run.commit.as_deref(), Some("none"));
+        let bare = RunFile::parse(&text.replacen(r#"commit="none""#, "commit=none", 1)).unwrap();
+        assert_eq!(bare.run.commit, None);
+    }
+
+    #[test]
+    fn a_refused_benchmark_has_no_optional_number() {
+        let good = example_run().write();
+        let line = good.lines().find(|l| l.contains("refused=\"")).unwrap();
+        for key in [
+            "median_low",
+            "median_coverage",
+            "p99_ns",
+            "p99_high",
+            "p999_ns",
+        ] {
+            let bad_line = line.replacen(&format!("{key}=none"), &format!("{key}=1"), 1);
+            assert_ne!(bad_line, line, "{key}");
+            let e = RunFile::parse(&good.replacen(line, &bad_line, 1)).expect_err(key);
+            assert_eq!(e.field.as_deref(), Some("bench.refused"), "{e}");
+        }
     }
 
     /// `text` with the first `from` replaced by `to`, which must be present.

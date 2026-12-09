@@ -47,13 +47,13 @@ public static class BenchCharts
         var accepts = Accepts.Empty;
         foreach (var path in Directory.EnumerateFiles(classDirectory, "*.txt"))
         {
-            var text = File.ReadAllText(path);
+            var bytes = File.ReadAllBytes(path);
             try
             {
                 if (Path.GetFileName(path) == "accepts.txt")
-                    accepts = Accepts.Parse(text);
+                    accepts = Accepts.Parse(bytes);
                 else
-                    runs.Add(RunFile.Parse(text));
+                    runs.Add(RunFile.Parse(bytes));
             }
             catch (BenchFormatException e)
             {
