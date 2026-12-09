@@ -71,13 +71,11 @@ pub(super) fn apply(settings: &mut Settings, key: &str, value: &str) -> Result<(
 
 /// The canonical value of an alias in CLDR `common/bcp47/collation.xml` (`alias` attributes). The aliases are the
 /// older LDML keyword names; only canonical values are accepted in a tag, and an alias gets an error naming the
-/// canonical value. Aliases longer than 8 characters or with a hyphen cannot be a subtag, so only the ones that can
-/// are listed.
+/// canonical value. Only aliases that can reach here are listed: a value must be 3 to 8 characters to be read as a
+/// value (a 2-character subtag is a key, so `no` is never a value), and `phonebook` is 9.
 fn alias_of(key: &str, value: &str) -> Option<&'static str> {
     Some(match (key, value) {
-        ("co", "phonebook") => "phonebk",
         ("kc" | "kn" | "kb" | "kh" | "kk", "yes") => "true",
-        ("kc" | "kn" | "kb" | "kh" | "kk" | "kf", "no") => "false",
         ("ks", "primary") => "level1",
         ("ks", "tertiary") => "level3",
         _ => return None,
@@ -164,9 +162,13 @@ pub fn parse(name: &str) -> Result<Collation, Error> {
                 "extension -{s}- is not supported; only -u- collation keys are"
             )));
         }
+        // A variant is 5 to 8 alphanumerics, or 4 starting with a digit (BCP 47, section 2.1).
+        Some(s) if is_alphanum(s, 5..=8) || (s.len() == 4 && s.as_bytes()[0].is_ascii_digit()) => {
+            return Err(fail(format!("variant subtag {s:?} is not supported")));
+        }
         Some(s) => {
             return Err(fail(format!(
-                "subtag {s:?} is not supported (variants are not)"
+                "subtag {s:?} is not valid here; after the language and region only -u- collation keys are"
             )));
         }
     }
@@ -335,7 +337,9 @@ mod tests {
         assert!(reason("fr-CA").contains("backwards"));
         assert!(reason("en").contains("no shipped collation"));
         assert!(reason("de-Latn").contains("script"));
-        assert!(reason("de-1996").contains("variants"));
+        assert!(reason("de-1996").contains("variant"));
+        assert!(reason("de-AT-CH").contains("not valid here"));
+        assert!(reason("de-fonipa").contains("variant"));
         assert!(reason("de-x-foo").contains("extension"));
         assert!(reason("de-u-kb").contains("backwards"));
         assert!(reason("de-u-kr-grek").contains("reordering"));

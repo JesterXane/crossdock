@@ -26,14 +26,20 @@ fn types(locale: &str) -> &'static [&'static str] {
     }
 }
 
-/// The rule strings of `<collation type="...">` elements, by type, from one `common/collation/*.xml` file.
-pub fn collation_rules(xml: &str) -> Result<BTreeMap<String, String>, String> {
+/// The rule strings of `<collation type="...">` elements, by type, from one `common/collation/*.xml` file. A type
+/// whose data is draft (unconfirmed or provisional) maps to `Err` with the reason, so it fails only if it is used.
+pub fn collation_rules(xml: &str) -> Result<BTreeMap<String, Result<String, String>>, String> {
     let mut out = BTreeMap::new();
     let mut rest = xml;
     while let Some(at) = rest.find("<collation ") {
         rest = &rest[at..];
         let tag_end = rest.find('>').ok_or("unterminated <collation> tag")?;
         let tag = &rest[..tag_end];
+        if tag.ends_with('/') {
+            return Err(format!(
+                "self-closing {tag}/> is not a shape this reader handles"
+            ));
+        }
         let ty =
             attribute(tag, "type").ok_or_else(|| format!("<collation> without type: {tag}"))?;
         let close = end_tag(rest, "collation").ok_or("missing </collation>")?;
@@ -42,7 +48,20 @@ pub fn collation_rules(xml: &str) -> Result<BTreeMap<String, String>, String> {
             rest = &rest[close..];
             continue;
         }
+        // Draft status (UTS 35 Part 1, "Attribute draft"): unconfirmed and provisional data is not shipped.
+        let draft = attribute(tag, "draft").filter(|d| matches!(*d, "unconfirmed" | "provisional"));
         let body = &rest[tag_end + 1..close];
+        // Only a bare `<cr>` is read; `<cr` with attributes, or self-closing, stops the reader.
+        if let Some(at) = body.find("<cr")
+            && !body[at..].starts_with("<cr>")
+        {
+            return Err(format!(
+                "<cr> of type {ty} has a shape this reader does not handle"
+            ));
+        }
+        if body.matches("<cr>").count() > 1 {
+            return Err(format!("<collation type=\"{ty}\"> has more than one <cr>"));
+        }
         let rules = match body.find("<cr>") {
             Some(cr) => {
                 let after = &body[cr + 4..];
@@ -58,7 +77,11 @@ pub fn collation_rules(xml: &str) -> Result<BTreeMap<String, String>, String> {
             }
             None => String::new(),
         };
-        if out.insert(ty.to_string(), rules).is_some() {
+        let entry = match draft {
+            Some(d) => Err(format!("<collation type=\"{ty}\"> is draft=\"{d}\"")),
+            None => Ok(rules),
+        };
+        if out.insert(ty.to_string(), entry).is_some() {
             return Err(format!("two <collation type=\"{ty}\"> elements"));
         }
         rest = &rest[close..];
@@ -121,6 +144,40 @@ pub fn parent_locales(xml: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(out)
 }
 
+/// The `<parentLocales component="...">` element whose component list includes `component`: child locale to
+/// parent. Empty if there is none.
+pub fn component_parent_locales(
+    xml: &str,
+    component: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<parentLocales component=") {
+        rest = &rest[at..];
+        let tag_end = rest.find('>').ok_or("unterminated <parentLocales>")?;
+        let tag = &rest[..tag_end];
+        let end = rest
+            .find("</parentLocales>")
+            .ok_or("unterminated <parentLocales>")?;
+        let components = attribute(tag, "component").ok_or_else(|| format!("bad {tag}"))?;
+        if components.split_whitespace().any(|c| c == component) {
+            for line in rest[tag_end + 1..end].lines() {
+                let line = line.trim();
+                if let Some(t) = line.strip_prefix("<parentLocale ") {
+                    let t = format!(" {t}");
+                    let parent = attribute(&t, "parent").ok_or_else(|| format!("bad {line}"))?;
+                    let locales = attribute(&t, "locales").ok_or_else(|| format!("bad {line}"))?;
+                    for l in locales.split_whitespace() {
+                        out.insert(l.to_string(), parent.to_string());
+                    }
+                }
+            }
+        }
+        rest = &rest[end..];
+    }
+    Ok(out)
+}
+
 /// The parent of a locale: its `parentLocales` entry, else the locale with its last subtag removed, else root
 /// (UTS 35 Part 1, "Inheritance and Validity").
 fn parent(parents: &BTreeMap<String, String>, locale: &str) -> String {
@@ -138,14 +195,31 @@ fn parent(parents: &BTreeMap<String, String>, locale: &str) -> String {
 /// same way. `None` means the root collation order.
 pub fn rules_for(data: &Path, locale: &str, ty: &str) -> Result<Option<String>, String> {
     let dir = data.join("cldr").join(CLDR_VERSION).join("common");
-    let parents = parent_locales(&read(&dir.join("supplemental/supplementalData.xml"))?)?;
+    let supplemental = read(&dir.join("supplemental/supplementalData.xml"))?;
+    let parents = parent_locales(&supplemental)?;
+    // UTS 35 Part 1, "Parent Locales", does not say exactly how a component's own list combines with the default
+    // list. CLDR 49's `component="collations"` list names none of the shipped locales (only yue); if an upgrade
+    // puts one on its inheritance path, the generator stops instead of guessing.
+    let collation_parents = component_parent_locales(&supplemental, "collations")?;
+    let mut probe = locale.to_string();
+    while probe != "root" {
+        if collation_parents.contains_key(&probe) {
+            return Err(format!(
+                "{probe} (on {locale}'s inheritance path) has a collations-specific parentLocale; not handled"
+            ));
+        }
+        probe = parent(&parents, &probe);
+    }
     let mut current = locale.to_string();
     while current != "root" {
         let path = dir.join("collation").join(format!("{current}.xml"));
         if path.exists()
             && let Some(r) = collation_rules(&read(&path)?)?.get(ty)
         {
-            return Ok(Some(r.clone()));
+            return r
+                .clone()
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", path.display()));
         }
         current = parent(&parents, &current);
     }
@@ -243,8 +317,40 @@ mod tests {
         let xml = "<collations><collation type=\"standard\"><cr><![CDATA[&N<ñ]]></cr></collation>\
                    <collation type=\"search\" draft=\"x\"><cr><![CDATA[ [import und-u-co-search] ]]></cr></collation></collations>";
         let rules = collation_rules(xml).unwrap();
-        assert_eq!(rules["standard"], "&N<ñ");
-        assert_eq!(rules["search"].trim(), "[import und-u-co-search]");
+        assert_eq!(rules["standard"].as_deref(), Ok("&N<ñ"));
+        assert_eq!(
+            rules["search"].as_deref().map(str::trim),
+            Ok("[import und-u-co-search]")
+        );
+    }
+
+    #[test]
+    fn unexpected_xml_shapes_stop_the_reader() {
+        let bad = [
+            "<collation type=\"a\"/><collation type=\"b\"><cr><![CDATA[&b<c]]></cr></collation>",
+            "<collation type=\"a\"><cr draft=\"x\"><![CDATA[&b<c]]></cr></collation>",
+            "<collation type=\"a\"><cr/></collation>",
+            "<collation type=\"a\"><cr><![CDATA[&b<c]]></cr><cr><![CDATA[&d<e]]></cr></collation>",
+        ];
+        for xml in bad {
+            assert!(collation_rules(xml).is_err(), "{xml}");
+        }
+        // draft="contributed" is shipped, and an alt element is skipped whatever its draft status.
+        let ok = "<collation type=\"a\" draft=\"contributed\"><cr><![CDATA[&b<c]]></cr></collation>\
+                  <collation draft=\"unconfirmed\" alt=\"proposed\" type=\"a\"><cr><![CDATA[&x<y]]></cr></collation>";
+        assert_eq!(collation_rules(ok).unwrap()["a"].as_deref(), Ok("&b<c"));
+        // An unconfirmed type is read, and is an error only where it is used.
+        let draft =
+            "<collation type=\"a\" draft=\"unconfirmed\"><cr><![CDATA[&b<c]]></cr></collation>";
+        assert!(collation_rules(draft).unwrap()["a"].is_err());
+    }
+
+    #[test]
+    fn collation_component_parents() {
+        let xml = read(&data().join("cldr/49/common/supplemental/supplementalData.xml")).unwrap();
+        let c = component_parent_locales(&xml, "collations").unwrap();
+        assert_eq!(c.get("yue").map(String::as_str), Some("zh_Hant"));
+        assert!(LOCALES.iter().all(|l| !c.contains_key(*l)));
     }
 
     #[test]

@@ -166,9 +166,10 @@ pub fn unescape(s: &str) -> Result<String, Error> {
             _ => return err(i, "unsupported escape"),
         };
         let hex: String = chars.iter().skip(i + 2).take(digits).collect();
-        let cp = u32::from_str_radix(&hex, 16)
-            .ok()
-            .filter(|_| hex.len() == digits)
+        // Every one must be an ASCII hex digit: `from_str_radix` alone also accepts a leading `+`.
+        let cp = Some(&hex)
+            .filter(|h| h.chars().count() == digits && h.chars().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
             .and_then(char::from_u32);
         match cp {
             Some(c) => out.push(c),
@@ -189,7 +190,15 @@ impl Parser {
         self.c.get(self.i).copied()
     }
 
-    /// Skips white space and comments.
+    /// Skips white space only: inside a reset, relation or setting, where UTS 35 Part 5 allows no comment.
+    fn skip_space(&mut self) {
+        while self.peek().is_some_and(is_pattern_white_space) {
+            self.i += 1;
+        }
+    }
+
+    /// Skips white space and comments: at the start, and after a complete reset, relation, setting or command
+    /// (UTS 35 Part 5, "Rule Syntax").
     fn skip(&mut self) {
         while let Some(c) = self.peek() {
             if is_pattern_white_space(c) {
@@ -220,7 +229,7 @@ impl Parser {
 
     /// A reset or relation string: unquoted non-syntax, non-space characters and quoted segments.
     fn string(&mut self) -> Result<String, Error> {
-        self.skip();
+        self.skip_space();
         let start = self.i;
         let mut s = String::new();
         while let Some(c) = self.peek() {
@@ -371,9 +380,13 @@ pub fn parse(rules: &str) -> Result<Vec<Item>, Error> {
         let Some(c) = p.peek() else { break };
         if c == '&' {
             p.i += 1;
-            p.skip();
+            p.skip_space();
             let mut before = None;
             if p.eat("[before") {
+                // `[before 1]`: the space is part of the syntax, so `[before1]` is not accepted.
+                if !p.peek().is_some_and(is_pattern_white_space) {
+                    return err(at, "[before n] needs a space before n");
+                }
                 let body = p.bracket()?;
                 before = Some(match body.as_str() {
                     "1" => Strength::Primary,
@@ -381,7 +394,7 @@ pub fn parse(rules: &str) -> Result<Vec<Item>, Error> {
                     "3" => Strength::Tertiary,
                     _ => return err(at, format!("bad [before {body}]")),
                 });
-                p.skip();
+                p.skip_space();
             }
             let position = if p.peek() == Some('[') {
                 p.i += 1;
@@ -427,12 +440,12 @@ pub fn parse(rules: &str) -> Result<Vec<Item>, Error> {
             }
             let mut string = p.string()?;
             let mut prefix = String::new();
-            p.skip();
+            p.skip_space();
             if p.peek() == Some('|') {
                 p.i += 1;
                 prefix = string;
                 string = p.string()?;
-                p.skip();
+                p.skip_space();
             }
             let mut extension = String::new();
             if p.peek() == Some('/') {
@@ -458,7 +471,7 @@ fn starred_chars(p: &mut Parser, at: usize) -> Result<Vec<char>, Error> {
     let mut out: Vec<char> = p.string()?.chars().collect();
     let mut last_range_end: Option<usize> = None;
     loop {
-        p.skip();
+        p.skip_space();
         if p.peek() != Some('-') {
             break;
         }
@@ -501,6 +514,30 @@ mod tests {
         Item::Reset {
             before: None,
             position: Position::Text(s.into()),
+        }
+    }
+
+    #[test]
+    fn comments_only_between_items() {
+        // At the start and after a complete reset, relation or setting.
+        assert!(parse("# c\n&a # c\n< b # c\n[caseFirst upper] # c\n&c < d").is_ok());
+        // Inside a reset, a relation or a starred list.
+        for bad in ["& # c\na < b", "&a < # c\nb", "&a <* b # c\n- d"] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn before_needs_its_space() {
+        assert!(parse("&[before 1]a < b").is_ok());
+        assert!(parse("&[before1]a < b").is_err());
+    }
+
+    #[test]
+    fn escapes_take_hex_digits_only() {
+        assert_eq!(unescape(r"A\U0001F600").unwrap(), "A\u{1F600}");
+        for bad in [r"\u+041", r"\u004", r"\u-041", r"\U+0001F60", r"\uD800"] {
+            assert!(unescape(bad).is_err(), "{bad}");
         }
     }
 

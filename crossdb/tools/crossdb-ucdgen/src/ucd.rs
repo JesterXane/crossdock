@@ -25,8 +25,13 @@ pub fn records(text: &str) -> impl Iterator<Item = (usize, Vec<&str>)> {
 
 /// Parses one hexadecimal code point.
 pub fn code_point(field: &str) -> Result<u32, String> {
-    let cp = u32::from_str_radix(field.trim(), 16)
-        .map_err(|e| format!("bad code point {field:?}: {e}"))?;
+    let digits = field.trim();
+    // Every one must be an ASCII hex digit: `from_str_radix` alone also accepts a leading `+`.
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("bad code point {field:?}"));
+    }
+    let cp =
+        u32::from_str_radix(digits, 16).map_err(|e| format!("bad code point {field:?}: {e}"))?;
     if cp > MAX_CODE_POINT {
         return Err(format!("code point {field:?} is above U+10FFFF"));
     }

@@ -33,17 +33,30 @@ fn finish(s: &str, mut bounds: Vec<usize>) -> Vec<usize> {
 pub fn grapheme_boundaries(s: &str) -> Vec<usize> {
     let cs = chars_of(s);
     let props: Vec<Gcb> = cs.iter().map(|&(_, c)| table::gcb(c)).collect();
+    let ri = ri_runs(&props, |x| x == Gcb::RegionalIndicator);
     let mut bounds = Vec::new();
     for i in 1..cs.len() {
-        if grapheme_break(&cs, &props, i) {
+        if grapheme_break(&cs, &props, &ri, i) {
             bounds.push(cs[i].0);
         }
     }
     finish(s, bounds)
 }
 
-/// Is there a boundary between `cs[i - 1]` and `cs[i]`?
-fn grapheme_break(cs: &[(usize, char)], p: &[Gcb], i: usize) -> bool {
+/// `runs[i]` is the number of consecutive values ending at `i` (inclusive) for which `is_ri` holds. One pass, so
+/// the regional-indicator rules (GB12/GB13, WB15/WB16) cost O(1) per position instead of rescanning the run.
+fn ri_runs<P: Copy>(props: &[P], is_ri: impl Fn(P) -> bool) -> Vec<usize> {
+    let mut runs = Vec::with_capacity(props.len());
+    let mut run = 0;
+    for &x in props {
+        run = if is_ri(x) { run + 1 } else { 0 };
+        runs.push(run);
+    }
+    runs
+}
+
+/// Is there a boundary between `cs[i - 1]` and `cs[i]`? `ri` is [`ri_runs`] of `p`.
+fn grapheme_break(cs: &[(usize, char)], p: &[Gcb], ri: &[usize], i: usize) -> bool {
     use Gcb::*;
     let (a, b) = (p[i - 1], p[i]);
     // GB3: CR × LF
@@ -91,15 +104,8 @@ fn grapheme_break(cs: &[(usize, char)], p: &[Gcb], i: usize) -> bool {
         }
     }
     // GB12, GB13: do not break between regional indicators if an odd number of them precede the break point.
-    if a == RegionalIndicator && b == RegionalIndicator {
-        let run = p[..i]
-            .iter()
-            .rev()
-            .take_while(|&&x| x == RegionalIndicator)
-            .count();
-        if run % 2 == 1 {
-            return false;
-        }
+    if a == RegionalIndicator && b == RegionalIndicator && ri[i - 1] % 2 == 1 {
+        return false;
     }
     // GB999: Any ÷ Any
     true
@@ -155,6 +161,8 @@ pub fn word_boundaries(s: &str) -> Vec<usize> {
         *o = k;
     }
     let kp = |k: usize| p[keep[k]];
+    let kept_props: Vec<Wb> = keep.iter().map(|&i| p[i]).collect();
+    let ri = ri_runs(&kept_props, |x| x == RegionalIndicator);
     let ah = |x: Wb| matches!(x, ALetter | HebrewLetter);
     let mid_num_let_q = |x: Wb| matches!(x, MidNumLet | SingleQuote);
 
@@ -218,10 +226,7 @@ pub fn word_boundaries(s: &str) -> Vec<usize> {
             // WB13b: ExtendNumLet × (AHLetter | Numeric | Katakana)
             || (a == ExtendNumLet && (ah(b) || matches!(b, Numeric | Katakana)))
             // WB15, WB16: an odd number of regional indicators before the break point.
-            || (a == RegionalIndicator && b == RegionalIndicator && {
-                let run = (0..=ka).rev().take_while(|&k| kp(k) == RegionalIndicator).count();
-                run % 2 == 1
-            });
+            || (a == RegionalIndicator && b == RegionalIndicator && ri[ka] % 2 == 1);
         // WB999: Any ÷ Any
         if !no_break {
             bounds.push(cs[i].0);
@@ -250,32 +255,43 @@ pub fn sentence_boundaries(s: &str) -> Vec<usize> {
     let keep = kept(&p, |x| matches!(x, Extend | Format), para_sep);
     let kp = |k: usize| p[keep[k]];
 
-    // The context `SATerm Close* Sp*` (or with `ParaSep?` too) ending at kept index `end`: returns the terminator's
-    // value and whether any Sp or ParaSep was consumed, or None.
-    let term_before =
-        |end: usize, allow_para_sep: bool, allow_sp: bool| -> Option<(Sb, bool, bool)> {
-            let mut k = end as isize;
-            let mut saw_para = false;
-            if allow_para_sep && k >= 0 && para_sep(kp(k as usize)) {
-                saw_para = true;
-                k -= 1;
-            }
-            let mut saw_sp = false;
-            if allow_sp {
-                while k >= 0 && kp(k as usize) == Sp {
-                    saw_sp = true;
-                    k -= 1;
-                }
-            }
-            while k >= 0 && kp(k as usize) == Close {
-                k -= 1;
-            }
-            if k >= 0 && sa_term(kp(k as usize)) {
-                Some((kp(k as usize), saw_sp, saw_para))
-            } else {
-                None
-            }
+    // The contexts of SB8 to SB11, for each kept index `k`, computed in one forward pass so that every rule costs
+    // O(1) per position (a backward rescan per position is quadratic on long runs of Close or Sp):
+    // - `close[k]`: the terminator (STerm or ATerm) of a `SATerm Close*` that ends at `k`, or None;
+    // - `close_sp[k]`: the same for `SATerm Close* Sp*`;
+    // - `close_sp_para[k]`: the same for `SATerm Close* Sp* ParaSep?`.
+    let n = keep.len();
+    let (mut close, mut close_sp, mut close_sp_para) =
+        (vec![None; n], vec![None; n], vec![None; n]);
+    for k in 0..n {
+        let x = kp(k);
+        let prev = |v: &Vec<Option<Sb>>| if k > 0 { v[k - 1] } else { None };
+        close[k] = if sa_term(x) {
+            Some(x)
+        } else if x == Close {
+            prev(&close)
+        } else {
+            None
         };
+        close_sp[k] = if x == Sp { prev(&close_sp) } else { close[k] };
+        close_sp_para[k] = if para_sep(x) {
+            prev(&close_sp)
+        } else {
+            close_sp[k]
+        };
+    }
+    // `next_stop[k]`: the first kept index at or after `k` whose value is OLetter, Upper, Lower, ParaSep or SATerm
+    // (the characters SB8's `( ¬(OLetter | Upper | Lower | ParaSep | SATerm) )*` cannot skip), or `n`. One backward
+    // pass, so SB8's look-ahead is O(1) per position.
+    let mut next_stop = vec![n; n + 1];
+    for k in (0..n).rev() {
+        let x = kp(k);
+        next_stop[k] = if matches!(x, OLetter | Upper | Lower) || para_sep(x) || sa_term(x) {
+            k
+        } else {
+            next_stop[k + 1]
+        };
+    }
 
     let mut bounds = Vec::new();
     let mut k = 0;
@@ -309,33 +325,26 @@ pub fn sentence_boundaries(s: &str) -> Vec<usize> {
             continue;
         }
         // SB8: ATerm Close* Sp* × ( ¬(OLetter | Upper | Lower | ParaSep | SATerm) )* Lower
-        if let Some((ATerm, _, false)) = term_before(ka, false, true) {
-            let mut j = kb;
-            while j < keep.len()
-                && !matches!(kp(j), OLetter | Upper | Lower)
-                && !para_sep(kp(j))
-                && !sa_term(kp(j))
-            {
-                j += 1;
-            }
-            if j < keep.len() && kp(j) == Lower {
+        if close_sp[ka] == Some(ATerm) {
+            let j = next_stop[kb];
+            if j < n && kp(j) == Lower {
                 continue;
             }
         }
         // SB8a: SATerm Close* Sp* × (SContinue | SATerm)
-        if term_before(ka, false, true).is_some() && (b == SContinue || sa_term(b)) {
+        if close_sp[ka].is_some() && (b == SContinue || sa_term(b)) {
             continue;
         }
         // SB9: SATerm Close* × (Close | Sp | ParaSep)
-        if term_before(ka, false, false).is_some() && (matches!(b, Close | Sp) || para_sep(b)) {
+        if close[ka].is_some() && (matches!(b, Close | Sp) || para_sep(b)) {
             continue;
         }
         // SB10: SATerm Close* Sp* × (Sp | ParaSep)
-        if term_before(ka, false, true).is_some() && (b == Sp || para_sep(b)) {
+        if close_sp[ka].is_some() && (b == Sp || para_sep(b)) {
             continue;
         }
         // SB11: SATerm Close* Sp* ParaSep? ÷
-        if term_before(ka, true, true).is_some() {
+        if close_sp_para[ka].is_some() {
             bounds.push(cs[i].0);
             continue;
         }
