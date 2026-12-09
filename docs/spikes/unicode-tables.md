@@ -97,6 +97,7 @@ Already measured on the full 64 MiB mixed corpus (development machine, determini
 
 - GitHub's runners are shared VMs; the 10 processes of an architecture may run on different CPU models. Each process records its model; differences widen the confidence intervals. The comparisons between designs come from inside each process (interleaved), so they are less affected than the absolute times.
 - The development machine runs Linux under WSL2: pinning fixes a virtual CPU, not which physical core (P or E) Windows runs it on. Only the deterministic hit rate above comes from it.
+- Conjecture B tests the hardware gather only where `crossdb_prims::simd::gather` uses it: 4- and 8-byte elements on AVX2 and AVX-512 (`crossdb/crates/crossdb-prims/src/simd/gather.rs:1-3`). Its stage-1 index gathers and its 32-bit DUCET table use `vpgatherdd`; its eight 8- and 16-bit data tables, and every gather on Arm (NEON has no gather instruction in prims), load one value at a time. A wider data element (32-bit for every property) would put every load through the instruction at four times the data size; that variant was not built.
 - Our CodePointTrie prototype is larger than ICU's (32-bit index, no index-block overlap); a production version would close that.
 
 ## Recommendation
