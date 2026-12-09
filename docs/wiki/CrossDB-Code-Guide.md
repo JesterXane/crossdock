@@ -733,7 +733,7 @@ Do not. A format ID (`crc32c/1`, `fastlanes-pack/1`, …) never changes; a chang
 
 #### D. Compare with a rival
 
-Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12).
+Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12). Since JAM-999 the harness times each group as one suite on DB 9's runner (`harness::runner::run`): `run` in `benchmarks/crossdb-rivals/src/main.rs` turns the group's cases into benchmarks with `Case::into_benchmark`, keeps each case's group, tier and size in a list beside the suite, and pairs them with the results in order; `Sample::line` prints DB 4's `bench:` line plus `steady=` and `warmup_ms=`. The rounds stay DB 4's (11 of about 4 ms; 5 of 1 ms with `--quick`), set in `main`'s `runner::Config`.
 
 ### 5. Explain it
 
