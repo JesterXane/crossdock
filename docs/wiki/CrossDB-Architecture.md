@@ -290,7 +290,9 @@ Rule 19 applies to all of it (Unicode). Met: the official conformance files, in 
 ## CI
 
 ```
-ci.yml
+ci.yml  (every PR into main and every push to main, once per push; the three jobs below start together)
+  .NET: secret scan -> restore, build, test, coverage
+  ARCH  (uses arch.yml): gates, build, clippy, fmt, tests, fitness functions on Linux and Windows
   CrossDB  (uses crossdb.yml, a reusable workflow)
     CrossDB (ubuntu-latest)     ┐  each: fetch crossdb/data LFS files (cached) -> install pinned toolchain
     CrossDB (ubuntu-24.04-arm)  │        -> policy gates (rustc only) -> format gate -> build --locked
@@ -300,8 +302,8 @@ ci.yml
                                             (10^8 inputs) -> primitives demo -> demo against the share
                                             -> deterministic traces of the golden workloads (uploaded)
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
-  Build and test  (needs: CrossDB; the single required check)
-    secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
+  Build and test  (needs: .NET, CrossDB, ARCH; the single required check)
+    ".NET result", "CrossDB result", "ARCH result": fails unless each succeeded
 crossdb-nightly.yml  (03:17 UTC daily and on demand; never on a push, JAM-1001)
   Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
   report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB nightly")
@@ -319,7 +321,7 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
 - **Gates before cargo.** CI compiles `crossdb-policy` with `rustc` alone and runs it before any cargo command. A cargo-built checker would come too late: cargo resolves, and would try to download, an external crate before building anything.
 - **Warnings are errors:** `RUSTFLAGS=-D warnings`, `cargo clippy -- -D warnings`, and `cargo fmt --all --check`.
-- **One required check.** "Build and test" `needs:` the CrossDB job, so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and its last step fails it if CrossDB's result is not `success`.
+- **One required check.** "Build and test" `needs:` the .NET, CrossDB and ARCH jobs, which run in parallel (JAM-1001), so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and fails if any of the three results is not `success`.
 - **Test results and durations (rule 8).** `crossdb-testreport` runs `cargo test --workspace --locked`, streams the output, and writes a table per test binary (passed, failed, ignored, time) and the failed test names to the run summary. The full log is uploaded as the `crossdb-test-log-<os>` artifact. Stable Rust's test runner prints text only: its JSON output and `--report-time` need `-Z unstable-options` ([libtest](https://doc.rust-lang.org/rustc/tests/index.html)), so the tool reads the text.
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
