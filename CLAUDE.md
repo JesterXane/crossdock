@@ -32,12 +32,12 @@ dotnet run --project tools/Crossdock.TermRecord -- record --out <path> --title "
 git lfs install                                                # once per machine, to fetch docs/proof/media/
 ```
 
-The CrossDB and ARCH cargo commands, including `arch-fitness` (rule 1), are in `.claude/rules/crossdb.md`. The wiki Setup-and-Run page has the rest: benchmark subcommands, demos, migrations and TermRecord's `render`.
+The CrossDB, ARCH and ORM cargo commands, including `arch-fitness` (rule 1), are in `.claude/rules/crossdb.md`. The wiki Setup-and-Run page has the rest: benchmark subcommands, demos, migrations and TermRecord's `render`.
 
 ## Stack
 
 - C# and .NET 10: one deployable app (`Crossdock.App`, ASP.NET Core) with separate modules.
-- EF Core on SQLite.
+- Data access: our own ORM (epic JAM-956), with a Rust core in `orm/` and a C# wrapper, on CrossDB only. It replaces EF Core on SQLite, which runs the app until ORM 12 (JAM-969) ports PIM and Messaging; SQLite then stays only as a test-only oracle.
 - Hosting: provider-neutral Linux machines, rented or owned, with no cloud provider's services. Planned: JAM-40 deploys with a minimal deployer of our own (SSH, a systemd service and our own reverse proxy with TLS); JAM-726 and JAM-727 replace it with our own orchestrator and process runner.
 - CrossDB (in progress): Crossdock's own multi-model database engine, in Rust with the standard library only, in `crossdb/`. It runs embedded in the app or as its own server. Planned: it replaces SQLite and the storage engines of Messaging, OBS and PLN.
 - Planned: a TypeScript canvas front end. Its toolchain is chosen, and added to rule 12, when it is built.
@@ -51,6 +51,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim,Messaging}`: one class library per module. `Crossdock.Pim` is the product information management module. `Crossdock.Messaging` is the message broker: its segmented log storage engine (files on disk) and its topic metadata tables.
 - `src/Crossdock.Contracts`: shared commands, events, DTOs and the `Result<T, TError>` type.
 - `src/Crossdock.Infrastructure`: cross-cutting technical code shared by modules.
+- `src/Crossdock.Orm` (planned, ORM 9): the ORM's C# wrapper. It calls the Rust core through the ORM's C ABI.
 - `src/Crossdock.Eventing`: the transactional outbox and inbox that carry events between modules, and the wire codec's attribute reader (`WireMessages`).
 - `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. The normalization, query-plan, no-database-code and change-log tests scan every module's DbContext.
 - `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests` and `tests/Crossdock.Messaging.Tests`.
@@ -67,6 +68,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `crossdb/`: the CrossDB engine, a Cargo workspace. Its layout is in `.claude/rules/crossdb.md`.
 - `arch/`: the ARCH Cargo workspace (Rust, standard library only, the same pinned toolchain as `crossdb/`). Its layout and commands are in `.claude/rules/crossdb.md`. `arch/tools/arch-fitness` checks rule 1 and the service catalog, and generates the wiki Context Map and Services pages. CI: `arch.yml` (Linux and Windows), which **Build and test** needs, and `arch-nightly.yml` (long fuzz runs).
 - `service.cxd` files: every project under `src/` has a service descriptor next to it (wiki ARCH-Service-Descriptor-Format): its name, kind, owner and the libraries it uses; a service also declares its context, tier, stores, the contracts it publishes and consumes, and SLOs. `arch-fitness` checks them against the project files.
+- `orm/`: the ORM Cargo workspace (Rust, standard library only, the same pinned toolchain as `crossdb/`), since ORM 1 (JAM-958). It depends on CrossDB crates by path. `orm/testing/orm-gates` proves its gates refuse a crate dependency and an unjustified `unsafe` block. CI: `orm.yml` (x86_64 and aarch64 Linux, Windows), which **Build and test** needs.
 - `msg/` (planned): the Rust MSG broker, its own Cargo workspace on the same pinned toolchain, with its own CI job reusing `crossdb-policy`'s gates. MSG depends on CrossDB crates by path. Until the rewrite (JAM-910) lands, the C# broker stays in `src/Modules/Crossdock.Messaging`.
 - `.claude/`: the skills and path-scoped rules in the table at the top.
 
@@ -90,11 +92,11 @@ Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** th
      - documents are served through duality views over normalized tables. A raw document column is allowed only for a payload kept verbatim as received (for example an inbound EDI file), with a written reason, like a nullable column;
      - columnar, time-series, log-structured and file-based storage are physical layouts of normalized tables, not exemptions. Only CrossDB FS files and external tables follow the broker-log exemption;
      - engine-maintained hierarchy paths are indexes, not stored facts.
-   - How it's checked: an automated EF model test (keys, 1NF structure, declared functional dependencies, nullables, indexes); a query-plan test; functional-dependency notes in the ticket's proof; the wiki Data-Model page.
+   - How it's checked: an automated model test on the ORM schema (keys, 1NF structure, declared functional dependencies, nullables, indexes); a query-plan test; functional-dependency notes in the ticket's proof; the wiki Data-Model page.
 6. **No database code, under any circumstances.** [CI: `NoDatabaseCodeTests`] That means no stored procedures, triggers, views, user-defined functions or any other user code stored in or executed by the database. The database holds tables, keys, constraints, indexes and **declarative engine policies** only. Business logic lives in C#. CrossDB's own engine code (in `crossdb/`) is not database code.
-   - Declarative engine policies are a closed list, each generated from the C# model and reviewed in migrations: partitioning; retention and downsampling; row-level security predicates in the restricted predicate language; masking; duality mappings; property-graph mappings; incremental projections in restricted declarative CrossQL; change-data-capture publications.
+   - Declarative engine policies are a closed list, each generated from the ORM schema and reviewed in migrations: partitioning; retention and downsampling; row-level security predicates in the restricted predicate language; masking; duality mappings; property-graph mappings; incremental projections in restricted declarative CrossQL; change-data-capture publications.
 7. **Change tracking is always on.** [CI: `ChangeLogRuleTests`] Every insert, update and delete in every module is written to normalized change-log tables. Each entry records the table, the row key, the column, the old and new values, who made the change, when, and a correlation ID.
-   - On SQLite and other providers an EF Core `SaveChanges` interceptor writes them, in application code because triggers are banned (rule 6). On CrossDB the engine writes them natively (`.claude/rules/crossdb.md`). A parity test proves both produce identical rows.
+   - CrossDB's engine writes them natively when the ORM commits a unit of work (`.claude/rules/crossdb.md`); triggers stay banned (rule 6). A parity test proves the rows match those the application-level change log wrote before the ORM.
    - Branch writes are change-logged per branch, and personal-data columns as ciphertext under crypto-shredding. Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on.
    - The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
 8. and 9. Reserved: approved and added by the tickets that build them. Rule 8 (every module is observable) comes with JAM-583 (OBS 3). Rule 9 comes with JAM-669 to JAM-673 (ARCH 2–6).
@@ -135,7 +137,7 @@ Everything written for a ticket is accurate by the standards of the IT field, wi
 ## Definition of done
 
 - `dotnet build` passes with no warnings, and `dotnet test` passes.
-- When `crossdb/` or `arch/` changes, the cargo commands in `.claude/rules/crossdb.md` pass. CI runs them on every push anyway.
+- When `crossdb/`, `arch/` or `orm/` changes, the cargo commands in `.claude/rules/crossdb.md` pass. CI runs them on every push anyway.
 - When a project under `src/` is added or its references change, its `service.cxd` is updated, `arch-fitness check` passes, and the regenerated Context Map and Services pages are committed (`arch-fitness pages`).
 - The required CI check **Build and test** is green on the PR. CI runs on Linux, so code and tests must work there and not only on Windows.
 - The Linear issue's "Done when" is met.

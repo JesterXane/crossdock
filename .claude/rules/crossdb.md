@@ -3,8 +3,10 @@ paths:
   - "crossdb/**"
   - "msg/**"
   - "arch/**"
+  - "orm/**"
   - ".github/workflows/crossdb*.yml"
   - ".github/workflows/arch*.yml"
+  - ".github/workflows/orm*.yml"
   - "docs/wiki/CrossDB-*.md"
   - "docs/wiki/*-Format.md"
   - "**/*.tla"
@@ -68,9 +70,26 @@ cargo run -p arch-fitness -- check --root ..
 cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewrites the two wiki pages
 ```
 
+## orm/
+
+`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list starts empty, so only the built-in `test`, `tool` and `demo` layers exist; each ORM ticket adds the layer of the crate it creates. Its format registry, `orm/formats.txt`, is empty until ORM 2 registers the schema language.
+
+- `testing/orm-gates` (test): proves the gates on `orm/`. The real workspace passes; throwaway workspaces on `orm/`'s own root `Cargo.toml` with a crates.io dependency (rule 12) or an `unsafe` block without `// SAFETY:` (rule 15) are refused.
+
+Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
+
+```
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root ../orm
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
+```
+
 ## Rules
 
-Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`msg/`) and the ARCH services (`arch/`) (JAM-940, 2026-12-08). Where they say "CrossDB", read the Rust component the change touches.
+Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`msg/`), the ARCH services (`arch/`) and the ORM's core (`orm/`, since JAM-958) (JAM-940, 2026-12-08). Where they say "CrossDB", read the Rust component the change touches.
 
 13. **CrossDB correctness gates.** [process] No CrossDB feature that stores, replicates or recovers data ships unless it passes:
     - deterministic simulation within the seed budget;
