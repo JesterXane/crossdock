@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-bench-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bench",
+ "crossdb-bench-format",
+]
+
+[[package]]
 name = "crossdb-bench-format"
 version = "0.1.0"
 
