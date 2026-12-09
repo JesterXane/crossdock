@@ -23,6 +23,7 @@ pub mod gate;
 pub mod harness;
 pub mod mvcc;
 pub mod mvcc_limits;
+pub mod mvcc_rivals;
 pub mod prims;
 pub mod randread;
 pub mod session;

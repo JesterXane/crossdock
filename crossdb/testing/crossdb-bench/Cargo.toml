@@ -14,5 +14,6 @@ layer = "test"
 crossdb-bench-format = { path = "../crossdb-bench-format" }
 crossdb-mvcc-spike = { path = "../crossdb-mvcc-spike" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-rival-clients = { path = "../crossdb-rival-clients" }
 crossdb-rt = { path = "../../crates/crossdb-rt" }
 crossdb-sys = { path = "../../crates/crossdb-sys" }

@@ -47,6 +47,14 @@ pub enum Design {
     Arrays,
     /// The single-version ceiling (a limit, not snapshot isolation).
     Single,
+    /// Rival: PostgreSQL, an UNLOGGED table, REPEATABLE READ ([`crate::mvcc_rivals`]).
+    Postgres,
+    /// Rival: SQL Server, a disk-based table, SNAPSHOT isolation, delayed durability forced.
+    SqlServerDisk,
+    /// Rival: SQL Server In-Memory OLTP, a SCHEMA_ONLY memory-optimized table and natively compiled procedures.
+    SqlServerInMemory,
+    /// Rival: DuckDB in-process, an in-memory database.
+    DuckDb,
 }
 
 impl Design {
@@ -58,6 +66,18 @@ impl Design {
         Design::Arrays,
     ];
 
+    /// The rival products (user decisions 2026-12-09, Q4 to Q9): context only, no "faster than" claim.
+    pub const RIVALS: [Design; 4] = [
+        Design::Postgres,
+        Design::SqlServerDisk,
+        Design::SqlServerInMemory,
+        Design::DuckDb,
+    ];
+
+    pub fn is_rival(self) -> bool {
+        Design::RIVALS.contains(&self)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Design::Proven => "hyper-steam",
@@ -66,6 +86,10 @@ impl Design {
             Design::InRow => "in-row-slot",
             Design::Arrays => "version-arrays",
             Design::Single => "single-version ceiling",
+            Design::Postgres => "postgresql",
+            Design::SqlServerDisk => "sqlserver-disk",
+            Design::SqlServerInMemory => "sqlserver-inmemory",
+            Design::DuckDb => "duckdb",
         }
     }
 }
@@ -144,6 +168,104 @@ pub fn performance_cores() -> io::Result<Vec<usize>> {
         .collect()
 }
 
+/// What [`Cell`]'s driver runs: a version store of the spike, or a rival product ([`crate::mvcc_rivals`]).
+pub trait Driven: Send + Sync {
+    type Txn: Send;
+
+    fn schema(&self) -> &Schema;
+
+    /// Starts a transaction on `worker` (writers `0..writers`; the long reader, when there is one, is `writers`).
+    fn begin(&self, worker: usize) -> io::Result<Self::Txn>;
+
+    /// Reads every field of `row` into `out`.
+    fn read(&self, txn: &mut Self::Txn, row: u64, out: &mut [u8]) -> Result<(), OpError>;
+
+    /// Overwrites one field of `row`.
+    fn update(
+        &self,
+        txn: &mut Self::Txn,
+        row: u64,
+        field: usize,
+        value: &[u8],
+    ) -> Result<(), OpError>;
+
+    fn commit(&self, txn: Self::Txn) -> io::Result<()>;
+
+    fn abort(&self, txn: Self::Txn) -> io::Result<()>;
+
+    /// Version memory (versions plus copy-on-pin side maps) now, or `None` when it is not measured.
+    fn version_bytes(&self) -> Option<u64>;
+}
+
+/// Why an operation failed.
+#[derive(Debug)]
+pub enum OpError {
+    /// A write conflict: the transaction is aborted and run again on the same key.
+    Conflict,
+    /// Anything else ends the run.
+    Fatal(io::Error),
+}
+
+impl OpError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            OpError::Conflict => io::Error::other("unexpected write conflict"),
+            OpError::Fatal(e) => e,
+        }
+    }
+}
+
+/// A spike version store as a [`Driven`].
+pub struct Store<S>(pub S);
+
+impl<S: VersionStore> Driven for Store<S> {
+    type Txn = S::Txn;
+
+    fn schema(&self) -> &Schema {
+        self.0.schema()
+    }
+
+    fn begin(&self, worker: usize) -> io::Result<S::Txn> {
+        Ok(self.0.begin(worker))
+    }
+
+    fn read(&self, txn: &mut S::Txn, row: u64, out: &mut [u8]) -> Result<(), OpError> {
+        self.0.read(txn, row, out).map_err(op_error)
+    }
+
+    fn update(
+        &self,
+        txn: &mut S::Txn,
+        row: u64,
+        field: usize,
+        value: &[u8],
+    ) -> Result<(), OpError> {
+        self.0.update(txn, row, field, value).map_err(op_error)
+    }
+
+    fn commit(&self, txn: S::Txn) -> io::Result<()> {
+        self.0.commit(txn);
+        Ok(())
+    }
+
+    fn abort(&self, txn: S::Txn) -> io::Result<()> {
+        self.0.abort(txn);
+        Ok(())
+    }
+
+    fn version_bytes(&self) -> Option<u64> {
+        let st = self.0.stats();
+        Some(st.version_bytes + st.pinned_bytes)
+    }
+}
+
+fn op_error(e: TxnError) -> OpError {
+    match e {
+        TxnError::WriteConflict => OpError::Conflict,
+        e => OpError::Fatal(io::Error::other(e)),
+    }
+}
+
 /// What one run measured.
 struct RunOut {
     committed: u64,
@@ -151,7 +273,8 @@ struct RunOut {
     steady: bool,
     warmup: Duration,
     reader: Vec<f64>,
-    peak_bytes: u64,
+    /// `None` for the rivals, whose version memory is not measured.
+    peak_bytes: Option<u64>,
     /// When the run passed [`MEMORY_CAP`], from its start.
     capped_at: Option<Duration>,
 }
@@ -169,6 +292,9 @@ impl MacroRun for Cell {
         let warmup = warmup.unwrap_or(self.warmup);
         let duration = duration.unwrap_or(self.duration);
         let runs = if quick { self.runs.min(2) } else { self.runs };
+        if let Err(why) = crate::mvcc_rivals::available(self.design) {
+            return Ok(refused(suite, self, why));
+        }
         let cores = performance_cores()?;
         let threads = self.writers + usize::from(self.long_reader);
         if cores.len() < threads {
@@ -189,7 +315,7 @@ impl MacroRun for Cell {
                     "bench: group=mvcc name=\"{}\" run={r} capped_after_s={:.1} peak_version_bytes={}",
                     self.name(),
                     at.as_secs_f64(),
-                    out.peak_bytes
+                    out.peak_bytes.unwrap_or(0)
                 );
                 return Ok(refused(
                     suite,
@@ -211,7 +337,10 @@ impl MacroRun for Cell {
                 self.name(),
                 out.committed,
                 out.aborts,
-                out.peak_bytes
+                match out.peak_bytes {
+                    Some(b) => b.to_string(),
+                    None => "not-measured".to_string(),
+                }
             );
         }
         let shape = Shape {
@@ -232,6 +361,9 @@ impl MacroRun for Cell {
         tput.warmup = warm;
         if self.design == Design::Single {
             tput.role = Role::Limit;
+        } else if self.design.is_rival() {
+            // Context: a full engine with SQL, not bounded by the version store's ceiling.
+            tput.role = Role::Measure { bounded_by: None };
         } else {
             tput.role = Role::Measure {
                 bounded_by: Some(
@@ -291,7 +423,7 @@ impl Cell {
         };
         match self.design {
             Design::Proven => self.drive(
-                Hyper::proven(schema, workers, config()),
+                Store(Hyper::proven(schema, workers, config())),
                 seed,
                 plant,
                 warmup,
@@ -299,7 +431,7 @@ impl Cell {
                 cores,
             ),
             Design::NoEpo => self.drive(
-                Hyper::no_epo(schema, workers, config()),
+                Store(Hyper::no_epo(schema, workers, config())),
                 seed,
                 plant,
                 warmup,
@@ -307,7 +439,7 @@ impl Cell {
                 cores,
             ),
             Design::CopyOnPin => self.drive(
-                Hyper::copy_on_pin(schema, workers, config()),
+                Store(Hyper::copy_on_pin(schema, workers, config())),
                 seed,
                 plant,
                 warmup,
@@ -315,7 +447,7 @@ impl Cell {
                 cores,
             ),
             Design::InRow => self.drive(
-                InRow::new(schema, workers, config()),
+                Store(InRow::new(schema, workers, config())),
                 seed,
                 plant,
                 warmup,
@@ -323,18 +455,33 @@ impl Cell {
                 cores,
             ),
             Design::Arrays => self.drive(
-                Arrays::new(schema, workers, config()),
+                Store(Arrays::new(schema, workers, config())),
                 seed,
                 plant,
                 warmup,
                 duration,
                 cores,
             ),
-            Design::Single => self.drive(Single::new(schema), seed, plant, warmup, duration, cores),
+            Design::Single => self.drive(
+                Store(Single::new(schema)),
+                seed,
+                plant,
+                warmup,
+                duration,
+                cores,
+            ),
+            Design::Postgres
+            | Design::SqlServerDisk
+            | Design::SqlServerInMemory
+            | Design::DuckDb => {
+                let rival =
+                    crate::mvcc_rivals::Rival::open(self.design, schema, self.writers, cores)?;
+                self.drive(rival, seed, plant, warmup, duration, cores)
+            }
         }
     }
 
-    fn drive<S: VersionStore + 'static>(
+    fn drive<S: Driven + 'static>(
         &self,
         store: S,
         seed: u64,
@@ -385,19 +532,20 @@ impl Cell {
                 handles.push(s.spawn(move || -> io::Result<()> {
                     crossdb_sys::thread::pin_current_thread(cpu)?;
                     let mut buf = vec![0u8; store.schema().row_len()];
-                    let mut t = store.begin(w);
+                    // A failure to open the reader still releases the writers, which then stop on `stop`.
+                    let t = store.begin(w);
                     open.store(true, Ordering::Release);
+                    let mut t = t?;
                     while !stop.load(Ordering::Relaxed) {
                         let at = rec.next();
                         store
                             .read(&mut t, keys.key(), &mut buf)
-                            .map_err(io::Error::other)?;
+                            .map_err(OpError::into_io)?;
                         if let Some(at) = at {
                             rec.done(at);
                         }
                     }
-                    store.commit(t);
-                    Ok(())
+                    store.commit(t)
                 }));
             }
             while !reader_open.load(Ordering::Acquire) {
@@ -424,7 +572,7 @@ impl Cell {
                         let field = rng.below(schema.fields as u64) as usize;
                         rng.fill_bytes(&mut value);
                         loop {
-                            let mut t = store.begin(w);
+                            let mut t = store.begin(w)?;
                             let r = if op == 0 {
                                 store.read(&mut t, key, &mut buf)
                             } else {
@@ -432,14 +580,14 @@ impl Cell {
                             };
                             match r {
                                 Ok(()) => {
-                                    store.commit(t);
+                                    store.commit(t)?;
                                     break;
                                 }
-                                Err(TxnError::WriteConflict) => {
-                                    store.abort(t);
+                                Err(OpError::Conflict) => {
+                                    store.abort(t)?;
                                     aborts.fetch_add(1, Ordering::Relaxed);
                                 }
-                                Err(e) => return Err(io::Error::other(e)),
+                                Err(OpError::Fatal(e)) => return Err(e),
                             }
                         }
                         rec.done(at);
@@ -457,8 +605,9 @@ impl Cell {
                 );
                 s.spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
-                        let st = store.stats();
-                        let bytes = st.version_bytes + st.pinned_bytes;
+                        let Some(bytes) = store.version_bytes() else {
+                            break;
+                        };
                         peak.fetch_max(bytes, Ordering::Relaxed);
                         if bytes > MEMORY_CAP && !capped.swap(true, Ordering::Relaxed) {
                             capped_at.store(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -489,7 +638,7 @@ impl Cell {
             steady: rec.steady(),
             warmup: rec.warmup(),
             reader: reader_rec.sample(),
-            peak_bytes: peak.load(Ordering::Relaxed),
+            peak_bytes: store.version_bytes().map(|_| peak.load(Ordering::Relaxed)),
             capped_at: capped
                 .load(Ordering::Relaxed)
                 .then(|| Duration::from_nanos(capped_at.load(Ordering::Relaxed))),

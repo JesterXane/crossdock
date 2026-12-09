@@ -17,6 +17,7 @@ dependencies = [
  "crossdb-bench-format",
  "crossdb-mvcc-spike",
  "crossdb-prims",
+ "crossdb-rival-clients",
  "crossdb-rt",
  "crossdb-sys",
 ]

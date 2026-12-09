@@ -3,6 +3,9 @@
 //! single-version ceiling. The decision cell (10M records, 5 writers plus the reader) gets 20 runs of 60 s; every
 //! other cell gets 8 runs of 30 s. The decision cell also runs without the long reader (8 runs of 30 s; user
 //! decision 2026-12-09). Each run warms up for at least 5 s, until DB 9's steady-state rule holds.
+//!
+//! The rival products ([`crate::mvcc_rivals`]) run at the decision cell and its no-reader twin in the full matrix, and
+//! at every 1M cell of the nightly (user decision Q5, 2026-12-09).
 
 use std::time::Duration;
 
@@ -15,17 +18,20 @@ pub const WRITERS: [usize; 4] = [1, 2, 4, 5];
 pub const DECISION: (u64, usize) = (10_000_000, 5);
 const WARMUP: Duration = Duration::from_secs(5);
 
-/// Every design of one cell, the ceiling first.
+/// Every design of one cell, the ceiling first, then the rivals when `rivals` is set.
 fn cells(
     records: u64,
     writers: usize,
     long_reader: bool,
     runs: usize,
     duration: Duration,
+    rivals: bool,
 ) -> Vec<Cell> {
+    let rival_designs: &[Design] = if rivals { &Design::RIVALS } else { &[] };
     [Design::Single]
         .into_iter()
         .chain(Design::CANDIDATES)
+        .chain(rival_designs.iter().copied())
         .map(|design| Cell {
             design,
             records,
@@ -51,6 +57,7 @@ pub fn matrix() -> Vec<Cell> {
                 true,
                 runs,
                 Duration::from_secs(secs),
+                decision,
             ));
         }
     }
@@ -60,13 +67,14 @@ pub fn matrix() -> Vec<Cell> {
         false,
         8,
         Duration::from_secs(30),
+        true,
     ));
     out
 }
 
 /// The nightly's share (user decision 2026-12-09, decision 12): 1M records, every writer count the runner's P-cores
-/// allow (cells that need more are refused), every design and the ceiling, 3 runs of 10 s after a 5 s minimum
-/// warm-up. About 30 minutes; the limits and the full matrix run only on demand ([`suite`]).
+/// allow (cells that need more are refused), every design, the ceiling and the four rivals, 3 runs of 10 s after a
+/// 5 s minimum warm-up; the limits and the full matrix run only on demand ([`suite`]).
 pub fn nightly() -> Suite {
     let mut cells = Vec::new();
     for writers in WRITERS {
@@ -76,6 +84,7 @@ pub fn nightly() -> Suite {
             true,
             3,
             Duration::from_secs(10),
+            true,
         ));
     }
     Suite {
@@ -116,14 +125,20 @@ mod tests {
         );
         let picked = crate::suites::select(&["mvcc".to_string()]).unwrap();
         assert_eq!(picked[0].name, "mvcc");
-        assert!(nightly().benchmarks.len() == WRITERS.len() * 6);
+        assert_eq!(nightly().benchmarks.len(), WRITERS.len() * 10);
     }
 
     #[test]
     fn the_matrix_has_every_cell_and_design() {
         let m = matrix();
-        // 12 cells with the reader, plus the decision cell without it; 6 designs each (5 plus the ceiling).
-        assert_eq!(m.len(), 13 * 6);
+        // 12 cells with the reader, plus the decision cell without it; 6 designs each (5 plus the ceiling), and the
+        // 4 rivals at the decision cell and its no-reader twin only.
+        assert_eq!(m.len(), 13 * 6 + 2 * 4);
+        assert!(
+            m.iter()
+                .filter(|c| c.design.is_rival())
+                .all(|c| (c.records, c.writers) == DECISION)
+        );
         let decision: Vec<_> = m
             .iter()
             .filter(|c| (c.records, c.writers) == DECISION && c.long_reader)
