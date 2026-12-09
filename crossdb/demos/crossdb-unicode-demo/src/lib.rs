@@ -241,8 +241,11 @@ pub const REJECTED: [&str; 4] = [
     "Latin1_General_CI_AS_WS_KS",
 ];
 
-/// Scene 3: `(name, Ok(canonical name, description) or Err(reason))`.
-pub fn names() -> Vec<(&'static str, Result<(String, String), String>)> {
+/// A resolved name in scene 3: `Ok((canonical name, description))` or `Err(reason)`.
+pub type Resolved = Result<(String, String), String>;
+
+/// Scene 3: each name and how it resolves.
+pub fn names() -> Vec<(&'static str, Resolved)> {
     NAMES
         .iter()
         .chain(REJECTED.iter())
@@ -257,14 +260,17 @@ pub fn names() -> Vec<(&'static str, Result<(String, String), String>)> {
         .collect()
 }
 
-/// Scene 4: indexes recorded on several collations. Index 2's recorded version is from an older table (its hash
-/// is changed here to stand in for one), and index 5 names a collation that no longer resolves. Returns the
-/// recorded indexes, the versions of `nb` and `no`, and the affected indexes.
-pub fn version_flagging() -> (
+/// Scene 4's result: the recorded indexes, the versions of `nb` and `no`, and the affected indexes.
+pub type Flagging = (
     Vec<IndexCollation>,
     (CollationVersion, CollationVersion),
     Vec<(u64, Change)>,
-) {
+);
+
+/// Scene 4: indexes recorded on several collations. Index 2's recorded version is from an older table (its hash
+/// is changed here to stand in for one), and index 5 names a collation that no longer resolves. Returns the
+/// recorded indexes, the versions of `nb` and `no`, and the affected indexes.
+pub fn version_flagging() -> Flagging {
     let v = |n: &str| {
         Collation::resolve(n)
             .map(|c| c.version())

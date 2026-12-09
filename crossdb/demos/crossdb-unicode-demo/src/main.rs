@@ -10,6 +10,9 @@ use crossdb_unicode_demo::{
     SEGMENT_TEXT, break_test, case_rules, names, segmentation, version_flagging,
 };
 
+/// A UAX 29 boundary function.
+type Boundaries = fn(&str) -> Vec<usize>;
+
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
@@ -84,7 +87,7 @@ fn main() -> ExitCode {
         .join("../../data/unicode")
         .join(UNICODE_VERSION)
         .join("ucd/auxiliary");
-    let tests: [(&str, fn(&str) -> Vec<usize>); 3] = [
+    let tests: [(&str, Boundaries); 3] = [
         ("GraphemeBreakTest.txt", segment::grapheme_boundaries),
         ("WordBreakTest.txt", segment::word_boundaries),
         ("SentenceBreakTest.txt", segment::sentence_boundaries),
