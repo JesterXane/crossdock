@@ -166,15 +166,18 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!(
-                "usage: crossdb-crossql-corpus <command>
-                 
-  check-grammar           check the grammar: LL(1) with its exceptions, and the reserved words                 
-  keywords                compute the NonReservedWord rule                 
-  why-conflict RULE       the token sequences that still predict more than one branch                 
-  why-follow RULE TOKEN   where TOKEN enters RULE's FOLLOW set                 
-  why-reserved WORD...    the conflicts that keep words reserved"
-            );
+            const USAGE: &[&str] = &[
+                "usage: crossdb-crossql-corpus <command>",
+                "",
+                "  check-grammar           check the grammar: LL(1) with its exceptions, and the reserved words",
+                "  keywords                compute the NonReservedWord rule",
+                "  why-conflict RULE       the token sequences that still predict more than one branch",
+                "  why-follow RULE TOKEN   where TOKEN enters RULE's FOLLOW set",
+                "  why-reserved WORD...    the conflicts that keep words reserved",
+            ];
+            for line in USAGE {
+                eprintln!("{line}");
+            }
             ExitCode::from(2)
         }
     }
