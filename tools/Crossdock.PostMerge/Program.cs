@@ -7,6 +7,8 @@ using Crossdock.PostMerge.Linear;
 //   wrap-up      --repo-root <dir>
 //   bench-decisions --results <dir>                 closed bench tickets -> accept records (DB 9 decision 40, step 1)
 //   bench-triage    --results <dir> --new <dir>     open or update bench tickets for the new runs (step 3)
+//   nightly-failure --workflow <name> --run-url <url> --jobs <file> [--ignore-step <name>]
+//                   a scheduled run's failed jobs (from `gh run view --json jobs`) -> its Linear ticket
 // Merge facts come from environment variables set by .github/workflows/post-merge.yml.
 
 if (args.Length == 0)
@@ -75,6 +77,16 @@ try
                     Console.WriteLine($"bench-decisions: {await triage.RecordDecisionsAsync(results, CancellationToken.None)} accept records added");
                 else
                     Console.WriteLine($"bench-triage: {await triage.FileTicketsAsync(results, Path.GetFullPath(options["new"]), CancellationToken.None)} runs added to tickets");
+            }
+            return 0;
+
+        case "nightly-failure":
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) })
+            {
+                var ignored = options.TryGetValue("ignore-step", out var step) ? new[] { step } : [];
+                var failed = NightlyFailure.FailedJobs(File.ReadAllText(options["jobs"]), ignored);
+                await new NightlyFailure(new LinearApi(http, Env("LINEAR_API_KEY")), Console.Out)
+                    .FileAsync(options["workflow"], options["run-url"], failed, CancellationToken.None);
             }
             return 0;
 

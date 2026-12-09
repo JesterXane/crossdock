@@ -17,8 +17,12 @@
 #    charts its results tree, and uploads the recording, the chart and the run files as the artifact
 #    crossdb-bench-demo. It runs on manual runs and on pushes, not on the schedule, and stores nothing.
 #
-# Scheduled and manual runs are full and stored. A push that changes this file or the harness runs the quick
-# settings on its branch, to validate the workflow, and stores nothing. Not a required check.
+# 5. When a scheduled run fails for any other reason than a regression or a failed gate (which have their own
+#    tickets), the report job files it in Linear as "DB nightly failed: CrossDB benchmarks", to be looked at the next
+#    day (Crossdock.PostMerge nightly-failure).
+#
+# Scheduled and manual runs are full and stored. A push that changes this file, the harness, the demo or TermRecord
+# runs only the demo job, which stores nothing. Not a required check.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB benchmarks
@@ -47,6 +51,7 @@ concurrency:
 jobs:
   plan:
     name: Plan the runners
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
@@ -68,6 +73,8 @@ jobs:
   bench:
     name: Bench (${{ matrix.name }})
     needs: plan
+    # Benchmarks run on the schedule and by hand only; a push runs the demo job alone.
+    if: github.event_name != 'push'
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 120
     strategy:
@@ -363,3 +370,30 @@ jobs:
         run: |
           echo "::error::bench-decisions: ${{ steps.decisions.outcome }}, bench-triage: ${{ steps.tickets.outcome }}. The results are stored; fix the cause and re-run this job."
           exit 1
+
+  report-failure:
+    name: File a failed night in Linear
+    needs: [plan, bench, store]
+    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # A bench leg that fails only at its Verdict step had a regression or a failed gate: those have their own tickets.
+      - name: File the failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh run view "${{ github.run_id }}" --repo "${{ github.repository }}" --json jobs > "$RUNNER_TEMP/jobs.json"
+          dotnet run --project tools/Crossdock.PostMerge -c Release -- nightly-failure --workflow "CrossDB benchmarks"             --run-url "$RUN_URL" --jobs "$RUNNER_TEMP/jobs.json" --ignore-step Verdict
