@@ -1,0 +1,641 @@
+//! Process isolation for the process runner (ARCH 59, JAM-727 decisions 8 and 43): starting a process in new
+//! namespaces, waiting for it through a pidfd, and the calls its init stage makes inside them (mounts, `pivot_root`,
+//! host name, user IDs, capabilities, seccomp, signals). Linux only.
+//!
+//! Values come from the kernel UAPI headers: `linux/sched.h` (`CLONE_*`, `struct clone_args`), `linux/mount.h`
+//! (`MS_*`, `MNT_DETACH`), `linux/prctl.h`, `linux/seccomp.h`, `linux/filter.h` (`struct sock_filter`,
+//! `struct sock_fprog`), `asm-generic/siginfo.h` and the system call tables `arch/x86/entry/syscalls/syscall_64.tbl` and
+//! `include/uapi/asm-generic/unistd.h` (aarch64). Numbers from 424 up are the same on every architecture.
+//!
+//! The one delicate call is [`spawn`]: its child is a copy of a possibly multithreaded process, so between `clone3`
+//! and `execve` it makes only async-signal-safe calls (`dup2`, `execve`, `_exit`) on memory prepared before the
+//! clone (`man 7 signal-safety`). Everything else here runs in a single-threaded init stage or in the runner itself.
+
+use crate::linux::{self as sys, SigInfo};
+use std::ffi::{CString, c_char, c_int, c_long, c_ulong};
+use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+// ---- namespaces (`linux/sched.h`) ----
+
+pub const CLONE_NEWNS: u64 = 0x0002_0000;
+pub const CLONE_NEWUTS: u64 = 0x0400_0000;
+pub const CLONE_NEWIPC: u64 = 0x0800_0000;
+pub const CLONE_NEWUSER: u64 = 0x1000_0000;
+pub const CLONE_NEWPID: u64 = 0x2000_0000;
+pub const CLONE_NEWNET: u64 = 0x4000_0000;
+/// The six namespaces of decision 43.
+pub const ALL_NAMESPACES: u64 =
+    CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
+const CLONE_PIDFD: u64 = 0x1000;
+
+// ---- mounts (`linux/mount.h`) ----
+
+pub const MS_RDONLY: u64 = 1;
+pub const MS_NOSUID: u64 = 2;
+pub const MS_NODEV: u64 = 4;
+pub const MS_NOEXEC: u64 = 8;
+pub const MS_REMOUNT: u64 = 32;
+pub const MS_BIND: u64 = 4096;
+pub const MS_REC: u64 = 16384;
+pub const MS_PRIVATE: u64 = 1 << 18;
+pub const MNT_DETACH: c_int = 2;
+
+// ---- signals ----
+
+pub const SIGHUP: c_int = 1;
+pub const SIGINT: c_int = 2;
+pub const SIGQUIT: c_int = 3;
+pub const SIGKILL: c_int = 9;
+pub const SIGPIPE: c_int = 13;
+pub const SIGTERM: c_int = 15;
+pub const SIGCHLD: c_int = 17;
+
+// ---- system call numbers ----
+
+const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
+const SYS_CLONE3: c_long = 435;
+#[cfg(target_arch = "x86_64")]
+const SYS_RT_SIGPROCMASK: c_long = 14;
+#[cfg(target_arch = "x86_64")]
+const SYS_RT_SIGTIMEDWAIT: c_long = 128;
+#[cfg(target_arch = "x86_64")]
+const SYS_SECCOMP: c_long = 317;
+#[cfg(target_arch = "aarch64")]
+const SYS_RT_SIGPROCMASK: c_long = 135;
+#[cfg(target_arch = "aarch64")]
+const SYS_RT_SIGTIMEDWAIT: c_long = 137;
+#[cfg(target_arch = "aarch64")]
+const SYS_SECCOMP: c_long = 277;
+
+const P_PIDFD: c_int = 3;
+const WEXITED: c_int = 4;
+const WNOHANG: c_int = 1;
+const CLD_EXITED: i32 = 1;
+const CLD_KILLED: i32 = 2;
+const CLD_DUMPED: i32 = 3;
+const ECHILD: i32 = 10;
+const EINTR: i32 = 4;
+const PR_CAPBSET_DROP: c_int = 24;
+const PR_SET_NO_NEW_PRIVS: c_int = 38;
+const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
+/// Log every action except allow (`man 2 seccomp`), so a refused call shows in the kernel log (decision 15).
+const SECCOMP_FILTER_FLAG_LOG: c_ulong = 2;
+const F_DUPFD_CLOEXEC: c_int = 1030;
+/// The lowest descriptor number the sources of [`spawn`]'s descriptor moves are copied to, so no source can be
+/// overwritten by an earlier move's target.
+const HIGH_FD: c_int = 100;
+
+/// `struct clone_args` up to `tls` (`CLONE_ARGS_SIZE_VER0`, 64 bytes).
+#[repr(C)]
+struct CloneArgs {
+    flags: u64,
+    pidfd: u64,
+    child_tid: u64,
+    parent_tid: u64,
+    exit_signal: u64,
+    stack: u64,
+    stack_size: u64,
+    tls: u64,
+}
+
+fn check(ret: c_int) -> io::Result<c_int> {
+    if ret == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(ret)
+    }
+}
+
+fn check_long(ret: c_long) -> io::Result<c_long> {
+    if ret == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(ret)
+    }
+}
+
+fn c_str(s: &[u8]) -> io::Result<CString> {
+    CString::new(s)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a string contains a NUL byte"))
+}
+
+fn c_path(p: &Path) -> io::Result<CString> {
+    c_str(p.as_os_str().as_bytes())
+}
+
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitStatus {
+    /// Exited with this code (0 to 255).
+    Exited(i32),
+    /// Killed by this signal.
+    Signaled(i32),
+}
+
+/// A process started by [`spawn`], held by its pidfd so it can be waited for and signalled without pid reuse races.
+#[derive(Debug)]
+pub struct Child {
+    pid: i32,
+    pidfd: OwnedFd,
+}
+
+impl Child {
+    /// The process ID as the caller's pid namespace sees it.
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    /// The pidfd: readable (for `poll`) once the process has exited.
+    pub fn pidfd(&self) -> BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        self.pidfd.as_fd()
+    }
+
+    /// Sends `sig` through the pidfd (`man 2 pidfd_send_signal`).
+    pub fn signal(&self, sig: c_int) -> io::Result<()> {
+        // SAFETY: pidfd_send_signal takes (int pidfd, int sig, siginfo_t *info, unsigned int flags); a null info and
+        // flags 0 send the signal as kill(2) would. The pidfd is open for the life of `self`.
+        let r = unsafe {
+            sys::syscall(
+                SYS_PIDFD_SEND_SIGNAL,
+                self.pidfd.as_raw_fd(),
+                sig,
+                std::ptr::null::<SigInfo>(),
+                0u32,
+            )
+        };
+        check_long(r).map(drop)
+    }
+
+    /// Blocks until the process exits and reaps it (`waitid(P_PIDFD, ...)`).
+    pub fn wait(&self) -> io::Result<WaitStatus> {
+        loop {
+            let mut info = SigInfo([0; 128]);
+            // SAFETY: `info` is a live 128-byte siginfo buffer; the pidfd is open for the life of `self`.
+            let r =
+                unsafe { sys::waitid(P_PIDFD, self.pidfd.as_raw_fd() as u32, &mut info, WEXITED) };
+            if r == -1 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                return Err(e);
+            }
+            let code = i32::from_ne_bytes(info.0[8..12].try_into().unwrap());
+            let status = i32::from_ne_bytes(info.0[24..28].try_into().unwrap());
+            return match code {
+                CLD_EXITED => Ok(WaitStatus::Exited(status)),
+                CLD_KILLED | CLD_DUMPED => Ok(WaitStatus::Signaled(status)),
+                other => Err(io::Error::other(format!(
+                    "waitid: unexpected si_code {other}"
+                ))),
+            };
+        }
+    }
+}
+
+/// Starts `exe` with `argv` and `envp` in the new namespaces `namespaces` (a subset of [`ALL_NAMESPACES`]).
+///
+/// `fds` moves descriptors into the child: each `(source, target)` puts `source` at descriptor number `target`
+/// (0 to 63, all distinct), without close-on-exec. Every other descriptor of the caller should be close-on-exec (Rust's
+/// std opens everything that way), so the child starts with exactly these. The child does nothing between `clone3` and
+/// `execve` but `dup2`, so it is safe in a multithreaded caller; if a move or the exec fails it exits with 126 or 127.
+pub fn spawn(
+    namespaces: u64,
+    exe: &Path,
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    fds: Vec<(OwnedFd, RawFd)>,
+) -> io::Result<Child> {
+    if namespaces & !ALL_NAMESPACES != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unknown namespace flags",
+        ));
+    }
+    let mut targets: Vec<RawFd> = fds.iter().map(|(_, t)| *t).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if targets.len() != fds.len() || targets.iter().any(|t| !(0..64).contains(t)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "descriptor targets must be distinct and 0 to 63",
+        ));
+    }
+    // Copy every source above the target range first, so the moves can't clobber each other.
+    let mut high: Vec<OwnedFd> = Vec::with_capacity(fds.len());
+    for (fd, _) in &fds {
+        // SAFETY: `fd` is open; F_DUPFD_CLOEXEC returns a new descriptor (>= HIGH_FD) that we own from here on.
+        let n = check(unsafe { sys::fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, HIGH_FD) })?;
+        // SAFETY: `n` was just returned by fcntl, so it is open and owned by nobody else.
+        high.push(unsafe { OwnedFd::from_raw_fd(n) });
+    }
+    let moves: Vec<(c_int, c_int)> = high
+        .iter()
+        .zip(&fds)
+        .map(|(h, (_, t))| (h.as_raw_fd(), *t))
+        .collect();
+    let exe = c_path(exe)?;
+    let argv: Vec<CString> = argv.iter().map(|a| c_str(a)).collect::<io::Result<_>>()?;
+    let envp: Vec<CString> = envp.iter().map(|e| c_str(e)).collect::<io::Result<_>>()?;
+    let mut argv_p: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    argv_p.push(std::ptr::null());
+    let mut envp_p: Vec<*const c_char> = envp.iter().map(|e| e.as_ptr()).collect();
+    envp_p.push(std::ptr::null());
+
+    let mut pidfd: c_int = -1;
+    let args = CloneArgs {
+        flags: namespaces | CLONE_PIDFD,
+        pidfd: &mut pidfd as *mut c_int as u64,
+        child_tid: 0,
+        parent_tid: 0,
+        exit_signal: SIGCHLD as u64,
+        stack: 0,
+        stack_size: 0,
+        tls: 0,
+    };
+    // SAFETY: clone3 takes (struct clone_args *, size_t); `args` is a live, fully initialised VER0 struct and its
+    // pidfd field points at a live c_int. With stack 0 the child runs on a copy of this stack, like fork.
+    let r = unsafe {
+        sys::syscall(
+            SYS_CLONE3,
+            &args as *const CloneArgs,
+            std::mem::size_of::<CloneArgs>(),
+        )
+    };
+    if r == 0 {
+        // The child. Only async-signal-safe calls on memory prepared above: no allocation, no locks, no return.
+        for &(from, to) in &moves {
+            // SAFETY: `from` is open (copied above, inherited by the clone); dup2 is async-signal-safe and clears
+            // close-on-exec on `to`.
+            if unsafe { sys::dup2(from, to) } == -1 {
+                // SAFETY: _exit is async-signal-safe and never returns.
+                unsafe { sys::_exit(126) }
+            }
+        }
+        // SAFETY: the three pointers are NUL-terminated strings and NULL-terminated arrays built before the clone and
+        // still mapped in the child's copy of memory.
+        unsafe { sys::execve(exe.as_ptr(), argv_p.as_ptr(), envp_p.as_ptr()) };
+        // SAFETY: execve failed; _exit is async-signal-safe and never returns.
+        unsafe { sys::_exit(127) }
+    }
+    let pid = check_long(r)? as i32;
+    drop(high);
+    drop(fds);
+    // SAFETY: clone3 with CLONE_PIDFD stored a new pidfd that we own from here on.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(pidfd) };
+    Ok(Child { pid, pidfd })
+}
+
+// ---- the init stage: single-threaded, inside the new namespaces ----
+
+/// `mount(2)`.
+pub fn mount(
+    source: Option<&Path>,
+    target: &Path,
+    fstype: Option<&str>,
+    flags: u64,
+    data: Option<&str>,
+) -> io::Result<()> {
+    let source = source.map(c_path).transpose()?;
+    let target = c_path(target)?;
+    let fstype = fstype.map(|f| c_str(f.as_bytes())).transpose()?;
+    let data = data.map(|d| c_str(d.as_bytes())).transpose()?;
+    let p = |c: &Option<CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    // SAFETY: every pointer is null or a NUL-terminated string that outlives the call.
+    check(unsafe {
+        sys::mount(
+            p(&source),
+            target.as_ptr(),
+            p(&fstype),
+            flags as c_ulong,
+            p(&data).cast(),
+        )
+    })
+    .map(drop)
+}
+
+/// `umount2(2)`.
+pub fn unmount(target: &Path, flags: c_int) -> io::Result<()> {
+    let target = c_path(target)?;
+    // SAFETY: `target` is a NUL-terminated string that outlives the call.
+    check(unsafe { sys::umount2(target.as_ptr(), flags) }).map(drop)
+}
+
+/// `pivot_root(2)`.
+pub fn pivot_root(new_root: &Path, put_old: &Path) -> io::Result<()> {
+    let (n, o) = (c_path(new_root)?, c_path(put_old)?);
+    // SAFETY: both are NUL-terminated strings that outlive the call.
+    check(unsafe { sys::pivot_root(n.as_ptr(), o.as_ptr()) }).map(drop)
+}
+
+/// `sethostname(2)`.
+pub fn set_hostname(name: &str) -> io::Result<()> {
+    // SAFETY: `name` is a live buffer of `name.len()` bytes; sethostname does not need a terminator.
+    check(unsafe { sys::sethostname(name.as_ptr().cast(), name.len()) }).map(drop)
+}
+
+/// Clears the supplementary groups, then sets the real, effective and saved group and user IDs. Changing all three
+/// user IDs away from 0 clears the permitted, effective and ambient capabilities (`man 7 capabilities`).
+pub fn set_ids(uid: u32, gid: u32) -> io::Result<()> {
+    // SAFETY: a zero-length list with a null pointer clears the groups; the other two calls take plain integers.
+    unsafe {
+        check(sys::setgroups(0, std::ptr::null()))?;
+        check(sys::setresgid(gid, gid, gid))?;
+        check(sys::setresuid(uid, uid, uid))?;
+    }
+    Ok(())
+}
+
+/// Drops capabilities 0 to `last` (from `/proc/sys/kernel/cap_last_cap`) from the bounding set.
+pub fn drop_bounding_set(last: u32) -> io::Result<()> {
+    for cap in 0..=last {
+        // SAFETY: prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) takes plain integers.
+        check(unsafe { sys::prctl(PR_CAPBSET_DROP, cap as c_ulong, 0, 0, 0) })?;
+    }
+    Ok(())
+}
+
+/// `prctl(PR_SET_NO_NEW_PRIVS, 1)`: exec can never grant privileges again; required before a seccomp filter.
+pub fn set_no_new_privs() -> io::Result<()> {
+    // SAFETY: prctl with plain integer arguments.
+    check(unsafe { sys::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }).map(drop)
+}
+
+/// One classic BPF instruction, `struct sock_filter` (8 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SockFilter {
+    pub code: u16,
+    pub jt: u8,
+    pub jf: u8,
+    pub k: u32,
+}
+
+/// `struct sock_fprog`.
+#[repr(C)]
+struct SockFprog {
+    len: u16,
+    filter: *const SockFilter,
+}
+
+/// Installs a seccomp filter for the calling thread and its future children, with every non-allow action logged.
+/// Needs [`set_no_new_privs`] first (or `CAP_SYS_ADMIN`).
+pub fn install_seccomp(program: &[SockFilter]) -> io::Result<()> {
+    let len = u16::try_from(program.len())
+        .ok()
+        .filter(|&n| (1..=4096).contains(&n))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a filter has 1 to 4096 instructions",
+            )
+        })?;
+    let prog = SockFprog {
+        len,
+        filter: program.as_ptr(),
+    };
+    // SAFETY: seccomp(SECCOMP_SET_MODE_FILTER, flags, struct sock_fprog *); `prog` points at `program`, which
+    // outlives the call (the kernel copies it).
+    let r = unsafe {
+        sys::syscall(
+            SYS_SECCOMP,
+            SECCOMP_SET_MODE_FILTER,
+            SECCOMP_FILTER_FLAG_LOG,
+            &prog as *const SockFprog,
+        )
+    };
+    check_long(r).map(drop)
+}
+
+fn sigset(sigs: &[c_int]) -> u64 {
+    sigs.iter().fold(0u64, |s, &n| s | 1u64 << (n - 1))
+}
+
+/// Blocks `sigs` for the calling thread (`rt_sigprocmask(SIG_BLOCK, ...)` with the kernel's 8-byte set).
+pub fn block_signals(sigs: &[c_int]) -> io::Result<()> {
+    let set = sigset(sigs);
+    // SAFETY: rt_sigprocmask(int how, const kernel_sigset_t *set, kernel_sigset_t *old, size_t size); `set` is a live
+    // u64, old is null, and 8 is the kernel's sigset size on every Linux architecture.
+    check_long(unsafe {
+        sys::syscall(
+            SYS_RT_SIGPROCMASK,
+            0 as c_int,
+            &set as *const u64,
+            std::ptr::null_mut::<u64>(),
+            8usize,
+        )
+    })
+    .map(drop)
+}
+
+/// Unblocks every signal (`SIG_SETMASK` with an empty set).
+pub fn unblock_all_signals() -> io::Result<()> {
+    let set = 0u64;
+    // SAFETY: as in `block_signals`, with how = SIG_SETMASK (2).
+    check_long(unsafe {
+        sys::syscall(
+            SYS_RT_SIGPROCMASK,
+            2 as c_int,
+            &set as *const u64,
+            std::ptr::null_mut::<u64>(),
+            8usize,
+        )
+    })
+    .map(drop)
+}
+
+/// Waits for one of `sigs` (which must be blocked) and returns its number (`rt_sigtimedwait` with no timeout).
+pub fn wait_signal(sigs: &[c_int]) -> io::Result<c_int> {
+    let set = sigset(sigs);
+    loop {
+        let mut info = SigInfo([0; 128]);
+        // SAFETY: rt_sigtimedwait(const kernel_sigset_t *, siginfo_t *, const struct timespec *, size_t); `set` and
+        // `info` are live, a null timeout waits for ever, 8 is the kernel's sigset size.
+        let r = unsafe {
+            sys::syscall(
+                SYS_RT_SIGTIMEDWAIT,
+                &set as *const u64,
+                &mut info as *mut SigInfo,
+                std::ptr::null::<u8>(),
+                8usize,
+            )
+        };
+        if r == -1 && io::Error::last_os_error().raw_os_error() == Some(EINTR) {
+            continue;
+        }
+        return check_long(r).map(|n| n as c_int);
+    }
+}
+
+/// Restores the default action for `sig` (`signal(sig, SIG_DFL)`). Rust's runtime ignores SIGPIPE, and an ignored
+/// signal stays ignored across exec, so the init stage resets it before starting the entry.
+pub fn reset_signal(sig: c_int) -> io::Result<()> {
+    // SAFETY: signal(int, sighandler_t) with SIG_DFL (0) installs no Rust code as a handler.
+    let r = unsafe { sys::signal(sig, 0) };
+    if r == usize::MAX {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Forks the calling process. Returns `Some(child pid)` in the parent and `None` in the child.
+///
+/// # Safety
+///
+/// The calling process must have exactly one thread, so the child's copy of memory has no lock held by a thread that
+/// no longer exists. The init stage calls it before it starts any thread.
+pub unsafe fn fork_single_threaded() -> io::Result<Option<i32>> {
+    // SAFETY: the caller guarantees one thread; fork takes no arguments.
+    let r = check(unsafe { sys::fork() })?;
+    Ok(if r == 0 { None } else { Some(r) })
+}
+
+/// Replaces the process image; returns only on failure.
+pub fn exec(path: &Path, argv: &[&[u8]], envp: &[&[u8]]) -> io::Error {
+    let built = (|| -> io::Result<_> {
+        let path = c_path(path)?;
+        let argv: Vec<CString> = argv.iter().map(|a| c_str(a)).collect::<io::Result<_>>()?;
+        let envp: Vec<CString> = envp.iter().map(|e| c_str(e)).collect::<io::Result<_>>()?;
+        Ok((path, argv, envp))
+    })();
+    let (path, argv, envp) = match built {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let mut a: Vec<*const c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+    a.push(std::ptr::null());
+    let mut e: Vec<*const c_char> = envp.iter().map(|s| s.as_ptr()).collect();
+    e.push(std::ptr::null());
+    // SAFETY: NUL-terminated strings and NULL-terminated arrays that outlive the call.
+    unsafe { sys::execve(path.as_ptr(), a.as_ptr(), e.as_ptr()) };
+    io::Error::last_os_error()
+}
+
+/// Ends the process at once, without running destructors or flushing buffers (`_exit(2)`).
+pub fn exit_now(code: c_int) -> ! {
+    // SAFETY: _exit takes a plain integer and never returns.
+    unsafe { sys::_exit(code) }
+}
+
+/// Reaps one exited child (`waitpid(-1, ...)`). `Ok(None)` when no child has exited yet (with `block` false) or the
+/// caller has no children left.
+pub fn reap(block: bool) -> io::Result<Option<(i32, WaitStatus)>> {
+    loop {
+        let mut status: c_int = 0;
+        // SAFETY: `status` is a live int.
+        let r = unsafe { sys::waitpid(-1, &mut status, if block { 0 } else { WNOHANG }) };
+        if r == -1 {
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(EINTR) => continue,
+                Some(ECHILD) => return Ok(None),
+                _ => return Err(e),
+            }
+        }
+        if r == 0 {
+            return Ok(None);
+        }
+        // The wait status encoding of `man 2 waitpid` (WIFEXITED: low 7 bits zero).
+        let ws = if status & 0x7f == 0 {
+            WaitStatus::Exited((status >> 8) & 0xff)
+        } else {
+            WaitStatus::Signaled(status & 0x7f)
+        };
+        return Ok(Some((r, ws)));
+    }
+}
+
+/// `kill(2)`.
+pub fn kill(pid: i32, sig: c_int) -> io::Result<()> {
+    // SAFETY: kill takes plain integers.
+    check(unsafe { sys::kill(pid, sig) }).map(drop)
+}
+
+/// The caller's process ID in its own pid namespace.
+pub fn getpid() -> i32 {
+    // SAFETY: getpid takes no arguments and cannot fail.
+    unsafe { sys::getpid() }
+}
+
+/// Reads a file such as `/proc/sys/kernel/cap_last_cap` as one decimal number.
+pub fn read_number(path: &Path) -> io::Result<u64> {
+    let s = std::fs::read_to_string(path)?;
+    s.trim().parse().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: not a number", path.display()),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, size_of};
+
+    #[test]
+    fn layouts_match_the_uapi_headers() {
+        assert_eq!(size_of::<CloneArgs>(), 64);
+        assert_eq!(size_of::<SockFilter>(), 8);
+        assert_eq!(size_of::<SockFprog>(), 16);
+        assert_eq!(size_of::<SigInfo>(), 128);
+        assert_eq!(align_of::<SigInfo>(), 8);
+    }
+
+    #[test]
+    fn sigset_bits_are_signal_minus_one() {
+        assert_eq!(sigset(&[SIGHUP]), 1);
+        assert_eq!(sigset(&[SIGTERM, SIGCHLD]), (1 << 14) | (1 << 16));
+    }
+
+    #[test]
+    fn spawn_without_namespaces_runs_and_reports_the_exit() {
+        // No new namespaces needs no privilege, so this runs in every CI job.
+        let (r, w) = std::io::pipe().unwrap();
+        let child = spawn(
+            0,
+            Path::new("/bin/sh"),
+            &[b"sh", b"-c", b"echo out; exit 7"],
+            &[b"PATH=/bin:/usr/bin"],
+            vec![(OwnedFd::from(w), 1)],
+        )
+        .unwrap();
+        let mut out = String::new();
+        use std::io::Read;
+        let mut r = r;
+        r.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "out\n");
+        assert_eq!(child.wait().unwrap(), WaitStatus::Exited(7));
+    }
+
+    #[test]
+    fn a_signal_through_the_pidfd_is_reported() {
+        let child = spawn(0, Path::new("/bin/sleep"), &[b"sleep", b"30"], &[], vec![]).unwrap();
+        child.signal(SIGKILL).unwrap();
+        assert_eq!(child.wait().unwrap(), WaitStatus::Signaled(SIGKILL));
+    }
+
+    #[test]
+    fn a_missing_program_exits_127_and_bad_targets_are_refused() {
+        let child = spawn(0, Path::new("/nonexistent/x"), &[b"x"], &[], vec![]).unwrap();
+        assert_eq!(child.wait().unwrap(), WaitStatus::Exited(127));
+        let (_, w) = std::io::pipe().unwrap();
+        let (_, w2) = std::io::pipe().unwrap();
+        assert!(
+            spawn(
+                0,
+                Path::new("/bin/true"),
+                &[b"true"],
+                &[],
+                vec![(w.into(), 3), (w2.into(), 3)]
+            )
+            .is_err()
+        );
+        assert!(spawn(1, Path::new("/bin/true"), &[b"true"], &[], vec![]).is_err());
+    }
+}

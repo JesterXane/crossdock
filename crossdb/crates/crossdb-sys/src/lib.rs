@@ -21,6 +21,11 @@
 //! - [`net`]: TCP sockets (glibc on Linux, Winsock on Windows).
 //! - [`thread`]: pinning a thread to a CPU.
 //!
+//! Added by ARCH 59 (JAM-727) for the process runner:
+//!
+//! - [`isolation`] (Linux): starting a process in new namespaces through `clone3`, waiting on its pidfd, and the
+//!   mount, user-ID, capability, seccomp and signal calls of its init stage.
+//!
 //! Supported targets: x86_64 and aarch64 Linux with glibc or musl, and x86_64 Windows. Anything else fails to compile.
 //! musl was added by ARCH 59 (JAM-727) for static binaries: its `off_t` is always 64 bits, so where glibc has a
 //! `*64` large-file name, musl's plain name is the same call (`linux.rs` links it with `link_name`).
@@ -60,6 +65,8 @@ pub mod fs;
 pub mod iobuf;
 #[cfg(windows)]
 pub mod iocp;
+#[cfg(target_os = "linux")]
+pub mod isolation;
 mod mapping;
 pub mod net;
 pub mod thread;

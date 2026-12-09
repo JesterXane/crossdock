@@ -148,6 +148,58 @@ unsafe extern "C" {
     pub fn sched_setaffinity(pid: c_int, size: usize, mask: *const u8) -> c_int;
 }
 
+// ---- process isolation (ARCH 59, JAM-727 decision 8; safe wrappers in `isolation.rs`) ----
+
+// SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
+// `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `fcntl`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
+// `waitpid`, `getpid`, `signal`, `syscall`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
+// `size_t` is `usize`, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
+// every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
+// Neither exports `clone3`, `pidfd_send_signal`, `seccomp`, `rt_sigprocmask` or `rt_sigtimedwait` wrappers that
+// match the kernel's interface, so those go through `syscall` with the kernel's argument types.
+unsafe extern "C" {
+    pub fn mount(
+        source: *const c_char,
+        target: *const c_char,
+        fstype: *const c_char,
+        flags: std::ffi::c_ulong,
+        data: *const c_void,
+    ) -> c_int;
+    pub fn umount2(target: *const c_char, flags: c_int) -> c_int;
+    pub fn pivot_root(new_root: *const c_char, put_old: *const c_char) -> c_int;
+    pub fn sethostname(name: *const c_char, len: usize) -> c_int;
+    pub fn setresuid(ruid: c_uint, euid: c_uint, suid: c_uint) -> c_int;
+    pub fn setresgid(rgid: c_uint, egid: c_uint, sgid: c_uint) -> c_int;
+    pub fn setgroups(size: usize, list: *const c_uint) -> c_int;
+    pub fn prctl(
+        option: c_int,
+        arg2: std::ffi::c_ulong,
+        arg3: std::ffi::c_ulong,
+        arg4: std::ffi::c_ulong,
+        arg5: std::ffi::c_ulong,
+    ) -> c_int;
+    pub fn dup2(old: c_int, new: c_int) -> c_int;
+    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    pub fn execve(
+        path: *const c_char,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> c_int;
+    pub fn _exit(status: c_int) -> !;
+    pub fn fork() -> c_int;
+    pub fn kill(pid: c_int, sig: c_int) -> c_int;
+    pub fn waitid(idtype: c_int, id: c_uint, info: *mut SigInfo, options: c_int) -> c_int;
+    pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    pub fn getpid() -> c_int;
+    pub fn signal(sig: c_int, handler: usize) -> usize;
+    pub fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+}
+
+/// Room for `siginfo_t` (128 bytes on every Linux architecture, `asm-generic/siginfo.h` `SI_MAX_SIZE`). On LP64 the
+/// SIGCHLD fields start at byte 16: `si_pid` (16), `si_uid` (20), `si_status` (24); `si_code` is at byte 8.
+#[repr(C, align(8))]
+pub struct SigInfo(pub [u8; 128]);
+
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         io::Error::new(
