@@ -1,0 +1,149 @@
+# ARCH Service Descriptor Format
+
+_Last updated: 2026-12-09, during JAM-668 (ARCH 1). Format 1 was approved by the user on 2026-12-09._
+
+A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
+
+Rule 14 applies: this page is written before the parser, the format is versioned, and golden files (planned: `arch/crates/arch-descriptor/golden/v1/`) must be read the same way by every later version.
+
+The syntax is a small indented-key language of Crossdock's own (option B of the syntax canvas, approved 2026-12-09). It looks like YAML but is **not** YAML: only the forms on this page exist. No anchors, no flow style (`{}` / `[]`), no multi-line strings and no type guessing.
+
+## Example
+
+```
+# Crossdock service descriptor
+format: 1
+kind: service
+name: pim
+context: Product information
+owner: crossdock-core
+tier: 2
+
+libraries:
+  - contracts
+  - infrastructure
+
+stores:
+  - relational: pim
+
+publishes:
+  - event: ItemCreated v1
+  - api: PimHttp v1 http
+
+consumes:
+  - from: partners
+    mode: sync
+    pattern: acl
+    api: PartnerLookup v1
+    reason: Check the supplier when an item is created
+    deadline: 200ms
+    policy: standard
+    fallback: Use the last supplier record read
+  - from: orders
+    mode: async
+    pattern: conformist
+    events: OrderPlaced v1, OrderCancelled v1
+
+slo:
+  availability: 99.9%
+  latency: p99 50ms
+```
+
+The values are illustrative. Today no module consumes another module (each references only the shared libraries), so the real descriptors have no `consumes` block yet.
+
+## Lexical rules
+
+- **Encoding.** UTF-8 with no byte-order mark. Outside quoted text every byte is ASCII. Quoted and unquoted text values may hold any UTF-8 and are kept byte for byte: no normalization, no case folding. Invalid UTF-8 is an error.
+- **Size.** A file is at most 64 KiB. Larger files are rejected before parsing, so memory use is bounded.
+- **Line endings.** LF or CRLF, mixed freely (Windows checkouts). A lone CR is an error.
+- **Lines.** Each line is blank, a comment, or an entry. A comment is `#` after optional indentation. An entry may end with a comment: one or more spaces, then `#`, outside quotes.
+- **Indentation.** Spaces only, two per level. A tab anywhere outside quoted text is an error. A line may be indented at most one level deeper than the line that opens its block, and only after a line that opens a block.
+- **Keys.** `[a-z][a-z0-9-]*`, followed by `:`. A key the format does not allow at that place is an error that lists the allowed keys. A duplicate key in one mapping is an error.
+
+## Entry forms
+
+| Form | Meaning |
+| -- | -- |
+| `key: value` | A field. Exactly one space after the colon. |
+| `key:` | Opens a block. The next entry must be indented one level deeper. An empty block is an error. |
+| `- value` | A list item holding one value. |
+| `- key: value` | A list item holding a mapping. Its other keys follow on the next lines, indented to line up with `key` (the item's indent plus two). |
+
+## Value types
+
+| Type | Grammar | Example |
+| -- | -- | -- |
+| word | `[A-Za-z][A-Za-z0-9_-]*` | `crossdock-core` |
+| text | the rest of the line, trimmed, not starting with `"` and not containing ` #`; or a quoted string `"…"` on one line, whose only escapes are `\"` and `\\` | `Product information` |
+| tier | `1`, `2` or `3` | `2` |
+| version | `v` and a decimal integer from 1 to 65535, no leading zero | `v1` |
+| versioned name | word, one space, version | `ItemCreated v1` |
+| duration | a decimal integer from 1 to 3,600,000, no leading zero, then `ms` or `s` (at most one hour) | `200ms` |
+| percent | 1 to 3 integer digits, an optional `.` and 1 to 4 digits, then `%`; at most 100 | `99.9%` |
+
+Numbers are parsed as integers only (the percent is stored as an integer count of ten-thousandths of a percent), so no floating point is involved.
+
+## Schema, format 1
+
+Every file starts with `format: 1` as its first entry. Any other number is an error: "format N is not supported by this reader".
+
+`kind` decides which keys are allowed:
+
+| Key | `service` | `library` | `host` | Type |
+| -- | -- | -- | -- | -- |
+| `format` | required | required | required | `1` |
+| `kind` | required | required | required | `service`, `library` or `host` |
+| `name` | required | required | required | word, unique across the repo |
+| `context` | required | – | – | text |
+| `owner` | required | required | required | word |
+| `tier` | required | – | – | tier |
+| `libraries` | optional | optional | optional | list of words, each a `library` name |
+| `stores` | optional | – | – | list, below |
+| `publishes` | optional | – | – | list, below |
+| `consumes` | optional | – | – | list, below |
+| `slo` | optional | – | – | block, below |
+| `services` | – | – | required | list of words, each a `service` name |
+
+- **`kind: library`** is a shared project that is not a bounded context: today Contracts, Infrastructure and Eventing. It has no tier and is not a node on the context map.
+- **`kind: host`** is a deployable that wires services together: today `Crossdock.App`. Its `services` list is checked against its project references. It is not a node on the context map and is left out of the cycle check.
+
+**`stores` items.** `- relational: <word>`, `- log: <word>` or `- files: <word>`. The word names the store (for example a database or a topic namespace).
+
+**`publishes` items.** `- event: <versioned name>` or `- api: <versioned name> <protocol>`, where protocol is the word `http` (format 1 knows no other).
+
+**`consumes` items.** A mapping that starts with `- from: <service name>`, then:
+
+| Key | `mode: sync` | `mode: async` | Type |
+| -- | -- | -- | -- |
+| `mode` | required | required | `sync` or `async` |
+| `pattern` | required | required | `acl`, `ohs`, `conformist`, `partnership` or `published-language` |
+| `api` | required | – | versioned name, published by `from` |
+| `events` | – | required | versioned names separated by `, `, each published by `from` |
+| `reason` | required | – | text: why this call is synchronous (rule 10) |
+| `deadline` | required | – | duration |
+| `policy` | required | – | word; the policy catalog is planned in ARCH 13, so format 1 accepts any word |
+| `fallback` | one of the two | – | text: what happens when the call fails |
+| `no-fallback` | one of the two | – | text: why there is none |
+
+**`slo` block.** `availability: <percent>` and `latency: p<P> <duration>`, where P is `50`, `90`, `95`, `99` or `99.9`. Both optional; the block may not be empty.
+
+## Checks after parsing
+
+Parsing checks one file. `arch-fitness` then checks the whole set:
+
+- every `.csproj` under `src/` and every `Cargo.toml` package under `arch/`, `msg/` and `orm/` has exactly one descriptor next to it, and every descriptor has exactly one project next to it;
+- names are unique, and every name a descriptor refers to (`libraries`, `from`, `services`, consumed `api` and `events`) exists with the right kind;
+- declared equals actual: each project's references to other described projects are exactly its `libraries`, plus, for a host, its `services`. A service consuming another service by `sync` or `async` does not add a project reference: under rule 1 modules talk through contracts;
+- rule 1: a service's `libraries` are a subset of `contracts`, `infrastructure` and `eventing`; Eventing uses only Contracts and Infrastructure; Infrastructure uses nothing;
+- no cycles between services through `consumes`;
+- no `sync` consume from a tier-1 service to a tier-3 service.
+
+Each error names the file, line and column, and, for a dependency error, both contexts.
+
+## Errors
+
+The parser stops at the first error in a file and reports `path:line:column: code: message`. Codes are stable across versions, so tests can match them: `encoding`, `too-large`, `line-ending`, `tab`, `indent`, `syntax`, `unknown-key`, `duplicate-key`, `missing-key`, `bad-value`, `format-version`.
+
+## Versioning
+
+The version is the `format` entry. A later format 2 must still read every format-1 golden file to the same model, and reject every format-1 invalid golden file with the same error code.
