@@ -42,7 +42,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`, `crossdb-bench`; `crossdb-probe` (built, DB 2), `crossdb-golden` (built, DB 10) | DB 5, DB 6, DB 8, DB 12, DB 9 |
+| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport` | built (DB 1) |
 | – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo` | built (DB 1 to DB 4, DB 10) |
 
@@ -193,7 +193,7 @@ Per core: queue depth, tasks spawned and completed, polls, poll time, operations
 
 ### The random-read gate
 
-`crossdb/testing/crossdb-bench` measures 4 KiB direct random reads with one pinned core and 32 reads in flight, then runs fio with the same job (`randread`, `direct=1`, `iodepth=32`, `numjobs=1`, a 1 GiB file, 30 s after a 5 s ramp; engine `io_uring` on Linux, `windowsaio` on Windows) on the same runner. CrossDB must reach at least 80% of fio's IOPS. fio is a test-only reference tool (CLAUDE.md rule 12).
+`crossdb/testing/crossdb-bench` measures 4 KiB direct random reads with one pinned core and 32 reads in flight, then runs fio with the same job (`randread`, `direct=1`, `iodepth=32`, `numjobs=1`, a 1 GiB file, 30 s after a 5 s ramp; engine `io_uring` on Linux, `windowsaio` on Windows) on the same runner. CrossDB must reach at least 80% of fio's IOPS. fio is a test-only reference tool (CLAUDE.md rule 12). Since DB 9 the gate runs in the nightly benchmarks, as 9 paired runs judged with a rank-sum test (see [the benchmark harness](#the-benchmark-harness-and-regression-gate-db-9)), not on every push.
 
 ## The primitives (DB 4)
 
@@ -248,6 +248,20 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 The pull request template (`.github/pull_request_template.md`) holds the format-change checklist. The wire protocol's version rules are on [CrossDB Wire Protocol](CrossDB-Wire-Protocol); the protocol itself is planned (DB 51).
 
+## The benchmark harness and regression gate (DB 9)
+
+Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-bench/src/harness/`, and every run is judged against the earlier runs of the same machine. The code is walked through in the [Code Guide](CrossDB-Code-Guide#db-9-the-benchmark-harness-and-regression-gate).
+
+- **Machine class.** A run records the hardware fingerprint (CPU model, cores, threads, memory, disk, OS, architecture, OS build, rustc, microcode) and the machine's state before and after (governor, turbo, power plan, CPU busy fraction). The class is the OS, architecture, cores, threads and memory, then the first 8 hex digits of the XXH64 of the CPU model, cores, threads, memory, disk, OS and architecture, for example `windows-x86_64-16c22t-64g-4fb17ea9` (`harness/machine.rs`, `Fingerprint::class`). Runs are only ever compared within one class. A run is noisy when the CPU was more than 10% busy before or after it, or the governor, turbo or power plan changed: it is stored, but neither judged nor used as a baseline.
+- **Clock.** The harness measures `Instant` and the CPU's counter (read cost, resolution, and for the counter its rate and calibration spread) and times with the faster usable one. The cost of timing nothing is subtracted from every measurement.
+- **Benchmarks.** A throughput benchmark times a calibrated batch of about 1 ms per round and records nanoseconds per operation. A latency benchmark times single operations, and is refused if the operation is shorter than 10 times the clock's read cost or resolution. A macro benchmark (the `Driver` trait) runs a workload of many concurrent clients in a closed or open loop and records per-request latency. Each benchmark warms up until its round times are steady (the last 5 within 2% of their median, at least 200 ms, at most 5 s; a macro benchmark's last five 100 ms windows within 5%); one that hits the cap is marked not steady.
+- **Rounds.** 528 rounds; every round runs every benchmark once, in an order shuffled with a recorded seed, so slow drift spreads over all of them. Medians and p99s come with exact 99% confidence intervals from order statistics.
+- **Result files.** Each run is one text file in the rule 14 format [CrossDB Bench Result Format](CrossDB-Bench-Result-Format) (`bench-result/1`), stored per class on the orphan branch `bench-results`. Decisions on flagged runs go in each class's `accepts.txt` (`bench-accepts/1`). The Rust crate `crossdb-bench-format` and the C# library `tools/Crossdock.BenchFormat` both read them, with the same rejections.
+- **Verdicts.** A benchmark's baseline is the last 7 accepted runs of its class (at least 3, else `no-baseline`). It is a `regression` when its median is more than 5% above the pooled baseline median **and** a one-sided permutation test (9,999 permutations) gives p ≤ 0.01; `watch` when only the first holds; `faster` the other way; `pass` otherwise.
+- **Paired fio gate.** `crossdb-bench run --fio <path>` adds 9 pairs of fio and CrossDB 4 KiB random-read runs, each pair's order drawn from the seed. It fails only when CrossDB's median IOPS is below 80% of fio's **and** an exact one-sided Wilcoxon–Mann–Whitney rank-sum test ([Mann and Whitney 1947](https://doi.org/10.1214/aoms/1177730491)) gives p ≤ 0.01. The result is a `gate` record in the run file.
+- **Planted slowdowns.** `--plant <benchmark>=10%` makes the runner spin inside the timed region for 10% of the operation's warm-up median, so the regression gate can be shown to catch a real slowdown. A planted run never becomes a baseline.
+- **The nightly** (`crossdb-bench.yml`, 04:17 UTC, below) runs every suite on each runner, stores the run files, and fails on a regression or a failed gate. Its last job turns Linear decisions into accept records and opens or updates one ticket per flagged benchmark ("DB perf: regression in <benchmark> on <class>"), with a run-history chart drawn by `tools/Crossdock.TermRecord`. A ticket closed as Done with the label "Accepted regression" accepts the slower numbers; Canceled means not a regression; plain Done means it was fixed in code.
+
 ## CI
 
 ```
@@ -258,13 +272,19 @@ ci.yml
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> SIMD differential tests
                                             (10^8 inputs) -> primitives demo -> demo against the share
-                                            -> install fio -> random-read gate (80% of fio) -> runtime demo
+                                            -> install fio -> runtime demo
                                             -> deterministic traces of the golden workloads (uploaded)
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
   Build and test  (needs: CrossDB; the single required check)
     secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
 crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it or crossdb-policy)
   Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
+crossdb-bench.yml  (04:17 UTC daily and on demand; pushes that change it or the harness run --quick and store nothing)
+  plan:  the runners: Linux x86_64, Linux aarch64, Windows, and the self-hosted runner when
+         the variable CROSSDB_BENCH_SELF_HOSTED is 'true'
+  bench (one per runner): read bench-results -> crossdb-bench run --fio -> run summary -> upload the run file
+         -> timing tests -> fail on a regression or a failed gate
+  store: Linear decisions -> accept records -> commit and push bench-results -> open or update tickets
 ```
 
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
@@ -275,7 +295,8 @@ crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change it o
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
 - **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2, and `crossdb-prims-demo` since DB 4 (it retires raw pointers as a lock-free structure does). It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
-- **The random-read gate (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. `crossdb-bench gate` then runs fio and CrossDB back to back on the same file and writes both figures and the ratio to the run summary; the step fails below 80%.
+- **fio (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. The runtime demo uses it. The random-read gate itself moved to the nightly benchmarks in DB 9, run with the harness's statistics; a failure opens a ticket instead of blocking a pull request.
+- **Nightly benchmarks (DB 9).** `crossdb-bench.yml`, above. Only its `store` job may write to the repository, and only to the `bench-results` branch; the `LINEAR_API_KEY` secret is used there alone. If Linear fails, the results are still pushed and the job fails at its last step.
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
 - **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.
 - **Format gate (DB 10).** After the policy gates, each leg runs the rustc-built `crossdb-policy formats --github crossdb/`. On a pull request it first fetches the base commit (depth 1) and deepens the head by the PR's commit count, then passes `--base <base sha>`, so it compares with the base and reads the branch's commit trailers. Checkout stays at depth 1. On a push it runs the static checks only; the pull request is the merge gate.

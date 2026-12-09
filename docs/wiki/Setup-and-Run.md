@@ -51,6 +51,9 @@ cargo run -p crossdb-gates-demo                                    # the DB 1 de
 cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
+cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
+cargo run --release -p crossdb-bench -- clocks                     # DB 9: what each clock costs to read on this machine
+cargo run --release -p crossdb-bench-demo                          # the DB 9 demo (see below)
 cargo run --release -p crossdb-prims-demo                          # the DB 4 demo (see below)
 cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
 cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
@@ -85,7 +88,7 @@ CI creates the storage on the runner itself: on Linux it installs `nfs-kernel-se
 
 It exits 0 only if every part behaved as expected. It needs the fault-injection feature, which the demo crate turns on itself.
 
-### The runtime demo and the random-read gate
+### The runtime demo and the random-read benchmark
 
 `cargo run --release -p crossdb-runtime-demo [-- --work <dir>] [--fio <path>] [--size 256m] [--ramp 1] [--runtime 5] [--cores 4]` runs four parts, in `runtime-demo/` under the current directory by default:
 
@@ -112,6 +115,34 @@ The policy is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Forma
 - `cargo run --release -p crossdb-format-demo` runs three parts and exits 1 if one does not behave as expected: the registry and corpus with the per-version counters; a deliberately broken `seq-pack/1` decoder, caught with its file, offset and field; and an edit to a committed golden file, rejected by the gate. The edit is made in a temporary `git worktree` in the system temp folder, which is removed afterwards. The demo needs `git` on the `PATH`.
 
 The pull request template (`.github/pull_request_template.md`) has the format-change checklist.
+
+### Benchmarks and the regression gate (DB 9)
+
+How the harness works is on [CrossDB Architecture](CrossDB-Architecture#the-benchmark-harness-and-regression-gate-db-9); the result files are specified on [CrossDB Bench Result Format](CrossDB-Bench-Result-Format). From `crossdb/`:
+
+- `cargo run --release -p crossdb-bench -- run` runs every suite (`harness`, `prims`, `format`, `randread`); `--suite <name>` picks one, and can be repeated. It prints one line per benchmark and the rule 8 `metric=bench.result` lines. The harness flags are `--cpu 0`, `--quick` (31 shorter rounds), `--rounds N`, `--seed N`, `--plant <suite/name>=<percent>` (a planted slowdown, repeatable), `--busy-limit 0.10` and `--threshold 0.05`.
+- `--results <dir>` judges the run against the earlier runs of this machine's class in `<dir>/<class>/` and stores the run file there; it prints a `bench.verdict` line per benchmark and exits 1 on a regression. `--commit <sha> --date <text>` name the run as the nightly does; without them it is `local-<unix seconds>`. A checkout of the `bench-results` branch (`git worktree add <dir> bench-results`) is the nightly's tree.
+- `--fio <path>` adds the paired fio gate to the `randread` suite (9 pairs, about 10.5 minutes); it exits 1 when the gate fails. fio must be installed (see the runtime demo above), and the 1 GiB file goes in the system temp folder, which must support direct I/O.
+- A benchmark run needs a quiet machine: one that is more than 10% busy before or after the run makes it noisy, and a noisy run is stored but not judged.
+- `cargo run --release -p crossdb-bench-demo [-- --results <dir>] [--quick]` runs four parts and exits 1 if the planted slowdown is not flagged: the machine's fingerprint, class and clock costs; the `format` suite run twice, with each benchmark's two medians and how many agree within 2%; two more runs to make a baseline, then a run with 10% planted in `format/check + match [hw, 4KiB]`, judged against it; and the command that charts the result. It takes about 3 minutes; the results tree is in the system temp folder unless `--results` is given.
+
+From the repository root, `tools/Crossdock.TermRecord` draws the charts, as SVG and PNG:
+
+```
+dotnet run --project tools/Crossdock.TermRecord -- chart history --results <tree> --class <class> --bench "<suite/name>" --out <path> [--last 30]
+dotnet run --project tools/Crossdock.TermRecord -- chart bars --run <run file> [--suite <name>] --out <path>
+```
+
+`history` shows one benchmark on one class across its stored runs (the last 30): each run's median with its 99% interval, the pass zone (the newest baseline median plus or minus its threshold), points coloured by verdict, flagged runs ringed and accepted runs marked "A". `bars` shows every benchmark of one run against the median of the hardware limit that bounds it.
+
+The nightly (`.github/workflows/crossdb-bench.yml`) needs the `LINEAR_API_KEY` secret (see [Repository automation](#repository-automation)) for its `store` job, and, to add the self-hosted runner, the repository variable `CROSSDB_BENCH_SELF_HOSTED` set to `true` with a runner labelled `self-hosted`, `linux`, `crossdb-bench`. Its `store` job runs `tools/Crossdock.PostMerge`:
+
+```
+dotnet run --project tools/Crossdock.PostMerge -- bench-decisions --results <tree>             # closed tickets -> accepts.txt
+dotnet run --project tools/Crossdock.PostMerge -- bench-triage --results <tree> --new <dir>    # flagged runs -> Linear tickets
+```
+
+Both need `LINEAR_API_KEY` and `REPO_URL` in the environment. To accept a regression, close its ticket ("DB perf: regression in <benchmark> on <class>", under JAM-725) as Done with the label "Accepted regression"; close it as Canceled if it is not a regression, or as plain Done once fixed in code. The next nightly writes the accept records.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 
@@ -151,6 +182,8 @@ bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|va
 The same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the CrossDB job, runs unless the run is cancelled, and its last step, **CrossDB result**, fails it if CrossDB did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
 
 `.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change it or `crossdb/tools/crossdb-policy`. It is not a required check.
+
+`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). A push that changes it or the harness runs it with `--quick` and stores nothing. It is not a required check.
 
 **Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
 
