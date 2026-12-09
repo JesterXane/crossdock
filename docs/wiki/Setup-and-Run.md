@@ -6,7 +6,7 @@ _Last updated: 2026-12-08, during JAM-737 (DB 10)._
 
 - .NET SDK 10.0.100 or later in the 10.0 band. `global.json` pins it with `rollForward: latestFeature`.
 - For CrossDB (`crossdb/`): [rustup](https://rustup.rs/). `crossdb/rust-toolchain.toml` pins Rust 1.100.1 with clippy and rustfmt, and rustup installs it the first time a cargo command runs in `crossdb/`. On Windows, Rust's MSVC target needs the Visual Studio C++ build tools. For the nightly Miri run, also `rustup toolchain install nightly-2026-12-06 --profile minimal -c miri -c rust-src`.
-- Git, with Git LFS for the proof-of-done media in `docs/proof/media/` (only needed to see those files locally; the build and tests never read them)
+- Git, with Git LFS. The CrossDB tests and `crossdb-ucdgen` read the pinned Unicode and CLDR files in `crossdb/data/`, and the large ones are LFS files: run `git lfs install` once, then `git lfs pull --include="crossdb/data/**"`. The proof-of-done media in `docs/proof/media/` are LFS files too, but the build and tests never read them.
 
 On Windows:
 
@@ -60,11 +60,14 @@ cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group
 cargo run --release -p crossdb-bench -- format [--cpu 0] [--quick] [--summary <file>]        # DB 10 page header check against CRC32C
 cargo test -p crossdb-golden                                        # every registered format version reads its golden files
 cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
+cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
+cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
+cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
 
-Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 45 crates and 144 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, and the tests report 287 passed, 0 failed, 9 ignored on Windows (local run for JAM-737); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 47 crates and 168 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, and the tests report 353 passed, 0 failed, 9 ignored on Windows (local run for JAM-947); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
 
 To run Miri the way the nightly workflow does: `cargo run -p crossdb-policy -- unsafe-crates` lists the crates that use `unsafe` (`crossdb-prims` and `crossdb-sys` since DB 2; DB 3's new `unsafe` code, the io_uring, IOCP and socket bindings and the SPSC ring, is in those two crates); for each, `cargo +nightly-2026-12-06 miri test -p <crate>`. The workflow then runs them a second time with `RUSTFLAGS="-C target-feature=+sse4.2"`, so Miri also interprets the SSE4.2 CRC32C path. Tests that call the OS are skipped under Miri, which cannot call foreign functions.
 
@@ -143,6 +146,15 @@ dotnet run --project tools/Crossdock.PostMerge -- bench-triage --results <tree> 
 ```
 
 Both need `LINEAR_API_KEY` and `REPO_URL` in the environment. To accept a regression, close its ticket ("DB perf: regression in <benchmark> on <class>", under JAM-725) as Done with the label "Accepted regression"; close it as Canceled if it is not a regression, or as plain Done once fixed in code. The next nightly writes the accept records.
+
+### Unicode: data, tables and the demo (DB 24a)
+
+The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-db-24a) and the accepted collation names on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations). From `crossdb/`:
+
+- `cargo run -p crossdb-ucdgen -- generate` reads `data/unicode/18.0.0/` and `data/cldr/49/` and writes `crates/crossdb-unicode/src/generated/`. It stops with an error if a file is missing or does not parse (an LFS pointer left in place of a file does not parse; the read error suggests `git lfs pull`), if the UCD is not final, or if it meets a casing context or tailoring rule it does not understand.
+- `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
+- `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
+- `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 
@@ -634,6 +646,12 @@ The JAM-737 (DB 10) media were made the same way, from PowerShell on Windows, af
 ```
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-737/format-demo --title "Crossdock DB 10: formats are forever (rule 14)" --cols 190 --rows 52 --cwd crossdb --command "cargo run -q --release -p crossdb-format-demo --locked"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-737/format-bench --title "Crossdock DB 10: page header check against the CRC32C limit (run 3, Windows, cpu 0)" --markdown docs/proof/media/JAM-737/format-bench-run3-fused.md
+```
+
+The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-947/unicode-demo --title "Crossdock DB 24a: Unicode 18 case rules, segmentation and collation names" --cols 215 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-unicode-demo --locked"
 ```
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.

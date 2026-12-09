@@ -232,8 +232,22 @@ name = "crossdb-txn"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-ucdgen"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-unicode"
 version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+]
+
+[[package]]
+name = "crossdb-unicode-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-unicode",
+]
 
 [[package]]
 name = "crossdb-wal"

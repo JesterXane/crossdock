@@ -12,11 +12,12 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [Data Model](Data-Model): every database table, its keys and why it is normalized
 - [Messaging Storage Format](Messaging-Storage-Format): how the message broker stores its logs on disk, byte by byte
 - [Messaging Code Guide](Messaging-Code-Guide): how the message broker's code is organized, and a chapter per ticket that teaches it
-- [CrossDB Architecture](CrossDB-Architecture): CrossDB, Crossdock's own database engine in Rust: its workspace, layers, build gates, CI, the platform layer with its durability self-test, and the async runtime (most of the engine is planned)
+- [CrossDB Architecture](CrossDB-Architecture): CrossDB, Crossdock's own database engine in Rust: its workspace, layers, build gates, CI, the platform layer with its durability self-test, the async runtime, and the Unicode layer (most of the engine is planned)
 - [CrossDB Storage Format](CrossDB-Storage-Format): the format policy every CrossDB format follows (versions, prefixes, checksums, write epochs, golden files), the format registry, and the primitives' formats, byte by byte
 - [CrossDB Wire Protocol](CrossDB-Wire-Protocol): the client protocol's byte conventions and version rules (the protocol itself is planned, DB 51)
 - [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format): the test-only probe journal that proves flush-failure recovery, byte by byte
 - [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format): the trace of a deterministic runtime run, binary and text, byte by byte
+- [CrossDB SQL Reference](CrossDB-SQL-Reference): the parts of CrossDB's SQL surface that exist today: collation names (BCP 47 and SQL Server), their settings and versions (the query languages are planned)
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done
