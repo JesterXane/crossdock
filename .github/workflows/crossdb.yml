@@ -197,8 +197,8 @@ jobs:
           "CROSSDB_REQUIRE_NETWORK_TESTS=1" >> $env:GITHUB_ENV
 
       # DB 6 (JAM-733): SQLite's sqllogictest scripts, kept in Git LFS. They come from the Actions cache, keyed on
-      # SHA1SUMS; on a miss, only this folder is fetched from LFS (GitHub Free includes 10 GiB of LFS download a
-      # month). Either way every file is checked against SHA1SUMS.
+      # SHA1SUMS; on a miss, only this folder is fetched from LFS (GitHub Free includes 10 GiB of LFS bandwidth per
+      # billing cycle). Either way every file is checked against SHA1SUMS.
       - name: Restore the sqllogictest scripts
         id: slt-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
