@@ -62,7 +62,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `docs/proof/`: one proof-of-done document per ticket. A ticket's visual demo files go in `docs/proof/media/JAM-N/`, stored in Git LFS (`.gitattributes`).
 - `docs/wiki/`: source of the GitHub wiki pages.
 - `docs/allowed-dependencies.md`: rule 12's allowlist. `docs/spikes/`: rule 18's spike list (`README.md`) and spike reports.
-- `.github/workflows/`: GitHub Actions workflows, pinned to commit SHAs with the version in a comment. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. It calls `crossdb.yml`, and **Build and test** needs it. `post-merge.yml` does the wrap-up.
+- `.github/workflows/`: GitHub Actions workflows, pinned to commit SHAs with the version in a comment. `ci.yml` runs on every PR and every push to `main`: its .NET job scans the full history for secrets (Gitleaks), then builds and tests; it calls `crossdb.yml` and `arch.yml` in parallel; **Build and test** needs all three. It runs no benchmark; those run in the nightly workflows. `post-merge.yml` does the wrap-up.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage, `dotnet-ef` for migrations).
 - `crossdb/`: the CrossDB engine, a Cargo workspace. Its layout is in `.claude/rules/crossdb.md`.

@@ -1,12 +1,14 @@
-# CI: builds and tests every push to any branch, and every PR into main.
-# The "Build and test" job is a required status check on main, so a PR can merge only when it is green and up to date.
+# CI: builds and tests every PR into main, and every push to main (JAM-1001: a PR branch gets one run per push, not a
+# push run and a PR run). It checks the build and the tests only; benchmarks run in the nightly workflows.
+# The .NET, CrossDB and ARCH jobs start together. "Build and test", the required status check on main, waits for all
+# three and fails unless each succeeded, so a PR can merge only when they are green and the branch is up to date.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -35,14 +37,11 @@ jobs:
     name: ORM
     uses: ./.github/workflows/orm.yml
 
-  build-and-test:
-    name: Build and test
+  # The .NET solution: the secret scan, restore, build, tests and coverage. It runs in parallel with CrossDB, ARCH
+  # and ORM (JAM-1001); before, it ran inside "Build and test", after them.
+  dotnet:
+    name: .NET
     runs-on: ubuntu-latest
-    # "Build and test" is the single required check, so it needs the CrossDB, ARCH and ORM jobs. GitHub reports a job
-    # skipped because a needed job failed as a success, which would let a red CrossDB, ARCH or ORM merge; so this job
-    # runs unless the run is cancelled, and its last steps fail it if any of them did not succeed.
-    needs: [crossdb, arch, orm]
-    if: ${{ !cancelled() }}
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -107,6 +106,26 @@ jobs:
             TestResults/
             CoverageReport/
           if-no-files-found: ignore
+
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    # "Build and test" is the single required check, so it needs the .NET, CrossDB, ARCH and ORM jobs. GitHub reports a job
+    # skipped because a needed job failed as a success, which would let a red job merge; so this job runs unless the
+    # run is cancelled, and each step fails it if its job did not succeed.
+    needs: [dotnet, crossdb, arch, orm]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: .NET result
+        if: always()
+        env:
+          DOTNET_RESULT: ${{ needs.dotnet.result }}
+        run: |
+          if [ "$DOTNET_RESULT" != "success" ]; then
+            echo "::error title=.NET::The .NET job finished with '$DOTNET_RESULT'. See the .NET job in this run."
+            exit 1
+          fi
+          echo ".NET: success."
 
       - name: CrossDB result
         if: always()

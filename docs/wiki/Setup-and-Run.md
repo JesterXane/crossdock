@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1)._
+_Last updated: 2026-12-09, during JAM-996._
 
 ## Prerequisites
 
@@ -194,7 +194,7 @@ bash benchmarks/crossdb-unicode-rivals/runs.sh <out dir> [cpu] [runs]   # the sp
 
 `bash benchmarks/crossdb-unicode-rivals/demo.sh quick` runs the harness with 1 MiB corpora and prints the primary case's rates; `demo.sh summary <x86-64|arm64>` prints the GitHub run's primary case and paired speed-ups from `docs/proof/media/JAM-942/raw-<arch>.txt`. They are the steps of the spike's visual demo.
 
-The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml` runs the 10 processes as 10 parallel jobs on x86-64 (`ubuntu-latest`) and 10 on Arm (`ubuntu-24.04-arm`), each on its own runner VM and each building ICU4C itself, and a summary job writes `summary-x86-64.md` and `summary-arm64.md` into the artifact `unicode-rivals-summary`. It runs on demand and on any push that changes the workflow or the harness. It is not a required check.
+The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml` runs the 10 processes as 10 parallel jobs on x86-64 (`ubuntu-latest`) and 10 on Arm (`ubuntu-24.04-arm`), each on its own runner VM and each building ICU4C itself, and a summary job writes `summary-x86-64.md` and `summary-arm64.md` into the artifact `unicode-rivals-summary`. It runs every night at 05:17 UTC and on demand, never on a push (JAM-1001). It is not a required check.
 
 **Result (run 48354803789 at `ba304e6`, 2026-12-09, timed with DB 4's loop before the move to DB 9's runner; not rerun):** the combined record (one 12-byte record per distinct set of the ten properties) met rule 18 on both architectures, 1.65× (x86-64) and 1.93× (Arm) the proven design, and the user adopted it. See the [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md).
 
@@ -239,7 +239,7 @@ cargo test --workspace --locked
 
 [![CI](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JesterXane/crossdock/actions/workflows/ci.yml)
 
-`.github/workflows/ci.yml` runs on every push to any branch and on every PR into `main`, on Ubuntu:
+`.github/workflows/ci.yml` runs on every PR into `main` and every push to `main`, once per push (JAM-1001). Its **.NET** job, on Ubuntu:
 
 1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check.
 1. Restore, with NuGet packages cached between runs.
@@ -248,15 +248,24 @@ cargo test --workspace --locked
 4. Add a coverage summary (ReportGenerator) to the run summary.
 5. Upload the TRX results and the coverage report as the `test-results` artifact.
 
-The same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the CrossDB job, runs unless the run is cancelled, and its last step, **CrossDB result**, fails it if CrossDB did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
+In parallel, the same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the .NET, CrossDB, ARCH and ORM jobs, runs unless the run is cancelled, and its steps **.NET result**, **CrossDB result**, **ARCH result** and **ORM result** fail it if any of them did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
 
-The workflow also calls `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. **Build and test** needs the ARCH job too, and its **ARCH result** step fails it if ARCH did not succeed. `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC, with a first seed from the date; it is not a required check.
+The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. The workflow also calls `.github/workflows/orm.yml` (the **ORM** job, since ORM 1) on Ubuntu x86_64, Ubuntu aarch64 and Windows: the pinned toolchain the same way, `crossdb-policy check` and `formats` against `orm/`, then build, clippy, `cargo fmt --check` and the tests (see [ORM](#orm)). `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC and on demand, with a first seed from the date; it is not a required check.
 
-`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC, on demand, and on pushes that change the workflow file. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
+`.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC and on demand. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
 
-`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). A push that changes it, the harness, the demo or TermRecord runs only its demo job, which records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact; it stores nothing. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
+`.github/workflows/crossdb-bench.yml` runs the CrossDB benchmarks every night at 04:17 UTC and on demand, stores the run files on the `bench-results` branch and files regression tickets in Linear (see [Benchmarks and the regression gate](#benchmarks-and-the-regression-gate-db-9)). Each leg also runs the DB 3 runtime demo, with its random reads against fio. A manual run also records the visual demo on a fresh runner and uploads it as the `crossdb-bench-demo` artifact. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB benchmarks". It is not a required check.
 
-**Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`.
+`.github/workflows/crossdb-transport-spike.yml` (JAM-996) runs the C ABI transport spike's harness, `benchmarks/Crossdock.CrossDb.Transport.Spike` (JAM-951), on GitHub-hosted runners. Benchmarks are not run on the dev machine, where other agent sessions build at the same time. It runs only by hand: `gh workflow run crossdb-transport-spike.yml --ref <branch>`, with optional inputs `runs`, `ops`, `warmup`, `seed`, `shapes`, `designs` and `runners` (`-f name=value`). Until JAM-951 merges, the harness exists only on JAM-951's branch, so the workflow is run against that branch. Its jobs:
+
+- **plan** builds the matrix: each runner asked for (`linux-x86_64` on `ubuntu-latest`, `linux-aarch64` on `ubuntu-24.04-arm`, `windows-x86_64` on `windows-latest`) × each shape. By default that is 3 × 6 = 18 jobs.
+- **measure**, one job per runner and shape, builds the harness (its MSBuild target builds `crossdb-ffi-spike` with the pinned Rust toolchain), prints `info`, runs the exactly-once `check`, then `run` for its one shape with every design interleaved. It uploads `summary.md`, `runs.csv` and `meta.txt` (the runner's CPU, counter rate, stamp cost and hardware limit) as the artifact `spike-<runner>-<shape>`. Rule 18 compares designs within a shape, so within one VM; shapes are never compared across jobs.
+- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`.
+- **demo** records the harness's short `demo` with TermRecord on `windows-latest` and uploads it as `spike-demo`.
+
+It is not a required check and stores nothing outside its artifacts.
+
+**Build and test** is a required check on `main`. A PR can merge only when it is green and the branch is up to date with `main`. It checks the build and the tests only and runs no benchmark; the nightly workflows above never start on a push (JAM-1001). A manual run of one can start on any branch once the workflow is on `main`: `gh workflow run <file> --ref <branch>`.
 
 ## Secrets
 
