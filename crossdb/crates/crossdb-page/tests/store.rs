@@ -222,3 +222,59 @@ fn the_ring_wraps_and_grows() {
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn files_left_by_a_crash_during_creation_are_ignored() {
+    let dir = scratch("creation");
+    // A crash after `<name>.new` was written but before the rename: the real files do not exist yet.
+    std::fs::write(dir.join("crossdb.dwb.new"), b"torn").unwrap();
+    std::fs::write(dir.join("crossdb.data.16.new"), b"torn").unwrap();
+    let id = PageId::new(16, 0).unwrap();
+    {
+        let (store, recovery) = open(&dir);
+        assert_eq!(recovery, Recovery::default());
+        store
+            .write(&[&row_page(id, 1, b"after the crash")])
+            .unwrap();
+    }
+    let (store, _) = open(&dir);
+    assert_eq!(first_body(&store, id), b"after the crash");
+    assert!(!dir.join("crossdb.dwb.new").exists());
+    assert!(!dir.join("crossdb.data.16.new").exists());
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn concurrent_writers_that_wrap_the_ring_leave_every_page_readable() {
+    let dir = scratch("concurrent");
+    // 4 MiB pages: about 15 batches fit in the 64 MiB ring, and 4 writers write 40, so the ring wraps while other
+    // writers' pages are in flight.
+    let (store, _) = open(&dir);
+    std::thread::scope(|s| {
+        for t in 0..4u64 {
+            let store = &store;
+            s.spawn(move || {
+                for round in 0..10u64 {
+                    let id = PageId::new(22, t).unwrap();
+                    let text = format!("writer {t} round {round}");
+                    store
+                        .write(&[&row_page(id, round + 1, text.as_bytes())])
+                        .unwrap();
+                }
+            });
+        }
+    });
+    drop(store);
+    let (store, recovery) = open(&dir);
+    assert!(recovery.repaired.is_empty());
+    for t in 0..4u64 {
+        let id = PageId::new(22, t).unwrap();
+        assert_eq!(
+            first_body(&store, id),
+            format!("writer {t} round 9").into_bytes()
+        );
+    }
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

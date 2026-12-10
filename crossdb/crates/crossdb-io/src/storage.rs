@@ -265,6 +265,16 @@ impl Storage {
         sync_dir(&dir).map_err(|error| self.flush_failed(&dir, error))
     }
 
+    /// Renames `from` to `to` inside the directory, replacing `to` if it exists, then flushes the directory's entries.
+    /// After it returns, `to` holds `from`'s bytes; a crash before then leaves `to` as it was or with `from`'s bytes,
+    /// never a mix. `from`'s bytes must already be flushed. This is the pattern of PostgreSQL's `durable_rename`
+    /// (`src/backend/storage/file/fd.c`).
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)?;
+        std::fs::rename(self.inner.dir.join(from), self.inner.dir.join(to))?;
+        self.sync_dir()
+    }
+
     /// A flush failed: emit the event, then abort (server) or poison (embedded). Never retried.
     fn flush_failed(&self, path: &Path, error: io::Error) -> io::Error {
         let action = match self.inner.options.mode {

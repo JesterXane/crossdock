@@ -429,7 +429,7 @@ Only after step 2 is the batch no longer needed. A crash during step 1 leaves th
 | 48..4096 | padding | zero |
 | 4096..4096 + ring size | ring | batches |
 
-**Batches.** Every batch starts at a multiple of 4096 within the ring. The next batch starts where the last one ended, unless it does not fit before the ring's end; then it starts at the ring's start. A batch that is larger than the whole ring first grows the ring: the header is rewritten with the larger size and flushed before the batch is written.
+**Batches.** Every batch starts at a multiple of 4096 within the ring. The next batch starts where the last one ended, unless it does not fit before the ring's end; then it starts at the ring's start. A batch that is larger than the whole ring first grows the ring: a new, empty file with the larger ring size replaces `crossdb.dwb` (see [Creating files](#creating-files)) before the batch is written. Nothing in the old ring is lost that recovery needs: one write at a time runs, from its batch to its last flush, so every earlier batch's pages are already flushed in place. For the same reason, a batch that wraps to the ring's start only overwrites batches whose pages are flushed.
 
 | Bytes | Field | Value |
 | -- | -- | -- |
@@ -449,6 +449,10 @@ Only after step 2 is the batch no longer needed. A crash during step 1 leaves th
 3. For each kept image, read the page in place. If the in-place page fails its checks (checksum, page ID, page prefix), write the image in place and flush. Each repair emits `page.torn_repaired`.
 
 An in-place page that passes its checks is never replaced, whether it is the old or the new version: the WAL (DB 16) decides which changes it still needs.
+
+### Creating files
+
+A data file or the doublewrite file is never created in place, so a crash never leaves a file with a torn header. Its header (and, for the doublewrite file, its full length) is written to `<name>.new`, flushed, then renamed over `<name>`, and the directory is flushed: PostgreSQL's `durable_rename` pattern (`src/backend/storage/file/fd.c`). A `<name>.new` left by a crash is ignored and replaced by the next creation. An existing `<name>` whose header fails its checks is corruption, and the directory does not open.
 
 ### Reading a page
 

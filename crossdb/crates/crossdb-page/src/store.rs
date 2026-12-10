@@ -38,7 +38,8 @@ struct Ring {
     next_sequence: u64,
 }
 
-/// The pages of one data directory. Writes are serialized; reads run alongside them.
+/// The pages of one data directory. Writes are serialized, each from its batch to its last flush; reads run alongside
+/// them.
 pub struct PageStore {
     storage: Storage,
     files: Mutex<BTreeMap<u8, DurableFile>>,
@@ -47,7 +48,30 @@ pub struct PageStore {
 
 fn options() -> OpenOptions {
     // Buffered I/O with explicit flushes. Direct I/O is a performance choice, deferred to the final phase (rule 20).
-    OpenOptions::read_write().create(Create::OpenOrCreate)
+    OpenOptions::read_write().create(Create::Existing)
+}
+
+/// Creates (or replaces) `name` holding `header` and `len` bytes in all, so that a crash leaves either no file (or
+/// the old one) or the whole header: the bytes go to `<name>.new`, are flushed, and the file is renamed over `name`.
+fn create(
+    storage: &Storage,
+    name: &str,
+    header: &[u8],
+    len: u64,
+) -> Result<DurableFile, PageError> {
+    let temp = format!("{name}.new");
+    {
+        let file = storage.open_file(&temp, &OpenOptions::read_write().create(Create::Truncate))?;
+        file.write_all_at(header, 0)?;
+        file.set_len(len)?;
+        file.sync_all()?;
+    }
+    storage.rename(&temp, name)?;
+    Ok(storage.open_file(name, &options())?)
+}
+
+fn exists(storage: &Storage, name: &str) -> Result<bool, PageError> {
+    Ok(storage.dir().join(name).try_exists()?)
 }
 
 fn format_err(e: crossdb_prims::format::FormatError) -> PageError {
@@ -57,18 +81,17 @@ fn format_err(e: crossdb_prims::format::FormatError) -> PageError {
 impl PageStore {
     /// Opens the page store of `storage`'s directory: creates or checks `crossdb.dwb`, then runs recovery.
     pub fn open(storage: Storage) -> Result<(PageStore, Recovery), PageError> {
-        let file = storage.open_file(doublewrite::FILE_NAME, &options())?;
-        let size = if file.len()? == 0 {
-            let header = doublewrite::encode_header(doublewrite::DEFAULT_RING);
-            file.write_all_at(&header, 0)?;
-            file.set_len(RING_AT + doublewrite::DEFAULT_RING)?;
-            file.sync_all()?;
-            storage.sync_dir()?;
-            doublewrite::DEFAULT_RING
-        } else {
+        let (file, size) = if exists(&storage, doublewrite::FILE_NAME)? {
+            let file = storage.open_file(doublewrite::FILE_NAME, &options())?;
             let mut header = vec![0u8; RING_AT as usize];
             file.read_exact_at(&mut header, 0)?;
-            doublewrite::decode_header(&header).map_err(format_err)?
+            let size = doublewrite::decode_header(&header).map_err(format_err)?;
+            (file, size)
+        } else {
+            let ring = doublewrite::DEFAULT_RING;
+            let header = doublewrite::encode_header(ring);
+            let file = create(&storage, doublewrite::FILE_NAME, &header, RING_AT + ring)?;
+            (file, ring)
         };
         let store = PageStore {
             storage,
@@ -139,16 +162,16 @@ impl PageStore {
         let mut files = self.files.lock().expect("files lock");
         if let std::collections::btree_map::Entry::Vacant(slot) = files.entry(class) {
             let name = data_file::file_name(class);
-            let file = self.storage.open_file(&name, &options())?;
-            if file.len()? == 0 {
-                file.write_all_at(&data_file::encode_header(class), 0)?;
-                file.sync_all()?;
-                self.storage.sync_dir()?;
-            } else {
+            let file = if exists(&self.storage, &name)? {
+                let file = self.storage.open_file(&name, &options())?;
                 let mut header = vec![0u8; crate::header::FIRST_PAGE_AT as usize];
                 file.read_exact_at(&mut header, 0)?;
                 data_file::decode_header(&header, class).map_err(format_err)?;
-            }
+                file
+            } else {
+                let header = data_file::encode_header(class);
+                create(&self.storage, &name, &header, header.len() as u64)?
+            };
             slot.insert(file);
         }
         f(&files[&class])
@@ -199,18 +222,24 @@ impl PageStore {
             .collect()
     }
 
-    /// Appends one batch holding `pages` to the ring and flushes it (step 1). Returns the page IDs.
-    fn write_batch(&self, pages: &[&[u8]]) -> Result<Vec<PageId>, PageError> {
+    /// Appends one batch holding `pages` to the ring and flushes it (step 1). Returns the page IDs. The caller holds
+    /// the ring's lock until the pages are flushed in place, so no batch is overwritten (by a wrap or a grow) while
+    /// its pages may still be torn.
+    fn write_batch(&self, ring: &mut Ring, pages: &[&[u8]]) -> Result<Vec<PageId>, PageError> {
         let ids = Self::ids(pages)?;
         let len = doublewrite::batch_len(pages);
         let mut batch = vec![0u8; len as usize];
-        let mut ring = self.ring.lock().expect("ring lock");
         if len > ring.size {
-            // A batch larger than the ring grows it first; the header is flushed before the batch is written.
+            // A batch larger than the ring grows it first: a new, empty ring replaces the old one. Every earlier
+            // batch's pages are already flushed in place, so nothing in the old ring is needed any more.
             let size = len.next_multiple_of(BLOCK);
-            ring.file
-                .write_all_at(&doublewrite::encode_header(size), 0)?;
-            ring.file.sync_data()?;
+            let header = doublewrite::encode_header(size);
+            ring.file = create(
+                &self.storage,
+                doublewrite::FILE_NAME,
+                &header,
+                RING_AT + size,
+            )?;
             ring.size = size;
             ring.next_at = 0;
         }
@@ -231,7 +260,8 @@ impl PageStore {
         if pages.is_empty() {
             return Ok(());
         }
-        let ids = self.write_batch(pages)?;
+        let mut ring = self.ring.lock().expect("ring lock");
+        let ids = self.write_batch(&mut ring, pages)?;
         let mut touched = BTreeSet::new();
         for (id, page) in ids.iter().zip(pages) {
             self.write_in_place(*id, page)?;
@@ -245,7 +275,8 @@ impl PageStore {
     /// other pages are not written in place.
     #[cfg(feature = "fault-injection")]
     pub fn write_torn(&self, pages: &[&[u8]], cut: usize) -> Result<(), PageError> {
-        let ids = self.write_batch(pages)?;
+        let mut ring = self.ring.lock().expect("ring lock");
+        let ids = self.write_batch(&mut ring, pages)?;
         let id = ids[0];
         let at = id.offset().ok_or(PageError::BadId { raw: id.raw() })?;
         self.with_file(id.class(), |file| {
