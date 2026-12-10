@@ -78,6 +78,19 @@ pub struct Report {
     pub source_files: usize,
     /// Format versions in `formats.txt` (the format gate).
     pub formats: usize,
+    /// Formats whose fuzz target is `pending:JAM-N` (decision AL): accepted per PR, a finding in the release run.
+    pub pending: Vec<Pending>,
+}
+
+/// A format whose fuzz target is pending, and the ticket that will add it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// `<id>/<version>`.
+    pub format: String,
+    /// `JAM-<digits>`.
+    pub ticket: String,
+    /// 1-based line in `formats.txt`.
+    pub line: usize,
 }
 
 impl Report {
@@ -103,6 +116,26 @@ impl Report {
     /// The findings of one rule.
     pub fn of(&self, rule: Rule) -> Vec<&Finding> {
         self.findings.iter().filter(|f| f.rule == rule).collect()
+    }
+
+    /// A GitHub Actions warning annotation for each pending fuzz target, so the run's summary lists them.
+    pub fn github_pending_annotations(&self, prefix: &str) -> String {
+        self.pending
+            .iter()
+            .map(|p| {
+                format!(
+                    "::warning file={prefix}{},line={},title={}::{}
+",
+                    crate::formats::REGISTRY,
+                    p.line,
+                    escape_property("CrossDB rule 13: fuzz target pending"),
+                    escape_data(&format!(
+                        "{}: fuzz target pending ({}); `crossdb-policy formats --release` fails until it is added",
+                        p.format, p.ticket
+                    ))
+                )
+            })
+            .collect()
     }
 
     /// A GitHub Actions error annotation for each finding

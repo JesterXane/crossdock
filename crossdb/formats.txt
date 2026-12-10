@@ -11,6 +11,10 @@
 #   to the wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer.
 # - fuzz-target: the name of the format's fuzz target in crossdb-fuzz's registry (rule 13; required, no opt-out;
 #   approved by the user 2026-12-08 in DB 6). DB 6 (JAM-733) adds the check that each named target exists.
+#   Or `pending:JAM-<digits>`, naming the Linear machinery ticket that will add the target (decision AL, approved by
+#   the user 2026-12-09). `crossdb-policy formats` accepts a pending target and lists it; `crossdb-policy formats
+#   --release` (nightly, and before the MVP is declared done) fails while any format is pending. Any other text after
+#   `pending:` is a syntax error.
 # Lines starting with '#' and empty lines are ignored.
 
 crc32c 1 crossdb-prims CrossDB-Storage-Format#crc32c1 vectors crates/crossdb-prims/src/crc32c.rs hashes

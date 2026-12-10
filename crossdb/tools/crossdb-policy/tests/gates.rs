@@ -558,6 +558,64 @@ fn the_cli_reports_ok_findings_and_annotations() {
     assert!(out.contains("crossdb-policy: 1 finding(s)"), "{out}");
 }
 
+/// Decision AL (DB 6): `formats` accepts a pending fuzz target and lists it; `formats --release` fails on it.
+#[test]
+fn the_release_flag_fails_on_a_pending_format() {
+    // The format gate reads the wiki beside the workspace, so the scratch holds both: crossdb/ and docs/wiki/.
+    let s = Scratch::empty("policy-release").expect("scratch");
+    s.copy_into(&workspace_root(), "crossdb")
+        .expect("copy the workspace");
+    s.copy_into(&workspace_root().join("../docs/wiki"), "docs/wiki")
+        .expect("copy the wiki");
+    let line = line_of(&s, "crossdb/formats.txt", "crc32c 1 ");
+    s.replace(
+        "crossdb/formats.txt",
+        "crates/crossdb-prims/src/crc32c.rs hashes
+",
+        "crates/crossdb-prims/src/crc32c.rs pending:JAM-976
+",
+    );
+    let ws = s.path("crossdb");
+    let ws = ws.to_str().unwrap();
+
+    let (code, out, _) = run(&["formats", "--root", ws, "--github", "crossdb/"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "PENDING crc32c/1 fuzz target: JAM-976 (formats.txt:{line};"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("::warning file=crossdb/formats.txt,line={line},")),
+        "{out}"
+    );
+    assert!(out.contains("1 fuzz target(s) pending."), "{out}");
+
+    let (code, out, _) = run(&["formats", "--root", ws, "--release"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "FAIL [fuzz] formats.txt:{line}: crc32c/1: fuzz target pending (JAM-976)."
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains("crossdb-policy formats: 1 finding(s), release gate."),
+        "{out}"
+    );
+    assert!(!out.contains("PENDING"), "{out}");
+
+    // The real workspace has no pending target, so its release gate passes.
+    let root = workspace_root();
+    let (code, out, _) = run(&["formats", "--root", root.to_str().unwrap(), "--release"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("release gate: no fuzz target pending."),
+        "{out}"
+    );
+}
+
 #[test]
 fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
     let root = workspace_root();

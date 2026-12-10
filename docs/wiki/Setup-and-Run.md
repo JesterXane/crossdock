@@ -58,6 +58,7 @@ cargo run --release -p crossdb-prims-demo                          # the DB 4 de
 cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
 cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
 cargo run --release -p crossdb-bench -- format [--cpu 0] [--quick] [--summary <file>]        # DB 10 page header check against CRC32C
+cargo run -p crossdb-policy -- formats --release                  # release fuzz gate: fails while a format's target is pending (DB 6)
 cargo run -p crossdb-fuzz -- list                                  # the fuzz targets (DB 6)
 cargo run -p crossdb-fuzz -- run <target> [--seconds N] [--jobs N]  # coverage-guided fuzzing, Linux only (see below)
 cargo run -p crossdb-fuzz -- replay <target>                        # replay its corpus and regressions

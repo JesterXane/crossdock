@@ -11,7 +11,9 @@
 //!
 //! [`check_fuzz_targets`] is rule 13's fuzz gate (DB 6, JAM-733): every format's fuzz target (field 7) has its file
 //! `testing/crossdb-fuzz/src/targets/<module>.rs` (the name with `-` read as `_`), that file declares the target
-//! under that name, and the registry `targets/mod.rs` lists it. There is no opt-out.
+//! under that name, and the registry `targets/mod.rs` lists it. There is no opt-out, but the field may be
+//! `pending:JAM-<digits>`, the Linear machinery ticket that will add the target (decision AL, 2026-12-09): the
+//! per-PR run accepts and lists it ([`Report::pending`]), and the release run ([`run`] with `release`) fails on it.
 //!
 //! [`check_changes`] compares with a base commit through `git`:
 //! - no committed golden file (or `DIGESTS` line) is changed or deleted; a move that keeps the bytes is allowed, and
@@ -46,10 +48,42 @@ pub struct Entry {
     pub golden: String,
     /// Relative to the workspace root, with `/`.
     pub sources: Vec<String>,
-    /// The format's fuzz target in crossdb-fuzz's registry (rule 13). DB 6 checks that it exists.
-    pub fuzz_target: String,
+    /// The format's fuzz target in crossdb-fuzz's registry (rule 13), or the ticket that will add it.
+    pub fuzz_target: FuzzTarget,
     /// 1-based line in `formats.txt`.
     pub line: usize,
+}
+
+/// Field 7 of a `formats.txt` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FuzzTarget {
+    /// A target in crossdb-fuzz's registry; DB 6 checks that it exists.
+    Named(String),
+    /// `pending:JAM-<digits>`: the Linear machinery ticket (`JAM-<digits>`) that will add the target (decision AL).
+    Pending(String),
+}
+
+/// The prefix of a pending fuzz target.
+pub const PENDING: &str = "pending:";
+
+/// Parses field 7: a target name (lowercase letters, digits and '-') or `pending:JAM-<digits>`.
+pub fn parse_fuzz_target(field: &str) -> Result<FuzzTarget, String> {
+    if let Some(ticket) = field.strip_prefix(PENDING) {
+        let digits = ticket.strip_prefix("JAM-").unwrap_or("");
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(FuzzTarget::Pending(ticket.to_string()));
+        }
+        return Err(format!(
+            "pending fuzz target '{field}' must be `pending:JAM-<digits>`, naming the ticket that adds the target"
+        ));
+    }
+    if is_id(field) {
+        Ok(FuzzTarget::Named(field.to_string()))
+    } else {
+        Err(format!(
+            "fuzz target '{field}' must be lowercase letters, digits and '-', or `pending:JAM-<digits>`"
+        ))
+    }
 }
 
 impl Entry {
@@ -115,13 +149,13 @@ pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
             bad("golden directory and sources must be relative paths inside the workspace, with '/'".into());
             continue;
         }
-        if !is_id(f[6]) {
-            bad(format!(
-                "fuzz target '{}' must be lowercase letters, digits and '-'",
-                f[6]
-            ));
-            continue;
-        }
+        let fuzz_target = match parse_fuzz_target(f[6]) {
+            Ok(t) => t,
+            Err(msg) => {
+                bad(msg);
+                continue;
+            }
+        };
         if out.iter().any(|e| e.id == f[0] && e.version == version) {
             bad(format!("{}/{version} is registered twice", f[0]));
             continue;
@@ -134,7 +168,7 @@ pub fn parse(text: &str, report: &mut Report) -> Vec<Entry> {
             wiki_anchor: anchor,
             golden: f[4].trim_end_matches('/').to_string(),
             sources,
-            fuzz_target: f[6].to_string(),
+            fuzz_target,
             line,
         });
     }
@@ -574,17 +608,29 @@ pub fn fuzz_targets_dir(ws: &Workspace) -> String {
 }
 
 /// Rule 13's fuzz gate: every format names a fuzz target that exists and is registered in `dir` (relative to `root`).
+/// A pending target is recorded in [`Report::pending`] instead; [`release_gate`] fails on it.
 pub fn check_fuzz_targets(root: &Path, dir: &str, entries: &[Entry], report: &mut Report) {
     let registry = fs::read_to_string(root.join(dir).join("mod.rs")).unwrap_or_default();
     for e in entries {
-        let module = e.fuzz_target.replace('-', "_");
+        let target = match &e.fuzz_target {
+            FuzzTarget::Named(t) => t,
+            FuzzTarget::Pending(ticket) => {
+                report.pending.push(crate::report::Pending {
+                    format: e.name(),
+                    ticket: ticket.clone(),
+                    line: e.line,
+                });
+                continue;
+            }
+        };
+        let module = target.replace('-', "_");
         let file = format!("{dir}/{module}.rs");
         let mut bad = |msg: String| {
             report.add(
                 Rule::Fuzz,
                 REGISTRY,
                 Some(e.line),
-                format!("{}: fuzz target '{}' {msg}", e.name(), e.fuzz_target),
+                format!("{}: fuzz target '{target}' {msg}", e.name()),
             )
         };
         let Ok(source) = fs::read_to_string(root.join(&file)) else {
@@ -593,10 +639,9 @@ pub fn check_fuzz_targets(root: &Path, dir: &str, entries: &[Entry], report: &mu
             ));
             continue;
         };
-        if !source.contains(&format!("name: \"{}\"", e.fuzz_target)) {
+        if !source.contains(&format!("name: \"{target}\"")) {
             bad(format!(
-                "is not declared in {file} (expected `name: \"{}\"`)",
-                e.fuzz_target
+                "is not declared in {file} (expected `name: \"{target}\"`)"
             ));
         }
         if !registry.contains(&format!("{module}::TARGET")) {
@@ -604,6 +649,23 @@ pub fn check_fuzz_targets(root: &Path, dir: &str, entries: &[Entry], report: &mu
                 "is not listed in {dir}/mod.rs (expected `{module}::TARGET` in `ALL`)"
             ));
         }
+    }
+}
+
+/// The release gate (decision AL): a finding for every format whose fuzz target is still pending. Run before the MVP
+/// is declared done, and nightly.
+pub fn release_gate(report: &mut Report) {
+    let pending = report.pending.clone();
+    for p in pending {
+        report.add(
+            Rule::Fuzz,
+            REGISTRY,
+            Some(p.line),
+            format!(
+                "{}: fuzz target pending ({}). The release needs every format's fuzz target (rule 13).",
+                p.format, p.ticket
+            ),
+        );
     }
 }
 
@@ -860,9 +922,9 @@ pub fn check_changes(
     }
 }
 
-/// Runs the static checks and, with `base`, the change checks. `root` is the workspace root; the repository root is
-/// its parent.
-pub fn run(root: &Path, base: Option<&str>, write_digests: bool) -> Report {
+/// Runs the static checks and, with `base`, the change checks. With `release`, a pending fuzz target is a finding
+/// ([`release_gate`]). `root` is the workspace root; the repository root is its parent.
+pub fn run(root: &Path, base: Option<&str>, write_digests: bool, release: bool) -> Report {
     let mut report = Report::default();
     let Some(ws) = crate::workspace::load(root, &mut report) else {
         return report;
@@ -872,6 +934,9 @@ pub fn run(root: &Path, base: Option<&str>, write_digests: bool) -> Report {
     let wiki = crate::workspace::normalize(&ws.root.join("..").join("docs").join("wiki"));
     let entries = check(&ws, &wiki, write_digests, &mut report);
     report.formats = entries.len();
+    if release {
+        release_gate(&mut report);
+    }
     if let Some(base) = base {
         match Git::locate(&ws.root) {
             Ok((git, prefix)) => {
@@ -901,7 +966,7 @@ mod tests {
         assert!(r.is_clean(), "{:?}", r.findings);
         assert_eq!(e[0].name(), "seq-pack/1");
         assert_eq!(e[0].wiki_anchor.as_deref(), Some("seq-pack1"));
-        assert_eq!(e[0].fuzz_target, "bitpack");
+        assert_eq!(e[0].fuzz_target, FuzzTarget::Named("bitpack".into()));
         assert_eq!(e[0].line, 3);
 
         for bad in [
@@ -1428,5 +1493,84 @@ b
             run_fake(vec![src], "Format-unchanged: crc32c/1 other format\n").len(),
             1
         );
+    }
+
+    #[test]
+    fn a_malformed_pending_marker_is_a_syntax_error() {
+        for good in ["pending:JAM-1", "pending:JAM-733"] {
+            let mut r = Report::default();
+            let e = parse(&format!("a 1 c W g s {good}"), &mut r);
+            assert!(r.is_clean(), "{good}: {:?}", r.findings);
+            assert_eq!(
+                e[0].fuzz_target,
+                FuzzTarget::Pending(good[PENDING.len()..].to_string())
+            );
+        }
+        for bad in [
+            "pending:",
+            "pending:JAM-",
+            "pending:JAM-7a",
+            "pending:jam-7",
+            "pending:LIN-7",
+            "pending:JAM-7,JAM-8",
+            "pending:JAM--7",
+            "Pending:JAM-7",
+            "pending-JAM-7",
+        ] {
+            let mut r = Report::default();
+            assert!(
+                parse(&format!("a 1 c W g s {bad}"), &mut r).is_empty(),
+                "{bad}"
+            );
+            assert_eq!(r.findings.len(), 1, "{bad}");
+            assert_eq!(r.findings[0].rule, Rule::Format, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pending_fuzz_target_passes_per_pr_and_fails_at_release() {
+        let s = crate::scratch::Scratch::empty("formats-fuzz-pending").unwrap();
+        s.write(
+            &format!("{FUZZ_TARGETS}/mod.rs"),
+            "pub const ALL: &[Target] = &[];
+",
+        );
+        let mut r = Report::default();
+        let e = parse(
+            "a 1 c W g s pending:JAM-976
+b 1 c W g s missing",
+            &mut r,
+        );
+        check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e[..1], &mut r);
+        // Per PR: accepted, and listed with its ticket.
+        assert!(r.is_clean(), "{:?}", r.findings);
+        assert_eq!(
+            r.pending,
+            vec![crate::report::Pending {
+                format: "a/1".into(),
+                ticket: "JAM-976".into(),
+                line: 1
+            }]
+        );
+        assert!(
+            r.github_pending_annotations("crossdb/")
+                .starts_with("::warning file=crossdb/formats.txt,line=1,")
+        );
+        // At release: a finding.
+        release_gate(&mut r);
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].rule, Rule::Fuzz);
+        assert!(
+            r.findings[0]
+                .message
+                .contains("a/1: fuzz target pending (JAM-976)")
+        );
+
+        // A pending target never excuses a named one that is missing.
+        let mut r = Report::default();
+        check_fuzz_targets(&s.path(""), FUZZ_TARGETS, &e, &mut r);
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        assert!(r.findings[0].message.contains("has no file"));
+        assert_eq!(r.pending.len(), 1);
     }
 }

@@ -9,7 +9,8 @@
 #
 # Runs every night and on demand, never on a push (JAM-1001: nightly runs don't start in the day). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`). Not a required check.
 # A failed scheduled run files "DB nightly failed: CrossDB fuzz nightly" in Linear (the report-failure job, as in
-# DB 9's nightlies; approved 2026-12-09).
+# DB 9's nightlies; approved 2026-12-09). The release-gate job (decision AL) fails while a format's fuzz target is
+# `pending:JAM-N`, and files nothing.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB fuzz nightly
@@ -133,6 +134,43 @@ jobs:
             ${{ runner.temp }}/fuzz.out
             ${{ runner.temp }}/fuzz.log
           if-no-files-found: warn
+
+  # Decision AL (DB 6, approved 2026-12-09): the release fuzz gate. A format in formats.txt may name its fuzz target
+  # as `pending:JAM-N`; the per-PR format gate accepts it, and this job fails while any format is pending. It is not
+  # in report-failure's needs, so a pending target fails visibly here without filing a Linear ticket every night.
+  release-gate:
+    name: Release fuzz gate (no pending target)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: crossdb-policy formats --release
+        run: |
+          status=0
+          cargo run -q -p crossdb-policy --locked -- formats --release --github crossdb/ > "$RUNNER_TEMP/release.out" || status=$?
+          cat "$RUNNER_TEMP/release.out"
+          {
+            echo "### Release fuzz gate"
+            echo
+            echo '```'
+            grep -v '^::' "$RUNNER_TEMP/release.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   report-failure:
     name: File a failed night in Linear
