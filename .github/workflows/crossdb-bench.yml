@@ -160,7 +160,8 @@ jobs:
           mkdir -p "$dir"
           curl -sSfL -o "$dir/duckdb.tar.gz" "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb-shared-libs-${asset}.tar.gz"
           echo "${sha}  $dir/duckdb.tar.gz" | sha256sum --check --strict
-          tar -xzf "$dir/duckdb.tar.gz" -C "$dir"
+          # Relative paths: Git Bash's GNU tar reads "D:\..." as a remote host ("Cannot connect to D: resolve failed").
+          (cd "$dir" && tar -xzf duckdb.tar.gz)
           path=$(find "$dir" -name "$lib" | head -n 1)
           if [ -z "$path" ]; then echo "$lib is not in the release archive"; exit 1; fi
           if command -v cygpath > /dev/null; then path=$(cygpath -m "$path"); fi
@@ -206,7 +207,9 @@ jobs:
           mkdir -p "$dir"
           curl -sSfL -o "$dir/$PG_ZIP" "https://get.enterprisedb.com/postgresql/$PG_ZIP"
           echo "${PG_ZIP_SHA256}  $dir/$PG_ZIP" | sha256sum --check --strict
-          unzip -q "$dir/$PG_ZIP" -d "$dir"
+          # Windows' own tar (bsdtar, which reads zip files), from inside the folder: Git Bash on Windows does not
+          # reliably ship unzip, and its GNU tar reads "D:\..." as a remote host.
+          (cd "$dir" && "$SYSTEMROOT/System32/tar.exe" -xf "$PG_ZIP")
           echo "PG_BIN=$dir/pgsql/bin" >> "$GITHUB_ENV"
 
       - name: Start PostgreSQL
