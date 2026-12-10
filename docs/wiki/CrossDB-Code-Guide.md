@@ -2021,6 +2021,8 @@ One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs
 3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
 4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
 
+In the engine, DB 13's `PageStore::read` (`crates/crossdb-page/src/store.rs`) runs this flow for a page that fails its checksum or its ID check (a misdirected write): it first repairs the page from the doublewrite file when that holds an image of it, and quarantines it only when it does not.
+
 One traced request:
 
 1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
@@ -2061,7 +2063,7 @@ One traced request:
 
 ### 5. Explain it
 
-**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then quarantined so it is never served again."
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then repaired from the doublewrite file or, with no copy there, quarantined so it is never served again."
 
 **10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
 

@@ -445,10 +445,7 @@ impl PageStore {
             .expect("quarantine lock")
             .quarantined()
             .into_iter()
-            .filter_map(|e| {
-                let class = e.file.strip_prefix("crossdb.data.")?.parse().ok()?;
-                PageId::new(class, e.unit)
-            })
+            .filter_map(|e| PageId::new(data_file::class_of(&e.file)?, e.unit))
             .collect()
     }
 

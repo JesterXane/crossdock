@@ -22,6 +22,12 @@ pub fn file_name(class: u8) -> String {
     format!("crossdb.data.{class}")
 }
 
+/// The size class a data file's name is for: the inverse of [`file_name`].
+pub fn class_of(name: &str) -> Option<u8> {
+    let class: u8 = name.strip_prefix("crossdb.data.")?.parse().ok()?;
+    (file_name(class) == name).then_some(class)
+}
+
 /// The 4 KiB header of a data file of size class `class`.
 pub fn encode_header(class: u8) -> Vec<u8> {
     assert!((MIN_CLASS..=MAX_CLASS).contains(&class), "size class");
