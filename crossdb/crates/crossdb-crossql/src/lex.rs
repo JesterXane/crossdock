@@ -283,12 +283,7 @@ impl<'s> Cursor<'s> {
                 } else {
                     self.sql_number(p)
                 };
-                n.map(|(e, approx)| {
-                    (
-                        if approx { Tok::Approx } else { Tok::Exact },
-                        Scan::Ok(e),
-                    )
-                })
+                n.map(|(e, approx)| (if approx { Tok::Approx } else { Tok::Exact }, Scan::Ok(e)))
             }
             '$' => self.parameter(p, gql).map(|e| (Tok::Param, Scan::Ok(e))),
             _ => None,
@@ -349,7 +344,10 @@ impl<'s> Cursor<'s> {
     /// `UESCAPE 'c'` after a Unicode string or identifier, with whitespace before and between: part of the token.
     fn uescape(&self, e: usize) -> usize {
         let ws = |i: &mut usize| {
-            while matches!(self.byte(*i), Some(b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')) {
+            while matches!(
+                self.byte(*i),
+                Some(b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+            ) {
                 *i += 1;
             }
         };
@@ -416,7 +414,13 @@ impl<'s> Cursor<'s> {
     }
 
     /// GQL's quoted forms: backslash escapes, a doubled quote for a quote, no line breaks. `may_be_empty` for strings.
-    fn gql_quoted(&self, q: usize, quote: u8, unterminated: LexErrorKind, may_be_empty: bool) -> Scan {
+    fn gql_quoted(
+        &self,
+        q: usize,
+        quote: u8,
+        unterminated: LexErrorKind,
+        may_be_empty: bool,
+    ) -> Scan {
         let mut i = q + 1;
         loop {
             match self.byte(i) {
@@ -665,7 +669,10 @@ mod tests {
 
     #[test]
     fn strings_and_prefixed_forms() {
-        let k = kinds(r"'a''b' 'C:\t' N'x' U&'d\0061' UESCAPE '\' X'0F a' X'zz' U&x", false);
+        let k = kinds(
+            r"'a''b' 'C:\t' N'x' U&'d\0061' UESCAPE '\' X'0F a' X'zz' U&x",
+            false,
+        );
         assert_eq!(k[0], (Tok::String, "'a''b'"));
         assert_eq!(k[1], (Tok::String, r"'C:\t'"));
         assert_eq!(k[2], (Tok::NationalString, "N'x'"));
@@ -735,7 +742,8 @@ mod tests {
         assert_eq!(
             touches,
             vec![
-                false, true, true, true, true, true, true, true, true, true, true, true, false, false, true
+                false, true, true, true, true, true, true, true, true, true, true, true, false,
+                false, true
             ]
         );
         assert_eq!(t[3].kind, Tok::Punct(P::Minus));
@@ -793,7 +801,10 @@ mod tests {
             (Tok::Error(LexErrorKind::UnterminatedIdentifier), "\"abc")
         );
         // Backticks quote only in GQL.
-        assert_eq!(kinds("`a`", false)[0], (Tok::Error(LexErrorKind::NoToken), "`"));
+        assert_eq!(
+            kinds("`a`", false)[0],
+            (Tok::Error(LexErrorKind::NoToken), "`")
+        );
         assert_eq!(kinds("`a`", true)[0], (Tok::Delimited, "`a`"));
         // GQL strings end at a line break.
         let k = kinds("'ab\ncd'", true);

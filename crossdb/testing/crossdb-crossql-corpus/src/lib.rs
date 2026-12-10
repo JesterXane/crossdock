@@ -23,6 +23,7 @@ pub mod gates;
 pub mod json;
 pub mod keywords;
 pub mod lex;
+pub mod parser;
 pub mod recognize;
 pub mod render;
 pub mod script;

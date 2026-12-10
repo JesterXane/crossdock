@@ -120,7 +120,13 @@ mod tests {
         assert_eq!(ix.line_col(0), LineCol { line: 1, column: 1 });
         // The closing quote follows a two-byte character, which is one column.
         let q = t.rfind('\'').unwrap() as u32;
-        assert_eq!(ix.line_col(q), LineCol { line: 1, column: 10 });
+        assert_eq!(
+            ix.line_col(q),
+            LineCol {
+                line: 1,
+                column: 10
+            }
+        );
         let x = t.find('x').unwrap() as u32;
         assert_eq!(ix.line_col(x), LineCol { line: 2, column: 3 });
         assert_eq!(ix.format(Span::new(7, t.len() as u32)), "1:8-2:4");

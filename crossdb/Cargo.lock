@@ -67,6 +67,9 @@ dependencies = [
 [[package]]
 name = "crossdb-crossql-corpus"
 version = "0.1.0"
+dependencies = [
+ "crossdb-crossql",
+]
 
 [[package]]
 name = "crossdb-crossql-demo"

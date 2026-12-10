@@ -4,7 +4,11 @@
 //! `grammar/crossql-1.ebnf` and the error catalogue in `grammar/errors-1.txt` (DB 167). Layer: query.
 #![forbid(unsafe_code)]
 
+pub mod ast;
+pub mod error;
 pub mod keywords;
 pub mod lex;
+pub mod parse;
 pub mod span;
+mod suggest;
 pub mod token;
