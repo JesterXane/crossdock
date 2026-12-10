@@ -7,6 +7,9 @@
 pub mod ast;
 pub mod error;
 pub mod fingerprint;
+// Used by the parse metrics (decision 19), which arrive with DB 11 (JAM-738).
+#[allow(dead_code)]
+mod hll;
 pub mod keywords;
 pub mod lex;
 pub mod parse;
