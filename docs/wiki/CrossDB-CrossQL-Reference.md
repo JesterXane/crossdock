@@ -1392,7 +1392,7 @@ A collation decides how text is compared and sorted: which letters are equal, wh
 
 Two naming forms are accepted: BCP 47 language tags with Unicode collation keys, and SQL Server Windows collation names. A name that is a SQL Server name is read as one; any other name is read as BCP 47.
 
-The comparison itself (collation elements and sort keys) is built in DB 24 (JAM-751), after spike JAM-944. Until then, names resolve, and versions identify the order, but strings are not yet compared by a collation.
+Since DB 24 (JAM-751), a resolved collation also compares strings: `Collation::compare` and `Collation::sort_key` implement the Unicode Collation Algorithm ([UTS #10](https://www.unicode.org/reports/tr10/)) with the DUCET or the CLDR root and the CLDR tailorings, and an index on a collated `TEXT` column stores the sort key in the format [`uca-sortkey/1`](CrossDB-Sort-Key-Format). The planned `COLLATE` clause will use them.
 
 ### BCP 47 names
 
@@ -1477,7 +1477,7 @@ Matching is case-insensitive. The flags must come in this order.
 | `Norwegian` | `no` |
 | `Danish_Norwegian`, `Danish_Greenlandic` | `da` |
 
-- **Flags.** `CI`/`CS` (case), `AI`/`AS` (accents), `KS` (kana type), `WS` (width) and `VSS` (variation selectors) are kept exactly as given. UCA strengths cannot express every combination: `CS_AS` without `WS` is case-sensitive but width-insensitive, while UCA's tertiary level distinguishes both. So CrossDB adds its own comparison options for these flags. Their weights are designed in spike JAM-944.
+- **Flags.** `CI`/`CS` (case), `AI`/`AS` (accents), `KS` (kana type), `WS` (width) and `VSS` (variation selectors) are kept exactly as given. UCA strengths cannot express every combination: `CS_AS` without `WS` is case-sensitive but width-insensitive, while UCA's tertiary level distinguishes both. So CrossDB adds its own comparison options for these flags, defined in [CrossDB Sort Key Format, "SQL Server names"](CrossDB-Sort-Key-Format): `_AS` keeps accents, `_KS` and `_WS` keep the tertiary level, `_CS` alone adds a case level, `_VSS` keeps variation selectors, and without `_CS` text is case-folded first (simple case folding).
 - **Version.** None (version 80), `90`, `100` or `140`. Every version maps to CrossDB's current tables (Unicode 18.0.0 and CLDR 49), not to Microsoft's tables for that version. The order can therefore differ from SQL Server's for the same name.
 - **`_BIN` and `_BIN2`** both mean code point order, which for UTF-8 is byte order. SQL Server's legacy `_BIN` order compares the first character as a UTF-16 code unit and then bytes ([Collation and Unicode support](https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support)); CrossDB does not reproduce it.
 - **`_SC` and `_UTF8`** are accepted and change nothing: CrossDB stores UTF-8 and covers every code point.
@@ -1492,12 +1492,13 @@ Matching is case-insensitive. The flags must come in this order.
 
 ### Versions and rebuilds
 
-Every resolved collation has a version: format 1, plus an XXH3-128 hash of everything its order depends on. That is the Unicode and CLDR versions, the base order, the tailoring rules, and the resolved settings and flags (`crossdb/crates/crossdb-unicode/src/collation/version.rs`).
+Every resolved collation has a version: format 2, plus an XXH3-128 hash of everything an index's keys depend on. That is the Unicode and CLDR versions, the sort-key format (`uca-sortkey/1`), the base order, the tailoring rules, the resolved settings and flags, and digests of the generated root and tailoring tables, so even a generator fix under the same Unicode and CLDR versions changes it (DB 24, approved by the user; `crossdb/crates/crossdb-unicode/src/collation/version.rs`). Format 1 hashed the sources only.
 
 - Two names with the same order have the same version. For example, `nb` and `no` share one, and so do `de`, `fr` and `und`.
 - An index records the version it was built with. `affected()` lists the indexes to rebuild: those whose recorded version differs from the current one, or whose name no longer resolves.
 - Rebuilds run on request. Automatic rebuild is planned (JAM-946).
 - Versions are not yet written to disk. When the catalog stores them (DB 25), their encoding becomes a registered format (rule 14).
+- The versions and the stale indexes are reported as the events `unicode.tables`, `collation.versions` and `collation.index_stale` (DB 24), through DB 11's exporters.
 
 ## Version history
 
