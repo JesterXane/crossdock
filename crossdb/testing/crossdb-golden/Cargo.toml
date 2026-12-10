@@ -14,6 +14,7 @@ layer = "test"
 crossdb-bench-format = { path = "../crossdb-bench-format" }
 crossdb-diag-store = { path = "../../crates/crossdb-diag-store" }
 crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-types = { path = "../../crates/crossdb-types" }
 crossdb-crossql-corpus = { path = "../crossdb-crossql-corpus" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 crossdb-probe = { path = "../crossdb-probe" }

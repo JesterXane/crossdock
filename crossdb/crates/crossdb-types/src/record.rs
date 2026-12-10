@@ -1,0 +1,775 @@
+//! `row-record/1`: how a row is stored (CrossDB-Storage-Format, "row-record/1"). A version-1 FixedVar record, after
+//! SQL Server's row layout: fixed-width columns at fixed offsets, then an offset array for the variable-width
+//! columns ([Pages and extents architecture guide](https://learn.microsoft.com/en-us/sql/relational-databases/pages-and-extents-architecture-guide),
+//! "Rows"). Integers are little-endian. The schema gives the column types; the record does not repeat them.
+
+use crate::document::{Document, validate_json};
+use crate::error::{DecodeError, ValueError};
+use crate::hierarchy::Hierarchy;
+use crate::num::{Decimal, F16, F128, F256, I256, Ieee, U256};
+use crate::time::{Date, IntervalDs, IntervalYm, Time, TimeTz, Timestamp, TimestampTz};
+use crate::ty::{MAX_NESTING, Type};
+use crate::uuid::Uuid;
+use crate::value::{AnyValue, GraphElement, Value};
+
+/// The record version this module writes and reads.
+pub const VERSION: u8 = 1;
+const HEADER: usize = 8;
+
+/// Encodes a row. Each value is checked against its column's type.
+pub fn encode(
+    types: &[Type],
+    values: &[Option<Value>],
+    schema_version: u32,
+) -> Result<Vec<u8>, ValueError> {
+    if types.len() != values.len() {
+        return Err(ValueError::TypeMismatch {
+            expected: format!("{} columns", types.len()),
+            found: format!("{} values", values.len()),
+        });
+    }
+    let n = u16::try_from(types.len()).map_err(|_| ValueError::OutOfRange {
+        ty: "row",
+        reason: "a row has at most 65,535 columns",
+    })?;
+    for (t, v) in types.iter().zip(values) {
+        if let Some(v) = v {
+            v.check(t)?;
+        }
+    }
+    let mut out = Vec::new();
+    write_record(types, values, schema_version, n, &mut out);
+    Ok(out)
+}
+
+fn write_record(
+    types: &[Type],
+    values: &[Option<Value>],
+    schema_version: u32,
+    n: u16,
+    out: &mut Vec<u8>,
+) {
+    let start = out.len();
+    out.push(VERSION);
+    out.push(0);
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&schema_version.to_le_bytes());
+    let refs: Vec<(&Type, Option<&Value>)> = types
+        .iter()
+        .zip(values.iter().map(Option::as_ref))
+        .collect();
+    write_body(&refs, start, out);
+}
+
+/// Pads `out` with zeros until its length from `start` is a multiple of `align`.
+fn pad(out: &mut Vec<u8>, start: usize, align: usize) {
+    while !(out.len() - start).is_multiple_of(align) {
+        out.push(0);
+    }
+}
+
+/// The body shared by records and element blocks: null bitmap, fixed part, offset array, variable part, padding.
+/// Alignment is counted from `start`, the structure's first byte.
+fn write_body(columns: &[(&Type, Option<&Value>)], start: usize, out: &mut Vec<u8>) {
+    let n = columns.len();
+    let bitmap_at = out.len();
+    out.resize(bitmap_at + n.div_ceil(8), 0);
+    for (i, (_, v)) in columns.iter().enumerate() {
+        if v.is_none() {
+            out[bitmap_at + i / 8] |= 1 << (i % 8);
+        }
+    }
+    pad(out, start, 8);
+    for (t, v) in columns {
+        if let Some(w) = t.fixed_width() {
+            pad(out, start, w.min(8));
+            match v {
+                Some(v) => write_fixed(v, out),
+                None => out.resize(out.len() + w, 0),
+            }
+        }
+    }
+    pad(out, start, 8);
+    let var_types: Vec<&Type> = columns
+        .iter()
+        .filter(|(t, _)| t.fixed_width().is_none())
+        .map(|(t, _)| *t)
+        .collect();
+    let vars: Vec<Option<&Value>> = columns
+        .iter()
+        .filter(|(t, _)| t.fixed_width().is_none())
+        .map(|(_, v)| *v)
+        .collect();
+    let offsets_at = out.len();
+    out.resize(offsets_at + 8 * vars.len(), 0);
+    let data_at = out.len();
+    for (i, v) in vars.iter().enumerate() {
+        if let Some(v) = v {
+            write_variable(v, var_types[i], out);
+        }
+        let end = (out.len() - data_at) as u64;
+        out[offsets_at + 8 * i..offsets_at + 8 * i + 8].copy_from_slice(&end.to_le_bytes());
+    }
+    pad(out, start, 8);
+}
+
+fn write_fixed(v: &Value, out: &mut Vec<u8>) {
+    match v {
+        Value::Boolean(b) => out.push(*b as u8),
+        Value::Int8(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Int16(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Int32(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Int64(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Int128(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Int256(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::UInt8(x) => out.push(*x),
+        Value::UInt16(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::UInt32(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::UInt64(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::UInt128(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::UInt256(x) => out.extend_from_slice(&x.to_le_bytes()),
+        Value::Decimal(d) => out.extend_from_slice(&d.coefficient().to_le_bytes()),
+        Value::Float16(x) => out.extend_from_slice(&Ieee::to_le_bytes(*x)),
+        Value::Float32(x) => out.extend_from_slice(&Ieee::to_le_bytes(*x)),
+        Value::Float64(x) => out.extend_from_slice(&Ieee::to_le_bytes(*x)),
+        Value::Float128(x) => out.extend_from_slice(&Ieee::to_le_bytes(*x)),
+        Value::Float256(x) => out.extend_from_slice(&Ieee::to_le_bytes(*x)),
+        Value::Date(d) => out.extend_from_slice(&d.day().to_le_bytes()),
+        Value::Time(t) => out.extend_from_slice(&t.ticks().to_le_bytes()),
+        Value::Timestamp(t) => out.extend_from_slice(&t.ticks().to_le_bytes()),
+        Value::IntervalDs(i) => out.extend_from_slice(&i.0.to_le_bytes()),
+        Value::IntervalYm(i) => out.extend_from_slice(&i.0.to_le_bytes()),
+        Value::TimeTz(t) => {
+            out.extend_from_slice(&t.ticks().to_le_bytes());
+            out.extend_from_slice(&t.offset().to_le_bytes());
+            out.extend_from_slice(&[0; 6]);
+        }
+        Value::TimestampTz(t) => {
+            out.extend_from_slice(&t.utc().to_le_bytes());
+            out.extend_from_slice(&t.offset().to_le_bytes());
+            out.extend_from_slice(&[0; 6]);
+        }
+        Value::Uuid(u) => out.extend_from_slice(&u.0),
+        _ => unreachable!("{} is variable-width", v.kind()),
+    }
+}
+
+/// An element block: `u32` m, 4 reserved bytes, then a body of m columns of one type.
+fn write_block(ty: &Type, items: &[Option<&Value>], out: &mut Vec<u8>) {
+    let start = out.len();
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    let columns: Vec<(&Type, Option<&Value>)> = items.iter().map(|v| (ty, *v)).collect();
+    write_body(&columns, start, out);
+}
+
+fn write_any(a: &AnyValue, out: &mut Vec<u8>) {
+    let start = out.len();
+    let d = a.ty.descriptor();
+    out.extend_from_slice(&(d.len() as u32).to_le_bytes());
+    out.extend_from_slice(&d);
+    pad(out, start, 8);
+    if a.ty.fixed_width().is_some() {
+        write_fixed(&a.value, out);
+    } else {
+        write_variable(&a.value, &a.ty, out);
+    }
+}
+
+fn write_graph(g: &GraphElement, out: &mut Vec<u8>) {
+    out.extend_from_slice(&g.graph.to_le_bytes());
+    out.extend_from_slice(&g.label.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&g.key);
+}
+
+/// A variable-width value of type `t` (the type gives a block's element type and a row's field types).
+fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
+    match (v, t) {
+        (Value::Text(s) | Value::Json(s), _) => out.extend_from_slice(s.as_bytes()),
+        (Value::Binary(b), _) => out.extend_from_slice(b),
+        (Value::Document(d), _) => d.encode(out),
+        (Value::Hierarchy(h), _) => h.encode(out),
+        (Value::Node(g) | Value::Edge(g), _) => write_graph(g, out),
+        (Value::Path(elements), _) => {
+            let anys: Vec<Value> = elements
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let (ty, value) = if i % 2 == 0 {
+                        (Type::Node, Value::Node(g.clone()))
+                    } else {
+                        (Type::Edge, Value::Edge(g.clone()))
+                    };
+                    Value::Any(AnyValue {
+                        ty,
+                        value: Box::new(value),
+                    })
+                })
+                .collect();
+            let items: Vec<Option<&Value>> = anys.iter().map(Some).collect();
+            write_block(&Type::Any, &items, out);
+        }
+        (Value::Array(items), Type::Array(e)) => write_block(
+            e,
+            &items.iter().map(Option::as_ref).collect::<Vec<_>>(),
+            out,
+        ),
+        (Value::Multiset(items), Type::Multiset(e)) => {
+            let sorted = crate::key::sorted_multiset(items);
+            write_block(
+                e,
+                &sorted.iter().map(Option::as_ref).collect::<Vec<_>>(),
+                out,
+            );
+        }
+        (Value::Row(values), Type::Row(fields)) => {
+            let types: Vec<Type> = fields.iter().map(|(_, t)| t.clone()).collect();
+            write_record(&types, values, 0, fields.len() as u16, out);
+        }
+        (Value::Record(fields), _) => {
+            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+            out.extend_from_slice(&[0; 4]);
+            let names: Vec<Value> = fields.iter().map(|(n, _)| Value::Text(n.clone())).collect();
+            write_block(
+                &Type::Text,
+                &names.iter().map(Some).collect::<Vec<_>>(),
+                out,
+            );
+            let anys: Vec<Value> = fields.iter().map(|(_, a)| Value::Any(a.clone())).collect();
+            write_block(&Type::Any, &anys.iter().map(Some).collect::<Vec<_>>(), out);
+        }
+        (Value::Any(a), _) => write_any(a, out),
+        _ => unreachable!(
+            "{} is not a variable-width value of {t}; values are checked first",
+            v.kind()
+        ),
+    }
+}
+
+/// Decodes a record of `types`. Returns its schema version and its values.
+pub fn decode(types: &[Type], input: &[u8]) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
+    let mut r = Dec { s: input, base: 0 };
+    let (version, values) = r.record(types, 0)?;
+    Ok((version, values))
+}
+
+struct Dec<'a> {
+    s: &'a [u8],
+    base: usize,
+}
+
+fn le<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
+    b[at..at + N].try_into().expect("length checked")
+}
+
+impl<'a> Dec<'a> {
+    fn err(&self, at: usize, field: &'static str, problem: impl Into<String>) -> DecodeError {
+        DecodeError::new(self.base + at, field, problem)
+    }
+
+    fn need(&self, at: usize, n: usize, field: &'static str) -> Result<(), DecodeError> {
+        if self.s.len() < at || self.s.len() - at < n {
+            return Err(self.err(at, field, "the input ends early"));
+        }
+        Ok(())
+    }
+
+    fn zeros(&self, from: usize, to: usize, field: &'static str) -> Result<(), DecodeError> {
+        self.need(from, to - from, field)?;
+        match self.s[from..to].iter().position(|&b| b != 0) {
+            Some(i) => Err(self.err(from + i, field, "a reserved or padding byte is not zero")),
+            None => Ok(()),
+        }
+    }
+
+    fn sub(&self, from: usize, to: usize) -> Dec<'a> {
+        Dec {
+            s: &self.s[from..to],
+            base: self.base + from,
+        }
+    }
+
+    /// A whole record (all of the input).
+    fn record(
+        &mut self,
+        types: &[Type],
+        depth: usize,
+    ) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
+        self.need(0, HEADER, "record header")?;
+        if self.s[0] != VERSION {
+            return Err(self.err(
+                0,
+                "record version",
+                format!("version {} is not 1", self.s[0]),
+            ));
+        }
+        self.zeros(1, 2, "record header")?;
+        let n = u16::from_le_bytes(le(self.s, 2)) as usize;
+        if n != types.len() {
+            return Err(self.err(
+                2,
+                "column count",
+                format!("{n} columns, the schema has {}", types.len()),
+            ));
+        }
+        let version = u32::from_le_bytes(le(self.s, 4));
+        let refs: Vec<&Type> = types.iter().collect();
+        let (values, end) = self.body(&refs, 0, HEADER, depth)?;
+        if end != self.s.len() {
+            return Err(self.err(end, "record", "bytes left after the record"));
+        }
+        Ok((version, values))
+    }
+
+    /// A body starting at `at`, aligned from `start`. Returns the values and where the body ends.
+    fn body(
+        &self,
+        types: &[&Type],
+        start: usize,
+        at: usize,
+        depth: usize,
+    ) -> Result<(Vec<Option<Value>>, usize), DecodeError> {
+        if depth > MAX_NESTING {
+            return Err(self.err(at, "record", "values are nested too deeply"));
+        }
+        let n = types.len();
+        let align = |pos: usize, a: usize| start + (pos - start).div_ceil(a) * a;
+        let bitmap = at;
+        let bitmap_len = n.div_ceil(8);
+        self.need(bitmap, bitmap_len, "null bitmap")?;
+        let is_null = |i: usize| self.s[bitmap + i / 8] & (1 << (i % 8)) != 0;
+        if !n.is_multiple_of(8) && self.s[bitmap + bitmap_len - 1] >> (n % 8) != 0 {
+            return Err(self.err(
+                bitmap + bitmap_len - 1,
+                "null bitmap",
+                "a bit past the last column is set",
+            ));
+        }
+        let mut pos = align(bitmap + bitmap_len, 8);
+        self.zeros(bitmap + bitmap_len, pos, "null bitmap padding")?;
+        let mut values: Vec<Option<Value>> = vec![None; n];
+        for (i, t) in types.iter().enumerate() {
+            let Some(w) = t.fixed_width() else { continue };
+            let slot = align(pos, w.min(8));
+            self.zeros(pos, slot, "fixed part padding")?;
+            self.need(slot, w, "fixed column")?;
+            if is_null(i) {
+                self.zeros(slot, slot + w, "NULL column slot")?;
+            } else {
+                values[i] = Some(self.fixed(t, slot)?);
+            }
+            pos = slot + w;
+        }
+        let offsets = align(pos, 8);
+        self.zeros(pos, offsets, "fixed part padding")?;
+        let vars: Vec<usize> = (0..n)
+            .filter(|&i| types[i].fixed_width().is_none())
+            .collect();
+        self.need(offsets, 8 * vars.len(), "offset array")?;
+        let data = offsets + 8 * vars.len();
+        let mut prev = 0usize;
+        for (k, &i) in vars.iter().enumerate() {
+            let end = u64::from_le_bytes(le(self.s, offsets + 8 * k));
+            let end = usize::try_from(end)
+                .ok()
+                .filter(|&e| e >= prev && e <= self.s.len() - data)
+                .ok_or_else(|| {
+                    self.err(
+                        offsets + 8 * k,
+                        "offset array",
+                        "an offset decreases or runs past the input",
+                    )
+                })?;
+            if is_null(i) {
+                if end != prev {
+                    return Err(self.err(
+                        offsets + 8 * k,
+                        "offset array",
+                        "a NULL column has a length",
+                    ));
+                }
+            } else {
+                values[i] = Some(
+                    self.sub(data + prev, data + end)
+                        .variable(types[i], depth)?,
+                );
+            }
+            prev = end;
+        }
+        let end = align(data + prev, 8);
+        self.zeros(data + prev, end, "record padding")?;
+        Ok((values, end))
+    }
+
+    fn fixed(&self, t: &Type, at: usize) -> Result<Value, DecodeError> {
+        let b = &self.s[at..];
+        let bad = |e: ValueError| self.err(at, "fixed column", e.to_string());
+        Ok(match t {
+            Type::Boolean => match b[0] {
+                0 => Value::Boolean(false),
+                1 => Value::Boolean(true),
+                x => return Err(self.err(at, "BOOLEAN", format!("{x:#04x} is not a boolean"))),
+            },
+            Type::Int8 => Value::Int8(b[0] as i8),
+            Type::Int16 => Value::Int16(i16::from_le_bytes(le(b, 0))),
+            Type::Int32 => Value::Int32(i32::from_le_bytes(le(b, 0))),
+            Type::Int64 => Value::Int64(i64::from_le_bytes(le(b, 0))),
+            Type::Int128 => Value::Int128(i128::from_le_bytes(le(b, 0))),
+            Type::Int256 => Value::Int256(I256::from_le_bytes(le(b, 0))),
+            Type::UInt8 => Value::UInt8(b[0]),
+            Type::UInt16 => Value::UInt16(u16::from_le_bytes(le(b, 0))),
+            Type::UInt32 => Value::UInt32(u32::from_le_bytes(le(b, 0))),
+            Type::UInt64 => Value::UInt64(u64::from_le_bytes(le(b, 0))),
+            Type::UInt128 => Value::UInt128(u128::from_le_bytes(le(b, 0))),
+            Type::UInt256 => Value::UInt256(U256::from_le_bytes(le(b, 0))),
+            Type::Decimal { precision, scale } => {
+                let d = Decimal::new(i128::from_le_bytes(le(b, 0)), *scale).map_err(bad)?;
+                if !d.fits_precision(*precision) {
+                    return Err(self.err(
+                        at,
+                        "DECIMAL",
+                        "the value has more digits than the precision",
+                    ));
+                }
+                Value::Decimal(d)
+            }
+            Type::Float16 => Value::Float16(F16::from_le_bytes(&b[..2])),
+            Type::Float32 => Value::Float32(<f32 as Ieee>::from_le_bytes(&b[..4])),
+            Type::Float64 => Value::Float64(<f64 as Ieee>::from_le_bytes(&b[..8])),
+            Type::Float128 => Value::Float128(F128::from_le_bytes(&b[..16])),
+            Type::Float256 => Value::Float256(F256::from_le_bytes(&b[..32])),
+            Type::Date => Value::Date(Date::new(i32::from_le_bytes(le(b, 0))).map_err(bad)?),
+            Type::Time => Value::Time(Time::new(i64::from_le_bytes(le(b, 0))).map_err(bad)?),
+            Type::Timestamp => {
+                Value::Timestamp(Timestamp::new(i64::from_le_bytes(le(b, 0))).map_err(bad)?)
+            }
+            Type::IntervalDs => Value::IntervalDs(IntervalDs(i64::from_le_bytes(le(b, 0)))),
+            Type::IntervalYm => Value::IntervalYm(IntervalYm(i32::from_le_bytes(le(b, 0)))),
+            Type::TimeTz | Type::TimestampTz => {
+                self.zeros(at + 10, at + 16, "time zone reserved bytes")?;
+                let ticks = i64::from_le_bytes(le(b, 0));
+                let offset = i16::from_le_bytes(le(b, 8));
+                if *t == Type::TimeTz {
+                    Value::TimeTz(TimeTz::new(ticks, offset).map_err(bad)?)
+                } else {
+                    Value::TimestampTz(TimestampTz::new(ticks, offset).map_err(bad)?)
+                }
+            }
+            Type::Uuid => Value::Uuid(Uuid(le(b, 0))),
+            _ => unreachable!("{t} is variable-width"),
+        })
+    }
+
+    /// An element block at `at`: returns its items and where it ends.
+    fn block(
+        &self,
+        ty: &Type,
+        at: usize,
+        depth: usize,
+    ) -> Result<(Vec<Option<Value>>, usize), DecodeError> {
+        self.need(at, 8, "element block")?;
+        let m = u32::from_le_bytes(le(self.s, at)) as usize;
+        self.zeros(at + 4, at + 8, "element block")?;
+        // Each element takes at least one bitmap bit, so a count past 8 × the bytes left is malformed.
+        if m / 8 > self.s.len() - at {
+            return Err(self.err(
+                at,
+                "element block",
+                "the element count is larger than the input",
+            ));
+        }
+        let types = vec![ty; m];
+        self.body(&types, at, at + 8, depth + 1)
+    }
+
+    fn any(&self, depth: usize) -> Result<AnyValue, DecodeError> {
+        self.need(0, 4, "ANY")?;
+        let d = u32::from_le_bytes(le(self.s, 0)) as usize;
+        self.need(4, d, "ANY descriptor")?;
+        let (ty, n) = Type::decode_descriptor(&self.s[4..4 + d], self.base + 4)?;
+        if n != d {
+            return Err(self.err(
+                4 + n,
+                "ANY descriptor",
+                "bytes left after the type descriptor",
+            ));
+        }
+        if ty == Type::Any {
+            return Err(self.err(4, "ANY descriptor", "an ANY value's type can't be ANY"));
+        }
+        let value_at = (4 + d).div_ceil(8) * 8;
+        self.zeros(4 + d, value_at, "ANY padding")?;
+        let v = match ty.fixed_width() {
+            Some(w) => {
+                self.need(value_at, w, "ANY value")?;
+                if self.s.len() != value_at + w {
+                    return Err(self.err(value_at + w, "ANY value", "bytes left after the value"));
+                }
+                self.fixed(&ty, value_at)?
+            }
+            None => self.sub(value_at, self.s.len()).variable(&ty, depth + 1)?,
+        };
+        Ok(AnyValue {
+            ty,
+            value: Box::new(v),
+        })
+    }
+
+    fn graph(&self, field: &'static str) -> Result<GraphElement, DecodeError> {
+        self.need(0, 16, field)?;
+        self.zeros(12, 16, field)?;
+        Ok(GraphElement {
+            graph: u64::from_le_bytes(le(self.s, 0)),
+            label: u32::from_le_bytes(le(self.s, 8)),
+            key: self.s[16..].to_vec(),
+        })
+    }
+
+    /// A variable-width value: all of `self.s`.
+    fn variable(&self, t: &Type, depth: usize) -> Result<Value, DecodeError> {
+        let s = self.s;
+        let whole_block = |ty: &Type| -> Result<Vec<Option<Value>>, DecodeError> {
+            let (items, end) = self.block(ty, 0, depth)?;
+            if end != s.len() {
+                return Err(self.err(end, "element block", "bytes left after the block"));
+            }
+            Ok(items)
+        };
+        let v = match t {
+            Type::Text => {
+                Value::Text(String::from_utf8(s.to_vec()).map_err(|e| {
+                    self.err(e.utf8_error().valid_up_to(), "TEXT", "not valid UTF-8")
+                })?)
+            }
+            Type::Binary => Value::Binary(s.to_vec()),
+            Type::Json => {
+                let text = std::str::from_utf8(s)
+                    .map_err(|e| self.err(e.valid_up_to(), "JSON", "not valid UTF-8"))?;
+                validate_json(text).map_err(|e| self.err(0, "JSON", e.to_string()))?;
+                Value::Json(text.to_owned())
+            }
+            Type::Document => Value::Document(Document::decode(s, self.base)?),
+            Type::Hierarchy => Value::Hierarchy(Hierarchy::decode(s, self.base)?),
+            Type::Node => Value::Node(self.graph("NODE")?),
+            Type::Edge => Value::Edge(self.graph("EDGE")?),
+            Type::Path => {
+                let items = whole_block(&Type::Any)?;
+                let mut elements = Vec::with_capacity(items.len());
+                for (i, item) in items.into_iter().enumerate() {
+                    let want = if i % 2 == 0 { Type::Node } else { Type::Edge };
+                    match item {
+                        Some(Value::Any(a)) if a.ty == want => match *a.value {
+                            Value::Node(g) | Value::Edge(g) => elements.push(g),
+                            _ => unreachable!("an ANY's value has its type"),
+                        },
+                        _ => {
+                            return Err(self.err(
+                                0,
+                                "PATH",
+                                "a path alternates NODE and EDGE, no NULLs",
+                            ));
+                        }
+                    }
+                }
+                if elements.len() % 2 == 0 {
+                    return Err(self.err(0, "PATH", "a path has an odd number of elements"));
+                }
+                Value::Path(elements)
+            }
+            Type::Array(e) => Value::Array(whole_block(e)?),
+            Type::Multiset(e) => {
+                let items = whole_block(e)?;
+                if crate::key::sorted_multiset(&items) != items {
+                    return Err(self.err(0, "MULTISET", "the elements are not in key order"));
+                }
+                Value::Multiset(items)
+            }
+            Type::Row(fields) => {
+                let types: Vec<Type> = fields.iter().map(|(_, t)| t.clone()).collect();
+                let mut sub = Dec { s, base: self.base };
+                let (version, values) = sub.record(&types, depth + 1)?;
+                if version != 0 {
+                    return Err(self.err(4, "ROW", "a nested row's schema version is 0"));
+                }
+                Value::Row(values)
+            }
+            Type::Record => {
+                self.need(0, 8, "RECORD")?;
+                let m = u32::from_le_bytes(le(s, 0)) as usize;
+                self.zeros(4, 8, "RECORD")?;
+                let (names, names_end) = self.block(&Type::Text, 8, depth)?;
+                let (anys, end) = self.block(&Type::Any, names_end, depth)?;
+                if end != s.len() {
+                    return Err(self.err(end, "RECORD", "bytes left after the fields"));
+                }
+                if names.len() != m || anys.len() != m {
+                    return Err(self.err(0, "RECORD", "the field count does not match the blocks"));
+                }
+                let mut fields: Vec<(String, AnyValue)> = Vec::with_capacity(m);
+                for (name, a) in names.into_iter().zip(anys) {
+                    let (Some(Value::Text(name)), Some(Value::Any(a))) = (name, a) else {
+                        return Err(self.err(8, "RECORD", "a RECORD has no NULL names or fields"));
+                    };
+                    if fields
+                        .last()
+                        .is_some_and(|(prev, _)| prev.as_bytes() >= name.as_bytes())
+                    {
+                        return Err(self.err(8, "RECORD", "field names are not sorted and unique"));
+                    }
+                    fields.push((name, a));
+                }
+                Value::Record(fields)
+            }
+            Type::Any => Value::Any(self.any(depth)?),
+            _ => unreachable!("{t} is fixed-width"),
+        };
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(types: &[&str], texts: &[Option<&str>]) -> (Vec<Type>, Vec<Option<Value>>) {
+        let types: Vec<Type> = types.iter().map(|t| Type::parse(t).unwrap()).collect();
+        let values = types
+            .iter()
+            .zip(texts)
+            .map(|(t, v)| v.map(|v| Value::parse(t, v).unwrap()))
+            .collect();
+        (types, values)
+    }
+
+    #[test]
+    fn rows_round_trip() {
+        let (types, values) = row(
+            &[
+                "BOOLEAN",
+                "INT16",
+                "TEXT",
+                "DECIMAL(10, 2)",
+                "UUID",
+                "INT32 ARRAY",
+                "ROW(a INT8, b TEXT)",
+                "RECORD",
+                "ANY",
+                "FLOAT16",
+                "TIMESTAMP WITH TIME ZONE",
+                "PATH",
+                "HIERARCHY",
+                "DOCUMENT",
+                "JSON",
+                "INT32 MULTISET",
+                "INT256",
+                "TEXT ARRAY",
+                "DATE",
+            ],
+            &[
+                Some("true"),
+                Some("-2"),
+                Some("héllo"),
+                Some("-12.50"),
+                None,
+                Some("ARRAY[1, NULL, 3]"),
+                Some("ROW(NULL, 'x')"),
+                Some("RECORD{a: INT32 1, b: TEXT 'x'}"),
+                Some("DECIMAL(5, 1) 1.5"),
+                Some("0.5"),
+                Some("2026-12-09 10:00:00+01:00"),
+                Some("PATH[NODE(1, 7, \\x01), EDGE(1, 9, \\x), NODE(1, 7, \\x02)]"),
+                Some("/1/4.1/"),
+                Some("{\"a\":[1,2]}"),
+                Some("{\"b\": 1}"),
+                Some("MULTISET[3, NULL, 1]"),
+                Some("-1"),
+                Some("ARRAY[NULL, NULL]"),
+                None,
+            ],
+        );
+        let bytes = encode(&types, &values, 7).unwrap();
+        assert_eq!(bytes.len() % 8, 0);
+        let (version, back) = decode(&types, &bytes).unwrap();
+        assert_eq!(version, 7);
+        for ((t, a), b) in types.iter().zip(&values).zip(&back) {
+            let a = a.as_ref().map(Value::to_text);
+            let b = b.as_ref().map(Value::to_text);
+            assert_eq!(a, b, "{t}");
+        }
+        // Encoding the decoded row gives the same bytes: the format is canonical.
+        assert_eq!(encode(&types, &back, 7).unwrap(), bytes);
+    }
+
+    #[test]
+    fn the_layout_matches_the_spec() {
+        let (types, values) = row(&["INT8", "TEXT", "INT64"], &[Some("1"), Some("ab"), None]);
+        let bytes = encode(&types, &values, 3).unwrap();
+        #[rustfmt::skip]
+        let expected = [
+            1, 0, 3, 0, 3, 0, 0, 0,            // version, reserved, 3 columns, schema version 3
+            0b100, 0, 0, 0, 0, 0, 0, 0,        // column 2 is NULL
+            1, 0, 0, 0, 0, 0, 0, 0,            // INT8 1, padding to the INT64's 8-byte alignment
+            0, 0, 0, 0, 0, 0, 0, 0,            // INT64 NULL: zeros
+            2, 0, 0, 0, 0, 0, 0, 0,            // TEXT ends at 2
+            b'a', b'b', 0, 0, 0, 0, 0, 0,      // the text, padding
+        ];
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn malformed_records_are_rejected() {
+        let (types, values) = row(&["INT8", "TEXT", "INT64"], &[Some("1"), Some("ab"), None]);
+        let good = encode(&types, &values, 3).unwrap();
+        let flip = |i: usize, b: u8| {
+            let mut x = good.clone();
+            x[i] = b;
+            x
+        };
+        let cases = [
+            flip(0, 2),           // version
+            flip(1, 1),           // reserved
+            flip(2, 4),           // column count
+            flip(8, 0b1100), // bit past n... column 3 is the INT64, so 0b1100 marks TEXT NULL with a length
+            flip(8, 0b1000_0100), // bit past n
+            flip(9, 1),      // bitmap padding
+            flip(17, 1),     // fixed padding
+            flip(24, 1),     // NULL slot
+            flip(32, 9),     // offset past the input
+            flip(42, 1),     // trailing padding
+            good[..40].to_vec(), // short
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            assert!(decode(&types, c).is_err(), "case {i}");
+        }
+        let mut long = good.clone();
+        long.extend_from_slice(&[0; 8]);
+        assert!(decode(&types, &long).is_err());
+        // Invalid values.
+        let (t, v) = row(&["BOOLEAN", "TEXT"], &[Some("true"), Some("a")]);
+        let mut b = encode(&t, &v, 0).unwrap();
+        b[16] = 2;
+        assert!(decode(&t, &b).is_err());
+        let mut b = encode(&t, &v, 0).unwrap();
+        b[32] = 0xFF;
+        assert!(decode(&t, &b).is_err());
+    }
+
+    #[test]
+    fn values_are_checked_before_encoding() {
+        let t = [Type::Decimal {
+            precision: 3,
+            scale: 1,
+        }];
+        assert!(
+            encode(
+                &t,
+                &[Some(Value::Decimal(Decimal::parse("1.50").unwrap()))],
+                0
+            )
+            .is_err()
+        );
+        assert!(encode(&t, &[Some(Value::Int32(1))], 0).is_err());
+        assert!(encode(&t, &[], 0).is_err());
+    }
+}

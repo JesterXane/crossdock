@@ -773,6 +773,30 @@ fn check_lock_holder(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// row-record/1 (DB 23): every vector in `rows.txt` encodes to its bytes and its bytes decode to its values.
+fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "rows.txt")?)
+        .map_err(|_| fail(dir, "rows.txt", 0, "file", "not UTF-8"))?;
+    let rows = crossdb_types::vectors::parse_rows(&text)
+        .map_err(|e| fail(dir, "rows.txt", e.line as u64, "vector", e.problem))?;
+    for r in &rows {
+        crossdb_types::vectors::check_row(r).map_err(|p| fail(dir, "rows.txt", 0, "vector", p))?;
+    }
+    Ok(rows.len())
+}
+
+/// row-key/1 (DB 23): every vector in `keys.txt` encodes to its bytes and its bytes decode back to the same key.
+fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "keys.txt")?)
+        .map_err(|_| fail(dir, "keys.txt", 0, "file", "not UTF-8"))?;
+    let keys = crossdb_types::vectors::parse_keys(&text)
+        .map_err(|e| fail(dir, "keys.txt", e.line as u64, "vector", e.problem))?;
+    for k in &keys {
+        crossdb_types::vectors::check_key(k).map_err(|p| fail(dir, "keys.txt", 0, "vector", p))?;
+    }
+    Ok(keys.len())
+}
+
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_bench_format::Accepts;
@@ -912,6 +936,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "crossql-corpus",
         version: 1,
         check: check_crossql_corpus,
+    },
+    Golden {
+        id: "row-record",
+        version: 1,
+        check: check_row_record,
+    },
+    Golden {
+        id: "row-key",
+        version: 1,
+        check: check_row_key,
     },
     Golden {
         id: "quarantine-log",
