@@ -129,6 +129,9 @@ pub struct UnicodeDataRow {
     /// The General_Category value (field 2), for example `Pc`.
     pub general_category: String,
     pub ccc: u8,
+    /// The Decomposition_Mapping field (field 5): empty, `cp cp...` (canonical) or `<tag> cp cp...`
+    /// (compatibility).
+    pub decomposition: String,
     pub upper: Option<u32>,
     pub lower: Option<u32>,
     pub title: Option<u32>,
@@ -172,6 +175,7 @@ pub fn unicode_data(text: &str) -> Result<Vec<UnicodeDataRow>, String> {
             last,
             general_category: f[2].to_string(),
             ccc,
+            decomposition: f[5].to_string(),
             upper: opt(f[12])?,
             lower: opt(f[13])?,
             title: opt(f[14])?,

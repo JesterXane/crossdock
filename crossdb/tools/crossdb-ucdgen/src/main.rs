@@ -12,6 +12,7 @@
 mod cldr;
 mod emit;
 mod locale;
+mod norm;
 mod rules;
 mod ucd;
 

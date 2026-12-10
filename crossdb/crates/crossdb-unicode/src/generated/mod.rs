@@ -8,6 +8,7 @@
 pub mod case;
 pub mod collation;
 pub mod locale;
+pub mod norm;
 pub mod props;
 
 /// The Unicode version these tables were generated from.

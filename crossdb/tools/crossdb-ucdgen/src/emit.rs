@@ -20,7 +20,7 @@ const CASE_CONTEXTS: [(&str, &str); 5] = [
     ("After_I", "AfterI"),
 ];
 
-fn read(dir: &Path, rel: &str) -> Result<String, String> {
+pub fn read(dir: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(dir.join(rel)).map_err(|e| {
         format!(
             "reading {}: {e} (Git LFS files need `git lfs pull`)",
@@ -45,6 +45,10 @@ pub fn generate(data: &Path) -> Result<Vec<(String, String)>, String> {
         "locale.rs".to_string(),
         crate::locale::locale_file(data, HEADER)?,
     ));
+    files.push((
+        "norm.rs".to_string(),
+        crate::norm::norm_file(&ucd_dir, HEADER)?,
+    ));
     files.push(("props.rs".to_string(), props_file(&ucd_dir)?));
     files.push(("case.rs".to_string(), case_file(&ucd_dir)?));
     Ok(files)
@@ -54,7 +58,7 @@ fn module_file() -> String {
     format!(
         "{HEADER}\n//! Raw Unicode {UNICODE_VERSION} tables, generated from the Unicode Character Database.\n\
          //!\n//! Each table is sorted by code point and searched by binary search.\n\n\
-         pub mod case;\npub mod collation;\npub mod locale;\npub mod props;\n\n\
+         pub mod case;\npub mod collation;\npub mod locale;\npub mod norm;\npub mod props;\n\n\
          /// The Unicode version these tables were generated from.\n\
          pub const UNICODE_VERSION: &str = \"{UNICODE_VERSION}\";\n"
     )
@@ -116,11 +120,11 @@ fn variant(value: &str) -> String {
     value.split('_').collect()
 }
 
-fn hex(cp: u32) -> String {
+pub fn hex(cp: u32) -> String {
     format!("0x{cp:04X}")
 }
 
-fn rust_str(s: &str) -> String {
+pub fn rust_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {
