@@ -1,0 +1,15 @@
+[package]
+name = "crossdb-lock-demo"
+description = "CrossDB demo: a second process is refused a held data directory and told who holds it; after the holder is killed the directory opens at once (DB 17a visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }

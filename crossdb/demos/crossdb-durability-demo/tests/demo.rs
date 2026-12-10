@@ -36,6 +36,8 @@ fn the_local_self_test_passes() {
         sink.names(),
         vec!["storage.detected", "storage.alignment", "selftest.passed"]
     );
+    // On Windows the held lock file (DB 17a) cannot be deleted, so the instance is dropped first.
+    drop(storage);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
