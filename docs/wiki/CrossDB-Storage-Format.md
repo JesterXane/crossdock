@@ -396,7 +396,7 @@ Every value has one **canonical text**, used by the vector files, the demo and `
 - `INTERVAL YEAR TO MONTH`: `[-]Y-M`. `INTERVAL DAY TO SECOND`: `[-]D hh:mm:ss[.fffffff]` (the SQL standard's interval literal forms).
 - `UUID`: 36 lowercase characters, `8-4-4-4-12` (RFC 9562, section 4).
 - `JSON`: the text. `DOCUMENT`: compact JSON with members in stored order and numbers in their canonical form.
-- `HIERARCHY`: `/` for the root, otherwise `/` + levels + `/`, levels separated by `/`, components within a level by `.` (`/1/3.2.1/`).
+- `HIERARCHY`: `/` for the root, otherwise `/` + levels + `/`, levels separated by `/`, components within a level by `.` (`/1/4.1/`, the node between siblings `/1/3/` and `/1/5/`).
 - Composites: `ARRAY[1, 2, NULL]`, `MULTISET[...]`, `ROW(1, 'a')`, `RECORD{a: 1, b: 'x'}`, `ANY` as `<type> <value>`.
 
 ### Document values
