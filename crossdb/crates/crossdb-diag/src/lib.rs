@@ -3,6 +3,9 @@
 //! - [`codes`]: every error code (a PascalCase name and a SQLSTATE), generated from `crossdb/errors.txt`.
 //! - [`error`]: the engine-boundary [`Error`], and [`Diagnostic`], which every crate's error enum implements.
 //! - [`trace`]: W3C Trace Context, passed explicitly through every entry point.
+//! - [`metrics`]: counters, gauges and exponential histograms, sharded per core.
+//! - [`telemetry`]: the hub: log records and spans in a bounded buffer, exporters and their health.
+//! - [`console`]: the console exporter (key=value lines or a readable layout).
 //!
 //! This crate depends on nothing in the workspace, so every engine crate, `crossdb-sys` included, can use it.
 #![forbid(unsafe_code)]
@@ -11,9 +14,13 @@
 #[rustfmt::skip]
 pub mod codes;
 
+pub mod console;
 pub mod error;
+pub mod metrics;
+pub mod telemetry;
 pub mod trace;
 
 pub use codes::Code;
 pub use error::{Diagnostic, Error, Field, Value};
+pub use telemetry::{Exporter, Severity, SpanKind, Telemetry};
 pub use trace::{SpanId, TraceContext, TraceId};
