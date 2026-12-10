@@ -114,6 +114,23 @@ jobs:
       - name: Generated wiki pages are up to date
         run: cargo run -q -p arch-fitness --locked -- pages --root .. --check --github
 
+      # ARCH 59 (JAM-727 decision 90): what the runner's kernel offers for io.weight (decision 88: iocost enabled in
+      # io.cost.qos, or BFQ as the scheduler). Printed only; never fails.
+      - name: Kernel io.weight support (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          uname -r
+          grep -E 'BLK_CGROUP|BFQ' "/boot/config-$(uname -r)" || true
+          cat /sys/fs/cgroup/cgroup.controllers /sys/fs/cgroup/cgroup.subtree_control || true
+          for d in /sys/block/*/queue/scheduler; do echo "$d: $(cat "$d")"; done || true
+          sudo cat /sys/fs/cgroup/io.cost.qos /sys/fs/cgroup/io.cost.model || true
+          t=/sys/fs/cgroup/arch-io-probe
+          sudo mkdir -p "$t/child"
+          echo +io | sudo tee "$t/cgroup.subtree_control" >/dev/null || true
+          ls "$t/child" | grep '^io\.' || true
+          sudo cat "$t/child/io.weight" || true
+          sudo rmdir "$t/child" "$t" || true
+
       # ARCH 59 (JAM-727 decision 21): the isolation tests start real instances (namespaces, a cgroup, a veth pair),
       # which needs root. The static probe they run is built first, as the runner user.
       - name: Isolation tests as root (Linux)
