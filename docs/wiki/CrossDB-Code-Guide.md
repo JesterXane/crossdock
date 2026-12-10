@@ -1600,3 +1600,81 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+
+## DB 11: errors, diagnostics and telemetry
+
+DB 11 (JAM-738) is an MVP ticket (rule 22), so this section is short. The design is on [CrossDB Architecture](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11).
+
+### 1. Code map and flow
+
+Start with `crossdb/errors.txt`: every code the engine can return. `crossdb-errgen` (`tools/crossdb-errgen/src/lib.rs:112`, `parse`) reads it and writes `crates/crossdb-diag/src/codes.rs` (the `Code` enum), the C# table and the wiki page.
+
+One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs:57`) shows:
+
+1. `PagePrefix::read` returns a `FormatError` with the offset and the field.
+2. The caller builds an `Error` (`crates/crossdb-diag/src/error.rs:111`) with `Code::PageChecksumMismatch` and `key=value` fields. A crate's own error enum gets its code from the `Diagnostic` trait (`error.rs:100`) through `Error::from_diagnostic` (`error.rs:133`).
+3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
+4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
+
+One traced request:
+
+1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
+2. `Telemetry::span` (`telemetry.rs:369`) starts a span under it, and `child` (`trace.rs:147`) gives each nested span a new span id in the same trace.
+3. A dropped `Span` guard puts the finished span in the bounded buffer.
+4. `Telemetry::flush` (`telemetry.rs:435`) takes the buffered logs and spans plus a metrics snapshot and hands one `Batch` to each exporter.
+5. The OTLP file exporter (`crates/crossdb-diag-store/src/otlp_file.rs:321`) encodes the batch with `crossdb_diag::otlp` and appends a record.
+
+### 2. Designs and why
+
+- **A registry file, generated tables.** The Rust, C# and wiki tables can't drift, and `check --base` makes a code's name and SQLSTATE permanent (they are part of the client API). The rejected alternative was codes declared in Rust, with no cross-language check.
+- **SQLSTATE classes.** Clients and tools already understand the five-character SQLSTATE (class plus subclass). The .NET side maps a class to an exception subclass.
+- **Explicit trace context.** Each call takes `Option<&TraceContext>`. A thread-local "current span" would be wrong on a thread-per-core runtime, where one thread runs many tasks.
+- **Bounded buffers that drop and count.** The engine never waits for an exporter. Lost records show up in `Telemetry::health`.
+- **Sharded metrics.** Each core adds to its own shard, and the shards are summed only when a snapshot is taken.
+- **Exponential histograms.** `bucket_index` (`crates/crossdb-diag/src/metrics.rs:90`) maps powers of two exactly, so a value never lands in the wrong bucket because of `f64` rounding at a boundary. Other values may land one bucket off when within one `f64` rounding step of a boundary, as its comment says.
+- **Hand-written OTLP.** Rule 12 rules out a protobuf library. The `protoc` test checks our bytes against the specification's own `.proto` files.
+- **Two crates.** `crossdb-diag` (platform) has no workspace dependencies, so even `crossdb-sys` can use it. Anything that writes files goes in `crossdb-diag-store` (storage), because it needs the file prefix and durable appends.
+
+### 3. Stack concepts
+
+- **Traits as an interface to many enums.** `Diagnostic` is implemented per error type in each crate's `diag` module. The match in each implementation is exhaustive, so a new variant doesn't compile until it has a code ([The Rust Book, chapter 6.2](https://doc.rust-lang.org/book/ch06-02-match.html)).
+- **Atomics for counters.** Counter shards are `AtomicU64` with relaxed ordering: only the sum matters, not the order between cores ([`std::sync::atomic`](https://doc.rust-lang.org/std/sync/atomic/)).
+- **Protobuf wire format.** Varints, length-delimited fields and packed repeated fields ([Protocol Buffers encoding](https://protobuf.dev/programming-guides/encoding/)).
+
+### 4. Change it yourself
+
+- **Add an error code:**
+  1. Add a line to `crossdb/errors.txt`.
+  2. Run `cargo run -p crossdb-errgen -- generate`.
+  3. Use `Code::<Name>`.
+  4. Commit the three generated files.
+
+  CI fails if you forget step 2.
+- **Retire a code:** replace its line with `retired <Name> <JAM-N>`. Deleting the line fails `check --base`.
+- **Map a new error variant:** add an arm to its `Diagnostic::code` match. The compiler lists every match you missed.
+- **Add a metric:** use `t.metrics().counter(name, unit, description)` and `.add(core, n)`. For a value another crate already keeps, register a snapshot-time source with `MetricsRegistry::add_source` (`metrics.rs:358`) instead.
+
+### 5. Explain it
+
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then quarantined so it is never served again."
+
+**10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
+
+### 6. Q&A drill
+
+- *Why not use the `tracing` or `opentelemetry` crates?* Rule 12: no third-party crates. The `protoc` test checks our output against the specification instead.
+- *What happens when an exporter is slow?* Records past the buffer limit are dropped and counted; the engine never waits.
+- *Can a code's SQLSTATE change?* No. `crossdb-errgen check --base` fails the PR.
+
+### 7. Glossary
+
+- **SQLSTATE:** the five-character status code of the SQL standard. Its first two characters are the class.
+- **OTLP:** the OpenTelemetry Protocol, used for logs, traces and metrics.
+- **Trace context:** a trace id and a parent span id, passed between services in the W3C `traceparent` header.
+- **Quarantine:** a unit, such as a page, that failed its check and is refused from then on, until an operator releases it.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-diag-demo -- --dir <scratch>`, then `cargo run -p crossdb-diag-store -- quarantine release <scratch>/scene-1 orders.cdb 2 test` twice. *The second release fails with `UnitNotQuarantined (55000)` and exits 1.*
+2. Rename a code in `errors.txt` and run `cargo run -p crossdb-errgen -- check --base HEAD`. *It reports that the old name was removed or renamed.*
+3. Delete the `Event::DirectoryInUse` arm of `Event::severity` in `crates/crossdb-sys/src/diag.rs`. *`cargo build` fails with a non-exhaustive match error.*

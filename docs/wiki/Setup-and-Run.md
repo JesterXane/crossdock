@@ -160,6 +160,24 @@ The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-
 - `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
 - `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
 
+### Errors and telemetry demo (DB 11)
+
+The design is on [CrossDB Architecture, "Errors, diagnostics and telemetry"](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11) and the codes on [CrossDB Error Codes](CrossDB-Error-Codes). From `crossdb/`:
+
+- `cargo run -p crossdb-errgen -- generate` rewrites the Rust table, `src/Crossdock.Infrastructure/CrossDb/CrossDbCodes.g.cs` and `docs/wiki/CrossDB-Error-Codes.md` after `errors.txt` changes. `cargo run -p crossdb-errgen -- check` fails if they differ; `check --base origin/main` also fails if a code was removed, renamed, reused or changed. To retire a code, replace its line with `retired <Name> <JAM-N>`.
+- `cargo run -p crossdb-diag-demo -- --dir <scratch>` prints three scenes and exits 1 if one does not behave as specified:
+  1. a file of four checksummed pages with one bit flipped: the read fails with `PageChecksumMismatch (XX001)` and the file, page and both checksums; the page is quarantined; a second read is refused with `PageQuarantined`; after reopening the log the page is still quarantined;
+  2. a workload under an incoming W3C `traceparent`: console `key=value` lines (an event, nine spans sharing the caller's trace id, a counter and a histogram), written to an OTLP file and read back;
+  3. the error-code registry, and the check refusing a renamed code.
+
+  `<scratch>` (default: a new folder in the system temp directory) keeps the files, so you can then try the tool by hand:
+  - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-1` prints the quarantine log;
+  - `cargo run -p crossdb-diag-store -- quarantine list <scratch>/scene-1`, then `quarantine release <scratch>/scene-1 orders.cdb 2 "restored from backup"` and `list` again;
+  - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-2/telemetry` prints every record of the OTLP file;
+  - with `protoc` and an opentelemetry-proto v1.12.0 checkout at `<proto>`: `protoc -I <proto> --decode=opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest opentelemetry/proto/collector/trace/v1/trace_service.proto < <scratch>/scene-2/telemetry/traces.pb` decodes the same trace payload with Google's tool.
+- `cargo test -p crossdb-diag --test otlp_protoc` checks the encoder against `protoc` when `CROSSDB_PROTOC` and `CROSSDB_OTLP_PROTO` are set, and skips otherwise (CI sets `CROSSDB_REQUIRE_PROTOC=1` on Linux, so it cannot skip there).
+- .NET: `dotnet test --filter "FullyQualifiedName~CrossDbExceptionTests"` checks the generated C# code table and the exception mapping.
+
 ### CrossQL: grammar, corpus and reference page (DB 167)
 
 The specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). From `crossdb/`:
