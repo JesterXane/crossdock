@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 10 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a) and `crossdb-page-demo` (DB 13). |
 
 ## Layers
 
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-page-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 13, DB 17a, DB 24a, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -262,7 +262,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 15 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 19 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -319,6 +319,21 @@ CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [
 | Demo | `crossdb/demos/crossdb-crossql-demo` | The three gates passing, then three breakages made in memory and caught: an LL(1) conflict, a reject case with a wrong error code, the page out of sync | its own tests (release, `--ignored`) |
 
 The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
+
+## Pages (DB 13)
+
+DB 13 (JAM-740) built the first storage-layer crate, `crossdb-page`. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Page IDs and the common header | `crates/crossdb-page/src/header.rs` | A `PageId` is a size class (12 to 31: 4 KiB to 2 GiB) and an index. Every page starts with the 72-byte header: DB 10's page prefix with an `xxh3-64/1` checksum, the LSN, the page ID, the class, flags and 32 bytes for encryption's nonce and tag. `read_header` checks it on every read: an all-zero page was never written; a page whose ID differs is a misdirected write. |
+| `ROW` pages | `crates/crossdb-page/src/row.rs` | `RowPage`: a slot directory growing up from byte 88, tuples growing down from the end. Each tuple has an 8-byte header with one MVCC flag bit (has older versions) and a `u8` record version. `RowPage::open` checks every rule of the format; inserts reuse dead slots and compact the page before refusing. |
+| Data files | `crates/crossdb-page/src/data_file.rs` | `crossdb.data.<n>`: one file per size class, a 4 KiB header (magic `CDBDATA1`), then page `i` at `4096 + i × 2^n`. |
+| Doublewrite file | `crates/crossdb-page/src/doublewrite.rs` | `crossdb.dwb`: a ring of 4096-aligned batches of page images, each with an `xxh3-64/1` checksum and a sequence number. `scan` finds every intact batch and the newest image of each page. |
+| Page store | `crates/crossdb-page/src/store.rs` | `PageStore::write` appends one batch and flushes it, then writes each page in place and flushes. `PageStore::open` runs recovery first: a page in the ring whose copy in place fails its checks is restored. |
+| Demo | `crossdb/demos/crossdb-page-demo` | 64 KiB, 1 MiB and 64 MiB pages round trip; a flipped byte and a misdirected write are refused; a torn write is repaired on reopen. |
+
+Writes are buffered with explicit flushes. Direct I/O, and benchmarks of every path, are deferred to the final phase (rule 20; JAM-1022 holds the fuzz targets and benchmarks).
 
 ## CI
 

@@ -52,6 +52,11 @@ cargo run -p crossdb-durability-demo                               # the DB 2 de
 cargo run -p crossdb-lock-demo                                     # the DB 17a demo: a held data directory refused, then reopened after a kill
 cargo run -p crossdb-lock-demo -- hold <dir>                       # DB 17a by hand: hold <dir> until Enter (run `open <dir>` in a second terminal)
 cargo run -p crossdb-lock-demo -- open <dir>                       # DB 17a by hand: try once; says "refused: in use by PID ..." or "opened"
+cargo run -p crossdb-page-demo                                     # the DB 13 demo: 64 KiB, 1 MiB and 64 MiB pages; a flipped byte, a misdirected write, a torn write repaired
+cargo run -p crossdb-page-demo -- write <dir> <class> <index> <text>  # DB 13 by hand: write a one-tuple ROW page (class 12 to 31) through the doublewrite file
+cargo run -p crossdb-page-demo -- read <dir> <class> <index>       # DB 13 by hand: open <dir> (recovery runs), read the page or say why it is refused
+cargo run -p crossdb-page-demo -- flip <dir> <class> <index> <byte>  # DB 13 by hand: flip one bit of a page on disk
+cargo run -p crossdb-page-demo -- tear <dir> <class> <index> <text>  # DB 13 by hand: write a new version torn in half; the next `read` repairs it
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
