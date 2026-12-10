@@ -17,7 +17,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 32 engine crates. |
-| `crossdb/testing/` | The 10 test crates. |
+| `crossdb/testing/` | The 11 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
 | `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
@@ -56,7 +56,7 @@ The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on
 
 These are the built-in layers of `crossdb/`. Since ARCH 1 (JAM-668) another workspace can run the same gates with its own settings, in its root `Cargo.toml` (`crossdb/tools/crossdb-policy/src/workspace.rs`):
 
-- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
+- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. An empty list (`layers = []`) leaves only those three, as `orm/` starts (JAM-958). With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
 - `path-workspaces = ["../crossdb"]`: a path dependency may go into a member of a listed workspace, and the std-only gate checks that workspace too. Layering applies within a workspace only.
 - `fuzz-targets`: the folder of the workspace's fuzz targets.
 
@@ -391,4 +391,4 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.
+Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI (DB 27), and the .NET provider (DB 54). The ORM epic (JAM-956) replaces EF Core, so the EF Core provider (DB 55) was canceled. How DB 27's C ABI moves requests and completions between a caller and an engine core was measured by spike JAM-951. DB 27 builds the proven design (planned): a completion queue drained through poll and wait exports, like libpq (rule 22, MVP first). Shared-memory submission and completion rings with adaptive spin-then-park won the spike's local run, whose numbers are not verified; they are a post-MVP candidate, re-measured on GitHub and decided in the final-phase ticket JAM-997 (rule 20). The spike's test-only code is `testing/crossdb-ffi-spike` and `benchmarks/Crossdock.CrossDb.Transport.Spike` ([report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md)). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.
