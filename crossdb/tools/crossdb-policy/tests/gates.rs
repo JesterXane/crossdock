@@ -568,6 +568,13 @@ fn the_release_flag_fails_on_a_pending_format() {
     s.copy_into(&workspace_root().join("../docs/wiki"), "docs/wiki")
         .expect("copy the wiki");
     let line = line_of(&s, "crossdb/formats.txt", "crc32c 1 ");
+    // Formats already pending in the real registry (for example crossql-corpus/1 until JAM-1003), plus crc32c/1.
+    let pending = s
+        .read("crossdb/formats.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && l.contains(" pending:JAM-"))
+        .count()
+        + 1;
     s.replace(
         "crossdb/formats.txt",
         "crates/crossdb-prims/src/crc32c.rs hashes
@@ -590,7 +597,10 @@ fn the_release_flag_fails_on_a_pending_format() {
         out.contains(&format!("::warning file=crossdb/formats.txt,line={line},")),
         "{out}"
     );
-    assert!(out.contains("1 fuzz target(s) pending."), "{out}");
+    assert!(
+        out.contains(&format!("{pending} fuzz target(s) pending.")),
+        "{out}"
+    );
 
     let (code, out, _) = run(&["formats", "--root", ws, "--release"]);
     assert_eq!(code, 1, "{out}");
@@ -601,19 +611,34 @@ fn the_release_flag_fails_on_a_pending_format() {
         "{out}"
     );
     assert!(
-        out.contains("crossdb-policy formats: 1 finding(s), release gate."),
+        out.contains(&format!(
+            "crossdb-policy formats: {pending} finding(s), release gate."
+        )),
         "{out}"
     );
     assert!(!out.contains("PENDING"), "{out}");
 
-    // The real workspace has no pending target, so its release gate passes.
+    // The real workspace: its release gate passes when nothing is pending, and otherwise fails on pending targets
+    // only.
     let root = workspace_root();
     let (code, out, _) = run(&["formats", "--root", root.to_str().unwrap(), "--release"]);
-    assert_eq!(code, 0, "{out}");
-    assert!(
-        out.contains("release gate: no fuzz target pending."),
-        "{out}"
-    );
+    if pending == 1 {
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("release gate: no fuzz target pending."),
+            "{out}"
+        );
+    } else {
+        assert_eq!(code, 1, "{out}");
+        let fails: Vec<&str> = out.lines().filter(|l| l.starts_with("FAIL")).collect();
+        assert_eq!(fails.len(), pending - 1, "{out}");
+        assert!(
+            fails
+                .iter()
+                .all(|l| l.contains("fuzz target pending (JAM-")),
+            "{out}"
+        );
+    }
 }
 
 #[test]
