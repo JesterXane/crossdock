@@ -175,9 +175,12 @@ gives each CE a quaternary weight, Table 11:
   primary.
 - An **ignorable** CE that follows a variable CE has every weight zero.
 - **Any other CE** that is not completely ignorable has L4 weight `FFFF`.
+- **U+FFFE** is not variable, and its L4 weight is the lowest of all, `0001` in the conformance files (UTS 10,
+  section 10.1.5).
 
 In this format:
 - the moved primary is written with its L1 bytes;
+- U+FFFE's L4 weight is written as its L1 byte, `02`, below every moved primary (lead `03` or more);
 - `FFFF` is the common weight of L4. A run of `m` of them is written `BF + m` (`C0`–`FF`, m = 1 to 64), and a longer
   run is `q` times `FF`, then `BF + r`.
 
@@ -256,9 +259,10 @@ code is prefix-free and keeps code point order:
 
 | Code points | Bytes |
 | -- | -- |
-| U+0000–U+00BF | `[02 + cp]` (`02`–`C1`) |
-| U+00C0–U+1E83 | `v = cp − C0`: `[C2 + v / 254, 02 + v mod 254]` (lead `C2`–`DF`) |
-| U+1E84–U+10FFFF | `v = cp − 1E84`: `[E0 + v / 64516, 02 + (v / 254) mod 254, 02 + v mod 254]` (lead `E0`–`F1`) |
+| U+FFFE | `[02]`: the lowest identical-level weight (UTS 10, section 10.1.5) |
+| U+0000–U+00BE | `[03 + cp]` (`03`–`C1`) |
+| U+00BF–U+1E82 | `v = cp − BF`: `[C2 + v / 254, 02 + v mod 254]` (lead `C2`–`DF`) |
+| U+1E83–U+10FFFF, except U+FFFE | `v = cp − 1E83`: `[E0 + v / 64516, 02 + (v / 254) mod 254, 02 + v mod 254]` (lead `E0`–`F1`) |
 
 ## Comparison
 

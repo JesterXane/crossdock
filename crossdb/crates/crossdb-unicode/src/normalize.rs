@@ -100,6 +100,27 @@ pub fn decompose(s: &str, compat: bool) -> Vec<char> {
     out
 }
 
+/// The NFD of a sequence of code points that may include surrogates, which pass through unchanged (they have no
+/// decomposition and combining class 0). Collation needs this for the ill-formed strings of UTS 10's conformance
+/// files (UTS 10, section 10.1.1).
+pub(crate) fn nfd_code_points(cps: &[u32]) -> Vec<u32> {
+    let mut chars = Vec::with_capacity(cps.len());
+    let mut out = Vec::with_capacity(cps.len());
+    for &cp in cps {
+        match char::from_u32(cp) {
+            Some(c) => decompose_char(c, false, &mut chars),
+            None => {
+                reorder(&mut chars);
+                out.extend(chars.drain(..).map(|c| c as u32));
+                out.push(cp);
+            }
+        }
+    }
+    reorder(&mut chars);
+    out.extend(chars.into_iter().map(|c| c as u32));
+    out
+}
+
 /// The primary composite of `a` followed by `b`, if there is one.
 fn compose_pair(a: char, b: char) -> Option<char> {
     let (a, b) = (a as u32, b as u32);

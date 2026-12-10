@@ -14,12 +14,12 @@ use crate::emit::{hex, read, rust_str};
 use crate::ucd;
 
 /// One Decomposition_Mapping: canonical or compatibility, and its code points.
-struct Mapping {
-    canonical: bool,
-    to: Vec<u32>,
+pub struct Mapping {
+    pub canonical: bool,
+    pub to: Vec<u32>,
 }
 
-fn mappings(rows: &[ucd::UnicodeDataRow]) -> Result<BTreeMap<u32, Mapping>, String> {
+pub fn mappings(rows: &[ucd::UnicodeDataRow]) -> Result<BTreeMap<u32, Mapping>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
         if row.decomposition.is_empty() {
@@ -50,7 +50,7 @@ fn mappings(rows: &[ucd::UnicodeDataRow]) -> Result<BTreeMap<u32, Mapping>, Stri
 }
 
 /// The full decomposition of `cp`: canonical only, or canonical and compatibility.
-fn full(map: &BTreeMap<u32, Mapping>, cp: u32, compat: bool, out: &mut Vec<u32>) {
+pub fn full(map: &BTreeMap<u32, Mapping>, cp: u32, compat: bool, out: &mut Vec<u32>) {
     match map.get(&cp) {
         Some(m) if m.canonical || compat => {
             for &c in &m.to {

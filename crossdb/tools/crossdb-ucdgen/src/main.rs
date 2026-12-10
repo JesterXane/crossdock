@@ -14,6 +14,7 @@ mod emit;
 mod locale;
 mod norm;
 mod rules;
+mod uca;
 mod ucd;
 
 use std::path::{Path, PathBuf};

@@ -10,6 +10,7 @@
 //! ([`SqlSensitivity`]), are designed by the sort-key spike JAM-944 (rule 18); this module only names and resolves.
 
 pub mod bcp47;
+mod key;
 pub mod sqlserver;
 pub mod version;
 
