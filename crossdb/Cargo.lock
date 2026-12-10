@@ -59,6 +59,10 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-crossql"
 version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-unicode",
+]
 
 [[package]]
 name = "crossdb-crossql-corpus"
