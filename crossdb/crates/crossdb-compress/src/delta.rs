@@ -16,7 +16,37 @@
 
 use crossdb_prims::bitpack::fastlanes::{ORDER, transpose, untranspose};
 
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, ValueType, fixed_bits, node};
+use crate::choose::Ctx;
 use crate::{VECTOR, mask};
+
+/// The `delta/1` node of `data` (integers): bases and deltas as children, of the unsigned type of the same width.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let Data::Fixed { ty, bits } = data else { return None };
+    let d = encode(bits, ty.bits());
+    let uty = ValueType::unsigned(ty.bits());
+    let children = [
+        ctx.child(&Data::Fixed { ty: uty, bits: d.bases }, depth + 1),
+        ctx.child(&Data::Fixed { ty: uty, bits: d.deltas }, depth + 1),
+    ];
+    Some(node(Codec::Delta, *ty, depth, data.len(), Out::default(), &children))
+}
+
+/// Reads a `delta/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let t = n.ty.bits();
+    let uty = ValueType::unsigned(t);
+    let vectors = n.count.div_ceil(VECTOR);
+    let bases = n.child(uty, Some(vectors * lanes(t)), "delta bases")?;
+    let deltas = n.child(uty, Some(vectors * VECTOR), "delta deltas")?;
+    let d = Delta {
+        bits: t,
+        count: n.count,
+        bases: fixed_bits(&bases).to_vec(),
+        deltas: fixed_bits(&deltas).to_vec(),
+    };
+    Ok(Data::Fixed { ty: n.ty, bits: decode(&d) })
+}
 
 /// A delta-coded column.
 #[derive(Debug, Clone, PartialEq, Eq)]

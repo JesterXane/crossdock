@@ -19,6 +19,113 @@
 
 use std::collections::HashMap;
 
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, encode_plain, fixed_bits, node};
+use crate::choose::Ctx;
+
+/// The `fsst/1` node of `data` (byte strings): the symbol table, then the string ends and the code stream as
+/// children. `None` when the code stream would be larger than the strings' declared size (all escapes), so the
+/// node would break the bomb guard's bound.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let Data::Bytes(s) = data else { return None };
+    let strings: Vec<&[u8]> = s.iter().map(Vec::as_slice).collect();
+    let f = encode(&strings);
+    if f.codes.len() as u64 > data.decoded_size() || f.codes.len() > u32::MAX as usize {
+        return None;
+    }
+    let symbols = f.table.symbols();
+    let mut p = Out::default();
+    p.u8(symbols.len() as u8).zeros(7);
+    for sym in symbols {
+        p.u8(sym.len() as u8);
+    }
+    p.pad8();
+    for sym in symbols {
+        let mut w = [0u8; 8];
+        w[..sym.len()].copy_from_slice(sym);
+        p.bytes(&w);
+    }
+    let ends = Data::Fixed {
+        ty: ValueType::U32,
+        bits: f.ends,
+    };
+    let codes = Data::Fixed {
+        ty: ValueType::U8,
+        bits: f.codes.iter().map(|&c| u64::from(c)).collect(),
+    };
+    let children = [ctx.child(&ends, depth + 1), encode_plain(&codes, depth + 1)];
+    Some(node(Codec::Fsst, ValueType::Bytes, depth, data.len(), p, &children))
+}
+
+/// Reads an `fsst/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let count = n.u8("fsst symbol count")?;
+    n.reserved(7, "fsst reserved")?;
+    let mut lens = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let at = n.pos();
+        let l = n.u8("fsst symbol length")?;
+        if !(1..=MAX_SYMBOL_LEN as u8).contains(&l) {
+            return Err(n.err_at(
+                at,
+                "fsst symbol length",
+                Problem::OutOfRange {
+                    value: u64::from(l),
+                    min: 1,
+                    max: MAX_SYMBOL_LEN as u64,
+                },
+            ));
+        }
+        lens.push(l as usize);
+    }
+    n.pad8("fsst symbol length padding")?;
+    let mut symbols = Vec::with_capacity(count as usize);
+    for &l in &lens {
+        let at = n.pos();
+        let w = n.take(8, "fsst symbol")?;
+        if w[l..].iter().any(|&b| b != 0) {
+            return Err(n.err_at(at + l, "fsst symbol", Problem::NonZeroReserved { value: u64::from(w[l]) }));
+        }
+        symbols.push(w[..l].to_vec());
+    }
+    let table = SymbolTable::for_decoding(symbols);
+    let ends = n.child(ValueType::U32, Some(n.count), "fsst string ends")?;
+    let codes = n.child_with(ValueType::U8, None, Some(Codec::Plain), "fsst code stream")?;
+    let codes: Vec<u8> = fixed_bits(&codes).iter().map(|&c| c as u8).collect();
+    let ends = fixed_bits(&ends);
+    let mut out = Vec::with_capacity(n.count);
+    let mut start = 0usize;
+    let mut size = 0u64;
+    for (i, &e) in ends.iter().enumerate() {
+        let e = e as usize;
+        if e < start || e > codes.len() || (i + 1 == ends.len() && e != codes.len()) {
+            return Err(n.err(
+                "fsst string ends",
+                Problem::OutOfRange {
+                    value: e as u64,
+                    min: start as u64,
+                    max: codes.len() as u64,
+                },
+            ));
+        }
+        let mut s = Vec::new();
+        table.decode_into(&codes[start..e], &mut s).map_err(|o| {
+            n.err(
+                "fsst code stream",
+                Problem::OutOfRange {
+                    value: u64::from(codes[start + o]),
+                    min: 0,
+                    max: u64::from(count),
+                },
+            )
+        })?;
+        size += s.len() as u64 + 4;
+        n.check_size(size, "fsst code stream")?;
+        out.push(s);
+        start = e;
+    }
+    Ok(Data::Bytes(out))
+}
+
 /// The escape code.
 pub const ESCAPE: u8 = 255;
 /// The most symbols a table holds.
@@ -67,6 +174,14 @@ impl SymbolTable {
             });
         }
         Some(SymbolTable { symbols, by_first })
+    }
+
+    /// A table for decoding only: `symbols` are not checked (the byte decoder checks their lengths).
+    pub(crate) fn for_decoding(symbols: Vec<Vec<u8>>) -> SymbolTable {
+        SymbolTable {
+            symbols,
+            by_first: Vec::new(),
+        }
     }
 
     /// The symbols, by code.

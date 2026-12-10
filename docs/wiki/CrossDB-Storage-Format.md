@@ -301,3 +301,176 @@ Format: UTF-8 text with LF line endings.
   - `output` is lowercase hexadecimal: the integer value with leading zeros (8 digits for `crc32c`, 16 for `xxh64` and `xxh3-64`, 32 for `xxh3-128`, which is `high64` then `low64`), or for `leb128` the encoded bytes.
 - Inputs cover every length from 0 to 256 bytes and the lengths 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049, 4096 and 10000. That exercises every branch of XXH3 (0, 1–3, 4–8, 9–16, 17–128, 129–240 bytes, one block and several blocks of 1024 bytes) and of XXH64 (under and over 32 bytes). The hashes use the seeds 0, 1, `0x9e3779b97f4a7c15` and `0xffffffffffffffff` (−1 as a .NET `long`); `crc32c` has no seed.
 - `leb128` lines cover 0, every `2^(7k) − 1` and `2^(7k)` for k = 1 to 9, `2^63 − 1`, `2^63`, `2^64 − 1`, and the 64-bit patterns of the .NET `long` values −2 and `long.MinValue + 1` (the patterns of −1 and `long.MinValue` are `2^64 − 1` and `2^63`, already listed).
+
+## Compression formats
+
+The column compression formats of `crossdb-compress` (DB 79, JAM-806), approved by the user on 2026-12-09. A **block** (`compressed-block/1`) holds one chunk of one column, coded by a tree of codec **nodes**: the root codec's outputs (for example a dictionary's codes) are child columns that are coded again, up to depth 3 (BtrBlocks' cascading compression: Kuschewski, Schmidt, Leis and Neumann, "BtrBlocks: Efficient Columnar Compression for Data Lakes", SIGMOD 2023, §3.2). Each codec's format is versioned on its own, by the codec version byte of its node header.
+
+Every byte follows the [byte conventions](#byte-conventions): little-endian integers, naturally aligned fields, structures padded to a multiple of 8 bytes, and reserved and padding bytes written as zero and rejected when not zero. A block carries no checksum: the DB 10 page or file prefix that holds it does.
+
+**Value types.** One byte names a column's type:
+
+| Code | Type | Width in bytes |
+| -- | -- | -- |
+| 1 to 4 | `u8`, `u16`, `u32`, `u64` | 1, 2, 4, 8 |
+| 5 to 8 | `i8`, `i16`, `i32`, `i64` (two's complement) | 1, 2, 4, 8 |
+| 9, 10 | `f32`, `f64` (IEEE 754 binary32 and binary64) | 4, 8 |
+| 11 | byte string | (variable) |
+
+A value's **bits** are its little-endian bytes read as an unsigned integer (for a float, its IEEE 754 encoding). "Zero-extended to 8 bytes" means those bits written as a `u64`. Codecs compare and order integers by value (signed types as signed), floats by the IEEE 754 totalOrder predicate on their bits (so `-0.0` sorts before `+0.0` and the bit patterns of NaNs stay distinct), and byte strings bytewise (lexicographically, a prefix first).
+
+**Vectors.** Codecs that work in vectors cut the column into vectors of 1024 values; the last vector may be shorter. `L(T) = 1024 / T` for a `T`-bit type.
+
+### compressed-block/1
+
+A block holds 1 to 65,536 values of one value type (the last block of a column may be shorter than 65,536).
+
+Block header, 16 bytes:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0 | version | `u8`, 1 (the record-type version of the [format policy](#format-ids-and-versions)) |
+| 1 | value type | `u8`, 1 to 11 |
+| 2..4 | reserved | zero |
+| 4..8 | value count | `u32`, 1 to 65,536 |
+| 8..16 | declared decoded size | `u64`: for a fixed-width type, count × width; for byte strings, the sum of the string lengths plus 4 × count |
+| 16.. | root node | its length is the rest of the block exactly |
+
+Node header, 16 bytes, followed by the codec's payload and then its child nodes, one after another in the order the codec lists them:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0 | codec | `u8` codec ID, from the table below |
+| 1 | codec version | `u8`, 1 |
+| 2 | value type | `u8`: the type of the column this node codes; a child's type is the one its parent's codec states |
+| 3 | depth | `u8`: 0 for the root, the parent's depth plus one for a child, at most 3 |
+| 4..8 | value count | `u32`: the number of values the node decodes to |
+| 8..16 | node length | `u64`: the whole node in bytes, header, payload and children included; a multiple of 8 |
+
+The payload is padded to a multiple of 8 before the first child, and the node length must equal the header, the padded payload and the children's lengths exactly.
+
+| Codec ID | Format | Types | Children |
+| -- | -- | -- | -- |
+| 1 | [`constant/1`](#constant1) | all | none |
+| 2 | [`dict/1`](#dict1) | all | dictionary, codes |
+| 3 | [`rle/1`](#rle1) | all | run values, run lengths |
+| 4 | [`fl-rle/1`](#fl-rle1) | all | run values, index bases, index deltas |
+| 5 | [`frequency/1`](#frequency1) | all | exceptions |
+| 6 | [`for/1`](#for1) | integers | none |
+| 7 | [`delta/1`](#delta1) | integers | bases, deltas |
+| 8 | [`fsst/1`](#fsst1) | byte strings | string ends, code stream |
+| 9 | [`alp/1`](#alp1) | `f32`, `f64` | integers |
+| 10 | [`alp-rd/1`](#alp-rd1) | `f32`, `f64` | codes, right parts |
+| 11 | [`plain/1`](#plain1) | all | none |
+
+Codec IDs 0 and 12 to 255 are rejected, and so is a codec applied to a type the table does not list. Since a node at depth 3 has no room for children, it is `constant/1`, `for/1` or `plain/1`.
+
+**Decoding and the bomb guard.** Every decode call takes the caller's **maximum output size** in bytes. The decoder rejects, with the byte offset and the field:
+
+- a declared decoded size above the maximum, or, for a fixed-width type, not equal to count × width; for byte strings the decoded size must equal the declared size when decoding ends;
+- before it allocates, any node whose decoded size (its count times its type's width, or its strings' bytes plus 4 per string) would exceed the declared decoded size, so every intermediate column is bounded by the declared size, and a block of depth at most 3 uses at most a small multiple of it;
+- a node whose header does not match what its parent expects: codec allowed for the type, value type, depth, value count (each codec states its children's counts) or length;
+- any byte past the end of its node or block, any unused byte left over, and any reserved or padding byte that is not zero.
+
+A decoder never panics; every error is a `DecodeError` naming the offset (from the base the caller gives), the field and the problem.
+
+**Writing.** The writer chooses the codecs (see [The chooser](#the-chooser)) and is deterministic: the same column always gives the same bytes.
+
+### constant/1
+
+Every value of the node is the same. Payload: the value. Fixed types: 8 bytes, the value's bits zero-extended (the unused high bytes are zero). Byte strings: a `u32` length, then the bytes, padded to 8.
+
+### dict/1
+
+Dictionary coding (BtrBlocks, §2.2). Payload: none. Children:
+
+1. **dictionary**: the node's type, count 1 to 65,536: the distinct values in strictly ascending order (the order above). Codes therefore compare as their values do.
+2. **codes**: `u16`, count = the node's count: each value's index in the dictionary, below the dictionary's count.
+
+### rle/1
+
+Classic run-length coding (BtrBlocks, §2.2). Payload: none. Children, with equal counts (the number of runs, at least 1):
+
+1. **run values**: the node's type.
+2. **run lengths minus one**: `u16` (a run is 1 to 65,536 values). The lengths must add up to the node's count.
+
+### fl-rle/1
+
+FastLanes-RLE (Afroozeh and Boncz, "The FastLanes Compression Layout", PVLDB 16(9), 2023, §2.4 and Figure 7). For each vector, an **index vector** gives, for each of its values, the number of runs of that vector that began before it (so it starts at 0 and grows by one where a new run starts); the vector's run values follow those of the previous vectors.
+
+Payload, 8 bytes: `u8` index width `I`, 8 or 16 (16 if any vector has more than 256 runs); 7 reserved bytes. Children:
+
+1. **run values**: the node's type; count = the total number of runs over all vectors.
+2. **index bases**: `u8` or `u16` (width `I`), count = vectors × `L(I)`.
+3. **index deltas**: `u8` or `u16`, count = vectors × 1024.
+
+The index vectors are coded as [`delta/1`](#delta1) codes them, with `T = I` (each lane's deltas are 0 or 1), the last vector padded with its last index. Vector `v` has `index[last] + 1` runs, where `last` is its last real value; those counts must add up to the run values' count, and every index must be below its vector's run count.
+
+### frequency/1
+
+BtrBlocks' frequency coding (§2.2): "the top value, a bitmap marking which values are the top value and the exception values which are not the top value". Payload: the top value, as in [`constant/1`](#constant1); then the bitmap, `ceil(count / 64)` `u64` words, bit `i mod 64` of word `i div 64` set where value `i` is the top value, padding bits zero. Child:
+
+1. **exceptions**: the node's type, count = the number of clear bits (0 is allowed: then the child is an empty `plain/1` node).
+
+### for/1
+
+Frame of reference (BtrBlocks, §2.2; FastLanes, §1), the bit-packing leaf of every integer cascade. Integers only. Payload: `u64` base (the minimum, its bits zero-extended), `u8` bit width `W` (0 to the type's width `T`), 7 reserved bytes; then `ceil(count / 1024)` vectors of [`fastlanes-pack/1`](#fastlanes-pack1) with word width `T`, each `W × 128` bytes, holding each value's offset `(bits − base) mod 2^T`. The last vector is padded with zero offsets, and a reader rejects non-zero padding. Value `i` is `(base + offset) mod 2^T`.
+
+### delta/1
+
+Delta coding in FastLanes' Unified Transposed Layout (FastLanes, §2.3 and §2.4). Integers only. Each vector, padded to 1024 values with copies of its last value, is put in [`fastlanes-transpose/1`](#fastlanes-transpose1) order, and the transposed vector is read as `L(T)` lanes of `T` rows: row `r` of lane `l` is transposed position `ORDER[r div 8] × 16 + (r mod 8) × 128 + l`, the order of the FastLanes kernels. Each lane holds `T` consecutive values of the vector. A lane's **base** is its row 0, and each position holds the difference from the row before it in its lane, `mod 2^T` (row 0's delta is 0).
+
+Payload: none. Children, both the unsigned type of the node's width:
+
+1. **bases**: count = vectors × `L(T)`, lane by lane per vector.
+2. **deltas**: count = vectors × 1024, in transposed positions per vector.
+
+### fsst/1
+
+FSST (Boncz, Neumann and Leis, "FSST: Fast Random Access String Compression", PVLDB 13(11), 2020, §3). Byte strings only. Code `c < n` stands for symbol `c`; code 255 is the escape, and the byte after it stands for itself.
+
+Payload: `u8` symbol count `n` (0 to 255), 7 reserved bytes; `n` `u8` symbol lengths (1 to 8), padded to 8; `n` symbols as 8-byte little-endian words, the symbol's bytes first and the unused high bytes zero (the representation the paper's decoder uses, §3.1). Children:
+
+1. **string ends**: `u32`, count = the node's count: the exclusive end of each string's codes in the code stream, non-decreasing, the last equal to the code stream's count.
+2. **code stream**: a [`plain/1`](#plain1) node of type `u8`.
+
+A code from `n` to 254, or an escape that is the last code of a string, is rejected.
+
+### alp/1
+
+ALP (Afroozeh, Kuffó and Boncz, "ALP: Adaptive Lossless floating-Point Compression", SIGMOD 2024, §3.1 to §3.3). `f32` and `f64` only. Vector `v` has an exponent `e` and a factor `f`; its value `i` decodes as `d × 10^f × 10^−e` (the paper's Formula 2), computed in the value's type with the products evaluated left to right, where `d` is the integer and `10^f` and `10^−e` are the type's nearest values to those powers. Exceptions are then patched in: each one's bits replace its position's value.
+
+Payload: per vector, 8 bytes: `u8` e (0 to 21 for `f64`, 0 to 10 for `f32`), `u8` f (at most e), `u16` exception count, 4 reserved bytes. Then, per vector, its exceptions: the positions in the vector (`u16`, strictly ascending, below the vector's length), padded to 8; then the values' bits (4 or 8 bytes each), padded to 8. Child:
+
+1. **integers**: `i64` for `f64`, `i32` for `f32`; count = the node's count. An exception's slot holds the vector's first successfully coded integer (or 0).
+
+### alp-rd/1
+
+ALP_RD, ALP for "real" doubles (ALP paper, §3.4). `f32` and `f64` only. Each value's bits are cut at bit `p`: the **right part** is the low `p` bits, the **left part** the rest (at most 16 bits). Left parts go through a dictionary of 1, 2, 4 or 8 entries; a left part not in it is an exception.
+
+Payload: `u8` p (48 to 63 for `f64`, 16 to 31 for `f32`), `u8` dictionary size (1, 2, 4 or 8), `u16` reserved, `u32` exception count; the dictionary, 8 `u16` entries, unused entries zero; then the exception positions (`u16`, strictly ascending, below the node's count) and the exception left parts (`u16`), padded to 8. Every left part and dictionary entry must fit in `BITS − p` bits. Children:
+
+1. **codes**: `u8`, count = the node's count, below the dictionary size (an exception's code is 0).
+2. **right parts**: `u64` for `f64`, `u32` for `f32`; count = the node's count; each below `2^p`.
+
+Value `i` is `(left << p) | right`, where `left` is the exception's left part at an exception and the dictionary entry of its code otherwise.
+
+### plain/1
+
+Uncompressed values. Fixed types: the values' bits, little-endian, each its type's width, padded to 8. Byte strings: `count + 1` `u32` offsets (the first 0, non-decreasing, the last the number of bytes), then the bytes, padded to 8.
+
+### The chooser
+
+The writer picks each node's codec as BtrBlocks does (§3.1 and §3.2), with smallest estimated size as the goal (approved 2026-12-09):
+
+1. **Statistics** of the whole column: whether every value is the same, the number of distinct values and the average run length. One distinct value gives `constant/1` at once. RLE (`rle/1` and `fl-rle/1`) is not tried when the average run is shorter than 2, nor frequency when half or more of the values are distinct (BtrBlocks, §3.1).
+2. **Sample**: for a column of more than 640 values, 10 runs of 64 consecutive values, one from each tenth of the column, at a position drawn from SplitMix64 (the `crossdb-prims` generator) seeded with 79; otherwise the whole column.
+3. **Estimate**: each remaining codec allowed for the type codes the sample, with its children chosen in the same way one level down; the estimate is the size in bytes of the node it writes.
+4. **Pick** the smallest estimate. Ties go to the codec that decodes faster, in this order: `constant/1`, `for/1`, `delta/1`, `dict/1`, `fl-rle/1`, `rle/1`, `frequency/1`, `alp/1`, `alp-rd/1`, `fsst/1`, `plain/1`.
+5. **Recurse**: the chosen codec codes the whole column, and each child column is chosen for in the same way at the next depth. At depth 3, integers are coded with `for/1` and other types with `plain/1`, or `constant/1` for a single repeated value.
+
+The candidates are, for integers: `for/1`, `delta/1`, `dict/1`, `fl-rle/1`, `rle/1`, `frequency/1`; for floats: `dict/1`, `fl-rle/1`, `rle/1`, `frequency/1`, `alp/1`, `alp-rd/1`, `plain/1`; for byte strings: `dict/1`, `fl-rle/1`, `rle/1`, `frequency/1`, `fsst/1`, `plain/1`. Within a codec, the encoders follow their papers (ALP's two-level sampling with the paper's parameters, §4; FSST's five-generation symbol table built from a sample of at most 16 KB, §4.3 and §4.4) with the choices recorded in `docs/proof/JAM-806.md`.
+
+### Golden files
+
+`crossdb/crates/crossdb-compress/golden/<id>/v1/` holds, for each format, one block per value type the format accepts (`<type>.bin`, for example `i32.bin` or `bytes.bin`), each written with that format forced at the root from a seeded input that the crate's `block::golden_input` defines; `compressed-block/1`'s directory holds blocks written by the chooser. The tests decode every file to its input and re-encode the input to the same bytes.

@@ -7,6 +7,74 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, Value1, node, write_value};
+use crate::choose::Ctx;
+
+/// The `frequency/1` node of `data`: the top value and bitmap, and the exceptions as the child.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let (top_index, is_top, exceptions) = match data {
+        Data::Fixed { ty, bits } => {
+            let f = encode(bits)?;
+            let top = bits.iter().position(|&b| b == f.top)?;
+            (top, f.is_top, Data::Fixed { ty: *ty, bits: f.exceptions })
+        }
+        Data::Bytes(s) => {
+            let f = encode(s)?;
+            let top = s.iter().position(|b| *b == f.top)?;
+            (top, f.is_top, Data::Bytes(f.exceptions))
+        }
+    };
+    let mut p = Out::default();
+    write_value(&mut p, data, top_index);
+    for w in is_top {
+        p.u64(w);
+    }
+    let children = [ctx.child(&exceptions, depth + 1)];
+    Some(node(Codec::Frequency, data.ty(), depth, data.len(), p, &children))
+}
+
+/// Reads a `frequency/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let top = n.value("frequency top value")?;
+    let words = n.count.div_ceil(64);
+    let mut is_top = Vec::with_capacity(words);
+    for w in 0..words {
+        let at = n.pos();
+        let word = n.u64("frequency bitmap")?;
+        let used = (n.count - w * 64).min(64);
+        if used < 64 && word >> used != 0 {
+            return Err(n.err_at(at, "frequency bitmap", Problem::NonZeroReserved { value: word >> used }));
+        }
+        is_top.push(word);
+    }
+    let clear = n.count - is_top.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+    let codec = (clear == 0).then_some(Codec::Plain);
+    let exceptions = n.child_with(n.ty, Some(clear), codec, "frequency exceptions")?;
+    Ok(match (top, exceptions) {
+        (Value1::Fixed(t), Data::Fixed { ty, bits }) => Data::Fixed {
+            ty,
+            bits: decode(&Frequency {
+                count: n.count,
+                top: t,
+                is_top,
+                exceptions: bits,
+            }),
+        },
+        (Value1::Bytes(t), Data::Bytes(s)) => {
+            let tops = (n.count - clear) as u64;
+            let size = tops * (t.len() as u64 + 4) + s.iter().map(|x| x.len() as u64 + 4).sum::<u64>();
+            n.check_size(size, "frequency top value")?;
+            Data::Bytes(decode(&Frequency {
+                count: n.count,
+                top: t,
+                is_top,
+                exceptions: s,
+            }))
+        }
+        _ => unreachable!("the top value and the exceptions have the node's type"),
+    })
+}
+
 /// A frequency-coded column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frequency<T> {

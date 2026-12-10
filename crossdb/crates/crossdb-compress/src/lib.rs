@@ -1,11 +1,13 @@
 //! CrossDB platform: std-only columnar compression (DB 79, JAM-806). Layer: platform.
 //!
-//! **Status: codec cores only.** Each module holds one codec's in-memory transform (the values it produces and
-//! consumes), following its paper, with round-trip tests. The byte formats (`compressed-block/1` and one format per
-//! codec, rule 14) are specified on the wiki page CrossDB-Storage-Format before their code is written, so the
-//! encoders and decoders of bytes, the decompression-bomb guard, golden files and the cascade chooser follow once
-//! those sections are approved.
+//! A column chunk of up to 65,536 values is written as one `compressed-block/1` ([`block`]): a tree of codec nodes
+//! that the cascade chooser ([`choose`]) picks, BtrBlocks-style, to depth 3. Every format is specified on the wiki
+//! page CrossDB-Storage-Format, section "Compression formats" (rule 14), and every decoder takes the caller's
+//! maximum output size (the decompression-bomb guard) and rejects bad bytes with the offset and the field.
 //!
+//! - [`block`]: the envelope, `plain/1`, and the API: [`block::encode`], [`block::decode`], [`block::get`],
+//!   [`block::view`].
+//! - [`choose`]: the cascade chooser; [`stats`]: what the encoder did.
 //! - [`constant`]: one value repeated (BtrBlocks' "One Value").
 //! - [`for_`]: frame of reference, the minimum as base and offsets from it.
 //! - [`delta`]: delta coding in FastLanes' Unified Transposed Layout (Afroozeh and Boncz, PVLDB 16(9), 2023, §2.3
@@ -17,11 +19,16 @@
 //! - [`fsst`]: Fast Static Symbol Table string compression (Boncz, Neumann and Leis, PVLDB 13(11), 2020).
 //! - [`alp`]: ALP and ALP_RD floating-point compression (Afroozeh, Kuffó and Boncz, SIGMOD 2024).
 //!
+//! Each codec module holds the codec's transform (following its paper) and its node's encoder and decoder. All code
+//! is scalar and safe; SIMD kernels are planned in JAM-1015 and JAM-1017 (rule 20).
+//!
 //! Integer values of every width are handled as `u64` in a common **ordered form** ([`Int::to_ordered`]), so one
 //! implementation of each codec serves all eight integer types.
 #![forbid(unsafe_code)]
 
 pub mod alp;
+pub mod block;
+pub mod choose;
 pub mod constant;
 pub mod delta;
 pub mod dict;
@@ -29,6 +36,7 @@ pub mod for_;
 pub mod frequency;
 pub mod fsst;
 pub mod rle;
+pub mod stats;
 
 /// The number of values in a FastLanes vector.
 pub const VECTOR: usize = crossdb_prims::bitpack::fastlanes::VECTOR;

@@ -31,7 +31,261 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, fixed_bits, node};
+use crate::choose::Ctx;
 use crate::{VECTOR, bit_width};
+
+fn floats<F: Float>(bits: &[u64]) -> Vec<F> {
+    bits.iter().map(|&b| F::from_bits64(b)).collect()
+}
+
+/// The integer child's type: `i64` for `f64`, `i32` for `f32`.
+fn int_type(ty: ValueType) -> ValueType {
+    if ty == ValueType::F64 { ValueType::I64 } else { ValueType::I32 }
+}
+
+/// The `alp/1` node of `data` (floats): per-vector headers and exceptions, then the integers as the child.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let Data::Fixed { ty, bits } = data else { return None };
+    let (a, width) = match ty {
+        ValueType::F64 => (encode::<f64>(&floats(bits)), 8),
+        ValueType::F32 => (encode::<f32>(&floats(bits)), 4),
+        _ => return None,
+    };
+    let mut p = Out::default();
+    for v in &a.vectors {
+        p.u8(v.e).u8(v.f).u16(v.exceptions.len() as u16).zeros(4);
+    }
+    for v in &a.vectors {
+        for &pos in &v.exception_positions {
+            p.u16(pos);
+        }
+        p.pad8();
+        for &x in &v.exceptions {
+            p.word(x, width);
+        }
+        p.pad8();
+    }
+    let ity = int_type(*ty);
+    let mask = crate::mask(ity.bits());
+    let ints = Data::Fixed {
+        ty: ity,
+        bits: a.vectors.iter().flat_map(|v| v.ints.iter().map(|&d| d as u64 & mask)).collect(),
+    };
+    let children = [ctx.child(&ints, depth + 1)];
+    Some(node(Codec::Alp, *ty, depth, data.len(), p, &children))
+}
+
+/// Reads an `alp/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let ty = n.ty;
+    let (max_e, width) = if ty == ValueType::F64 { (f64::MAX_EXPONENT, 8) } else { (f32::MAX_EXPONENT, 4) };
+    let vectors = n.count.div_ceil(VECTOR);
+    let mut heads = Vec::with_capacity(vectors);
+    for v in 0..vectors {
+        let at = n.pos();
+        let e = n.u8("alp exponent")?;
+        let f = n.u8("alp factor")?;
+        let c = n.u16("alp exception count")? as usize;
+        n.reserved(4, "alp reserved")?;
+        let len = (n.count - v * VECTOR).min(VECTOR);
+        if e > max_e || f > e || c > len {
+            let (field, value, max) = if e > max_e {
+                ("alp exponent", u64::from(e), u64::from(max_e))
+            } else if f > e {
+                ("alp factor", u64::from(f), u64::from(e))
+            } else {
+                ("alp exception count", c as u64, len as u64)
+            };
+            return Err(n.err_at(at, field, Problem::OutOfRange { value, min: 0, max }));
+        }
+        heads.push((e, f, c, len));
+    }
+    let mut exceptions = Vec::with_capacity(vectors);
+    for &(_, _, c, len) in &heads {
+        let mut positions = Vec::with_capacity(c);
+        for _ in 0..c {
+            let at = n.pos();
+            let p = n.u16("alp exception position")?;
+            if usize::from(p) >= len || positions.last().is_some_and(|&q| p <= q) {
+                return Err(n.err_at(
+                    at,
+                    "alp exception position",
+                    Problem::OutOfRange {
+                        value: u64::from(p),
+                        min: positions.last().map_or(0, |&q: &u16| u64::from(q) + 1),
+                        max: len as u64 - 1,
+                    },
+                ));
+            }
+            positions.push(p);
+        }
+        n.pad8("alp exception padding")?;
+        let mut values = Vec::with_capacity(c);
+        for _ in 0..c {
+            values.push(n.word(width, "alp exception value")?);
+        }
+        n.pad8("alp exception padding")?;
+        exceptions.push((positions, values));
+    }
+    let ity = int_type(ty);
+    let ints = n.child(ity, Some(n.count), "alp integers")?;
+    let ints = fixed_bits(&ints);
+    let mut bits = Vec::with_capacity(n.count);
+    for (v, ((e, f, _, len), (positions, values))) in heads.into_iter().zip(exceptions).enumerate() {
+        let d: Vec<i64> = ints[v * VECTOR..v * VECTOR + len]
+            .iter()
+            .map(|&b| if ity == ValueType::I32 { i64::from(b as u32 as i32) } else { b as i64 })
+            .collect();
+        let vector = AlpVector {
+            e,
+            f,
+            ints: d,
+            exception_positions: positions,
+            exceptions: values,
+        };
+        let decoded: Vec<u64> = if ty == ValueType::F64 {
+            decode_vector::<f64>(&vector).map(|x| x.iter().map(|v| v.to_bits64()).collect())
+        } else {
+            decode_vector::<f32>(&vector).map(|x| x.iter().map(|v| v.to_bits64()).collect())
+        }
+        .map_err(|_| n.err("alp exception position", Problem::Mismatch { expected: 0, found: 1 }))?;
+        bits.extend(decoded);
+    }
+    Ok(Data::Fixed { ty, bits })
+}
+
+/// The `alp-rd/1` node of `data` (floats): cut, dictionary and exceptions, then the codes and the right parts as
+/// children.
+pub(crate) fn encode_rd_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let Data::Fixed { ty, bits } = data else { return None };
+    let r = match ty {
+        ValueType::F64 => encode_rd::<f64>(&floats(bits)),
+        ValueType::F32 => encode_rd::<f32>(&floats(bits)),
+        _ => return None,
+    };
+    let mut p = Out::default();
+    p.u8(r.right_bits as u8)
+        .u8(r.dictionary.len() as u8)
+        .u16(0)
+        .u32(r.exceptions.len() as u32);
+    for i in 0..8 {
+        p.u16(r.dictionary.get(i).copied().unwrap_or(0));
+    }
+    for &pos in &r.exception_positions {
+        p.u16(pos as u16);
+    }
+    for &left in &r.exceptions {
+        p.u16(left);
+    }
+    let codes = Data::Fixed {
+        ty: ValueType::U8,
+        bits: r.codes.iter().map(|&c| u64::from(c)).collect(),
+    };
+    let right = Data::Fixed {
+        ty: ValueType::unsigned(ty.bits()),
+        bits: r.right,
+    };
+    let children = [ctx.child(&codes, depth + 1), ctx.child(&right, depth + 1)];
+    Some(node(Codec::AlpRd, *ty, depth, data.len(), p, &children))
+}
+
+/// Reads an `alp-rd/1` node.
+pub(crate) fn decode_rd_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let ty = n.ty;
+    let t = ty.bits();
+    let at = n.pos();
+    let p = u32::from(n.u8("alp-rd cut")?);
+    if p < t - RD_MAX_LEFT_BITS || p >= t {
+        return Err(n.err_at(
+            at,
+            "alp-rd cut",
+            Problem::OutOfRange {
+                value: u64::from(p),
+                min: u64::from(t - RD_MAX_LEFT_BITS),
+                max: u64::from(t - 1),
+            },
+        ));
+    }
+    let at = n.pos();
+    let size = usize::from(n.u8("alp-rd dictionary size")?);
+    if !matches!(size, 1 | 2 | 4 | 8) {
+        return Err(n.err_at(at, "alp-rd dictionary size", Problem::OutOfRange { value: size as u64, min: 1, max: 8 }));
+    }
+    n.reserved(2, "alp-rd reserved")?;
+    let at = n.pos();
+    let c = n.u32("alp-rd exception count")? as usize;
+    if c > n.count {
+        return Err(n.err_at(at, "alp-rd exception count", Problem::OutOfRange { value: c as u64, min: 0, max: n.count as u64 }));
+    }
+    let left_max = crate::mask(t - p);
+    let mut dictionary = Vec::with_capacity(size);
+    for i in 0..8 {
+        let at = n.pos();
+        let d = n.u16("alp-rd dictionary")?;
+        if i >= size && d != 0 {
+            return Err(n.err_at(at, "alp-rd dictionary", Problem::NonZeroReserved { value: u64::from(d) }));
+        }
+        if u64::from(d) > left_max {
+            return Err(n.err_at(at, "alp-rd dictionary", Problem::OutOfRange { value: u64::from(d), min: 0, max: left_max }));
+        }
+        if i < size {
+            dictionary.push(d);
+        }
+    }
+    let mut positions = Vec::with_capacity(c);
+    for _ in 0..c {
+        let at = n.pos();
+        let q = u32::from(n.u16("alp-rd exception position")?);
+        if q as usize >= n.count || positions.last().is_some_and(|&r| q <= r) {
+            return Err(n.err_at(
+                at,
+                "alp-rd exception position",
+                Problem::OutOfRange {
+                    value: u64::from(q),
+                    min: positions.last().map_or(0, |&r: &u32| u64::from(r) + 1),
+                    max: n.count as u64 - 1,
+                },
+            ));
+        }
+        positions.push(q);
+    }
+    let mut lefts = Vec::with_capacity(c);
+    for _ in 0..c {
+        let at = n.pos();
+        let l = n.u16("alp-rd exception left part")?;
+        if u64::from(l) > left_max {
+            return Err(n.err_at(at, "alp-rd exception left part", Problem::OutOfRange { value: u64::from(l), min: 0, max: left_max }));
+        }
+        lefts.push(l);
+    }
+    n.pad8("alp-rd padding")?;
+    let codes = n.child(ValueType::U8, Some(n.count), "alp-rd codes")?;
+    let right = n.child(ValueType::unsigned(t), Some(n.count), "alp-rd right parts")?;
+    let codes = fixed_bits(&codes);
+    if let Some(&bad) = codes.iter().find(|&&c| c as usize >= size) {
+        return Err(n.err("alp-rd codes", Problem::OutOfRange { value: bad, min: 0, max: size as u64 - 1 }));
+    }
+    let right = fixed_bits(&right);
+    if let Some(&bad) = right.iter().find(|&&r| r > crate::mask(p)) {
+        return Err(n.err("alp-rd right parts", Problem::OutOfRange { value: bad, min: 0, max: crate::mask(p) }));
+    }
+    let r = AlpRd {
+        right_bits: p,
+        dictionary,
+        codes: codes.iter().map(|&c| c as u8).collect(),
+        right: right.to_vec(),
+        exception_positions: positions,
+        exceptions: lefts,
+    };
+    let bits = if ty == ValueType::F64 {
+        decode_rd::<f64>(&r).map(|x| x.iter().map(|v| v.to_bits64()).collect())
+    } else {
+        decode_rd::<f32>(&r).map(|x| x.iter().map(|v| v.to_bits64()).collect())
+    }
+    .map_err(|_| n.err("alp-rd codes", Problem::Mismatch { expected: 0, found: 1 }))?;
+    Ok(Data::Fixed { ty, bits })
+}
 
 /// Combinations kept from the first sampling level (§4: k = 5).
 pub const TOP_COMBINATIONS: usize = 5;
@@ -362,9 +616,8 @@ pub fn encode_rd<F: Float>(rowgroup: &[F]) -> AlpRd {
     let ranked = left_frequencies(&sample, right_bits);
     let (b, _) = dictionary_bits(&ranked, sample.len());
     let mut dictionary: Vec<u16> = ranked.iter().take(1 << b).map(|r| r.0).collect();
-    if dictionary.is_empty() {
-        dictionary.push(0);
-    }
+    // The format's dictionary has 1, 2, 4 or 8 entries: pad with zero entries, which no code refers to.
+    dictionary.resize(dictionary.len().max(1).next_power_of_two(), 0);
     let right_mask = crate::mask(right_bits);
     let mut out = AlpRd {
         right_bits,

@@ -10,7 +10,179 @@
 //! Both expose the runs view: the run values and where each run ends.
 
 use crate::VECTOR;
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, fixed_bits, node};
+use crate::choose::Ctx;
 use crate::delta::{self, Delta};
+
+/// Splits `data` into runs: the run values (as `data`'s type) and each run's length.
+fn data_runs(data: &Data) -> (Data, Vec<u32>) {
+    match data {
+        Data::Fixed { ty, bits } => {
+            let r = encode(bits);
+            (Data::Fixed { ty: *ty, bits: r.values }, r.lengths)
+        }
+        Data::Bytes(s) => {
+            let r = encode(s);
+            (Data::Bytes(r.values), r.lengths)
+        }
+    }
+}
+
+/// The runs view: the run values and each run's exclusive end.
+pub(crate) fn encode_data_runs(data: &Data) -> (Data, Vec<u32>) {
+    let (values, lengths) = data_runs(data);
+    let mut end = 0u32;
+    (
+        values,
+        lengths
+            .iter()
+            .map(|&l| {
+                end += l;
+                end
+            })
+            .collect(),
+    )
+}
+
+/// Value `i` of `values` repeated `times` times each, into a column of `values`' type.
+fn expand(n: &NodeIn, values: &Data, times: impl Iterator<Item = (usize, usize)>) -> Result<Data, DecodeError> {
+    let pairs: Vec<(usize, usize)> = times.collect();
+    Ok(match values {
+        Data::Fixed { ty, bits } => Data::Fixed {
+            ty: *ty,
+            bits: pairs.iter().flat_map(|&(i, k)| std::iter::repeat_n(bits[i], k)).collect(),
+        },
+        Data::Bytes(s) => {
+            n.check_size(pairs.iter().map(|&(i, k)| (s[i].len() as u64 + 4) * k as u64).sum(), "run values")?;
+            Data::Bytes(pairs.iter().flat_map(|&(i, k)| std::iter::repeat_n(s[i].clone(), k)).collect())
+        }
+    })
+}
+
+/// The `rle/1` node of `data`: run values and run lengths minus one (`u16`) as children.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let (values, lengths) = data_runs(data);
+    let lengths = Data::Fixed {
+        ty: ValueType::U16,
+        bits: lengths.iter().map(|&l| u64::from(l) - 1).collect(),
+    };
+    let children = [ctx.child(&values, depth + 1), ctx.child(&lengths, depth + 1)];
+    Some(node(Codec::Rle, data.ty(), depth, data.len(), Out::default(), &children))
+}
+
+/// Reads an `rle/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let values = n.child(n.ty, None, "rle run values")?;
+    let lengths = n.child(ValueType::U16, Some(values.len()), "rle run lengths")?;
+    let lengths = fixed_bits(&lengths);
+    let total: u64 = lengths.iter().map(|&l| l + 1).sum();
+    if total != n.count as u64 {
+        return Err(n.err(
+            "rle run lengths",
+            Problem::Mismatch {
+                expected: n.count as u64,
+                found: total,
+            },
+        ));
+    }
+    expand(n, &values, lengths.iter().enumerate().map(|(i, &l)| (i, l as usize + 1)))
+}
+
+/// The `fl-rle/1` node of `data`: run values, index bases and index deltas as children.
+pub(crate) fn encode_fl_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let (values, runs, index) = match data {
+        Data::Fixed { ty, bits } => {
+            let f = encode_fl(bits);
+            (Data::Fixed { ty: *ty, bits: f.run_values }, f.runs, f.index)
+        }
+        Data::Bytes(s) => {
+            let f = encode_fl(s);
+            (Data::Bytes(f.run_values), f.runs, f.index)
+        }
+    };
+    let width = if runs.iter().any(|&r| r > 256) { 16 } else { 8 };
+    let mut bases = Vec::new();
+    let mut deltas = Vec::new();
+    for d in &index {
+        // Recode each vector's index at the block's width.
+        let d = delta::encode(&delta::decode(d), width);
+        bases.extend(d.bases);
+        deltas.extend(d.deltas);
+    }
+    let ity = ValueType::unsigned(width);
+    let mut p = Out::default();
+    p.u8(width as u8).zeros(7);
+    let children = [
+        ctx.child(&values, depth + 1),
+        ctx.child(&Data::Fixed { ty: ity, bits: bases }, depth + 1),
+        ctx.child(&Data::Fixed { ty: ity, bits: deltas }, depth + 1),
+    ];
+    Some(node(Codec::FlRle, data.ty(), depth, data.len(), p, &children))
+}
+
+/// Reads an `fl-rle/1` node.
+pub(crate) fn decode_fl_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let at = 16;
+    let width = u32::from(n.u8("fl-rle index width")?);
+    if width != 8 && width != 16 {
+        return Err(n.err_at(
+            at,
+            "fl-rle index width",
+            Problem::OutOfRange {
+                value: u64::from(width),
+                min: 8,
+                max: 16,
+            },
+        ));
+    }
+    n.reserved(7, "fl-rle reserved")?;
+    let vectors = n.count.div_ceil(VECTOR);
+    let lanes = delta::lanes(width);
+    let ity = ValueType::unsigned(width);
+    let values = n.child(n.ty, None, "fl-rle run values")?;
+    let bases = n.child(ity, Some(vectors * lanes), "fl-rle index bases")?;
+    let deltas = n.child(ity, Some(vectors * VECTOR), "fl-rle index deltas")?;
+    let (bases, deltas) = (fixed_bits(&bases), fixed_bits(&deltas));
+    let mut pairs = Vec::with_capacity(n.count);
+    let mut start = 0usize;
+    let mut out = [0u64; VECTOR];
+    for v in 0..vectors {
+        delta::decode_vector(width, &bases[v * lanes..(v + 1) * lanes], &deltas[v * VECTOR..(v + 1) * VECTOR], &mut out);
+        let real = (n.count - v * VECTOR).min(VECTOR);
+        let runs = out[real - 1] as usize + 1;
+        if let Some(&bad) = out[..real].iter().find(|&&i| i as usize >= runs) {
+            return Err(n.err(
+                "fl-rle index deltas",
+                Problem::OutOfRange {
+                    value: bad,
+                    min: 0,
+                    max: runs as u64 - 1,
+                },
+            ));
+        }
+        if start + runs > values.len() {
+            return Err(n.err(
+                "fl-rle run values",
+                Problem::Mismatch {
+                    expected: (start + runs) as u64,
+                    found: values.len() as u64,
+                },
+            ));
+        }
+        pairs.extend(out[..real].iter().map(|&i| (start + i as usize, 1)));
+        start += runs;
+    }
+    if start != values.len() {
+        return Err(n.err(
+            "fl-rle run values",
+            Problem::Mismatch {
+                expected: start as u64,
+                found: values.len() as u64,
+            },
+        ));
+    }
+    expand(n, &values, pairs.into_iter())
+}
 
 /// A classic run-length-coded column.
 #[derive(Debug, Clone, PartialEq, Eq)]

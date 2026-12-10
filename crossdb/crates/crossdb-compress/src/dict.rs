@@ -6,6 +6,74 @@
 //! The codes are a child column that the chooser codes again (bit-packing at least, in `bit_width(len - 1)` bits).
 
 use crate::bit_width;
+use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, fixed_bits, key, node, unkey};
+use crate::choose::Ctx;
+
+/// The `dict/1` node of `data`: the dictionary (ascending) and `u16` codes as children.
+pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
+    let (dictionary, codes) = match data {
+        Data::Fixed { ty, bits } => {
+            let d = encode(&bits.iter().map(|&b| key(*ty, b)).collect::<Vec<_>>());
+            let values = d.values.iter().map(|&k| unkey(*ty, k)).collect();
+            (Data::Fixed { ty: *ty, bits: values }, d.codes)
+        }
+        Data::Bytes(s) => {
+            let d = encode(s);
+            (Data::Bytes(d.values), d.codes)
+        }
+    };
+    let codes = Data::Fixed {
+        ty: ValueType::U16,
+        bits: codes.into_iter().map(u64::from).collect(),
+    };
+    let children = [ctx.child(&dictionary, depth + 1), ctx.child(&codes, depth + 1)];
+    Some(node(Codec::Dict, data.ty(), depth, data.len(), Out::default(), &children))
+}
+
+/// Reads a `dict/1` node.
+pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
+    let dictionary = n.child(n.ty, None, "dict dictionary")?;
+    let len = dictionary.len();
+    if len == 0 || len > crate::block::MAX_VALUES {
+        return Err(n.err(
+            "dict dictionary",
+            Problem::OutOfRange {
+                value: len as u64,
+                min: 1,
+                max: crate::block::MAX_VALUES as u64,
+            },
+        ));
+    }
+    let ascending = match &dictionary {
+        Data::Fixed { ty, bits } => bits.windows(2).position(|w| key(*ty, w[0]) >= key(*ty, w[1])),
+        Data::Bytes(s) => s.windows(2).position(|w| w[0] >= w[1]),
+    };
+    if let Some(i) = ascending {
+        return Err(n.err("dict dictionary", Problem::NotAscending { index: i as u64 + 1 }));
+    }
+    let codes = n.child(ValueType::U16, Some(n.count), "dict codes")?;
+    let codes = fixed_bits(&codes);
+    if let Some(&c) = codes.iter().find(|&&c| c >= len as u64) {
+        return Err(n.err(
+            "dict codes",
+            Problem::OutOfRange {
+                value: c,
+                min: 0,
+                max: len as u64 - 1,
+            },
+        ));
+    }
+    Ok(match dictionary {
+        Data::Fixed { ty, bits } => Data::Fixed {
+            ty,
+            bits: codes.iter().map(|&c| bits[c as usize]).collect(),
+        },
+        Data::Bytes(s) => {
+            n.check_size(codes.iter().map(|&c| s[c as usize].len() as u64 + 4).sum(), "dict codes")?;
+            Data::Bytes(codes.iter().map(|&c| s[c as usize].clone()).collect())
+        }
+    })
+}
 
 /// A dictionary-coded column.
 #[derive(Debug, Clone, PartialEq, Eq)]
