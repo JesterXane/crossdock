@@ -271,9 +271,12 @@ are equal exactly when the texts are equal at the collation's strength.
 
 ## Golden files
 
-`crossdb/crates/crossdb-unicode/golden/uca-sortkey/v1/` holds one file per collation and settings combination
-tested. Each line is a text (as escaped code points) and its key in hex. The test regenerates every key and fails on
-any difference. `DIGESTS` pins each file's SHA-256, and `crossdb-policy formats` checks the directory (rule 14).
+`crossdb/crates/crossdb-unicode/golden/uca-sortkey/v1/` holds one file per collation tested (13 files: the roots,
+settings, five tailorings and three SQL Server names). Each data line is a text, as its code points in hex
+separated by spaces, then `;`, then its sort key in hex. Lines starting with `#` are comments. The test
+(`crates/crossdb-unicode/tests/golden.rs`) rebuilds every key and fails on any difference. `DIGESTS` pins each
+file's XXH64, and `crossdb-policy formats` checks the directory (rule 14). The format's fuzz target is pending on
+JAM-948.
 
 ## Version history
 

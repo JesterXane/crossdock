@@ -37,3 +37,4 @@ row-record 1 crossdb-types CrossDB-Storage-Format#row-record1 crates/crossdb-typ
 row-key 1 crossdb-types CrossDB-Storage-Format#row-key1 crates/crossdb-types/golden/row-key/v1 crates/crossdb-types/src/key.rs,crates/crossdb-types/src/ordint.rs pending:JAM-1013
 quarantine-log 1 crossdb-diag-store CrossDB-Quarantine-Log-Format crates/crossdb-diag-store/golden/quarantine-log/v1 crates/crossdb-diag-store/src/quarantine.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008
 otlp-file 1 crossdb-diag-store CrossDB-OTLP-File-Format crates/crossdb-diag-store/golden/otlp-file/v1 crates/crossdb-diag-store/src/otlp_file.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008
+uca-sortkey 1 crossdb-unicode CrossDB-Sort-Key-Format crates/crossdb-unicode/golden/uca-sortkey/v1 crates/crossdb-unicode/src/collation/key.rs,tools/crossdb-ucdgen/src/uca.rs pending:JAM-948
