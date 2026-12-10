@@ -122,3 +122,65 @@ fn the_repl_reads_statements_switches_dialect_and_quits() {
     // \q quits before the last statement.
     assert!(!text.contains("SELECT 2"), "{text}");
 }
+
+#[test]
+fn the_metrics_scene_matches_what_the_parser_returned() {
+    let s = crossdb_parse_demo::metrics_scene();
+    for (what, ok) in s.checks() {
+        assert!(ok, "{what}");
+    }
+    assert_eq!(s.scripts, crossdb_parse_demo::workload().len());
+    assert_eq!(s.distinct.len(), 2, "{:?}", s.distinct);
+    assert!(
+        s.console.contains("metric=crossql.parse.duration"),
+        "{}",
+        s.console
+    );
+    assert!(
+        s.console
+            .contains("metric=crossql.parse.errors code=CQ-SYN-0003 sqlstate=42601 value=33"),
+        "{}",
+        s.console
+    );
+    assert!(
+        s.console
+            .contains("metric=crossql.parse.fingerprints.distinct dialect=GQL"),
+        "{}",
+        s.console
+    );
+}
+
+#[test]
+fn the_repl_records_each_statement_and_shows_the_metrics() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crossdb-parse-demo"))
+        .arg("--repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"SELECT 1;\nSELECT 2;\nSELECT FROM;\n\\metrics\n\\q\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("metric=crossql.parse.duration count=3"),
+        "{text}"
+    );
+    assert!(
+        text.contains("metric=crossql.parse.fingerprints dialect=\"CROSSQL 1\" value=2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("metric=crossql.parse.fingerprints.distinct dialect="),
+        "{text}"
+    );
+    assert!(
+        text.contains("metric=crossql.parse.errors code=CQ-SYN-"),
+        "{text}"
+    );
+}

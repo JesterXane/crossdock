@@ -14,3 +14,5 @@ layer = "query"
 # UAX #31 identifier classes (DB 24b) and XXH3-64 for statement fingerprints (DB 4). Both are the platform layer.
 crossdb-unicode = { path = "../crossdb-unicode" }
 crossdb-prims = { path = "../crossdb-prims" }
+# DB 11's metrics registry, for the parse metrics (decision 17). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }

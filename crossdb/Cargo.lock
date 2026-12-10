@@ -63,6 +63,7 @@ version = "0.1.0"
 name = "crossdb-crossql"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
  "crossdb-prims",
  "crossdb-unicode",
 ]
@@ -261,6 +262,7 @@ version = "0.1.0"
 dependencies = [
  "crossdb-crossql",
  "crossdb-crossql-corpus",
+ "crossdb-diag",
 ]
 
 [[package]]

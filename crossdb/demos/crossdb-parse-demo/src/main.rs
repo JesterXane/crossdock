@@ -1,4 +1,4 @@
-//! `crossdb-parse-demo [--root <workspace>] [--repl]`: the DB 35 visual demo. See the library documentation.
+//! `crossdb-parse-demo [--root <workspace>] [--scene <1-5>] [--repl]`: the DB 35 visual demo. See the library documentation.
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crossdb_crossql::lex::Dialect;
+use crossdb_crossql::metrics::parse_observed;
 use crossdb_crossql::parse::parse;
 use crossdb_parse_demo::{
-    MISTAKES, OTHER_SHAPE, SAME_SHAPE, STACK, TREE_QUERY, corpus, describe, fingerprints, report,
-    tree,
+    MISTAKES, OTHER_SHAPE, Observer, SAME_SHAPE, STACK, TREE_QUERY, corpus, describe_observed,
+    fingerprints, metrics_scene, report, tree,
 };
 
 const BOLD: &str = "\x1b[1m";
@@ -147,11 +148,41 @@ fn scene_corpus(root: &std::path::Path) -> bool {
     }
 }
 
+fn scene_metrics() -> bool {
+    heading(
+        "5. Parse metrics: a workload through parse_observed, exported by DB 11's console exporter",
+    );
+    let s = metrics_scene();
+    println!(
+        "   {} scripts in CROSSQL 1 and GQL on 4 shards; every tenth followed by one of scene 3's mistakes",
+        s.scripts
+    );
+    for line in s.console.lines() {
+        println!("   {DIM}|{RESET} {line}");
+    }
+    let mut ok = true;
+    for (what, passed) in s.checks() {
+        let mark = if passed {
+            format!("{GREEN}OK{RESET}  ")
+        } else {
+            format!("{RED}FAIL{RESET}")
+        };
+        println!("   {mark} {what}");
+        ok &= passed;
+    }
+    ok
+}
+
 fn repl() -> bool {
     println!(
-        "{BOLD}CrossQL REPL{RESET}: type a statement and end it with ; or an empty line. \\gql or \\crossql sets the session dialect, \\q quits."
+        "{BOLD}CrossQL REPL{RESET}: type a statement and end it with ; or an empty line. \\gql or \\crossql sets the session dialect, \\metrics shows the parse metrics, \\q quits."
     );
     let mut session = Dialect::CrossQl1;
+    let obs = Observer::new(1);
+    let show = |text: &str, d: Dialect| {
+        let o = parse_observed(text, d, &obs.metrics, 0);
+        print!("{}", describe_observed(text, &o));
+    };
     let mut buf = String::new();
     let stdin = std::io::stdin();
     // Input from a file or pipe is echoed after the prompt, so a scripted session reads like a typed one.
@@ -185,6 +216,11 @@ fn repl() -> bool {
                     prompt(&buf, session);
                     continue;
                 }
+                "\\metrics" => {
+                    print!("{}", obs.export());
+                    prompt(&buf, session);
+                    continue;
+                }
                 _ => {}
             }
         }
@@ -195,13 +231,13 @@ fn repl() -> bool {
             buf.push_str(&line);
         }
         if (t.is_empty() || t.ends_with(';')) && !buf.trim().is_empty() {
-            print!("{}", describe(&buf, session));
+            show(&buf, session);
             buf.clear();
         }
         prompt(&buf, session);
     }
     if !buf.trim().is_empty() {
-        print!("{}", describe(&buf, session));
+        show(&buf, session);
     }
     println!();
     true
@@ -216,7 +252,7 @@ fn run(args: Vec<String>) -> ExitCode {
         match a.as_str() {
             "--repl" => interactive = true,
             "--scene" => match it.next().and_then(|n| n.parse().ok()) {
-                Some(n @ 1..=4) => scene = Some(n),
+                Some(n @ 1..=5) => scene = Some(n),
                 _ => return usage(),
             },
             "--root" => match it.next() {
@@ -248,12 +284,15 @@ fn run(args: Vec<String>) -> ExitCode {
     if wanted(4) {
         ok &= scene_corpus(&root);
     }
+    if wanted(5) {
+        ok &= scene_metrics();
+    }
     println!();
     if ok {
         let what = if scene.is_some() {
             "The scene behaved as it should."
         } else {
-            "All four scenes behaved as they should."
+            "All five scenes behaved as they should."
         };
         println!("{GREEN}{BOLD}{what}{RESET}");
         ExitCode::SUCCESS
@@ -264,7 +303,7 @@ fn run(args: Vec<String>) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: crossdb-parse-demo [--root <workspace>] [--scene <1-4>] [--repl]");
+    eprintln!("usage: crossdb-parse-demo [--root <workspace>] [--scene <1-5>] [--repl]");
     ExitCode::from(2)
 }
 
