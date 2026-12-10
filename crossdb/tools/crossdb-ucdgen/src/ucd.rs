@@ -126,6 +126,8 @@ pub fn property_file(text: &str, property: Option<&str>) -> Result<RangeMap<Stri
 pub struct UnicodeDataRow {
     pub first: u32,
     pub last: u32,
+    /// The General_Category value (field 2), for example `Pc`.
+    pub general_category: String,
     pub ccc: u8,
     pub upper: Option<u32>,
     pub lower: Option<u32>,
@@ -168,6 +170,7 @@ pub fn unicode_data(text: &str) -> Result<Vec<UnicodeDataRow>, String> {
         rows.push(UnicodeDataRow {
             first,
             last,
+            general_category: f[2].to_string(),
             ccc,
             upper: opt(f[12])?,
             lower: opt(f[13])?,
@@ -316,7 +319,9 @@ mod tests {
                     0041;LATIN CAPITAL LETTER A;Lu;0;L;;;;;N;;;;0061;\n";
         let rows = unicode_data(text).unwrap();
         assert_eq!((rows[0].first, rows[0].last), (0x3400, 0x4DBF));
+        assert_eq!(rows[0].general_category, "Lo");
         assert_eq!(rows[1].lower, Some(0x61));
+        assert_eq!(rows[1].general_category, "Lu");
     }
 
     #[test]

@@ -1,0 +1,5 @@
+format 1
+schema s
+table Item {
+  id uuid key
+}

@@ -23,24 +23,27 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 - `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
 - GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
 - `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.
-- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18) and the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08)
+- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18), the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08) and SQLite's sqllogictest scripts (`crossdb/testing/crossdb-logic/data/sqllogictest/`, DB 6, JAM-733)
 
 ## CrossDB only (never ship)
 
 - Clippy and rustfmt, components of the pinned Rust toolchain.
 - For its tests and benchmarks only:
-  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons
+  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons. In CI, PostgreSQL comes from apt.postgresql.org (PGDG), pinned to one exact package per Ubuntu release (the same upstream release on each), its repository key checked by fingerprint (DB 6, JAM-733, approved 2026-12-09)
   - TLC (the TLA+ model checker) and the Java runtime it needs
   - Miri
   - `fio`
   - the YCSB tool
   - Apache Arrow and DuckDB, as reference readers (DuckDB also as a speed competitor)
   - SQLite's public-domain sqllogictest scripts
+  - the platform C compiler, to build the `sqlite3` oracle from SQLite's official amalgamation (DB 6, JAM-733, approved 2026-12-09): the system `cc` (gcc) on Linux and MSVC `cl.exe` (Visual Studio Build Tools) on Windows. The DB 4 rival harness also builds its reference C with the system compiler
+  - the OpenSSL command line (`openssl dgst -sha3-256`), to check the SQLite download against the SHA3-256 that sqlite.org publishes (DB 6, JAM-733, approved 2026-12-09)
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`
   - the Linux NFS server (`nfs-kernel-server`), for loopback network-storage tests in CI
   - the FSST authors' C++ (cwida/fsst, MIT, pinned at commit `e638d4cf8c26129d73c242a4127b42b975de5b63`) and the ALP authors' C++ (cwida/ALP, MIT, pinned at commit `31ca0ed11c93c99d3f5b5c30e01a3e1c3832d3ce`), built locally and never committed: the differential references for `crossdb-compress`'s FSST and ALP (CLAUDE.md rule 19) and competitors in its tech-debt comparisons (user-approved 2026-12-09, DB 79, JAM-806)
   - ICU4C (the Unicode Consortium's International Components for Unicode for C/C++), built locally from a pinned source and never committed: the differential fuzzing reference for `crossdb-unicode` (CLAUDE.md rule 19) and the rival in its spikes (user-approved 2026-12-08, DB 24, JAM-751)
   - ICU4X 2.4 (the Unicode Consortium's Rust internationalization library), pinned by version and lockfile in a separate cargo project outside the std-only workspace (`benchmarks/crossdb-unicode-rivals`): a rival in the `crossdb-unicode` spikes (user-approved 2026-12-09, JAM-942)
+  - `protoc` (Google's Protocol Buffers compiler, from the CI runner's Ubuntu release) and the OpenTelemetry protocol definitions (open-telemetry/opentelemetry-proto, tag v1.12.0), fetched in CI only: `protoc --decode` checks the OTLP encoder's output against the specification's `.proto` files (user-approved 2026-12-09, DB 11, JAM-738)
 
 None of them ships or appears in the product's bill of materials.
 
@@ -53,6 +56,14 @@ These are same-machine competitors:
 - Brighter: Paramore.Brighter with its SQLite outbox and inbox and its ServiceActivator packages
 
 None of them ships.
+
+## CrossDB transport spike only (never ship)
+
+A same-machine rival in spike JAM-951 (the C ABI async transport, `benchmarks/Crossdock.CrossDb.Transport.Spike`), user-approved 2026-12-09:
+
+- Disruptor-net: the `Disruptor` package, version 6.0.1
+
+It never ships, and nothing in `src/` or `crossdb/` references it.
 
 ## Data
 

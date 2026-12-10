@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+run
+run id=localsure-azure rustc="rustc 1.100.1 (0000000 2026-11-01)" microcode=0xffffffff
+state when=before governor=0

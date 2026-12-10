@@ -37,15 +37,14 @@ pub fn prefix_sum_with<T: Element>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::SplitMix64;
-    use crate::simd::compare::tests::{LENGTHS, column};
+    use crate::simd::compare::tests::{LENGTHS, check_kernel, column};
 
     macro_rules! int_check {
-        ($($t:ty: $seed:literal),*) => {$({
-            let mut rng = SplitMix64::new($seed);
+        ($($t:ty),*) => {$({
+            check_kernel(concat!("prefix: integer sums wrap and match, ", stringify!($t)), 8, |rng| {
             for tier in Tier::available() {
                 for &n in LENGTHS {
-                    let x: Vec<$t> = column(&mut rng, n);
+                    let x: Vec<$t> = column(rng, n);
                     for scan in [Scan::Inclusive, Scan::Exclusive] {
                         let mut out = vec![0 as $t; n];
                         prefix_sum_with(tier, &x, &mut out, scan).unwrap();
@@ -59,12 +58,14 @@ mod tests {
                     }
                 }
             }
+            Ok(())
+            });
         })*};
     }
 
     #[test]
     fn integer_prefix_sums_wrap_and_match_on_every_tier() {
-        int_check!(i8: 41, u8: 42, i16: 43, u16: 44, i32: 45, u32: 46, i64: 47, u64: 48);
+        int_check!(i8, u8, i16, u16, i32, u32, i64, u64);
         let mut out = [0u8; 3];
         prefix_sum(&[200u8, 100, 1], &mut out, Scan::Inclusive).unwrap();
         assert_eq!(out, [200, 44, 45]);
@@ -72,20 +73,22 @@ mod tests {
 
     #[test]
     fn float_prefix_sums_are_identical_on_every_tier() {
-        let mut rng = SplitMix64::new(49);
-        let x: Vec<f64> = column(&mut rng, 1000);
-        let mut reference = vec![0.0; 1000];
-        prefix_sum_with(Tier::Scalar, &x, &mut reference, Scan::Inclusive).unwrap();
-        for tier in Tier::available() {
-            let mut out = vec![0.0; 1000];
-            prefix_sum_with(tier, &x, &mut out, Scan::Inclusive).unwrap();
-            assert!(
-                out.iter()
-                    .zip(&reference)
-                    .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
-                "{tier}"
-            );
-        }
+        check_kernel("prefix: float sums are identical on every tier", 8, |rng| {
+            let x: Vec<f64> = column(rng, 1000);
+            let mut reference = vec![0.0; 1000];
+            prefix_sum_with(Tier::Scalar, &x, &mut reference, Scan::Inclusive).unwrap();
+            for tier in Tier::available() {
+                let mut out = vec![0.0; 1000];
+                prefix_sum_with(tier, &x, &mut out, Scan::Inclusive).unwrap();
+                assert!(
+                    out.iter()
+                        .zip(&reference)
+                        .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
+                    "{tier}"
+                );
+            }
+            Ok(())
+        });
         let mut out = [0.0f32; 3];
         prefix_sum(&[1.5f32, 2.0, -0.5], &mut out, Scan::Exclusive).unwrap();
         assert_eq!(out, [0.0, 1.5, 3.5]);

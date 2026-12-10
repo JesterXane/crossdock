@@ -36,7 +36,7 @@ dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetd
 
 ## CrossDB
 
-CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C, then the rest of the primitives in DB 4), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3); and the primitives (hashes, SIMD kernels, varints, bit packing, bitsets, arena, epoch reclamation), their benchmarks and the primitives demo (DB 4); and the format policy's registry (`crossdb/formats.txt`), framing module (`crossdb-prims::format`), golden-file harness (`crossdb-golden`), format gate, header-check benchmark and format demo (DB 10). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
+CrossDB is a separate Cargo workspace in `crossdb/` ([CrossDB Architecture](CrossDB-Architecture)). Most of the engine is planned. Today the workspace holds the crate shells, the policy gates, the test reporter, the gates demo (DB 1), and the platform layer: `crossdb-sys`, `crossdb-prims` (CRC32C, then the rest of the primitives in DB 4), `crossdb-io` (the durability self-test), the test-only `crossdb-probe` journal and the durability demo (DB 2); the async runtime `crossdb-rt`, the random-read benchmark in `crossdb-bench` and the runtime demo (DB 3); and the primitives (hashes, SIMD kernels, varints, bit packing, bitsets, arena, epoch reclamation), their benchmarks and the primitives demo (DB 4); the fuzzer, property tests, logic oracles and reference oracles (`crossdb-fuzz`, `crossdb-logic`, `crossdb-md5`) the fuzz demo and the `fuzz` benchmark suite (DB 6); and the format policy's registry (`crossdb/formats.txt`), framing module (`crossdb-prims::format`), golden-file harness (`crossdb-golden`), format gate, header-check benchmark and format demo (DB 10). Supported targets are x86_64 and aarch64 Linux (glibc) and x86_64 Windows; `crossdb-sys` stops the build on any other target. From `crossdb/`:
 
 ```
 cargo run -p crossdb-policy -- check                              # std-only, crate-layering and unsafe gates
@@ -61,6 +61,12 @@ cargo run --release -p crossdb-prims-demo                          # the DB 4 de
 cargo test --release -p crossdb-prims --locked --test differential -- --ignored --nocapture   # 10^8 inputs per kernel
 cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group>]           # DB 4 hot paths and hardware limits
 cargo run --release -p crossdb-bench -- format [--cpu 0] [--quick] [--summary <file>]        # DB 10 page header check against CRC32C
+cargo run -p crossdb-policy -- formats --release                  # release fuzz gate: fails while a format's target is pending (DB 6)
+cargo run -p crossdb-fuzz -- list                                  # the fuzz targets (DB 6)
+cargo run -p crossdb-fuzz -- run <target> [--seconds N] [--jobs N]  # coverage-guided fuzzing, Linux only (see below)
+cargo run -p crossdb-fuzz -- replay <target>                        # replay its corpus and regressions
+cargo run -q -p crossdb-logic --bin crossdb-oracles --locked -- sqlite   # build the pinned sqlite3 oracle (DB 6)
+cargo run --release -p crossdb-fuzz-demo                           # the DB 6 demo (scene 1 on Linux only)
 cargo test -p crossdb-golden                                        # every registered format version reads its golden files
 cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
 bash ../benchmarks/data/fetch.sh                                   # DB 79 datasets (dbtext, ALP samples), SHA-256 checked
@@ -68,13 +74,18 @@ cargo run --release -p crossdb-compress-demo                       # the DB 79 d
 cargo run --release -q -p crossdb-compress-demo -- ratios          # DB 79 compression ratio of every dataset (CSV)
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
-cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
+cargo run --release -p crossdb-unicode-demo                        # the DB 24a and DB 24b demo (see below)
+cargo run -p crossdb-tzgen -- check                                # the time zone tables match the pinned tzdata (DB 23)
+cargo run -p crossdb-tzgen -- generate                             # regenerate them after a new tzdata release
+cargo run --release -p crossdb-types-demo                          # the DB 23 demo (see below)
 cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
 
-Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 50 crates and 203 Rust source files pass ...`, `crossdb-policy formats` prints `OK. 12 format versions ...`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, and the tests report 353 passed, 0 failed, 9 ignored on Windows (local run for JAM-947); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`); the other two are a helper that `crossdb-testreport`'s own tests run and `write_golden_files`, which regenerates the probe journal's golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 65 crates and 370 Rust source files pass ...`, `crossdb-policy formats` prints `PENDING lock-holder/1 fuzz target: JAM-1012 ...`, `PENDING crossql-corpus/1 fuzz target: JAM-1003 ...` , `PENDING row-record/1 fuzz target: JAM-1013 ...`, `PENDING row-key/1 fuzz target: JAM-1013 ...`, the same for `quarantine-log/1` and `otlp-file/1` (JAM-1008), the same for the 12 compression formats from `compressed-block/1` to `plain/1` (JAM-985), and `OK. 32 format versions ...`, `crossdb-errgen check` prints `OK. 36 codes in 9 classes`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, `crossdb-tzgen check` prints `... generated_tz.rs matches the pinned tzdata 2026f`, and the tests report 893 passed, 0 failed, 21 ignored on Windows (local run for JAM-806, without a PostgreSQL server); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`), 2 are `crossdb-crossql-demo`'s tests, minutes long in debug, which CI runs in release with `--ignored`; one is `crossdb-md5`'s 512 MiB test against OpenSSL (`cargo test --release -p crossdb-md5 --test rfc1321 -- --ignored`); 6 are `crossdb-bench`'s timing and direct-I/O tests, which the benchmark nightly runs alone (`cargo test -p crossdb-bench --lib -- --ignored --test-threads=1`); the other four are a helper that `crossdb-testreport`'s own tests run and four `write_golden_files` tests, which regenerate the probe journal's, the bench result files', the lock holder record's and DB 11's quarantine log and OTLP file golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+
+**Fuzzing and the reference oracles (DB 6).** Coverage-guided fuzzing runs on Linux only: rustc's coverage counters do not link on Windows MSVC, where `cargo test` still replays every corpus and regression file. `run` builds the fuzz binary itself into `crossdb/target/fuzz`. The logic and differential tests use three test-only tools when present and skip with a message otherwise: the `sqlite3` built by `crossdb-oracles sqlite` (it needs the platform C compiler and `openssl`, which checks the download's SHA3-256), the sqllogictest scripts (`git lfs pull --include="crossdb/testing/crossdb-logic/data/sqllogictest/**"`, then `sha1sum -c SHA1SUMS` in that folder), and a PostgreSQL server with `trust` login, found through `CROSSDB_PG_ADDR` (for example `127.0.0.1:5439`), `CROSSDB_PG_USER` and `CROSSDB_PG_DB`. `CROSSDB_ORACLES_REQUIRED=1` and `CROSSDB_PG_REQUIRED=1` turn those skips into failures, as CI does. How to reproduce a crash is on [CrossDB Architecture](CrossDB-Architecture#reproducing-a-crash).
 
 To run Miri the way the nightly workflow does: `cargo run -p crossdb-policy -- unsafe-crates` lists the crates that use `unsafe` (`crossdb-prims` and `crossdb-sys` since DB 2; DB 3's new `unsafe` code, the io_uring, IOCP and socket bindings and the SPSC ring, is in those two crates); for each, `cargo +nightly-2026-12-06 miri test -p <crate>`. The workflow then runs them a second time with `RUSTFLAGS="-C target-feature=+sse4.2"`, so Miri also interprets the SSE4.2 CRC32C path. Tests that call the OS are skipped under Miri, which cannot call foreign functions.
 
@@ -132,7 +143,7 @@ The pull request template (`.github/pull_request_template.md`) has the format-ch
 
 How the harness works is on [CrossDB Architecture](CrossDB-Architecture#the-benchmark-harness-and-regression-gate-db-9); the result files are specified on [CrossDB Bench Result Format](CrossDB-Bench-Result-Format). From `crossdb/`:
 
-- `cargo run --release -p crossdb-bench -- run` runs every suite (`harness`, `prims`, `format`, `randread`); `--suite <name>` picks one, and can be repeated. It prints one line per benchmark and the rule 8 `metric=bench.result` lines. The harness flags are `--cpu 0`, `--quick` (31 shorter rounds), `--rounds N`, `--seed N`, `--plant <suite/name>=<percent>` (a planted slowdown, repeatable), `--busy-limit 0.10` and `--threshold 0.05`.
+- `cargo run --release -p crossdb-bench -- run` runs every suite (`harness`, `prims`, `format`, `randread`, `fuzz`); `--suite <name>` picks one, and can be repeated. It prints one line per benchmark and the rule 8 `metric=bench.result` lines. The harness flags are `--cpu 0`, `--quick` (31 shorter rounds), `--rounds N`, `--seed N`, `--plant <suite/name>=<percent>` (a planted slowdown, repeatable), `--busy-limit 0.10` and `--threshold 0.05`.
 - `--results <dir>` judges the run against the earlier runs of this machine's class in `<dir>/<class>/` and stores the run file there; it prints a `bench.verdict` line per benchmark and exits 1 on a regression. `--commit <sha> --date <text>` name the run as the nightly does; without them it is `local-<unix seconds>`. A checkout of the `bench-results` branch (`git worktree add <dir> bench-results`) is the nightly's tree.
 - `--fio <path>` adds the paired fio gate to the `randread` suite (9 pairs, about 10.5 minutes); it exits 1 when the gate fails. fio must be installed (see the runtime demo above), and the 1 GiB file goes in the system temp folder, which must support direct I/O.
 - A benchmark run needs a quiet machine: one that is more than 10% busy before or after the run makes it noisy, and a noisy run is stored but not judged.
@@ -162,8 +173,36 @@ The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-
 
 - `cargo run -p crossdb-ucdgen -- generate` reads `data/unicode/18.0.0/` and `data/cldr/49/` and writes `crates/crossdb-unicode/src/generated/`. It stops with an error if a file is missing or does not parse (an LFS pointer left in place of a file does not parse; the read error suggests `git lfs pull`), if the UCD is not final, or if it meets a casing context or tailoring rule it does not understand.
 - `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
-- `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
-- `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+- `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt, and (DB 24b) the identifier classes ID_Start, ID_Continue, XID_Start, XID_Continue and Pc for every code point from U+0000 to U+10FFFF (`tests/ident_data.rs`).
+- `cargo run --release -p crossdb-unicode-demo` prints five scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), version flagging, and (DB 24b) identifiers: tokens checked with CrossQL's UAX 31 identifier rule, characters whose ID and XID properties differ, and the number of scalar values with each identifier class against the UCD's totals. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+
+### Types, records and keys (DB 23)
+
+The design is on [CrossDB Architecture, "Types and record encoding"](CrossDB-Architecture#types-and-record-encoding-db-23) and the formats on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23).
+
+- `cargo test -p crossdb-types` runs the unit tests, the float core against the hardware, every binary16 pattern, the time zone transitions and the golden files (`tests/golden.rs`). The wide-float tests take about 40 seconds in a debug build (38 s on the Windows machine used for JAM-750).
+- `cargo run -p crossdb-tzgen -- generate` reads `data/tz/2026f/` and writes `crates/crossdb-types/src/time/generated_tz.rs`; `check` regenerates it in memory and fails if the committed file differs. CI runs `check` on every leg. A new tzdata release is a new folder under `data/tz/`, its checksum in `data/README.md`, and a changed path in the generator.
+- `cargo run --release -p crossdb-types-demo` prints six steps: type names, exact numbers, a row byte by byte (with one byte damaged), values sorted by key bytes, a New York gap and overlap under each policy, and UUIDv7 values through a clock that goes back.
+- Interactive: `cargo run -q -p crossdb-types-demo -- encode "<type>" "<value>"` prints the canonical text, the `row-record/1` bytes of a one-column row and the `row-key/1` bytes ascending and descending, each decoded back. Try `encode "DECIMAL(10,2)" 1.5`, `encode FLOAT64 -0`, `encode "TEXT ARRAY" "ARRAY['a', NULL]"`, `encode "TIMESTAMP WITH TIME ZONE" "2026-12-09T10:00:00Z"`, or a bad value such as `encode INT8 128`. `cargo run -q -p crossdb-types-demo -- zone Europe/London "2026-03-29 01:30:00"` converts a local time under each gap and overlap policy.
+- The .NET value types (`ExactDecimal`, `Int256`, `Float128`, ...) are tested with `dotnet test --filter "FullyQualifiedName~Crossdock.Tests.Types"`, including against the Rust golden files.
+
+### Errors and telemetry demo (DB 11)
+
+The design is on [CrossDB Architecture, "Errors, diagnostics and telemetry"](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11) and the codes on [CrossDB Error Codes](CrossDB-Error-Codes). From `crossdb/`:
+
+- `cargo run -p crossdb-errgen -- generate` rewrites the Rust table, `src/Crossdock.Infrastructure/CrossDb/CrossDbCodes.g.cs` and `docs/wiki/CrossDB-Error-Codes.md` after `errors.txt` changes. `cargo run -p crossdb-errgen -- check` fails if they differ; `check --base origin/main` also fails if a code was removed, renamed, reused or changed. To retire a code, replace its line with `retired <Name> <JAM-N>`.
+- `cargo run -p crossdb-diag-demo -- --dir <scratch>` prints three scenes and exits 1 if one does not behave as specified:
+  1. a file of four checksummed pages with one bit flipped: the read fails with `PageChecksumMismatch (XX001)` and the file, page and both checksums; the page is quarantined; a second read is refused with `PageQuarantined`; after reopening the log the page is still quarantined;
+  2. a workload under an incoming W3C `traceparent`: console `key=value` lines (an event, nine spans sharing the caller's trace id, a counter and a histogram), written to an OTLP file and read back;
+  3. the error-code registry, and the check refusing a renamed code.
+
+  `<scratch>` (default: a new folder in the system temp directory) keeps the files, so you can then try the tool by hand:
+  - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-1` prints the quarantine log;
+  - `cargo run -p crossdb-diag-store -- quarantine list <scratch>/scene-1`, then `quarantine release <scratch>/scene-1 orders.cdb 2 "restored from backup"` and `list` again. `release` takes the directory's data-directory lock (`crossdb.lock`, DB 17a) first, so while another process holds the directory it is refused with `DirectoryInUse (55006)` naming the holder; `list` only reads and works either way;
+  - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-2/telemetry` prints every record of the OTLP file;
+  - with `protoc` and an opentelemetry-proto v1.12.0 checkout at `<proto>`: `protoc -I <proto> --decode=opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest opentelemetry/proto/collector/trace/v1/trace_service.proto < <scratch>/scene-2/telemetry/traces.pb` decodes the same trace payload with Google's tool.
+- `cargo test -p crossdb-diag --test otlp_protoc` checks the encoder against `protoc` when `CROSSDB_PROTOC` and `CROSSDB_OTLP_PROTO` are set, and skips otherwise (CI sets `CROSSDB_REQUIRE_PROTOC=1` on Linux, so it cannot skip there).
+- .NET: `dotnet test --filter "FullyQualifiedName~CrossDbExceptionTests"` checks the generated C# code table and the exception mapping.
 
 ### CrossQL: grammar, corpus and reference page (DB 167)
 
@@ -217,6 +256,30 @@ The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml`
 
 **Result (run 48354803789 at `ba304e6`, 2026-12-09, timed with DB 4's loop before the move to DB 9's runner; not rerun):** the combined record (one 12-byte record per distinct set of the ten properties) met rule 18 on both architectures, 1.65× (x86-64) and 1.93× (Arm) the proven design, and the user adopted it. See the [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md).
 
+### The C ABI transport spike (JAM-951)
+
+Spike JAM-951 compares ways for a .NET caller to reach a CrossDB engine core through the C ABI. Its report is [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+- **Rust side:** the test crate `crossdb/testing/crossdb-ffi-spike`, a `cdylib`. `cargo test -p crossdb-ffi-spike` runs its exactly-once tests. Miri runs them only in the nightly GitHub workflow `crossdb-nightly.yml` (rule 21), which picks the crate up from `crossdb-policy unsafe-crates`; never run it locally.
+- **.NET side:** `benchmarks/Crossdock.CrossDb.Transport.Spike`. It is not in `Crossdock.slnx`, so `dotnet build` at the root and CI skip it.
+  - Building it runs `cargo build -p crossdb-ffi-spike --release --locked` in `crossdb/` and copies the library next to the program.
+  - It finds cargo on `PATH` or in `~/.cargo/bin`. Set `-p:CargoExe=<path>` to use another one.
+  - It uses Disruptor-net 6.0.1, which is on rule 12's list for this spike only.
+
+```
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- check   # .NET-side correctness of every protocol
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- info    # CPUs picked, counter rate, stamp cost, hardware limit
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- demo    # 5 short rounds of the 1x1 shape, a table and a verdict
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run [--runs 30] [--ops 1000000] [--warmup 50000] [--scenarios 1x1,64x1,1x8,1x64,64x8,64x64] [--designs key,key] [--seed 951] [--max-payload 64] [--spin-ns 50000] [--engine-cpu N --caller-cpu N --sibling-cpu N] [--out DIR] [--label NAME]
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- merge --in DIR --out DIR [--seed 951]   # one report per runner from many jobs' files
+```
+
+`run` writes `summary.md` (the tables, with 99% bootstrap intervals and the rule 18 verdict against the proven design), `runs.csv` (one line per design, shape and run) and `meta.txt` (the machine, its counter, stamp cost and hardware limit, under `--label`) to `--out`, which defaults to `./transport-spike-results`. `merge` reads every folder under `--in` holding `runs.csv` and `meta.txt` and writes one report per label. A build with `-p:CrossDbSpikeSkipNative=true` skips cargo, which is enough for `merge`.
+
+- **Measurements run on GitHub, never on the dev machine,** where other agent sessions build at the same time: `.github/workflows/crossdb-transport-spike.yml` (see [Continuous integration](#continuous-integration)). A local `run` or `demo` is a smoke test only; its numbers are not results.
+- On Linux the same commands work; the kernel rivals use io_uring and `eventfd` there.
+- Under rule 20 the final measurement and transport choice are deferred to the final-phase ticket JAM-997.
+
 ## ARCH
 
 ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1). From `arch/`, the checks CI runs:
@@ -241,7 +304,7 @@ cargo run -p arch-fitness -- pages --root .. --check
 
 ## ORM
 
-The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds only the gate-proof crate `orm-gates` and its demo. From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
+The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds the gate-proof crate `orm-gates` and its demo (ORM 1), and `orm-schema`, the parser and canonical printer of the schema language ([ORM Schema Format](ORM-Schema-Format)), with its demo (ORM 2). From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
@@ -253,6 +316,9 @@ cargo test --workspace --locked
 ```
 
 - **The demo:** `cargo run -q --release -p orm-gates-demo -- [all|green|registry|unsafe|justified]` runs the gates on the real `orm/` workspace, then on throwaway workspaces in the temp folder built from `orm/`'s own root `Cargo.toml`: one with a crates.io dependency, one with an `unsafe` block and no `// SAFETY:` comment, and one with the same block justified. It exits 0 when every step behaves as shown; `orm/` is never changed.
+- **The schema language:** `cargo test -p orm-schema` reads every golden file in `crates/orm-schema/golden/orm-schema/v1/` and compares it with its expected tree and canonical print, or its expected error; checks that every valid file round-trips through the printer; and tests the size, length, depth and number limits. After adding a golden input, `ORM_GOLDEN_WRITE=1 cargo test -p orm-schema` writes its missing expected files (it never overwrites one); review them, then `cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root . --write-digests` adds their `DIGESTS` lines.
+- **The schema demo:** `cargo run -q --release -p orm-schema-demo -- [all|parse|errors|round-trip]` reads the wiki's example file and lists what it declares, refuses five broken files at their line and column, and prints a carelessly written file in the canonical layout and checks `parse(print(x)) == x`. It exits 0 when every step behaves as shown.
+- **Checking a schema file:** `cargo run -q --release -p orm-schema-demo -- check <file.cxs>` prints a summary and exits 0, or prints the error as `file:line:column: code: message` with the line and a caret under the column, and exits 1 (2 if the file can't be opened).
 
 ## Continuous integration
 
@@ -279,7 +345,7 @@ The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH**
 
 - **plan** builds the matrix: each runner asked for (`linux-x86_64` on `ubuntu-latest`, `linux-aarch64` on `ubuntu-24.04-arm`, `windows-x86_64` on `windows-latest`) × each shape. By default that is 3 × 6 = 18 jobs.
 - **measure**, one job per runner and shape, builds the harness (its MSBuild target builds `crossdb-ffi-spike` with the pinned Rust toolchain), prints `info`, runs the exactly-once `check`, then `run` for its one shape with every design interleaved. It uploads `summary.md`, `runs.csv` and `meta.txt` (the runner's CPU, counter rate, stamp cost and hardware limit) as the artifact `spike-<runner>-<shape>`. Rule 18 compares designs within a shape, so within one VM; shapes are never compared across jobs.
-- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`.
+- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`. The upload runs even when `merge` fails (`if: always()`), so the recording, which shows the error, is kept (JAM-996 follow-up fix).
 - **demo** records the harness's short `demo` with TermRecord on `windows-latest` and uploads it as `spike-demo`.
 
 It is not a required check and stores nothing outside its artifacts.
@@ -755,6 +821,13 @@ The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, a
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-947/unicode-demo --title "Crossdock DB 24a: Unicode 18 case rules, segmentation and collation names" --cols 215 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-unicode-demo --locked"
 ```
 
+The JAM-750 (DB 23) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p crossdb-types-demo`, with `cargo` on the `PATH`:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-750/types-demo --title "Crossdock DB 23: types, row-record/1 and row-key/1" --cols 160 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-types-demo --locked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-750/encode-interactive --title "Crossdock DB 23: encode any value interactively" --cols 160 --rows 50 --cwd crossdb --command "cargo run -q --release -p crossdb-types-demo --locked -- encode DECIMAL(10,2) -1.5" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode ""TEXT ARRAY"" ""ARRAY['a', NULL]""" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode ""TIMESTAMP WITH TIME ZONE"" 2026-12-09T10:00:00Z" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode INT8 128" --command "cargo run -q --release -p crossdb-types-demo --locked -- zone Europe/London ""2026-03-29 01:30:00"""
+```
+
 The JAM-668 (ARCH 1) media were made the same way, from Git Bash on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`. `demo` is the whole demo; the five short recordings are one step each, for the LinkedIn carousel:
 
 ```
@@ -770,6 +843,15 @@ The JAM-958 (ORM 1) media were made the same way, from PowerShell on Windows, af
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/demo --title "Crossdock ORM 1: the orm/ workspace's gates" --cols 200 --rows 30 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- all"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/<step> --title "Crossdock ORM 1: the orm/ gates (<step>)" --cols 200 --rows 9 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- <step>"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/ci --title "Crossdock ORM 1: CI on PR #37 (ORM on x86_64 Linux, aarch64 Linux and Windows)" --cols 110 --rows 28 --command "gh run view 48435544057"
+```
+
+The JAM-959 (ORM 2) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p orm-schema-demo --locked` in `orm/`, with `cargo` on the `PATH`. `demo` is the whole demo, `errors` and `round-trip` are one step each, and `check` runs `check` on a valid and an invalid golden file (it ends with exit code 1, from the invalid one):
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/demo --title "Crossdock ORM 2: the schema language (parse, located errors, round trip)" --cols 120 --rows 116 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- all"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/errors --title "Crossdock ORM 2: broken schema files refused at their line and column" --cols 120 --rows 32 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- errors"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/round-trip --title "Crossdock ORM 2: parse(print(x)) == x" --cols 120 --rows 44 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- round-trip"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/check --title "Crossdock ORM 2: check <file>, interactive" --cols 120 --rows 26 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- check crates/orm-schema/golden/orm-schema/v1/every-policy.cxs" --command "cargo run -q --release -p orm-schema-demo --locked -- check crates/orm-schema/golden/orm-schema/v1/bad-missing-reason-nullable.cxs"
 ```
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.

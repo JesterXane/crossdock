@@ -4,8 +4,9 @@
 //! (rule 18); these functions are the interface the chosen layout will sit behind.
 
 use crate::generated::props::{
-    self, CANONICAL_COMBINING_CLASS, CASE_IGNORABLE, CASED, EXTENDED_PICTOGRAPHIC, Gcb, InCb,
-    SOFT_DOTTED, Sb, Wb,
+    self, CANONICAL_COMBINING_CLASS, CASE_IGNORABLE, CASED, CONNECTOR_PUNCTUATION,
+    EXTENDED_PICTOGRAPHIC, Gcb, ID_CONTINUE, ID_START, InCb, SOFT_DOTTED, Sb, Wb, XID_CONTINUE,
+    XID_START,
 };
 
 /// The value of `cp` in a table of `(first, last, value)` ranges, or `default`.
@@ -81,6 +82,26 @@ pub fn soft_dotted(c: char) -> bool {
 
 pub fn ccc(c: char) -> u8 {
     ranged(CANONICAL_COMBINING_CLASS, c as u32, 0)
+}
+
+pub fn id_start(c: char) -> bool {
+    in_ranges(ID_START, c as u32)
+}
+
+pub fn id_continue(c: char) -> bool {
+    in_ranges(ID_CONTINUE, c as u32)
+}
+
+pub fn xid_start(c: char) -> bool {
+    in_ranges(XID_START, c as u32)
+}
+
+pub fn xid_continue(c: char) -> bool {
+    in_ranges(XID_CONTINUE, c as u32)
+}
+
+pub fn connector_punctuation(c: char) -> bool {
+    in_ranges(CONNECTOR_PUNCTUATION, c as u32)
 }
 
 #[cfg(test)]
