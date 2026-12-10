@@ -2,7 +2,7 @@
 //! `--scene N` prints only scene N. `--repl` reads words and collation names from standard input instead of printing the scenes.
 #![forbid(unsafe_code)]
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -87,6 +87,10 @@ fn repl() -> ExitCode {
         match stdin.lock().read_line(&mut line) {
             Ok(0) | Err(_) => return ExitCode::SUCCESS,
             Ok(_) => {}
+        }
+        // Input piped from a file is not echoed by a terminal, so it is printed after the prompt.
+        if !stdin.is_terminal() {
+            println!("{}", show(line.trim_end()));
         }
         match r.line(&line) {
             Some(out) => {
