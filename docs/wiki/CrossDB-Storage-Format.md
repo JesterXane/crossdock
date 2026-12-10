@@ -139,6 +139,7 @@ The registry's source is `crossdb/formats.txt`, one format version per line, and
 | `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
 | `bench-result/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#run-file-bench-result1) | `testing/crossdb-bench-format/golden/bench-result/v1/` | `bench-result` |
 | `bench-accepts/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1) | `testing/crossdb-bench-format/golden/bench-accepts/v1/` | `bench-accepts` |
+| `crossql-corpus/1` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/` | `crossql-corpus` |
 | `compressed-block/1` | crossdb-compress | [compressed-block/1](#compressed-block1) | `crates/crossdb-compress/golden/compressed-block/v1/` | `compress-block` |
 | `constant/1` | crossdb-compress | [constant/1](#constant1) | `crates/crossdb-compress/golden/constant/v1/` | `compress-block` |
 | `dict/1` | crossdb-compress | [dict/1](#dict1) | `crates/crossdb-compress/golden/dict/v1/` | `compress-block` |
@@ -162,7 +163,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24).
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894).
 
 The twelve compression formats joined epoch 1 in DB 79 (JAM-806) under the same decision. They all name one robustness fuzz target, `compress-block` (approved by the user on 2026-12-09; JAM-985 keeps the differential targets).
 

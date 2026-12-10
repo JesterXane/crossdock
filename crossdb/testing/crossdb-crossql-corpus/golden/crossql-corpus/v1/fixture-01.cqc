@@ -1,0 +1,54 @@
+crossql-corpus 1
+# Shared setups. Every foreign key and business key has an index (rule 5).
+
+setup orders-basic
+CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL);
+INSERT INTO orders VALUES (10231, 'late'), (10244, 'late'), (10260, 'open');
+====
+
+setup supply-tables
+CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE warehouses (id TEXT PRIMARY KEY, city TEXT NOT NULL);
+CREATE TABLE ships_to (
+  id BIGINT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES customers (id),
+  warehouse_id TEXT NOT NULL REFERENCES warehouses (id)
+);
+CREATE INDEX ships_to_customer ON ships_to (customer_id);
+CREATE INDEX ships_to_warehouse ON ships_to (warehouse_id);
+INSERT INTO customers VALUES ('C-88', 'Acme'), ('C-90', 'Bolt');
+INSERT INTO warehouses VALUES ('W-01', 'York'), ('W-02', 'Leeds');
+INSERT INTO ships_to VALUES (1, 'C-88', 'W-02'), (2, 'C-90', 'W-01'), (3, 'C-90', 'W-02')
+====
+
+setup supply-graph
+CREATE PROPERTY GRAPH supply
+  NODE TABLES (
+    customers KEY (id) LABEL Customer PROPERTIES (id, name),
+    warehouses KEY (id) LABEL Warehouse PROPERTIES (id, city)
+  )
+  EDGE TABLES (
+    ships_to KEY (id)
+      SOURCE KEY (customer_id) REFERENCES customers (id)
+      DESTINATION KEY (warehouse_id) REFERENCES warehouses (id)
+      LABEL SHIPS_TO
+  )
+====
+
+setup customer-orders
+CREATE TABLE customer_orders (
+  id BIGINT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES customers (id),
+  status TEXT NOT NULL,
+  total DECIMAL(10,2) NOT NULL
+);
+CREATE INDEX customer_orders_customer ON customer_orders (customer_id);
+INSERT INTO customer_orders VALUES
+  (500, 'C-88', 'late', 120.00),
+  (501, 'C-90', 'open', 75.50),
+  (502, 'C-90', 'late', 30.25)
+====
+
+setup categories
+CREATE TABLE category (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE, pos HIERARCHY NOT NULL UNIQUE)
+====

@@ -71,6 +71,17 @@ name = "crossdb-crossql"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-crossql-corpus"
+version = "0.1.0"
+
+[[package]]
+name = "crossdb-crossql-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crossql-corpus",
+]
+
+[[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
 
@@ -121,6 +132,7 @@ version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
  "crossdb-compress",
+ "crossdb-crossql-corpus",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",

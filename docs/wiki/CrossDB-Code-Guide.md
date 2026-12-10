@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-996._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -734,7 +734,7 @@ Do not. A format ID (`crc32c/1`, `fastlanes-pack/1`, …) never changes; a chang
 
 #### D. Compare with a rival
 
-Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12).
+Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12). Since JAM-999 the harness times each group as one suite on DB 9's runner (`harness::runner::run`): `run` in `benchmarks/crossdb-rivals/src/main.rs` turns the group's cases into benchmarks with `Case::into_benchmark`, keeps each case's group, tier and size in a list beside the suite, and pairs them with the results in order; `Sample::line` prints DB 4's `bench:` line plus `steady=` and `warmup_ms=`. The rounds stay DB 4's (11 of about 4 ms; 5 of 1 ms with `--quick`), set in `main`'s `runner::Config`.
 
 ### 5. Explain it
 
@@ -1416,3 +1416,146 @@ One dispatch flows like this:
 1. Read the plan job and work out the `jobs` output for `runners=windows-x86_64` and `shapes=1x1,64x64`. *Answer:* two objects, both `windows-x86_64` on `windows-latest`, with shapes `1x1` and `64x64`.
 2. Run `merge` locally over a folder holding one `runs.csv` and one `meta.txt` (see the JAM-951 harness). *Answer:* it prints one report, named after `label`.
 3. Remove `-p:CrossDbSpikeSkipNative=true` from the merge job. What changes? *Answer:* the merge job would need cargo, which it doesn't install, so its build fails.
+
+## DB 167: CrossQL 1, the grammar and its conformance corpus
+
+JAM-894 wrote CrossQL 1's specification: the wiki page [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). It also wrote the tools that keep the specification honest. No engine code reads CrossQL yet: DB 35, 36, 37 and DB 167a build the parser, binder and executor against this specification. Everything here is in the `test` and `demo` layers and never ships.
+
+Four artefacts check each other:
+
+- the **grammar file** `crates/crossdb-crossql/grammar/crossql-1.ebnf`;
+- the **error catalogue** `crates/crossdb-crossql/grammar/errors-1.txt`;
+- the **corpus**, 16 `.cqc` files in `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`;
+- the **reference page**, whose grammar, exceptions, reserved-word and error-catalogue sections are generated from the first two.
+
+### 1. Code map and flow
+
+```
+crates/crossdb-crossql/grammar/crossql-1.ebnf   the grammar: 272 rules, W3C EBNF plus /*@ ... */ directives
+crates/crossdb-crossql/grammar/errors-1.txt     the error catalogue: code, SQLSTATE, stage, model, message
+testing/crossdb-crossql-corpus/
+  src/ebnf.rs        reads the grammar file into rules, exceptions and directives
+  src/analysis.rs    nullable / FIRST / FOLLOW, LL(1) decisions, K-token exceptions, conflicts
+  src/keywords.rs    which keywords may also be names (NonReservedWord), and the check that the list is maximal
+  src/lex.rs         a lexer driven by the grammar's lexical rules (longest match, keywords, "touching" tokens)
+  src/script.rs      lexes a whole script statement by statement, switching dialect on DIALECT / SET SESSION DIALECT
+  src/recognize.rs   a recognizer: is this token sequence a sentence of the grammar, and where does it stop being one
+  src/corpus.rs      reads and writes crossql-corpus/1 (cases, setups, spans, expected results)
+  src/value.rs       the canonical value notation of expected rows; src/json.rs validates DOCUMENT texts
+  src/catalogue.rs   reads errors-1.txt; src/anchors.rs computes GitHub heading anchors
+  src/check.rs       the corpus checks: structure (ids, references, anchors, codes) and the run through the grammar
+  src/render.rs      writes the generated regions of the reference page
+  src/gates.rs       the three CI gates on text in memory: grammar, corpus, page
+  src/main.rs        the binary: check-grammar, check-corpus, render-grammar [--check], and the why-* aids
+demos/crossdb-crossql-demo/   the visual demo: the gates pass, then three breakages made in memory are caught
+```
+
+**Start reading at** `gates::grammar` (`testing/crossdb-crossql-corpus/src/gates.rs:40`). One `check-grammar` run goes like this:
+
+1. `ebnf::parse` (`src/ebnf.rs:494`) reads the grammar. Rules whose names start with a capital and are listed as token rules are lexical; the rest are syntactic. Directive comments `/*@ ... */` carry the token order, the `gql` lexer mode, the `prefer-names` order and the `llK` exceptions (grammar lines 18–38).
+2. `analysis::analyse` (`src/analysis.rs:374`) compiles the syntactic rules into an arena of nodes and computes nullable, FIRST and FOLLOW for each. At every choice point (an alternation, `?`, `*`, `+`) it computes each branch's predict set (`predict1`, `src/analysis.rs:829`). Disjoint sets give an LL(1) decision. Overlapping sets are a conflict, allowed only inside a rule named by an `llK` exception, and only if K tokens decide it. An exception that covers nothing, or asks for more tokens than it needs, is itself an error, so the list can't go stale.
+3. `keywords::check` (`src/keywords.rs:134`) checks the reserved-word split. Every word in `NonReservedWord` must keep the grammar clean, and freeing any other keyword must add a conflict.
+4. `Lexer::new` (`src/lex.rs:143`) builds a lexer from the lexical rules. `Cursor::next` (`src/lex.rs:269`) takes the longest match at each position and turns keyword-shaped identifiers into keywords. It records whether each token touches the one before it, which is how graph arrows such as `-[`, `]->` and `<-` are recognised without lexing `a<-1` as an arrow.
+5. `check::against_grammar` (`src/check.rs:200`) runs every setup and case. `script::lex` (`src/script.rs:78`) lexes each statement in its dialect, and `recognize::recognize` (`src/recognize.rs:181`) runs the tokens through the decisions from step 2. `check::case` (`src/check.rs:246`) applies the expected outcome:
+   - `expect valid` must be accepted;
+   - a lex error must stop the lexer exactly at the span's start;
+   - a parse error must stop the recognizer exactly there;
+   - a bind or run error needs a query the grammar accepts, since those errors happen later.
+
+`check-corpus` is `gates::corpus` (`src/gates.rs:73`) → `check::structure` (`src/check.rs:92`). It checks:
+- file names and the 16 families;
+- unique ids;
+- that `given` names a setup anywhere in the corpus;
+- that `equiv` names an earlier valid case;
+- that every `spec` anchor is a heading on the wiki page;
+- that every code is in the catalogue with the case's SQLSTATE.
+
+`check::load` (`src/check.rs:53`) refuses a file that doesn't write back to the same bytes.
+
+`render-grammar --check` is `gates::page` (`src/gates.rs:94`) → `render::regions` and `render::apply` (`src/render.rs:161`, `:175`). It replaces each `<!-- crossql:begin NAME -->` … `<!-- crossql:end NAME -->` region of the page and compares the result with the page.
+
+The format registry knows the corpus too. `formats.txt` has the line `crossql-corpus 1`, `crates/crossdb-prims/src/format.rs` lists it in `FORMATS` and epoch 1, and `crossdb-golden`'s `check_crossql_corpus` (`testing/crossdb-golden/src/lib.rs:591`) requires every file to read and write back to the same bytes.
+
+### 2. Designs and why
+
+- **One grammar file, everything generated from it.** The wiki's grammar sections are rendered from `crossql-1.ebnf`, and CI fails when they differ. The rejected alternative, a grammar written by hand on the wiki, drifts from what the checker verifies. The cost is a renderer and region markers on the page.
+- **LL(1) with listed, mechanically checked exceptions.** A recursive-descent parser can then decide every production from the next token, or from 2 or 3 tokens at the 17 listed places, with no backtracking. That is rule 17's performance decision for the language: it keeps parsing linear in the query's length. The alternatives were an LR grammar for a generated parser, or a looser grammar with backtracking. Both make the language easier to write and harder to parse fast and predictably. The cost is that some words must be reserved and some syntax was bent, for example the typed path `NAVIGATE p AS TEXT` instead of `RETURNING`, which clashed with the JSON constructors.
+- **The largest non-reserved word list the grammar allows.** `keywords::compute` (`src/keywords.rs:104`) tries each keyword as a name, in `prefer-names` order first. Each word that adds no conflict is freed. Adding a name can only add conflicts, so one pass gives a list no word can be added to. The order decides which of two competing words wins (freeing `LEVEL` needs `OF` reserved).
+- **A recognizer, not a parser.** The corpus needs to know only whether a query is a sentence and where it stops being one. Building trees would mean designing DB 35's AST in a test crate. Strong LL(1) never consumes a token that can't continue a sentence, so the first token the recognizer rejects is a well-defined error position: the span start every parse-error case records.
+- **The lexer is driven by the grammar.** The lexical rules are interpreted with memoised end positions per rule and position, so the grammar file is also the lexer's specification. The engine's lexer (DB 35) will be hand-written. Until then, this one serves as its differential oracle.
+- **The corpus is a rule 14 format and its own golden files.** The cases are frozen by the same `crossdb-policy formats --base` gate as every golden file, so a merged case can never change, and new cases go in new files. The reader is strict: every accepted file is in canonical form, so `write(read(f)) == f`. That property is what the golden check and the fuzz target test.
+- **The gates work on text in memory.** `gates.rs` takes strings, not paths. That lets the demo break copies of the grammar, a case and the catalogue without touching the checkout, and it lets the binary stay a thin layer over file reading.
+- **Errors carry SQLSTATE plus a stable CrossQL code.** SQLSTATE (from PostgreSQL's Appendix A) keeps drivers working. The code (`CQ-PIPE-0004`) is what the corpus asserts, and DB 11 builds on it. Each code carries its stage (lex, parse, bind, run), and the checker uses the stage to decide what to verify.
+
+### 3. Stack concepts
+
+- **FIRST, FOLLOW and LL(1).** FIRST(α) is the set of tokens a string derived from α can start with. FOLLOW(A) is the set of tokens that can come right after A. A choice is LL(1) when the branches' predict sets (FIRST, plus FOLLOW for a branch that can be empty) are disjoint. Source: Aho, Lam, Sethi and Ullman, *Compilers: Principles, Techniques, and Tools*, 2nd ed., section 4.4 "Top-Down Parsing" (book, not linked).
+- **W3C EBNF.** The notation of the XML 1.0 specification, section 6: `::=`, `|`, `?`, `*`, `+`, `[...]` classes and `A - B` difference (https://www.w3.org/TR/xml/#sec-notation). The CrossQL extensions are documented on the reference page, "Grammar notation".
+- **Rust `if let` chains.** `if let P = e && cond && let Q = f { ... }`, stable in edition 2024. They're used in the case reader and the demo (https://doc.rust-lang.org/reference/expressions/if-expr.html).
+- **`#[ignore]` tests.** The demo's tests run the whole analysis and corpus, which takes minutes in a debug build. They are marked `#[ignore = "..."]` and CI runs them with `cargo test --release ... -- --ignored` (https://doc.rust-lang.org/reference/attributes/testing.html#the-ignore-attribute).
+- **`std::sync::OnceLock`.** The pinned Unicode properties are loaded once per process (`Props::pinned`, `src/lex.rs:76`) (https://doc.rust-lang.org/std/sync/struct.OnceLock.html).
+- **Git attributes.** Golden files are `binary` (no line-ending conversion, no text diff). For the corpus files, a later `diff` line turns text diffs back on, while `text` stays unset (https://git-scm.com/docs/gitattributes).
+- **GitHub heading anchors.** A `spec Page#anchor` line is checked against the anchors GitHub generates from the page's headings: lower-cased, punctuation dropped, spaces to `-` (https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#section-links). `src/anchors.rs` gives up (returns no anchor) on headings with an underscore or a non-ASCII letter, rather than guess.
+
+### 4. Change it yourself
+
+**Add syntax to CrossQL.**
+1. Edit `crossql-1.ebnf`.
+2. Run `cargo run --release -p crossdb-crossql-corpus -- check-grammar` from `crossdb/`.
+3. If it reports a conflict, `why-conflict RULE` shows the token sequences that predict more than one branch, and `why-follow RULE TOKEN` shows where a token enters a FOLLOW set. Reshape the rule, or, only if K tokens truly decide it, add an `/*@ llK Rule: reason */` line and explain it on the page.
+4. If a keyword is new, run `keywords` and paste its `NonReservedWord` rule into the grammar.
+5. Run `render-grammar` to regenerate the page, and add cases in a **new** corpus file (`<family>-02.cqc`). Merged files are frozen.
+
+What can break: an existing case's error span (the recognizer now stops elsewhere), or a word that becomes reserved and breaks a case that used it as a name.
+
+**Add an error code.**
+1. Add a line to `errors-1.txt` (`code SQLSTATE stage model message`) and run `render-grammar`.
+2. A case that uses the code must have the catalogue's SQLSTATE. If its stage is lex or parse, the span must start exactly where the lexer or recognizer stops.
+
+**Change the corpus format.** You can't change version 1. Write the change on the CrossDB-CrossQL-Corpus-Format page first, then make version 2: a new golden directory, a new `formats.txt` line, and the `FORMATS`/`EPOCHS` and `crossdb-golden` entries (rule 14).
+
+### 5. Explain it
+
+**2 minutes.** CrossDB has one query language, CrossQL. It's SQL, plus Google-style pipe steps, GQL graph patterns, document paths and hierarchy steps, all in one query that returns one table of typed values. Before writing any parser, we wrote the language down. The grammar is one file a program can check: it proves you can parse CrossQL reading one token ahead, apart from 17 listed spots that need two or three. About 230 test cases say exactly which queries are valid, which are errors, where the error is, and which queries must mean the same thing. A checker runs every case through the grammar, and CI fails if the grammar, the tests or the wiki page disagree. The parser we build later has to pass the same cases.
+
+**10 minutes.** Add these points:
+- **Why LL(1) is a performance decision.** Recursive descent is linear time with no backtracking.
+- **How the checker finds conflicts.** Predict sets per branch, K-token lookahead only where an exception allows it, and exceptions that must be exactly as wide as needed.
+- **How reserved words are chosen.** A maximal set of keywords that still work as names.
+- **The recognizer and error positions.** The first token that can't continue a sentence is a well-defined error position, so parse-error spans can be tested before any parser exists.
+- **The result model.** One relation whose cells can be DOCUMENT, NODE, EDGE or PATH values, carrying their graph and labels in the column type.
+- **How rule 14 freezes the corpus.** It's a registered format with golden files, a golden check and a fuzz target.
+
+### 6. Q&A drill
+
+- *Why not just use a parser generator?* Rule 12 rules out third-party tools in what ships, and an LL(1) grammar maps directly onto a hand-written recursive-descent parser, which is easy to profile and gives precise errors. The grammar file stays the single specification either way.
+- *How do you know the 17 exceptions are needed and enough?* The checker fails on any conflict outside an exception, on an exception that covers no conflict, and on an exception whose K is larger than its conflicts need.
+- *What does "strong" LL(K) mean here?* Past the end of the rule that holds the decision, lookahead uses the rule's global FOLLOW (every place the rule is referenced), not the follow of the one place it was reached from. That is simpler, and it errs towards reporting conflicts.
+- *Why is `a<-1` not a graph arrow?* The lexer emits `<` and `-` separately and records that they touch. Only graph-pattern rules require touching pieces; in an expression they are `<` and unary minus.
+- *How can a test check a bind error with no binder?* It can't check the error itself yet. It checks that the query parses, since a bind error happens after parsing. DB 36 checks the code.
+- *What stops someone from editing a merged test case?* The format gate compares golden files with the base commit and rejects any change.
+
+### 7. Glossary
+
+- **CrossQL 1:** the first version of CrossDB's query language, with a compatibility promise (only additions until a new major version).
+- **Choice point:** a place in the grammar where the parser picks one of several branches.
+- **Predict set:** the tokens that select a branch at a choice point.
+- **Conflict:** a choice point whose branches' predict sets overlap.
+- **`llK` exception:** a directive allowing a conflict in one rule because K tokens decide it.
+- **Reserved word:** a keyword that can't be an unquoted name.
+- **Non-reserved word:** a keyword that can also be a name (`TYPE`, `LEVEL`, `FIRST`...).
+- **Touching:** a token with no whitespace or comment before it. Graph arrows need touching pieces.
+- **Dialect:** the lexing rules a statement uses: CROSSQL 1, GQL, or TSQL (planned, DB 50).
+- **Case / setup:** a corpus entry with an expected outcome, or the schema and data statements cases depend on (`given`).
+- **Span:** `line:col-line:col` of an error in the query text. It's empty only at the end of input.
+- **Stage:** when an error is raised: lex, parse, bind or run.
+- **Equivalence pair:** two cases (`equiv`) that must return the same result, such as a pipe query and its SQL form.
+- **Generated region:** a part of the reference page between `crossql:begin` and `crossql:end` markers, written by `render-grammar`.
+
+### 8. Exercises (with answers)
+
+1. *Run the gates and the demo.* From `crossdb/`: `cargo run --release -p crossdb-crossql-corpus -- check-grammar`, then `check-corpus`, then `cargo run --release -p crossdb-crossql-demo`. **Answer:** 272 rules, 27 conflicts covered by exceptions, 237 queries; 232 cases in 16 files; the demo's five parts all pass.
+2. *Make a conflict.* In `crossql-1.ebnf` change `SetQuantifier ::= 'ALL' | 'DISTINCT'` to add `| 'DISTINCT' 'ON' '(' Expr ')'`, and run `check-grammar`. **Answer:** "SetQuantifier: alternatives conflict on DISTINCT (branches 2, 3)". Revert it.
+3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
+4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
+5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
