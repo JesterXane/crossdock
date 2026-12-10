@@ -61,7 +61,7 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 - `docs/proof/`: one proof-of-done document per ticket. A ticket's visual demo files go in `docs/proof/media/JAM-N/`, stored in Git LFS (`.gitattributes`).
 - `docs/wiki/`: source of the GitHub wiki pages.
 - `docs/allowed-dependencies.md`: rule 12's allowlist. `docs/spikes/`: rule 18's spike list (`README.md`) and spike reports.
-- `.github/workflows/`: GitHub Actions workflows, pinned to commit SHAs with the version in a comment. `ci.yml` scans the full history for secrets (Gitleaks), then builds and tests every push and PR. It calls `crossdb.yml`, and **Build and test** needs it. `post-merge.yml` does the wrap-up.
+- `.github/workflows/`: GitHub Actions workflows, pinned to commit SHAs with the version in a comment. `ci.yml` runs on every PR and every push to `main`: its .NET job scans the full history for secrets (Gitleaks), then builds and tests; it calls `crossdb.yml` and `arch.yml` in parallel; **Build and test** needs all three. It runs no benchmark; those run in the nightly workflows. `post-merge.yml` does the wrap-up.
 - `Directory.Build.props`: repo-wide build settings (warnings as errors).
 - `.config/dotnet-tools.json`: local .NET tools (ReportGenerator for coverage, `dotnet-ef` for migrations).
 - `crossdb/`: the CrossDB engine, a Cargo workspace. Its layout is in `.claude/rules/crossdb.md`.
@@ -97,6 +97,7 @@ Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** th
    - On SQLite and other providers an EF Core `SaveChanges` interceptor writes them, in application code because triggers are banned (rule 6). On CrossDB the engine writes them natively (`.claude/rules/crossdb.md`). A parity test proves both produce identical rows.
    - Branch writes are change-logged per branch, and personal-data columns as ciphertext under crypto-shredding. Seed data inserted by a migration is recorded by the committed migration itself; change tracking covers every change from startup on.
    - The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
+   - Row changes to a CrossDB temporary table (`CREATE TEMPORARY TABLE`, CrossQL 1) are session scratch data that never become shared state, and are not change-logged; creating and dropping the table are.
 8. and 9. Reserved: approved and added by the tickets that build them. Rule 8 (every module is observable) comes with JAM-583 (OBS 3). Rule 9 comes with JAM-669 to JAM-673 (ARCH 2–6).
 10. **Every remote call has a deadline, a resilience policy and a declared fallback, or a written reason for none.** [CI: `arch-fitness`, for declared calls; runtime: ARCH 13 and ARCH 15] Commands prefer async messages; synchronous calls need a reason in the descriptor. A `sync` consume in a `service.cxd` must give its `reason`, `deadline`, `policy` and `fallback` or `no-fallback`, or the descriptor does not parse.
 11. Reserved: comes with JAM-669 to JAM-673 (ARCH 2–6).

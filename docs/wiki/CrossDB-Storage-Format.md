@@ -1,6 +1,6 @@
 # CrossDB Storage Format
 
-_Last updated: 2026-12-08, during JAM-737 (DB 10)._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 This page has three parts:
 
@@ -104,7 +104,7 @@ Bytes read from disk or the wire may be corrupt or hostile, so every decoder:
 Every engine PR that adds or changes a format:
 
 1. Writes or updates the format's section or `<Name>-Format` page **before** the code. A new version gets a new section; old versions stay documented.
-2. Adds or updates its line in [`crossdb/formats.txt`](#format-registry) and, for a new version, adds it to a new write epoch in `crossdb-prims::format::EPOCHS`.
+2. Adds or updates its line in [`crossdb/formats.txt`](#format-registry) and, for a new version of a registered format, adds it to a new write epoch in `crossdb-prims::format::EPOCHS`. A new format's version 1 joins the current epoch until CrossDB's first release (DB 9 proof decision 24); after it, a new format starts a new epoch too.
 3. Adds the new version's golden directory, with `DIGESTS`, and changes no existing golden file.
 4. Adds or updates the decoder's fuzz target (rule 13) in crossdb-fuzz, names it in the registry line, and adds rejection tests.
 
@@ -139,6 +139,9 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `seq-pack/1` | crossdb-prims | [Sequential bit-packing](#seq-pack1) | `crates/crossdb-prims/golden/seq-pack/v1/` | `bitpack` |
 | `runtime-trace/1` | crossdb-rt | [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format) | `crates/crossdb-rt/golden/runtime-trace/v1/` | `runtime-trace` |
 | `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
+| `bench-result/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#run-file-bench-result1) | `testing/crossdb-bench-format/golden/bench-result/v1/` | `bench-result` |
+| `bench-accepts/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1) | `testing/crossdb-bench-format/golden/bench-accepts/v1/` | `bench-accepts` |
+| `crossql-corpus/1` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/` | `crossql-corpus` |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
@@ -149,6 +152,8 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | Epoch | Writable versions | Since |
 | -- | -- | -- |
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
+
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894).
 
 ## Primitive format IDs
 

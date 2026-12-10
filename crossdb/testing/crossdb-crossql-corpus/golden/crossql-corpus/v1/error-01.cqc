@@ -1,0 +1,68 @@
+crossql-corpus 1
+# One or more reject cases for every code a parser raises (the lex and parse stages), and for the binder rules
+# that stand in for grammar. Codes that a later ticket retires, such as CQ-DIAL-0002 (T-SQL waits for DB 50) and
+# CQ-PIPE-0007 (EXPORT DATA waits for DB 85 and DB 127), have no case: a merged case never changes.
+# Two codes can't be reached by a one-session case: CQ-PIPE-0008 sits behind CQ-PIPE-0007, and CQ-TXN-0005
+# needs two concurrent transactions.
+
+case error-lex-unterminated-string-multiline
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-LEX-0001 2:13-3:7
+SELECT 1 AS a,
+  'x' AS b, 'never
+closed
+====
+
+case error-lex-unterminated-delimited-identifier
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-LEX-0002 1:13-1:17
+SELECT 1 AS "a b
+====
+
+case error-lex-backtick-outside-gql
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-LEX-0003 1:13-1:14
+SELECT 1 AS `a`
+====
+
+case error-syn-unexpected-token
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0001 1:15-1:20
+SELECT 1 FROM WHERE
+====
+
+case error-syn-missing-close-paren
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0002 1:18-1:18
+SELECT (1 + 2 * 3
+====
+
+case error-syn-arrow-must-touch
+spec CrossDB-CrossQL-Reference#error-catalogue
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0003 2:12-2:13
+USE supply
+MATCH (a)- [e]->(b) RETURN a
+====
+
+case error-syn-reserved-word-as-alias
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0004 1:13-1:18
+SELECT 1 AS where
+====
+
+case error-syn-adjacent-strings
+spec CrossDB-CrossQL-Reference#binder-rules
+expect error 42601 CQ-SYN-0005 1:8-1:19
+SELECT 'one' 'two' AS s
+====
+
+case error-syn-row-pattern-quantifier
+spec CrossDB-CrossQL-Reference#binder-rules
+given customer-orders
+expect error 42601 CQ-SYN-0006 3:16-3:17
+FROM customer_orders
+|> MATCH_RECOGNIZE (ORDER BY id
+  PATTERN (a + *) DEFINE a AS TRUE)
+====

@@ -11,6 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The result format reader, for the CrossDB benchmark charts (DB 9, JAM-736). -->
+    <ProjectReference Include="..\Crossdock.BenchFormat\Crossdock.BenchFormat.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Crossdock.TermRecord.Tests" />
   </ItemGroup>
 

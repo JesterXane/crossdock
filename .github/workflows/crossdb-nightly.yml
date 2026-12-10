@@ -3,8 +3,10 @@
 # `unsafe`, as listed by `crossdb-policy unsafe-crates`; when there are none, the run says so and passes. Tests that
 # call the OS are marked `#[cfg(not(miri))]` or `#[cfg_attr(miri, ignore)]`: Miri cannot call foreign functions.
 #
-# Runs every night, on demand, and on any push that changes this file or the policy tool (scheduled and manual
-# runs only start from main, so the push trigger validates changes on their branch). Not a required check.
+# Runs every night and on demand, never on a push (JAM-1001: nightly runs don't start in the day). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`).
+# The policy tool's own gates run in CI on every push. A failed scheduled run is filed in Linear as
+# "DB nightly failed: CrossDB nightly", to be looked at the next day (Crossdock.PostMerge nightly-failure; DB 9,
+# JAM-736). Not a required check.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: CrossDB nightly
@@ -13,11 +15,6 @@ on:
   schedule:
     - cron: "17 3 * * *" # 03:17 UTC every day
   workflow_dispatch:
-  push:
-    branches: ["**"]
-    paths:
-      - .github/workflows/crossdb-nightly.yml
-      - crossdb/tools/crossdb-policy/**
 
 permissions:
   contents: read
@@ -83,3 +80,29 @@ jobs:
           # path (crossdb-prims) and every other target-feature-gated path.
           RUSTFLAGS="-C target-feature=+sse4.2" cargo "+$MIRI_TOOLCHAIN" miri test --locked "${args[@]}"
           echo "Miri (\`$MIRI_TOOLCHAIN\`) passed for: $CRATES in $(( $(date +%s) - started )) s." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    name: File a failed night in Linear
+    needs: [miri]
+    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: File the failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh run view "${{ github.run_id }}" --repo "${{ github.repository }}" --json jobs > "$RUNNER_TEMP/jobs.json"
+          dotnet run --project tools/Crossdock.PostMerge -c Release -- nightly-failure --workflow "CrossDB nightly" --run-url "$RUN_URL" --jobs "$RUNNER_TEMP/jobs.json"

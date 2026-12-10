@@ -1,21 +1,29 @@
-//! `crossdb-bench`: the DB 3 random-read benchmark and its fio gate.
+//! `crossdb-bench`: the benchmark harness's commands (DB 9), and DB 3's random-read benchmark and fio gate.
 //!
 //! ```text
+//! crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]
+//! crossdb-bench prims [harness flags] [--only <group>] [--summary <markdown file to append>]
+//! crossdb-bench format [harness flags] [--summary <markdown file to append>]
+//! crossdb-bench clocks [--cpu 0]
 //! crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80]
 //!                    [--summary <markdown file to append>]
 //! crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
-//! crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <markdown file to append>]
-//! crossdb-bench format [--cpu 0] [--quick] [--summary <markdown file to append>]
+//!
+//! harness flags: [--cpu 0] [--quick] [--rounds N] [--seed N] [--plant <suite/name>=<percent>]...
+//!                [--results <results tree>] [--commit <sha>] [--date <text>] [--busy-limit 0.10] [--threshold 0.05]
 //! ```
 //!
-//! `format` runs the DB 10 header-check benchmark (`crossdb_bench::format`) and prints, per page size, each check's
-//! overhead over the CRC32C limit with its 99% interval.
+//! `run` runs suites on the harness (`crossdb_bench::session`): one line per benchmark, the rule 8 lines, and with
+//! `--results` the comparison with the machine class's baseline and the stored run file. It exits 1 when a
+//! benchmark regressed. `prims` and `format` run their suite the same way and add their own views: the cross-core
+//! ping-pong limit, and each header check's overhead over the CRC32C limit with its 99% interval.
 //!
-//! `prims` runs the DB 4 primitive benchmarks and the hardware-limit probes on one pinned CPU and prints one
-//! `bench:` line per result.
+//! `run --fio <path>` adds the paired fio gate to the `randread` suite (`crossdb_bench::gate`, DB 9 decisions 32-33):
+//! 9 pairs of fio and CrossDB on the same file, judged by an exact rank-sum test; it prints an `event=bench.gate` line
+//! and exits 1 when the gate fails. The nightly runs it.
 //!
-//! `gate` prepares the file, runs fio, then CrossDB, on the same file and job, prints both and exits 1 if CrossDB
-//! is below the threshold.
+//! `gate` is DB 3's single pair: it prepares the file, runs fio, then CrossDB, on the same file and job, prints
+//! both and exits 1 if CrossDB is below the threshold.
 #![forbid(unsafe_code)]
 
 use std::io::Write;
@@ -41,8 +49,12 @@ struct Args {
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  crossdb-bench gate --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--fio fio] [--threshold 0.80] [--summary <file>]\n  crossdb-bench randread --file <path> [--size 1g] [--ramp 5] [--runtime 30] [--reactor auto|io_uring|iocp|fallback]
-  crossdb-bench prims [--cpu 0] [--quick] [--only <group>] [--summary <file>]
-  crossdb-bench format [--cpu 0] [--quick] [--summary <file>]"
+  crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]
+  crossdb-bench prims [harness flags] [--only <group>] [--summary <file>]
+  crossdb-bench format [harness flags] [--summary <file>]
+  crossdb-bench clocks [--cpu 0]
+harness flags: [--cpu 0] [--quick] [--rounds N] [--seed N] [--plant <suite/name>=<percent>]...
+  [--results <results tree>] [--commit <sha>] [--date <text>] [--busy-limit 0.10] [--threshold 0.05]"
     );
     ExitCode::from(2)
 }
@@ -106,184 +118,254 @@ fn crossdb(a: &Args, file: &Path) -> std::io::Result<randread::RandReadResult> {
     Ok(r)
 }
 
-/// `crossdb-bench prims`: see `crossdb_bench::prims`.
-fn prims_main(args: &[String]) -> ExitCode {
-    use crossdb_bench::prims;
-    let mut cpu = 0;
-    let mut quick = false;
-    let mut summary = None;
-    let mut only: Option<String> = None;
+/// The flags every harness command takes, and the ones it doesn't know (for the command's own flags).
+struct HarnessArgs {
+    opts: crossdb_bench::session::Options,
+    quick: bool,
+    /// `(flag, value)` pairs this parser doesn't handle; flags without a value have an empty value.
+    rest: Vec<(String, String)>,
+}
+
+/// Parses `--cpu N --quick --rounds N --seed N --plant <suite/name>=<percent> --results <dir> --commit <sha>
+/// --date <text> --busy-limit <fraction> --threshold <fraction>`; `valued` lists the command's own flags that take
+/// a value, `bare` those that don't.
+fn harness_args(args: &[String], valued: &[&str], bare: &[&str]) -> Option<HarnessArgs> {
+    use crossdb_bench::harness::runner;
+    let mut h = HarnessArgs {
+        opts: crossdb_bench::session::Options::default(),
+        quick: false,
+        rest: Vec::new(),
+    };
+    let mut plant = Vec::new();
+    let mut rounds = None;
+    let mut seed = None;
     let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match (a.as_str(), it.clone().next()) {
-            ("--cpu", Some(v)) if v.parse::<usize>().is_ok() => {
-                cpu = v.parse().unwrap();
-                it.next();
+    while let Some(flag) = it.next() {
+        let f = flag.as_str();
+        if bare.contains(&f) {
+            h.rest.push((f.to_string(), String::new()));
+            continue;
+        }
+        if f == "--quick" {
+            h.quick = true;
+            continue;
+        }
+        let v = it.next()?;
+        match f {
+            "--cpu" => h.opts.cpu = v.parse().ok()?,
+            "--rounds" => rounds = Some(v.parse::<usize>().ok().filter(|&r| r > 0)?),
+            "--seed" => seed = Some(v.parse::<u64>().ok()?),
+            "--plant" => {
+                let (name, pct) = v.rsplit_once('=')?;
+                let p = pct
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|p| *p > 0.0)?;
+                plant.push((name.to_string(), p / 100.0));
             }
-            ("--summary", Some(v)) => {
-                summary = Some(PathBuf::from(v));
-                it.next();
+            "--results" => h.opts.results = Some(PathBuf::from(v)),
+            "--commit" => h.opts.labels.commit = Some(v.clone()),
+            "--date" => h.opts.labels.date = Some(v.clone()),
+            "--busy-limit" => {
+                h.opts.busy_limit = v.parse().ok().filter(|b: &f64| (0.0..=1.0).contains(b))?
             }
-            ("--only", Some(v)) => {
-                only = Some(v.clone());
-                it.next();
+            "--threshold" => {
+                h.opts.compare.threshold = v.parse().ok().filter(|t: &f64| *t > 0.0)?
             }
-            ("--quick", _) => quick = true,
-            _ => return usage(),
+            _ if valued.contains(&f) => h.rest.push((f.to_string(), v.clone())),
+            _ => return None,
         }
     }
+    if h.quick {
+        h.opts.cfg = runner::Config::quick();
+    }
+    if let Some(r) = rounds {
+        h.opts.cfg.rounds = r;
+    }
+    if let Some(s) = seed {
+        h.opts.cfg.seed = s;
+    }
+    h.opts.cfg.plant.extend(plant);
+    Some(h)
+}
+
+fn rest<'a>(h: &'a HarnessArgs, flag: &str) -> Vec<&'a str> {
+    h.rest
+        .iter()
+        .filter(|(f, _)| f == flag)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// Runs `suites`, prints the run and its rule 8 lines, and returns the session (or prints the error).
+fn run_suites(
+    suites: Vec<crossdb_bench::harness::runner::Suite>,
+    h: &HarnessArgs,
+) -> Option<crossdb_bench::session::Session> {
+    use crossdb_bench::session;
+    let s = match session::execute(suites, &h.opts) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("crossdb-bench: {e}");
+            return None;
+        }
+    };
+    let f = &s.file;
+    println!(
+        "run={} class={} clock={} overhead_ns={:.2} seed={} rounds={} cpu={} priority={:?} noisy={:?}",
+        f.run.id,
+        f.machine.class,
+        f.run.clock,
+        f.run.overhead_ns,
+        f.run.seed,
+        f.run.rounds,
+        f.run.cpu,
+        f.run.priority,
+        f.run.noisy.as_deref().unwrap_or("no")
+    );
+    for m in &s.run.results {
+        if let Some(why) = &m.refused {
+            println!("{} refused: {why}", m.full_name());
+            continue;
+        }
+        let ci = |i: &Option<crossdb_bench::harness::stats::Interval>| match i {
+            Some(i) => format!("[{:.2}, {:.2}]", i.low, i.high),
+            None => "n/a".to_string(),
+        };
+        let gbs = if m.bytes > 0 {
+            format!(" gb_per_s={:.3}", m.bytes as f64 / m.median_ns)
+        } else {
+            String::new()
+        };
+        println!(
+            "{} kind={} median_ns={:.2} {} p99_ns={:.2} {} ops_per_round={} warmup_ms={} steady={}{gbs}{}",
+            m.full_name(),
+            m.kind.label(),
+            m.median_ns,
+            ci(&m.median_interval),
+            m.p99_ns,
+            ci(&m.p99_interval),
+            m.ops_per_round,
+            m.warmup.as_millis(),
+            m.steady,
+            if m.planted > 0.0 {
+                format!(" planted={:.0}%", m.planted * 100.0)
+            } else {
+                String::new()
+            }
+        );
+    }
+    for line in session::metric_lines(f) {
+        println!("{line}");
+    }
+    if let Some(p) = &s.path {
+        println!("wrote {}", p.display());
+    }
+    Some(s)
+}
+
+fn append_summary(path: Option<&str>, md: &str) -> bool {
+    let Some(path) = path else { return true };
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(md.as_bytes()))
+    {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("cannot write {path}: {e}");
+            false
+        }
+    }
+}
+
+/// `crossdb-bench prims [harness flags] [--only <group>] [--summary <file>]`: the DB 4 suite, then the cross-core
+/// ping-pong limit. `--quick` keeps the L1 size only.
+fn prims_main(args: &[String]) -> ExitCode {
+    use crossdb_bench::{prims, suites};
+    let Some(h) = harness_args(args, &["--only", "--summary"], &[]) else {
+        return usage();
+    };
     // Counted before pinning: on Linux, `available_parallelism` counts the CPUs this thread may run on, which is
     // one once it is pinned, and the ping-pong below needs a second core.
     let cpus = crossdb_sys::thread::available_cpus().max(1);
-    if let Err(e) = crossdb_sys::thread::pin_current_thread(cpu) {
-        eprintln!("cannot pin to CPU {cpu}: {e}");
-        return ExitCode::FAILURE;
-    }
-    let cfg = if quick {
-        prims::Config {
-            sample: Duration::from_millis(1),
-            rounds: 5,
-        }
-    } else {
-        prims::Config::default()
-    };
-    let r = crossdb_prims::simd::dispatch_report();
-    println!("{}", r.event().kv_line());
-    println!(
-        "pinned to cpu {cpu}; {} rounds of ~{:?} per case, interleaved",
-        cfg.rounds, cfg.sample
-    );
-    let sizes: Vec<(&str, usize)> = if quick {
+    let sizes: Vec<(&str, usize)> = if h.quick {
         vec![prims::SIZES[0]]
     } else {
         prims::SIZES.to_vec()
     };
-    let mut all = Vec::new();
-    for (name, cases) in [
-        ("limits", prims::limit_cases()),
-        ("kernels", prims::kernel_cases(&sizes)),
-        ("hashes", prims::hash_cases()),
-        ("structures", prims::structure_cases()),
-    ] {
-        let cases: Vec<prims::Case> = cases
-            .into_iter()
-            .filter(|c| only.as_deref().is_none_or(|g| c.group == g))
-            .collect();
-        if cases.is_empty() {
-            continue;
-        }
-        eprintln!("running {name} ({} cases)", cases.len());
-        for s in prims::run(cases, cfg) {
-            println!("{}", s.line());
-            all.push(s);
-        }
-    }
-    if only.is_some() {
-        return ExitCode::SUCCESS;
-    }
-    let other = (cpu + 2) % cpus;
-    if other == cpu {
-        eprintln!("ping-pong skipped: one CPU");
-    } else {
-        match prims::ping_pong(cpu, other, if quick { 10_000 } else { 1_000_000 }) {
-            Ok(ns) => println!(
-                "bench: group=limit name=\"cache-line hand-off (atomic ping-pong)\" cpus={cpu},{other} one_way_ns={ns:.1}"
-            ),
-            Err(e) => eprintln!("ping-pong skipped: {e}"),
+    let only = rest(&h, "--only").first().copied();
+    let r = crossdb_prims::simd::dispatch_report();
+    println!("{}", r.event().kv_line());
+    let Some(s) = run_suites(vec![suites::prims::suite_with(&sizes, only)], &h) else {
+        return ExitCode::FAILURE;
+    };
+    let cpu = h.opts.cpu;
+    if only.is_none() {
+        let other = (cpu + 2) % cpus;
+        if other == cpu {
+            eprintln!("ping-pong skipped: one CPU");
+        } else {
+            match prims::ping_pong(cpu, other, if h.quick { 10_000 } else { 1_000_000 }) {
+                Ok(ns) => println!(
+                    "bench: group=limit name=\"cache-line hand-off (atomic ping-pong)\" cpus={cpu},{other} one_way_ns={ns:.1}"
+                ),
+                Err(e) => eprintln!("ping-pong skipped: {e}"),
+            }
         }
     }
-    if let Some(path) = summary {
-        let mut md = String::from(
-            "### Primitive benchmarks (DB 4)
-
-| group | case | tier | size | median ns | GB/s | M elements/s |
-|---|---|---|---|---|---|---|
-",
-        );
-        for s in &all {
-            md.push_str(&format!(
-                "| {} | {} | {} | {} | {:.1} | {:.2} | {:.0} |
-",
-                s.group,
-                s.name,
-                s.tier,
-                s.size,
-                s.median_ns,
-                s.gb_per_s(),
-                s.elements_per_s() / 1e6
-            ));
-        }
-        if let Err(e) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(md.as_bytes()))
-        {
-            eprintln!("cannot write {}: {e}", path.display());
-            return ExitCode::FAILURE;
-        }
+    let mut md = String::from(
+        "### Primitive benchmarks (DB 4)\n\n| benchmark | median ns | 99% interval | GB/s | M elements/s |\n|---|---|---|---|---|\n",
+    );
+    for m in s.run.results.iter().filter(|m| m.refused.is_none()) {
+        let ci = m.median_interval.map_or("n/a".to_string(), |i| {
+            format!("[{:.1}, {:.1}]", i.low, i.high)
+        });
+        md.push_str(&format!(
+            "| {} | {:.1} | {ci} | {:.2} | {:.0} |\n",
+            m.name,
+            m.median_ns,
+            m.bytes as f64 / m.median_ns,
+            m.elements as f64 / m.median_ns * 1e3
+        ));
+    }
+    if !append_summary(rest(&h, "--summary").first().copied(), &md) {
+        return ExitCode::FAILURE;
+    }
+    if s.regressed() {
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
 
-/// `crossdb-bench format`: see `crossdb_bench::format`.
+/// `crossdb-bench format [harness flags] [--summary <file>]`: the DB 10 suite, then each check's overhead over the
+/// CRC32C limit at its page size, with its 99% interval (`crossdb_bench::format`).
 fn format_main(args: &[String]) -> ExitCode {
-    use crossdb_bench::{format, prims};
-    let mut cpu = 0;
-    let mut quick = false;
-    let mut summary = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match (a.as_str(), it.clone().next()) {
-            ("--cpu", Some(v)) if v.parse::<usize>().is_ok() => {
-                cpu = v.parse().unwrap();
-                it.next();
-            }
-            ("--summary", Some(v)) => {
-                summary = Some(PathBuf::from(v));
-                it.next();
-            }
-            ("--quick", _) => quick = true,
-            _ => return usage(),
-        }
-    }
-    if let Err(e) = crossdb_sys::thread::pin_current_thread(cpu) {
-        eprintln!("cannot pin to CPU {cpu}: {e}");
-        return ExitCode::FAILURE;
-    }
-    // 31 rounds: enough for a 99% order-statistic interval that is not the whole range (crossdb_bench::format).
-    let cfg = prims::Config {
-        sample: Duration::from_millis(if quick { 1 } else { 10 }),
-        rounds: if quick { 11 } else { 31 },
+    use crossdb_bench::{format, suites};
+    let Some(h) = harness_args(args, &["--summary"], &[]) else {
+        return usage();
     };
-    println!(
-        "pinned to cpu {cpu}; {} rounds of ~{:?} per case, interleaved",
-        cfg.rounds, cfg.sample
-    );
-    let samples = prims::run(format::cases(), cfg);
-    for s in &samples {
-        println!("{}", s.line());
-    }
+    let Some(s) = run_suites(vec![suites::format::suite()], &h) else {
+        return ExitCode::FAILURE;
+    };
+    let at = |name: &str, size: &str| {
+        s.run.results.iter().find(|m| {
+            m.name.starts_with(&format!("{name} [")) && m.name.ends_with(&format!(", {size}]"))
+        })
+    };
     let mut md = String::from(
-        "### Format header check (DB 10)
-
-| page | case | median ns | GB/s | overhead over crc32c, median ns | 99% interval ns | within noise |
-|---|---|---|---|---|---|---|
-",
+        "### Format header check (DB 10)\n\n| page | case | median ns | GB/s | overhead over crc32c, median ns | 99% interval ns | within noise |\n|---|---|---|---|---|---|---|\n",
     );
     for &(size, _) in &format::PAGE_SIZES {
-        let at = |name: &str| {
-            samples
-                .iter()
-                .find(|s| s.size == size && s.name == name)
-                .unwrap()
+        let Some(crc) = at("crc32c only", size) else {
+            continue;
         };
-        let crc = at("crc32c only");
         md.push_str(&format!(
-            "| {size} | crc32c only (limit) | {:.1} | {:.2} | - | - | - |
-",
+            "| {size} | crc32c only (limit) | {:.1} | {:.2} | - | - | - |\n",
             crc.median_ns,
-            crc.gb_per_s()
+            crc.bytes as f64 / crc.median_ns
         ));
         for name in [
             "reference check + match",
@@ -291,8 +373,8 @@ fn format_main(args: &[String]) -> ExitCode {
             "check + table",
             "check + match + counter",
         ] {
-            let s = at(name);
-            let o = format::overhead(s, crc);
+            let Some(c) = at(name, size) else { continue };
+            let o = format::overhead(&c.samples, &crc.samples);
             println!(
                 "overhead: size={size} case=\"{name}\" median_ns={:.2} low_ns={:.2} high_ns={:.2} coverage={:.4} within_noise={}",
                 o.median_ns,
@@ -302,10 +384,9 @@ fn format_main(args: &[String]) -> ExitCode {
                 o.within_noise()
             );
             md.push_str(&format!(
-                "| {size} | {name} | {:.1} | {:.2} | {:.2} | [{:.2}, {:.2}] | {} |
-",
-                s.median_ns,
-                s.gb_per_s(),
+                "| {size} | {name} | {:.1} | {:.2} | {:.2} | [{:.2}, {:.2}] | {} |\n",
+                c.median_ns,
+                c.bytes as f64 / c.median_ns,
                 o.median_ns,
                 o.low_ns,
                 o.high_ns,
@@ -313,24 +394,100 @@ fn format_main(args: &[String]) -> ExitCode {
             ));
         }
     }
-    if let Some(c) = samples.iter().find(|s| s.name == "counter") {
+    if let Some(c) = s
+        .run
+        .results
+        .iter()
+        .find(|m| m.name.starts_with("counter ["))
+    {
         md.push_str(&format!(
-            "
-One `format::count`: {:.2} ns (median).
-",
+            "\nOne `format::count`: {:.2} ns (median).\n",
             c.median_ns
         ));
     }
-    if let Some(path) = summary
-        && let Err(e) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(md.as_bytes()))
-    {
-        eprintln!("cannot write {}: {e}", path.display());
+    if !append_summary(rest(&h, "--summary").first().copied(), &md) {
         return ExitCode::FAILURE;
     }
+    if s.regressed() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// `crossdb-bench run [--suite <name>]... [--fio <path>] [harness flags]`: runs suites on the harness, prints each
+/// benchmark and the rule 8 lines and, with `--results <tree>`, compares with the class's baseline and stores the
+/// run. With `--fio`, adds and judges the paired fio gate. Exits 1 when a benchmark regressed or the gate failed.
+fn run_main(args: &[String]) -> ExitCode {
+    let Some(h) = harness_args(args, &["--suite", "--fio"], &[]) else {
+        return usage();
+    };
+    let only: Vec<String> = rest(&h, "--suite")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut suites = match crossdb_bench::suites::select(&only) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let fio = rest(&h, "--fio").last().map(PathBuf::from);
+    if let Some(fio) = &fio {
+        match crossdb_bench::fio::version(fio) {
+            Ok(v) => println!("fio version: {v}"),
+            Err(e) => {
+                eprintln!("cannot run {}: {e}", fio.display());
+                return ExitCode::FAILURE;
+            }
+        }
+        let Some(rr) = suites.iter_mut().find(|s| s.name == "randread") else {
+            eprintln!("--fio adds the paired gate to the randread suite, which is not selected");
+            return ExitCode::from(2);
+        };
+        rr.benchmarks
+            .push(crossdb_bench::suites::randread::gate(fio.clone()));
+    }
+    let Some(s) = run_suites(suites, &h) else {
+        return ExitCode::FAILURE;
+    };
+    let mut failed = s.regressed() || s.gate_failed();
+    if fio.is_some() {
+        use crossdb_bench::gate::{THRESHOLD, paired_verdict};
+        match paired_verdict(&s.file.benches, THRESHOLD) {
+            Some(v) => println!("{}", v.kv_line()),
+            None => {
+                println!("event=bench.gate name=randread result=fail reason=\"no paired result\"");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `crossdb-bench clocks [--cpu N]`: both clocks' read cost and resolution, and which one the harness chooses.
+fn clocks_main(args: &[String]) -> ExitCode {
+    match args {
+        [] => {}
+        [flag, cpu] if flag == "--cpu" => match cpu.parse::<usize>() {
+            Ok(c) => {
+                if let Err(e) = crossdb_sys::thread::pin_current_thread(c) {
+                    eprintln!("cannot pin to CPU {c}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(_) => return usage(),
+        },
+        _ => return usage(),
+    }
+    let (_, report) = crossdb_bench::harness::clock::choose(Duration::from_millis(50));
+    println!("{}", report.instant.kv());
+    println!("{}", report.counter.kv());
+    println!("chosen={}", report.chosen.label());
     ExitCode::SUCCESS
 }
 
@@ -341,6 +498,12 @@ fn main() -> ExitCode {
     }
     if raw.first().map(String::as_str) == Some("format") {
         return format_main(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("clocks") {
+        return clocks_main(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("run") {
+        return run_main(&raw[1..]);
     }
     let Some(a) = parse() else {
         return usage();

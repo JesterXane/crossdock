@@ -1,13 +1,3 @@
-<?xml version="1.0" encoding="UTF-8" ?>
-<!DOCTYPE ldml SYSTEM "../../common/dtd/ldml.dtd">
-<!-- Copyright © 1991-2026 Unicode, Inc.
-For terms of use, see http://www.unicode.org/copyright.html
-SPDX-License-Identifier: Unicode-3.0
-CLDR data files are interpreted according to the LDML specification (http://unicode.org/reports/tr35/)
--->
-<ldml>
-	<identity>
-		<version number="$Revision$"/>
-		<language type="nb"/>
-	</identity>
-</ldml>
+version https://git-lfs.github.com/spec/v1
+oid sha256:acd29035a2b6dce30ad9cee6fd777626453ffa80c1759fee9b0760e6099039de
+size 434

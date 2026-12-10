@@ -520,6 +520,9 @@ pub const FORMATS: &[&str] = &[
     "seq-pack",
     "runtime-trace",
     "probe-journal",
+    "bench-result",
+    "bench-accepts",
+    "crossql-corpus",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -538,6 +541,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("seq-pack", 1),
         ("runtime-trace", 1),
         ("probe-journal", 1),
+        ("bench-result", 1),
+        ("bench-accepts", 1),
+        ("crossql-corpus", 1),
     ],
 }];
 

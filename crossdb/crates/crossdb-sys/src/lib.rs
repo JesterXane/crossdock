@@ -21,6 +21,11 @@
 //! - [`net`]: TCP sockets (glibc on Linux, Winsock on Windows).
 //! - [`thread`]: pinning a thread to a CPU.
 //!
+//! Added by DB 9 (JAM-736) for the benchmark harness:
+//!
+//! - [`clock`]: the CPU's own counter (x86_64 `RDTSC`, aarch64 `CNTVCT_EL0`) and whether it is invariant.
+//! - [`machine`]: memory, cores, OS build and CPU times, and raising the process's priority.
+//!
 //! Added by ARCH 59 (JAM-727) for the process runner:
 //!
 //! - [`isolation`] (Linux): starting a process in new namespaces through `clone3`, waiting on its pidfd, and the
@@ -58,6 +63,7 @@ mod windows;
 use windows as os;
 
 pub mod aligned;
+pub mod clock;
 pub mod events;
 pub mod fault;
 mod file;
@@ -67,6 +73,7 @@ pub mod iobuf;
 pub mod iocp;
 #[cfg(target_os = "linux")]
 pub mod isolation;
+pub mod machine;
 mod mapping;
 pub mod net;
 pub mod thread;

@@ -447,6 +447,10 @@ arch/target/
 benchmarks/crossdb-rivals/vendor/
 benchmarks/crossdb-rivals/target/
 benchmarks/crossdb-rivals/build/
+# JAM-942: ICU4C source and build for the crossdb-unicode spikes, fetched by benchmarks/crossdb-unicode-rivals/fetch.sh, never committed
+benchmarks/crossdb-unicode-rivals/vendor/
+benchmarks/crossdb-unicode-rivals/target/
+benchmarks/crossdb-unicode-rivals/build/
 
 # ARCH 59 (JAM-727): NIST's CAVP response files are pinned test data (crossdb/data/README.md), not MSBuild response
 # files, so the *.rsp rule above must not hide them.

@@ -17,7 +17,8 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [CrossDB Wire Protocol](CrossDB-Wire-Protocol): the client protocol's byte conventions and version rules (the protocol itself is planned, DB 51)
 - [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format): the test-only probe journal that proves flush-failure recovery, byte by byte
 - [CrossDB Runtime Trace Format](CrossDB-Runtime-Trace-Format): the trace of a deterministic runtime run, binary and text, byte by byte
-- [CrossDB SQL Reference](CrossDB-SQL-Reference): the parts of CrossDB's SQL surface that exist today: collation names (BCP 47 and SQL Server), their settings and versions (the query languages are planned)
+- [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference): the specification of CrossQL 1, CrossDB's query language (grammar, meaning, result model, error catalogue; the parser and executor are planned), and the collation names (BCP 47 and SQL Server), their settings and versions
+- [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format): the file format of the CrossQL conformance corpus
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
 - [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
 - [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
