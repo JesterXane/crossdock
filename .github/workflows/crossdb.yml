@@ -154,6 +154,11 @@ jobs:
       - name: Unicode tables match the pinned data
         run: cargo run -q -p crossdb-ucdgen --locked -- check
 
+      # DB 23 (JAM-750): crossdb-types' compiled time zone tables must equal what crossdb-tzgen makes from the
+      # pinned IANA tzdata release (crossdb/data/tz/). The zone lookups are tested against that data in Test.
+      - name: Time zone tables match the pinned data
+        run: cargo run -q -p crossdb-tzgen --locked -- check
+
       # DB 167 (JAM-894): the CrossQL 1 grammar (LL(1) with its listed exceptions, reserved words), the conformance
       # corpus (crossql-corpus/1) run through the grammar, the corpus's own checks, and the generated regions of
       # the wiki page CrossDB-CrossQL-Reference. Release build: the grammar check runs the whole corpus.

@@ -16,11 +16,11 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/rust-toolchain.toml` | Pins Rust **1.100.1** with the `clippy` and `rustfmt` components and the `minimal` profile, as `global.json` pins the .NET SDK. rustup reads it whenever a cargo or rustc command runs inside `crossdb/` ([rustup overrides](https://rust-lang.github.io/rustup/overrides.html)). |
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
-| `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 12 test crates. |
-| `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
-| `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
+| `crossdb/crates/` | The 32 engine crates. |
+| `crossdb/testing/` | The 13 test crates. |
+| `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
+| `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
 
 ## Layers
 
@@ -35,7 +35,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
-| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
+| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access` | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
@@ -44,8 +44,8 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
-| – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 17a, DB 24a, DB 167) |
+| – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen` | built (DB 1, DB 23, DB 24a) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 17a, DB 23, DB 24a, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -341,6 +341,28 @@ Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-benc
 | Table design prototypes (spike JAM-942) | `crossdb/testing/crossdb-unicode-tables` | The candidate layouts for code-point property lookups (CodePointTrie fast and small, a tuned multi-stage table, a block cache, a UTF-8-driven table, one 12-byte record per code point, SIMD gather batches), behind one interface, and the seeded CLDR-exemplar corpus they are timed on. Test-only. The [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md) chose the combined record (adopted by the user on 2026-12-09); DB 24 builds the shipped tables on it | every design against the property tables for all 1,114,112 code points (`tests/differential.rs`) |
 
 Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+
+## Types and record encoding (DB 23)
+
+`crossdb/crates/crossdb-types` defines every CrossDB type, its values and their bytes. The formats are on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23); the type names on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#types-and-conversions). DB 23 is JAM-750.
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Types | `src/ty.rs` | The 40 type codes, type descriptors, canonical names and every alias (`BIGINT`, `NUMERIC(12,2)`, `FLOAT(113)`, `LIST<INT>`) | descriptor and name round trips for every type |
+| Values | `src/value.rs` | One `Value` per type; `check` against a type (a `DECIMAL`'s scale and precision, element and field types); canonical text both ways | text round trips and rejections |
+| Exact numbers | `src/num/` | `INT256`/`UINT256`; `DECIMAL(38)` (an `i128` coefficient and a scale) whose arithmetic is exact or fails, with five rounding modes; one software IEEE 754 core for binary16, 32, 64, 128 and 256, with all five rounding directions, shortest text, exact hexadecimal and NaN text | the core run at binary32 and binary64 against the hardware on seeded random operands (add, sub, mul, div, sqrt, fma, conversions, parse); all 65,536 binary16 patterns |
+| Times | `src/time/` | `DATE` to `INTERVAL` in 100 ns ticks, years 0001–9999, canonical text; zone lookups and local-time conversion with Temporal's gap and overlap policies | every date 0001–9999 against a day count; known transitions from the pinned data's own Rule and Zone lines |
+| Time zone tables | `crossdb/tools/crossdb-tzgen` | Compiles the pinned IANA tzdata 2026f into `src/time/generated_tz.rs` (345 zones, 253 links; explicit transitions, then each zone's yearly rules through 9999). `generate` writes it; `check` (in CI) fails if the committed file differs | parser tests; the yearly rules reproduce 40 more years of explicit transitions on every run |
+| UUID | `src/uuid.rs` | UUIDv7 with RFC 9562's method 1 (a 12-bit counter), through a time and randomness source: the wall clock and the OS, or a seeded source for tests and simulation | strictly increasing through a stalled and backward clock and counter overflow |
+| Documents, hierarchies | `src/document.rs`, `src/hierarchy.rs`, `src/ordint.rs` | RFC 8259 JSON parsed into a canonical tagged tree; ORDPATH labels stored as `ord-int` components | canonical bytes, rejections, order |
+| `row-record/1` | `src/record.rs` | FixedVar rows: null bitmap, aligned fixed slots, an offset array, variable data; element blocks for arrays, `RECORD` and `PATH`; nested rows | layout byte for byte; every malformed record named by offset and field; golden files |
+| `row-key/1` | `src/key.rs` | Order-preserving keys: marker bytes, `DESC` inversion, escaped text, decimal digit pairs, composites; `sql_eq` and `sql_cmp` | order for every type; golden files |
+| Golden files | `golden/row-record/v1`, `golden/row-key/v1`, `src/vectors.rs` | Text vector files: each value and its exact bytes. Read by `crossdb-golden`, by `tests/golden.rs` and by the .NET tests (`tests/Crossdock.Tests/Types`) | both ways in Rust; the .NET value types against the same text and bytes |
+| Demo | `crossdb/demos/crossdb-types-demo` | Six steps, plus `encode <type> <value>` and `zone <zone> <local time>` | its own tests |
+
+The .NET side has value types where .NET has no equivalent, in `src/Crossdock.Infrastructure/Types`: `ExactDecimal`, `Int256`, `UInt256`, `Float128`, `Float256`, `TimeWithTimeZone`, `IntervalYearToMonth` and `Hierarchy`.
+
+Rule 19 applies (numbers, dates and times, parsers). Met: official data (the pinned tzdata), hardware differential tests for the float core, golden files. Not met yet, so DB 23 is gated before the MVP release (rule 22): nightly fuzzing of the parsers and decoders (JAM-1013), Berkeley TestFloat vectors, and an independent review.
 
 ## CrossQL 1: the specification (DB 167)
 
