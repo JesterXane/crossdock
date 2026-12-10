@@ -1,0 +1,48 @@
+format 1
+schema types @2:8
+  table every_type @3:7
+    column id @4:3 type uuid @4:6
+      key
+    column flag @5:3 type boolean @5:8
+    column i8 @6:3 type int8 @6:6
+    column i16 @7:3 type int16 @7:7
+    column i32 @8:3 type int32 @8:7
+    column i64 @9:3 type int64 @9:7
+    column i128 @10:3 type int128 @10:8
+    column i256 @11:3 type int256 @11:8
+    column u8 @12:3 type uint8 @12:6
+    column u16 @13:3 type uint16 @13:7
+    column u32 @14:3 type uint32 @14:7
+    column u64 @15:3 type uint64 @15:7
+    column u128 @16:3 type uint128 @16:8
+    column u256 @17:3 type uint256 @17:8
+    column amount @18:3 type decimal(38, 4) @18:10
+    column whole @19:3 type decimal(1, 0) @19:9
+    column f16 @20:3 type float16 @20:7
+    column f32 @21:3 type float32 @21:7
+    column f64 @22:3 type float64 @22:7
+    column f128 @23:3 type float128 @23:8
+    column f256 @24:3 type float256 @24:8
+    column label @25:3 type text @25:9
+      max 200
+    column code @26:3 type text @26:8
+      fixed 3
+    column bytes @27:3 type binary @27:9
+      max 1024
+    column day @28:3 type date @28:7
+    column at_time @29:3 type time @29:11
+      precision 0
+    column at_time_tz @30:3 type time with time zone @30:14
+      precision 7
+    column stamp @32:3 type timestamp @32:9
+      precision 3
+    column stamp_tz @33:3 type timestamp with time zone @33:12
+    column span_ym @34:3 type interval year to month @34:11
+    column span_ds @35:3 type interval day to second @35:11
+    column place @36:3 type hierarchy @36:9
+    column vertex @37:3 type node @37:10
+    column link @38:3 type edge @38:8
+    column raw @39:3 type json @39:7
+      reason "an inbound payload kept verbatim as received"
+    column doc @40:3 type document @40:7 nullable
+      reason "only some rows came with a document, kept verbatim"

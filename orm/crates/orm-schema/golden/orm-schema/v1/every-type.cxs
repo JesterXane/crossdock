@@ -1,0 +1,41 @@
+format 1
+schema types
+table every_type {
+  id uuid key
+  flag boolean
+  i8 int8
+  i16 int16
+  i32 int32
+  i64 int64
+  i128 int128
+  i256 int256
+  u8 uint8
+  u16 uint16
+  u32 uint32
+  u64 uint64
+  u128 uint128
+  u256 uint256
+  amount decimal(38, 4)
+  whole decimal(1,0)
+  f16 float16
+  f32 float32
+  f64 float64
+  f128 float128
+  f256 float256
+  label text max 200
+  code text fixed 3
+  bytes binary max 1024
+  day date
+  at_time time precision 0
+  at_time_tz time   with
+    time zone precision 7
+  stamp timestamp precision 3
+  stamp_tz timestamp with time zone
+  span_ym interval year to month
+  span_ds interval day to second
+  place hierarchy
+  vertex node
+  link edge
+  raw json reason "an inbound payload kept verbatim as received"
+  doc document? reason "only some rows came with a document, kept verbatim"
+}
