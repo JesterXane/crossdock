@@ -1,0 +1,284 @@
+crossql-corpus 1
+# The SQL query core.
+
+case query-select-where-order
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id FROM orders WHERE status = 'late' ORDER BY id
+----
+order exact
+column id BIGINT
+row 10231
+row 10244
+====
+
+case query-from-alone
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+FROM orders
+====
+
+case query-table-statement
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+equiv query-from-alone
+expect valid
+TABLE orders
+====
+
+case query-joins
+spec CrossDB-CrossQL-Reference#queries
+given supply-tables
+expect valid
+SELECT c.name, w.city
+FROM customers AS c
+JOIN ships_to AS s ON s.customer_id = c.id
+JOIN warehouses AS w ON w.id = s.warehouse_id
+ORDER BY c.name, w.city
+----
+order exact
+column name TEXT
+column city TEXT
+row 'Acme', 'Leeds'
+row 'Bolt', 'Leeds'
+row 'Bolt', 'York'
+====
+
+case query-outer-cross-natural-joins
+spec CrossDB-CrossQL-Reference#queries
+given supply-tables
+expect valid
+SELECT *
+FROM customers AS c
+LEFT OUTER JOIN ships_to AS s ON s.customer_id = c.id
+RIGHT JOIN warehouses AS w ON w.id = s.warehouse_id
+FULL JOIN (VALUES (1)) AS v (a1) ON TRUE
+CROSS JOIN (VALUES (2)) AS u (two)
+NATURAL JOIN (VALUES (3)) AS z (three)
+====
+
+case query-join-using
+spec CrossDB-CrossQL-Reference#queries
+given supply-tables
+expect valid
+SELECT * FROM ships_to JOIN customers AS c ON c.id = ships_to.customer_id JOIN (SELECT id AS warehouse_id FROM warehouses) AS w USING (warehouse_id)
+====
+
+case query-lateral
+spec CrossDB-CrossQL-Reference#queries
+given supply-tables
+expect valid
+SELECT c.name, n.k
+FROM customers AS c, LATERAL (SELECT COUNT(*) AS k FROM ships_to AS s WHERE s.customer_id = c.id) AS n
+====
+
+case query-group-by-having
+spec CrossDB-CrossQL-Reference#queries
+given customer-orders
+expect valid
+SELECT customer_id, SUM(total) AS spent
+FROM customer_orders
+GROUP BY customer_id
+HAVING SUM(total) > 100
+ORDER BY customer_id
+====
+
+case query-grouping-sets
+spec CrossDB-CrossQL-Reference#queries
+given customer-orders
+expect valid
+SELECT customer_id, status, COUNT(*) AS n
+FROM customer_orders
+GROUP BY GROUPING SETS ((customer_id), (status), ROLLUP (customer_id, status), CUBE (status))
+====
+
+case query-union-intersect-except
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id FROM orders WHERE status = 'late'
+UNION ALL
+SELECT id FROM orders WHERE id > 10240
+INTERSECT
+SELECT id FROM orders
+EXCEPT DISTINCT
+SELECT id FROM orders WHERE id = 10260
+====
+
+case query-union-by-name
+spec CrossDB-CrossQL-Reference#queries
+expect valid
+SELECT 1 AS a, 2 AS b
+UNION ALL BY NAME
+SELECT 4 AS b, 3 AS a
+UNION CORRESPONDING BY (a)
+SELECT 5 AS a, 6 AS c
+====
+
+case query-subqueries
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id, (SELECT MAX(id) FROM orders) AS top
+FROM orders AS o
+WHERE EXISTS (SELECT 1 FROM orders AS p WHERE p.id > o.id)
+  AND o.id IN (SELECT id FROM orders WHERE status = 'late')
+  AND o.id > ALL (SELECT id - 100000 FROM orders)
+====
+
+case query-with
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+WITH late AS (SELECT id FROM orders WHERE status = 'late'),
+     newest (top) AS (SELECT MAX(id) FROM late)
+SELECT top FROM newest
+====
+
+case query-with-recursive
+spec CrossDB-CrossQL-Reference#queries
+expect valid
+WITH RECURSIVE n (i) AS (
+  SELECT 1
+  UNION ALL
+  SELECT i + 1 FROM n WHERE i < 5
+) SEARCH DEPTH FIRST BY i SET ord
+  CYCLE i SET seen USING visited
+SELECT i FROM n ORDER BY ord
+====
+
+case query-window-functions
+spec CrossDB-CrossQL-Reference#queries
+given customer-orders
+expect valid
+SELECT id,
+       ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY total DESC) AS rank_in_customer,
+       SUM(total) OVER w AS running
+FROM customer_orders
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS)
+====
+
+case query-paging
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id FROM orders ORDER BY id DESC NULLS LAST OFFSET 1 ROW FETCH FIRST 1 ROW ONLY
+----
+order exact
+column id BIGINT
+row 10244
+====
+
+case query-limit-offset
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+equiv query-paging
+expect valid
+SELECT id FROM orders ORDER BY id DESC NULLS LAST LIMIT 1 OFFSET 1
+====
+
+case query-fetch-with-ties
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id FROM orders ORDER BY status FETCH NEXT 2 ROWS WITH TIES
+====
+
+case query-values
+spec CrossDB-CrossQL-Reference#queries
+expect valid
+VALUES (1, 'a'), (2, 'b')
+====
+
+case query-tablesample
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect valid
+SELECT id FROM orders TABLESAMPLE BERNOULLI (50) REPEATABLE (7)
+====
+
+case query-match-recognize
+spec CrossDB-CrossQL-Reference#queries
+given customer-orders
+expect valid
+SELECT * FROM customer_orders
+|> MATCH_RECOGNIZE (
+  PARTITION BY customer_id
+  ORDER BY id
+  MEASURES FIRST(a.id) AS first_id, LAST(b.id) AS last_id
+  ONE ROW PER MATCH
+  AFTER MATCH SKIP PAST LAST ROW
+  PATTERN (a b+)
+  DEFINE b AS b.total < PREV(b.total)
+)
+====
+
+case query-ungrouped-column
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect error 42803 CQ-QRY-0001 1:16-1:18
+SELECT status, id FROM orders GROUP BY status
+====
+
+case query-set-operation-arity
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect error 42601 CQ-QRY-0002 1:23-1:28
+SELECT id FROM orders UNION SELECT id, status FROM orders
+====
+
+case query-order-by-position-out-of-range
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect error 42P10 CQ-QRY-0005 1:32-1:33
+SELECT id FROM orders ORDER BY 2
+====
+
+case query-window-in-where
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect error 42P20 CQ-QRY-0004 1:29-1:60
+SELECT id FROM orders WHERE row_number() OVER (ORDER BY id) = 1
+====
+
+case query-recursive-without-union
+spec CrossDB-CrossQL-Reference#queries
+expect error 42P19 CQ-QRY-0003 1:25-1:58
+WITH RECURSIVE n (i) AS (SELECT i + 1 FROM n WHERE i < 5) SELECT i FROM n
+====
+
+case query-unknown-table
+spec CrossDB-CrossQL-Reference#name-resolution
+expect error 42P01 CQ-NAME-0001 1:15-1:22
+SELECT * FROM nowhere
+====
+
+case query-ambiguous-column
+spec CrossDB-CrossQL-Reference#name-resolution
+given supply-tables
+expect error 42702 CQ-NAME-0003 1:8-1:10
+SELECT id FROM customers, warehouses
+====
+
+case query-scalar-subquery-many-rows
+spec CrossDB-CrossQL-Reference#queries
+given orders-basic
+expect error 21000 CQ-RUN-0008 1:8-1:31
+SELECT (SELECT id FROM orders) AS x
+====
+
+case query-end-of-input
+spec CrossDB-CrossQL-Reference#grammar
+expect error 42601 CQ-SYN-0002 1:15-1:15
+SELECT id FROM
+====
+
+case query-unexpected-token
+spec CrossDB-CrossQL-Reference#grammar
+given orders-basic
+expect error 42601 CQ-SYN-0001 2:1-2:6
+SELECT id FROM orders WHERE
+ORDER BY id
+====

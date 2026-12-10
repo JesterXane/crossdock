@@ -1,0 +1,15 @@
+[package]
+name = "crossdb-crossql-corpus"
+description = "CrossDB testing: the CrossQL 1 conformance corpus (format crossql-corpus/1), the grammar checker (EBNF, LL(1)) and a grammar-driven recognizer (DB 167). Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[[bin]]
+name = "crossdb-crossql-corpus"
+path = "src/main.rs"

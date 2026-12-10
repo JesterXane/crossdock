@@ -12,7 +12,7 @@ fn root() -> PathBuf {
 #[test]
 fn part_1_every_format_passes_and_is_counted() {
     let (outcomes, stats) = corpus(&root());
-    assert_eq!(outcomes.len(), 14);
+    assert_eq!(outcomes.len(), 15);
     assert!(outcomes.iter().all(|o| o.result.is_ok()), "{outcomes:#?}");
     let seq = stats
         .iter()

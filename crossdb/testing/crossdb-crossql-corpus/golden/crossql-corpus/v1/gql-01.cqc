@@ -1,0 +1,167 @@
+crossql-corpus 1
+# Plain GQL queries over the supply graph.
+
+case gql-match-return
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse)
+RETURN c.name AS name, w.city AS city
+ORDER BY name, city
+----
+order exact
+column name TEXT
+column city TEXT
+row 'Acme', 'Leeds'
+row 'Bolt', 'Leeds'
+row 'Bolt', 'York'
+====
+
+case gql-return-nodes
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer WHERE c.id = 'C-88')-[e:SHIPS_TO]->(w)
+RETURN c, e, w
+----
+order exact
+column c NODE graph=supply labels=Customer
+column e EDGE graph=supply labels=SHIPS_TO
+column w NODE graph=supply
+row NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02')
+====
+
+case gql-path-variable
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH p = (c:Customer {id: 'C-88'})-[:SHIPS_TO]->(:Warehouse)
+RETURN p
+----
+order exact
+column p PATH graph=supply labels=Customer|SHIPS_TO|Warehouse
+row PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02'))
+====
+
+case gql-label-expressions-and-quantifiers
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH p = ANY SHORTEST TRAIL (a:Customer|Warehouse)-[:!Customer]->{1,3}(b IS %)
+WHERE a <> b
+RETURN p
+====
+
+case gql-arrow-kinds
+spec CrossDB-CrossQL-Reference#graph-arrows
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (a)<-[e1]-(b), (a)-[e2]-(c), (a)~[e3]~(d), (a)-(f), (a)->(g), (a)<-(h)
+RETURN a
+====
+
+case gql-optional-let-filter-limit
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)
+OPTIONAL MATCH (c)-[:SHIPS_TO]->(w)
+LET city = w.city
+FILTER WHERE city IS NOT NULL
+ORDER BY c.name
+LIMIT 10
+RETURN c.name, city
+====
+
+case gql-next-and-union
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer) RETURN c.id AS id
+NEXT
+RETURN id
+UNION ALL
+MATCH (w:Warehouse) RETURN w.id AS id
+====
+
+case gql-group-by
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->(w)
+RETURN c.name AS name, COUNT(w) AS warehouses GROUP BY name
+====
+
+case gql-insert-set-remove-delete
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+INSERT (:Customer {id: 'C-99', name: 'Cog'});
+USE supply
+MATCH (c:Customer {id: 'C-99'}) SET c.name = 'Cogs';
+USE supply
+MATCH (c:Customer {id: 'C-99'}) REMOVE c.name;
+USE supply
+MATCH (c:Customer {id: 'C-99'}) DETACH DELETE c
+====
+
+case gql-session-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+SESSION SET GRAPH supply;
+MATCH (c:Customer) RETURN c.name AS name
+====
+
+case gql-no-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42704 CQ-GRAPH-0002 1:1-1:19
+MATCH (c:Customer) RETURN c.name AS name
+====
+
+case gql-unknown-graph
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42704 CQ-GRAPH-0001 1:5-1:12
+USE nograph MATCH (n) RETURN n
+====
+
+case gql-node-used-as-edge
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42804 CQ-GRAPH-0004 2:21-2:22
+USE supply
+MATCH (a)-[e]->(b)-[a]->(c)
+RETURN c
+====
+
+case gql-arrow-with-space
+spec CrossDB-CrossQL-Reference#graph-arrows
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0003 2:25-2:26
+USE supply
+MATCH (c:Customer)-[e]- >(w)
+RETURN w
+====
