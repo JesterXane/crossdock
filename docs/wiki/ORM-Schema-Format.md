@@ -1,6 +1,6 @@
 # ORM Schema Format
 
-_Last updated: 2026-12-09, during JAM-959 (ORM 2). **Draft: format 1 is not yet approved.**_
+_Last updated: 2026-12-09, during JAM-959 (ORM 2). Format 1 was approved by the user on 2026-12-09._
 
 A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
 
@@ -81,6 +81,7 @@ member  = { doc } ( column | table_key | table_unique | table_fk | fd | path )
 column  = ident type [ "?" ] { column_option }
 column_option = "key" | "unique" | "->" ident "." ident
               | "collate" string | "default" literal | "reason" string
+              | "max" integer | "fixed" integer | "precision" integer
 table_key    = "key" "(" ident { "," ident } ")"
 table_unique = "unique" "(" ident { "," ident } ")"
 table_fk     = "(" ident { "," ident } ")" "->" ident "(" ident { "," ident } ")"
@@ -91,7 +92,8 @@ literal      = string | integer | decimal | "true" | "false"
 
 - **Primary key.** Exactly one per table: either one column marked `key`, or one `key (…)` member. None or two is `key`.
 - **Nullable columns** are written `type?` and must have `reason "…"` (rule 5, decision 10); without it the error is `missing-reason`. `reason` on a column that is not nullable and not atomic-reason-bearing (below) is `unexpected-reason`.
-- **Atomic reasons.** A `document` column (a payload kept verbatim as received, rule 5) must have `reason "…"` too. A column that is both nullable and `document` has one `reason`, which must explain both.
+- **Atomic reasons.** A `json` or `document` column (a payload kept verbatim as received, rule 5) must have `reason "…"` too. A column that is both nullable and `json` or `document` has one `reason`, which must explain both.
+- **Length and precision** are column options, not part of the type (DB 23): `max n` (1 ≤ n ≤ 2^31 − 1) on `text` (characters) or `binary` (bytes); `fixed n` on `text`, a fixed length in characters padded with spaces on assignment, as SQL's `CHAR(n)`; `precision p` (0 ≤ p ≤ 7 fractional digits, DB 23's 100 ns ticks) on `time`, `time with time zone`, `timestamp` and `timestamp with time zone`. `max` and `fixed` together, or an option on another type, is `bad-option`.
 - **Foreign keys.** `-> table.column` on a column, or `(a, b) -> table (x, y)` as a member, with equal column counts. The target may be in the same file only; cross-module references are forbidden by rule 1.
 - **Functional dependencies.** `fd a, b -> c, d` declares that `a, b` determine `c, d` (rule 5). The parser checks only that each name is a column of the table.
 - **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed.
@@ -99,10 +101,33 @@ literal      = string | integer | decimal | "true" | "false"
 
 ## Types
 
-**Pending DB 23's approved canonical names** (requested from Lane 3, 2026-12-09). Decision 4: a column's type is written with exactly DB 23's canonical names, in lower case, with no aliases, for example `int32`, `uint64`, `decimal(38,4)`, `uuid`, `text`, `date`, `timestamptz`. Composite types (ARRAY, ROW, …) are not column types (rule 5); `document` is, with a reason.
+A column's type is one of DB 23's canonical type names, written in lower case, with no aliases (decision 4). The names and ranges are DB 23's (wiki [CrossDB Storage Format](CrossDB-Storage-Format), "Values and types (DB 23)", and [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), "Types and conversions"; DB 23, JAM-750, approved 2026-12-09):
+
+| Type | Notes |
+| -- | -- |
+| `boolean` | |
+| `int8` `int16` `int32` `int64` `int128` `int256` | signed |
+| `uint8` `uint16` `uint32` `uint64` `uint128` `uint256` | unsigned |
+| `decimal(p, s)` | both parameters always: 1 ≤ p ≤ 38, 0 ≤ s ≤ p |
+| `float16` `float32` `float64` `float128` `float256` | IEEE 754 |
+| `text` | options `collate`, `max`, `fixed` |
+| `binary` | option `max` |
+| `date` | |
+| `time`, `time with time zone` | option `precision` |
+| `timestamp`, `timestamp with time zone` | option `precision` |
+| `interval year to month`, `interval day to second` | |
+| `uuid` | |
+| `hierarchy` | |
+| `node`, `edge` | |
+| `json`, `document` | need a `reason` (rule 5: a payload kept verbatim as received) |
+
+Composite types (`array`, `list`, `multiset`, `row`, `record`, `any`, `path`) are values only and are refused as column types (rule 5), with `unknown-type`. The words of a multi-word name are separated by white space; the printer writes one space.
 
 ```
-type = type_name [ "(" integer { "," integer } ")" ]
+type = "boolean" | int_name | "decimal" "(" integer "," integer ")" | float_name
+     | "text" | "binary" | "date" | "time" [ "with" "time" "zone" ]
+     | "timestamp" [ "with" "time" "zone" ] | "interval" ( "year" "to" "month" | "day" "to" "second" )
+     | "uuid" | "hierarchy" | "node" | "edge" | "json" | "document"
 ```
 
 ## Declared queries
@@ -159,8 +184,9 @@ Every error has a code, the file, a 1-based line and column (counted in bytes fr
 | `duplicate-name` | Two declarations, or two columns of one table, with the same name |
 | `unknown-type` | A type name DB 23 does not define, or wrong parameters |
 | `key` | A table with no primary key, or with two |
-| `missing-reason` | A nullable or `document` column without `reason` |
+| `missing-reason` | A nullable, `json` or `document` column without `reason` |
 | `unexpected-reason` | `reason` on a column that needs none |
+| `bad-option` | `max`, `fixed`, `precision` or `collate` on a type that doesn't take it, out of range, or `max` with `fixed` |
 | `duplicate-option` | A column option given twice |
 | `unknown-column` | A key, unique, foreign key, fd, path or policy naming a column the table does not have |
 | `unknown-table` | A foreign key or policy naming a table not declared in the file |
