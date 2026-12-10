@@ -212,6 +212,30 @@ The spike's own runs were made on GitHub: `.github/workflows/unicode-rivals.yml`
 
 **Result (run 48354803789 at `ba304e6`, 2026-12-09, timed with DB 4's loop before the move to DB 9's runner; not rerun):** the combined record (one 12-byte record per distinct set of the ten properties) met rule 18 on both architectures, 1.65× (x86-64) and 1.93× (Arm) the proven design, and the user adopted it. See the [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md).
 
+### The C ABI transport spike (JAM-951)
+
+Spike JAM-951 compares ways for a .NET caller to reach a CrossDB engine core through the C ABI. Its report is [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+- **Rust side:** the test crate `crossdb/testing/crossdb-ffi-spike`, a `cdylib`. `cargo test -p crossdb-ffi-spike` runs its exactly-once tests. Miri runs them only in the nightly GitHub workflow `crossdb-nightly.yml` (rule 21), which picks the crate up from `crossdb-policy unsafe-crates`; never run it locally.
+- **.NET side:** `benchmarks/Crossdock.CrossDb.Transport.Spike`. It is not in `Crossdock.slnx`, so `dotnet build` at the root and CI skip it.
+  - Building it runs `cargo build -p crossdb-ffi-spike --release --locked` in `crossdb/` and copies the library next to the program.
+  - It finds cargo on `PATH` or in `~/.cargo/bin`. Set `-p:CargoExe=<path>` to use another one.
+  - It uses Disruptor-net 6.0.1, which is on rule 12's list for this spike only.
+
+```
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- check   # .NET-side correctness of every protocol
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- info    # CPUs picked, counter rate, stamp cost, hardware limit
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- demo    # 5 short rounds of the 1x1 shape, a table and a verdict
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run [--runs 30] [--ops 1000000] [--warmup 50000] [--scenarios 1x1,64x1,1x8,1x64,64x8,64x64] [--designs key,key] [--seed 951] [--max-payload 64] [--spin-ns 50000] [--engine-cpu N --caller-cpu N --sibling-cpu N] [--out DIR] [--label NAME]
+dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- merge --in DIR --out DIR [--seed 951]   # one report per runner from many jobs' files
+```
+
+`run` writes `summary.md` (the tables, with 99% bootstrap intervals and the rule 18 verdict against the proven design), `runs.csv` (one line per design, shape and run) and `meta.txt` (the machine, its counter, stamp cost and hardware limit, under `--label`) to `--out`, which defaults to `./transport-spike-results`. `merge` reads every folder under `--in` holding `runs.csv` and `meta.txt` and writes one report per label. A build with `-p:CrossDbSpikeSkipNative=true` skips cargo, which is enough for `merge`.
+
+- **Measurements run on GitHub, never on the dev machine,** where other agent sessions build at the same time: `.github/workflows/crossdb-transport-spike.yml` (see [Continuous integration](#continuous-integration)). A local `run` or `demo` is a smoke test only; its numbers are not results.
+- On Linux the same commands work; the kernel rivals use io_uring and `eventfd` there.
+- Under rule 20 the final measurement and transport choice are deferred to the final-phase ticket JAM-997.
+
 ## ARCH
 
 ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1). From `arch/`, the checks CI runs:
@@ -258,7 +282,7 @@ cargo test --workspace --locked
 
 `.github/workflows/ci.yml` runs on every PR into `main` and every push to `main`, once per push (JAM-1001). Its **.NET** job, on Ubuntu:
 
-1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check.
+1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check. `.gitleaks.toml` keeps Gitleaks' default rules and allows one path, `crossdb/data/rfc/rfc8032.txt` (RFC 8032 as published, whose section 7.1 lists Ed25519 test-vector keys; JAM-1021). The scan reads every fetched branch, so a finding on any pushed branch fails every run.
 1. Restore, with NuGet packages cached between runs.
 2. Build in Release. Warnings are errors.
 3. Test. Results appear in the run summary through `GitHubActionsTestLogger`, and coverage is collected with coverlet.

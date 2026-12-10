@@ -1,0 +1,20 @@
+[package]
+name = "crossdb-ffi-spike"
+description = "CrossDB testing: spike JAM-951, the C ABI async transport. The proven design, four candidates and the OS rivals behind one C interface, loaded by benchmarks/Crossdock.CrossDb.Transport.Spike. Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[lib]
+# cdylib: the .NET benchmark loads it; rlib: the Rust differential tests link it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+crossdb-bench = { path = "../crossdb-bench" }
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
