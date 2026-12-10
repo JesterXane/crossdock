@@ -26,6 +26,11 @@
 //! - [`clock`]: the CPU's own counter (x86_64 `RDTSC`, aarch64 `CNTVCT_EL0`) and whether it is invariant.
 //! - [`machine`]: memory, cores, OS build and CPU times, and raising the process's priority.
 //!
+//! Added by DB 17a (JAM-953) for the data-directory lock:
+//!
+//! - [`lock`]: process-exclusive file locks (Linux open file description locks, Windows `LockFileEx`) and the host
+//!   name.
+//!
 //! Supported targets: x86_64 and aarch64 Linux with glibc, and x86_64 Windows. Anything else fails to compile.
 //!
 //! **Flushes are never retried.** On Linux, after `fsync` or `fdatasync` reports an error the kernel may already have
@@ -64,6 +69,7 @@ pub mod fs;
 pub mod iobuf;
 #[cfg(windows)]
 pub mod iocp;
+pub mod lock;
 pub mod machine;
 mod mapping;
 pub mod net;
