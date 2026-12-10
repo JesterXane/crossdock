@@ -12,7 +12,10 @@ use crossdb_unicode::collation::Collation;
 /// The collations, with the file each is written to.
 const COLLATIONS: &[(&str, &str)] = &[
     ("und", "und.txt"),
-    ("und-u-co-ducet-ka-shifted-ks-identic", "ducet-shifted-identical.txt"),
+    (
+        "und-u-co-ducet-ka-shifted-ks-identic",
+        "ducet-shifted-identical.txt",
+    ),
     ("und-u-ks-level1-kc", "und-primary-caselevel.txt"),
     ("und-u-kf-upper", "und-upper-first.txt"),
     ("und-u-kn", "und-numeric.txt"),
@@ -71,7 +74,10 @@ const TEXTS: &[&str] = &[
 ];
 
 fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden").join("uca-sortkey").join("v1")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("golden")
+        .join("uca-sortkey")
+        .join("v1")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -101,16 +107,27 @@ fn uca_sortkey_golden_files() {
         for &(name, file) in COLLATIONS {
             let text = file_text(name);
             std::fs::write(d.join(file), &text).unwrap();
-            digests.push_str(&format!("{file} len={} xxh64={:016x}\n", text.len(), xxh64(text.as_bytes(), 0)));
+            digests.push_str(&format!(
+                "{file} len={} xxh64={:016x}\n",
+                text.len(),
+                xxh64(text.as_bytes(), 0)
+            ));
         }
         std::fs::write(d.join("DIGESTS"), digests).unwrap();
     }
     for &(name, file) in COLLATIONS {
         let committed = std::fs::read_to_string(d.join(file)).unwrap();
-        assert_eq!(committed, file_text(name), "uca-sortkey/1 no longer produces {file}");
+        assert_eq!(
+            committed,
+            file_text(name),
+            "uca-sortkey/1 no longer produces {file}"
+        );
         for line in committed.lines().filter(|l| !l.starts_with('#')) {
             let key = line.split_once(';').unwrap().1;
-            assert!(!key.as_bytes().chunks(2).any(|b| b == b"00"), "{file}: a zero byte in {line}");
+            assert!(
+                !key.as_bytes().chunks(2).any(|b| b == b"00"),
+                "{file}: a zero byte in {line}"
+            );
         }
     }
 }

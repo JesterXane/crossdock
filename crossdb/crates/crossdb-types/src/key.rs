@@ -5,6 +5,8 @@
 
 use std::cmp::Ordering;
 
+use crossdb_unicode::collation::{Base, Collation};
+
 use crate::error::{DecodeError, ValueError};
 use crate::hierarchy::Hierarchy;
 use crate::num::{Decimal, F16, F128, F256, I256, Ieee, U256};
@@ -23,12 +25,16 @@ const DECIMAL_NEGATIVE: u8 = 0x14;
 const DECIMAL_ZERO: u8 = 0x15;
 const DECIMAL_POSITIVE: u8 = 0x16;
 
-/// One key column: its type, direction and where its NULLs sort.
+/// One key column: its type, direction, where its NULLs sort and, for `TEXT`, its collation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyColumn {
     pub ty: Type,
     pub descending: bool,
     pub nulls_last: bool,
+    /// The collation of a `TEXT` column (DB 24): its key holds the collation's `uca-sortkey/1` sort key, escaped
+    /// as `TEXT` is (CrossDB-Storage-Format, "row-key/1"). `None`, or a code point collation, is the binary
+    /// order: the UTF-8 bytes. Only `TEXT` columns take a collation.
+    pub collation: Option<Collation>,
 }
 
 impl KeyColumn {
@@ -38,7 +44,15 @@ impl KeyColumn {
             ty,
             descending: false,
             nulls_last: false,
+            collation: None,
         }
+    }
+
+    /// The column's collation if it orders by sort key, not by UTF-8 bytes.
+    fn sort_collation(&self) -> Option<&Collation> {
+        self.collation
+            .as_ref()
+            .filter(|c| c.base != Base::CodePoint)
     }
 }
 
@@ -58,7 +72,19 @@ pub fn encode(columns: &[KeyColumn], values: &[Option<Value>]) -> Result<Vec<u8>
             Some(v) => {
                 v.check(&c.ty)?;
                 out.push(VALUE);
-                value_key(v, &mut out)?;
+                match (c.sort_collation(), v) {
+                    (Some(coll), Value::Text(s)) => {
+                        let key = coll.sort_key(s).expect("a sort collation has sort keys");
+                        escape(&key, &mut out);
+                    }
+                    (Some(_), _) => {
+                        return Err(ValueError::TypeMismatch {
+                            expected: "TEXT, the only type with a collation".into(),
+                            found: v.kind().into(),
+                        });
+                    }
+                    (None, _) => value_key(v, &mut out)?,
+                }
             }
         }
         if c.descending {
@@ -76,6 +102,20 @@ pub fn sql_eq(a: &Value, b: &Value) -> Option<bool> {
 /// The order of two values of one type, by their key bytes. `None` when either has no key.
 pub fn sql_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     Some(key_of(a)?.cmp(&key_of(b)?))
+}
+
+/// SQL equality of two `TEXT` values under a collation: their sort keys are equal. Other values compare as in
+/// [`sql_eq`].
+pub fn sql_eq_collated(a: &Value, b: &Value, collation: &Collation) -> Option<bool> {
+    Some(sql_cmp_collated(a, b, collation)? == Ordering::Equal)
+}
+
+/// The order of two `TEXT` values under a collation, by their sort keys. Other values compare as in [`sql_cmp`].
+pub fn sql_cmp_collated(a: &Value, b: &Value, collation: &Collation) -> Option<Ordering> {
+    match (a, b) {
+        (Value::Text(x), Value::Text(y)) => Some(collation.compare(x, y)),
+        _ => sql_cmp(a, b),
+    }
 }
 
 fn key_of(v: &Value) -> Option<Vec<u8>> {
@@ -306,7 +346,13 @@ pub fn decode(columns: &[KeyColumn], key: &[u8]) -> Result<Vec<Option<Value>>, D
             at: 0,
             base: at,
         };
-        out.push(Some(r.value(&c.ty, 0)?));
+        // A collated TEXT key holds the sort key, not the text: it decodes to the sort key's bytes.
+        let v = if c.sort_collation().is_some() && c.ty == Type::Text {
+            Value::Binary(r.unescape("TEXT sort key")?)
+        } else {
+            r.value(&c.ty, 0)?
+        };
+        out.push(Some(v));
         at += r.at;
     }
     if at != key.len() {
@@ -1023,17 +1069,80 @@ mod tests {
     }
 
     #[test]
+    fn collated_text_keys() {
+        let sv = Collation::resolve("sv").unwrap();
+        let col = |desc: bool| KeyColumn {
+            ty: Type::Text,
+            descending: desc,
+            nulls_last: false,
+            collation: Some(sv.clone()),
+        };
+        let k = |c: &KeyColumn, s: &str| {
+            encode(std::slice::from_ref(c), &[Some(Value::Text(s.into()))]).unwrap()
+        };
+        // Swedish: z < å < ä < ö, the reverse of UTF-8 byte order for z and å.
+        let words = ["zebra", "\u{E5}l", "\u{E4}ng", "\u{F6}ra"];
+        for w in words.windows(2) {
+            assert!(k(&col(false), w[0]) < k(&col(false), w[1]), "{w:?}");
+            assert!(k(&col(true), w[0]) > k(&col(true), w[1]), "{w:?}");
+        }
+        // The key is VALUE, the escaped sort key, then 00 01; it decodes to the sort key's bytes.
+        let key = k(&col(false), "\u{E5}l");
+        let sort = sv.sort_key("\u{E5}l").unwrap();
+        assert_eq!(key[0], VALUE);
+        assert_eq!(&key[1..key.len() - 2], &sort[..]);
+        assert_eq!(&key[key.len() - 2..], &[0, 1]);
+        assert_eq!(
+            decode(&[col(false)], &key).unwrap(),
+            vec![Some(Value::Binary(sort))]
+        );
+        assert_eq!(decode(&[col(true)], &k(&col(true), "x")).unwrap().len(), 1);
+        // Equal under the collation, different bytes.
+        let ci = Collation::resolve("Latin1_General_CI_AI").unwrap();
+        let (a, b) = (
+            Value::Text("R\u{E9}sum\u{E9}".into()),
+            Value::Text("resume".into()),
+        );
+        assert_eq!(sql_eq_collated(&a, &b, &ci), Some(true));
+        assert_eq!(sql_eq(&a, &b), Some(false));
+        assert_eq!(
+            sql_cmp_collated(&Value::Text("z".into()), &Value::Text("\u{E5}".into()), &sv),
+            Some(Ordering::Less)
+        );
+        // A binary collation keeps the UTF-8 bytes; a collation on another type is an error.
+        let bin = KeyColumn {
+            collation: Some(Collation::resolve("Latin1_General_BIN2").unwrap()),
+            ..col(false)
+        };
+        assert_eq!(
+            k(&bin, "ab"),
+            encode(
+                &[KeyColumn::asc(Type::Text)],
+                &[Some(Value::Text("ab".into()))]
+            )
+            .unwrap()
+        );
+        let int = KeyColumn {
+            ty: Type::Int32,
+            ..col(false)
+        };
+        assert!(encode(&[int], &[Some(Value::Int32(1))]).is_err());
+    }
+
+    #[test]
     fn directions_and_null_placement() {
         let cols = [
             KeyColumn {
                 ty: Type::Int32,
                 descending: true,
                 nulls_last: false,
+                collation: None,
             },
             KeyColumn {
                 ty: Type::Text,
                 descending: false,
                 nulls_last: true,
+                collation: None,
             },
         ];
         let k = |a: Option<i32>, b: Option<&str>| {

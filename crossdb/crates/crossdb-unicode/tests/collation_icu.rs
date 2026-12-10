@@ -73,7 +73,11 @@ fn unescape(s: &str) -> Vec<u32> {
     let mut j = 0;
     while j < units.len() {
         let u = units[j];
-        if (0xD800..0xDC00).contains(&u) && units.get(j + 1).is_some_and(|v| (0xDC00..0xE000).contains(v)) {
+        if (0xD800..0xDC00).contains(&u)
+            && units
+                .get(j + 1)
+                .is_some_and(|v| (0xDC00..0xE000).contains(v))
+        {
             out.push(0x10000 + ((u - 0xD800) << 10) + (units[j + 1] - 0xDC00));
             j += 2;
         } else {
@@ -147,7 +151,9 @@ fn levels(name: &str) -> Vec<char> {
         .position(|s| n.contains(&format!("ks-{s}")))
         .unwrap_or(2);
     let shifted = n.contains("ka-shifted");
-    let case_level = n.contains("kc-true") || n.ends_with("-kc") || n.contains("-kc-") && !n.contains("kc-false");
+    let case_level = n.contains("kc-true")
+        || n.ends_with("-kc")
+        || n.contains("-kc-") && !n.contains("kc-false");
     let mut out = vec!['1'];
     if strength >= 1 {
         out.push('2');
@@ -169,7 +175,8 @@ fn levels(name: &str) -> Vec<char> {
 
 #[test]
 fn icu_collationtest() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/icu/79.1/collationtest.txt");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/icu/79.1/collationtest.txt");
     let text = std::fs::read_to_string(&path).unwrap();
     let mut base: Option<String> = None;
     let mut attrs: Vec<(&str, &str)> = Vec::new();
@@ -244,7 +251,9 @@ fn icu_collationtest() {
         let s = rest.split_whitespace().next().unwrap_or("");
         let cps = unescape(s);
         let key = collation.sort_key_of_code_points(&cps);
-        let (pcps, pkey) = prev.clone().unwrap_or_else(|| (Vec::new(), collation.sort_key_of_code_points(&[])));
+        let (pcps, pkey) = prev
+            .clone()
+            .unwrap_or_else(|| (Vec::new(), collation.sort_key_of_code_points(&[])));
         let segs = |k: &[u8]| k.split(|&b| b == 1).map(<[u8]>::to_vec).collect::<Vec<_>>();
         let (a, b) = (segs(&pkey), segs(&key));
         let differing = a.iter().zip(&b).position(|(x, y)| x != y);
@@ -272,5 +281,10 @@ fn icu_collationtest() {
         "checked {checked} relations; skipped {skipped_lines} in sections CrossDB has no collator for: {skipped_sections:?}"
     );
     assert!(checked > 50, "only {checked} relations checked");
-    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

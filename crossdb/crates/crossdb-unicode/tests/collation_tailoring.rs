@@ -20,7 +20,10 @@ fn diff_level(a: &[u8], b: &[u8]) -> Option<usize> {
 /// The shipped rules use only resets, `[before 1]`, `<`, `<<`, `<<<`, extensions and plain text, which this
 /// reads; the generator's full parser (`crossdb-ucdgen`, rules.rs) has already accepted them.
 fn relations(rules: &str) -> Vec<(String, u8, String, bool)> {
-    let token_end = |s: &str| s.find(|ch: char| ch.is_whitespace() || "&<=/[".contains(ch)).unwrap_or(s.len());
+    let token_end = |s: &str| {
+        s.find(|ch: char| ch.is_whitespace() || "&<=/[".contains(ch))
+            .unwrap_or(s.len())
+    };
     let mut out = Vec::new();
     let mut prev = String::new();
     let mut before = false;
@@ -81,20 +84,35 @@ fn relations(rules: &str) -> Vec<(String, u8, String, bool)> {
 
 fn name(locale: &str, kind: &str) -> String {
     let tag = locale.replace('_', "-");
-    let co = if kind == "phonebook" { "-co-phonebk" } else { "" };
+    let co = if kind == "phonebook" {
+        "-co-phonebk"
+    } else {
+        ""
+    };
     format!("{tag}-u{co}-kf-false")
 }
 
 #[test]
 fn every_rule_relation_holds() {
     let mut checked = 0;
-    for t in TAILORINGS.iter().filter(|t| t.unsupported.is_none() && !t.rules.is_empty()) {
+    for t in TAILORINGS
+        .iter()
+        .filter(|t| t.unsupported.is_none() && !t.rules.is_empty())
+    {
         let collation = Collation::resolve(&name(t.locale, t.kind)).unwrap();
         for (a, level, b, before) in relations(t.rules) {
-            let (ka, kb) = (collation.sort_key(&a).unwrap(), collation.sort_key(&b).unwrap());
+            let (ka, kb) = (
+                collation.sort_key(&a).unwrap(),
+                collation.sort_key(&b).unwrap(),
+            );
             // `&[before 1] X < Y` puts Y before X, at the primary level.
             let (lo, hi) = if before { (&kb, &ka) } else { (&ka, &kb) };
-            assert!(lo < hi, "{} {}: {a:?} <{level} {b:?} (before: {before})", t.locale, t.kind);
+            assert!(
+                lo < hi,
+                "{} {}: {a:?} <{level} {b:?} (before: {before})",
+                t.locale,
+                t.kind
+            );
             assert_eq!(
                 diff_level(lo, hi),
                 Some(level as usize),
@@ -111,7 +129,13 @@ fn every_rule_relation_holds() {
 fn sorted(name: &str, words: &[&str]) {
     let c = Collation::resolve(name).unwrap();
     for w in words.windows(2) {
-        assert_eq!(c.compare(w[0], w[1]), Ordering::Less, "{name}: {:?} < {:?}", w[0], w[1]);
+        assert_eq!(
+            c.compare(w[0], w[1]),
+            Ordering::Less,
+            "{name}: {:?} < {:?}",
+            w[0],
+            w[1]
+        );
     }
 }
 
@@ -143,10 +167,18 @@ fn language_orders() {
 #[test]
 fn strengths_and_settings() {
     let eq = |name: &str, a: &str, b: &str| {
-        assert_eq!(Collation::resolve(name).unwrap().compare(a, b), Ordering::Equal, "{name}: {a:?} = {b:?}");
+        assert_eq!(
+            Collation::resolve(name).unwrap().compare(a, b),
+            Ordering::Equal,
+            "{name}: {a:?} = {b:?}"
+        );
     };
     let lt = |name: &str, a: &str, b: &str| {
-        assert_eq!(Collation::resolve(name).unwrap().compare(a, b), Ordering::Less, "{name}: {a:?} < {b:?}");
+        assert_eq!(
+            Collation::resolve(name).unwrap().compare(a, b),
+            Ordering::Less,
+            "{name}: {a:?} < {b:?}"
+        );
     };
     eq("und-u-ks-level1", "Résumé", "resume");
     lt("und-u-ks-level2", "resume", "résumé");
@@ -168,23 +200,56 @@ fn strengths_and_settings() {
 #[test]
 fn sql_server_flags() {
     let cmp = |name: &str, a: &str, b: &str| Collation::resolve(name).unwrap().compare(a, b);
-    assert_eq!(cmp("Latin1_General_CI_AI", "Résumé", "resume"), Ordering::Equal);
-    assert_eq!(cmp("Latin1_General_CI_AS", "Résumé", "résumé"), Ordering::Equal);
-    assert_ne!(cmp("Latin1_General_CI_AS", "resume", "résumé"), Ordering::Equal);
-    assert_ne!(cmp("Latin1_General_CS_AI", "resume", "Resume"), Ordering::Equal);
-    assert_eq!(cmp("Latin1_General_CS_AI", "resume", "résumé"), Ordering::Equal);
+    assert_eq!(
+        cmp("Latin1_General_CI_AI", "Résumé", "resume"),
+        Ordering::Equal
+    );
+    assert_eq!(
+        cmp("Latin1_General_CI_AS", "Résumé", "résumé"),
+        Ordering::Equal
+    );
+    assert_ne!(
+        cmp("Latin1_General_CI_AS", "resume", "résumé"),
+        Ordering::Equal
+    );
+    assert_ne!(
+        cmp("Latin1_General_CS_AI", "resume", "Resume"),
+        Ordering::Equal
+    );
+    assert_eq!(
+        cmp("Latin1_General_CS_AI", "resume", "résumé"),
+        Ordering::Equal
+    );
     // Case-insensitive removes tailored case distinctions too.
     assert_eq!(cmp("Czech_CI_AS_WS", "CHATA", "chata"), Ordering::Equal);
     assert_ne!(cmp("Czech_CS_AS_WS", "CHATA", "chata"), Ordering::Equal);
     // Width: fullwidth A equals A unless _WS.
-    assert_eq!(cmp("Latin1_General_CS_AS_KS", "\u{FF21}", "A"), Ordering::Equal);
-    assert_ne!(cmp("Latin1_General_CS_AS_KS_WS", "\u{FF21}", "A"), Ordering::Equal);
+    assert_eq!(
+        cmp("Latin1_General_CS_AS_KS", "\u{FF21}", "A"),
+        Ordering::Equal
+    );
+    assert_ne!(
+        cmp("Latin1_General_CS_AS_KS_WS", "\u{FF21}", "A"),
+        Ordering::Equal
+    );
     // Kana: hiragana and katakana are equal unless _KS.
-    assert_eq!(cmp("Latin1_General_CS_AS_WS", "\u{3042}", "\u{30A2}"), Ordering::Equal);
-    assert_ne!(cmp("Latin1_General_CS_AS_KS_WS", "\u{3042}", "\u{30A2}"), Ordering::Equal);
+    assert_eq!(
+        cmp("Latin1_General_CS_AS_WS", "\u{3042}", "\u{30A2}"),
+        Ordering::Equal
+    );
+    assert_ne!(
+        cmp("Latin1_General_CS_AS_KS_WS", "\u{3042}", "\u{30A2}"),
+        Ordering::Equal
+    );
     // Variation selectors count only with _VSS.
-    assert_eq!(cmp("Latin1_General_CS_AS", "\u{845B}\u{E0100}", "\u{845B}"), Ordering::Equal);
-    assert_ne!(cmp("Latin1_General_CS_AS_VSS", "\u{845B}\u{E0100}", "\u{845B}"), Ordering::Equal);
+    assert_eq!(
+        cmp("Latin1_General_CS_AS", "\u{845B}\u{E0100}", "\u{845B}"),
+        Ordering::Equal
+    );
+    assert_ne!(
+        cmp("Latin1_General_CS_AS_VSS", "\u{845B}\u{E0100}", "\u{845B}"),
+        Ordering::Equal
+    );
     // Binary names compare UTF-8 bytes.
     assert_eq!(cmp("Latin1_General_BIN2", "B", "a"), Ordering::Less);
 }
