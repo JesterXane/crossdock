@@ -62,7 +62,7 @@ cargo test -p crossdb-golden                                        # every regi
 cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
-cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
+cargo run --release -p crossdb-unicode-demo                        # the DB 24a and DB 24b demo (see below)
 cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
 ```
 
@@ -154,8 +154,8 @@ The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-
 
 - `cargo run -p crossdb-ucdgen -- generate` reads `data/unicode/18.0.0/` and `data/cldr/49/` and writes `crates/crossdb-unicode/src/generated/`. It stops with an error if a file is missing or does not parse (an LFS pointer left in place of a file does not parse; the read error suggests `git lfs pull`), if the UCD is not final, or if it meets a casing context or tailoring rule it does not understand.
 - `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
-- `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
-- `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+- `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt, and (DB 24b) the identifier classes ID_Start, ID_Continue and Pc for every code point from U+0000 to U+10FFFF (`tests/ident_data.rs`).
+- `cargo run --release -p crossdb-unicode-demo` prints five scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), version flagging, and (DB 24b) identifiers: tokens checked with CrossQL's UAX 31 identifier rule, and the number of scalar values with each identifier class against the UCD's totals. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
 
 ### CrossQL: grammar, corpus and reference page (DB 167)
 

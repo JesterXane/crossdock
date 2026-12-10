@@ -1202,6 +1202,7 @@ crates/crossdb-unicode/src/
   table.rs           lookups in the generated tables (binary search)
   case.rs            to_lowercase / to_uppercase / to_titlecase / fold
   segment.rs         grapheme_boundaries / word_boundaries / sentence_boundaries
+  ident.rs           is_id_start / is_id_continue / is_pc (UAX 31 identifier classes, DB 24b)
   collation/mod.rs   Collation, Settings, Base, SqlSensitivity, Collation::resolve
   collation/bcp47.rs BCP 47 names
   collation/sqlserver.rs  SQL Server names
@@ -1214,7 +1215,7 @@ demos/crossdb-unicode-demo/             the visual demo
 **Flow 1: the tables.**
 1. `cargo run -p crossdb-ucdgen -- generate` calls `emit::generate`. It first checks that the UCD ReadMe says "final data files for version 18.0.0", so a draft UCD can't slip in.
 2. Each output file is built from the parsed data:
-   - `props.rs`: the segmentation and casing properties as `(first, last, value)` ranges;
+   - `props.rs`: the segmentation and casing properties as `(first, last, value)` ranges, and (DB 24b) the identifier classes `ID_START`, `ID_CONTINUE` and `CONNECTOR_PUNCTUATION` as `(first, last)` ranges;
    - `case.rs`: the simple, special and conditional mappings and the three fold tables;
    - `collation.rs`: the shipped CLDR tailorings;
    - `locale.rs`: the valid regions, region aliases, likely regions and parent locales, the `co` types with their CLDR names, the value aliases, and the types each shipped locale has in CLDR.
@@ -1250,6 +1251,14 @@ demos/crossdb-unicode-demo/             the visual demo
    - It then applies the settings: defaults, then the tailoring's own settings, then the keys in the name.
 4. `Collation::version` hashes a canonical encoding of everything the order depends on (`collation/version.rs:38`).
 5. `affected` (`version.rs:112`) resolves each recorded index's name again and compares the versions.
+
+**Flow 5: identifier classes** (DB 24b, JAM-1020; `crates/crossdb-unicode/src/ident.rs`). CrossQL's identifier rule is `[\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*` (`crates/crossdb-crossql/grammar/crossql-1.ebnf`): [UAX #31](https://www.unicode.org/reports/tr31/)'s default identifier syntax (UAX31-D1), with connector punctuation such as `_` added to Start, as UAX #31 section 2.4 lets a profile do.
+1. `emit.rs` `props_file` reads `ID_Start` and `ID_Continue` from DerivedCoreProperties.txt with `ucd::property_file`, the same way it reads `Cased`. The file's comments give their derivation: ID_Start is `Lu + Ll + Lt + Lm + Lo + Nl + Other_ID_Start - Pattern_Syntax - Pattern_White_Space`; ID_Continue is ID_Start plus `Mn + Mc + Nd + Pc + Other_ID_Continue`, minus the same two.
+2. In the same pass over UnicodeData.txt that collects the combining classes, it keeps the rows whose General_Category (field 2, `UnicodeDataRow::general_category` in `ucd.rs`) is `Pc`. Code points the file doesn't list are `Cn`, so they never have `Pc` (UAX 44, section 5.7.1). Unicode 18.0.0 has ten: U+005F, U+203F, U+2040, U+2054, U+FE33, U+FE34, U+FE4D to U+FE4F and U+FF3F.
+3. `is_id_start`, `is_id_continue` and `is_pc` call `table::id_start`, `id_continue` and `connector_punctuation`: binary search over the ranges, like every other property here.
+4. `tests/ident_data.rs` parses the two UCD files on its own and compares the three functions with them for every code point from U+0000 to U+10FFFF. A surrogate isn't a Rust `char`, so it can't be passed to the functions; for the 2,048 surrogates the test checks that the UCD gives none of them the property. It also checks each count against the file's `# Total code points` line: 158,739 for ID_Start and 162,100 for ID_Continue.
+
+The lexer that calls these (DB 35, JAM-762) is planned.
 
 ### 2. Designs and why
 
