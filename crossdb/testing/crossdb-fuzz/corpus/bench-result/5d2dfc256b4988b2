@@ -1,0 +1,2 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00Z-0123456789ab commit=0123456789abcdef0123456789abcdef01234567 date=2026-12-o9T03:17:00Z unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raised noisy=n0ne plant="demo/b c=10" suites=demo

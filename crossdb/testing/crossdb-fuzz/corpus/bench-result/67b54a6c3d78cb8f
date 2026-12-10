@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00󳑫-12-09T03-17-00󳑫Z-0123456n-00󳑫Z-0123456no_ o_ power_plan=n/a busy=0.02 load1=0.9 temperature_c=51.5
+clock kind@onstant usable=true read_ns=20.5 resolution_ns=1 ticks_per_ns=none calibration_spread=nine reason=nonB
+clock kind=counter usable=false read_ns=none resolution_ns=none tic^s_per_ns=none calibration_spread=none reason="the time-stamp counter is n clear)"
+end benches=0

@@ -1,22 +1,31 @@
-//! Randomized differential tests (DB 4, JAM-731): every SIMD tier this CPU has against the scalar tier, on
-//! `CROSSDB_DIFFERENTIAL_INPUTS` inputs (default 10^8) per kernel, element type and tier. The inputs are generated
-//! from SplitMix64 with a fixed seed per kernel and type, so a failure prints the seed and chunk that reproduce it.
+//! Randomized differential tests (DB 4, JAM-731; on DB 6's property helper since JAM-733): every SIMD tier this CPU
+//! has against the scalar tier, on `CROSSDB_DIFFERENTIAL_INPUTS` inputs (default 10^8) per kernel, element type and
+//! tier.
+//!
+//! Each property case is one chunk: a column of up to 64Ki elements, with its operator, float order and density, all
+//! drawn from the choice stream (`crossdb_fuzz::prop::check_until` runs chunks until the inputs are covered). A
+//! mismatch is shrunk to the shortest column and simplest values that still differ, and the report gives the
+//! `CROSSDB_PROP_REPLAY` buffer that reproduces it. `CROSSDB_PROP_SEED` sets a fresh seed.
 //!
 //! The tests are `#[ignore]`d in the normal run (the unit tests already run a smaller sample on every tier). CI
 //! runs them on every leg with `cargo test --release -p crossdb-prims --test differential -- --ignored`; each
-//! prints one `differential:` line per kernel, type and tier, which CI copies to the job summary. They will move
-//! onto DB 6's property-testing helper when it lands.
+//! prints one `differential:` line per kernel, type and tier, which CI copies to the job summary.
 #![forbid(unsafe_code)]
 
+use crossdb_fuzz::Choices;
+use crossdb_fuzz::prop::{self, Config};
 use crossdb_prims::bitpack::{fastlanes, seq};
-use crossdb_prims::rng::SplitMix64;
 use crossdb_prims::simd::element::ALL_OPS;
 use crossdb_prims::simd::{Element, FloatOrder, Tier, compare, gather, mask_words, prefix, select};
+use crossdb_sys::events::WriterSink;
 
-/// Elements per chunk; each chunk has its own seed, operator and float order.
+/// The most elements in one chunk.
 const CHUNK: usize = 1 << 16;
+/// How far below the most a full chunk ends: lengths that are not multiples of the vector or word size, so every
+/// tail is covered.
+const TAILS: [usize; 6] = [0, 1, 7, 63, 65, 1023];
 
-fn inputs() -> usize {
+fn inputs() -> u64 {
     std::env::var("CROSSDB_DIFFERENTIAL_INPUTS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -30,7 +39,18 @@ fn tiers() -> Vec<Tier> {
         .collect()
 }
 
-fn report(kernel: &str, ty: &str, seed: u64, inputs: usize, tiers: &[Tier]) {
+/// Runs `property` (one chunk per case, returning the inputs it covered) until [`inputs`] are covered.
+fn run(name: &str, property: impl Fn(&mut Choices) -> Result<u64, String>) -> u64 {
+    let config = Config {
+        // A chunk of 64Ki 8-byte values with its mask fits easily.
+        max_len: 16 << 20,
+        ..Config::default()
+    };
+    prop::check_until(name, config, &WriterSink::stderr(), inputs(), property)
+}
+
+fn report(kernel: &str, ty: &str, name: &str, inputs: u64, tiers: &[Tier]) {
+    let seed = prop::seed_of(name);
     for t in tiers {
         println!(
             "differential: kernel={kernel} type={ty} tier={t} inputs={inputs} seed={seed:#x} mismatches=0"
@@ -43,9 +63,19 @@ fn report(kernel: &str, ty: &str, seed: u64, inputs: usize, tiers: &[Tier]) {
     }
 }
 
+/// A chunk length up to `most`. Fifteen chunks in sixteen are full, ending at one of the [`TAILS`]; the rest (and
+/// every shrunk chunk, since shrinking lowers the first draw to zero) take any length, so a failure shrinks short.
+fn chunk_len(c: &mut Choices, most: usize) -> usize {
+    if c.int_in(0, 15) != 0 {
+        most - *c.pick(&TAILS)
+    } else {
+        c.int_in(0, most as u64) as usize
+    }
+}
+
 /// A value: half the time one of a few small values (so equal values are common), otherwise any bit pattern.
-fn value<T: Element>(rng: &mut SplitMix64) -> T {
-    let b = rng.next_u64();
+fn value<T: Element>(c: &mut Choices) -> T {
+    let b = c.u64();
     if b & 1 == 0 {
         T::from_bits64(b >> 61)
     } else {
@@ -53,32 +83,32 @@ fn value<T: Element>(rng: &mut SplitMix64) -> T {
     }
 }
 
-fn column<T: Element>(rng: &mut SplitMix64, n: usize) -> Vec<T> {
-    (0..n).map(|_| value(rng)).collect()
+fn column<T: Element>(c: &mut Choices, n: usize) -> Vec<T> {
+    (0..n).map(|_| value(c)).collect()
 }
 
-/// The chunk lengths cycle through ones that are not multiples of the vector or word size, so tails are covered.
-fn chunk_len(c: usize) -> usize {
-    CHUNK - [0, 1, 7, 63, 65, 1023][c % 6]
+fn order(c: &mut Choices) -> FloatOrder {
+    if c.bool() {
+        FloatOrder::Total
+    } else {
+        FloatOrder::Ieee
+    }
 }
 
-fn compares<T: Element>(seed: u64) {
+fn compares<T: Element>() {
     let tiers = tiers();
-    let total = inputs();
-    let (mut done, mut c) = (0, 0usize);
-    while done < total {
-        let mut rng = SplitMix64::new(seed ^ c as u64);
-        let n = chunk_len(c).min(total - done);
-        let a: Vec<T> = column(&mut rng, n);
-        let b: Vec<T> = column(&mut rng, n);
-        let k = value::<T>(&mut rng);
-        let (lo, hi) = (value::<T>(&mut rng), value::<T>(&mut rng));
-        let op = ALL_OPS[c % 6];
-        let order = if (c / 6) % 2 == 0 {
-            FloatOrder::Ieee
-        } else {
-            FloatOrder::Total
-        };
+    let name = format!("differential: compare, {}", T::NAME);
+    let covered = run(&name, |c| {
+        let n = chunk_len(c, CHUNK);
+        let a: Vec<T> = column(c, n);
+        let b: Vec<T> = column(c, n);
+        let k = value::<T>(c);
+        let (lo, hi) = (value::<T>(c), value::<T>(c));
+        let op = *c.pick(&ALL_OPS);
+        let order = order(c);
+        c.note(|| {
+            format!("n={n} op={op:?} order={order:?} k={k:?} lo={lo:?} hi={hi:?} a={a:?} b={b:?}")
+        });
         let mut want = [
             vec![0u64; mask_words(n)],
             vec![0u64; mask_words(n)],
@@ -89,47 +119,41 @@ fn compares<T: Element>(seed: u64) {
         compare::between_with(Tier::Scalar, &a, lo, hi, order, &mut want[2]).unwrap();
         let mut got = vec![0u64; mask_words(n)];
         for &t in &tiers {
-            let ctx = || {
-                format!(
-                    "{} tier {t} seed {seed:#x} chunk {c} {op:?} {order:?}",
-                    T::NAME
-                )
-            };
             compare::compare_const_with(t, &a, op, k, order, &mut got).unwrap();
-            assert!(got == want[0], "compare_const {}", ctx());
+            if got != want[0] {
+                return Err(format!("compare_const differs on tier {t}"));
+            }
             compare::compare_cols_with(t, &a, &b, op, order, &mut got).unwrap();
-            assert!(got == want[1], "compare_cols {}", ctx());
+            if got != want[1] {
+                return Err(format!("compare_cols differs on tier {t}"));
+            }
             compare::between_with(t, &a, lo, hi, order, &mut got).unwrap();
-            assert!(got == want[2], "between {}", ctx());
+            if got != want[2] {
+                return Err(format!("between differs on tier {t}"));
+            }
         }
-        done += n;
-        c += 1;
-    }
+        Ok(n as u64)
+    });
     for kernel in ["compare_const", "compare_cols", "between"] {
-        report(kernel, T::NAME, seed, total, &tiers);
+        report(kernel, T::NAME, &name, covered, &tiers);
     }
 }
 
 /// Selection, filters and gather share a column; the selection vector is a random subset of its rows.
-fn selections<T: Element>(seed: u64) {
+fn selections<T: Element>() {
     let tiers = tiers();
-    let total = inputs();
-    let (mut done, mut c) = (0, 0usize);
-    while done < total {
-        let mut rng = SplitMix64::new(seed ^ c as u64);
-        let n = chunk_len(c).min(total - done);
-        let col: Vec<T> = column(&mut rng, n);
-        let density = c % 4; // 0: dense to 3: sparse
+    let name = format!("differential: select, filter and gather, {}", T::NAME);
+    let covered = run(&name, |c| {
+        let n = chunk_len(c, CHUNK);
+        let col: Vec<T> = column(c, n);
+        let density = c.int_in(0, 3); // 0: dense to 3: sparse
         let mask: Vec<u64> = (0..mask_words(n))
-            .map(|_| (0..density).fold(rng.next_u64(), |m, _| m & rng.next_u64()))
+            .map(|_| (0..density).fold(c.u64(), |m, _| m & c.u64()))
             .collect();
-        let k = value::<T>(&mut rng);
-        let op = ALL_OPS[c % 6];
-        let order = if (c / 6) % 2 == 0 {
-            FloatOrder::Ieee
-        } else {
-            FloatOrder::Total
-        };
+        let k = value::<T>(c);
+        let op = *c.pick(&ALL_OPS);
+        let order = order(c);
+        c.note(|| format!("n={n} op={op:?} order={order:?} k={k:?} mask={mask:#x?} col={col:?}"));
         let mut sel = Vec::new();
         select::select_with(Tier::Scalar, &mask, n, &mut sel).unwrap();
         let mut filtered = Vec::new();
@@ -137,96 +161,129 @@ fn selections<T: Element>(seed: u64) {
         let mut gathered = vec![T::default(); sel.len()];
         gather::gather_with(Tier::Scalar, &col, &sel, &mut gathered).unwrap();
         for &t in &tiers {
-            let ctx = || format!("{} tier {t} seed {seed:#x} chunk {c}", T::NAME);
             let mut s = Vec::new();
             select::select_with(t, &mask, n, &mut s).unwrap();
-            assert!(s == sel, "select {}", ctx());
+            if s != sel {
+                return Err(format!("select differs on tier {t}"));
+            }
             let mut f = Vec::new();
             select::filter_const_with(t, &col, &sel, op, k, order, &mut f).unwrap();
-            assert!(f == filtered, "filter_const {}", ctx());
+            if f != filtered {
+                return Err(format!("filter_const differs on tier {t}"));
+            }
             let mut g = vec![T::default(); sel.len()];
             gather::gather_with(t, &col, &sel, &mut g).unwrap();
             // Compare the Debug text, so NaN payloads and signed zeros are compared exactly.
-            assert!(
-                format!("{g:?}") == format!("{gathered:?}"),
-                "gather {}",
-                ctx()
-            );
+            if format!("{g:?}") != format!("{gathered:?}") {
+                return Err(format!("gather differs on tier {t}"));
+            }
         }
-        done += n;
-        c += 1;
-    }
+        Ok(n as u64)
+    });
     for kernel in ["select", "filter_const", "gather"] {
-        report(kernel, T::NAME, seed, total, &tiers);
+        report(kernel, T::NAME, &name, covered, &tiers);
     }
 }
 
-fn prefix_sums<T: Element>(seed: u64) {
+fn prefix_sums<T: Element>() {
     let tiers = tiers();
-    let total = inputs();
-    let (mut done, mut c) = (0, 0usize);
-    while done < total {
-        let mut rng = SplitMix64::new(seed ^ c as u64);
-        let n = chunk_len(c).min(total - done);
-        let x: Vec<T> = column(&mut rng, n);
-        let scan = if c % 2 == 0 {
-            prefix::Scan::Inclusive
-        } else {
+    let name = format!("differential: prefix sum, {}", T::NAME);
+    let covered = run(&name, |c| {
+        let n = chunk_len(c, CHUNK);
+        let x: Vec<T> = column(c, n);
+        let scan = if c.bool() {
             prefix::Scan::Exclusive
+        } else {
+            prefix::Scan::Inclusive
         };
+        c.note(|| format!("n={n} scan={scan:?} x={x:?}"));
         let mut want = vec![T::default(); n];
         prefix::prefix_sum_with(Tier::Scalar, &x, &mut want, scan).unwrap();
         let mut got = vec![T::default(); n];
         for &t in &tiers {
             prefix::prefix_sum_with(t, &x, &mut got, scan).unwrap();
-            assert!(
-                format!("{got:?}") == format!("{want:?}"),
-                "prefix {} tier {t} seed {seed:#x} chunk {c}",
-                T::NAME
-            );
+            if format!("{got:?}") != format!("{want:?}") {
+                return Err(format!("prefix_sum differs on tier {t}"));
+            }
         }
-        done += n;
-        c += 1;
-    }
-    report("prefix_sum", T::NAME, seed, total, &tiers);
+        Ok(n as u64)
+    });
+    report("prefix_sum", T::NAME, &name, covered, &tiers);
 }
 
 macro_rules! per_type {
-    ($name:ident, $f:ident, $($t:ty: $seed:literal),*) => {
+    ($name:ident, $f:ident, $($t:ty),*) => {
         #[test]
         #[ignore = "10^8 inputs; run by CI with --ignored"]
         fn $name() {
             std::thread::scope(|s| {
-                $(s.spawn(|| $f::<$t>($seed));)*
+                $(s.spawn(|| $f::<$t>());)*
             });
         }
     };
 }
 
-per_type!(differential_compare, compares, i8: 0xD1F0_0001, u8: 0xD1F0_0002, i16: 0xD1F0_0003, u16: 0xD1F0_0004,
-    i32: 0xD1F0_0005, u32: 0xD1F0_0006, i64: 0xD1F0_0007, u64: 0xD1F0_0008, f32: 0xD1F0_0009, f64: 0xD1F0_000A);
-per_type!(differential_select_filter_gather, selections, i8: 0xD1F1_0001, u8: 0xD1F1_0002, i16: 0xD1F1_0003,
-    u16: 0xD1F1_0004, i32: 0xD1F1_0005, u32: 0xD1F1_0006, i64: 0xD1F1_0007, u64: 0xD1F1_0008, f32: 0xD1F1_0009,
-    f64: 0xD1F1_000A);
-per_type!(differential_prefix_sum, prefix_sums, i8: 0xD1F2_0001, u8: 0xD1F2_0002, i16: 0xD1F2_0003,
-    u16: 0xD1F2_0004, i32: 0xD1F2_0005, u32: 0xD1F2_0006, i64: 0xD1F2_0007, u64: 0xD1F2_0008, f32: 0xD1F2_0009,
-    f64: 0xD1F2_000A);
+per_type!(
+    differential_compare,
+    compares,
+    i8,
+    u8,
+    i16,
+    u16,
+    i32,
+    u32,
+    i64,
+    u64,
+    f32,
+    f64
+);
+per_type!(
+    differential_select_filter_gather,
+    selections,
+    i8,
+    u8,
+    i16,
+    u16,
+    i32,
+    u32,
+    i64,
+    u64,
+    f32,
+    f64
+);
+per_type!(
+    differential_prefix_sum,
+    prefix_sums,
+    i8,
+    u8,
+    i16,
+    u16,
+    i32,
+    u32,
+    i64,
+    u64,
+    f32,
+    f64
+);
 
-fn fastlanes_unpack<T: fastlanes::Word + std::fmt::Debug>(name: &str, seed: u64) {
+/// A width from 0 to `bits` and the mask of its low bits.
+fn width_mask(c: &mut Choices, bits: u32) -> (u32, u64) {
+    let width = c.int_in(0, u64::from(bits)) as u32;
+    let m = if width == 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    };
+    (width, m)
+}
+
+fn fastlanes_unpack<T: fastlanes::Word + std::fmt::Debug>(ty: &str) {
     let tiers = tiers();
-    let total = inputs();
-    let bits = T::BITS;
-    let (mut done, mut c) = (0, 0u64);
-    while done < total {
-        let mut rng = SplitMix64::new(seed ^ c);
-        let width = (c % (u64::from(bits) + 1)) as u32;
-        let m = if width == 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        };
-        let values: [T; fastlanes::VECTOR] =
-            std::array::from_fn(|_| T::from_u64(rng.next_u64() & m));
+    let name = format!("differential: fastlanes unpack, {ty}");
+    let covered = run(&name, |c| {
+        let (width, m) = width_mask(c, T::BITS);
+        let values: [T; fastlanes::VECTOR] = std::array::from_fn(|_| T::from_u64(c.u64() & m));
+        c.note(|| format!("width={width} values={values:?}"));
         let mut packed = vec![T::default(); fastlanes::packed_len::<T>(width)];
         fastlanes::pack_with(Tier::Scalar, &values, width, &mut packed)
             .unwrap()
@@ -236,53 +293,43 @@ fn fastlanes_unpack<T: fastlanes::Word + std::fmt::Debug>(name: &str, seed: u64)
             fastlanes::unpack_with(t, &packed, width, &mut out)
                 .unwrap()
                 .unwrap();
-            assert!(
-                out == values,
-                "fastlanes {name} width {width} tier {t} seed {seed:#x} chunk {c}"
-            );
+            if out != values {
+                return Err(format!("fastlanes unpack differs on tier {t}"));
+            }
             let mut repacked = vec![T::default(); packed.len()];
             fastlanes::pack_with(t, &values, width, &mut repacked)
                 .unwrap()
                 .unwrap();
-            assert!(
-                repacked == packed,
-                "fastlanes pack {name} width {width} tier {t} seed {seed:#x} chunk {c}"
-            );
+            if repacked != packed {
+                return Err(format!("fastlanes pack differs on tier {t}"));
+            }
         }
-        done += fastlanes::VECTOR;
-        c += 1;
-    }
-    report("fastlanes_unpack", name, seed, total, &tiers);
+        Ok(fastlanes::VECTOR as u64)
+    });
+    report("fastlanes_unpack", ty, &name, covered, &tiers);
 }
 
 #[test]
 #[ignore = "10^8 inputs; run by CI with --ignored"]
 fn differential_fastlanes_unpack() {
     std::thread::scope(|s| {
-        s.spawn(|| fastlanes_unpack::<u8>("u8", 0xD1F3_0001));
-        s.spawn(|| fastlanes_unpack::<u16>("u16", 0xD1F3_0002));
-        s.spawn(|| fastlanes_unpack::<u32>("u32", 0xD1F3_0003));
-        s.spawn(|| fastlanes_unpack::<u64>("u64", 0xD1F3_0004));
+        s.spawn(|| fastlanes_unpack::<u8>("u8"));
+        s.spawn(|| fastlanes_unpack::<u16>("u16"));
+        s.spawn(|| fastlanes_unpack::<u32>("u32"));
+        s.spawn(|| fastlanes_unpack::<u64>("u64"));
     });
 }
 
 #[test]
 #[ignore = "10^8 inputs; run by CI with --ignored"]
 fn differential_seq_unpack() {
-    let seed = 0xD1F4_0001;
     let tiers = tiers();
-    let total = inputs();
-    let (mut done, mut c) = (0, 0usize);
-    while done < total {
-        let mut rng = SplitMix64::new(seed ^ c as u64);
-        let width = (c % 65) as u32;
-        let n = (chunk_len(c) / 16).min(total - done);
-        let m = if width == 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        };
-        let values: Vec<u64> = (0..n).map(|_| rng.next_u64() & m).collect();
+    let name = "differential: seq unpack, u64";
+    let covered = run(name, |c| {
+        let (width, m) = width_mask(c, 64);
+        let n = chunk_len(c, CHUNK / 16);
+        let values: Vec<u64> = (0..n).map(|_| c.u64() & m).collect();
+        c.note(|| format!("width={width} values={values:#x?}"));
         let mut bytes = Vec::new();
         seq::pack(&values, width, &mut bytes).unwrap();
         for &t in &tiers {
@@ -290,39 +337,37 @@ fn differential_seq_unpack() {
             seq::unpack_with(t, &bytes, width, &mut out)
                 .unwrap()
                 .unwrap();
-            assert!(
-                out == values,
-                "seq width {width} tier {t} seed {seed:#x} chunk {c}"
-            );
+            if out != values {
+                return Err(format!("seq unpack differs on tier {t}"));
+            }
         }
-        done += n;
-        c += 1;
-    }
-    report("seq_unpack", "u64", seed, total, &tiers);
+        Ok(n as u64)
+    });
+    report("seq_unpack", "u64", name, covered, &tiers);
 }
 
 #[test]
 #[ignore = "10^8 inputs; run by CI with --ignored"]
 fn differential_crc32c() {
-    let seed = 0xD1F5_0001;
-    let total = inputs();
+    let name = "differential: crc32c, u8";
     let hw = crossdb_prims::crc32c::hardware_available();
-    let (mut done, mut c) = (0, 0u64);
-    let mut rng = SplitMix64::new(seed);
-    while done < total {
-        let n = (rng.next_u64() % 4096) as usize;
-        let data: Vec<u8> = (0..n).map(|_| rng.next_u64() as u8).collect();
-        let crc = rng.next_u64() as u32;
+    let covered = run(name, |c| {
+        let n = c.int_in(0, 4095) as usize;
+        let data = c.bytes(n);
+        let crc = c.bits(32) as u32;
+        c.note(|| format!("crc={crc:#x} data={data:02x?}"));
         let soft = crossdb_prims::crc32c::append_software(crc, &data);
-        if let Some(h) = crossdb_prims::crc32c::append_hardware(crc, &data) {
-            assert_eq!(h, soft, "crc32c seed {seed:#x} input {c}");
+        if let Some(h) = crossdb_prims::crc32c::append_hardware(crc, &data)
+            && h != soft
+        {
+            return Err(format!("hardware {h:#x} != software {soft:#x}"));
         }
-        done += n.max(1);
-        c += 1;
-    }
+        Ok(n.max(1) as u64)
+    });
     let tier = if hw { "hardware" } else { "none" };
+    let seed = prop::seed_of(name);
     println!(
-        "differential: kernel=crc32c type=u8 tier={tier} inputs={total} seed={seed:#x} mismatches=0"
+        "differential: kernel=crc32c type=u8 tier={tier} inputs={covered} seed={seed:#x} mismatches=0"
     );
 }
 

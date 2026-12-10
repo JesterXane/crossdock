@@ -102,12 +102,29 @@ pub fn between_with<T: Element>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::rng::SplitMix64;
     use crate::simd::element::{ALL_OPS, scalar_between, scalar_cmp};
+    use crossdb_fuzz::Choices;
+    use crossdb_fuzz::prop::{self, Config};
+    use crossdb_sys::events::WriterSink;
+
+    /// Runs a kernel property on `cases` cases (1 under Miri). The draws are large (whole columns on every tier), so
+    /// a case may read up to 16 MiB of choices instead of the default 64 KiB.
+    pub fn check_kernel(
+        name: &str,
+        cases: u64,
+        property: impl Fn(&mut Choices) -> Result<(), String>,
+    ) {
+        let config = Config {
+            cases: if cfg!(miri) { 1 } else { cases },
+            max_len: 16 << 20,
+            ..Config::default()
+        };
+        prop::check_with(name, config, &WriterSink::stderr(), property);
+    }
 
     /// A test value: half the time one of a few small values (so equal values are common), otherwise any value.
-    pub fn value<T: Element>(rng: &mut SplitMix64) -> T {
-        let b = rng.next_u64();
+    pub fn value<T: Element>(c: &mut Choices) -> T {
+        let b = c.u64();
         if b & 1 == 0 {
             T::from_bits64(b >> 61)
         } else {
@@ -115,8 +132,8 @@ pub(crate) mod tests {
         }
     }
 
-    pub fn column<T: Element>(rng: &mut SplitMix64, n: usize) -> Vec<T> {
-        (0..n).map(|_| value(rng)).collect()
+    pub fn column<T: Element>(c: &mut Choices, n: usize) -> Vec<T> {
+        (0..n).map(|_| value(c)).collect()
     }
 
     fn expect(n: usize, f: impl Fn(usize) -> bool) -> Vec<u64> {
@@ -131,61 +148,64 @@ pub(crate) mod tests {
         0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 200, 1000,
     ];
 
-    pub fn check_type<T: Element>(seed: u64) {
-        let mut rng = SplitMix64::new(seed);
-        let lengths: &[usize] = if cfg!(miri) { &[0, 1, 65] } else { LENGTHS };
-        for tier in Tier::available() {
-            for &n in lengths {
-                let a: Vec<T> = column(&mut rng, n);
-                let b: Vec<T> = column(&mut rng, n);
-                let c = if n > 0 && rng.next_u64() & 1 == 0 {
-                    a[n / 2]
-                } else {
-                    value(&mut rng)
-                };
-                let (lo, hi) = (value::<T>(&mut rng), value::<T>(&mut rng));
-                let mut out = vec![0u64; mask_words(n)];
-                for order in [FloatOrder::Ieee, FloatOrder::Total] {
-                    for op in ALL_OPS {
-                        compare_const_with(tier, &a, op, c, order, &mut out).unwrap();
+    pub fn check_type<T: Element>() {
+        let name = format!("compare: every tier == the scalar definition, {}", T::NAME);
+        check_kernel(&name, 8, |rng| {
+            let lengths: &[usize] = if cfg!(miri) { &[0, 1, 65] } else { LENGTHS };
+            for tier in Tier::available() {
+                for &n in lengths {
+                    let a: Vec<T> = column(rng, n);
+                    let b: Vec<T> = column(rng, n);
+                    let c = if n > 0 && rng.bool() {
+                        a[n / 2]
+                    } else {
+                        value(rng)
+                    };
+                    let (lo, hi) = (value::<T>(rng), value::<T>(rng));
+                    let mut out = vec![0u64; mask_words(n)];
+                    for order in [FloatOrder::Ieee, FloatOrder::Total] {
+                        for op in ALL_OPS {
+                            compare_const_with(tier, &a, op, c, order, &mut out).unwrap();
+                            assert_eq!(
+                                out,
+                                expect(n, |i| scalar_cmp(op, order, a[i], c)),
+                                "{} {tier} {op:?} {order:?} n={n}",
+                                T::NAME
+                            );
+                            compare_cols_with(tier, &a, &b, op, order, &mut out).unwrap();
+                            assert_eq!(
+                                out,
+                                expect(n, |i| scalar_cmp(op, order, a[i], b[i])),
+                                "{} {tier} cols {op:?} {order:?} n={n}",
+                                T::NAME
+                            );
+                        }
+                        between_with(tier, &a, lo, hi, order, &mut out).unwrap();
                         assert_eq!(
                             out,
-                            expect(n, |i| scalar_cmp(op, order, a[i], c)),
-                            "{} {tier} {op:?} {order:?} n={n}",
-                            T::NAME
-                        );
-                        compare_cols_with(tier, &a, &b, op, order, &mut out).unwrap();
-                        assert_eq!(
-                            out,
-                            expect(n, |i| scalar_cmp(op, order, a[i], b[i])),
-                            "{} {tier} cols {op:?} {order:?} n={n}",
+                            expect(n, |i| scalar_between(order, a[i], lo, hi)),
+                            "{} {tier} between {order:?} n={n}",
                             T::NAME
                         );
                     }
-                    between_with(tier, &a, lo, hi, order, &mut out).unwrap();
-                    assert_eq!(
-                        out,
-                        expect(n, |i| scalar_between(order, a[i], lo, hi)),
-                        "{} {tier} between {order:?} n={n}",
-                        T::NAME
-                    );
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     #[test]
     fn every_tier_matches_the_scalar_definition_for_every_type() {
-        check_type::<i8>(1);
-        check_type::<u8>(2);
-        check_type::<i16>(3);
-        check_type::<u16>(4);
-        check_type::<i32>(5);
-        check_type::<u32>(6);
-        check_type::<i64>(7);
-        check_type::<u64>(8);
-        check_type::<f32>(9);
-        check_type::<f64>(10);
+        check_type::<i8>();
+        check_type::<u8>();
+        check_type::<i16>();
+        check_type::<u16>();
+        check_type::<i32>();
+        check_type::<u32>();
+        check_type::<i64>();
+        check_type::<u64>();
+        check_type::<f32>();
+        check_type::<f64>();
     }
 
     #[test]

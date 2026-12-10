@@ -2,7 +2,8 @@
 //! `raw-dylib` so no import library from the Windows SDK is needed.
 //!
 //! Constants and layouts come from the Win32 documentation on learn.microsoft.com (`CreateFileW`, `VirtualAlloc`,
-//! `VirtualFree`, memory protection constants, system error codes, `BCryptGenRandom`, `FILE_INFO_BY_HANDLE_CLASS`,
+//! `VirtualFree`, `CreateFileMappingW`, `MapViewOfFile`, `UnmapViewOfFile`, memory protection constants, system
+//! error codes, `BCryptGenRandom`, `FILE_INFO_BY_HANDLE_CLASS`,
 //! `FILE_STORAGE_INFO`, `STORAGE_PROPERTY_QUERY`, `STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR`, `GetDriveTypeW`,
 //! `GetFinalPathNameByHandleW`). Values the documentation does not print (`IOCTL_STORAGE_QUERY_PROPERTY`,
 //! `STATUS_SUCCESS`) are checked against the running system by tests.
@@ -48,6 +49,7 @@ pub const MEM_COMMIT: Dword = 0x0000_1000;
 pub const MEM_RESERVE: Dword = 0x0000_2000;
 pub const MEM_RELEASE: Dword = 0x0000_8000;
 pub const PAGE_READWRITE: Dword = 0x04;
+pub const FILE_MAP_WRITE: Dword = 0x0002;
 
 pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 pub const STATUS_SUCCESS: i32 = 0;
@@ -203,6 +205,22 @@ unsafe extern "system" {
         protect: Dword,
     ) -> *mut c_void;
     pub fn VirtualFree(address: *mut c_void, size: usize, kind: Dword) -> Bool;
+    pub fn CreateFileMappingW(
+        file: Handle,
+        attributes: *mut c_void,
+        protect: Dword,
+        maximum_size_high: Dword,
+        maximum_size_low: Dword,
+        name: *const u16,
+    ) -> Handle;
+    pub fn MapViewOfFile(
+        mapping: Handle,
+        desired_access: Dword,
+        offset_high: Dword,
+        offset_low: Dword,
+        bytes: usize,
+    ) -> *mut c_void;
+    pub fn UnmapViewOfFile(base: *const c_void) -> Bool;
     pub fn GetCurrentThread() -> Handle;
     pub fn SetThreadAffinityMask(thread: Handle, mask: usize) -> usize;
     pub fn LockFileEx(
@@ -637,6 +655,47 @@ pub fn map_anonymous(len: usize) -> io::Result<*mut u8> {
 pub unsafe fn unmap(ptr: *mut u8, _len: usize) -> io::Result<()> {
     // SAFETY: the caller guarantees `ptr` is the base of a live `VirtualAlloc` region; `MEM_RELEASE` requires size 0.
     check(unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) })
+}
+
+/// A shared, read-write view of the first `len` bytes of `file` (DB 6, JAM-733): a section object over the file
+/// (`CreateFileMappingW`) and a view of it (`MapViewOfFile`). Returns the section handle, which must outlive the view,
+/// and the view's base address. Stores through the view reach the file's cache, so other processes mapping the same
+/// file see them, and they survive the death of the process that made them.
+pub fn map_shared_file(file: &std::fs::File, len: usize) -> io::Result<(OwnedHandle, *mut u8)> {
+    let size = len as u64;
+    // SAFETY: `file` is an open handle with read and write access for the duration of the call; null attributes and
+    // a null name create an unnamed section with default security. A failed call returns null.
+    let section = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            PAGE_READWRITE,
+            (size >> 32) as Dword,
+            size as Dword,
+            std::ptr::null(),
+        )
+    };
+    if section.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `section` is the valid handle just returned, owned by nobody else; `OwnedHandle` closes it once.
+    let section = unsafe { OwnedHandle::from_raw_handle(section) };
+    // SAFETY: `section` is a live read-write section at least `len` bytes long, offset 0 is aligned to the allocation
+    // granularity, and a failed call returns null.
+    let view = unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
+    if view.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((section, view.cast()))
+}
+
+/// # Safety
+///
+/// `ptr` must be the base address returned by [`map_shared_file`] that has not been unmapped, and no reference into
+/// the view may be used afterwards.
+pub unsafe fn unmap_view(ptr: *mut u8) -> io::Result<()> {
+    // SAFETY: the caller guarantees `ptr` is the base of a live view that nothing references any more.
+    check(unsafe { UnmapViewOfFile(ptr.cast()) })
 }
 
 // ---- glue for `crate::file` ----

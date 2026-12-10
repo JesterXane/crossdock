@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+runstant usable=true read_ns=20.5 resolution_ns=1 ticks_per_ns=none calibration_spread=none reason=none
+clock kind=counter usable=false read_ns=none resolution_ns=none ticks_per_ns=none calibration_spread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX bit 8 is clear)"
+end benches=0
