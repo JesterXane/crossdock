@@ -182,6 +182,8 @@ pub fn suite() -> Suite {
             })
             .as_limit(),
         );
+        // The AVX2 path first where the CPU has it; only x86_64 has one, so elsewhere the list is never changed.
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
         let mut paths = vec![("word", false)];
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") {
