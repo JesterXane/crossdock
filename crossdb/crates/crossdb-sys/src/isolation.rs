@@ -64,6 +64,8 @@ pub const SIGCHLD: c_int = 17;
 
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
 const SYS_PIDFD_OPEN: c_long = 434;
+/// `pidfd_getfd` (Linux 5.6); one number on every architecture (`include/uapi/asm-generic/unistd.h`).
+const SYS_PIDFD_GETFD: c_long = 438;
 const SYS_CLONE3: c_long = 435;
 #[cfg(target_arch = "x86_64")]
 const SYS_RT_SIGPROCMASK: c_long = 14;
@@ -99,6 +101,19 @@ const PR_SET_NO_NEW_PRIVS: c_int = 38;
 const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
 /// Log every action except allow (`man 2 seccomp`), so a refused call shows in the kernel log (decision 15).
 const SECCOMP_FILTER_FLAG_LOG: c_ulong = 2;
+/// `SECCOMP_FILTER_FLAG_NEW_LISTENER` (Linux 5.0): the call returns a descriptor for user notifications.
+const SECCOMP_FILTER_FLAG_NEW_LISTENER: c_ulong = 8;
+/// `SECCOMP_GET_NOTIF_SIZES`: the kernel's sizes of the notification structures.
+const SECCOMP_GET_NOTIF_SIZES: c_ulong = 3;
+/// `SECCOMP_RET_USER_NOTIF` (`linux/seccomp.h`): pass the call to the listener.
+pub const SECCOMP_RET_USER_NOTIF: u32 = 0x7fc0_0000;
+/// `SECCOMP_USER_NOTIF_FLAG_CONTINUE` (Linux 5.5): the kernel runs the call as if no filter had stopped it.
+const SECCOMP_USER_NOTIF_FLAG_CONTINUE: u32 = 1;
+/// `SECCOMP_IOCTL_NOTIF_RECV = SECCOMP_IOWR(0, struct seccomp_notif)`: `_IOC(READ|WRITE, '!', 0, 80)`.
+const SECCOMP_IOCTL_NOTIF_RECV: c_ulong = 0xC050_2100;
+/// `SECCOMP_IOCTL_NOTIF_SEND = SECCOMP_IOWR(1, struct seccomp_notif_resp)`: `_IOC(READ|WRITE, '!', 1, 24)`.
+const SECCOMP_IOCTL_NOTIF_SEND: c_ulong = 0xC018_2101;
+const ENOENT: i32 = 2;
 const F_DUPFD_CLOEXEC: c_int = 1030;
 const POLLIN: i16 = 0x001;
 const F_SETFD: c_int = 2;
@@ -186,6 +201,16 @@ impl Child {
     }
 
     /// The process ID as the caller's pid namespace sees it.
+    /// A copy of the process's descriptor `fd` (`pidfd_getfd`, Linux 5.6), close-on-exec. Needs ptrace access to
+    /// the process (`PTRACE_MODE_ATTACH_REALCREDS`), which root has.
+    pub fn get_fd(&self, fd: RawFd) -> io::Result<OwnedFd> {
+        // SAFETY: pidfd_getfd(int pidfd, int targetfd, unsigned int flags) with plain integers.
+        let r = unsafe { sys::syscall(SYS_PIDFD_GETFD, self.pidfd.as_raw_fd(), fd, 0u32) };
+        let n = check_long(r)? as c_int;
+        // SAFETY: `n` was just returned by the kernel and is owned by nobody else.
+        Ok(unsafe { OwnedFd::from_raw_fd(n) })
+    }
+
     pub fn pid(&self) -> i32 {
         self.pid
     }
@@ -569,6 +594,198 @@ pub fn install_seccomp(program: &[SockFilter]) -> io::Result<()> {
     check_long(r).map(drop)
 }
 
+/// Like [`install_seccomp`], but the filter may return [`SECCOMP_RET_USER_NOTIF`]: the kernel then stops the call
+/// and hands it to the returned listener (`man 2 seccomp_unotify`). Used by `arch-run record` (JAM-727 decision 73).
+pub fn install_seccomp_listener(program: &[SockFilter]) -> io::Result<OwnedFd> {
+    let len = u16::try_from(program.len())
+        .ok()
+        .filter(|&n| (1..=4096).contains(&n))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a filter has 1 to 4096 instructions",
+            )
+        })?;
+    let prog = SockFprog {
+        len,
+        filter: program.as_ptr(),
+    };
+    // SAFETY: as in install_seccomp; with NEW_LISTENER the call returns a new close-on-exec descriptor.
+    let r = unsafe {
+        sys::syscall(
+            SYS_SECCOMP,
+            SECCOMP_SET_MODE_FILTER,
+            SECCOMP_FILTER_FLAG_NEW_LISTENER,
+            &prog as *const SockFprog,
+        )
+    };
+    let fd = check_long(r)? as c_int;
+    // SAFETY: `fd` was just returned by the kernel and is owned by nobody else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `struct seccomp_data` (64 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SeccompData {
+    nr: c_int,
+    arch: u32,
+    instruction_pointer: u64,
+    args: [u64; 6],
+}
+
+/// `struct seccomp_notif` (80 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SeccompNotif {
+    id: u64,
+    pid: u32,
+    flags: u32,
+    data: SeccompData,
+}
+
+/// `struct seccomp_notif_resp` (24 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SeccompNotifResp {
+    id: u64,
+    val: i64,
+    error: c_int,
+    flags: u32,
+}
+
+/// `struct seccomp_notif_sizes`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SeccompNotifSizes {
+    seccomp_notif: u16,
+    seccomp_notif_resp: u16,
+    seccomp_data: u16,
+}
+
+/// One stopped system call: the notification's ID, the caller's pid (as the listener's pid namespace sees it), the
+/// call's audit architecture and number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Notification {
+    pub id: u64,
+    pub pid: u32,
+    pub arch: u32,
+    pub nr: i32,
+}
+
+/// The listener end of a user-notification filter. [`Listener::recv`] waits for the next stopped call;
+/// [`Listener::resume`] lets it run unchanged.
+#[derive(Debug)]
+pub struct Listener(OwnedFd);
+
+impl Listener {
+    /// Takes a listener descriptor, checking that the kernel's notification structures have the sizes this code
+    /// uses (`SECCOMP_GET_NOTIF_SIZES`, as `man 2 seccomp_unotify` advises).
+    pub fn new(fd: OwnedFd) -> io::Result<Listener> {
+        let mut sizes = SeccompNotifSizes::default();
+        // SAFETY: seccomp(SECCOMP_GET_NOTIF_SIZES, 0, struct seccomp_notif_sizes *); `sizes` is a live struct.
+        let r = unsafe {
+            sys::syscall(
+                SYS_SECCOMP,
+                SECCOMP_GET_NOTIF_SIZES,
+                0 as c_ulong,
+                &mut sizes as *mut SeccompNotifSizes,
+            )
+        };
+        check_long(r)?;
+        let want = (
+            std::mem::size_of::<SeccompNotif>(),
+            std::mem::size_of::<SeccompNotifResp>(),
+            std::mem::size_of::<SeccompData>(),
+        );
+        let got = (
+            sizes.seccomp_notif as usize,
+            sizes.seccomp_notif_resp as usize,
+            sizes.seccomp_data as usize,
+        );
+        if got != want {
+            return Err(io::Error::other(format!(
+                "the kernel's seccomp notification sizes {got:?} differ from {want:?}"
+            )));
+        }
+        Ok(Listener(fd))
+    }
+
+    /// Waits for the next stopped call. `Ok(None)` once no process holds the filter any more (the read end of the
+    /// listener reports `POLLHUP`, `man 2 seccomp_unotify`).
+    pub fn recv(&self) -> io::Result<Option<Notification>> {
+        loop {
+            let mut p = PollFd {
+                fd: self.0.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll on one live PollFd.
+            let n = unsafe { sys::poll(&mut p, 1, -1) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(EINTR) {
+                    continue;
+                }
+                return Err(e);
+            }
+            if p.revents & POLLIN == 0 {
+                return Ok(None);
+            }
+            let mut n = SeccompNotif::default();
+            // SAFETY: the RECV ioctl fills a zeroed struct seccomp_notif of the size checked in `new`.
+            let r = unsafe {
+                sys::ioctl(
+                    self.0.as_raw_fd(),
+                    SECCOMP_IOCTL_NOTIF_RECV,
+                    &mut n as *mut SeccompNotif,
+                )
+            };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                // ENOENT: the caller went away (a signal) before we received it; EINTR: try again.
+                if matches!(e.raw_os_error(), Some(ENOENT) | Some(EINTR)) {
+                    continue;
+                }
+                return Err(e);
+            }
+            return Ok(Some(Notification {
+                id: n.id,
+                pid: n.pid,
+                arch: n.data.arch,
+                nr: n.data.nr,
+            }));
+        }
+    }
+
+    /// Lets the stopped call run as if no filter had stopped it (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`). A caller that
+    /// has gone away meanwhile (`ENOENT`) is no error.
+    pub fn resume(&self, id: u64) -> io::Result<()> {
+        let mut resp = SeccompNotifResp {
+            id,
+            val: 0,
+            error: 0,
+            flags: SECCOMP_USER_NOTIF_FLAG_CONTINUE,
+        };
+        // SAFETY: the SEND ioctl reads a struct seccomp_notif_resp of the size checked in `new`.
+        let r = unsafe {
+            sys::ioctl(
+                self.0.as_raw_fd(),
+                SECCOMP_IOCTL_NOTIF_SEND,
+                &mut resp as *mut SeccompNotifResp,
+            )
+        };
+        if r < 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(ENOENT) {
+                return Ok(());
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
 fn sigset(sigs: &[c_int]) -> u64 {
     sigs.iter().fold(0u64, |s, &n| s | 1u64 << (n - 1))
 }
@@ -903,6 +1120,18 @@ mod tests {
     fn layouts_match_the_uapi_headers() {
         assert_eq!(size_of::<CloneArgs>(), 64);
         assert_eq!(size_of::<SockFilter>(), 8);
+        // linux/seccomp.h
+        assert_eq!(size_of::<SeccompData>(), 64);
+        assert_eq!(size_of::<SeccompNotif>(), 80);
+        assert_eq!(size_of::<SeccompNotifResp>(), 24);
+        // _IOC(dir, type, nr, size) = dir << 30 | size << 16 | type << 8 | nr, with '!' = 0x21 and READ|WRITE = 3.
+        let iowr =
+            |nr: c_ulong, size: usize| (3 << 30) | ((size as c_ulong) << 16) | (0x21 << 8) | nr;
+        assert_eq!(SECCOMP_IOCTL_NOTIF_RECV, iowr(0, size_of::<SeccompNotif>()));
+        assert_eq!(
+            SECCOMP_IOCTL_NOTIF_SEND,
+            iowr(1, size_of::<SeccompNotifResp>())
+        );
         assert_eq!(size_of::<SockFprog>(), 16);
         assert_eq!(size_of::<SigInfo>(), 128);
         assert_eq!(align_of::<SigInfo>(), 8);
@@ -967,6 +1196,119 @@ mod tests {
         assert!(!child.wait_exit(100).unwrap(), "still at the gate");
         child.signal(SIGKILL).unwrap();
         assert_eq!(child.wait().unwrap(), WaitStatus::Signaled(SIGKILL));
+    }
+
+    /// The child half of the next test, run in a fresh copy of the test binary: stops only `getpid` with
+    /// SECCOMP_RET_USER_NOTIF, prints the listener's number, then calls `getpid`, which waits for the parent.
+    #[test]
+    fn listener_child() {
+        if std::env::var_os("CROSSDB_SYS_LISTENER_CHILD").is_none() {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        const GETPID: u32 = 39;
+        #[cfg(target_arch = "aarch64")]
+        const GETPID: u32 = 172;
+        let prog = [
+            SockFilter {
+                code: 0x20,
+                jt: 0,
+                jf: 0,
+                k: 0,
+            },
+            SockFilter {
+                code: 0x15,
+                jt: 0,
+                jf: 1,
+                k: GETPID,
+            },
+            SockFilter {
+                code: 0x06,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_USER_NOTIF,
+            },
+            SockFilter {
+                code: 0x06,
+                jt: 0,
+                jf: 0,
+                k: 0x7fff_0000,
+            },
+        ];
+        set_no_new_privs().unwrap();
+        let l = install_seccomp_listener(&prog).unwrap();
+        use std::io::Write;
+        // The pipe on descriptor 1, opened afresh: the test harness may capture what goes through std's stdout.
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/proc/self/fd/1")
+            .unwrap();
+        writeln!(out, "listener {}", l.as_raw_fd()).unwrap();
+        out.flush().unwrap();
+        // SAFETY: getpid takes no arguments; the raw call bypasses any C library caching of the pid.
+        let pid = unsafe { sys::syscall(GETPID as c_long) };
+        writeln!(out, "pid {pid}").unwrap();
+        out.flush().unwrap();
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn a_listener_taken_with_pidfd_getfd_sees_and_resumes_the_stopped_call() {
+        let exe = std::env::current_exe().unwrap();
+        let (r, w) = std::io::pipe().unwrap();
+        let path = CString::new(exe.as_os_str().as_bytes()).unwrap();
+        let child = spawn(
+            0,
+            Path::new(path.to_str().unwrap()),
+            &[
+                b"t".as_slice(),
+                b"--exact",
+                b"isolation::tests::listener_child",
+                b"--nocapture",
+                b"--test-threads=1",
+            ],
+            &[b"CROSSDB_SYS_LISTENER_CHILD=1"],
+            vec![(OwnedFd::from(w), 1)],
+        )
+        .unwrap();
+        // A watchdog: if anything below waits for good, killing the child closes the pipe and the listener, so every
+        // wait ends and the test fails instead of hanging.
+        let pid = child.pid();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            let _ = kill(pid, SIGKILL);
+        });
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(r));
+        let fd: RawFd = loop {
+            let l = lines
+                .next()
+                .expect("the child printed no listener")
+                .unwrap();
+            // The harness prints "test <name> ... " with no newline before the test's own output.
+            if let Some((_, n)) = l.split_once("listener ") {
+                break n.parse().unwrap();
+            }
+        };
+        let listener = Listener::new(child.get_fd(fd).unwrap()).unwrap();
+        let n = listener.recv().unwrap().expect("a stopped call");
+        assert_eq!(n.pid as i32, child.pid());
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!((n.nr, n.arch), (39, 0xC000_003E));
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!((n.nr, n.arch), (172, 0xC000_00B7));
+        listener.resume(n.id).unwrap();
+        let printed = loop {
+            let l = lines.next().expect("the child printed no pid").unwrap();
+            if let Some((_, p)) = l.split_once("pid ") {
+                break p.parse::<i32>().unwrap();
+            }
+        };
+        assert_eq!(
+            printed,
+            child.pid(),
+            "the resumed call ran and returned the real pid"
+        );
+        assert_eq!(child.wait().unwrap(), WaitStatus::Exited(0));
     }
 
     #[test]

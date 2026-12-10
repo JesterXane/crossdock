@@ -8,6 +8,7 @@
 //! - [`init`] (Linux): the init stage, PID 1 of an instance's namespaces.
 //! - [`root`]: an instance's root directory, built from store links.
 //! - [`rtnl`]: rtnetlink requests for routed veth networking.
+//! - [`record`]: what `arch-run record` writes and prints from the calls it saw (decisions 73 and 98).
 //! - [`seccomp`]: the system call allow-list compiler.
 //! - [`secrets`]: instances' secrets, kept in a memory-only tmpfs across a runner restart.
 //! - [`spawn`] (Linux): starting an instance's init stage in its namespaces, cgroup and network, and stopping it.
@@ -22,6 +23,7 @@ pub mod handoff;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod iosupport;
+pub mod record;
 pub mod root;
 pub mod rtnl;
 pub mod runlog;

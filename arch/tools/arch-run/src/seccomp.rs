@@ -113,6 +113,14 @@ impl Table {
         self.0.get(name).copied()
     }
 
+    /// The name of a call number, if the table has it.
+    pub fn name(&self, nr: u32) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(_, n)| **n == nr)
+            .map(|(k, _)| k.as_str())
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }

@@ -152,7 +152,7 @@ unsafe extern "C" {
 
 // SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
 // `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
-// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`, `statvfs`, `man 3 statvfs`, `statfs`, `man 2 statfs`, `read`, `man 2 read`, and `poll`, `man 2 poll`, with `struct pollfd` laid out as in
+// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`, `statvfs`, `man 3 statvfs`, `statfs`, `man 2 statfs`, `read`, `man 2 read`, `ioctl`, `man 2 ioctl`, and `poll`, `man 2 poll`, with `struct pollfd` laid out as in
 // `net/linux.rs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
 // `size_t` is `usize`, `ssize_t` is `isize`, `socklen_t` is 32-bit, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
 // every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
@@ -201,6 +201,7 @@ unsafe extern "C" {
     pub fn statfs(path: *const c_char, buf: *mut StatfsBuf) -> c_int;
     pub fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+    pub fn ioctl(fd: c_int, request: std::ffi::c_ulong, ...) -> c_int;
 }
 
 /// `struct pollfd` (`<poll.h>`: an `int` and two `short`s, 8 bytes), the same layout as `net/linux.rs`'s.
