@@ -39,6 +39,7 @@ crossdb/
   demos/crossdb-format-demo  the DB 10 visual demo (built)
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
+  demos/crossdb-lock-demo  the DB 17a visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -1167,6 +1168,46 @@ Add to the above:
    *Answer:* value `j` of a `W`-bit run starts at bit `j·W` of the run, so its first byte is at `j·W / 8`. For value 7 of the 5-bit run that is byte 4 of the run, which starts after the runs of widths 0 to 4. The demo prints offset 1254.
 3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
    *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
+
+## DB 17a: the data-directory lock
+
+DB 17a (JAM-953) makes a data directory belong to one open `Storage` at a time. A second open, from another process or the same one, is refused with an error that names the holder. This is an MVP ticket under rule 22, so this chapter is short. The fuzz target, the rule 19 review and the cost measurement are machinery (JAM-1012).
+
+### 1. Code map and flow
+
+Start at `Storage::open` (`crates/crossdb-io/src/storage.rs`). After the self-test passes (or `Warn` lets it through), it calls `take_lock` (`storage.rs:292`):
+
+1. `open_lock_file` (`storage.rs:332`) opens `<dir>/crossdb.lock` (`LOCK_FILE`, `storage.rs:25`) for reading and writing, creating it if needed. On Windows the share mode allows other readers and writers but not deletion.
+2. `crossdb_sys::lock::try_lock` (`crates/crossdb-sys/src/lock.rs:42`) tries once to lock byte `LOCK_BYTE` (2^62, `lock.rs:22`):
+   - Linux: `ofd_lock_byte` (`crates/crossdb-sys/src/linux.rs:377`), `fcntl(F_OFD_SETLK)` with a `struct flock`;
+   - Windows: `lock_byte` (`crates/crossdb-sys/src/windows.rs:551`), `LockFileEx`. `FileLock`'s `Drop` (`lock.rs:57`) calls `unlock_byte` before the handle closes.
+3. **Locked:** the holder writes its `HolderRecord` (`crates/crossdb-io/src/holder.rs`, `encode` at line 101) with `write_record` (`storage.rs:347`). The `FileLock` is kept in `Storage`'s shared `Inner`, so the lock lives until the last clone, and every `DurableFile` made from it, is dropped.
+4. **Held:** `read_record` (`storage.rs:355`) reads at most 569 bytes and decodes them (`decode`, `holder.rs:126`). `take_lock` emits `storage.in_use` and returns `OpenError::InUse { holder }` (`storage.rs:325`), where `holder` is `None` if the record does not decode.
+
+The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `civil_from_days` (`holder.rs:294`).
+
+### 2. Designs and why
+
+- **The OS lock decides; the record only names.** A lock dies with its holder, even on `kill -9`; a file does not. So a stale record never blocks an open, and a record that doesn't decode only loses the holder's name. Rejected: a PID file checked for a live process, because PIDs are reused and a check-then-create sequence races.
+- **OFD locks on Linux, not `F_SETLK` or `flock`.** `F_SETLK` locks belong to the process, and closing *any* descriptor of the file drops them ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html)), so an unrelated `open`/`close` of `crossdb.lock` elsewhere in the process would silently unlock the directory. OFD locks belong to the open file, which is also what makes a second `Storage::open` in the same process conflict. The user chose OFD over `flock` (decision 1).
+- **One byte far past the data, on Windows.** `LockFileEx` locks are mandatory, so locking the record itself would stop a refused process from reading who holds it. Locking byte 2^62 leaves the record readable. Rejected: opening with no sharing, like the broker's `.lock`, because nobody else could read the record then.
+- **Self-test first, then the lock** (decision 9). Storage the self-test refuses (NFS, SMB, tmpfs, FUSE) is refused for that reason, never for a lock the server cannot provide.
+- **The record is a rule 14 format** in DB 10's framing: magic `CDBLOCK1`, `crc32c/1`, fixed fields, then two length-prefixed texts ([CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format)).
+
+### 3. Change it yourself
+
+- **Add a field to the record.** That is a new format version: write `lock-holder/2` on the wiki page first, add a decoder for version 2 next to version 1 (version 1's golden files must still decode), put the new version in a new write epoch in `crossdb-prims::format::EPOCHS`, add golden files under `golden/lock-holder/v2`, and register the version in `formats.txt`. Run `cargo run -p crossdb-policy -- formats` and `cargo test -p crossdb-io -p crossdb-golden`.
+- **Change what the refusal says.** Edit `HolderRecord`'s `Display` (`holder.rs`) and `OpenError`'s `Display` (`storage.rs`). The tests that compare text are in `holder.rs` and `tests/lock.rs`.
+
+### 4. Explain it
+
+*Two minutes.* "A CrossDB data directory can only be open in one process at a time. Opening it takes an operating-system lock on a file in the directory, and the OS drops that lock the moment the process ends, even if it crashes. The process that gets the lock writes a small checksummed record saying who it is, so a second process gets a useful error: 'in use by PID 4120 on db1, embedded, since 14:02 UTC'. That record is only a label: if the holder is killed, its record is still in the file, but the lock is gone, so the next open succeeds at once and overwrites it."
+
+### 5. Exercises
+
+1. **Run it by hand.** In one terminal, from `crossdb/`, run `cargo run -p crossdb-lock-demo -- hold ../lockdir`. In a second, run `cargo run -p crossdb-lock-demo -- open ../lockdir`. *Answer:* the second prints `refused: in use by PID … (embedded, …)`. Press Enter in the first terminal and run `open` again: it prints `opened`.
+2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
+3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
 
 ## DB 24a: Unicode data, case, segmentation and collation names
 
