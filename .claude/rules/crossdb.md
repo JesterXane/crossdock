@@ -72,12 +72,14 @@ cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewri
 
 ## orm/
 
-`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list started empty (only the built-in `test`, `tool` and `demo` layers); each ORM ticket adds the layer of the crate it creates. Layers so far: `syntax` (ORM 2). Its format registry, `orm/formats.txt`, holds `orm-schema/1` (ORM 2).
+`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list started empty (only the built-in `test`, `tool` and `demo` layers); each ORM ticket adds the layer of the crate it creates. Layers so far: `syntax` (ORM 2) and `compile` (ORM 3). Its format registry, `orm/formats.txt`, holds `orm-schema/1` (ORM 2) and `orm-compile/1` (ORM 3).
 
 - `testing/orm-gates` (test): proves the gates on `orm/`. The real workspace passes; throwaway workspaces on `orm/`'s own root `Cargo.toml` with a crates.io dependency (rule 12) or an `unsafe` block without `// SAFETY:` (rule 15) are refused.
 - `demos/orm-gates-demo` (demo): ORM 1's visual demo of the same steps, built on `orm-gates`' library.
 - `crates/orm-schema` (syntax): the schema language's lexer, parser, checks and canonical printer (format 1, wiki ORM-Schema-Format), with golden files. `ORM_GOLDEN_WRITE=1 cargo test -p orm-schema` writes missing expected files for review.
 - `demos/orm-schema-demo` (demo): ORM 2's visual demo (parse, located errors, round trip) and `check <file.cxs>`.
+- `crates/orm-compile` (compile): the schema compiler: rule 5 and rule 6 checks, the intermediate model and the CrossQL DDL (wiki ORM-Schema-Format, "Compilation"), with golden files. `ORM_GOLDEN_WRITE=1 cargo test -p orm-compile` writes missing expected files for review.
+- `demos/orm-compile-demo` (demo): ORM 3's visual demo (the modules compiled, one refusal per check, the DDL) and `check <file.cxs> [--ddl]`.
 
 Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
 

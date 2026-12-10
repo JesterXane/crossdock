@@ -1,0 +1,12 @@
+schema pim
+table item @6:7
+  column id UUID
+  column sku TEXT
+  column name TEXT
+  column note TEXT
+  primary key (id)
+  business key (sku)
+  fd (id) -> (every column) [implied by the primary key]
+  fd (sku) -> (name)
+  index ix_item_pk_id (id) unique [pk]
+  index ix_item_uq_sku (sku) unique [uq]

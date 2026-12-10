@@ -33,6 +33,7 @@
 /*@ ll2 AfterMatchSkip: TO NEXT ROW, TO FIRST x, TO LAST x vs a pattern variable named next, first or last */
 /*@ ll2 AlterTableAction: ADD COLUMN x, DROP COLUMN x, ALTER COLUMN x, ADD UNIQUE ( vs a column named column or unique */
 /*@ ll2 TableElement: UNIQUE ( (a constraint) vs a column named unique */
+/*@ ll2 Rule5Declaration: , ( (another JOIN DEPENDENCY component) vs , and the next table element */
 /*@ ll2 GqlPartCommon: RETURN NO BINDINGS vs a returned column named no */
 /*@ ll2 DropStatement: DROP GRAPH TYPE x vs a graph named type */
 /*@ ll2 BaseType: TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY */
@@ -291,7 +292,7 @@ MergeAction ::= 'UPDATE' 'SET' SetClause (',' SetClause)*
 TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 
 /* == Schema definition ==
-   Tables, indexes and graphs. Rule 5's declarations and rule 6's policies come with their own tickets. */
+   Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets. */
 
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
@@ -320,6 +321,7 @@ ColumnDefinition ::= Identifier Type ColumnOption*
 ColumnOption ::= 'DEFAULT' DefaultValue
                | 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' ('IDENTITY' | '(' Expr ')')
                | 'COLLATE' Name
+               | ('NULLABLE' | 'ATOMIC') 'REASON' CHARACTER_STRING
                | ('CONSTRAINT' Identifier)? ColumnConstraint
 /* A default is a literal, a signed number, a datetime function, NULL or a parenthesized expression, as in the
    standard's <default option> (a full expression would make `DEFAULT 1 NOT NULL` ambiguous). */
@@ -332,7 +334,14 @@ ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
 TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
-                                              | 'CHECK' '(' Expr ')' )
+                                              | 'CHECK' '(' Expr ')'
+                                              | Rule5Declaration )
+/* Rule 5's declarations (ORM 3, JAM-960; the catalog stores and checks them, DB 57). */
+Rule5Declaration ::= 'BUSINESS' 'KEY' '(' IdentifierList ')'
+                   | 'FUNCTIONAL' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' '(' IdentifierList ')'
+                   | 'MULTIVALUED' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' ^'>' '(' IdentifierList ')'
+                   | 'PATH' Identifier '(' IdentifierList ')'
+                   | 'JOIN' 'DEPENDENCY' '(' IdentifierList ')' (',' '(' IdentifierList ')')+
 ReferentialAction ::= 'ON' ('DELETE' | 'UPDATE') ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT'))
 DropBehavior ::= 'CASCADE' | 'RESTRICT'
 
@@ -710,18 +719,19 @@ Identifier ::= IDENTIFIER | DELIMITED_IDENTIFIER | UNICODE_DELIMITED_IDENTIFIER 
    exceptions: `check-grammar` checks that each word can be a name without a conflict and that no reserved word
    could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alphabetical order. */
 NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
-                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK'
-                  | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION' | 'CONDITIONAL' | 'CONSTRAINT'
-                  | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA'
-                  | 'DEFINE' | 'DEPTH' | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION'
-                  | 'DIALECT' | 'DIRECTED' | 'EDGES' | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR'
-                  | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST' | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT'
-                  | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO'
-                  | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES'
-                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT' | 'ONLY'
-                  | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER'
-                  | 'PARAMETERS' | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING'
-                  | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS'
+                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'ATOMIC' | 'BREADTH' | 'BUSINESS' | 'BY' | 'CHAIN'
+                  | 'CHARACTERISTICS' | 'CHECK' | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION'
+                  | 'CONDITIONAL' | 'CONSTRAINT' | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT'
+                  | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA' | 'DEFINE' | 'DEPENDENCY' | 'DEPTH' | 'DESCENDANT'
+                  | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
+                  | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST'
+                  | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
+                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED'
+                  | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE'
+                  | 'MULTIVALUED' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NULLABLE' | 'OMIT' | 'ONLY' | 'ORDINALITY'
+                  | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER' | 'PARAMETERS' | 'PASSING'
+                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
+                  | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REASON' | 'REFERENCES' | 'RELATIONSHIPS'
                   | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'

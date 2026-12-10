@@ -731,6 +731,15 @@ impl<'a> Printer<'a> {
                     self.kw(Kw::Collate);
                     self.name(n);
                 }
+                ColumnOption::Reason { kind, text } => {
+                    self.kw(match kind {
+                        ReasonKind::Nullable => Kw::Nullable,
+                        ReasonKind::Atomic => Kw::Atomic,
+                    });
+                    self.kw(Kw::Reason);
+                    // Masked as `?` like every literal (user decision, ORM 3).
+                    self.literal(text);
+                }
                 ColumnOption::Constraint { name, constraint } => {
                     if let Some(n) = name {
                         self.kw(Kw::Constraint);
@@ -803,6 +812,37 @@ impl<'a> Printer<'a> {
                 self.w("(");
                 self.expr(*e);
                 self.w(")");
+            }
+            TableConstraintKind::Rule5(d) => self.rule5(d),
+        }
+    }
+
+    fn rule5(&mut self, d: &Rule5Declaration) {
+        match d {
+            Rule5Declaration::BusinessKey(v) => {
+                self.kws(&[Kw::Business, Kw::Key]);
+                self.paren_idents(v);
+            }
+            Rule5Declaration::FunctionalDependency { from, to } => {
+                self.kws(&[Kw::Functional, Kw::Dependency]);
+                self.paren_idents(from);
+                self.w("->");
+                self.paren_idents(to);
+            }
+            Rule5Declaration::MultivaluedDependency { from, to } => {
+                self.kws(&[Kw::Multivalued, Kw::Dependency]);
+                self.paren_idents(from);
+                self.w("->>");
+                self.paren_idents(to);
+            }
+            Rule5Declaration::Path { name, columns } => {
+                self.kw(Kw::Path);
+                self.ident(name);
+                self.paren_idents(columns);
+            }
+            Rule5Declaration::JoinDependency(components) => {
+                self.kws(&[Kw::Join, Kw::Dependency]);
+                self.comma(components, |p, c| p.paren_idents(c));
             }
         }
     }

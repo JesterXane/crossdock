@@ -1,0 +1,15 @@
+[package]
+name = "orm-compile-demo"
+description = "The ORM 3 visual demo (JAM-960 decision 16): PIM and Messaging compiled, one refused schema per rule 5 and rule 6 check, the emitted DDL; plus `check <file>`."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+orm-schema = { path = "../../crates/orm-schema" }
+orm-compile = { path = "../../crates/orm-compile" }
