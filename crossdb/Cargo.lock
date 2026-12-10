@@ -60,6 +60,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-compress-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-compress",
+]
+
+[[package]]
 name = "crossdb-crossql"
 version = "0.1.0"
 

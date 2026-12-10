@@ -30,3 +30,6 @@ crossdb/data/cldr/*/common/main/*.xml filter=lfs diff=lfs merge=lfs -text
 
 # Shell scripts run in Linux (CI and WSL): keep LF on every checkout.
 *.sh text eol=lf
+
+# Compression dataset checksums (JAM-806): sha256sum -c reads them on every platform, so keep LF.
+benchmarks/data/SHA256SUMS text eol=lf
