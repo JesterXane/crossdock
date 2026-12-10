@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-unicode-demo"
-description = "CrossDB demo: case rules, UAX 29 segmentation, collation names and version flagging (DB 24a visual demo)."
+description = "CrossDB demo: case rules, UAX 29 segmentation, collation names, version flagging and UAX 31 identifiers (DB 24a and DB 24b visual demo)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
