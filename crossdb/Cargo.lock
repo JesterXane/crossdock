@@ -399,6 +399,7 @@ name = "crossdb-unicode"
 version = "0.1.0"
 dependencies = [
  "crossdb-prims",
+ "crossdb-sys",
 ]
 
 [[package]]

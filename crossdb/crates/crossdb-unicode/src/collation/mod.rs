@@ -12,6 +12,7 @@
 pub mod bcp47;
 mod key;
 pub mod sqlserver;
+pub mod telemetry;
 pub mod version;
 
 use std::fmt;

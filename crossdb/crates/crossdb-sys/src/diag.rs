@@ -93,7 +93,10 @@ impl Event {
             | Event::PageChecksumFailed { .. }
             | Event::PageQuarantined { .. } => Severity::Error,
             // DB 13: a damaged page that the doublewrite file can repair.
-            Event::RuntimeRegistrationSkipped { .. } | Event::PageTornDetected { .. } => Severity::Warn,
+            // DB 24: an index that must be rebuilt before it is used.
+            Event::RuntimeRegistrationSkipped { .. }
+            | Event::PageTornDetected { .. }
+            | Event::CollationIndexStale { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -104,7 +107,9 @@ impl Event {
             | Event::FuzzProgress { .. }
             | Event::FuzzNewInput { .. }
             | Event::PageTornRepaired { .. }
-            | Event::PageReleased { .. } => Severity::Info,
+            | Event::PageReleased { .. }
+            | Event::UnicodeTables { .. }
+            | Event::CollationVersions { .. } => Severity::Info,
         }
     }
 
@@ -267,6 +272,22 @@ mod tests {
                 file: "crossdb.data.20".into(),
                 page: "20:0".into(),
                 reason: "restored from backup".into(),
+            },
+            Event::UnicodeTables {
+                unicode_version: "18.0.0",
+                cldr_version: "49",
+                sort_key_format: "uca-sortkey/1",
+                tailorings: 13,
+            },
+            Event::CollationVersions {
+                versions: vec![("und", "2:00ff".into())],
+            },
+            Event::CollationIndexStale {
+                index: 3,
+                collation: "sv".into(),
+                recorded_version: "2:00ff".into(),
+                current_version: Some("2:0100".into()),
+                reason: "version-changed",
             },
         ]
     }
