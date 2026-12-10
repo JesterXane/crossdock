@@ -5,6 +5,7 @@
 //! - [`trace`]: W3C Trace Context, passed explicitly through every entry point.
 //! - [`metrics`]: counters, gauges and exponential histograms, sharded per core.
 //! - [`telemetry`]: the hub: log records and spans in a bounded buffer, exporters and their health.
+//! - [`otlp`]: the OTLP protobuf encoder and decoder (logs, traces, metrics).
 //! - [`console`]: the console exporter (key=value lines or a readable layout).
 //!
 //! This crate depends on nothing in the workspace, so every engine crate, `crossdb-sys` included, can use it.
@@ -17,6 +18,7 @@ pub mod codes;
 pub mod console;
 pub mod error;
 pub mod metrics;
+pub mod otlp;
 pub mod telemetry;
 pub mod trace;
 

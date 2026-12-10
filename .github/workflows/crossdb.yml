@@ -209,6 +209,20 @@ jobs:
           "CROSSDB_NETWORK_LABEL=\\localhost\crossdb" >> $env:GITHUB_ENV
           "CROSSDB_REQUIRE_NETWORK_TESTS=1" >> $env:GITHUB_ENV
 
+      # DB 11 (JAM-738): protoc and the opentelemetry-proto v1.12.0 .proto files are CrossDB test-only tools
+      # (CLAUDE.md rule 12). crossdb-diag's otlp_protoc test decodes the OTLP encoder's output with
+      # `protoc --decode` against them; nothing here ships. protoc comes from the runner's Ubuntu release.
+      - name: OTLP reference (Linux, protoc and opentelemetry-proto v1.12.0)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q protobuf-compiler
+          protoc --version
+          git clone --quiet --depth 1 --branch v1.12.0 https://github.com/open-telemetry/opentelemetry-proto.git "$RUNNER_TEMP/opentelemetry-proto"
+          git -C "$RUNNER_TEMP/opentelemetry-proto" rev-parse HEAD
+          echo "CROSSDB_PROTOC=$(command -v protoc)" >> "$GITHUB_ENV"
+          echo "CROSSDB_OTLP_PROTO=$RUNNER_TEMP/opentelemetry-proto" >> "$GITHUB_ENV"
+          echo "CROSSDB_REQUIRE_PROTOC=1" >> "$GITHUB_ENV"
+
       - name: Test
         run: >
           target/debug/crossdb-testreport run
