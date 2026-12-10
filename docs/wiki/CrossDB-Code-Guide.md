@@ -55,7 +55,7 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | Read | Why |
 | -- | -- |
 | `Cargo.toml` (workspace) | the members, the shared package keys, the layer rules in the header comment |
-| `crates/crossdb-page/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
+| `crates/crossdb-buffer/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
 | `tools/crossdb-policy/src/lib.rs:29` | `check`: the entry point that loads the workspace and runs the three gates |
 | `tools/crossdb-policy/src/workspace.rs:114` | `load`: reads the root manifest, expands members, reads each member, finds stray crates, reads `Cargo.lock` |
 | `tools/crossdb-policy/src/stdonly.rs:16` | the std-only gate |

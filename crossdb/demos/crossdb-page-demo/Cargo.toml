@@ -1,0 +1,16 @@
+[package]
+name = "crossdb-page-demo"
+description = "CrossDB demo: pages of 64 KiB, 1 MiB and 64 MiB round trip; a flipped byte and a misdirected write are refused with the page and offset; a torn write is repaired from the doublewrite file on reopen (DB 13 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page", features = ["fault-injection"] }
+crossdb-sys = { path = "../../crates/crossdb-sys" }

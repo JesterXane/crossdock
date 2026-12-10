@@ -538,6 +538,9 @@ pub const FORMATS: &[&str] = &[
     "bench-accepts",
     "lock-holder",
     "crossql-corpus",
+    "page-row",
+    "data-file",
+    "doublewrite",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -560,6 +563,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("bench-accepts", 1),
         ("lock-holder", 1),
         ("crossql-corpus", 1),
+        ("page-row", 1),
+        ("data-file", 1),
+        ("doublewrite", 1),
     ],
 }];
 

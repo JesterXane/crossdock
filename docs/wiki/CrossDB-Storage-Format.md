@@ -1,6 +1,6 @@
 # CrossDB Storage Format
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-10, during JAM-740 (DB 13)._
 
 This page has three parts:
 
@@ -303,3 +303,171 @@ Format: UTF-8 text with LF line endings.
   - `output` is lowercase hexadecimal: the integer value with leading zeros (8 digits for `crc32c`, 16 for `xxh64` and `xxh3-64`, 32 for `xxh3-128`, which is `high64` then `low64`), or for `leb128` the encoded bytes.
 - Inputs cover every length from 0 to 256 bytes and the lengths 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049, 4096 and 10000. That exercises every branch of XXH3 (0, 1–3, 4–8, 9–16, 17–128, 129–240 bytes, one block and several blocks of 1024 bytes) and of XXH64 (under and over 32 bytes). The hashes use the seeds 0, 1, `0x9e3779b97f4a7c15` and `0xffffffffffffffff` (−1 as a .NET `long`); `crc32c` has no seed.
 - `leb128` lines cover 0, every `2^(7k) − 1` and `2^(7k)` for k = 1 to 9, `2^63 − 1`, `2^63`, `2^64 − 1`, and the 64-bit patterns of the .NET `long` values −2 and `long.MinValue + 1` (the patterns of −1 and `long.MinValue` are `2^64 − 1` and `2^63`, already listed).
+
+## Pages (DB 13)
+
+DB 13 (JAM-740) defines the page every table and index is stored in, the files the pages live in, and the doublewrite file that repairs a torn page. Three format versions, each in `crossdb/formats.txt` and owned by `crossdb-page`:
+
+| Format | What it is |
+| -- | -- |
+| `page-row/1` | the [common page header](#common-page-header) followed by the [`ROW` page body](#row-pages-page-row1) |
+| `data-file/1` | a [data file](#data-files-data-file1): `crossdb.data.<n>`, holding the pages of one size class |
+| `doublewrite/1` | the [doublewrite file](#the-doublewrite-file-doublewrite1): `crossdb.dwb`, one per data directory |
+
+All three join write epoch 1. All integers are little-endian and every field is naturally aligned ([Byte conventions](#byte-conventions)).
+
+### Size classes and page IDs
+
+- A page is `2^n` bytes. Its **size class** is `n`. Version 1 accepts `n` from 12 to 31: 4 KiB to 2 GiB. The cap is 2 GiB because the [page prefix](#page-prefix) stores `page_len` as a `u32`.
+- The MVP creates pages of 64 KiB (`n = 16`) and larger. Smaller classes are valid in the format, so a later benchmark (JAM-1022) can use them for B+tree leaves without a new version.
+- A **page ID** is a `u64`. Its top 5 bits are `n − 12` and its low 59 bits are the page's **index** in its class. A page's size and location follow from its ID alone: page `i` of class `n` is in `crossdb.data.<n>` at byte offset `4096 + i × 2^n`.
+
+### Common page header
+
+The first 72 bytes of every page, whatever its type. Bytes 0 to 16 are DB 10's [page prefix](#page-prefix).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | [`xxh3-64/1`](#xxh3-641-and-xxh3-1281), seed 0, of bytes `8..page_len`, stored as a `u64` |
+| 8..10 | page type ID | `u16`, from the table below |
+| 10..12 | page version | `u16`, `1` |
+| 12..16 | page_len | `u32`, `2^n` |
+| 16..24 | page LSN | `u64`: the log position of the last change to the page; 0 until the WAL (DB 16) sets it |
+| 24..32 | page ID | `u64`: the ID of the place this page was written for |
+| 32 | size class | `u8`, `n`, from 12 to 31 |
+| 33 | flags | `u8`; version 1 defines none, so it is zero |
+| 34..40 | reserved | zero |
+| 40..52 | nonce | 12 bytes, zero: reserved for encryption at rest |
+| 52..68 | tag | 16 bytes, zero: reserved for encryption at rest |
+| 68..72 | reserved | zero |
+| 72..page_len | | the page type's body |
+
+Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where a 64-bit checksum's lower odds of missing a random corruption (about 2^−64 against 2^−32) are wanted ([Checksums](#checksums); the user, DB 13 decision 3).
+
+The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
+
+**Page type IDs.** 0 is invalid. Only `ROW` exists in version 1; the others are reserved, so their numbers never change.
+
+| ID | Page type | Status |
+| -- | -- | -- |
+| 1 | `ROW`: slotted rows | `page-row/1`, DB 13 |
+| 2 | `PAX` | reserved |
+| 3 | `COLUMN` | reserved |
+| 4 | `TILE` | reserved |
+| 5 | `DOC` | reserved |
+| 6 | `LOG` | reserved |
+
+### ROW pages (`page-row/1`)
+
+A slotted page. The **slot array** grows up from byte 88; the **tuples** grow down from the page's end. A row is named by its page ID and slot number, and it can move inside the page without its name changing.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..76 | slot count | `u32`, `s`: the number of slots, live and dead |
+| 76..80 | tuple start | `u32`, `t`: the lowest byte used by a tuple; `page_len` when there are none |
+| 80..88 | reserved | zero |
+| 88..88 + 8s | slots | `s` slots of 8 bytes each |
+| 88 + 8s..t | free space | zero |
+| t..page_len | tuples | each one 8-byte aligned; gaps between them are zero |
+
+A **slot** is two `u32`s:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..4 | offset | the tuple's first byte, a multiple of 8, at least `t` |
+| 4..8 | length | the tuple's length in bytes, at least 8; its top bit set marks a **dead** slot |
+
+A dead slot is written as offset 0 and length `0x8000_0000` exactly, and can be reused by a later insert. Its slot number is not reused until then.
+
+A **tuple** is an 8-byte header followed by its body:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..2 | flags | `u16`. Bit 0: **has older versions** (MVCC, DB 28). Bits 1 to 15 are zero |
+| 2 | record version | `u8`, `1`: the body is opaque bytes |
+| 3 | reserved | zero |
+| 4..8 | body length | `u32`: the slot's length minus 8 |
+| 8.. | body | `body length` bytes |
+
+Record version 1 leaves the body's encoding to the caller. A later record version defines column values, together with the type system (Lane 3). The single MVCC bit follows the user's DB 13 decision 6: the requirements came from Lane 4, and DB 28's version-chain pointer and timestamps live in memory, so a pointer that survives a restart would come in page version 2.
+
+### Data files (`data-file/1`)
+
+`crossdb.data.<n>` holds the pages of size class `n`, where `<n>` is written in decimal (`crossdb.data.16` for 64 KiB pages).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBDATA1`, checksum `crc32c/1`, file version 1, header length 40 ([File prefix](#file-prefix)) |
+| 32 | size class | `u8`, `n`, the same as in the file's name |
+| 33..40 | reserved | zero |
+| 40..4096 | padding | zero |
+| 4096 + i × 2^n.. | page `i` | `2^n` bytes |
+
+The header is padded to 4 KiB so that every page starts on a 4 KiB boundary, which direct I/O needs. A region of the file that was never written reads as zeros, and an all-zero page is a page that was never written, not a corrupt one.
+
+### The doublewrite file (`doublewrite/1`)
+
+`crossdb.dwb` in the data directory's root holds the most recent page images, so a page torn by a crash during its in-place write can be restored.
+
+**The write order.** To write a set of pages:
+
+1. Append one **batch** holding their images to the ring, and flush `crossdb.dwb`.
+2. Write each page in place in its data file, and flush the data files.
+
+Only after step 2 is the batch no longer needed. A crash during step 1 leaves the in-place pages untouched. A crash during step 2 leaves every page either intact, old or new, or torn, and a torn page has an intact copy in the batch.
+
+**Header.**
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBDWB01`, checksum `crc32c/1`, file version 1, header length 48 |
+| 32..40 | ring size | `u64`: the ring's length in bytes, a multiple of 4096; 64 MiB when the file is created |
+| 40..48 | reserved | zero |
+| 48..4096 | padding | zero |
+| 4096..4096 + ring size | ring | batches |
+
+**Batches.** Every batch starts at a multiple of 4096 within the ring. The next batch starts where the last one ended, unless it does not fit before the ring's end; then it starts at the ring's start. A batch that is larger than the whole ring first grows the ring: the header is rewritten with the larger size and flushed before the batch is written.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | `xxh3-64/1`, seed 0, of the batch's bytes `8..batch length` |
+| 8..16 | sequence | `u64`, from 1; each batch's is one more than the previous batch's |
+| 16..24 | batch length | `u64`: the whole batch, a multiple of 4096 |
+| 24..28 | page count | `u32`, `c`, at least 1 |
+| 28..32 | reserved | zero |
+| 32..32 + 8c | page IDs | `c` page IDs, in the order of the images |
+| .. | padding | zero, to a multiple of 4096 |
+| .. | images | the `c` pages, one after another, each exactly as it is written in place |
+
+**Recovery.** On open, before any page is read:
+
+1. Scan the ring from its start, in steps of 4096 bytes. At each position, a batch is accepted if its length fits in the ring and its checksum matches; the scan then continues after it.
+2. For each page ID, keep the image from the accepted batch with the highest sequence number. Ignore an image that fails its own page checks.
+3. For each kept image, read the page in place. If the in-place page fails its checks (checksum, page ID, page prefix), write the image in place and flush. Each repair emits `page.torn_repaired`.
+
+An in-place page that passes its checks is never replaced, whether it is the old or the new version: the WAL (DB 16) decides which changes it still needs.
+
+### Reading a page
+
+Every page read checks, in this order, and rejects the page with its page ID, the byte offset and the field:
+
+- the page prefix: the page type ID is known, the page version is 1, `page_len` is `2^n` for the size class requested;
+- the checksum;
+- the page ID equals the ID the page was read for: a page written to the wrong place still has a valid checksum, and only this check catches it;
+- the size class matches the page ID's top 5 bits plus 12;
+- reserved bytes, the flags, the nonce and the tag are zero;
+- for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero.
+
+A checksum failure emits `page.checksum_failed` with the page ID and both checksums, through DB 11's telemetry. The page decoders never panic: every input is a page or an error. Their fuzz targets, `page-row` and `doublewrite`, are machinery, in JAM-1022 (rule 22).
+
+### Golden files
+
+Under `crossdb/crates/crossdb-page/golden/`:
+
+| Directory | Files |
+| -- | -- |
+| `page-row/v1/` | an empty 64 KiB `ROW` page; a 64 KiB page with live tuples, a dead slot and an MVCC-flagged tuple; a 4 KiB page; a 1 MiB page with a page LSN set |
+| `data-file/v1/` | a class-16 data file holding two pages |
+| `doublewrite/v1/` | a doublewrite file whose ring holds two batches, the second one wrapped to the ring's start |
+
+`crossdb-golden` decodes each one and compares it with the examples in `crossdb-page`, and the writer's tests check it still writes the same bytes.

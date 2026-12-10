@@ -699,6 +699,77 @@ fn check_lock_holder(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+fn page_fail(dir: &Path, name: &str, e: crossdb_page::PageError) -> GoldenError {
+    match e {
+        crossdb_page::PageError::Format { error, .. } => fail(
+            dir,
+            name,
+            error.offset,
+            error.field,
+            error.problem.to_string(),
+        ),
+        other => fail(dir, name, 0, "page", other.to_string()),
+    }
+}
+
+/// Every `page-row/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ROW pages").
+fn check_page_row(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{row_examples, summarize_row};
+    let examples = row_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::RowPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_row(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
+fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let (name, expected) = crossdb_page::golden::data_file_example();
+    let bytes = read(dir, name)?;
+    let found = crossdb_page::golden::summarize_data_file(&bytes, expected.class)
+        .map_err(|e| page_fail(dir, name, e))?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            name,
+            0,
+            "data file",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(1)
+}
+
+/// The `doublewrite/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "The doublewrite file").
+fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let (name, expected) = crossdb_page::golden::doublewrite_example();
+    let bytes = read(dir, name)?;
+    let found =
+        crossdb_page::golden::summarize_doublewrite(&bytes).map_err(|e| page_fail(dir, name, e))?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            name,
+            0,
+            "doublewrite",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(1)
+}
+
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_bench_format::Accepts;
@@ -838,6 +909,21 @@ pub const GOLDEN: &[Golden] = &[
         id: "crossql-corpus",
         version: 1,
         check: check_crossql_corpus,
+    },
+    Golden {
+        id: "page-row",
+        version: 1,
+        check: check_page_row,
+    },
+    Golden {
+        id: "data-file",
+        version: 1,
+        check: check_data_file,
+    },
+    Golden {
+        id: "doublewrite",
+        version: 1,
+        check: check_doublewrite,
     },
 ];
 
