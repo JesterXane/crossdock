@@ -406,6 +406,9 @@ dependencies = [
 name = "crossdb-unicode-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
+ "crossdb-sys",
+ "crossdb-types",
  "crossdb-unicode",
 ]
 

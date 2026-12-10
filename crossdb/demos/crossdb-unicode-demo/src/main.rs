@@ -1,11 +1,23 @@
-//! `crossdb-unicode-demo`: the DB 24a and DB 24b visual demo. See the library documentation.
+//! `crossdb-unicode-demo`: the DB 24a, DB 24b and DB 24 visual demo. See the library documentation.
+//! `--repl` reads words and collation names from standard input instead of printing the scenes.
 #![forbid(unsafe_code)]
 
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use crossdb_diag::console::{ConsoleExporter, Style};
+use crossdb_diag::telemetry::{Config, Severity, Telemetry};
+use crossdb_sys::diag::TelemetrySink;
+use crossdb_sys::events::EventSink;
+use crossdb_unicode::collation::telemetry::version_text;
 use crossdb_unicode::collation::version::Change;
 use crossdb_unicode::{UNICODE_VERSION, collation::CLDR_VERSION, segment};
+use crossdb_unicode_demo::db24::{
+    COLLATION_TESTS, Repl, collation_test, equality, language_order, normalization_test, row_keys,
+    sort_keys, telemetry_events,
+};
 use crossdb_unicode_demo::{
     SEGMENT_TEXT, break_test, case_rules, identifiers, names, property_counts, segmentation,
     version_flagging, xid_differences,
@@ -61,10 +73,39 @@ fn bracketed(items: &[String]) -> String {
         .join("")
 }
 
+fn repl() -> ExitCode {
+    let mut r = Repl::default();
+    println!(
+        "{BOLD}crossdb-unicode REPL{RESET} {DIM}{}{RESET}",
+        crossdb_unicode_demo::db24::REPL_HELP
+    );
+    let stdin = std::io::stdin();
+    loop {
+        print!("{CYAN}{}>{RESET} ", r.name);
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match stdin.lock().read_line(&mut line) {
+            Ok(0) | Err(_) => return ExitCode::SUCCESS,
+            Ok(_) => {}
+        }
+        match r.line(&line) {
+            Some(out) => {
+                for l in out {
+                    println!("  {}", show(&l));
+                }
+            }
+            None => return ExitCode::SUCCESS,
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if std::env::args().any(|a| a == "--repl") {
+        return repl();
+    }
     let mut ok = true;
     println!(
-        "{BOLD}CrossDB DB 24a and 24b: Unicode {UNICODE_VERSION}, CLDR {CLDR_VERSION}{RESET}\n"
+        "{BOLD}CrossDB DB 24a, 24b and 24: Unicode {UNICODE_VERSION}, CLDR {CLDR_VERSION}{RESET}\n"
     );
 
     println!("{BOLD}{CYAN}1. Case rules{RESET}");
@@ -126,8 +167,10 @@ fn main() -> ExitCode {
     let (recorded, (nb, no), flagged) = version_flagging();
     for ix in &recorded {
         println!(
-            "  index {} on {:<24} {DIM}recorded {:032x}{RESET}",
-            ix.index, ix.name, ix.version.tables
+            "  index {} on {:<24} {DIM}recorded {}{RESET}",
+            ix.index,
+            ix.name,
+            version_text(ix.version)
         );
     }
     println!("  nb and no share a version: {}", mark(nb == no));
@@ -135,8 +178,8 @@ fn main() -> ExitCode {
     for (index, change) in &flagged {
         match change {
             Change::Version(v) => println!(
-                "  {BOLD}rebuild index {index}{RESET}: the version is now {:032x}",
-                v.tables
+                "  {BOLD}rebuild index {index}{RESET}: the version is now {}",
+                version_text(*v)
             ),
             Change::Gone(e) => println!("  {BOLD}rebuild index {index}{RESET}: {}", e.reason),
         }
@@ -190,6 +233,133 @@ fn main() -> ExitCode {
             println!("  {RED}{e}{RESET}");
             ok = false;
         }
+    }
+
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+
+    println!("\n{BOLD}{CYAN}6. Equality and normalization{RESET}");
+    println!(
+        "  {DIM}{:<22} {:<22} {:<24} {:<6} {:<6} equal{RESET}",
+        "a", "b", "collation", "bytes", "NFC"
+    );
+    for r in equality() {
+        let yn = |b: bool| if b { "same" } else { "diff" };
+        println!(
+            "  {:<22} {:<22} {:<24} {:<6} {:<6} {:<5} {}",
+            show(&r.a),
+            show(&r.b),
+            r.collation,
+            yn(r.bytes_equal),
+            yn(r.nfc_equal),
+            r.equal,
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+    match normalization_test(&data) {
+        Ok(c) => {
+            println!(
+                "  {:<40} {:>7} / {:<7} lines pass {}",
+                "NormalizationTest.txt (UAX 15)",
+                c.pass,
+                c.total,
+                mark(c.pass == c.total)
+            );
+            ok &= c.pass == c.total;
+        }
+        Err(e) => {
+            println!("  {RED}{e}{RESET}");
+            ok = false;
+        }
+    }
+
+    println!("\n{BOLD}{CYAN}7. Language order (CLDR {CLDR_VERSION} tailorings){RESET}");
+    for r in language_order() {
+        println!("  {BOLD}{:<16}{RESET} {DIM}{}{RESET}", r.collation, r.rule);
+        println!(
+            "  {:<16} root  {}",
+            "",
+            r.root
+                .iter()
+                .map(|w| show(w))
+                .collect::<Vec<_>>()
+                .join(" < ")
+        );
+        println!(
+            "  {:<16} here  {} {}",
+            "",
+            r.sorted
+                .iter()
+                .map(|w| show(w))
+                .collect::<Vec<_>>()
+                .join(" < "),
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+
+    println!("\n{BOLD}{CYAN}8. Sort keys (uca-sortkey/1) and conformance{RESET}");
+    println!(
+        "  {DIM}L1, then 01 and L2, then 01 and L3; a run of n common weights is one byte, 05+n before a lower weight or the end{RESET}"
+    );
+    for (text, collation, key) in sort_keys() {
+        println!("  {:<6} {:<10} {key}", show(text), collation);
+    }
+    for (file, collation) in COLLATION_TESTS {
+        match collation_test(&data, file, collation) {
+            Ok(c) => {
+                let name = file.rsplit('/').next().unwrap_or(file);
+                println!(
+                    "  {:<36} {:<38} {:>7} / {:<7} in order {}",
+                    name,
+                    c.collation,
+                    c.pass,
+                    c.total,
+                    mark(c.pass == c.total)
+                );
+                ok &= c.pass == c.total;
+            }
+            Err(e) => {
+                println!("  {RED}{e}{RESET}");
+                ok = false;
+            }
+        }
+    }
+
+    println!(
+        "\n{BOLD}{CYAN}9. Collated row keys: one TEXT index, the rows in key byte order{RESET}"
+    );
+    for r in row_keys() {
+        println!(
+            "  {:<22} {:<44} {DIM}{} distinct keys{RESET} {}",
+            r.collation,
+            r.by_key
+                .iter()
+                .map(|w| show(w))
+                .collect::<Vec<_>>()
+                .join(" "),
+            r.distinct,
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+    println!(
+        "  {DIM}ok: the key order is the collation's order (Collation::compare); binary is UTF-8 byte order{RESET}"
+    );
+
+    println!("\n{BOLD}{CYAN}10. Telemetry through DB 11 (console exporter, key=value){RESET}");
+    let t = Arc::new(Telemetry::new(Config {
+        flush_each_record: true,
+        min_severity: Severity::Info,
+        ..Config::default()
+    }));
+    t.add_exporter(Arc::new(ConsoleExporter::new(
+        std::io::stdout(),
+        Style::KeyValue,
+    )));
+    let sink = TelemetrySink(t);
+    for e in telemetry_events() {
+        sink.emit(&e);
     }
 
     println!();
