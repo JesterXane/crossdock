@@ -309,6 +309,7 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 
 ## Planned (not built yet)
 
+- The CrossDB MVP comes first (CLAUDE.md rule 22, 2026-12-09 and 2026-12-10). CrossDB runs embedded with one writer at a time and readers alongside it, plus server mode, and the app reaches it through our own ORM. The MVP is done when PIM and Messaging run on it, packaged and cut over, with SQLite retired. Four lanes build it: storage and transactions; query and types; the ORM; and server, providers, cutover and the ARCH chain. Everything else, including testing machinery, spikes, benchmarks and performance work, waits until the MVP ships. Its tickets carry the Linear label MVP.
 - Messaging: the rewrite of the broker in Rust, on CrossDB, in the `msg/` workspace (JAM-910, with JAM-911 to JAM-919); then security (MSG 16), replication (MSG 12), a Kafka-protocol endpoint and network clients (MSG 19), built on the Rust broker
 - ARCH: the rest of the ARCH lane of the CrossDB-first order (ARCH 59, 2, 4, 5, 7, 8, 9, 13, 11, 12, 18, 19, 22, 20 and 58), in the `arch/` workspace; and loading the catalog into normalized CrossDB tables through the ORM (after ORM 8)
 - Outbox event bus connecting the modules (JAM-20)

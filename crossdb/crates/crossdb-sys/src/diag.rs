@@ -88,8 +88,12 @@ impl Event {
             // DB 6: a found failure (a fuzz crash, oracles that disagree, a failed property).
             | Event::FuzzCrash { .. }
             | Event::LogicMismatch { .. }
-            | Event::PropFailed { .. } => Severity::Error,
-            Event::RuntimeRegistrationSkipped { .. } => Severity::Warn,
+            | Event::PropFailed { .. }
+            // DB 13: bytes on disk were wrong and could not be repaired.
+            | Event::PageChecksumFailed { .. }
+            | Event::PageQuarantined { .. } => Severity::Error,
+            // DB 13: a damaged page that the doublewrite file can repair.
+            Event::RuntimeRegistrationSkipped { .. } | Event::PageTornDetected { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -98,7 +102,9 @@ impl Event {
             | Event::RuntimeReactor { .. }
             | Event::PrimsDispatch { .. }
             | Event::FuzzProgress { .. }
-            | Event::FuzzNewInput { .. } => Severity::Info,
+            | Event::FuzzNewInput { .. }
+            | Event::PageTornRepaired { .. }
+            | Event::PageReleased { .. } => Severity::Info,
         }
     }
 
@@ -233,6 +239,34 @@ mod tests {
                 property: "a property with spaces".into(),
                 seed: 42,
                 shrunk_size: 5,
+            },
+            Event::PageChecksumFailed {
+                file: "crossdb.data.16".into(),
+                page: "16:1".into(),
+                offset: 69632,
+                problem: "misdirected".into(),
+                found: Some("16:0".into()),
+            },
+            Event::PageTornDetected {
+                file: "crossdb.data.16".into(),
+                page: "16:0".into(),
+                offset: 4096,
+                sequence: 7,
+            },
+            Event::PageTornRepaired {
+                file: "crossdb.data.16".into(),
+                page: "16:0".into(),
+                sequence: 7,
+            },
+            Event::PageQuarantined {
+                file: "crossdb.data.20".into(),
+                page: "20:0".into(),
+                code: "PageChecksumMismatch".into(),
+            },
+            Event::PageReleased {
+                file: "crossdb.data.20".into(),
+                page: "20:0".into(),
+                reason: "restored from backup".into(),
             },
         ]
     }

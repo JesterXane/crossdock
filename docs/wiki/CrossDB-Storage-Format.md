@@ -1,6 +1,6 @@
 # CrossDB Storage Format
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-10, during JAM-740 (DB 13)._
 
 This page has three parts:
 
@@ -146,11 +146,14 @@ The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear m
 | `row-key/1` | crossdb-types | [row-key/1](#row-key1) | `crates/crossdb-types/golden/row-key/v1/` | `pending:JAM-1013` |
 | `quarantine-log/1` | crossdb-diag-store | [CrossDB Quarantine Log Format](CrossDB-Quarantine-Log-Format) | `crates/crossdb-diag-store/golden/quarantine-log/v1/` | `pending:JAM-1008` |
 | `otlp-file/1` | crossdb-diag-store | [CrossDB OTLP File Format](CrossDB-OTLP-File-Format) | `crates/crossdb-diag-store/golden/otlp-file/v1/` | `pending:JAM-1008` |
+| `page-row/1` | crossdb-page | [ROW pages](#row-pages-page-row1) | `crates/crossdb-page/golden/page-row/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
+| `data-file/1` | crossdb-page | [Data files](#data-files-data-file1) | `crates/crossdb-page/golden/data-file/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
+| `doublewrite/1` | crossdb-page | [The doublewrite file](#the-doublewrite-file-doublewrite1) | `crates/crossdb-page/golden/doublewrite/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** The first file-prefix magic is `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix. No page type exists until DB 13. DB 11 adds two more file-prefix magics: `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`). The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Five file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -158,7 +161,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. Their fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket.
 
 ## Primitive format IDs
 
@@ -524,3 +527,180 @@ Every value's key bytes are prefix-free (no value's bytes are a proper prefix of
 `JSON` and `DOCUMENT` have no key encoding: they cannot be key columns, and `ORDER BY` on them is `CQ-TYPE-0001`.
 
 **Decoding a key.** A decoder needs the key columns' types and directions. It rejects a marker other than `00`, `01` or `02`, a key that ends early, an escape other than `00 FF` or `00 01`, a non-canonical `ord-int` or decimal, a value out of its type's range, and bytes left over after the last column. Decoding gives a value equal to the one encoded; a `DECIMAL` gets the column's scale, a float's −0 and NaN payload come back as +0 and the canonical NaN, and a value with a time zone comes back with offset +00:00. The record keeps the exact value. A collated `TEXT` column (one whose key column names a collation other than a code point collation; DB 24, `KeyColumn::collation` in `crossdb/crates/crossdb-types/src/key.rs`) holds the `uca-sortkey/1` sort key, not the text, so it decodes to the sort key's bytes as a `BINARY` value; the text is read from the record. Its comparisons in SQL (`sql_eq_collated`, `sql_cmp_collated`) compare the same sort keys.
+
+## Pages (DB 13)
+
+DB 13 (JAM-740) defines the page every table and index is stored in, the files the pages live in, and the doublewrite file that repairs a torn page. Three format versions, each in `crossdb/formats.txt` and owned by `crossdb-page`:
+
+| Format | What it is |
+| -- | -- |
+| `page-row/1` | the [common page header](#common-page-header) followed by the [`ROW` page body](#row-pages-page-row1) |
+| `data-file/1` | a [data file](#data-files-data-file1): `crossdb.data.<n>`, holding the pages of one size class |
+| `doublewrite/1` | the [doublewrite file](#the-doublewrite-file-doublewrite1): `crossdb.dwb`, one per data directory |
+
+All three join write epoch 1. All integers are little-endian and every field is naturally aligned ([Byte conventions](#byte-conventions)).
+
+### Size classes and page IDs
+
+- A page is `2^n` bytes. Its **size class** is `n`. Version 1 accepts `n` from 12 to 31: 4 KiB to 2 GiB. The cap is 2 GiB because the [page prefix](#page-prefix) stores `page_len` as a `u32`.
+- The MVP creates pages of 64 KiB (`n = 16`) and larger. Smaller classes are valid in the format, so a later benchmark (JAM-1022) can use them for B+tree leaves without a new version.
+- A **page ID** is a `u64`. Its top 5 bits are `n − 12` and its low 59 bits are the page's **index** in its class. A page's size and location follow from its ID alone: page `i` of class `n` is in `crossdb.data.<n>` at byte offset `4096 + i × 2^n`.
+
+### Common page header
+
+The first 72 bytes of every page, whatever its type. Bytes 0 to 16 are DB 10's [page prefix](#page-prefix).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | [`xxh3-64/1`](#xxh3-641-and-xxh3-1281), seed 0, of bytes `8..page_len`, stored as a `u64` |
+| 8..10 | page type ID | `u16`, from the table below |
+| 10..12 | page version | `u16`, `1` |
+| 12..16 | page_len | `u32`, `2^n` |
+| 16..24 | page LSN | `u64`: the log position of the last change to the page; 0 until the WAL (DB 16) sets it |
+| 24..32 | page ID | `u64`: the ID of the place this page was written for |
+| 32 | size class | `u8`, `n`, from 12 to 31 |
+| 33 | flags | `u8`; version 1 defines none, so it is zero |
+| 34..40 | reserved | zero |
+| 40..52 | nonce | 12 bytes, zero: reserved for encryption at rest |
+| 52..68 | tag | 16 bytes, zero: reserved for encryption at rest |
+| 68..72 | reserved | zero |
+| 72..page_len | | the page type's body |
+
+Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where a 64-bit checksum's lower odds of missing a random corruption (about 2^−64 against 2^−32) are wanted ([Checksums](#checksums); the user, DB 13 decision 3).
+
+The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
+
+**Page type IDs.** 0 is invalid. Only `ROW` exists in version 1; the others are reserved, so their numbers never change.
+
+| ID | Page type | Status |
+| -- | -- | -- |
+| 1 | `ROW`: slotted rows | `page-row/1`, DB 13 |
+| 2 | `PAX` | reserved |
+| 3 | `COLUMN` | reserved |
+| 4 | `TILE` | reserved |
+| 5 | `DOC` | reserved |
+| 6 | `LOG` | reserved |
+
+### ROW pages (`page-row/1`)
+
+A slotted page. The **slot array** grows up from byte 88; the **tuples** grow down from the page's end. A row is named by its page ID and slot number, and it can move inside the page without its name changing.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..76 | slot count | `u32`, `s`: the number of slots, live and dead |
+| 76..80 | tuple start | `u32`, `t`: the lowest byte used by a tuple; `page_len` when there are none |
+| 80..88 | reserved | zero |
+| 88..88 + 8s | slots | `s` slots of 8 bytes each |
+| 88 + 8s..t | free space | zero |
+| t..page_len | tuples | each one 8-byte aligned; gaps between them are zero |
+
+A **slot** is two `u32`s:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..4 | offset | the tuple's first byte, a multiple of 8, at least `t` |
+| 4..8 | length | the tuple's length in bytes, at least 8; its top bit set marks a **dead** slot |
+
+A dead slot is written as offset 0 and length `0x8000_0000` exactly, and can be reused by a later insert. Its slot number is not reused until then.
+
+A **tuple** is an 8-byte header followed by its body:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..2 | flags | `u16`. Bit 0: **has older versions** (MVCC, DB 28). Bits 1 to 15 are zero |
+| 2 | record version | `u8`, `1`: the body is opaque bytes |
+| 3 | reserved | zero |
+| 4..8 | body length | `u32`: the slot's length minus 8 |
+| 8.. | body | `body length` bytes |
+
+Record version 1 leaves the body's encoding to the caller. A later record version defines column values, together with the type system (Lane 3). The single MVCC bit follows the user's DB 13 decision 6: the requirements came from Lane 4, and DB 28's version-chain pointer and timestamps live in memory, so a pointer that survives a restart would come in page version 2.
+
+### Data files (`data-file/1`)
+
+`crossdb.data.<n>` holds the pages of size class `n`, where `<n>` is written in decimal (`crossdb.data.16` for 64 KiB pages).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBDATA1`, checksum `crc32c/1`, file version 1, header length 40 ([File prefix](#file-prefix)) |
+| 32 | size class | `u8`, `n`, the same as in the file's name |
+| 33..40 | reserved | zero |
+| 40..4096 | padding | zero |
+| 4096 + i × 2^n.. | page `i` | `2^n` bytes |
+
+The header is padded to 4 KiB so that every page starts on a 4 KiB boundary, which direct I/O needs. A region of the file that was never written reads as zeros, and an all-zero page is a page that was never written, not a corrupt one.
+
+### The doublewrite file (`doublewrite/1`)
+
+`crossdb.dwb` in the data directory's root holds the most recent page images, so a page torn by a crash during its in-place write can be restored.
+
+**The write order.** To write a set of pages:
+
+1. Append one **batch** holding their images to the ring, and flush `crossdb.dwb`.
+2. Write each page in place in its data file, and flush the data files.
+
+Only after step 2 is the batch no longer needed. A crash during step 1 leaves the in-place pages untouched. A crash during step 2 leaves every page either intact, old or new, or torn, and a torn page has an intact copy in the batch.
+
+**Header.**
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBDWB01`, checksum `crc32c/1`, file version 1, header length 48 |
+| 32..40 | ring size | `u64`: the ring's length in bytes, a multiple of 4096; 64 MiB when the file is created |
+| 40..48 | reserved | zero |
+| 48..4096 | padding | zero |
+| 4096..4096 + ring size | ring | batches |
+
+**Batches.** Every batch starts at a multiple of 4096 within the ring. The next batch starts where the last one ended, unless it does not fit before the ring's end; then it starts at the ring's start. A batch that is larger than the whole ring first grows the ring: a new, empty file with the larger ring size replaces `crossdb.dwb` (see [Creating files](#creating-files)) before the batch is written. Nothing in the old ring is lost that recovery needs: one write at a time runs, from its batch to its last flush, so every earlier batch's pages are already flushed in place. For the same reason, a batch that wraps to the ring's start only overwrites batches whose pages are flushed.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | `xxh3-64/1`, seed 0, of the batch's bytes `8..batch length` |
+| 8..16 | sequence | `u64`, from 1; each batch's is one more than the previous batch's |
+| 16..24 | batch length | `u64`: the whole batch, a multiple of 4096 |
+| 24..28 | page count | `u32`, `c`, at least 1 |
+| 28..32 | reserved | zero |
+| 32..32 + 8c | page IDs | `c` page IDs, in the order of the images |
+| .. | padding | zero, to a multiple of 4096 |
+| .. | images | the `c` pages, one after another, each exactly as it is written in place |
+
+**Recovery.** On open, before any page is read:
+
+1. Scan the ring from its start, in steps of 4096 bytes. At each position, a batch is accepted if its length fits in the ring and its checksum matches; the scan then continues after it.
+2. For each page ID, keep the image from the accepted batch with the highest sequence number. Ignore an image that fails its own page checks.
+3. For each kept image, read the page in place. If the in-place page fails its checks (checksum, page ID, page prefix) or was never written, write the image in place and flush. A failed check emits `page.checksum_failed`; each repair emits `page.torn_detected` before the write and `page.torn_repaired` after the flush.
+
+An in-place page that passes its checks is never replaced, whether it is the old or the new version: the WAL (DB 16) decides which changes it still needs.
+
+### Creating files
+
+A data file or the doublewrite file is never created in place, so a crash never leaves a file with a torn header. Its header (and, for the doublewrite file, its full length) is written to `<name>.new`, flushed, then renamed over `<name>`, and the directory is flushed: PostgreSQL's `durable_rename` pattern (`src/backend/storage/file/fd.c`). A `<name>.new` left by a crash is ignored and replaced by the next creation. An existing `<name>` whose header fails its checks is corruption, and the directory does not open.
+
+### Reading a page
+
+Every page read checks, in this order, and rejects the page with its page ID, the byte offset and the field:
+
+- the page prefix: the page type ID is known, the page version is 1, `page_len` is `2^n` for the size class requested;
+- the checksum;
+- the page ID equals the ID the page was read for: a page written to the wrong place still has a valid checksum, and only this check catches it;
+- the size class matches the page ID's top 5 bits plus 12;
+- reserved bytes, the flags, the nonce and the tag are zero;
+- for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero.
+
+**Repair and quarantine.** A page that fails its checksum or page ID check (or another field of the page prefix) on a read emits `page.checksum_failed`, with the data file, the page ID, its offset, the problem (`checksum`, `misdirected` with the page ID found, or the field's name) and, for a misdirected page, the ID its bytes name. The read error itself carries both checksums. Then, holding the ring's lock so no write of the page is half done:
+
+1. If the ring holds an image of the page (the newest one, as recovery picks it), the image is written in place and flushed, and the read returns it (`page.torn_detected`, then `page.torn_repaired`). Every write goes through the ring, so its newest image of a page is the page's last write.
+2. Otherwise the page is recorded in the [quarantine log](CrossDB-Quarantine-Log-Format) (`quarantine.cdbq`): the file is `crossdb.data.<n>`, the unit is the page index, the code is the failure's (`PageChecksumMismatch`, `PageMisdirected`, or the field's format code). The read returns that error and `page.quarantined` is emitted. Later reads return `PageQuarantined` without reading the disk, and a write that names the page is refused with `PageQuarantined` before anything is written, until the page is released (`PageStore::release`, or `crossdb-diag quarantine release` while no engine has the directory open), which emits `page.released`.
+
+The events go through the data directory's event sink, and so to DB 11's telemetry. The page decoders never panic: every input is a page or an error. Their fuzz targets, `page-row` and `doublewrite`, are machinery, in JAM-1022 (rule 22).
+
+### Golden files
+
+Under `crossdb/crates/crossdb-page/golden/`:
+
+| Directory | Files |
+| -- | -- |
+| `page-row/v1/` | an empty 64 KiB `ROW` page; a 64 KiB page with live tuples, a dead slot and an MVCC-flagged tuple; a 4 KiB page; a 1 MiB page with a page LSN set |
+| `data-file/v1/` | a class-16 data file holding two pages |
+| `doublewrite/v1/` | a doublewrite file whose ring holds two batches, the second one wrapped to the ring's start |
+
+`crossdb-golden` decodes each one and compares it with the examples in `crossdb-page`, and the writer's tests check it still writes the same bytes.

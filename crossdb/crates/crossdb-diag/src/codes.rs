@@ -62,8 +62,12 @@ pub enum Code {
     InternalError,
     /// A page's stored checksum does not match its bytes; the page is quarantined. (XX001.)
     PageChecksumMismatch,
-    /// The page asked for is quarantined because it failed a checksum check. (XX001.)
+    /// The page asked for is quarantined because it failed its checksum or ID check. (XX001.)
     PageQuarantined,
+    /// A page's bytes name another page: a misdirected write; the page is quarantined. (XX001.)
+    PageMisdirected,
+    /// The page asked for was never written: its bytes are all zero or lie past the end of its file. (XX001.)
+    PageNeverWritten,
     /// A file or unit ended before its header said it would. (XX001.)
     FileTruncated,
     /// A file does not start with the magic its type requires. (XX001.)
@@ -112,6 +116,8 @@ impl Code {
         Code::InternalError,
         Code::PageChecksumMismatch,
         Code::PageQuarantined,
+        Code::PageMisdirected,
+        Code::PageNeverWritten,
         Code::FileTruncated,
         Code::FileBadMagic,
         Code::FormatFieldInvalid,
@@ -153,6 +159,8 @@ impl Code {
             Code::InternalError => "InternalError",
             Code::PageChecksumMismatch => "PageChecksumMismatch",
             Code::PageQuarantined => "PageQuarantined",
+            Code::PageMisdirected => "PageMisdirected",
+            Code::PageNeverWritten => "PageNeverWritten",
             Code::FileTruncated => "FileTruncated",
             Code::FileBadMagic => "FileBadMagic",
             Code::FormatFieldInvalid => "FormatFieldInvalid",
@@ -195,6 +203,8 @@ impl Code {
             Code::InternalError => "XX000",
             Code::PageChecksumMismatch => "XX001",
             Code::PageQuarantined => "XX001",
+            Code::PageMisdirected => "XX001",
+            Code::PageNeverWritten => "XX001",
             Code::FileTruncated => "XX001",
             Code::FileBadMagic => "XX001",
             Code::FormatFieldInvalid => "XX001",
@@ -237,6 +247,8 @@ impl Code {
             Code::InternalError => false,
             Code::PageChecksumMismatch => false,
             Code::PageQuarantined => false,
+            Code::PageMisdirected => false,
+            Code::PageNeverWritten => false,
             Code::FileTruncated => false,
             Code::FileBadMagic => false,
             Code::FormatFieldInvalid => false,
@@ -278,7 +290,9 @@ impl Code {
             Code::TelemetryExportFailed => "A telemetry exporter could not write or send its signals.",
             Code::InternalError => "A condition that should be impossible happened; it is a CrossDB bug.",
             Code::PageChecksumMismatch => "A page's stored checksum does not match its bytes; the page is quarantined.",
-            Code::PageQuarantined => "The page asked for is quarantined because it failed a checksum check.",
+            Code::PageQuarantined => "The page asked for is quarantined because it failed its checksum or ID check.",
+            Code::PageMisdirected => "A page's bytes name another page: a misdirected write; the page is quarantined.",
+            Code::PageNeverWritten => "The page asked for was never written: its bytes are all zero or lie past the end of its file.",
             Code::FileTruncated => "A file or unit ended before its header said it would.",
             Code::FileBadMagic => "A file does not start with the magic its type requires.",
             Code::FormatFieldInvalid => "A stored header or record field holds a value its format forbids.",
