@@ -1,0 +1,259 @@
+//! `crossdb-parse-demo [--root <workspace>] [--repl]`: the DB 35 visual demo. See the library documentation.
+#![forbid(unsafe_code)]
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use crossdb_crossql::lex::Dialect;
+use crossdb_crossql::parse::parse;
+use crossdb_parse_demo::{
+    MISTAKES, OTHER_SHAPE, SAME_SHAPE, STACK, TREE_QUERY, corpus, describe, fingerprints, report,
+    tree,
+};
+
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const RED: &str = "\x1b[31m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
+const CYAN: &str = "\x1b[36m";
+const RESET: &str = "\x1b[0m";
+
+fn heading(s: &str) {
+    println!("\n{BOLD}{CYAN}{s}{RESET}");
+}
+
+fn source(text: &str) {
+    for line in text.lines() {
+        println!("   {DIM}|{RESET} {line}");
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}...", s.chars().take(n - 3).collect::<String>())
+    }
+}
+
+fn scene_tree() -> bool {
+    heading("1. One query over tables, a property graph and documents, parsed into one typed tree");
+    source(TREE_QUERY);
+    let s = parse(TREE_QUERY, Dialect::CrossQl1);
+    let [st] = s.statements.as_slice() else {
+        println!("   {RED}FAIL{RESET} {:?}", s.diagnostics);
+        return false;
+    };
+    let rows = tree(TREE_QUERY, st);
+    println!(
+        "   {} nodes; each with its kind and its exact span (line:column):",
+        rows.len()
+    );
+    for r in &rows {
+        let indent = "  ".repeat(r.depth);
+        println!(
+            "   {indent}{YELLOW}{}{RESET} {DIM}{}{RESET} {}",
+            r.kind,
+            r.at,
+            clip(&r.text, 60usize.saturating_sub(indent.len()))
+        );
+    }
+    true
+}
+
+fn scene_fingerprint() -> bool {
+    heading("2. Three spellings of one query share a fingerprint; another shape does not");
+    let mut all: Vec<&str> = SAME_SHAPE.to_vec();
+    all.push(OTHER_SHAPE);
+    let fs = match fingerprints(&all) {
+        Ok(f) => f,
+        Err(e) => {
+            println!("   {RED}FAIL{RESET} {e}");
+            return false;
+        }
+    };
+    for (q, f) in all.iter().zip(&fs) {
+        println!("   {DIM}|{RESET} {q}");
+        println!(
+            "     {BOLD}{:016x}{RESET}  {DIM}{}{RESET}",
+            f.hash,
+            f.dialect.name()
+        );
+    }
+    println!(
+        "   fingerprint text (literals and parameters masked, constant lists as ?..., names folded):"
+    );
+    println!("     {}", fs[0].text);
+    let same = fs[..3].iter().all(|f| *f == fs[0]);
+    let differs = fs[3].hash != fs[0].hash;
+    let mark = |ok: bool| {
+        if ok {
+            format!("{GREEN}OK{RESET}  ")
+        } else {
+            format!("{RED}FAIL{RESET}")
+        }
+    };
+    println!("   {} the three spellings: one fingerprint", mark(same));
+    println!("   {} OR for AND: another fingerprint", mark(differs));
+    same && differs
+}
+
+fn scene_mistakes() -> bool {
+    heading("3. A script of mistakes: each reported where it is, and the parser goes on");
+    source(MISTAKES);
+    let s = parse(MISTAKES, Dialect::CrossQl1);
+    for r in report(MISTAKES, &s) {
+        println!();
+        for line in r.lines() {
+            if line.starts_with("error") {
+                println!("   {RED}{line}{RESET}");
+            } else if line.trim_start().starts_with("hint")
+                || line.trim_start().starts_with("did you mean")
+            {
+                println!("   {GREEN}{line}{RESET}");
+            } else {
+                println!("   {line}");
+            }
+        }
+    }
+    let total = MISTAKES.split(';').count();
+    println!(
+        "\n   {} errors in {total} statements; the statement without a mistake parsed ({} of {total})",
+        s.diagnostics.len(),
+        s.statements.len()
+    );
+    s.statements.len() == 1 && s.diagnostics.len() == total - 1
+}
+
+fn scene_corpus(root: &std::path::Path) -> bool {
+    heading("4. The conformance corpus through the parser (the check-parser gate CI runs)");
+    match corpus(root) {
+        Ok(run) => {
+            println!(
+                "   {GREEN}OK{RESET}   {} corpus queries: every valid one parsed, printed and parsed back to the same tree;",
+                run.checked
+            );
+            println!("        every lex or parse error on its catalogue code and exact span");
+            true
+        }
+        Err(problems) => {
+            for p in problems.iter().take(5) {
+                println!("   {RED}FAIL{RESET} {p}");
+            }
+            false
+        }
+    }
+}
+
+fn repl() -> bool {
+    println!(
+        "{BOLD}CrossQL REPL{RESET}: type a statement and end it with ; or an empty line. \\gql or \\crossql sets the session dialect, \\q quits."
+    );
+    let mut session = Dialect::CrossQl1;
+    let mut buf = String::new();
+    let stdin = std::io::stdin();
+    let prompt = |buf: &str, d: Dialect| {
+        let p = if buf.is_empty() {
+            format!("{} > ", d.name())
+        } else {
+            "  ... ".to_string()
+        };
+        print!("{p}");
+        let _ = std::io::stdout().flush();
+    };
+    prompt(&buf, session);
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let t = line.trim();
+        if buf.is_empty() {
+            match t {
+                "\\q" => return true,
+                "\\gql" => {
+                    session = Dialect::Gql;
+                    prompt(&buf, session);
+                    continue;
+                }
+                "\\crossql" => {
+                    session = Dialect::CrossQl1;
+                    prompt(&buf, session);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if !t.is_empty() {
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(&line);
+        }
+        if (t.is_empty() || t.ends_with(';')) && !buf.trim().is_empty() {
+            print!("{}", describe(&buf, session));
+            buf.clear();
+        }
+        prompt(&buf, session);
+    }
+    if !buf.trim().is_empty() {
+        print!("{}", describe(&buf, session));
+    }
+    println!();
+    true
+}
+
+fn run(args: Vec<String>) -> ExitCode {
+    let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut interactive = false;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repl" => interactive = true,
+            "--root" => match it.next() {
+                Some(d) => root = PathBuf::from(d),
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    if interactive {
+        return if repl() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    println!("{BOLD}CrossDB DB 35: the CrossQL parser{RESET}");
+    let mut ok = scene_tree();
+    ok &= scene_fingerprint();
+    ok &= scene_mistakes();
+    ok &= scene_corpus(&root);
+    println!();
+    if ok {
+        println!("{GREEN}{BOLD}All four scenes behaved as they should.{RESET}");
+        ExitCode::SUCCESS
+    } else {
+        println!("{RED}{BOLD}A scene did not behave as it should.{RESET}");
+        ExitCode::FAILURE
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: crossdb-parse-demo [--root <workspace>] [--repl]");
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The parser needs 4 MiB of stack (user decision 15).
+    match std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || run(args))
+    {
+        Ok(h) => h.join().unwrap_or(ExitCode::FAILURE),
+        Err(e) => {
+            eprintln!("crossdb-parse-demo: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

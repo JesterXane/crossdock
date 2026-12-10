@@ -127,6 +127,11 @@ impl Ast {
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
+
+    /// Each node's span, in the order of [`Ast::nodes`].
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
 }
 
 impl<T: NodeKind> Index<Id<T>> for Ast {

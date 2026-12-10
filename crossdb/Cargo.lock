@@ -181,6 +181,14 @@ name = "crossdb-page"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-parse-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crossql",
+ "crossdb-crossql-corpus",
+]
+
+[[package]]
 name = "crossdb-policy"
 version = "0.1.0"
 
