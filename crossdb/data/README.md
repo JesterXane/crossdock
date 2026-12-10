@@ -8,6 +8,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 - `unicode/18.0.0/`: Unicode License v3, `unicode/18.0.0/license.txt`, fetched from https://www.unicode.org/license.txt. The Unicode terms of use (https://www.unicode.org/copyright.html, section 3.3) apply it to all Unicode Data Files under https://www.unicode.org/Public/.
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
+- `tz/2026f/`: public domain, `tz/2026f/LICENSE` ("all files in the tz code and data (including this LICENSE file) are in the public domain"; the BSD-licensed files it names are not pinned).
 
 ## Unicode 18.0.0
 
@@ -184,3 +185,29 @@ CLDR 49 has no collation files for these languages' regions besides `de_AT.xml` 
 | `cldr/49/common/uca/CollationTest_CLDR_SHIFTED.txt` | 20125897 | `e0d088ef65ed9eaefb4b49250a59d8b205ee495369469915c1797021634d65d7` |
 | `cldr/49/common/uca/README.md` | 366 | `4b9c9539a5b51d3be639542ece3a434dd5cbbd78287a512f525340100be033ed` |
 | `cldr/49/common/uca/allkeys_CLDR.txt` | 2349368 | `cd5bc1048dfb692f0be1944f368905ea9651356dabb9e082cee713ee820cd39d` |
+
+## IANA time zone database 2026f
+
+Released 2026-10-27 (the first entry of the release's `NEWS`). Source: `tzdata2026f.tar.gz` from https://data.iana.org/time-zones/releases/ (SHA-256 `01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d`), the latest release on 2026-12-09. Fetched 2026-12-09 for DB 23 (JAM-750); the user approved the download and pinning the release here.
+
+Pinned: the `TDATA` files that the release's `Makefile` compiles by default (`africa`, `antarctica`, `asia`, `australasia`, `europe`, `northamerica`, `southamerica`, `etcetera`, `factory` and `backward`; `DATAFORM=main`, no `backzone`), plus `version`, `LICENSE`, `zone.tab`, `zone1970.tab` and `iso3166.tab`. Every file is under 1 MB, so none is in Git LFS. `crossdb-tzgen` compiles them into `crossdb-types` (DB 23).
+
+To upgrade, add a sibling release directory (for example `tz/2027a/`) and regenerate; the release compiled in is reported by `crossdb_types::tz::release()`.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `tz/2026f/LICENSE` | 252 | `0613408568889f5739e5ae252b722a2659c02002839ad970a63dc5e9174b27cf` |
+| `tz/2026f/africa` | 58273 | `f2851d4be4a4925cbdc9d56e10d780bccadb89d6ffb9aed78c3e35f97c200aed` |
+| `tz/2026f/antarctica` | 14080 | `e410ad71c9450828c592d21419301d41ac79ce50159fd0ac2d6c5031cb6bdfe6` |
+| `tz/2026f/asia` | 193525 | `02b69728085f6b0c999da70de2f1f9a2d8952b533a450d53bb41e03eb7d0e92e` |
+| `tz/2026f/australasia` | 98595 | `846ba455578e3e0f9eb850f05be3cc06d02ff51bbe4b726f755be9dc765f16c9` |
+| `tz/2026f/backward` | 14051 | `b8296b9ef1ece72d813878132c0f17e2c52b26af6004eeb9c37d049b64cd9401` |
+| `tz/2026f/etcetera` | 3124 | `7281f095b42c13c4ae36b8bcba884e81dbb38127221fc1d9805c4dbf852487db` |
+| `tz/2026f/europe` | 188472 | `fec11bf6c6bd0619a8777bbdaa2ecd184fde291cb4b97efa87d334c7145ba3c2` |
+| `tz/2026f/factory` | 989 | `ae2ec1d36dabf79a69cb7dd4fb6fd9168d05fc8cfd31aee2dd19e4f18beb9885` |
+| `tz/2026f/iso3166.tab` | 4841 | `837c80785080c8433fd9d4ea87e78f161ac7a40389301c5153d4f90198baeb2a` |
+| `tz/2026f/northamerica` | 185726 | `da7366f6e0862ed15cb787dd056dca3a255df2ec50d19ff0a9f54eeb1562083a` |
+| `tz/2026f/southamerica` | 96359 | `df4f2ae71a6980a76038f51bfc4cdaaca9af5ba8799df0b5bc73283db68c8cd6` |
+| `tz/2026f/version` | 6 | `9f9a9e6bfd18cd6a0a4d65764931072577edcbb731981a068ef52bba6615b1de` |
+| `tz/2026f/zone.tab` | 18809 | `e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593` |
+| `tz/2026f/zone1970.tab` | 17592 | `5f23781702bf51408ff1581daa109ab3b9257fb433b1554e579d92172892c0cf` |

@@ -1403,6 +1403,73 @@ The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `ci
 2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
 3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
 
+## DB 23: types, values, row-record/1 and row-key/1
+
+DB 23 (JAM-750) gives CrossDB its type system: every type, its values and their bytes. It is an MVP ticket (rule 22): the storage engine (DB 13 onward), the catalog (DB 22) and the ORM store and index rows through it. The formats are specified on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23).
+
+### 1. Code map and flow
+
+All paths are under `crossdb/crates/crossdb-types/src/`.
+
+- **A type name to a type.** `Type::parse` (`ty.rs:352`) tokenizes the name and resolves every alias (`BIGINT` → `INT64`, `NUMERIC(12,2)` → `DECIMAL(12, 2)`, `LIST<INT>` → `INT32 ARRAY`). `Type::descriptor` writes the code byte and parameters; `Type::decode_descriptor` (`ty.rs:185`) reads them back, refusing reserved codes and nesting deeper than 64.
+- **Text to a value.** `Value::parse` (`value.rs:422`) reads a scalar's bare text with the scalar's own parser (`Decimal::parse`, `Date::parse`, ...) and a composite through a small cursor (`value.rs:906`). `Value::check` (`value.rs:155`) is the type check every encoder runs first: a `DECIMAL` at the column's scale and within its precision, the right element and field types.
+- **A row to bytes.** `record::encode` (`record.rs:20`) checks each value, writes the 8-byte header and calls `write_body` (`record.rs:73`): the null bitmap, each fixed-width column at its aligned slot, the offset array, the variable data, zero padding to 8. Composites recurse through `write_variable` (`record.rs:187`): an array is an element block, which is the same body with m columns of one type.
+- **Bytes back to a row.** `record::decode` (`record.rs:251`) walks the same layout in `Dec::body` (`record.rs:326`) and rejects every byte that is not where the format puts it, naming the offset and the field.
+- **Values to a key.** `key::encode` (`key.rs:46`) writes each column's marker and `value_key` (`key.rs:178`); a `DESC` column's bytes are inverted. `escape` (`key.rs:105`), `float_key` (`key.rs:122`) and `decimal_key` (`key.rs:133`) are the three tricks that make bytes sort like values. `key::decode` (`key.rs:270`) reverses it, given the columns' types.
+- **Times and zones.** `time/mod.rs` holds the tick-based types and their text; `time/tz.rs` looks zones up in the generated tables (`generated_tz.rs`, written by `crossdb/tools/crossdb-tzgen`). `Zone::local_to_utc` (`tz.rs:257`) applies the gap and overlap policy.
+
+### 2. Designs and why
+
+- **Tick-based times (.NET's model).** Every time is 100 ns ticks, so a value moves to and from .NET's `DateTime`, `DateOnly`, `TimeOnly` and `TimeSpan` with no conversion. PostgreSQL uses microseconds since 2000; that would lose .NET's last digit.
+- **A key encoding separate from the record.** The record is for reading a row fast (fixed offsets, little-endian, aligned); the key is for comparing with `memcmp` (big-endian, sign flipped, escaped). One format can't do both, so CockroachDB's approach was taken for keys and SQL Server's FixedVar layout for rows.
+- **Equality is key equality.** `DECIMAL` 1.0 and 1.00 have one key, every NaN has one key, and two time-zoned values at the same instant have one key. So "equal" means the same thing in an index, a join and `=`.
+- **Exact or fail.** `DECIMAL` arithmetic never rounds silently (`checked_mul`, `decimal.rs:342`, drops only zero digits); rounding happens only in `rescale` (`decimal.rs:202`) with a named mode.
+- **One float core for five widths.** `num/soft.rs` is generic over exponent and fraction width, so the same code that does binary128 and binary256 is tested against the CPU's own binary32 and binary64 arithmetic.
+- **A UUIDv7 source trait.** The runtime has no wall clock (deterministic simulation needs control of time), so `UuidV7Generator` takes a `UuidSource`: the real clock and OS random bytes, or a seeded source.
+- **Rejected:** a self-describing record (each value tagged with its type): the schema already knows the types, and tags would cost bytes on every row.
+
+### 3. Stack concepts
+
+- **Order-preserving encodings.** A big-endian unsigned integer's bytes compare like the number; flipping the sign bit does the same for two's complement; inverting a negative float's bits and flipping a positive one's sign bit does it for IEEE 754 ([IEEE 754-2019](https://standards.ieee.org/ieee/754/6210/), section 5.10's totalOrder is the same idea).
+- **Prefix-free byte strings.** Text can contain `00`, so it is written with `00` → `00 FF` and ended by `00 01`: no encoded string is a prefix of another, so a key column always ends where the next begins ([CockroachDB `encoding.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/util/encoding/encoding.go)).
+- **IEEE 754 rounding attributes.** roundTiesToEven, roundTiesToAway, roundTowardZero, roundTowardPositive and roundTowardNegative (IEEE 754-2019, section 4.3); .NET names the same five `MidpointRounding` members ([MidpointRounding](https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding)).
+- **The IANA time zone database.** Rule, Zone and Link lines compiled by `zic` into transitions ([zic(8)](https://man7.org/linux/man-pages/man8/zic.8.html)); `crossdb-tzgen` does the same compilation in Rust.
+
+### 4. Change it yourself
+
+- **Add a type alias.** Add it to `NameParser::base` in `ty.rs` and a case to `aliases_resolve_to_canonical_types`; update the CrossQL Reference type table. Nothing stored changes.
+- **Load a new tzdata release.** Add `crossdb/data/tz/<release>/` with its checksum in `crossdb/data/README.md`, point `crossdb-tzgen` at it, run `cargo run -p crossdb-tzgen -- generate`, then `cargo test -p crossdb-types --test time_zones`. Stored values don't change: they hold offsets, not zone names.
+- **Change a byte of `row-record/1` or `row-key/1`.** Don't: rule 14. `tests/golden.rs` fails, and `crossdb-policy formats` fails on a changed source file without a new format version. A change is `row-record/2`, with a new golden directory.
+
+### 5. Explain it
+
+**2 minutes.** A database has to store numbers, text, dates and more, compare them and sort them. DB 23 defines every CrossDB type and two byte formats. The record format lays a row out like SQL Server does: a bitmap of NULLs, fixed-size values at fixed positions, then the variable-size ones. The key format makes index keys whose raw bytes sort exactly like the values, so a B-tree can compare keys with a plain byte comparison. Decimals are exact to 38 digits, floats go up to 256 bits in software, times use .NET's 100-nanosecond ticks, and time zones come from the IANA database compiled into the engine. Golden files pin every byte, and the .NET side checks itself against the same files.
+
+**10 minutes.** Add: why the key and record formats are separate; how `DESC` is one XOR; how a decimal key writes the exponent first then the digits two per byte, so magnitude and digits both sort; why NaN sorts after infinity; how a gap in local time is resolved under Temporal's four policies; how UUIDv7's counter keeps values increasing when the clock goes back.
+
+### 6. Q&A drill
+
+- *Why can't a `JSON` column be a key?* Its text has no meaningful order; `DOCUMENT` equality is defined on the CrossQL page, but neither has a key encoding.
+- *What happens to a `TIMESTAMP WITH TIME ZONE` offset in an index?* It is dropped: the key holds the instant only, so 10:00+01:00 and 09:00Z are one key; the record keeps the offset.
+- *How is `-0.0` stored?* The record keeps every bit (−0, NaN payloads); the key makes it +0.
+- *Why ticks, not microseconds?* To round-trip .NET values exactly.
+
+### 7. Glossary
+
+- **Canonical text:** the one text each value is written as.
+- **Descriptor:** a type's bytes: its code and parameters.
+- **Element block:** m values of one type laid out like a row's body.
+- **FixedVar:** the record layout: fixed-width columns first, then variable-width ones through an offset array.
+- **`ord-int`:** CrossDB's order-preserving code for a signed 64-bit integer.
+- **ORDPATH:** a hierarchy label whose components sort depth-first.
+- **Tick:** 100 nanoseconds.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -q -p crossdb-types-demo -- encode "DECIMAL(10,2)" -1.5` and read the key. *Answer: `01 14 7e fe ef ff`: marker, negative tag, then the inverted exponent and digits.*
+2. Encode `TEXT` `'a'` ascending and descending. Why is the descending key `fe 9e ff fe`? *Answer: every byte of `01 61 00 01` inverted.*
+3. Change `escape` (`key.rs:105`) so it no longer writes `00 FF` after a `00` byte and run `cargo test -p crossdb-types`. *Answer: `keys_sort_in_value_order` fails on `TEXT` values containing NUL, and the golden test fails.*
+
 ## DB 24a: Unicode data, case, segmentation and collation names
 
 JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:
@@ -2054,3 +2121,81 @@ Add to the 2-minute version:
 1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
 2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
 3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.
+
+## DB 11: errors, diagnostics and telemetry
+
+DB 11 (JAM-738) is an MVP ticket (rule 22), so this section is short. The design is on [CrossDB Architecture](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11).
+
+### 1. Code map and flow
+
+Start with `crossdb/errors.txt`: every code the engine can return. `crossdb-errgen` (`tools/crossdb-errgen/src/lib.rs:112`, `parse`) reads it and writes `crates/crossdb-diag/src/codes.rs` (the `Code` enum), the C# table and the wiki page.
+
+One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs:57`) shows:
+
+1. `PagePrefix::read` returns a `FormatError` with the offset and the field.
+2. The caller builds an `Error` (`crates/crossdb-diag/src/error.rs:111`) with `Code::PageChecksumMismatch` and `key=value` fields. A crate's own error enum gets its code from the `Diagnostic` trait (`error.rs:100`) through `Error::from_diagnostic` (`error.rs:133`).
+3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
+4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
+
+One traced request:
+
+1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
+2. `Telemetry::span` (`telemetry.rs:369`) starts a span under it, and `child` (`trace.rs:147`) gives each nested span a new span id in the same trace.
+3. A dropped `Span` guard puts the finished span in the bounded buffer.
+4. `Telemetry::flush` (`telemetry.rs:435`) takes the buffered logs and spans plus a metrics snapshot and hands one `Batch` to each exporter.
+5. The OTLP file exporter (`crates/crossdb-diag-store/src/otlp_file.rs:321`) encodes the batch with `crossdb_diag::otlp` and appends a record.
+
+### 2. Designs and why
+
+- **A registry file, generated tables.** The Rust, C# and wiki tables can't drift, and `check --base` makes a code's name and SQLSTATE permanent (they are part of the client API). The rejected alternative was codes declared in Rust, with no cross-language check.
+- **SQLSTATE classes.** Clients and tools already understand the five-character SQLSTATE (class plus subclass). The .NET side maps a class to an exception subclass.
+- **Explicit trace context.** Each call takes `Option<&TraceContext>`. A thread-local "current span" would be wrong on a thread-per-core runtime, where one thread runs many tasks.
+- **Bounded buffers that drop and count.** The engine never waits for an exporter. Lost records show up in `Telemetry::health`.
+- **Sharded metrics.** Each core adds to its own shard, and the shards are summed only when a snapshot is taken.
+- **Exponential histograms.** `bucket_index` (`crates/crossdb-diag/src/metrics.rs:90`) maps powers of two exactly, so a value never lands in the wrong bucket because of `f64` rounding at a boundary. Other values may land one bucket off when within one `f64` rounding step of a boundary, as its comment says.
+- **Hand-written OTLP.** Rule 12 rules out a protobuf library. The `protoc` test checks our bytes against the specification's own `.proto` files.
+- **Two crates.** `crossdb-diag` (platform) has no workspace dependencies, so even `crossdb-sys` can use it. Anything that writes files goes in `crossdb-diag-store` (storage), because it needs the file prefix and durable appends.
+
+### 3. Stack concepts
+
+- **Traits as an interface to many enums.** `Diagnostic` is implemented per error type in each crate's `diag` module. The match in each implementation is exhaustive, so a new variant doesn't compile until it has a code ([The Rust Book, chapter 6.2](https://doc.rust-lang.org/book/ch06-02-match.html)).
+- **Atomics for counters.** Counter shards are `AtomicU64` with relaxed ordering: only the sum matters, not the order between cores ([`std::sync::atomic`](https://doc.rust-lang.org/std/sync/atomic/)).
+- **Protobuf wire format.** Varints, length-delimited fields and packed repeated fields ([Protocol Buffers encoding](https://protobuf.dev/programming-guides/encoding/)).
+
+### 4. Change it yourself
+
+- **Add an error code:**
+  1. Add a line to `crossdb/errors.txt`.
+  2. Run `cargo run -p crossdb-errgen -- generate`.
+  3. Use `Code::<Name>`.
+  4. Commit the three generated files.
+
+  CI fails if you forget step 2.
+- **Retire a code:** replace its line with `retired <Name> <JAM-N>`. Deleting the line fails `check --base`.
+- **Map a new error variant:** add an arm to its `Diagnostic::code` match. The compiler lists every match you missed.
+- **Add a metric:** use `t.metrics().counter(name, unit, description)` and `.add(core, n)`. For a value another crate already keeps, register a snapshot-time source with `MetricsRegistry::add_source` (`metrics.rs:358`) instead.
+
+### 5. Explain it
+
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then quarantined so it is never served again."
+
+**10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
+
+### 6. Q&A drill
+
+- *Why not use the `tracing` or `opentelemetry` crates?* Rule 12: no third-party crates. The `protoc` test checks our output against the specification instead.
+- *What happens when an exporter is slow?* Records past the buffer limit are dropped and counted; the engine never waits.
+- *Can a code's SQLSTATE change?* No. `crossdb-errgen check --base` fails the PR.
+
+### 7. Glossary
+
+- **SQLSTATE:** the five-character status code of the SQL standard. Its first two characters are the class.
+- **OTLP:** the OpenTelemetry Protocol, used for logs, traces and metrics.
+- **Trace context:** a trace id and a parent span id, passed between services in the W3C `traceparent` header.
+- **Quarantine:** a unit, such as a page, that failed its check and is refused from then on, until an operator releases it.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-diag-demo -- --dir <scratch>`, then `cargo run -p crossdb-diag-store -- quarantine release <scratch>/scene-1 orders.cdb 2 test` twice. *The second release fails with `UnitNotQuarantined (55000)` and exits 1.*
+2. Rename a code in `errors.txt` and run `cargo run -p crossdb-errgen -- check --base HEAD`. *It reports that the old name was removed or renamed.*
+3. Delete the `Event::DirectoryInUse` arm of `Event::severity` in `crates/crossdb-sys/src/diag.rs`. *`cargo build` fails with a non-exhaustive match error.*

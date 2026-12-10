@@ -10,6 +10,9 @@ publish.workspace = true
 [package.metadata.crossdb]
 layer = "platform"
 
+[dependencies]
+crossdb-diag = { path = "../crossdb-diag" }
+
 [features]
 # Compiles the fault-injection hook into the real file calls (`fault::inject`). Tests and the demo turn it on; a
 # release build leaves it off, so the hook does not exist there.

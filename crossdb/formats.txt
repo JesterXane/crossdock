@@ -33,3 +33,7 @@ bench-result 1 crossdb-bench-format CrossDB-Bench-Result-Format#run-file-bench-r
 bench-accepts 1 crossdb-bench-format CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1 testing/crossdb-bench-format/golden/bench-accepts/v1 testing/crossdb-bench-format/src/lib.rs bench-accepts
 lock-holder 1 crossdb-io CrossDB-Lock-Holder-Format crates/crossdb-io/golden/lock-holder/v1 crates/crossdb-io/src/holder.rs pending:JAM-1012
 crossql-corpus 1 crossdb-crossql-corpus CrossDB-CrossQL-Corpus-Format testing/crossdb-crossql-corpus/golden/crossql-corpus/v1 testing/crossdb-crossql-corpus/src/corpus.rs,testing/crossdb-crossql-corpus/src/value.rs pending:JAM-1003
+row-record 1 crossdb-types CrossDB-Storage-Format#row-record1 crates/crossdb-types/golden/row-record/v1 crates/crossdb-types/src/record.rs,crates/crossdb-types/src/ty.rs,crates/crossdb-types/src/document.rs,crates/crossdb-types/src/hierarchy.rs,crates/crossdb-types/src/ordint.rs pending:JAM-1013
+row-key 1 crossdb-types CrossDB-Storage-Format#row-key1 crates/crossdb-types/golden/row-key/v1 crates/crossdb-types/src/key.rs,crates/crossdb-types/src/ordint.rs pending:JAM-1013
+quarantine-log 1 crossdb-diag-store CrossDB-Quarantine-Log-Format crates/crossdb-diag-store/golden/quarantine-log/v1 crates/crossdb-diag-store/src/quarantine.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008
+otlp-file 1 crossdb-diag-store CrossDB-OTLP-File-Format crates/crossdb-diag-store/golden/otlp-file/v1 crates/crossdb-diag-store/src/otlp_file.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008

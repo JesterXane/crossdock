@@ -10,6 +10,7 @@
 //!   [`LOCK_FILE`] and refuses with [`OpenError::InUse`], naming the holder from its [`HolderRecord`] ([`holder`]).
 #![forbid(unsafe_code)]
 
+pub mod diag;
 pub mod holder;
 pub mod selftest;
 mod storage;
