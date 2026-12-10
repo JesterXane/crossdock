@@ -172,13 +172,90 @@ pub(crate) fn to_text(f: Format, bits: U256) -> String {
     }
 }
 
+/// A non-zero value in lowercase hexadecimal, no leading zeros.
+fn hex_digits(v: U256) -> String {
+    let mut s = String::new();
+    for limb in v.0.iter().rev() {
+        if s.is_empty() {
+            if *limb != 0 {
+                s = format!("{limb:x}");
+            }
+        } else {
+            s.push_str(&format!("{limb:016x}"));
+        }
+    }
+    if s.is_empty() { "0".to_string() } else { s }
+}
+
+/// The exact text of a NaN: `NaN` for the default NaN (positive, quiet, payload 0), `[-]NaN(0x<payload>)` for
+/// any other quiet NaN (so `-NaN(0x0)`) and `[-]sNaN(0x<payload>)` for a signaling NaN. The payload is the trailing significand without the quiet bit
+/// (IEEE 754-2019, 6.2.1: the quiet bit is the first bit of the trailing significand field), in lowercase
+/// hexadecimal with no leading zeros.
+fn nan_text(f: Format, neg: bool, bits: U256) -> String {
+    let quiet_bit = U256::ONE << (f.fbits - 1);
+    let payload = bits & quiet_bit.wrapping_sub(U256::ONE);
+    let sign = if neg { "-" } else { "" };
+    let quiet = !(bits & quiet_bit).is_zero();
+    if quiet && !neg && payload.is_zero() {
+        "NaN".to_string()
+    } else if quiet {
+        format!("{sign}NaN(0x{})", hex_digits(payload))
+    } else {
+        format!("{sign}sNaN(0x{})", hex_digits(payload))
+    }
+}
+
+/// Parses the exact NaN text written by [`nan_text`] (`s` without its sign), exactly: the payload is lowercase
+/// hexadecimal with no leading zeros (`0x0` for zero) that fits below the quiet bit. `NaN` alone is the default
+/// NaN and `-NaN` its negation; `NaN(0x0)` (written `NaN`) and `sNaN(0x0)` (an infinity's bits) are rejected.
+fn parse_nan(f: Format, neg: bool, s: &str) -> Option<Result<U256, &'static str>> {
+    let (quiet, rest) = if let Some(r) = s.strip_prefix("sNaN") {
+        (false, r)
+    } else {
+        (true, s.strip_prefix("NaN")?)
+    };
+    let quiet_bit = U256::ONE << (f.fbits - 1);
+    let base = soft::inf(f, neg) | if quiet { quiet_bit } else { U256::ZERO };
+    if rest.is_empty() {
+        return Some(if quiet {
+            Ok(base)
+        } else {
+            Err("a signaling NaN needs a payload: sNaN(0x...)")
+        });
+    }
+    let Some(hex) = rest.strip_prefix("(0x").and_then(|r| r.strip_suffix(')')) else {
+        return Some(Err("a NaN payload is written (0x<lowercase hex digits>)"));
+    };
+    let ok = !hex.is_empty()
+        && (hex == "0" || !hex.starts_with('0'))
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !ok {
+        return Some(Err(
+            "a NaN payload is lowercase hexadecimal with no leading zeros",
+        ));
+    }
+    let payload = Big::from_hex_digits(hex.as_bytes());
+    if payload.is_zero() && (!quiet || !neg) {
+        return Some(Err(
+            "NaN(0x0) is written NaN, and sNaN needs a non-zero payload",
+        ));
+    }
+    if payload.bit_len() >= u64::from(f.fbits) {
+        return Some(Err("the NaN payload does not fit the format"));
+    }
+    Some(Ok(base | payload.to_u256().expect("fits")))
+}
+
 /// The exact hexadecimal-significand text, normalized: `[-]0x1.hhhp±x` (trailing zero hex digits dropped,
-/// `0x1p±x` when none is left), `0x0p+0` and `-0x0p+0` for the zeros, and `NaN`, `Infinity`, `-Infinity`.
+/// `0x1p±x` when none is left), `0x0p+0` and `-0x0p+0` for the zeros, `Infinity`, `-Infinity`, and the exact NaN
+/// forms of [`nan_text`].
 pub(crate) fn to_hex(f: Format, bits: U256) -> String {
     let (neg, class) = soft::unpack(f, bits);
     let sign = if neg { "-" } else { "" };
     match class {
-        Class::Nan => "NaN".to_string(),
+        Class::Nan => nan_text(f, neg, bits),
         Class::Inf => format!("{sign}Infinity"),
         Class::Zero => format!("{sign}0x0p+0"),
         Class::Finite(m, e) => {
@@ -230,15 +307,23 @@ fn parse_exponent(s: &str) -> Result<i64, &'static str> {
     Ok(if neg { -v } else { v })
 }
 
-/// Parses the text, rounding with `mode`. Accepts `NaN`, `Infinity`, `-Infinity`; a decimal
-/// `[+-]digits[.digits][(e|E)[+-]digits]`; and a hexadecimal significand `[+-]0x hexdigits[.hexdigits]
-/// (p|P)[+-]digits` (IEEE 754-2019, 5.12.3). Nothing else: no whitespace, no other spellings.
+/// Parses the text, rounding with `mode`. Accepts `Infinity`, `-Infinity`; the NaN forms of [`nan_text`] (`NaN`,
+/// `-NaN`, `[-]NaN(0x…)`, `[-]sNaN(0x…)`); a decimal in any spelling of CrossQL's numeric literals
+/// (`EXACT_NUMBER` and `APPROXIMATE_NUMBER`, wiki CrossDB-CrossQL-Reference, "Grammar: Lexical structure":
+/// `DIGITS ('.' DIGITS?)? | '.' DIGITS`, then optionally `[Ee] [+-]? DIGITS`) after an optional `+` or `-`; and a
+/// hexadecimal significand `[+-]0x hexdigits[.hexdigits] (p|P)[+-]digits` (IEEE 754-2019, 5.12.3). Nothing else: no
+/// whitespace, no other spellings.
 pub(crate) fn parse(f: Format, text: &str, mode: RoundingMode) -> Result<U256, &'static str> {
     match text {
-        "NaN" => return Ok(soft::default_nan(f)),
         "Infinity" => return Ok(soft::inf(f, false)),
         "-Infinity" => return Ok(soft::inf(f, true)),
         _ => {}
+    }
+    if let Some(r) = parse_nan(f, false, text) {
+        return r;
+    }
+    if let Some(r) = text.strip_prefix('-').and_then(|t| parse_nan(f, true, t)) {
+        return r;
     }
     let (neg, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -249,19 +334,15 @@ pub(crate) fn parse(f: Format, text: &str, mode: RoundingMode) -> Result<U256, &
         return parse_hex(f, neg, hex, mode);
     }
     let (int, rest) = take_digits(body, |b| b.is_ascii_digit());
-    if int.is_empty() {
-        return Err("a number starts with a digit (or is NaN, Infinity or -Infinity)");
-    }
     let (frac, rest) = match rest.strip_prefix('.') {
-        Some(r) => {
-            let (fr, rest) = take_digits(r, |b| b.is_ascii_digit());
-            if fr.is_empty() {
-                return Err("no digits after the decimal point");
-            }
-            (fr, rest)
-        }
+        Some(r) => take_digits(r, |b| b.is_ascii_digit()),
         None => ("", rest),
     };
+    if int.is_empty() && frac.is_empty() {
+        return Err(
+            "a number needs a digit before or after the point (or is NaN, Infinity or -Infinity)",
+        );
+    }
     let exp = match rest.as_bytes().first() {
         None => 0,
         Some(b'e' | b'E') => parse_exponent(&rest[1..])?,

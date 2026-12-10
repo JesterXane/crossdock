@@ -101,13 +101,20 @@ pub trait Ieee: Copy + Sized {
     }
 
     /// The exact hexadecimal-significand text (IEEE 754-2019, 5.12.3), normalized: `0x1.8p+1` for 3,
-    /// `-0x1p-1074` for the negative smallest binary64 subnormal, `0x0p+0` and `-0x0p+0` for the zeros; `NaN`,
-    /// `Infinity` and `-Infinity` otherwise.
+    /// `-0x1p-1074` for the negative smallest binary64 subnormal, `0x0p+0` and `-0x0p+0` for the zeros,
+    /// `Infinity` and `-Infinity`. Every NaN has an exact form, its payload being the trailing significand without
+    /// the quiet bit, in lowercase hexadecimal with no leading zeros (`0x0` for zero): `NaN` for the default NaN
+    /// (positive, quiet, payload 0), `[-]NaN(0x123)` for any other quiet NaN (`-NaN(0x0)` included), and
+    /// `[-]sNaN(0x7ffffffffffff)` for a signaling NaN. `-NaN` is also read, as `-NaN(0x0)`. So every
+    /// bit pattern has a text that [`Ieee::parse`] reads back to the same bits.
     fn to_hex_text(self) -> String {
         float_text::to_hex(format::<Self>(), self.to_bits256())
     }
 
-    /// Parses decimal (correctly rounded), `NaN`, `Infinity`, `-Infinity` or hexadecimal (`0x1.8p+1`, exact or
+    /// Parses decimal in every spelling of a CrossQL numeric literal with an optional `+` or `-` (`1`, `+1.5`,
+    /// `007`, `.5`, `5.`, `1.e5`, `2E-3`; correctly rounded), `Infinity`, `-Infinity`, the exact NaN forms of
+    /// [`Ieee::to_hex_text`] (`NaN`, `-NaN(0x0)`, `NaN(0x123)`, `-sNaN(0x7ffffffffffff)`, …, and `-NaN`; no `+`
+    /// before a NaN or an infinity) or hexadecimal (`0x1.8p+1`, exact or
     /// correctly rounded), rounding to nearest, ties to even.
     fn parse(text: &str) -> Result<Self, ValueError> {
         Self::parse_rounded(text, RoundingMode::ToEven)

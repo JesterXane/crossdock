@@ -1,6 +1,7 @@
 //! `DECIMAL`: parsing and the canonical text, numeric equality, the rounding modes (with .NET `MidpointRounding`
 //! meanings, https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding), exact arithmetic that fails
 //! rather than round, and the normalized form used by the key encoding.
+#![forbid(unsafe_code)]
 
 use RoundingMode::{AwayFromZero, ToEven, ToNegativeInfinity, ToPositiveInfinity, ToZero};
 use crossdb_types::ValueError;

@@ -1,6 +1,7 @@
 //! Time zone lookups (DB 23, JAM-750) against the pinned tzdata 2026f. Every expected value comes from the pinned
 //! data files' Rule and Zone lines in `crossdb/data/tz/2026f/`, quoted next to each test. Weekdays of far-future
 //! dates were computed independently with Python's `datetime` module.
+#![forbid(unsafe_code)]
 
 use crossdb_types::ValueError;
 use crossdb_types::time::tz::{self, LocalTimePolicy, Zone};

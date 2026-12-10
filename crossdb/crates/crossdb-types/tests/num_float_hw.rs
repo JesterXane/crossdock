@@ -10,6 +10,7 @@
 //! The directed rounding modes have no hardware reference in Rust, so they are checked against exact results
 //! computed in a wider hardware format (binary32 operations whose exact result fits binary64), or by the defining
 //! property of the mode (the result brackets the exact value, checked with exact binary64 products).
+#![forbid(unsafe_code)]
 
 use RoundingMode::{AwayFromZero, ToEven, ToNegativeInfinity, ToPositiveInfinity, ToZero};
 use crossdb_types::num::{Ieee, RoundingMode};
@@ -775,8 +776,49 @@ fn parse_binary32_halfway_cases_exactly() {
 #[test]
 fn parse_rejects_and_accepts() {
     for bad in [
-        "", " 1", "1 ", "1e", "1e+", ".5", "5.", "1..2", "0x", "0x1", "0x1.p0", "0xp1", "inf",
-        "nan", "+NaN", "infinity", "1_000", "1,5", "--1", "+-1", "e5", "0x1.8q1", "١",
+        "",
+        " 1",
+        "1 ",
+        "1e",
+        "1e+",
+        ".",
+        "-.",
+        ".e5",
+        "+",
+        "1..2",
+        "0x",
+        "0x1",
+        "0x1.p0",
+        "0xp1",
+        "inf",
+        "nan",
+        "+NaN",
+        "+Infinity",
+        "+-Infinity",
+        "infinity",
+        "1_000",
+        "1,5",
+        "--1",
+        "++1",
+        "+-1",
+        "-+1",
+        "e5",
+        "0x1.8q1",
+        "١",
+        "NaN()",
+        "NaN(0x)",
+        "NaN(0x0)",
+        "NaN(0x01)",
+        "NaN(0xA)",
+        "NaN(2a)",
+        "sNaN",
+        "sNaN(0x0)",
+        "-sNaN",
+        "+NaN(0x1)",
+        "NaN(0x8000000000000)",
+        "NaN (0x1)",
+        "+-0x1p0",
+        "++0x1p0",
     ] {
         assert!(
             <f64 as Ieee>::parse(bad).is_err(),
@@ -786,6 +828,15 @@ fn parse_rejects_and_accepts() {
     for (good, v) in [
         ("1", 1.0),
         ("+1.5", 1.5),
+        (".5", 0.5),
+        ("+.5", 0.5),
+        ("-.5", -0.5),
+        ("5.", 5.0),
+        ("5.e3", 5000.0),
+        (".5E-1", 0.05),
+        ("00.250", 0.25),
+        ("0x1.8p+1", 3.0),
+        ("+0x1p0", 1.0),
         ("-0", -0.0),
         ("007", 7.0),
         ("1E3", 1000.0),

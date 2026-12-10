@@ -8,6 +8,7 @@
 //! rounded first; rounding to nearest twice is innocuous when the first precision is at least 2 × 53 + 2 = 108
 //! (S. A. Figueroa, "When is double rounding innocuous?", ACM SIGNUM Newsletter 30(3), 1995), true for p = 113 and
 //! p = 237.
+#![forbid(unsafe_code)]
 
 use RoundingMode::{AwayFromZero, ToEven, ToNegativeInfinity, ToPositiveInfinity, ToZero};
 use crossdb_types::num::{Decimal, F128, F256, I256, Ieee, RoundingMode, U256};

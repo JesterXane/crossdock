@@ -433,6 +433,33 @@ impl Value {
     }
 }
 
+/// The text of a value as an element of a composite: `NULL`, a bare number or boolean, a quoted scalar
+/// (`'2026-12-09'`) or a composite. Unlike [`Value::to_text`], it never contains a line break outside quotes and can
+/// be read back with [`parse_element`] whatever the type.
+pub fn element_text(v: Option<&Value>) -> String {
+    let mut out = String::new();
+    match v {
+        Some(v) => v.write_element(&mut out),
+        None => out.push_str("NULL"),
+    }
+    out
+}
+
+/// Parses [`element_text`]: `NULL` or a value of type `ty`.
+pub fn parse_element(ty: &Type, text: &str) -> Result<Option<Value>, ValueError> {
+    let mut c = Cursor { s: text, at: 0 };
+    let v = if c.eat_null() {
+        None
+    } else {
+        Some(c.value(ty, 0)?)
+    };
+    c.ws();
+    if c.at != text.len() {
+        return Err(c.err(ty, "unexpected text after the value"));
+    }
+    Ok(v)
+}
+
 /// Kinds whose text is quoted inside a composite (everything but booleans, numbers and composites).
 fn is_quoted_kind(v: &Value) -> bool {
     !matches!(

@@ -1,5 +1,6 @@
 //! `INT256` and `UINT256` against Rust's `i128`/`u128` where the values fit, plus the boundaries, the byte orders
 //! and the canonical text.
+#![forbid(unsafe_code)]
 
 use crossdb_types::ValueError;
 use crossdb_types::num::{I256, U256};

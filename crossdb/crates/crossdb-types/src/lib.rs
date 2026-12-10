@@ -21,6 +21,7 @@ pub mod time;
 pub mod ty;
 pub mod uuid;
 pub mod value;
+pub mod vectors;
 
 pub use error::{DecodeError, ValueError};
 /// The time zone database, at the path the wiki names (`crossdb_types::tz`).

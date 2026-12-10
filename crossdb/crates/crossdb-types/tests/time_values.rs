@@ -1,6 +1,7 @@
 //! Dates, times, timestamps and intervals (DB 23, JAM-750): ranges, the calendar, canonical text, parsing and the
 //! by-instant equality of the time zone types. The spec is the wiki page CrossDB-Storage-Format, "Values and types
 //! (DB 23)".
+#![forbid(unsafe_code)]
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 

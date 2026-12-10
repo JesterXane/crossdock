@@ -7,6 +7,7 @@
 //! every rounding direction. For div and sqrt, binary64 rounds first; rounding to nearest twice is innocuous when
 //! the first precision is at least 2p + 2 (S. A. Figueroa, "When is double rounding innocuous?", ACM SIGNUM
 //! Newsletter 30(3), 1995): 53 ≥ 2 × 11 + 2. The directed modes of div and sqrt are checked by their definition.
+#![forbid(unsafe_code)]
 
 use RoundingMode::{AwayFromZero, ToEven, ToNegativeInfinity, ToPositiveInfinity, ToZero};
 use crossdb_types::num::{F16, F128, F256, Ieee, RoundingMode};
