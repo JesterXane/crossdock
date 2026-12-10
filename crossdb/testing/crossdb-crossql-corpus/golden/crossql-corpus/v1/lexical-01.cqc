@@ -1,0 +1,177 @@
+crossql-corpus 1
+# Tokens: identifiers, keywords, literals, comments and parameters.
+
+case lexical-keywords-ignore-case
+spec CrossDB-CrossQL-Reference#reserved-words
+given orders-basic
+expect valid
+select ID from Orders where STATUS = 'late'
+====
+
+case lexical-unquoted-names-ignore-case
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+given orders-basic
+expect valid
+SELECT Id FROM ORDERS
+|> SELECT id
+====
+
+case lexical-quoted-names-are-exact
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+given orders-basic
+expect error 42703 CQ-NAME-0002 1:8-1:12
+SELECT "ID" FROM orders
+====
+
+case lexical-reserved-word-as-name
+spec CrossDB-CrossQL-Reference#reserved-words
+expect error 42601 CQ-SYN-0004 1:8-1:14
+SELECT select FROM (VALUES (1)) AS t (x)
+====
+
+case lexical-quoted-reserved-word
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+SELECT "select" FROM (VALUES (1)) AS t ("select")
+====
+
+case lexical-non-reserved-words-as-names
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+SELECT level, type, first, last, current, next, column, unique, no
+FROM (VALUES (1, 2, 3, 4, 5, 6, 7, 8, 9)) AS t (level, type, first, last, current, next, column, unique, no)
+====
+
+case lexical-unicode-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect valid
+SELECT 1 AS größe, 2 AS 数量
+====
+
+case lexical-unicode-delimited-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect valid
+SELECT 1 AS U&"d\0061t\+000061" UESCAPE '\'
+====
+
+case lexical-backslash-is-ordinary
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect valid
+SELECT CAST('C:\temp' AS TEXT) AS p
+----
+order exact
+column p TEXT
+row 'C:\temp'
+====
+
+case lexical-doubled-quote
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT CAST('O''Brien' AS TEXT) AS n
+----
+order exact
+column n TEXT
+row 'O''Brien'
+====
+
+case lexical-strings-joined-across-lines
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT CAST('ab'
+  'cd' AS TEXT) AS s
+----
+order exact
+column s TEXT
+row 'abcd'
+====
+
+case lexical-strings-on-one-line
+spec CrossDB-CrossQL-Reference#binder-rules
+expect error 42601 CQ-SYN-0005 1:13-1:22
+SELECT CAST('ab' 'cd' AS TEXT) AS s
+====
+
+case lexical-national-unicode-binary-strings
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT N'abc' AS a, U&'\00e9t\00e9' AS b, X'00FF' AS c
+====
+
+case lexical-numbers
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT 12 AS a, 12.5 AS b, .5 AS c, 1.5E3 AS d, 2e-2 AS e
+====
+
+case lexical-typed-literals
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT DATE '2026-12-09' AS d, TIMESTAMP '2026-12-09 10:30:00' AS ts, INTERVAL '3' DAY AS i
+====
+
+case lexical-comments
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect valid
+SELECT -- a line comment
+  /* a block /* nested */ comment */ 1 AS x
+====
+
+case lexical-unterminated-string
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-LEX-0001 1:8-1:12
+SELECT 'abc
+====
+
+case lexical-unterminated-delimited-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect error 42601 CQ-LEX-0002 1:8-1:12
+SELECT "abc
+====
+
+case lexical-no-token-starts-here
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect error 42601 CQ-LEX-0003 1:10-1:11
+SELECT 1 # 2
+====
+
+case lexical-parameters-named
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param $status 'late'
+expect valid
+SELECT id FROM orders WHERE status = $status
+====
+
+case lexical-parameters-numbered
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param $1 'late'
+param $2 10240
+expect valid
+SELECT id FROM orders WHERE status = $1 AND id > $2
+====
+
+case lexical-parameters-positional
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param ?1 'late'
+expect valid
+SELECT id FROM orders WHERE status = ?
+====
+
+case lexical-parameters-mixed
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+expect error 42601 CQ-PARAM-0001 1:40-1:41
+SELECT id FROM orders WHERE id = $1 OR ? = status
+====
+
+case lexical-less-than-minus
+spec CrossDB-CrossQL-Reference#graph-arrows
+expect valid
+SELECT a<-1 AS b FROM (VALUES (0)) AS t (a)
+----
+order exact
+column b BOOLEAN
+row FALSE
+====

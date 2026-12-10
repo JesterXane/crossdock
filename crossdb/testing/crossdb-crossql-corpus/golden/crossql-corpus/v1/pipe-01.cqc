@@ -1,0 +1,376 @@
+crossql-corpus 1
+# Pipe syntax: every GoogleSQL step CrossQL 1 adopts, and pipe-against-SQL equivalence pairs.
+
+case pipe-where-select-sql
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+SELECT id FROM orders WHERE status = 'late'
+====
+
+case pipe-where-select
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+equiv pipe-where-select-sql
+expect valid
+FROM orders
+|> WHERE status = 'late'
+|> SELECT id
+----
+order any
+column id BIGINT
+row 10231
+row 10244
+====
+
+case pipe-aggregate-sql
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+SELECT customer_id, COUNT(*) AS late_orders
+FROM customer_orders
+WHERE status = 'late'
+GROUP BY customer_id
+ORDER BY customer_id
+====
+
+case pipe-aggregate-group-and-order
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+equiv pipe-aggregate-sql
+expect valid
+FROM customer_orders
+|> WHERE status = 'late'
+|> AGGREGATE COUNT(*) AS late_orders GROUP AND ORDER BY customer_id
+====
+
+case pipe-aggregate-shorthand-order
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> AGGREGATE SUM(total) AS spent DESC GROUP BY customer_id ASC NULLS LAST
+====
+
+case pipe-aggregate-whole-table
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> AGGREGATE COUNT(*) AS n, MAX(total) AS top
+====
+
+case pipe-extend-set-drop-rename
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> EXTEND total * 2 AS doubled, ROW_NUMBER() OVER (ORDER BY id) AS rn
+|> SET doubled = doubled + 1
+|> DROP status
+|> RENAME doubled AS twice, rn rank_no
+====
+
+case pipe-as-alias
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> AGGREGATE SUM(total) AS spent GROUP BY customer_id
+|> AS t
+|> SELECT t.customer_id, t.spent
+====
+
+case pipe-distinct
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> SELECT status
+|> DISTINCT
+|> ORDER BY status
+----
+order exact
+column status TEXT
+row 'late'
+row 'open'
+====
+
+case pipe-joins
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given supply-tables
+expect valid
+FROM customers AS c
+|> JOIN ships_to AS s ON s.customer_id = c.id
+|> LEFT OUTER JOIN warehouses AS w ON w.id = s.warehouse_id
+|> CROSS JOIN (VALUES (1)) AS v (k)
+|> INNER JOIN (VALUES ('C-88')) AS x (cid) ON x.cid = c.id
+|> SELECT c.name, w.city, v.k
+====
+
+case pipe-set-operations
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> SELECT id
+|> UNION ALL (SELECT 1), (SELECT 2)
+|> EXCEPT DISTINCT (SELECT 2)
+|> INTERSECT ALL BY NAME (SELECT id FROM orders)
+|> LEFT OUTER UNION ALL BY NAME (SELECT 3 AS id, 'x' AS tag)
+====
+
+case pipe-recursive-union
+spec CrossDB-CrossQL-Reference#pipe-syntax
+expect valid
+SELECT 1 AS n
+|> RECURSIVE UNION ALL (
+  |> WHERE n < 5
+  |> SELECT n + 1 AS n
+) AS r
+====
+
+case pipe-recursive-union-query
+spec CrossDB-CrossQL-Reference#pipe-syntax
+expect valid
+SELECT 1 AS n
+|> RECURSIVE UNION DISTINCT BY NAME (SELECT n + 1 AS n FROM r WHERE n < 5) AS r
+====
+
+case pipe-order-limit
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> ORDER BY id DESC
+|> LIMIT 2 OFFSET 1
+|> SELECT id
+----
+order exact
+column id BIGINT
+row 10244
+row 10231
+====
+
+case pipe-tablesample-with
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> TABLESAMPLE SYSTEM (10 PERCENT)
+|> WITH late AS (SELECT id FROM orders WHERE status = 'late')
+|> WHERE id IN (SELECT id FROM late)
+====
+
+case pipe-pivot-unpivot
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> SELECT customer_id, status, total
+|> PIVOT (SUM(total) AS spent FOR status IN ('late' AS late, 'open' AS open)) AS p
+|> UNPIVOT INCLUDE NULLS (amount FOR state IN (late AS 'late', open AS 'open')) AS u
+====
+
+case pipe-where-replaces-having
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> AGGREGATE SUM(total) AS spent GROUP BY customer_id
+|> WHERE spent > 100
+====
+
+case pipe-after-any-query
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+SELECT id, status FROM orders WHERE id > 10000 ORDER BY id
+|> WHERE status = 'late'
+|> SELECT id
+====
+
+case pipe-assert-passes
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> ASSERT id > 0, 'ids are positive'
+|> SELECT id
+====
+
+case pipe-assert-fails
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error P0004 CQ-PIPE-0004 2:4-2:47
+FROM orders
+|> ASSERT status = 'late', 'found', status, id
+====
+
+case pipe-describe
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> DESCRIBE
+====
+
+case pipe-if-parameter
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+param $only_late TRUE
+expect valid
+FROM orders
+|> IF $only_late THEN (|> WHERE status = 'late')
+   ELSEIF NOT FALSE THEN ()
+   ELSE (|> LIMIT 0)
+|> SELECT id
+====
+
+case pipe-if-condition-not-constant
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0006 2:7-2:17
+FROM orders
+|> IF id > 10240 THEN (|> LIMIT 1)
+====
+
+case pipe-tee
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> TEE (|> AGGREGATE COUNT(*) AS n), (|> WHERE status = 'open')
+|> SELECT id
+====
+
+case pipe-tee-alone
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> TEE
+|> WHERE status = 'late'
+====
+
+case pipe-fork
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> FORK (|> WHERE status = 'late'), (|> AGGREGATE COUNT(*) AS n), ()
+====
+
+case pipe-finish
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> FINISH
+====
+
+case pipe-terminal-not-last
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0005 2:4-2:10
+FROM orders
+|> FINISH
+|> SELECT id
+====
+
+case pipe-terminal-in-subquery
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0005 1:50-1:69
+SELECT * FROM orders WHERE id IN (FROM orders |> FORK (|> SELECT id))
+====
+
+case pipe-create-table
+spec CrossDB-CrossQL-Reference#the-pipe-create-table
+given orders-basic
+expect valid
+FROM orders
+|> WHERE status = 'late'
+|> CREATE TABLE late_orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL)
+====
+
+case pipe-create-temporary-table
+spec CrossDB-CrossQL-Reference#the-pipe-create-table
+given orders-basic
+expect valid
+FROM orders
+|> SELECT id
+|> CREATE OR REPLACE TEMPORARY TABLE ids (PRIMARY KEY (id)) ON COMMIT DELETE ROWS
+====
+
+case pipe-create-table-unknown-column
+spec CrossDB-CrossQL-Reference#the-pipe-create-table
+given orders-basic
+expect error 42P16 CQ-DDL-0005 2:23-2:41
+FROM orders
+|> CREATE TABLE copy (total DECIMAL(9,2))
+====
+
+case pipe-insert-sql
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+INSERT INTO orders (id, status) SELECT id + 1000, 'open' FROM orders WHERE status = 'late'
+----
+affected 2
+====
+
+case pipe-insert
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+equiv pipe-insert-sql
+expect valid
+FROM orders
+|> WHERE status = 'late'
+|> SELECT id + 1000 AS id, 'open' AS status
+|> INSERT INTO orders (id, status)
+----
+affected 2
+====
+
+case pipe-only-immediate-input
+spec CrossDB-CrossQL-Reference#name-resolution
+given orders-basic
+expect error 42703 CQ-PIPE-0002 3:10-3:16
+FROM orders
+|> SELECT id
+|> WHERE status = 'late'
+====
+
+case pipe-aggregate-ungrouped
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42803 CQ-PIPE-0001 2:14-2:20
+FROM orders
+|> AGGREGATE status GROUP BY id
+====
+
+case pipe-set-operation-arity
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0003 3:4-3:27
+FROM orders
+|> SELECT id
+|> UNION ALL (SELECT 1, 2)
+====
+
+case pipe-call-dropped
+spec CrossDB-CrossQL-Reference#dropped-pipe-operators
+given orders-basic
+expect error 42601 CQ-SYN-0001 2:4-2:8
+FROM orders
+|> CALL f()
+====
+
+case pipe-window-dropped
+spec CrossDB-CrossQL-Reference#dropped-pipe-operators
+given orders-basic
+expect error 42601 CQ-SYN-0001 2:4-2:10
+FROM orders
+|> WINDOW ROW_NUMBER() OVER () AS rn
+====

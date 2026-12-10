@@ -1,0 +1,55 @@
+crossql-corpus 1
+# DIALECT headers and session defaults.
+
+case dialect-header-crossql-1
+spec CrossDB-CrossQL-Reference#dialects
+given orders-basic
+expect valid
+DIALECT CROSSQL 1 SELECT id FROM orders
+====
+
+case dialect-header-gql
+spec CrossDB-CrossQL-Reference#dialects
+expect valid
+DIALECT GQL RETURN 'tab:\t' AS s
+====
+
+case dialect-gql-statement-applies-to-one-statement
+spec CrossDB-CrossQL-Reference#dialects
+expect valid
+DIALECT GQL RETURN @'raw\t' AS s;
+SELECT CAST('C:\temp' AS TEXT) AS p
+====
+
+case dialect-session-default
+spec CrossDB-CrossQL-Reference#dialects
+expect valid
+SET SESSION DIALECT GQL;
+RETURN 1_000 AS n;
+SET SESSION DIALECT CROSSQL 1;
+SELECT 1 AS n
+====
+
+case dialect-case-gql-from-the-corpus
+spec CrossDB-CrossQL-Reference#dialects
+dialect gql
+expect valid
+RETURN 0x1F AS a, 1.5e3f AS b, 1_000 AS `odd name` // a GQL line comment
+====
+
+case dialect-gql-backslash-escape
+spec CrossDB-CrossQL-Reference#lexical-structure
+dialect gql
+expect valid
+RETURN CAST('C:\temp' AS TEXT) AS p
+----
+order exact
+column p TEXT
+row U&'C:\0009emp'
+====
+
+case dialect-unknown-version
+spec CrossDB-CrossQL-Reference#dialects
+expect error 0A000 CQ-DIAL-0001 1:1-1:18
+DIALECT CROSSQL 2 SELECT 1 AS x
+====
