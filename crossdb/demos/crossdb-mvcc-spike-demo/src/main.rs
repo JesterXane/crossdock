@@ -1,5 +1,5 @@
 //! `crossdb-mvcc-spike-demo [--no-live] [--seconds N] [--run <bench-result file> --log <bench log> [--tsv <path>]]`:
-//! the JAM-954 visual demo. Part 1 (live, needs `CROSSDB_PCORES` with at least 3 CPUs) runs unless `--no-live`;
+//! the JAM-954 visual demo. Part 1 (live, needs at least 3 P-cores) runs unless `--no-live`;
 //! part 2 runs when `--run` and `--log` are given. See the library documentation.
 #![forbid(unsafe_code)]
 
@@ -78,7 +78,7 @@ fn live_runs(seconds: u64) -> Result<(), String> {
     let threads = live::WRITERS + 1;
     if cores.len() < threads {
         return Err(format!(
-            "part 1 needs {threads} P-cores in CROSSDB_PCORES, it lists {}",
+            "part 1 needs {threads} P-cores, this machine has {}",
             cores.len()
         ));
     }

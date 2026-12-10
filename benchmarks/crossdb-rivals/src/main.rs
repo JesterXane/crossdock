@@ -1,5 +1,6 @@
 //! The DB 4 (JAM-731) head-to-head: CrossDB's primitives against the rivals the user approved (CLAUDE.md rule 17),
-//! in one process, on the same inputs, interleaved round by round with `crossdb_bench::prims::run`.
+//! in one process, on the same inputs, on DB 9's runner (`crossdb_bench::harness::runner`, JAM-736): warm-up to
+//! steady state, rounds in a seeded shuffled order, and the clock's own cost subtracted (ported in JAM-999).
 //!
 //! Before any case is timed, the rival's output is compared with CrossDB's on the same input, and the run stops on
 //! the first difference: a rival that computes something else is not measured.
@@ -16,7 +17,8 @@ use std::hint::black_box;
 use std::io::Write;
 use std::time::Duration;
 
-use crossdb_bench::prims::{Case, Config, Sample, run};
+use crossdb_bench::harness::{clock, runner};
+use crossdb_bench::prims::Case;
 use crossdb_prims::arena::Arena;
 use crossdb_prims::bitpack::fastlanes;
 use crossdb_prims::bitset::Bitset;
@@ -28,6 +30,65 @@ use crossdb_prims::{crc32c, varint, xxhash};
 
 /// CrossDB's label in the `tier` column; every other label is a rival.
 const OURS: &str = "crossdb";
+
+/// One case's result: its identity from the `Case`, and the runner's median and minimum per operation.
+struct Sample {
+    group: &'static str,
+    name: String,
+    tier: &'static str,
+    size: &'static str,
+    elements: usize,
+    bytes: usize,
+    median_ns: f64,
+    min_ns: f64,
+    steady: bool,
+    warmup: Duration,
+}
+
+impl Sample {
+    /// `bench: key=value ...`, one line per result: DB 4's line, plus whether the warm-up reached steady state.
+    fn line(&self) -> String {
+        format!(
+            "bench: group={} name=\"{}\" tier={} size={} elements={} bytes={} median_ns={:.1} min_ns={:.1} \
+             elements_per_s={:.3e} gb_per_s={:.3} steady={} warmup_ms={}",
+            self.group,
+            self.name,
+            self.tier,
+            self.size,
+            self.elements,
+            self.bytes,
+            self.median_ns,
+            self.min_ns,
+            self.elements as f64 / self.median_ns * 1e9,
+            self.bytes as f64 / self.median_ns,
+            self.steady,
+            self.warmup.as_millis()
+        )
+    }
+}
+
+/// Runs one group's cases as one suite on DB 9's runner, and returns one `Sample` per case, in order.
+fn run(name: &'static str, cases: Vec<Case>, clk: clock::Clock, report: &clock::ClockReport, cfg: &runner::Config) -> Vec<Sample> {
+    let ids: Vec<_> = cases.iter().map(|c| (c.group, c.name.clone(), c.tier, c.size, c.elements, c.bytes)).collect();
+    let suite = runner::Suite { name, benchmarks: cases.into_iter().map(Case::into_benchmark).collect() };
+    let result = runner::run(vec![suite], clk, report.clone(), cfg);
+    assert_eq!(result.results.len(), ids.len(), "one result per case, in order");
+    ids.into_iter()
+        .zip(result.results)
+        .map(|((group, name, tier, size, elements, bytes), m)| Sample {
+            group,
+            name,
+            tier,
+            size,
+            elements,
+            bytes,
+            median_ns: m.median_ns,
+            min_ns: m.samples.iter().copied().fold(f64::INFINITY, f64::min),
+            steady: m.steady,
+            warmup: m.warmup,
+        })
+        .collect()
+}
 
 fn random_bytes(seed: u64, n: usize) -> Vec<u8> {
     let mut r = SplitMix64::new(seed);
@@ -547,11 +608,24 @@ fn main() {
         }
     }
     crossdb_sys::thread::pin_current_thread(cpu).expect("pin to the CPU");
-    let cfg = if quick { Config { sample: Duration::from_millis(1), rounds: 5 } } else { Config::default() };
+    // DB 4's protocol (rounds per case, round length) on DB 9's runner; warm-up, shuffle seed and the rest are DB 9's
+    // defaults.
+    let cfg = runner::Config {
+        round: Duration::from_millis(if quick { 1 } else { 4 }),
+        rounds: if quick { 5 } else { 11 },
+        ..runner::Config::default()
+    };
+    let (clk, clock_report) = clock::choose(Duration::from_millis(50));
     println!("{}", crossdb_prims::simd::dispatch_report().event().kv_line());
     // SAFETY: Highway returns a static, NUL-terminated name.
     let hwy = unsafe { CStr::from_ptr(ffi::rv_hwy_target()) }.to_string_lossy().into_owned();
-    println!("highway target: {hwy}; pinned to cpu {cpu}; {} rounds of ~{:?} per case", cfg.rounds, cfg.sample);
+    println!(
+        "highway target: {hwy}; pinned to cpu {cpu}; {} rounds of ~{:?} per case; runner=db9 shuffle_seed={} {}",
+        cfg.rounds,
+        cfg.round,
+        cfg.seed,
+        clock_report.chosen_measure().kv()
+    );
 
     let groups: [(&str, fn(&mut Vec<Case>, bool)); 6] = [
         ("hash", |c, _| hashes(c)),
@@ -569,7 +643,7 @@ fn main() {
         let mut cases = Vec::new();
         build(&mut cases, quick);
         eprintln!("running {name} ({} cases, outputs checked)", cases.len());
-        for s in run(cases, cfg) {
+        for s in run(name, cases, clk, &clock_report, &cfg) {
             println!("{}", s.line());
             all.push(s);
         }

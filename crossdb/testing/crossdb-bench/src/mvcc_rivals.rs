@@ -38,22 +38,9 @@ use crate::mvcc::{Design, Driven, OpError};
 
 /// Every logical CPU of the P-cores, both SMT siblings of each (Q9).
 ///
-/// Stand-in until crossdb-sys reports the P-cores' sibling CPUs: the comma-separated logical CPU indices in
-/// `CROSSDB_PCORE_CPUS`.
+/// From crossdb-sys's `performance_core_cpus` (JAM-1000, PR #31), which replaced the `CROSSDB_PCORE_CPUS` stand-in.
 pub fn pcore_cpus() -> io::Result<Vec<usize>> {
-    let v = std::env::var("CROSSDB_PCORE_CPUS").map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "set CROSSDB_PCORE_CPUS to every logical CPU of the P-cores, comma-separated",
-        )
-    })?;
-    v.split(',')
-        .map(|s| {
-            s.trim()
-                .parse::<usize>()
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-        })
-        .collect()
+    crossdb_sys::machine::performance_core_cpus()
 }
 
 /// Whether `design` can run here: always for the spike's designs; for a rival, when its product is configured.
@@ -774,7 +761,7 @@ mod tests {
     }
 
     /// Runs one short YCSB A cell against every rival that is configured (see the module documentation), with
-    /// `CROSSDB_PCORES` (two CPUs) and `CROSSDB_PCORE_CPUS` set. A plumbing check, not a measurement.
+    /// at least two P-cores. A plumbing check, not a measurement.
     #[test]
     #[ignore = "needs the rival products and the P-core variables; runs real threads for about a second each"]
     fn a_short_cell_on_every_configured_rival() {

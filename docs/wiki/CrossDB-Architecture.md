@@ -17,10 +17,10 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 6 test crates. |
+| `crossdb/testing/` | The 10 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10) and `crossdb-unicode-demo` (DB 24a). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
 
 ## Layers
 
@@ -43,9 +43,9 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-mvcc-spike` and `crossdb-rival-clients` (built, spike JAM-954) | DB 5, DB 6, DB 8, DB 12, DB 9 |
+| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-mvcc-spike` and `crossdb-rival-clients` (built, spike JAM-954) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-mvcc-spike-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 24a, spike JAM-954) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-mvcc-spike-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 167, spike JAM-954) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -56,7 +56,7 @@ The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on
 
 These are the built-in layers of `crossdb/`. Since ARCH 1 (JAM-668) another workspace can run the same gates with its own settings, in its root `Cargo.toml` (`crossdb/tools/crossdb-policy/src/workspace.rs`):
 
-- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
+- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. An empty list (`layers = []`) leaves only those three, as `orm/` starts (JAM-958). With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
 - `path-workspaces = ["../crossdb"]`: a path dependency may go into a member of a listed workspace, and the std-only gate checks that workspace too. Layering applies within a workspace only.
 - `fuzz-targets`: the folder of the workspace's fuzz targets.
 
@@ -135,6 +135,23 @@ It never stops at the first failure, so the report lists every problem. An SMB s
 
 The test-only [probe journal](CrossDB-Probe-Journal-Format) proves this end to end: after an injected flush failure, in both modes, recovery keeps every acknowledged record and no torn one.
 
+### The data-directory lock (DB 17a)
+
+Only one open `Storage` at a time holds a data directory, so two processes can never write the same files (`crossdb/crates/crossdb-io/src/storage.rs`). Once the self-test lets the directory open, `Storage::open` takes an exclusive lock on one byte, at offset 2^62, of `crossdb.lock` in the directory's root (`crossdb_sys::lock`):
+
+| OS | Lock | Released |
+| -- | -- | -- |
+| Linux | an open file description lock, `fcntl(F_OFD_SETLK)` with `F_WRLCK` ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html), Linux 3.15 and later). It belongs to the open file, so a second open conflicts even in the same process, and closing another descriptor of the file does not release it | when the last descriptor of that open file closes, including at process exit or kill |
+| Windows | `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK \| LOCKFILE_FAIL_IMMEDIATELY` ([LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)). Windows byte-range locks are mandatory, so the locked byte lies past any data and other processes can still read the record. The file is shared for reading and writing but not deleting | by `UnlockFileEx` when the `Storage` is dropped; at exit or kill by the OS, which Microsoft says happens after a delay that depends on system resources |
+
+Locking past the end of a file is allowed on both systems, so the file never grows. The lock is held until the last clone of the `Storage` (and every file opened from it) is dropped.
+
+The holder then writes a [holder record](CrossDB-Lock-Holder-Format) into the file: its PID, host name, mode, CrossDB version and start time. A second open, from any process (or from the same process), is refused with `OpenError::InUse { holder }`, whose message names the holder: `in use by PID 4120 on db1 (embedded, crossdb 0.1.0, since 2026-12-09T14:02:11Z)`. `holder` is `None` when the record is missing or does not decode. **Only the OS lock decides**: a record left by a killed holder never blocks the next open, which replaces it.
+
+The self-test runs before the lock (approved by the user on 2026-12-09), so network, volatile or FUSE storage is refused for its real reason, not for a lock the storage cannot provide. The self-test's probe file has a unique name, so two processes opening at once cannot collide before the lock decides. CrossDB never deletes `crossdb.lock`.
+
+Tested on Linux and Windows across real processes (`crates/crossdb-io/tests/lock.rs`): a second process is refused and told the holder's PID, host, mode and version; the directory opens at once after the holder is killed or exits; a stale or unreadable record never decides. DB 27 maps `InUse` to the C ABI's "in use" status.
+
 ### Events (rule 8)
 
 The platform reports through typed events (`crossdb_sys::events::Event`) sent to an `EventSink`, not through log strings. The names were approved by the user on 2026-12-07; DB 11 (JAM-738) adds the exporter.
@@ -144,6 +161,7 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `storage.detected` | the self-test learned the file system (`fs`, `fs_name`, `remote`, `volatile`, `remote_signals`) |
 | `storage.alignment` | the alignment was determined (`memory_align`, `offset_align`, sector sizes, `source`: `statx`, `storage-info` or `trial`, `half_rejected`) |
 | `selftest.passed` | the self-test passed (`pages`, `page_size`, `micros`) |
+| `storage.in_use` | `Storage::open` refused a directory another open file holds (DB 17a): `pid`, `host`, `mode`, `version` and `since` from the holder record, or `holder=unreadable` |
 | `selftest.failed` | it failed (`problems`, `detail`, `action`: `refused` or `warned`) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
 | `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
@@ -244,7 +262,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 14 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 15 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -294,18 +312,36 @@ Rule 18 spike for DB 28 (JAM-755): how `crossdb-mvcc` stores row versions and re
 | -- | -- | -- | -- |
 | Pinned data | `crossdb/data/unicode/18.0.0/`, `crossdb/data/cldr/49/` | The UCD, UCA and CLDR files the code is generated from and tested against, each with its SHA-256 in `crossdb/data/README.md` | the checksums |
 | Table generator | `crossdb/tools/crossdb-ucdgen` | Parses the pinned files and writes `crates/crossdb-unicode/src/generated/`: property range tables, case tables, the shipped CLDR tailorings, and the CLDR locale data that collation names are resolved with (valid regions, region aliases, likely regions, parent locales, `-u-` types and value aliases). `generate` writes the files; `check` regenerates them in memory and fails if a committed file differs. It stops on anything it does not understand: a UCD that is not final, an unknown casing context, a tailoring rule it cannot parse | parser unit tests; every shipped tailoring parsed |
-| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim: the layout is decided by spike JAM-942 | unit tests |
+| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim. Spike JAM-942 chose the combined record; DB 24 replaces this layout with it | unit tests |
 | Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
 | Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
-| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations) | unit tests per rule and rejection |
+| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations) | unit tests per rule and rejection |
 | Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
+| Table design prototypes (spike JAM-942) | `crossdb/testing/crossdb-unicode-tables` | The candidate layouts for code-point property lookups (CodePointTrie fast and small, a tuned multi-stage table, a block cache, a UTF-8-driven table, one 12-byte record per code point, SIMD gather batches), behind one interface, and the seeded CLDR-exemplar corpus they are timed on. Test-only. The [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md) chose the combined record (adopted by the user on 2026-12-09); DB 24 builds the shipped tables on it | every design against the property tables for all 1,114,112 code points (`tests/differential.rs`) |
 
 Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+
+## CrossQL 1: the specification (DB 167)
+
+CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. No parser or executor exists yet: DB 35, DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Grammar | `crossdb/crates/crossdb-crossql/grammar/crossql-1.ebnf` | The single source of CrossQL 1's syntax, in W3C EBNF with a few documented extensions | `check-grammar` |
+| Error catalogue | `crossdb/crates/crossdb-crossql/grammar/errors-1.txt` | Every CrossQL error code with its SQLSTATE, stage and model | its reader's tests; `check-corpus` |
+| Grammar checker | `crossdb/testing/crossdb-crossql-corpus` (`check-grammar`) | Checks the grammar is LL(1) apart from its listed exceptions (strong LL(K) for those), that every rule is defined and reachable, and that no reserved word could be a name; then runs every corpus query through a grammar-driven lexer and recognizer | unit tests on small grammars |
+| Corpus checker | same crate (`check-corpus`) | Reads and writes the [corpus format](CrossDB-CrossQL-Corpus-Format), and checks file names, ids, references, the spec anchors on the reference page and the error codes | unit tests; round trip on every file |
+| Page renderer | same crate (`render-grammar`) | Writes the grammar, its exceptions, the reserved words and the error catalogue into the reference page; `--check` fails when the page differs | unit tests |
+| Demo | `crossdb/demos/crossdb-crossql-demo` | The three gates passing, then three breakages made in memory and caught: an LL(1) conflict, a reject case with a wrong error code, the page out of sync | its own tests (release, `--ignored`) |
+
+The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
 
 ## CI
 
 ```
-ci.yml
+ci.yml  (every PR into main and every push to main, once per push; the three jobs below start together)
+  .NET: secret scan -> restore, build, test, coverage
+  ARCH  (uses arch.yml): gates, build, clippy, fmt, tests, fitness functions on Linux and Windows
   CrossDB  (uses crossdb.yml, a reusable workflow)
     CrossDB (ubuntu-latest)     ┐  each: fetch crossdb/data LFS files (cached) -> install pinned toolchain
     CrossDB (ubuntu-24.04-arm)  │        -> policy gates (rustc only) -> format gate -> build --locked
@@ -313,23 +349,21 @@ ci.yml
     CrossDB (windows-latest)    ┘           fault injection) -> fmt --check -> network storage (NFS or SMB
                                             loopback) -> tests + run summary -> SIMD differential tests
                                             (10^8 inputs) -> primitives demo -> demo against the share
-                                            -> install fio -> runtime demo
                                             -> deterministic traces of the golden workloads (uploaded)
     CrossDB traces agree across OSes  (needs the three legs): every leg's traces equal the golden files
-  Build and test  (needs: CrossDB; the single required check)
-    secret scan -> .NET restore, build, test, coverage -> "CrossDB result": fails unless CrossDB succeeded
-crossdb-nightly.yml  (03:17 UTC daily, on demand, and on pushes that change this file)
+  Build and test  (needs: .NET, CrossDB, ARCH; the single required check)
+    ".NET result", "CrossDB result", "ARCH result": fails unless each succeeded
+crossdb-nightly.yml  (03:17 UTC daily and on demand; never on a push, JAM-1001)
   Miri on the crates that use unsafe (crossdb-prims, crossdb-sys), then again with SSE4.2 enabled
   report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB nightly")
-crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the harness, the demo or TermRecord
-                    runs the demo job alone)
+crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
   plan:  the runners: Linux x86_64, Linux aarch64, Windows, and the self-hosted runner when
          the variable CROSSDB_BENCH_SELF_HOSTED is 'true'
   bench (one per runner): install the MVCC spike's rivals (DuckDB; PostgreSQL; SQL Server on Windows only)
          -> read bench-results -> crossdb-bench run --fio -> run summary -> upload the run file
-         -> timing tests -> fail on a regression or a failed gate
+         -> timing tests -> runtime demo (random reads against fio) -> fail on a regression or a failed gate
   store: Linear decisions -> accept records -> commit and push bench-results -> open or update tickets
-  demo (not on the schedule): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
+  demo (manual runs only): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
   report-failure: a scheduled run that failed other than at a Verdict step -> its Linear ticket
                   ("DB nightly failed: CrossDB benchmarks")
 ```
@@ -337,12 +371,12 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the h
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
 - **Gates before cargo.** CI compiles `crossdb-policy` with `rustc` alone and runs it before any cargo command. A cargo-built checker would come too late: cargo resolves, and would try to download, an external crate before building anything.
 - **Warnings are errors:** `RUSTFLAGS=-D warnings`, `cargo clippy -- -D warnings`, and `cargo fmt --all --check`.
-- **One required check.** "Build and test" `needs:` the CrossDB job, so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and its last step fails it if CrossDB's result is not `success`.
+- **One required check.** "Build and test" `needs:` the .NET, CrossDB and ARCH jobs, which run in parallel (JAM-1001), so branch protection did not change. GitHub reports a job that is skipped (for example because a job it needs failed) as "Success", and that does not block a merge even for a required check ([GitHub docs](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution)). So "Build and test" runs `if: ${{ !cancelled() }}`, and fails if any of the three results is not `success`.
 - **Test results and durations (rule 8).** `crossdb-testreport` runs `cargo test --workspace --locked`, streams the output, and writes a table per test binary (passed, failed, ignored, time) and the failed test names to the run summary. The full log is uploaded as the `crossdb-test-log-<os>` artifact. Stable Rust's test runner prints text only: its JSON output and `--report-time` need `-Z unstable-options` ([libtest](https://doc.rust-lang.org/rustc/tests/index.html)), so the tool reads the text.
 - **Three legs.** x86_64 Linux (`ubuntu-latest`), aarch64 Linux (`ubuntu-24.04-arm`, added by DB 2) and x86_64 Windows (`windows-latest`): the targets `crossdb-sys` supports, each running every test natively.
 - **Network storage on the runner.** Linux legs install `nfs-kernel-server` (a CrossDB test-only tool, CLAUDE.md rule 12), export a folder to `127.0.0.1` and mount it back over NFS; the Windows leg shares a folder with `New-SmbShare` and uses `\\localhost\crossdb`. `CROSSDB_REQUIRE_NETWORK_TESTS=1` makes `network_storage_is_refused` fail rather than skip if the share is missing. The leg then runs `crossdb-durability-demo` against it, so the refusal is in the log.
 - **Miri (rule 15).** [Miri](https://github.com/rust-lang/miri) is the Rust project's undefined-behaviour detector. It runs nightly on a nightly toolchain pinned by date (`nightly-2026-12-06`), on the crates `crossdb-policy unsafe-crates` lists: `crossdb-prims` and `crossdb-sys` since DB 2, and `crossdb-prims-demo` since DB 4 (it retires raw pointers as a lock-free structure does). It runs twice: once as is, and once with `RUSTFLAGS="-C target-feature=+sse4.2"`, because Miri reports a CPU feature as present only when the code is compiled with it, and the hardware CRC32C path is only taken when SSE4.2 is present. Miri cannot call foreign functions, so tests that call the OS are compiled out (`#![cfg(not(miri))]`) or ignored (`#[cfg_attr(miri, ignore)]`) under it; the pure code (`AlignedBuf`, file-system classification, events, fault rules, CRC32C) is what it checks.
-- **fio (DB 3).** Each leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. The runtime demo uses it. The random-read gate itself moved to the nightly benchmarks in DB 9, run with the harness's statistics; a failure opens a ticket instead of blocking a pull request.
+- **fio (DB 3).** Each nightly benchmark leg installs fio: the Ubuntu package on Linux (its version is logged), and on Windows the official fio 3.43 MSI from the axboe/fio GitHub release, checked against its SHA-256 before it is installed. The random-read gate moved to the nightly benchmarks in DB 9, run with the harness's statistics; a failure opens a ticket instead of blocking a pull request. The runtime demo, with its random reads against fio, followed it in JAM-1001: the per-PR check runs no benchmark.
 - **Nightly benchmarks (DB 9).** `crossdb-bench.yml`, above. Only its `store` job may write to the repository, and only to the `bench-results` branch; the `LINEAR_API_KEY` secret is used there alone. If Linear fails, the results are still pushed and the job fails at its last step. Each leg then runs crossdb-bench's ignored tests alone (`--ignored --test-threads=1`): the harness's timing targets, the macro warm-up test, and the direct-I/O tests of the random-read driver, DB 3's random read and the paired gate. They need a quiet machine, so the per-PR tests skip them.
 - **The MVCC spike's rival products (JAM-954).** Each bench leg installs them before the run, pinned: DuckDB 2.0.1's shared library from its GitHub release (checked against the release's published SHA-256), PostgreSQL 19.0 (PGDG packages per Ubuntu release on Linux, EDB's binary zip checked by SHA-256 on Windows) started on a Unix-domain socket with trust login, and SQL Server 2025 Enterprise Developer on the Windows leg only (SQL Server 2025 on Linux supports Ubuntu 22.04/24.04 and RHEL 9/10 on x86-64; `ubuntu-latest` is 26.04, and there is no Arm build), so the Linux legs refuse both SQL Server cells. The SQL Server media comes from Microsoft's SSEI bootstrapper (pinned by SHA-256), is kept in the Actions cache keyed by the media's SHA-256s, and is checked against them before setup; the `sa` password is generated per run and masked. A failed install fails the night. The leg's timeout is 240 minutes.
 - **Cross-OS traces (DB 3).** Each leg runs `crossdb-runtime-demo traces --out` and uploads the traces it made as the `crossdb-traces-<os>` artifact. The job "CrossDB traces agree across OSes" downloads all three and compares every file with the committed golden file, byte for byte.
@@ -353,4 +387,4 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; a push that changes it, the h
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.
+Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI (DB 27), and the .NET provider (DB 54). The ORM epic (JAM-956) replaces EF Core, so the EF Core provider (DB 55) was canceled. How DB 27's C ABI moves requests and completions between a caller and an engine core was measured by spike JAM-951. DB 27 builds the proven design (planned): a completion queue drained through poll and wait exports, like libpq (rule 22, MVP first). Shared-memory submission and completion rings with adaptive spin-then-park won the spike's local run, whose numbers are not verified; they are a post-MVP candidate, re-measured on GitHub and decided in the final-phase ticket JAM-997 (rule 20). The spike's test-only code is `testing/crossdb-ffi-spike` and `benchmarks/Crossdock.CrossDb.Transport.Spike` ([report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md)). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.

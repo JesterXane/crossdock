@@ -1,0 +1,275 @@
+# The C ABI transport spike (JAM-951), measured on GitHub-hosted runners (JAM-996).
+#
+# Benchmarks never run on the dev machine: several agent sessions build there at once, so its timings are not
+# trustworthy. This workflow runs the spike's harness, benchmarks/Crossdock.CrossDb.Transport.Spike, instead.
+#
+# 1. The plan job builds the matrix: three runners (Linux x86_64, Linux aarch64, Windows x86_64; Windows is the
+#    decision leg) x the shapes asked for. Each job measures one shape: every design for that shape, interleaved, on
+#    one VM, because rule 18's decision compares designs within a shape. Shapes are never compared across jobs.
+# 2. Each measure job builds the harness (its MSBuild target builds crossdb-ffi-spike with cargo), runs the .NET
+#    exactly-once checks, then `run` for its shape, and uploads summary.md, runs.csv and meta.txt (the runner's CPU,
+#    counter rate, stamp cost and hardware limit).
+# 3. The merge job downloads every job's files and writes one report per runner with `merge`, recorded with
+#    TermRecord, and adds the reports to the run summary.
+# 4. The demo job records the harness's short `demo` (a live line per measurement, the table and a verdict) with
+#    TermRecord on windows-latest.
+#
+# Manual runs only (workflow_dispatch). It is not a required check, and it stores nothing outside its artifacts.
+# Start it against a branch with: gh workflow run crossdb-transport-spike.yml --ref <branch>
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: CrossDB transport spike
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Interleaved runs per design (the 99% intervals are bootstrapped across them)
+        default: "30"
+      ops:
+        description: Entries per run
+        default: "1000000"
+      warmup:
+        description: Warm-up entries per run
+        default: "50000"
+      seed:
+        description: Seed for the workload and the run order
+        default: "951"
+      shapes:
+        description: Shapes, in-flight x statements per entry, comma-separated
+        default: "1x1,64x1,1x8,1x64,64x8,64x64"
+      designs:
+        description: Design keys, comma-separated (empty for all)
+        default: ""
+      runners:
+        description: Runners, comma-separated (linux-x86_64, linux-aarch64, windows-x86_64)
+        default: "linux-x86_64,linux-aarch64,windows-x86_64"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crossdb-transport-spike-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  RUSTUP_VERSION: 1.29.3
+  # rustup-init's published SHA-256 per host, as in crossdb.yml.
+  RUSTUP_SHA256_X86_64_LINUX: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+  RUSTUP_SHA256_AARCH64_LINUX: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+  RUSTUP_SHA256_X86_64_WINDOWS: 38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  BENCH: benchmarks/Crossdock.CrossDb.Transport.Spike
+
+jobs:
+  plan:
+    name: Plan the jobs
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      # The inputs reach the script through the environment, never pasted into it.
+      - name: Matrix
+        id: plan
+        env:
+          SHAPES: ${{ inputs.shapes }}
+          RUNNERS: ${{ inputs.runners }}
+        run: |
+          set -euo pipefail
+          jobs=""
+          IFS=',' read -ra runners <<< "$RUNNERS"
+          IFS=',' read -ra shapes <<< "$SHAPES"
+          for r in "${runners[@]}"; do
+            case "$r" in
+              linux-x86_64) image=ubuntu-latest ;;
+              linux-aarch64) image=ubuntu-24.04-arm ;;
+              windows-x86_64) image=windows-latest ;;
+              *) echo "unknown runner '$r'"; exit 1 ;;
+            esac
+            for s in "${shapes[@]}"; do
+              [[ "$s" =~ ^[0-9]+x[0-9]+$ ]] || { echo "bad shape '$s'"; exit 1; }
+              jobs="$jobs${jobs:+,}{\"label\":\"$r\",\"image\":\"$image\",\"shape\":\"$s\"}"
+            done
+          done
+          echo "jobs=[$jobs]" >> "$GITHUB_OUTPUT"
+          echo "Planned: [$jobs]" >> "$GITHUB_STEP_SUMMARY"
+
+  measure:
+    name: Measure (${{ matrix.label }}, ${{ matrix.shape }})
+    needs: plan
+    runs-on: ${{ matrix.image }}
+    # GitHub-hosted jobs may run for at most 6 hours.
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Paths
+        run: echo "OUT=$RUNNER_TEMP/spike" >> "$GITHUB_ENV"
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # rustup-init at a pinned version, checked against its published SHA-256 for this runner's host.
+      - name: Install the pinned Rust toolchain
+        working-directory: crossdb
+        run: |
+          case "$RUNNER_OS-$(uname -m)" in
+            Linux-x86_64) target=x86_64-unknown-linux-gnu; init=rustup-init; sha=$RUSTUP_SHA256_X86_64_LINUX ;;
+            Linux-aarch64) target=aarch64-unknown-linux-gnu; init=rustup-init; sha=$RUSTUP_SHA256_AARCH64_LINUX ;;
+            Windows-*) target=x86_64-pc-windows-msvc; init=rustup-init.exe; sha=$RUSTUP_SHA256_X86_64_WINDOWS ;;
+            *) echo "no pinned rustup-init for $RUNNER_OS $(uname -m)"; exit 1 ;;
+          esac
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/$init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${target}/${init}"
+          echo "${sha}  $RUNNER_TEMP/$init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/$init"
+          "$RUNNER_TEMP/$init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          if command -v cygpath > /dev/null; then cygpath -w "$HOME/.cargo/bin"; else echo "$HOME/.cargo/bin"; fi >> "$GITHUB_PATH"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The harness's MSBuild target builds crossdb-ffi-spike (release, --locked) and copies the library beside it.
+      - name: Build
+        run: dotnet build "$BENCH" -c Release
+
+      - name: Machine
+        run: dotnet run --project "$BENCH" -c Release --no-build -- info
+
+      - name: Exactly-once checks
+        run: dotnet run --project "$BENCH" -c Release --no-build -- check
+
+      - name: Measure
+        env:
+          RUNS: ${{ inputs.runs }}
+          OPS: ${{ inputs.ops }}
+          WARMUP: ${{ inputs.warmup }}
+          SEED: ${{ inputs.seed }}
+          DESIGNS: ${{ inputs.designs }}
+          SHAPE: ${{ matrix.shape }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ -n "$DESIGNS" ]; then extra=(--designs "$DESIGNS"); fi
+          dotnet run --project "$BENCH" -c Release --no-build -- run \
+            --runs "$RUNS" --ops "$OPS" --warmup "$WARMUP" --seed "$SEED" --scenarios "$SHAPE" \
+            --label "$LABEL" --out "$OUT" "${extra[@]}"
+          cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-${{ matrix.label }}-${{ matrix.shape }}
+          path: ${{ runner.temp }}/spike
+          if-no-files-found: error
+
+  merge:
+    name: Merge the reports
+    needs: measure
+    if: always() && needs.measure.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Paths
+        run: |
+          echo "IN=$RUNNER_TEMP/jobs" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/reports" >> "$GITHUB_ENV"
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Download the jobs' results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: spike-*
+          path: ${{ runner.temp }}/jobs
+
+      # `merge` reads only CSV and text, so the native library is not built here (CrossDbSpikeSkipNative).
+      - name: Build
+        run: |
+          dotnet build "$BENCH" -c Release -p:CrossDbSpikeSkipNative=true
+          dotnet build tools/Crossdock.TermRecord -c Release
+
+      - name: Merge, recorded
+        env:
+          SEED: ${{ inputs.seed }}
+        run: |
+          mkdir -p "$OUT"
+          dotnet run --project tools/Crossdock.TermRecord -c Release --no-build -- record --out "$OUT/results" \
+            --title "CrossDB JAM-951: the C ABI transport spike, GitHub results" --cols 160 --rows 60 \
+            --command "dotnet $BENCH/bin/Release/net10.0/Crossdock.CrossDb.Transport.Spike.dll merge --in $IN --out $OUT --seed $SEED"
+          for f in "$OUT"/*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
+
+      # always(): a failed merge still uploads its recording and any reports, which hold the error.
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-reports
+          path: ${{ runner.temp }}/reports
+          if-no-files-found: error
+
+  demo:
+    name: Record the demo
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Paths
+        run: echo "OUT=$RUNNER_TEMP/demo" >> "$GITHUB_ENV"
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        working-directory: crossdb
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-pc-windows-msvc/rustup-init.exe"
+          echo "${RUSTUP_SHA256_X86_64_WINDOWS}  $RUNNER_TEMP/rustup-init.exe" | sha256sum --check --strict
+          "$RUNNER_TEMP/rustup-init.exe" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          cygpath -w "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: |
+          dotnet build "$BENCH" -c Release
+          dotnet build tools/Crossdock.TermRecord -c Release
+
+      - name: Record the demo
+        run: |
+          mkdir -p "$OUT"
+          dotnet run --project tools/Crossdock.TermRecord -c Release --no-build -- record --out "$OUT/demo" \
+            --title "CrossDB JAM-951: the C ABI transport spike" --cols 160 --rows 60 \
+            --command "dotnet $BENCH/bin/Release/net10.0/Crossdock.CrossDb.Transport.Spike.dll demo"
+
+      - name: Upload the recording
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-demo
+          path: ${{ runner.temp }}/demo
+          if-no-files-found: error

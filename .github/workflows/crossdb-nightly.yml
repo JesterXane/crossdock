@@ -3,8 +3,8 @@
 # `unsafe`, as listed by `crossdb-policy unsafe-crates`; when there are none, the run says so and passes. Tests that
 # call the OS are marked `#[cfg(not(miri))]` or `#[cfg_attr(miri, ignore)]`: Miri cannot call foreign functions.
 #
-# Runs every night and on demand. A push runs it only when it changes this file, to validate the workflow on its
-# branch; the policy tool's own gates run in CI on every push. A failed scheduled run is filed in Linear as
+# Runs every night and on demand, never on a push (JAM-1001: nightly runs don't start in the day). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`).
+# The policy tool's own gates run in CI on every push. A failed scheduled run is filed in Linear as
 # "DB nightly failed: CrossDB nightly", to be looked at the next day (Crossdock.PostMerge nightly-failure; DB 9,
 # JAM-736). Not a required check.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
@@ -15,10 +15,6 @@ on:
   schedule:
     - cron: "17 3 * * *" # 03:17 UTC every day
   workflow_dispatch:
-  push:
-    branches: ["**"]
-    paths:
-      - .github/workflows/crossdb-nightly.yml
 
 permissions:
   contents: read

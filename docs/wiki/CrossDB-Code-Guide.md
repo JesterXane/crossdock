@@ -20,10 +20,11 @@ crossdb/
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
                           the rest are empty shells
-  testing/crossdb-*       10 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       11 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
                           harness, DB 9; the MVCC spike's suites, JAM-954), crossdb-bench-format
                           (the result files, DB 9), crossdb-golden (the golden-file harness, DB 10),
+                          crossdb-unicode-tables (the table design prototypes, spike JAM-942),
                           crossdb-mvcc-spike (the version-store prototypes, JAM-954) and
                           crossdb-rival-clients (our clients for PostgreSQL, SQL Server and DuckDB,
                           JAM-954) are built, the rest are empty shells
@@ -40,10 +41,11 @@ crossdb/
   demos/crossdb-format-demo  the DB 10 visual demo (built)
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
+  demos/crossdb-lock-demo  the DB 17a visual demo (built)
   demos/crossdb-mvcc-spike-demo  the JAM-954 spike's visual demo (built)
 ```
 
-Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
+Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
 
 The engine crates not yet built are empty: each `src/lib.rs` is a doc comment and `#![forbid(unsafe_code)]`. The two interface binaries, `crossdb-server` and `crossdb-cli`, also have a `src/main.rs` with an empty `main`.
 
@@ -64,16 +66,16 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | `tools/crossdb-policy/src/safety.rs:227` | `find_unsafe`: classifies each `unsafe` keyword |
 | `tools/crossdb-policy/tests/gates.rs` | 25 tests: the real workspace passes, and each broken rule fails with its message |
 | `.github/workflows/crossdb.yml` | the CI legs |
-| `.github/workflows/ci.yml` | how "Build and test" needs CrossDB and fails if CrossDB did not succeed |
+| `.github/workflows/ci.yml` | how "Build and test" needs the .NET, CrossDB and ARCH jobs and fails unless each succeeded |
 
 #### Flow 1: CI on a pull request
 
-1. `ci.yml` starts two jobs. `crossdb` calls the reusable workflow `crossdb.yml`. `build-and-test` waits for it (`needs: crossdb`) and runs unless the run is cancelled.
+1. `ci.yml` starts three jobs at once: `dotnet`, `crossdb` (the reusable workflow `crossdb.yml`) and `arch` (`arch.yml`). Since JAM-1001 it runs on pull requests and on pushes to `main`, once per push. `build-and-test` waits for all three (`needs: [dotnet, crossdb, arch]`) and runs unless the run is cancelled.
 2. Each CrossDB leg (Linux and Windows) installs the pinned toolchain: download `rustup-init` 1.29.3, `sha256sum --check`, install the channel read from `rust-toolchain.toml`.
 3. **Policy gates** step: `rustc` compiles `tools/crossdb-policy/src/lib.rs` into an rlib, then `src/main.rs` against it, and runs `crossdb-policy check --github crossdb/`. Exit code 1 on any finding stops the leg before cargo runs.
 4. `cargo build --workspace --all-targets --locked`, then clippy and `cargo fmt --check`.
 5. **Test** step: `target/debug/crossdb-testreport run ... -- cargo test --workspace --locked` streams the output, appends the summary to `$GITHUB_STEP_SUMMARY`, writes the log, and returns cargo's exit code.
-6. Back in `build-and-test`: the secret scan and the .NET build and tests run; the last step, **CrossDB result**, fails the required check unless `needs.crossdb.result == 'success'`.
+6. Meanwhile the `dotnet` job runs the secret scan and the .NET build and tests. Then `build-and-test` runs three short steps, **.NET result**, **CrossDB result** and **ARCH result**; each fails the required check unless its job's result is `success`.
 
 #### Flow 2: one `crossdb-policy check`
 
@@ -736,7 +738,7 @@ Do not. A format ID (`crc32c/1`, `fastlanes-pack/1`, …) never changes; a chang
 
 #### D. Compare with a rival
 
-Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12).
+Add a case in `benchmarks/crossdb-rivals/src/main.rs` that first asserts the rival's output equals CrossDB's, then times both; run `bash benchmarks/crossdb-rivals/run.sh --only <group>` in Linux. A new rival needs the user's approval (rule 12). Since JAM-999 the harness times each group as one suite on DB 9's runner (`harness::runner::run`): `run` in `benchmarks/crossdb-rivals/src/main.rs` turns the group's cases into benchmarks with `Case::into_benchmark`, keeps each case's group, tier and size in a list beside the suite, and pairs them with the results in order; `Sample::line` prints DB 4's `bench:` line plus `steady=` and `warmup_ms=`. The rounds stay DB 4's (11 of about 4 ms; 5 of 1 ms with `--quick`), set in `main`'s `runner::Config`.
 
 ### 5. Explain it
 
@@ -871,6 +873,15 @@ Run files live on `bench-results`, a branch with no shared history with `main`, 
 #### A class from hardware only
 
 The class is the OS, architecture, physical and logical cores, memory, and a hash of the CPU and disk models. Kernel build, rustc and microcode are recorded but not in the class, so a routine OS update doesn't start a new baseline. The logical core count comes from `crossdb_sys::machine::logical_cores`, not `std::thread::available_parallelism`, because the harness pins its thread first and the standard library then counts one CPU on Linux (decision 50).
+
+#### Performance cores (JAM-1000)
+
+`crossdb_sys::machine::performance_cores` (`crossdb/crates/crossdb-sys/src/machine.rs:67`) returns one logical CPU per physical core of the fastest core type, the lowest-numbered of each core, in the form `crossdb_sys::thread::pin_current_thread` takes. Benchmarks that need each thread on its own fast core (the MVCC spike, JAM-954) pin to these. Each OS lists its CPUs with a rank (`imp::cpus`), and one shared function keeps the highest rank and one CPU per core (`fastest_one_per_core`, `machine.rs:120`). `performance_core_cpus` (`machine.rs:83`) returns every logical CPU of those cores instead, both SMT siblings of each two-thread performance core, sorted (`fastest_all`, `machine.rs:112`; requested by Lane 4 for the JAM-954 spike, decision 5):
+
+- **Windows:** the rank is the core's `EfficiencyClass` from `GetLogicalProcessorInformationEx(RelationProcessorCore)`; a higher class is a faster core ([PROCESSOR_RELATIONSHIP](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship)). Only cores in the calling thread's processor group (`GetThreadGroupAffinity`) are returned, because `pin_current_thread` names a CPU within that group (decision 1). The record parser (`parse_core_records`, `machine.rs:174`) is shared with `physical_cores` and `logical_cores`.
+- **Linux:** on hybrid Intel, membership of `/sys/bus/event_source/devices/cpu_core/cpus`, the performance cores' PMU ([intel-hybrid.txt](https://github.com/torvalds/linux/blob/master/tools/perf/Documentation/intel-hybrid.txt)); else `cpu_capacity` when every CPU has one (Arm big.LITTLE and similar, [sysfs-devices-system-cpu](https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-devices-system-cpu)); else one rank for all (decision 2). Cores are (`physical_package_id`, `core_id`) pairs.
+
+On the development laptop (Core Ultra 9 185H) Windows returns `[0, 10, 12, 14, 16, 18]`: its six two-thread cores have class 1, and its ten single-thread cores class 0. WSL2 shows no hybrid information, so it returns one CPU per virtual core.
 
 ### 3. Stack concepts
 
@@ -1161,6 +1172,46 @@ Add to the above:
 3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
    *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
 
+## DB 17a: the data-directory lock
+
+DB 17a (JAM-953) makes a data directory belong to one open `Storage` at a time. A second open, from another process or the same one, is refused with an error that names the holder. This is an MVP ticket under rule 22, so this chapter is short. The fuzz target, the rule 19 review and the cost measurement are machinery (JAM-1012).
+
+### 1. Code map and flow
+
+Start at `Storage::open` (`crates/crossdb-io/src/storage.rs`). After the self-test passes (or `Warn` lets it through), it calls `take_lock` (`storage.rs:292`):
+
+1. `open_lock_file` (`storage.rs:332`) opens `<dir>/crossdb.lock` (`LOCK_FILE`, `storage.rs:25`) for reading and writing, creating it if needed. On Windows the share mode allows other readers and writers but not deletion.
+2. `crossdb_sys::lock::try_lock` (`crates/crossdb-sys/src/lock.rs:42`) tries once to lock byte `LOCK_BYTE` (2^62, `lock.rs:22`):
+   - Linux: `ofd_lock_byte` (`crates/crossdb-sys/src/linux.rs:377`), `fcntl(F_OFD_SETLK)` with a `struct flock`;
+   - Windows: `lock_byte` (`crates/crossdb-sys/src/windows.rs:551`), `LockFileEx`. `FileLock`'s `Drop` (`lock.rs:57`) calls `unlock_byte` before the handle closes.
+3. **Locked:** the holder writes its `HolderRecord` (`crates/crossdb-io/src/holder.rs`, `encode` at line 101) with `write_record` (`storage.rs:347`). The `FileLock` is kept in `Storage`'s shared `Inner`, so the lock lives until the last clone, and every `DurableFile` made from it, is dropped.
+4. **Held:** `read_record` (`storage.rs:355`) reads at most 569 bytes and decodes them (`decode`, `holder.rs:126`). `take_lock` emits `storage.in_use` and returns `OpenError::InUse { holder }` (`storage.rs:325`), where `holder` is `None` if the record does not decode.
+
+The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `civil_from_days` (`holder.rs:294`).
+
+### 2. Designs and why
+
+- **The OS lock decides; the record only names.** A lock dies with its holder, even on `kill -9`; a file does not. So a stale record never blocks an open, and a record that doesn't decode only loses the holder's name. Rejected: a PID file checked for a live process, because PIDs are reused and a check-then-create sequence races.
+- **OFD locks on Linux, not `F_SETLK` or `flock`.** `F_SETLK` locks belong to the process, and closing *any* descriptor of the file drops them ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html)), so an unrelated `open`/`close` of `crossdb.lock` elsewhere in the process would silently unlock the directory. OFD locks belong to the open file, which is also what makes a second `Storage::open` in the same process conflict. The user chose OFD over `flock` (decision 1).
+- **One byte far past the data, on Windows.** `LockFileEx` locks are mandatory, so locking the record itself would stop a refused process from reading who holds it. Locking byte 2^62 leaves the record readable. Rejected: opening with no sharing, like the broker's `.lock`, because nobody else could read the record then.
+- **Self-test first, then the lock** (decision 9). Storage the self-test refuses (NFS, SMB, tmpfs, FUSE) is refused for that reason, never for a lock the server cannot provide.
+- **The record is a rule 14 format** in DB 10's framing: magic `CDBLOCK1`, `crc32c/1`, fixed fields, then two length-prefixed texts ([CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format)).
+
+### 3. Change it yourself
+
+- **Add a field to the record.** That is a new format version: write `lock-holder/2` on the wiki page first, add a decoder for version 2 next to version 1 (version 1's golden files must still decode), put the new version in a new write epoch in `crossdb-prims::format::EPOCHS`, add golden files under `golden/lock-holder/v2`, and register the version in `formats.txt`. Run `cargo run -p crossdb-policy -- formats` and `cargo test -p crossdb-io -p crossdb-golden`.
+- **Change what the refusal says.** Edit `HolderRecord`'s `Display` (`holder.rs`) and `OpenError`'s `Display` (`storage.rs`). The tests that compare text are in `holder.rs` and `tests/lock.rs`.
+
+### 4. Explain it
+
+*Two minutes.* "A CrossDB data directory can only be open in one process at a time. Opening it takes an operating-system lock on a file in the directory, and the OS drops that lock the moment the process ends, even if it crashes. The process that gets the lock writes a small checksummed record saying who it is, so a second process gets a useful error: 'in use by PID 4120 on db1, embedded, since 14:02 UTC'. That record is only a label: if the holder is killed, its record is still in the file, but the lock is gone, so the next open succeeds at once and overwrites it."
+
+### 5. Exercises
+
+1. **Run it by hand.** In one terminal, from `crossdb/`, run `cargo run -p crossdb-lock-demo -- hold ../lockdir`. In a second, run `cargo run -p crossdb-lock-demo -- open ../lockdir`. *Answer:* the second prints `refused: in use by PID … (embedded, …)`. Press Enter in the first terminal and run `open` again: it prints `opened`.
+2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
+3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
+
 ## DB 24a: Unicode data, case, segmentation and collation names
 
 JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:
@@ -1351,6 +1402,343 @@ demos/crossdb-unicode-demo/             the visual demo
 5. **Fallback or rejection:** why does `sv-u-co-phonebk` resolve, while `es-u-co-trad` fails? *Answer:* Swedish has no phonebook collation in CLDR, even by inheritance, so the type falls back to Swedish standard (UTS 35 Part 5). Spanish does have a traditional collation in CLDR, but CrossDB doesn't ship it, so the error is "co-trad is in CLDR for es but is not shipped".
 6. **Make it quadratic:** in `segment.rs`, replace `ri[i - 1] % 2 == 1` in GB12/GB13 with a backward count of the run, and run `cargo test -p crossdb-unicode --test segmentation_scaling`. *Answer:* the regional-indicator test slows down sharply (and can exceed its 20-second bound), while the conformance tests still pass. That is why the scaling test exists.
 
+## JAM-996: the C ABI transport spike's GitHub Actions workflow
+
+Benchmarks run on GitHub-hosted runners, not on the dev machine. This chapter teaches the workflow that runs spike JAM-951's harness there. The harness itself is taught in JAM-951's chapter, when it merges.
+
+### Code map and flow
+
+One file: `.github/workflows/crossdb-transport-spike.yml`. It runs code that lives on JAM-951's branch until JAM-951 merges: the harness `benchmarks/Crossdock.CrossDb.Transport.Spike` (`Program.cs` commands `info`, `check`, `run`, `merge`, `demo`) and the Rust library `crossdb/testing/crossdb-ffi-spike`.
+
+One dispatch flows like this:
+
+1. **plan** (`crossdb-transport-spike.yml:68`) reads the `runners` and `shapes` inputs from environment variables (`:78`), checks each shape against `^[0-9]+x[0-9]+$`, and prints a JSON list of `{label, image, shape}` objects to the job output `jobs`.
+2. **measure** (`:100`) expands that list into its matrix with `fromJSON` (`:109`), so each object becomes one job on its `image`. Each job installs the pinned Rust toolchain, then runs `dotnet build` on the harness. The harness's MSBuild target `BuildCrossDbFfiSpike` runs `cargo build -p crossdb-ffi-spike --release --locked` and copies the library beside the program. Then `info`, `check` and `run --scenarios <shape> --label <runner>` run, and `summary.md`, `runs.csv` and `meta.txt` are uploaded as `spike-<runner>-<shape>`.
+3. **merge** (`:178`) runs after every measure job, even failed ones (`if: always() && … != 'cancelled'`). It downloads every `spike-*` artifact, builds the harness with `-p:CrossDbSpikeSkipNative=true` (no cargo: `merge` reads only CSV and text, `:204`), and records `merge` with TermRecord (`:210`). `merge` groups the jobs by `label`, re-bootstraps each design's intervals from `runs.csv`, and writes one report per runner. It puts each shape's machine facts above its table, because each shape ran on its own VM.
+4. **demo** (`:227`) builds everything on `windows-latest` and records the harness's short `demo` with TermRecord.
+
+### Designs and why
+
+- **One job per runner × shape.** Rule 18 compares designs against each other within one shape, so every design of a shape runs interleaved in one job, on one VM. A job may run for at most 6 hours on a GitHub-hosted runner (GitHub Actions usage limits); one shape per job keeps each job well inside that (`timeout-minutes: 355`, `:105`). Rejected: one job per runner, where one timeout loses the whole runner's results.
+- **A plan job builds the matrix.** A static matrix can't be filtered by an input. With a computed matrix, a dispatch can run one shape or one runner (for example `-f shapes=1x1 -f runners=windows-x86_64`).
+- **Inputs go through `env:`, never pasted into `run:` scripts.** A value pasted into a script with `${{ }}` becomes part of the script's text. GitHub's security hardening guide recommends an intermediate environment variable instead.
+- **Manual dispatch only.** A full run is 18 jobs of up to several hours each, so it never runs on a push. Rejected: running it on push or nightly (user decision 3).
+- **The workflow file ships before the code it runs.** GitHub only offers a `workflow_dispatch` workflow when its file is on the default branch. `gh workflow run --ref <branch>` then runs the workflow file and the code of that branch.
+
+### Stack concepts
+
+- **`workflow_dispatch` and inputs**: a manual trigger with typed inputs, read as `inputs.<name>` (docs.github.com, "Events that trigger workflows").
+- **Job outputs and `fromJSON`**: a step writes `name=value` to `$GITHUB_OUTPUT`; a later job reads it through `needs.<job>.outputs`, and `fromJSON` turns a JSON string into a matrix (docs.github.com, "Using a matrix for your jobs").
+- **Artifacts**: `actions/upload-artifact` and `actions/download-artifact` pass files between jobs. `pattern: spike-*` downloads every matching artifact, each into its own folder.
+- **`$GITHUB_STEP_SUMMARY`**: Markdown appended to it shows on the run's summary page.
+- **MSBuild conditions**: `Condition="'$(CrossDbSpikeSkipNative)' != 'true'"` on a target skips it when the property is set on the command line with `-p:`.
+
+### Change it yourself
+
+- **Add a runner** (for example a self-hosted one): add a `case` line in the plan job mapping a label to its `runs-on` image, and a rustup-init SHA-256 if it is a new host type.
+- **Add a shape**: no workflow change. Pass it in `shapes`; `merge` orders the known shapes first.
+- **Change the run size for a quick check**: `gh workflow run crossdb-transport-spike.yml --ref <branch> -f runs=5 -f ops=100000 -f shapes=1x1`. Numbers from a run that small are not used for a decision.
+- **What can break**: a step that pastes an input into a script (use `env:`); an action not pinned to a full commit SHA; a measure job that runs past 6 hours, which GitHub cancels.
+
+### Explain it
+
+- **2 minutes.** Our benchmark numbers have to come from a quiet machine, and the dev machine isn't one: several coding agents build there at once. So the transport spike runs on GitHub's hosted runners instead. One workflow fans out into 18 jobs: three kinds of machine (Linux on Intel or AMD, Linux on Arm, Windows) times six workload shapes. Each job compares every design for its shape on one machine, then a final job combines them into one report per machine, with each machine's hardware limit beside its numbers.
+- **10 minutes.** Add: why designs are compared only within a job (each job gets a different VM, so numbers from different jobs aren't comparable); the 6-hour job limit and how the split stays inside it; how the plan job makes the matrix from inputs; why inputs pass through environment variables; and the chicken-and-egg problem of `workflow_dispatch`, solved by shipping the workflow first.
+
+### Q&A drill
+
+- **Q: Hosted runners are shared VMs. Aren't their numbers noisy too?** A: Yes, they can be. Two things limit it: every design of a shape is interleaved in the same job, and the intervals come from 30 runs. Rule 18 needs the 99% intervals not to overlap, so noise shows up as wide intervals, not as a false win.
+- **Q: Why not one job that runs everything?** A: One timeout or runner failure would lose everything, and a full run may not fit in 6 hours.
+- **Q: How does the merge job get each runner's CPU?** A: Each measure job writes `meta.txt` (CPU name, logical processors, counter rate, stamp cost, ping-pong limit, commit, run URL), and `merge` prints it above each table.
+
+### Glossary
+
+- **Runner**: the VM GitHub starts for one job. **Leg**: one kind of runner in the matrix. **Shape**: entries in flight × statements per entry. **Artifact**: files a job uploads to its workflow run. **Dispatch**: a manual start of a workflow.
+
+### Exercises
+
+1. Read the plan job and work out the `jobs` output for `runners=windows-x86_64` and `shapes=1x1,64x64`. *Answer:* two objects, both `windows-x86_64` on `windows-latest`, with shapes `1x1` and `64x64`.
+2. Run `merge` locally over a folder holding one `runs.csv` and one `meta.txt` (see the JAM-951 harness). *Answer:* it prints one report, named after `label`.
+3. Remove `-p:CrossDbSpikeSkipNative=true` from the merge job. What changes? *Answer:* the merge job would need cargo, which it doesn't install, so its build fails.
+
+## DB 167: CrossQL 1, the grammar and its conformance corpus
+
+JAM-894 wrote CrossQL 1's specification: the wiki page [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). It also wrote the tools that keep the specification honest. No engine code reads CrossQL yet: DB 35, 36, 37 and DB 167a build the parser, binder and executor against this specification. Everything here is in the `test` and `demo` layers and never ships.
+
+Four artefacts check each other:
+
+- the **grammar file** `crates/crossdb-crossql/grammar/crossql-1.ebnf`;
+- the **error catalogue** `crates/crossdb-crossql/grammar/errors-1.txt`;
+- the **corpus**, 16 `.cqc` files in `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`;
+- the **reference page**, whose grammar, exceptions, reserved-word and error-catalogue sections are generated from the first two.
+
+### 1. Code map and flow
+
+```
+crates/crossdb-crossql/grammar/crossql-1.ebnf   the grammar: 272 rules, W3C EBNF plus /*@ ... */ directives
+crates/crossdb-crossql/grammar/errors-1.txt     the error catalogue: code, SQLSTATE, stage, model, message
+testing/crossdb-crossql-corpus/
+  src/ebnf.rs        reads the grammar file into rules, exceptions and directives
+  src/analysis.rs    nullable / FIRST / FOLLOW, LL(1) decisions, K-token exceptions, conflicts
+  src/keywords.rs    which keywords may also be names (NonReservedWord), and the check that the list is maximal
+  src/lex.rs         a lexer driven by the grammar's lexical rules (longest match, keywords, "touching" tokens)
+  src/script.rs      lexes a whole script statement by statement, switching dialect on DIALECT / SET SESSION DIALECT
+  src/recognize.rs   a recognizer: is this token sequence a sentence of the grammar, and where does it stop being one
+  src/corpus.rs      reads and writes crossql-corpus/1 (cases, setups, spans, expected results)
+  src/value.rs       the canonical value notation of expected rows; src/json.rs validates DOCUMENT texts
+  src/catalogue.rs   reads errors-1.txt; src/anchors.rs computes GitHub heading anchors
+  src/check.rs       the corpus checks: structure (ids, references, anchors, codes) and the run through the grammar
+  src/render.rs      writes the generated regions of the reference page
+  src/gates.rs       the three CI gates on text in memory: grammar, corpus, page
+  src/main.rs        the binary: check-grammar, check-corpus, render-grammar [--check], and the why-* aids
+demos/crossdb-crossql-demo/   the visual demo: the gates pass, then three breakages made in memory are caught
+```
+
+**Start reading at** `gates::grammar` (`testing/crossdb-crossql-corpus/src/gates.rs:40`). One `check-grammar` run goes like this:
+
+1. `ebnf::parse` (`src/ebnf.rs:494`) reads the grammar. Rules whose names start with a capital and are listed as token rules are lexical; the rest are syntactic. Directive comments `/*@ ... */` carry the token order, the `gql` lexer mode, the `prefer-names` order and the `llK` exceptions (grammar lines 18–38).
+2. `analysis::analyse` (`src/analysis.rs:374`) compiles the syntactic rules into an arena of nodes and computes nullable, FIRST and FOLLOW for each. At every choice point (an alternation, `?`, `*`, `+`) it computes each branch's predict set (`predict1`, `src/analysis.rs:829`). Disjoint sets give an LL(1) decision. Overlapping sets are a conflict, allowed only inside a rule named by an `llK` exception, and only if K tokens decide it. An exception that covers nothing, or asks for more tokens than it needs, is itself an error, so the list can't go stale.
+3. `keywords::check` (`src/keywords.rs:134`) checks the reserved-word split. Every word in `NonReservedWord` must keep the grammar clean, and freeing any other keyword must add a conflict.
+4. `Lexer::new` (`src/lex.rs:143`) builds a lexer from the lexical rules. `Cursor::next` (`src/lex.rs:269`) takes the longest match at each position and turns keyword-shaped identifiers into keywords. It records whether each token touches the one before it, which is how graph arrows such as `-[`, `]->` and `<-` are recognised without lexing `a<-1` as an arrow.
+5. `check::against_grammar` (`src/check.rs:200`) runs every setup and case. `script::lex` (`src/script.rs:78`) lexes each statement in its dialect, and `recognize::recognize` (`src/recognize.rs:181`) runs the tokens through the decisions from step 2. `check::case` (`src/check.rs:246`) applies the expected outcome:
+   - `expect valid` must be accepted;
+   - a lex error must stop the lexer exactly at the span's start;
+   - a parse error must stop the recognizer exactly there;
+   - a bind or run error needs a query the grammar accepts, since those errors happen later.
+
+`check-corpus` is `gates::corpus` (`src/gates.rs:73`) → `check::structure` (`src/check.rs:92`). It checks:
+- file names and the 16 families;
+- unique ids;
+- that `given` names a setup anywhere in the corpus;
+- that `equiv` names an earlier valid case;
+- that every `spec` anchor is a heading on the wiki page;
+- that every code is in the catalogue with the case's SQLSTATE.
+
+`check::load` (`src/check.rs:53`) refuses a file that doesn't write back to the same bytes.
+
+`render-grammar --check` is `gates::page` (`src/gates.rs:94`) → `render::regions` and `render::apply` (`src/render.rs:161`, `:175`). It replaces each `<!-- crossql:begin NAME -->` … `<!-- crossql:end NAME -->` region of the page and compares the result with the page.
+
+The format registry knows the corpus too. `formats.txt` has the line `crossql-corpus 1`, `crates/crossdb-prims/src/format.rs` lists it in `FORMATS` and epoch 1, and `crossdb-golden`'s `check_crossql_corpus` (`testing/crossdb-golden/src/lib.rs:591`) requires every file to read and write back to the same bytes.
+
+### 2. Designs and why
+
+- **One grammar file, everything generated from it.** The wiki's grammar sections are rendered from `crossql-1.ebnf`, and CI fails when they differ. The rejected alternative, a grammar written by hand on the wiki, drifts from what the checker verifies. The cost is a renderer and region markers on the page.
+- **LL(1) with listed, mechanically checked exceptions.** A recursive-descent parser can then decide every production from the next token, or from 2 or 3 tokens at the 17 listed places, with no backtracking. That is rule 17's performance decision for the language: it keeps parsing linear in the query's length. The alternatives were an LR grammar for a generated parser, or a looser grammar with backtracking. Both make the language easier to write and harder to parse fast and predictably. The cost is that some words must be reserved and some syntax was bent, for example the typed path `NAVIGATE p AS TEXT` instead of `RETURNING`, which clashed with the JSON constructors.
+- **The largest non-reserved word list the grammar allows.** `keywords::compute` (`src/keywords.rs:104`) tries each keyword as a name, in `prefer-names` order first. Each word that adds no conflict is freed. Adding a name can only add conflicts, so one pass gives a list no word can be added to. The order decides which of two competing words wins (freeing `LEVEL` needs `OF` reserved).
+- **A recognizer, not a parser.** The corpus needs to know only whether a query is a sentence and where it stops being one. Building trees would mean designing DB 35's AST in a test crate. Strong LL(1) never consumes a token that can't continue a sentence, so the first token the recognizer rejects is a well-defined error position: the span start every parse-error case records.
+- **The lexer is driven by the grammar.** The lexical rules are interpreted with memoised end positions per rule and position, so the grammar file is also the lexer's specification. The engine's lexer (DB 35) will be hand-written. Until then, this one serves as its differential oracle.
+- **The corpus is a rule 14 format and its own golden files.** The cases are frozen by the same `crossdb-policy formats --base` gate as every golden file, so a merged case can never change, and new cases go in new files. The reader is strict: every accepted file is in canonical form, so `write(read(f)) == f`. That property is what the golden check and the fuzz target test.
+- **The gates work on text in memory.** `gates.rs` takes strings, not paths. That lets the demo break copies of the grammar, a case and the catalogue without touching the checkout, and it lets the binary stay a thin layer over file reading.
+- **Errors carry SQLSTATE plus a stable CrossQL code.** SQLSTATE (from PostgreSQL's Appendix A) keeps drivers working. The code (`CQ-PIPE-0004`) is what the corpus asserts, and DB 11 builds on it. Each code carries its stage (lex, parse, bind, run), and the checker uses the stage to decide what to verify.
+
+### 3. Stack concepts
+
+- **FIRST, FOLLOW and LL(1).** FIRST(α) is the set of tokens a string derived from α can start with. FOLLOW(A) is the set of tokens that can come right after A. A choice is LL(1) when the branches' predict sets (FIRST, plus FOLLOW for a branch that can be empty) are disjoint. Source: Aho, Lam, Sethi and Ullman, *Compilers: Principles, Techniques, and Tools*, 2nd ed., section 4.4 "Top-Down Parsing" (book, not linked).
+- **W3C EBNF.** The notation of the XML 1.0 specification, section 6: `::=`, `|`, `?`, `*`, `+`, `[...]` classes and `A - B` difference (https://www.w3.org/TR/xml/#sec-notation). The CrossQL extensions are documented on the reference page, "Grammar notation".
+- **Rust `if let` chains.** `if let P = e && cond && let Q = f { ... }`, stable in edition 2024. They're used in the case reader and the demo (https://doc.rust-lang.org/reference/expressions/if-expr.html).
+- **`#[ignore]` tests.** The demo's tests run the whole analysis and corpus, which takes minutes in a debug build. They are marked `#[ignore = "..."]` and CI runs them with `cargo test --release ... -- --ignored` (https://doc.rust-lang.org/reference/attributes/testing.html#the-ignore-attribute).
+- **`std::sync::OnceLock`.** The pinned Unicode properties are loaded once per process (`Props::pinned`, `src/lex.rs:76`) (https://doc.rust-lang.org/std/sync/struct.OnceLock.html).
+- **Git attributes.** Golden files are `binary` (no line-ending conversion, no text diff). For the corpus files, a later `diff` line turns text diffs back on, while `text` stays unset (https://git-scm.com/docs/gitattributes).
+- **GitHub heading anchors.** A `spec Page#anchor` line is checked against the anchors GitHub generates from the page's headings: lower-cased, punctuation dropped, spaces to `-` (https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#section-links). `src/anchors.rs` gives up (returns no anchor) on headings with an underscore or a non-ASCII letter, rather than guess.
+
+### 4. Change it yourself
+
+**Add syntax to CrossQL.**
+1. Edit `crossql-1.ebnf`.
+2. Run `cargo run --release -p crossdb-crossql-corpus -- check-grammar` from `crossdb/`.
+3. If it reports a conflict, `why-conflict RULE` shows the token sequences that predict more than one branch, and `why-follow RULE TOKEN` shows where a token enters a FOLLOW set. Reshape the rule, or, only if K tokens truly decide it, add an `/*@ llK Rule: reason */` line and explain it on the page.
+4. If a keyword is new, run `keywords` and paste its `NonReservedWord` rule into the grammar.
+5. Run `render-grammar` to regenerate the page, and add cases in a **new** corpus file (`<family>-02.cqc`). Merged files are frozen.
+
+What can break: an existing case's error span (the recognizer now stops elsewhere), or a word that becomes reserved and breaks a case that used it as a name.
+
+**Add an error code.**
+1. Add a line to `errors-1.txt` (`code SQLSTATE stage model message`) and run `render-grammar`.
+2. A case that uses the code must have the catalogue's SQLSTATE. If its stage is lex or parse, the span must start exactly where the lexer or recognizer stops.
+
+**Change the corpus format.** You can't change version 1. Write the change on the CrossDB-CrossQL-Corpus-Format page first, then make version 2: a new golden directory, a new `formats.txt` line, and the `FORMATS`/`EPOCHS` and `crossdb-golden` entries (rule 14).
+
+### 5. Explain it
+
+**2 minutes.** CrossDB has one query language, CrossQL. It's SQL, plus Google-style pipe steps, GQL graph patterns, document paths and hierarchy steps, all in one query that returns one table of typed values. Before writing any parser, we wrote the language down. The grammar is one file a program can check: it proves you can parse CrossQL reading one token ahead, apart from 17 listed spots that need two or three. About 230 test cases say exactly which queries are valid, which are errors, where the error is, and which queries must mean the same thing. A checker runs every case through the grammar, and CI fails if the grammar, the tests or the wiki page disagree. The parser we build later has to pass the same cases.
+
+**10 minutes.** Add these points:
+- **Why LL(1) is a performance decision.** Recursive descent is linear time with no backtracking.
+- **How the checker finds conflicts.** Predict sets per branch, K-token lookahead only where an exception allows it, and exceptions that must be exactly as wide as needed.
+- **How reserved words are chosen.** A maximal set of keywords that still work as names.
+- **The recognizer and error positions.** The first token that can't continue a sentence is a well-defined error position, so parse-error spans can be tested before any parser exists.
+- **The result model.** One relation whose cells can be DOCUMENT, NODE, EDGE or PATH values, carrying their graph and labels in the column type.
+- **How rule 14 freezes the corpus.** It's a registered format with golden files, a golden check and a fuzz target.
+
+### 6. Q&A drill
+
+- *Why not just use a parser generator?* Rule 12 rules out third-party tools in what ships, and an LL(1) grammar maps directly onto a hand-written recursive-descent parser, which is easy to profile and gives precise errors. The grammar file stays the single specification either way.
+- *How do you know the 17 exceptions are needed and enough?* The checker fails on any conflict outside an exception, on an exception that covers no conflict, and on an exception whose K is larger than its conflicts need.
+- *What does "strong" LL(K) mean here?* Past the end of the rule that holds the decision, lookahead uses the rule's global FOLLOW (every place the rule is referenced), not the follow of the one place it was reached from. That is simpler, and it errs towards reporting conflicts.
+- *Why is `a<-1` not a graph arrow?* The lexer emits `<` and `-` separately and records that they touch. Only graph-pattern rules require touching pieces; in an expression they are `<` and unary minus.
+- *How can a test check a bind error with no binder?* It can't check the error itself yet. It checks that the query parses, since a bind error happens after parsing. DB 36 checks the code.
+- *What stops someone from editing a merged test case?* The format gate compares golden files with the base commit and rejects any change.
+
+### 7. Glossary
+
+- **CrossQL 1:** the first version of CrossDB's query language, with a compatibility promise (only additions until a new major version).
+- **Choice point:** a place in the grammar where the parser picks one of several branches.
+- **Predict set:** the tokens that select a branch at a choice point.
+- **Conflict:** a choice point whose branches' predict sets overlap.
+- **`llK` exception:** a directive allowing a conflict in one rule because K tokens decide it.
+- **Reserved word:** a keyword that can't be an unquoted name.
+- **Non-reserved word:** a keyword that can also be a name (`TYPE`, `LEVEL`, `FIRST`...).
+- **Touching:** a token with no whitespace or comment before it. Graph arrows need touching pieces.
+- **Dialect:** the lexing rules a statement uses: CROSSQL 1, GQL, or TSQL (planned, DB 50).
+- **Case / setup:** a corpus entry with an expected outcome, or the schema and data statements cases depend on (`given`).
+- **Span:** `line:col-line:col` of an error in the query text. It's empty only at the end of input.
+- **Stage:** when an error is raised: lex, parse, bind or run.
+- **Equivalence pair:** two cases (`equiv`) that must return the same result, such as a pipe query and its SQL form.
+- **Generated region:** a part of the reference page between `crossql:begin` and `crossql:end` markers, written by `render-grammar`.
+
+### 8. Exercises (with answers)
+
+1. *Run the gates and the demo.* From `crossdb/`: `cargo run --release -p crossdb-crossql-corpus -- check-grammar`, then `check-corpus`, then `cargo run --release -p crossdb-crossql-demo`. **Answer:** 272 rules, 27 conflicts covered by exceptions, 237 queries; 232 cases in 16 files; the demo's five parts all pass.
+2. *Make a conflict.* In `crossql-1.ebnf` change `SetQuantifier ::= 'ALL' | 'DISTINCT'` to add `| 'DISTINCT' 'ON' '(' Expr ')'`, and run `check-grammar`. **Answer:** "SetQuantifier: alternatives conflict on DISTINCT (branches 2, 3)". Revert it.
+3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
+4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
+5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+## JAM-951 (spike): the C ABI async transport
+
+Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-ffi-spike/src/lib.rs` | The table of designs and where each lives |
+| `src/engine.rs` | The simulated engine core: `EngineSide` (the trait every transport implements), `SpinBudget`, and the loop `run` |
+| `src/wake.rs` | Sleeping and waking: `park` and `unpark`, the same for every design |
+| `src/mem.rs` | The shared block (`Shared`), 128-byte `Line`s, and the 32-byte completion `Cqe` |
+| `src/queue.rs` | The proven design (queue exports) and the platform option (callbacks) |
+| `src/rings.rs` | Candidates 1 and 2: the submission and completion rings, with their layout and protocol in the module docs |
+| `src/inplace.rs` | Candidate 3: in-place completion slots |
+| `src/topology.rs` | Which logical processors share a core (candidate 4) |
+| `src/clock.rs` | The CPU counter used for per-operation stamps |
+| `src/rivals.rs` | io_uring and IOCP rivals through `crossdb-sys` |
+| `src/ffi.rs` | The C interface: every export, each wrapped in `catch_unwind` |
+| `tests/exactly_once.rs` | The correctness tests, also run under Miri in the nightly GitHub workflow |
+| `benchmarks/Crossdock.CrossDb.Transport.Spike/Transports.cs` | The .NET side of each protocol |
+| `…/Bench.cs`, `Stats.cs`, `Program.cs` | The harness: placement, the run loop, the bootstrap, the report |
+
+#### Flow: one round trip on the rings (candidate 2)
+
+1. **Submit (.NET).** `RingTransport.Submit` (`Transports.cs`) checks for room against `sq_head`, then writes one 32-byte entry per statement into the submission ring and copies each payload into its slot. It publishes them all with one release store of `sq_tail`. Then a full fence and a read of `engine_sleeping`: only if the engine is asleep does it call `spike_ring_doorbell`, which unparks the engine thread.
+2. **Take (engine).** `RingEngine::take` (`src/rings.rs`) acquire-loads `sq_tail`, reads every new entry, computes each statement's result, and release-stores `sq_head`.
+3. **Complete (engine).** `RingEngine::complete` writes one completion per statement and release-stores `cq_tail`. Then a full fence and a read of `caller_waiting`: it unparks the caller only if the caller is asleep.
+4. **Wait (.NET).** `RingTransport.Wait` reads `cq_tail`. If nothing is there, it spins up to its adaptive budget, then calls `spike_ring_wait`, which parks the thread until the completion ring is not empty. It copies the completions out and release-stores `cq_head`.
+
+With both sides hot, a round trip makes no function call into Rust at all: it is stores and loads on shared memory.
+
+#### Flow: the proven design
+
+`spike_q_submit` copies the statements into a `crossdb_prims::spsc` queue and wakes the engine if it sleeps. The engine pushes completions into a second queue. `spike_q_poll` copies them out, or `spike_q_wait` blocks until one arrives. Every request and every result is a call.
+
+### 2. Designs and why
+
+#### One engine loop for every design
+
+Every transport implements `EngineSide` (`take`, `complete`, `has_work`, `prepare_sleep`, `finish_sleep`), and one loop drives them all (`engine.rs`, `run`). Differences in the measurements then come from the transports, not from different engine loops. The spike deliberately does not use `crossdb-rt` itself, so nothing else runs on the core.
+
+#### The sleeping flag and the fence (the Dekker pattern)
+
+Before parking, a side stores 1 into its "sleeping" flag, issues a `SeqCst` fence, and checks for work once more. The other side publishes, fences, then reads the flag. With a fence on both sides, at least one of them sees the other's write, so a sleeper is never left asleep with work pending. When the flag is 0, the doorbell (a system call) is skipped. That is the common case under load. io_uring's SQ-poll mode uses the same idea with `IORING_SQ_NEED_WAKEUP`.
+
+#### Adaptive spinning
+
+`SpinBudget` spins for twice an exponentially weighted mean of recent idle gaps (weight 1/8), capped. A partner that answers quickly keeps the side spinning; a long pause stops the spinning. Gaps above the cap count as the cap, so one long pause cannot switch spinning off for good. glibc's adaptive mutex uses the same formula for locks.
+
+#### In-place slots need more than three states
+
+FlexSC's syscall pages use free, submitted, busy and done. Our slots add `FOLLOWER` for the second and later statements of an entry, and `TAKEN` for an entry the engine holds. Without `TAKEN`, an engine that holds entries (to complete them out of order) can lap the array and take a held entry twice. The exactly-once tests caught exactly that in the first version.
+
+#### Engine-owned shared memory, read by layout
+
+The Rust side allocates each block (`mem.rs`, `Shared`) and writes a header with a magic number, a version and the offsets. The .NET side reads the header to find everything else and refuses an unknown layout. One allocation, aligned to 128 bytes, and every counter on its own 128-byte line, so two counters never share a cache line or an adjacent-line prefetch pair.
+
+#### A panic never crosses the boundary
+
+Every export runs inside `catch_unwind` (`ffi.rs`, `guard`) and returns an error code instead. Unwinding out of an `extern "C"` function aborts the process.
+
+#### The CPU counter, not `Stopwatch`
+
+On Windows, `Stopwatch` ticks every 100 ns, coarser than the differences being measured. `spike_ticks` reads RDTSC (x86_64) or `CNTVCT_EL0` (aarch64). The harness calibrates its rate against `Stopwatch` and reports what one stamp costs.
+
+### 3. Stack concepts
+
+- **`LibraryImport` and source-generated P/Invoke.** .NET generates the marshalling code at compile time. Every argument here is blittable (integers and pointers), so a call is a direct native call. [Docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation).
+- **`SuppressGCTransition`.** It skips the switch from cooperative to preemptive GC mode on a call. It is allowed only for functions that run for under 1 µs, never block, never call back, never throw and do not touch locks or other concurrency primitives. That is why `spike_q_submit`, which may wake the engine, does not carry it. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute).
+- **`UnmanagedCallersOnly` and `delegate* unmanaged`.** These let native code call a static C# method through a plain function pointer, which is how the callbacks design delivers completions. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.unmanagedcallersonlyattribute).
+- **`Volatile.Read` and `Volatile.Write`, `Interlocked.MemoryBarrier`.** These are the .NET counterparts of Rust's Acquire loads, Release stores and `fence(SeqCst)`. Both sides must use matching orderings on the same shared memory.
+- **`std::thread::park` and `unpark`.** Each thread has a token, so an `unpark` that comes before the `park` is not lost. `park` may return spuriously, so every park sits in a loop that re-checks its condition. [Docs](https://doc.rust-lang.org/std/thread/fn.park.html).
+- **SMT (Hyper-Threading).** Two hardware threads on one core share its L1 data cache, so a cache line moves between them without leaving the core.
+- **Percentile bootstrap.** Resample the 30 per-run values with replacement 10,000 times, take each resample's median, and read the 0.5th and 99.5th percentiles: a 99% interval with no assumption about the distribution's shape.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+1. Implement `EngineSide` for its engine side in a new module under `src/`, and add a Rust caller with the same protocol.
+2. Add `create`, `base` or submit, wait and `destroy` exports to `ffi.rs`, each inside `guard`.
+3. Add a case to `tests/exactly_once.rs`, then run `cargo test -p crossdb-ffi-spike`. Miri covers it in the nightly GitHub workflow (rule 21: never locally).
+4. Add its .NET side to `Transports.cs`, a row to `Designs.All` (`Bench.cs`), and a case to `Check.cs`. Then run `-- check`.
+
+#### B. Change a ring's size or layout
+
+The layout lives in two places: the Rust module docs and constants (`rings.rs`, `inplace.rs`) and the .NET constants (`Transports.cs`). Change both, then bump the version field on both sides so a mismatch is refused, not misread.
+
+#### C. Run a quick measurement
+
+`dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run --runs 3 --ops 100000 --scenarios 1x1`, or `-- demo`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A .NET program calls CrossDB through a C interface. The question was how requests and results should cross that boundary. The usual way, as in PostgreSQL's libpq, is a function call for each request and each result. The alternative is shared memory: the caller writes requests into a ring the engine reads, and the engine writes results into a ring the caller reads, as Linux's io_uring does with the kernel. Then, while both sides are busy, a round trip involves no function call at all, only memory both can see. The spike built the conventional design, four new ones and five rivals behind one interface. It checked each for exactly-once delivery under random delays and reordering, in Rust (also under Miri) and in .NET, and timed millions of round trips from .NET with the CPU's own clock. The report holds the numbers, the 99% intervals and the decision. The numbers came from a shared dev machine, so they are not verified. The first version of the engine's C interface builds the conventional design; the rings are reconsidered with GitHub measurements at the end of the project.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Why sleeping matters.** Spinning is fastest but burns a core. Sleeping saves the core but costs a wake-up through the OS. The adaptive budget spins only as long as the partner usually takes to answer.
+2. **Why the doorbell is usually free.** Each side announces when it sleeps. The other side only makes the wake-up call when that flag is set, and a fence on both sides guarantees nobody is missed.
+3. **In-place completion.** The result goes back into the request's own slot, an idea from FlexSC (OSDI 2010). The question is whether that saves cache-line traffic.
+4. **Sibling hardware threads.** Two hardware threads of one core share its L1 cache, so the hand-off never leaves the core. The cost is that they also share the core's execution units.
+5. **How it was measured fairly.** Every design ran in every round in a shuffled order, 30 times. Every result was checked. The figures are medians with bootstrap intervals, and the decision rule is fixed in advance.
+
+### 6. Q&A drill
+
+1. **Why not just use callbacks?** A callback runs on the engine thread, so the caller still needs a queue and a wake-up to learn about it; it moves the problem rather than solving it. It also puts managed code on an engine core.
+2. **Why `SeqCst` fences and not just Acquire/Release?** The sleep handshake needs a store followed by a load of a different location on each side (store "sleeping", load the ring; store the ring, load "sleeping"). Release/Acquire does not order a store before a later load. A full fence does.
+3. **What stops the completion ring from overflowing?** The caller keeps at most as many statements outstanding as the ring holds, and the rings are the same size. The engine also waits for room if a caller breaks the rule.
+4. **How do you know the .NET side follows the protocol?** `-- check` runs it under the same reordering and delay settings as the Rust tests, verifying every result and that each statement completes exactly once.
+5. **Why is the stamp an FFI call?** .NET has no RDTSC intrinsic. The call costs a few nanoseconds, is the same for every design, and is reported.
+
+### 7. Glossary
+
+- **Doorbell:** the call that wakes a sleeping engine thread.
+- **Entry:** one submission of 1 to 64 statements, completed as a unit.
+- **SQ / CQ:** submission queue / completion queue (ring buffers).
+- **In flight:** entries submitted and not yet completed.
+- **Spin-then-park:** spin for a while, then sleep.
+- **SMT sibling:** the other hardware thread of the same physical core.
+- **Invariant TSC:** a time-stamp counter that runs at a constant rate in every power state.
+- **Percentile bootstrap:** a confidence interval made by resampling the data.
+
+### 8. Exercises (with answers)
+
+1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
+2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
+3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.
+
 ## JAM-954: the MVCC version-store spike
 
 Rule 18 spike for DB 28: how `crossdb-mvcc` will store row versions and reclaim them. Nothing in this chapter ships; DB 28 builds the chosen design. The question, the candidates and the result are in [`docs/spikes/mvcc-version-store.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/mvcc-version-store.md).
@@ -1446,4 +1834,4 @@ A database that keeps old row versions lets readers see a stable snapshot withou
 ### 8. Exercises (with answers)
 
 1. **Break visibility:** in `hyper.rs`, make a reader skip the newest chain record, and run `cargo test -p crossdb-mvcc-spike --test differential`. *Answer:* the proven design's differential test fails, naming the seed and the first read that differs from the model.
-2. **Run a rival:** start a local PostgreSQL with trust login, set `CROSSDB_PG_SOCKET_DIR`, `CROSSDB_PG_PORT`, `CROSSDB_PCORES` and `CROSSDB_PCORE_CPUS`, and run the ignored test `a_short_cell_on_every_configured_rival`. *Answer:* it prints one `bench: group=mvcc name="YCSB-A 10K 1w+reader postgresql"` line and skips the products that are not configured.
+2. **Run a rival:** start a local PostgreSQL with trust login, set `CROSSDB_PG_SOCKET_DIR`, and `CROSSDB_PG_PORT`, and run the ignored test `a_short_cell_on_every_configured_rival`. *Answer:* it prints one `bench: group=mvcc name="YCSB-A 10K 1w+reader postgresql"` line and skips the products that are not configured.

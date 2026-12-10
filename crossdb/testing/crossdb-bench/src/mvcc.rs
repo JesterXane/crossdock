@@ -150,22 +150,9 @@ pub fn count(n: u64) -> String {
 
 /// The CPUs to pin to: one per physical P-core, writers first and the long reader last.
 ///
-/// Stand-in until crossdb-sys detects P-cores (requested from its owner, 2026-12-09): the comma-separated
-/// logical CPU indices in `CROSSDB_PCORES`.
+/// From crossdb-sys's P-core detection (JAM-1000, PR #31), which replaced the `CROSSDB_PCORES` stand-in.
 pub fn performance_cores() -> io::Result<Vec<usize>> {
-    let v = std::env::var("CROSSDB_PCORES").map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "set CROSSDB_PCORES to one logical CPU per physical P-core, comma-separated",
-        )
-    })?;
-    v.split(',')
-        .map(|s| {
-            s.trim()
-                .parse::<usize>()
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-        })
-        .collect()
+    crossdb_sys::machine::performance_cores()
 }
 
 /// What [`Cell`]'s driver runs: a version store of the spike, or a rival product ([`crate::mvcc_rivals`]).
@@ -669,7 +656,7 @@ mod tests {
     #[test]
     #[ignore = "timing-sensitive (DB 9 decision 52): runs real threads for about a second per design"]
     fn every_design_completes_a_short_cell() {
-        // Needs `CROSSDB_PCORES` with at least two CPUs; without it every cell fails with `NotFound`.
+        // Needs at least two P-cores; with fewer every cell is refused.
         for design in Design::CANDIDATES.into_iter().chain([Design::Single]) {
             let mut c = Cell {
                 design,

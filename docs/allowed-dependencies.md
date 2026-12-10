@@ -4,9 +4,9 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 
 ## Platform (may ship)
 
-- The .NET shared frameworks and EF Core.
+- The .NET shared frameworks and EF Core. EF Core leaves this list when ORM 12 (JAM-969) lands: Crossdock's own ORM (epic JAM-956) replaces it, and SQLite stays only as a test-only oracle (DB 165). Until then EF Core and SQLite keep running the app.
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
-- For CrossDB, MSG (the broker) and ARCH, the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
+- For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
@@ -39,6 +39,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`
   - the Linux NFS server (`nfs-kernel-server`), for loopback network-storage tests in CI
   - ICU4C (the Unicode Consortium's International Components for Unicode for C/C++), built locally from a pinned source and never committed: the differential fuzzing reference for `crossdb-unicode` (CLAUDE.md rule 19) and the rival in its spikes (user-approved 2026-12-08, DB 24, JAM-751)
+  - ICU4X 2.4 (the Unicode Consortium's Rust internationalization library), pinned by version and lockfile in a separate cargo project outside the std-only workspace (`benchmarks/crossdb-unicode-rivals`): a rival in the `crossdb-unicode` spikes (user-approved 2026-12-09, JAM-942)
 
 None of them ships or appears in the product's bill of materials.
 
@@ -52,9 +53,17 @@ These are same-machine competitors:
 
 None of them ships.
 
+## CrossDB transport spike only (never ship)
+
+A same-machine rival in spike JAM-951 (the C ABI async transport, `benchmarks/Crossdock.CrossDb.Transport.Spike`), user-approved 2026-12-09:
+
+- Disruptor-net: the `Disruptor` package, version 6.0.1
+
+It never ships, and nothing in `src/` or `crossdb/` references it.
+
 ## Data
 
 Published standards data and public benchmark datasets may be used as data, with their licences recorded.
 
-- **Standards data:** the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
+- **Standards data:** the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (for spike JAM-942's corpus, the `common/main` files of every locale CLDR rates "modern"; user-approved 2026-12-09) (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
 - **Benchmark datasets:** IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples.
