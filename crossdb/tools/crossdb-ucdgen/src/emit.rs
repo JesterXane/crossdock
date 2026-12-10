@@ -176,7 +176,7 @@ fn bool_table(out: &mut String, doc: &str, table: &str, map: &RangeMap<String>) 
 
 fn props_file(ucd_dir: &Path) -> Result<String, String> {
     let mut out = format!(
-        "{HEADER}\n//! Character properties for segmentation (UAX 29) and casing contexts.\n\n"
+        "{HEADER}\n//! Character properties for segmentation (UAX 29), casing contexts and identifiers (UAX 31).\n\n"
     );
     out.push_str("#![allow(clippy::upper_case_acronyms)]\n\n");
 
@@ -241,12 +241,47 @@ fn props_file(ucd_dir: &Path) -> Result<String, String> {
         &ucd::property_file(&emoji, Some("Extended_Pictographic"))?,
     );
 
+    bool_table(
+        &mut out,
+        "ID_Start (DerivedCoreProperties.txt; UAX 31, section 2), used by CrossQL identifiers.",
+        "ID_START",
+        &ucd::property_file(&derived, Some("ID_Start"))?,
+    );
+    bool_table(
+        &mut out,
+        "ID_Continue (DerivedCoreProperties.txt; UAX 31, section 2), used by CrossQL identifiers.",
+        "ID_CONTINUE",
+        &ucd::property_file(&derived, Some("ID_Continue"))?,
+    );
+    bool_table(
+        &mut out,
+        "XID_Start (DerivedCoreProperties.txt; UAX 31, sections 2 and 5.1): ID_Start modified for closure under NFKC.",
+        "XID_START",
+        &ucd::property_file(&derived, Some("XID_Start"))?,
+    );
+    bool_table(
+        &mut out,
+        "XID_Continue (DerivedCoreProperties.txt; UAX 31, sections 2 and 5.1): ID_Continue modified for closure under NFKC.",
+        "XID_CONTINUE",
+        &ucd::property_file(&derived, Some("XID_Continue"))?,
+    );
+
     let mut ccc = RangeMap::default();
+    let mut pc = RangeMap::default();
     for row in ucd::unicode_data(&read(ucd_dir, "UnicodeData.txt")?)? {
         if row.ccc != 0 {
             ccc.insert((row.first, row.last), row.ccc)?;
         }
+        if row.general_category == "Pc" {
+            pc.insert((row.first, row.last), "Pc".to_string())?;
+        }
     }
+    bool_table(
+        &mut out,
+        "General_Category Pc, Connector_Punctuation (UnicodeData.txt field 2), used by CrossQL identifiers.",
+        "CONNECTOR_PUNCTUATION",
+        &pc,
+    );
     out.push_str("/// Canonical_Combining_Class (UnicodeData.txt field 3); code points not covered have class 0.\n");
     out.push_str("pub static CANONICAL_COMBINING_CLASS: &[(u32, u32, u8)] = &[\n");
     for (lo, hi, v) in ccc.merged() {

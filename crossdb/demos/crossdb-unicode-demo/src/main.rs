@@ -1,4 +1,4 @@
-//! `crossdb-unicode-demo`: the DB 24a visual demo. See the library documentation.
+//! `crossdb-unicode-demo`: the DB 24a and DB 24b visual demo. See the library documentation.
 #![forbid(unsafe_code)]
 
 use std::path::Path;
@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use crossdb_unicode::collation::version::Change;
 use crossdb_unicode::{UNICODE_VERSION, collation::CLDR_VERSION, segment};
 use crossdb_unicode_demo::{
-    SEGMENT_TEXT, break_test, case_rules, names, segmentation, version_flagging,
+    SEGMENT_TEXT, break_test, case_rules, identifiers, names, property_counts, segmentation,
+    version_flagging, xid_differences,
 };
 
 /// A UAX 29 boundary function.
@@ -62,7 +63,9 @@ fn bracketed(items: &[String]) -> String {
 
 fn main() -> ExitCode {
     let mut ok = true;
-    println!("{BOLD}CrossDB DB 24a: Unicode {UNICODE_VERSION}, CLDR {CLDR_VERSION}{RESET}\n");
+    println!(
+        "{BOLD}CrossDB DB 24a and 24b: Unicode {UNICODE_VERSION}, CLDR {CLDR_VERSION}{RESET}\n"
+    );
 
     println!("{BOLD}{CYAN}1. Case rules{RESET}");
     for r in case_rules() {
@@ -136,6 +139,56 @@ fn main() -> ExitCode {
                 v.tables
             ),
             Change::Gone(e) => println!("  {BOLD}rebuild index {index}{RESET}: {}", e.reason),
+        }
+    }
+
+    println!("\n{BOLD}{CYAN}5. Identifiers (UAX 31): [ID_Start Pc] [ID_Continue]*{RESET}");
+    for r in identifiers() {
+        println!(
+            "  {:<22} {:<26} -> {:<26} {}",
+            r.label,
+            show(&r.input),
+            r.output,
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+    println!(
+        "  {DIM}ID and XID: UAX31-R1-1's default uses XID, the ID classes changed for closure under NFKC (UAX 31, 5.1){RESET}"
+    );
+    for r in xid_differences() {
+        println!(
+            "  {:<22} {:<26} -> {:<54} {}",
+            r.label,
+            show(&r.input),
+            r.output,
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+    let ucd = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/unicode")
+        .join(UNICODE_VERSION)
+        .join("ucd");
+    println!(
+        "  {DIM}every scalar value U+0000..U+10FFFF through each function, against the UCD's totals{RESET}"
+    );
+    match property_counts(&ucd) {
+        Ok(counts) => {
+            for c in counts {
+                println!(
+                    "  {:<12} {:>7} code points, UCD says {:>7} {}",
+                    c.property,
+                    c.function,
+                    c.ucd,
+                    mark(c.function == c.ucd)
+                );
+                ok &= c.function == c.ucd;
+            }
+        }
+        Err(e) => {
+            println!("  {RED}{e}{RESET}");
+            ok = false;
         }
     }
 
