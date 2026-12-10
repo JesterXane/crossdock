@@ -6,15 +6,16 @@
 #      object IDs, then installs the pinned toolchain with a pinned rustup-init, checked against its SHA-256;
 #   2. compiles crossdb-policy with plain rustc and runs the std-only, crate-layering and unsafe gates, before any
 #      cargo command, so an external crate fails here before cargo could download it;
-#   3. builds with --locked, checks that the generated Unicode tables match the pinned data (DB 24), lints with
-#      clippy and checks formatting, all with warnings as errors;
+#   3. builds with --locked, checks that the generated Unicode tables match the pinned data (DB 24), checks the
+#      CrossQL grammar, corpus and reference page (DB 167), lints with clippy and checks formatting, all with
+#      warnings as errors;
 #   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
 #   5. restores SQLite's sqllogictest scripts (cache, else Git LFS), builds the pinned sqlite3 oracle, and on Linux
 #      installs and starts a pinned PostgreSQL (DB 6, JAM-733), so the logic tests require their reference engines;
 #      runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
-#      DB 4 primitives demo (the dispatch table of each runner); and runs the DB 2 demo against the network storage
+#      DB 4 primitives demo (the dispatch table of each runner) and the DB 167 CrossQL demo; and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
 #   6. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
 #      all three legs made byte-identical traces, equal to the committed golden files.
@@ -152,6 +153,16 @@ jobs:
       # data. The Unicode conformance files (UAX 29 break tests, CaseFolding.txt, UnicodeData.txt) run in Test.
       - name: Unicode tables match the pinned data
         run: cargo run -q -p crossdb-ucdgen --locked -- check
+
+      # DB 167 (JAM-894): the CrossQL 1 grammar (LL(1) with its listed exceptions, reserved words), the conformance
+      # corpus (crossql-corpus/1) run through the grammar, the corpus's own checks, and the generated regions of
+      # the wiki page CrossDB-CrossQL-Reference. Release build: the grammar check runs the whole corpus.
+      - name: CrossQL grammar, corpus and reference page
+        run: |
+          cargo build -q --release -p crossdb-crossql-corpus --locked
+          ./target/release/crossdb-crossql-corpus check-grammar
+          ./target/release/crossdb-crossql-corpus check-corpus
+          ./target/release/crossdb-crossql-corpus render-grammar --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -297,6 +308,14 @@ jobs:
       # check fails.
       - name: Primitives demo
         run: cargo run -q --release -p crossdb-prims-demo --locked
+
+      # DB 167 (JAM-894): the CrossQL demo's tests run the whole grammar analysis and corpus, so they are ignored in
+      # the debug run and run here in release. Then the demo itself: the gates pass, three breakages made in memory
+      # are caught, and the checkout is unchanged. It exits 1 if a breakage is not caught.
+      - name: CrossQL demo
+        run: |
+          cargo test -q --release -p crossdb-crossql-demo --locked -- --ignored
+          cargo run -q --release -p crossdb-crossql-demo --locked
 
       - name: Demo against the network storage
         run: >

@@ -4,6 +4,9 @@ docs/proof/media/** filter=lfs diff=lfs merge=lfs -text
 
 # CrossDB golden files (rule 14) are exact bytes: never convert line endings, never diff as text.
 crossdb/**/golden/** binary
+# The CrossQL corpus files (crossql-corpus/1, DB 167) are text: GitHub diffs them as text. Line endings are still
+# never converted (`binary` already unset `text`).
+crossdb/testing/crossdb-crossql-corpus/golden/** diff
 
 # ARCH golden files (rule 14; ARCH 1, JAM-668), the same: exact bytes. The descriptor set has an LF and a CRLF copy
 # of one file on purpose.
@@ -16,6 +19,11 @@ crossdb/testing/crossdb-fuzz/regressions/** binary
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
 crossdb/**/testdata/** text eol=lf
+
+# The CrossQL grammar, its error catalogue and the reference page generated from them (DB 167, JAM-894):
+# render-grammar --check compares the page byte for byte with what it renders, so keep LF on every platform.
+crossdb/crates/crossdb-crossql/grammar/** text eol=lf
+docs/wiki/CrossDB-CrossQL-Reference.md text eol=lf
 
 # Pinned Unicode and CLDR data (DB 24, JAM-751) is kept byte for byte as published, so the SHA-256s in
 # crossdb/data/README.md hold on every platform. Files over 1 MB are stored in Git LFS (user-approved 2026-12-08);

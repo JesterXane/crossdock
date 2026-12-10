@@ -1,0 +1,224 @@
+crossql-corpus 1
+# NAVIGATE, HAS, UNNEST and the SQL/JSON functions. Documents are built inline with JSON(...): a DOCUMENT column
+# in a table needs rule 5's duality views, which come with DB 62.
+
+case document-navigate-member
+spec CrossDB-CrossQL-Reference#navigate
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"shipping":[{"zip":"LS1"}],"note":null}')))
+SELECT doc NAVIGATE shipping[0].zip AS TEXT AS zip FROM t
+----
+order exact
+column zip TEXT
+row 'LS1'
+====
+
+case document-navigate-json-value
+spec CrossDB-CrossQL-Reference#sqljson-functions
+equiv document-navigate-member
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"shipping":[{"zip":"LS1"}],"note":null}')))
+SELECT JSON_VALUE(doc, '$.shipping[0].zip' RETURNING TEXT) AS zip FROM t
+====
+
+case document-navigate-filter
+spec CrossDB-CrossQL-Reference#navigate
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"lines":[{"sku":"a","qty":2},{"sku":"b","qty":1}]}')))
+SELECT doc NAVIGATE lines[* WHERE qty > 1].sku AS TEXT AS sku FROM t
+----
+order exact
+column sku TEXT
+row 'a'
+====
+
+case document-navigate-current-item
+spec CrossDB-CrossQL-Reference#navigate
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"tags":["red","blue"]}')))
+SELECT doc HAS tags[* WHERE @ = 'red'] AS has_red, doc HAS tags[* WHERE @ = 'green'] AS has_green FROM t
+----
+order exact
+column has_red BOOLEAN
+column has_green BOOLEAN
+row TRUE, FALSE
+====
+
+case document-navigate-steps
+spec CrossDB-CrossQL-Reference#navigate
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"a":{"b":[1,2,3,4,5]}}')))
+SELECT doc NAVIGATE a.b[0, 2 TO 3] AS x, doc NAVIGATE a.* AS y, doc NAVIGATE LAX a.b[*] AS z FROM t
+====
+
+case document-missing-and-null
+spec CrossDB-CrossQL-Reference#missing-and-null
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"note":null}')))
+SELECT doc NAVIGATE note AS TEXT AS note,
+       doc NAVIGATE missing AS TEXT AS missing,
+       doc HAS note AS has_note,
+       doc HAS missing AS has_missing
+FROM t
+----
+order exact
+column note TEXT
+column missing TEXT
+column has_note BOOLEAN
+column has_missing BOOLEAN
+row NULL, NULL, TRUE, FALSE
+====
+
+case document-cast-typed-path
+spec CrossDB-CrossQL-Reference#navigate
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"qty":"12"}')))
+SELECT CAST((doc NAVIGATE qty AS TEXT) AS INTEGER) AS qty FROM t
+----
+order exact
+column qty INTEGER
+row 12
+====
+
+case document-unnest
+spec CrossDB-CrossQL-Reference#unnest
+expect valid
+WITH t (id, doc) AS (VALUES (1, JSON('{"lines":[{"sku":"a"},{"sku":"b"}]}')), (2, JSON('{"lines":[]}')))
+FROM t
+|> UNNEST doc NAVIGATE lines AS line WITH ORDINALITY AS n
+|> SELECT line NAVIGATE sku AS TEXT AS sku
+----
+order any
+column sku TEXT
+row 'a'
+row 'b'
+====
+
+case document-outer-unnest
+spec CrossDB-CrossQL-Reference#unnest
+expect valid
+WITH t (id, doc) AS (VALUES (1, JSON('{"lines":[{"sku":"a"}]}')), (2, JSON('{"lines":[]}')))
+FROM t
+|> OUTER UNNEST doc NAVIGATE lines AS line
+|> SELECT CAST(id AS INTEGER) AS id, line NAVIGATE sku AS TEXT AS sku
+|> ORDER BY id
+----
+order exact
+column id INTEGER
+column sku TEXT
+row 1, 'a'
+row 2, NULL
+====
+
+case document-unnest-in-from
+spec CrossDB-CrossQL-Reference#unnest
+expect valid
+SELECT x FROM UNNEST (ARRAY[1, 2, 3]) WITH ORDINALITY AS u (x, n)
+====
+
+case document-equality
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+SELECT JSON('{"a":1,"b":2}') = JSON('{"b":2,"a":1}') AS members_unordered,
+       JSON('[1,2]') = JSON('[2,1]') AS arrays_ordered,
+       JSON('1.0') = JSON('1') AS numbers_by_value
+----
+order exact
+column members_unordered BOOLEAN
+column arrays_ordered BOOLEAN
+column numbers_by_value BOOLEAN
+row TRUE, FALSE, TRUE
+====
+
+case document-sqljson-functions
+spec CrossDB-CrossQL-Reference#sqljson-functions
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"lines":[{"sku":"a","qty":2}],"note":null}')))
+SELECT JSON_VALUE(doc, '$.lines[0].qty' RETURNING INTEGER DEFAULT 0 ON EMPTY ERROR ON ERROR) AS qty,
+       JSON_QUERY(doc, '$.lines[*].sku' RETURNING JSON WITH CONDITIONAL ARRAY WRAPPER KEEP QUOTES) AS skus,
+       JSON_EXISTS(doc, '$.note' FALSE ON ERROR) AS has_note,
+       JSON_OBJECT('a' VALUE 1, KEY 'b' VALUE 2, 'c': NULL ABSENT ON NULL WITH UNIQUE KEYS RETURNING JSON) AS o,
+       JSON_ARRAY(1, 'x', NULL NULL ON NULL) AS arr,
+       JSON_SERIALIZE(doc RETURNING TEXT) AS text_form,
+       JSON_SCALAR(42) AS scalar_value,
+       doc IS JSON OBJECT WITH UNIQUE KEYS AS is_object
+FROM t
+====
+
+case document-sqljson-aggregates-and-table
+spec CrossDB-CrossQL-Reference#sqljson-functions
+expect valid
+WITH t (doc) AS (VALUES (JSON('{"lines":[{"sku":"a","qty":2},{"sku":"b","qty":1}]}')))
+SELECT JSON_ARRAYAGG(j.sku ORDER BY j.sku RETURNING JSON) AS skus,
+       JSON_OBJECTAGG(j.sku VALUE j.qty) AS by_sku
+FROM t, JSON_TABLE(t.doc, '$.lines[*]' AS line_path
+  COLUMNS (n FOR ORDINALITY, sku TEXT PATH '$.sku', qty INTEGER PATH '$.qty' NULL ON EMPTY,
+           NESTED PATH '$.tags[*]' COLUMNS (tag TEXT PATH '$'))
+) AS j
+====
+
+case document-strict-missing-member
+spec CrossDB-CrossQL-Reference#navigate
+expect error 2203A CQ-DOC-0001 2:8-2:37
+WITH t (doc) AS (VALUES (JSON('{"a":1}')))
+SELECT doc NAVIGATE STRICT b AS TEXT AS b FROM t
+====
+
+case document-strict-index-out-of-range
+spec CrossDB-CrossQL-Reference#navigate
+expect error 22033 CQ-DOC-0002 2:8-2:40
+WITH t (doc) AS (VALUES (JSON('{"a":[1]}')))
+SELECT doc NAVIGATE STRICT a[5] AS TEXT AS x FROM t
+====
+
+case document-more-than-one-item
+spec CrossDB-CrossQL-Reference#navigate
+expect error 22034 CQ-DOC-0003 2:8-2:33
+WITH t (doc) AS (VALUES (JSON('{"a":[1,2]}')))
+SELECT doc NAVIGATE a[*] AS TEXT AS x FROM t
+====
+
+case document-object-where-scalar
+spec CrossDB-CrossQL-Reference#navigate
+expect error 2203F CQ-DOC-0004 2:8-2:30
+WITH t (doc) AS (VALUES (JSON('{"a":{"b":1}}')))
+SELECT doc NAVIGATE a AS TEXT AS x FROM t
+====
+
+case document-item-not-convertible
+spec CrossDB-CrossQL-Reference#navigate
+expect error 2203G CQ-DOC-0005 2:8-2:33
+WITH t (doc) AS (VALUES (JSON('{"a":"x"}')))
+SELECT doc NAVIGATE a AS INTEGER AS x FROM t
+====
+
+case document-navigate-needs-document
+spec CrossDB-CrossQL-Reference#navigate
+expect error 42804 CQ-DOC-0006 1:8-1:20
+SELECT 1 NAVIGATE a AS x
+====
+
+case document-at-outside-filter
+spec CrossDB-CrossQL-Reference#navigate
+expect error 42601 CQ-DOC-0007 1:8-1:9
+SELECT @ AS x
+====
+
+case document-order-by-document
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect error 42804 CQ-TYPE-0001 2:10-2:11
+SELECT d FROM (VALUES (JSON('1')), (JSON('2'))) AS t (d)
+ORDER BY d
+====
+
+case document-invalid-json
+spec CrossDB-CrossQL-Reference#sqljson-functions
+expect error 22032 CQ-JSON-0002 1:13-1:16
+SELECT JSON('{') AS d
+====
+
+case document-duplicate-key
+spec CrossDB-CrossQL-Reference#sqljson-functions
+expect error 22030 CQ-JSON-0001 1:8-1:62
+SELECT JSON_OBJECT('a' VALUE 1, 'a' VALUE 2 WITH UNIQUE KEYS) AS o
+====
