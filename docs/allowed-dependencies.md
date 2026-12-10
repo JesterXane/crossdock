@@ -53,6 +53,14 @@ These are same-machine competitors:
 
 None of them ships.
 
+## CrossDB transport spike only (never ship)
+
+A same-machine rival in spike JAM-951 (the C ABI async transport, `benchmarks/Crossdock.CrossDb.Transport.Spike`), user-approved 2026-12-09:
+
+- Disruptor-net: the `Disruptor` package, version 6.0.1
+
+It never ships, and nothing in `src/` or `crossdb/` references it.
+
 ## Data
 
 Published standards data and public benchmark datasets may be used as data, with their licences recorded.
