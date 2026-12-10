@@ -1,0 +1,72 @@
+crossql-corpus 1
+# Rule 5's declarations in CREATE TABLE and ALTER TABLE (ORM 3, JAM-960).
+
+case ddl-rule5-declarations
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+expect valid
+CREATE TABLE pim.item (
+  id UUID NOT NULL,
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
+  brand_id UUID NOT NULL,
+  discontinued_on DATE NULL NULLABLE REASON 'only discontinued items have a date',
+  feed DOCUMENT NOT NULL ATOMIC REASON 'kept verbatim as the supplier sent it',
+  CONSTRAINT ix_item_pk_id PRIMARY KEY (id),
+  CONSTRAINT ix_item_uq_sku UNIQUE (sku),
+  BUSINESS KEY (sku),
+  CONSTRAINT fk_item_brand_id FOREIGN KEY (brand_id) REFERENCES pim.brand (id),
+  FUNCTIONAL DEPENDENCY (sku) -> (name, brand_id),
+  PATH by_brand (brand_id)
+)
+====
+
+case ddl-rule5-dependencies
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+expect valid
+CREATE TABLE course_offer (
+  course TEXT NOT NULL,
+  teacher TEXT NOT NULL,
+  book TEXT NOT NULL,
+  PRIMARY KEY (course, teacher, book),
+  CONSTRAINT course_teachers MULTIVALUED DEPENDENCY (course) ->> (teacher),
+  JOIN DEPENDENCY (course, teacher), (course, book), (teacher, book)
+)
+====
+
+case ddl-rule5-words-are-names
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+expect valid
+CREATE TABLE note (
+  business TEXT NOT NULL,
+  functional BOOLEAN NOT NULL,
+  dependency TEXT NOT NULL,
+  multivalued BOOLEAN NOT NULL,
+  nullable BOOLEAN NOT NULL,
+  atomic BOOLEAN NOT NULL,
+  reason TEXT NOT NULL ATOMIC REASON 'one free-text sentence',
+  PRIMARY KEY (business),
+  FUNCTIONAL DEPENDENCY (business) -> (reason)
+)
+====
+
+case ddl-rule5-alter
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+given orders-basic
+expect valid
+ALTER TABLE orders
+  ADD BUSINESS KEY (id),
+  ADD CONSTRAINT orders_status_path PATH by_status (status),
+  ADD FUNCTIONAL DEPENDENCY (id) -> (status)
+====
+
+case ddl-rule5-join-one-component
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+expect error 42601 CQ-SYN-0001 1:72-1:73
+CREATE TABLE t (a TEXT, b TEXT, PRIMARY KEY (a), JOIN DEPENDENCY (a, b))
+====
+
+case ddl-rule5-arrow-spaced
+spec CrossDB-CrossQL-Reference#rule-5-declarations
+expect error 42601 CQ-SYN-0003 1:78-1:79
+CREATE TABLE t (a TEXT, b TEXT, PRIMARY KEY (a), FUNCTIONAL DEPENDENCY (a) - > (b))
+====

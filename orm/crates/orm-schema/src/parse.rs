@@ -19,7 +19,11 @@ pub const RESERVED: &[&str] = &[
     "query",
     "key",
     "unique",
+    "index",
     "fd",
+    "mvd",
+    "jd",
+    "check",
     "path",
     "reason",
     "collate",
@@ -93,6 +97,7 @@ fn describe(t: &Tok) -> String {
         Tok::Comma => "','".into(),
         Tok::Dot => "'.'".into(),
         Tok::Arrow => "'->'".into(),
+        Tok::DoubleArrow => "'->>'".into(),
         Tok::Question => "'?'".into(),
         Tok::Equals => "'='".into(),
         Tok::Eof => "the end of the file".into(),
@@ -408,7 +413,12 @@ impl Parser {
                         trailing: mlead.comments,
                     });
                 }
-                Tok::Word(w) if w == "key" || w == "unique" || w == "fd" || w == "path" => {
+                Tok::Word(w)
+                    if matches!(
+                        w.as_str(),
+                        "key" | "unique" | "index" | "fd" | "mvd" | "jd" | "check" | "path"
+                    ) =>
+                {
                     if let Some(p) = doc_pos {
                         return Err(Error::new(
                             code::MISPLACED_DOC,
@@ -437,6 +447,48 @@ impl Parser {
                                 comments,
                                 from,
                                 to,
+                                loc: Loc(pos),
+                            }
+                        }
+                        "index" => {
+                            let name = self.ident("an index name")?;
+                            let columns = self.name_list("a column name")?;
+                            Member::Index {
+                                comments,
+                                name,
+                                columns,
+                            }
+                        }
+                        "mvd" => {
+                            let from = self.bare_list("a column name")?;
+                            self.expect(Tok::DoubleArrow)?;
+                            let to = self.bare_list("a column name")?;
+                            Member::Mvd {
+                                comments,
+                                from,
+                                to,
+                                loc: Loc(pos),
+                            }
+                        }
+                        "check" => {
+                            let name = self.ident("a check name")?;
+                            let expr = self.query_text()?;
+                            Member::Check {
+                                comments,
+                                name,
+                                expr,
+                            }
+                        }
+                        "jd" => {
+                            let mut parts = vec![self.name_list("a column name")?];
+                            self.expect(Tok::Comma)?;
+                            parts.push(self.name_list("a column name")?);
+                            while self.eat(&Tok::Comma) {
+                                parts.push(self.name_list("a column name")?);
+                            }
+                            Member::Jd {
+                                comments,
+                                parts,
                                 loc: Loc(pos),
                             }
                         }
@@ -507,6 +559,7 @@ impl Parser {
             let pos = self.pos();
             let word = match self.peek().clone() {
                 Tok::Arrow => "->".to_string(),
+                Tok::DoubleArrow => "->>".to_string(),
                 // `key (...)` and `unique (...)` start a table member, unless the `)` is followed by `->`: then the word
                 // is this column's option and `(...) -> t (...)` is a foreign key member.
                 Tok::Word(w) if (w == "key" || w == "unique") && self.starts_list_member() => {

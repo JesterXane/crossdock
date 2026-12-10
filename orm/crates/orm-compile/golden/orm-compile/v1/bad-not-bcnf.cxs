@@ -1,0 +1,9 @@
+format 1
+schema pim
+table item {
+  id         uuid key
+  brand_id   uuid
+  brand_name text
+
+  fd brand_id -> brand_name
+}

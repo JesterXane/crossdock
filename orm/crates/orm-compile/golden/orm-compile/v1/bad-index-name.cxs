@@ -1,0 +1,8 @@
+format 1
+schema pim
+table ix_item_pk_id {
+  id uuid key
+}
+table item {
+  id uuid key
+}

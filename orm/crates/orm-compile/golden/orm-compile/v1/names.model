@@ -1,0 +1,16 @@
+schema s
+table holder @6:7
+  column id UUID
+  column value TEXT
+  column order INT32
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_holder_pk_id (id) unique [pk]
+table a_table_with_a_rather_long_name_for_its_entity @12:7
+  column id UUID
+  column a_reference_to_the_holder_entity UUID
+  primary key (id)
+  foreign key fk_a_table_with_a_rather_long_name_for_its_entity_a_re_67a3c038 (a_reference_to_the_holder_entity) -> holder (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_a_table_with_a_rather_long_name_for_its_entity_pk_id (id) unique [pk]
+  index ix_a_table_with_a_rather_long_name_for_its_entity_fk_a_2ed368f2 (a_reference_to_the_holder_entity) [fk]
