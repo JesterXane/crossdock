@@ -1,0 +1,7 @@
+format 1
+schema pim
+table item {
+  id   uuid key
+  sku  text unique
+  fd sku -> sku
+}

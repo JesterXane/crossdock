@@ -1196,10 +1196,25 @@ pub enum ColumnOption {
         expr: Option<Id<Expr>>,
     },
     Collate(Name),
+    /// `NULLABLE REASON '...'` or `ATOMIC REASON '...'`: rule 5's written reason (ORM 3, JAM-960).
+    Reason {
+        kind: ReasonKind,
+        /// One `CHARACTER_STRING`.
+        text: Literal,
+    },
     Constraint {
         name: Option<Ident>,
         constraint: ColumnConstraint,
     },
+}
+
+/// What a column option's reason justifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasonKind {
+    /// `NULLABLE REASON`: why the column may be null.
+    Nullable,
+    /// `ATOMIC REASON`: why a value of the column is kept whole (rule 5, a raw document column).
+    Atomic,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1242,6 +1257,23 @@ pub enum TableConstraintKind {
         references: References,
     },
     Check(Id<Expr>),
+    /// Rule 5's declarations (ORM 3, JAM-960).
+    Rule5(Rule5Declaration),
+}
+
+/// `Rule5Declaration`: a fact about a table that the catalog stores and checks (DB 57).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rule5Declaration {
+    /// `BUSINESS KEY (cols)`.
+    BusinessKey(Vec<Ident>),
+    /// `FUNCTIONAL DEPENDENCY (from) -> (to)`.
+    FunctionalDependency { from: Vec<Ident>, to: Vec<Ident> },
+    /// `MULTIVALUED DEPENDENCY (from) ->> (to)`.
+    MultivaluedDependency { from: Vec<Ident>, to: Vec<Ident> },
+    /// `PATH name (cols)`: a declared query path.
+    Path { name: Ident, columns: Vec<Ident> },
+    /// `JOIN DEPENDENCY (cols), (cols)...`: two or more components.
+    JoinDependency(Vec<Vec<Ident>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

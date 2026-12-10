@@ -1,0 +1,1002 @@
+format 1
+
+/// The message broker's metadata: topics, partitions, exchanges, queues, consumer groups, retries, dead letters,
+/// replay, scheduling and request/reply. The segment logs are files, not tables.
+schema messaging
+
+/// A cleanup policy (reference data): DELETE, COMPACT or DELETE_COMPACT.
+table cleanup_policies {
+  code  text  key
+  name  text
+}
+
+/// An fsync policy (reference data): OS, ACK or PERIODIC.
+table fsync_policies {
+  code  text  key
+  name  text
+}
+
+/// A topic. Its name is the business key.
+table topics {
+  id    uuid  key
+  name  text  unique max 249
+
+  fd name -> id
+  path by_id (id)
+  path by_name (name)
+}
+
+/// A topic's log configuration: one row per topic, every setting a typed, required column. Optional settings live
+/// in their own subtype tables: TopicRetentionBytes (absent = unlimited), TopicFlushMessages and
+/// TopicFlushInterval (the limits of the PERIODIC fsync policy: either or both).
+table topic_configs {
+  topic_id                   uuid     key -> topics.id
+  /// segment.bytes.
+  segment_bytes              int32
+  /// segment.ms.
+  segment_ms                 int64
+  /// index.interval.bytes.
+  index_interval_bytes       int32
+  /// retention.ms.
+  retention_ms               int64
+  /// cleanup.policy.
+  cleanup_policy_code        text     -> cleanup_policies.code
+  /// delete.retention.ms: how long compaction keeps tombstones.
+  delete_retention_ms        int64
+  /// min.cleanable.dirty.ratio.
+  min_cleanable_dirty_ratio  float64
+  fsync_policy_code          text     -> fsync_policies.code
+
+  path by_topic (topic_id)
+  check topic_configs_delete_retention_ms `delete_retention_ms >= 0`
+  check topic_configs_index_interval_bytes `index_interval_bytes >= 0`
+  check topic_configs_min_cleanable_dirty_ratio `min_cleanable_dirty_ratio >= 0 AND min_cleanable_dirty_ratio <= 1`
+  check topic_configs_retention_ms `retention_ms > 0`
+  check topic_configs_segment_bytes `segment_bytes >= 1024`
+  check topic_configs_segment_ms `segment_ms > 0`
+}
+
+/// retention.bytes for a topic that limits its size. No row means unlimited.
+table topic_retention_bytes {
+  topic_id         uuid   key -> topic_configs.topic_id
+  retention_bytes  int64
+
+  path by_topic (topic_id)
+  check topic_retention_bytes_retention_bytes `retention_bytes > 0`
+}
+
+/// A limit of the PERIODIC fsync policy: flush once this many records were appended since the last flush.
+table topic_flush_messages {
+  topic_id  uuid   key -> topic_configs.topic_id
+  messages  int64
+
+  path by_topic (topic_id)
+  check topic_flush_messages_messages `messages > 0`
+}
+
+/// A limit of the PERIODIC fsync policy: flush once this many milliseconds have passed since the last flush.
+table topic_flush_intervals {
+  topic_id     uuid   key -> topic_configs.topic_id
+  interval_ms  int64
+
+  path by_topic (topic_id)
+  check topic_flush_intervals_interval_ms `interval_ms > 0`
+}
+
+/// The minimum and maximum number of active partitions of a topic. Every topic has a row (default 1 and 1,024).
+/// The auto-scaler never goes outside them, and manual splits and merges that would are refused.
+table topic_partition_bounds {
+  topic_id    uuid   key -> topics.id
+  min_active  int32
+  max_active  int32
+
+  path by_topic (topic_id)
+  check topic_partition_bounds_max_active `max_active >= min_active`
+  check topic_partition_bounds_min_active `min_active >= 1`
+}
+
+/// The "auto-scaling on" subtype of a topic: a row exists only for a topic whose partitions are split and merged
+/// automatically, and holds every auto-scaler setting as a typed, required column. No row means auto-scaling is
+/// off.
+table topic_autoscale {
+  topic_id                     uuid     key -> topics.id
+  /// The moving-average window of the load signals, in milliseconds (60,000).
+  window_ms                    int64
+  /// The split limit on write bytes per second of one partition (1,048,576).
+  split_bytes_per_second       int64
+  /// The split limit on messages per second of one partition (1,000).
+  split_messages_per_second    int64
+  /// How long a partition's load must stay above a limit before it is split, in milliseconds (60,000).
+  split_sustain_ms             int64
+  /// Two adjacent partitions merge when their combined load stays under this fraction of the limits (0.25).
+  merge_load_ratio             float64
+  /// How long the combined load must stay under the merge ratio, in milliseconds (600,000).
+  merge_sustain_ms             int64
+  /// How long a partition created by a split or merge is left alone, in milliseconds (300,000).
+  cooldown_ms                  int64
+  /// A split is declined when one key is at least this fraction of the sampled keys (0.25).
+  hot_key_ratio                float64
+  /// A 2-way split needs each side to get at least this fraction of the sampled load (0.30).
+  min_side_ratio               float64
+  /// At this many times a limit or more, a partition is split more than 2 ways in one step (4).
+  multi_way_load_factor        float64
+  /// The most children one automatic split creates (4).
+  max_split_ways               int32
+  /// The size of the bounded reservoir sample of key hashes kept per partition (1,024).
+  key_sample_size              int32
+  /// The split limit on consumer-lag growth of one partition, in messages per second (100): the highest growth
+  /// among the groups reading the topic, as a moving average over the window.
+  split_lag_growth_per_second  int64
+
+  path by_topic (topic_id)
+  check topic_autoscale_cooldown_ms `cooldown_ms >= 0`
+  check topic_autoscale_hot_key_ratio `hot_key_ratio > 0 AND hot_key_ratio <= 1`
+  check topic_autoscale_key_sample_size `key_sample_size >= 1`
+  check topic_autoscale_max_split_ways `max_split_ways >= 2 AND max_split_ways <= 4`
+  check topic_autoscale_merge_load_ratio `merge_load_ratio > 0 AND merge_load_ratio < 1`
+  check topic_autoscale_merge_sustain_ms `merge_sustain_ms >= 0`
+  check topic_autoscale_min_side_ratio `min_side_ratio >= 0 AND min_side_ratio <= 0.5`
+  check topic_autoscale_multi_way_load_factor `multi_way_load_factor >= 1`
+  check topic_autoscale_split_bytes_per_second `split_bytes_per_second > 0`
+  check topic_autoscale_split_lag_growth_per_second `split_lag_growth_per_second > 0`
+  check topic_autoscale_split_messages_per_second `split_messages_per_second > 0`
+  check topic_autoscale_split_sustain_ms `split_sustain_ms >= 0`
+  check topic_autoscale_window_ms `window_ms >= 1000 AND window_ms <= 900000`
+}
+
+/// A partition of a topic: the contiguous range [HashStart, HashEnd] of the key hash space it owns. Its id
+/// (UUIDv7) is also its directory name and is never reused. A partition is active while it has no PartitionSeal.
+/// Each bound is stored as a signed long with the sign bit flipped (OrderedHash), which keeps the order.
+table partitions {
+  id          uuid       key
+  topic_id    uuid       -> topics.id
+  hash_start  uint64
+  hash_end    uint64
+  created_at  timestamp
+
+  path by_id (id)
+  path by_topic (topic_id)
+  check partitions_hash_range `hash_start <= hash_end`
+}
+
+/// The "sealed" subtype of a partition: it was split or merged at EndOffset and takes no more appends.
+table partition_seals {
+  partition_id  uuid       key -> partitions.id
+  sealed_at     timestamp
+  /// The partition's log end offset when it was sealed: every record it holds is below this offset.
+  end_offset    int64
+
+  path by_partition (partition_id)
+  check partition_seals_end_offset `end_offset >= 0`
+}
+
+/// One parent of a partition created by a split (one parent) or a merge (two parents).
+table partition_lineage {
+  child_id   uuid  -> partitions.id
+  parent_id  uuid  -> partitions.id
+
+  key (child_id, parent_id)
+  path by_child (child_id)
+  path by_parent (parent_id)
+}
+
+/// An exchange type (reference table): direct, topic, headers, fanout or consistent-hash.
+table exchange_types {
+  code  text  key max 32
+
+  path by_code (code)
+}
+
+/// A match mode of a headers binding (reference table): all, any, all-with-x or any-with-x.
+table header_match_modes {
+  code  text  key max 32
+
+  path by_code (code)
+}
+
+/// An exchange. Its log (every message published to it, stored once) is the internal topic
+/// __exchange.&lt;name&gt; named by ExchangeTopicId. Every exchange is log-backed and durable, so there are no
+/// flag columns.
+table exchanges {
+  id                 uuid       key
+  name               text       unique max 238
+  type_code          text       -> exchange_types.code
+  created_at         timestamp
+  exchange_topic_id  uuid       unique -> topics.id
+
+  fd exchange_topic_id -> id
+  fd name -> id
+  path by_id (id)
+  path by_name (name)
+  path by_topic (exchange_topic_id)
+}
+
+/// Subtype: the exchange that receives the messages this exchange cannot route.
+table exchange_alternates {
+  exchange_id            uuid  key -> exchanges.id
+  alternate_exchange_id  uuid  -> exchanges.id
+
+  path by_alternate (alternate_exchange_id)
+  path by_exchange (exchange_id)
+}
+
+/// A queue: a MSG 2 topic (__queue.&lt;name&gt;) whose records are pointers into exchange logs.
+table queues {
+  id        uuid  key
+  name      text  unique max 241
+  topic_id  uuid  unique -> topics.id
+
+  fd name -> id
+  fd topic_id -> id
+  path by_id (id)
+  path by_name (name)
+  path by_topic (topic_id)
+}
+
+/// A binding (supertype): a rule on a source exchange that sends matching messages to one destination. Exactly
+/// one destination subtype row (queue or exchange) and the rule subtype rows that fit the exchange type complete
+/// it; the command enforces both in C# (rule 6 bans triggers).
+table bindings {
+  id           uuid       key
+  exchange_id  uuid       -> exchanges.id
+  created_at   timestamp
+
+  path by_exchange (exchange_id)
+  path by_id (id)
+}
+
+/// Destination subtype: the binding sends to a queue.
+table binding_queue_targets {
+  binding_id  uuid  key -> bindings.id
+  queue_id    uuid  -> queues.id
+
+  path by_binding (binding_id)
+  path by_queue (queue_id)
+}
+
+/// Destination subtype: the binding sends to another exchange (exchange-to-exchange).
+table binding_exchange_targets {
+  binding_id               uuid  key -> bindings.id
+  destination_exchange_id  uuid  -> exchanges.id
+
+  path by_binding (binding_id)
+  path by_destination (destination_exchange_id)
+}
+
+/// Rule subtype of direct and topic bindings: an exact routing key (direct) or a pattern (topic).
+table binding_routing_keys {
+  binding_id  uuid  key -> bindings.id
+  pattern     text  max 255
+
+  path by_binding (binding_id)
+}
+
+/// Rule subtype of headers bindings: the match mode.
+table binding_header_modes {
+  binding_id  uuid  key -> bindings.id
+  mode_code   text  -> header_match_modes.code
+
+  path by_binding (binding_id)
+}
+
+/// Rule subtype of headers bindings: one header the binding matches, by name and value.
+table binding_header_args {
+  binding_id  uuid  -> binding_header_modes.binding_id
+  name        text
+  value       text
+
+  key (binding_id, name)
+  path by_binding (binding_id)
+}
+
+/// Rule subtype of consistent-hash bindings: the weight (points on the hash ring).
+table binding_weights {
+  binding_id  uuid   key -> bindings.id
+  weight      int32
+
+  path by_binding (binding_id)
+  check binding_weights_weight `weight >= 1 AND weight <= 1000`
+}
+
+/// A consumer group. Its name is the business key.
+table consumer_groups {
+  id          uuid       key
+  name        text       unique max 249
+  created_at  timestamp
+
+  fd name -> id
+  path by_id (id)
+  path by_name (name)
+}
+
+/// A group's settings: every group has a row, created with the defaults.
+table group_settings {
+  group_id               uuid   key -> consumer_groups.id
+  /// A member with no heartbeat for this long is declared dead and its unacked messages are redelivered (45,000).
+  session_timeout_ms     int64
+  /// How long a delivered message stays leased to its member before it is redelivered (30,000).
+  visibility_timeout_ms  int64
+  /// The most keys one member processes at once, across its partitions (1,000).
+  max_keys_in_flight     int32
+
+  path by_group (group_id)
+  check group_settings_max_keys_in_flight `max_keys_in_flight >= 1`
+  check group_settings_session_timeout_ms `session_timeout_ms > 0`
+  check group_settings_visibility_timeout_ms `visibility_timeout_ms > 0`
+}
+
+/// A topic the group reads. A queue is subscribed through its topic (__queue.&lt;name&gt;).
+table group_subscriptions {
+  group_id  uuid  -> consumer_groups.id
+  topic_id  uuid  -> topics.id
+
+  key (group_id, topic_id)
+  path by_group (group_id)
+  path by_topic (topic_id)
+}
+
+/// Subtype: a static member of the group, known by its instance id. A member that rejoins with the same instance
+/// id within the session timeout keeps its partitions.
+table group_static_members {
+  group_id     uuid  -> consumer_groups.id
+  instance_id  text  max 249
+
+  key (group_id, instance_id)
+  path by_group (group_id)
+}
+
+/// How a subscription retries a failing message (MSG 5). Every subscription has a row: the defaults are written
+/// when the group subscribes, and the migration backfilled the subscriptions that existed. Deleted with its
+/// subscription.
+table subscription_retry_policies {
+  group_id            uuid
+  topic_id            uuid
+  /// How many failed attempts (nacks or visibility-timeout expiries) a message gets before it is dead-lettered (5).
+  max_attempts        int32
+  /// The backoff after the first failed attempt, in milliseconds (1,000). The wait is random from 0 to the backoff.
+  initial_backoff_ms  int64
+  /// What the backoff is multiplied by after each further failed attempt (2).
+  backoff_multiplier  float64
+  /// The cap on the backoff, in milliseconds (60,000).
+  max_backoff_ms      int64
+
+  key (group_id, topic_id)
+  (group_id, topic_id) -> group_subscriptions (group_id, topic_id)
+  path by_group (group_id)
+  path by_subscription (group_id, topic_id)
+  path by_topic (topic_id)
+  check subscription_retry_policies_backoff_multiplier `backoff_multiplier >= 1 AND backoff_multiplier <= 10.0`
+  check subscription_retry_policies_initial_backoff_ms `initial_backoff_ms >= 0`
+  check subscription_retry_policies_max_attempts `max_attempts >= 1 AND max_attempts <= 1000`
+  check subscription_retry_policies_max_backoff_ms `max_backoff_ms >= initial_backoff_ms AND max_backoff_ms <= 86400000`
+}
+
+/// A group's dead-letter queue for one topic or queue it reads: the hidden topic that holds its dead letters.
+/// Created on the first dead letter; kept when the group unsubscribes or the source topic is deleted, so the
+/// source is not a foreign key; deleted with the group.
+table dead_letter_queues {
+  group_id         uuid  -> consumer_groups.id
+  source_topic_id  uuid
+  dlq_topic_id     uuid  unique -> topics.id
+
+  key (group_id, source_topic_id)
+  fd dlq_topic_id -> group_id, source_topic_id
+  path by_dlq_topic (dlq_topic_id)
+  path by_group (group_id)
+  path by_subscription (group_id, source_topic_id)
+}
+
+/// An action on dead letters (reference data): DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED or
+/// SUPERSEDED.
+table dead_letter_action_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// Why a message was dead-lettered (reference data): NACK or VISIBILITY_TIMEOUT.
+table dead_letter_reason_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// One action on a group's dead letters for one source topic: who did it and when. Its details are in the subtype
+/// table of its action code. The source topic is not a foreign key: the audit outlives a deleted topic.
+table dead_letter_actions {
+  id           uuid       key
+  group_id     uuid       -> consumer_groups.id
+  topic_id     uuid
+  action_code  text       -> dead_letter_action_codes.code
+  /// Who did it: the text passed with the command, or "system" for the broker. JAM-81 turns it into a user.
+  actor        text       max 256
+  at           timestamp
+
+  path by_group (group_id)
+  path by_id (id)
+  path by_subscription (group_id, topic_id)
+  index ix_dead_letter_actions_topic_id (topic_id)
+}
+
+/// Subtype of a DEAD_LETTERED action: the letter, where it came from, where it is, and why.
+table dead_letter_records {
+  action_id            uuid       key -> dead_letter_actions.id
+  /// The letter's __dlq.id.
+  dead_letter_id       uuid       unique
+  source_partition_id  uuid
+  source_offset        int64
+  dlq_partition_id     uuid
+  dlq_offset           int64
+  reason_code          text       -> dead_letter_reason_codes.code
+  attempts             int32
+  dead_lettered_at     timestamp
+
+  unique (dlq_partition_id, dlq_offset)
+  fd dead_letter_id -> action_id
+  fd dlq_partition_id, dlq_offset -> action_id
+  path by_action (action_id)
+  path by_dead_letter_id (dead_letter_id)
+  path by_dlq_position (dlq_partition_id, dlq_offset)
+  check dead_letter_records_attempts `attempts >= 1`
+  check dead_letter_records_dlq_offset `dlq_offset >= 0`
+  check dead_letter_records_source_offset `source_offset >= 0`
+}
+
+/// Subtype of a dead letter: the reason a nack gave. No row when the nack gave none or the lease expired.
+table dead_letter_reason_details {
+  action_id  uuid  key -> dead_letter_records.action_id
+  detail     text
+
+  path by_action (action_id)
+}
+
+/// Subtype of a dead letter: its record key. No row for a record without a key.
+table dead_letter_keys {
+  action_id   uuid    key -> dead_letter_records.action_id
+  /// EF column Key; renamed because key is a reserved word.
+  record_key  binary
+
+  path by_action (action_id)
+}
+
+/// Subtype of a dead letter that came from a redrive that failed again: that REDRIVEN action.
+table dead_letter_redrive_origins {
+  action_id          uuid  key -> dead_letter_records.action_id
+  redrive_action_id  uuid  -> dead_letter_actions.id
+
+  path by_action (action_id)
+  path by_redrive (redrive_action_id)
+}
+
+/// A key a REDRIVEN action's filter matched (any of them).
+table redrive_filter_keys {
+  redrive_action_id  uuid    -> dead_letter_actions.id
+  /// EF column Key; renamed because key is a reserved word.
+  record_key         binary
+
+  key (redrive_action_id, record_key)
+  path by_redrive (redrive_action_id)
+}
+
+/// The time range of a REDRIVEN action's filter: letters dead-lettered at or after From and before To.
+table redrive_filter_time_ranges {
+  redrive_action_id  uuid       key -> dead_letter_actions.id
+  from_utc           timestamp
+  to_utc             timestamp
+
+  path by_redrive (redrive_action_id)
+  check redrive_filter_time_ranges_range `from_utc < to_utc`
+}
+
+/// The reason text of a REDRIVEN action's filter: a case-insensitive match on the reason code or detail.
+table redrive_filter_reasons {
+  redrive_action_id  uuid  key -> dead_letter_actions.id
+  text               text  max 1024
+
+  path by_redrive (redrive_action_id)
+}
+
+/// A source partition a REDRIVEN action's filter matched (any of them).
+table redrive_filter_partitions {
+  redrive_action_id    uuid  -> dead_letter_actions.id
+  source_partition_id  uuid
+
+  key (redrive_action_id, source_partition_id)
+  path by_redrive (redrive_action_id)
+}
+
+/// A dead letter a REDRIVEN action's filter named (any of them).
+table redrive_filter_dead_letters {
+  redrive_action_id      uuid  -> dead_letter_actions.id
+  dead_letter_action_id  uuid  -> dead_letter_records.action_id
+
+  key (redrive_action_id, dead_letter_action_id)
+  path by_dead_letter (dead_letter_action_id)
+  path by_redrive (redrive_action_id)
+}
+
+/// A dead letter a REDRIVEN action sent back to its subscription.
+table redrive_items {
+  redrive_action_id      uuid  -> dead_letter_actions.id
+  dead_letter_action_id  uuid  -> dead_letter_records.action_id
+
+  key (redrive_action_id, dead_letter_action_id)
+  path by_dead_letter (dead_letter_action_id)
+  path by_redrive (redrive_action_id)
+}
+
+/// Subtype of a REDRIVE_COMPLETED action: the redriven letter a member acked, and the redrive it came from.
+table redrive_completions {
+  action_id              uuid  key -> dead_letter_actions.id
+  redrive_action_id      uuid  -> dead_letter_actions.id
+  dead_letter_action_id  uuid  unique -> dead_letter_records.action_id
+
+  fd dead_letter_action_id -> action_id
+  path by_action (action_id)
+  path by_dead_letter (dead_letter_action_id)
+  path by_redrive (redrive_action_id)
+}
+
+/// Subtype of a RELEASED action: the dead letter whose key was released (the letter is skipped and stays open).
+table dead_letter_releases {
+  action_id              uuid  key -> dead_letter_actions.id
+  dead_letter_action_id  uuid  -> dead_letter_records.action_id
+
+  path by_action (action_id)
+  path by_dead_letter (dead_letter_action_id)
+}
+
+/// Subtype of a DISCARDED action: the dead letter discarded.
+table dead_letter_discards {
+  action_id              uuid  key -> dead_letter_actions.id
+  dead_letter_action_id  uuid  unique -> dead_letter_records.action_id
+
+  fd dead_letter_action_id -> action_id
+  path by_action (action_id)
+  path by_dead_letter (dead_letter_action_id)
+}
+
+/// Subtype of a SUPERSEDED dead-letter action: the letter a rewind resolved, and that rewind.
+table dead_letter_supersedes {
+  action_id              uuid  key -> dead_letter_actions.id
+  dead_letter_action_id  uuid  unique -> dead_letter_records.action_id
+  rewind_action_id       uuid  -> rewinds.action_id
+
+  fd dead_letter_action_id -> action_id
+  path by_action (action_id)
+  path by_dead_letter (dead_letter_action_id)
+  path by_rewind (rewind_action_id)
+}
+
+/// A group action (reference data): REWOUND, START_POSITION, SHADOW_CREATED, SHADOW_REMOVED, SHADOW_COMPARED or
+/// PROMOTED.
+table group_action_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// Where a rewind or a start position goes (reference data): OFFSETS, EARLIEST, LATEST or TIME.
+table position_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// One action on a group: who did it and when. Its details are in the subtype table of its action code. A
+/// shadow's creation, removal and comparison are filed under the live group; a promotion under the promoted
+/// (surviving) group.
+table group_actions {
+  id           uuid       key
+  group_id     uuid
+  action_code  text       -> group_action_codes.code
+  /// Who did it: the text passed with the command, or "system" for the broker.
+  actor        text       max 256
+  at           timestamp
+
+  path by_group (group_id)
+  path by_id (id)
+}
+
+/// Subtype of a REWOUND action: the topic and where the group was sent.
+table rewinds {
+  action_id    uuid  key -> group_actions.id
+  topic_id     uuid
+  target_code  text  -> position_codes.code
+
+  path by_action (action_id)
+  path by_topic (topic_id)
+}
+
+/// Subtype of a rewind to a time: the time.
+table rewind_times {
+  action_id  uuid       key -> rewinds.action_id
+  at_utc     timestamp
+
+  path by_action (action_id)
+}
+
+/// One partition a rewind reset: from where to where, and the MSG 5 state it cleared.
+table rewind_partitions {
+  action_id           uuid   -> rewinds.action_id
+  partition_id        uuid
+  from_committed      int64
+  to_offset           int64
+  stragglers_skipped  int32
+  retries_cleared     int32
+  parks_cleared       int32
+
+  key (action_id, partition_id)
+  path by_partition (partition_id)
+  path by_rewind (action_id)
+  check rewind_partitions_counts `stragglers_skipped >= 0 AND retries_cleared >= 0 AND parks_cleared >= 0`
+  check rewind_partitions_from_committed `from_committed >= 0`
+  check rewind_partitions_to_offset `to_offset >= 0`
+}
+
+/// A descendant partition (of a split or merge) that waited for a parent the rewind reset.
+table rewind_waiting_partitions {
+  action_id     uuid  -> rewinds.action_id
+  partition_id  uuid
+
+  key (action_id, partition_id)
+  path by_rewind (action_id)
+}
+
+/// Subtype of a START_POSITION action: the topic a group started reading, and where.
+table start_positions {
+  action_id      uuid  key -> group_actions.id
+  topic_id       uuid
+  position_code  text  -> position_codes.code
+
+  path by_action (action_id)
+  path by_topic (topic_id)
+  check start_positions_position_code `position_code <> 'OFFSETS'`
+}
+
+/// Subtype of a start position at a time: the time.
+table start_position_times {
+  action_id  uuid       key -> start_positions.action_id
+  at_utc     timestamp
+
+  path by_action (action_id)
+}
+
+/// The offset a start position gave one partition.
+table start_position_partitions {
+  action_id     uuid   -> start_positions.action_id
+  partition_id  uuid
+  offset        int64
+
+  key (action_id, partition_id)
+  path by_partition (partition_id)
+  path by_start (action_id)
+  check start_position_partitions_offset `"offset" >= 0`
+}
+
+/// A shadow group (a subtype of consumer group): the live group it shadows.
+table shadow_groups {
+  shadow_group_id  uuid  key -> consumer_groups.id
+  live_group_id    uuid  -> consumer_groups.id
+
+  path by_live (live_group_id)
+  path by_shadow (shadow_group_id)
+  check shadow_groups_not_itself `shadow_group_id <> live_group_id`
+}
+
+/// A group's hidden result topic, where its handlers' results go (a live group with a shadow, or a shadow).
+table result_sinks {
+  group_id  uuid  key -> consumer_groups.id
+  topic_id  uuid  unique -> topics.id
+
+  fd topic_id -> group_id
+  path by_group (group_id)
+  path by_topic (topic_id)
+}
+
+/// Subtype of a SHADOW_CREATED action.
+table shadow_creations {
+  action_id        uuid  key -> group_actions.id
+  shadow_group_id  uuid
+  live_group_id    uuid
+
+  path by_action (action_id)
+  path by_shadow (shadow_group_id)
+}
+
+/// Subtype of a SHADOW_REMOVED action.
+table shadow_removals {
+  action_id        uuid  key -> group_actions.id
+  shadow_group_id  uuid
+  live_group_id    uuid
+
+  path by_action (action_id)
+  path by_shadow (shadow_group_id)
+}
+
+/// Subtype of a SHADOW_COMPARED action: the report's counts and latency.
+table shadow_comparisons {
+  action_id          uuid   key -> group_actions.id
+  shadow_group_id    uuid
+  live_group_id      uuid
+  matches            int32
+  mismatches         int32
+  missing            int32
+  extra              int32
+  duplicates         int32
+  latency_min_ms     int64
+  latency_median_ms  int64
+  latency_p95_ms     int64
+  latency_max_ms     int64
+
+  path by_action (action_id)
+  path by_shadow (shadow_group_id)
+  check shadow_comparisons_counts `matches >= 0 AND mismatches >= 0 AND missing >= 0 AND extra >= 0 AND duplicates >= 0`
+}
+
+/// A header name a comparison ignored.
+table shadow_comparison_ignored_headers {
+  action_id    uuid  -> shadow_comparisons.action_id
+  header_name  text  max 256
+
+  key (action_id, header_name)
+  path by_comparison (action_id)
+}
+
+/// Subtype of a PROMOTED action: the shadow promoted, the live group it retired, the drain timeout and the leases
+/// it revoked.
+table promotions {
+  action_id              uuid   key -> group_actions.id
+  shadow_group_id        uuid
+  retired_live_group_id  uuid
+  drain_timeout_ms       int64
+  leases_revoked         int32
+
+  path by_action (action_id)
+  path by_retired_live (retired_live_group_id)
+  path by_shadow (shadow_group_id)
+  check promotions_drain_timeout_ms `drain_timeout_ms >= 0`
+  check promotions_leases_revoked `leases_revoked >= 0`
+}
+
+/// MSG 7: a topic's time to live (a plain topic's, or a queue's topic's). No row means the topic sets no TTL. A
+/// message appended to it expires at the broker's append time plus the shorter of this and its own TTL.
+table topic_ttls {
+  topic_id  uuid   key -> topics.id
+  ttl_ms    int64
+
+  path by_topic (topic_id)
+  check topic_ttls_ttl_ms `ttl_ms > 0`
+}
+
+/// MSG 7: the priority lanes of a queue (a subtype of queue): a row exists only for a queue declared with lanes,
+/// and holds the weights of its three lanes. No row means the queue has no lanes. Lanes cannot be turned on or
+/// off after the queue is declared; the weights can change.
+table queue_lanes {
+  queue_id       uuid   key -> queues.id
+  high_weight    int32
+  normal_weight  int32
+  low_weight     int32
+
+  path by_queue (queue_id)
+  check queue_lanes_weights `high_weight BETWEEN 1 AND 100 AND normal_weight BETWEEN 1 AND 100 AND low_weight BETWEEN 1 AND 100`
+}
+
+/// An action on a scheduled message (reference data): SCHEDULED, RELEASED or CANCELLED.
+table schedule_action_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// What a scheduled message is published to when it is due (reference data): TOPIC, QUEUE or EXCHANGE.
+table schedule_target_kinds {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// One action on a scheduled message: who did it and when (the supertype). A message has at most one action of
+/// each code: SCHEDULED, then either RELEASED or CANCELLED, so these rows are also the outcome of every schedule
+/// id. The delay log is the commit point; these rows follow it (batched), and startup reconciles them with the
+/// log after a crash.
+table schedule_actions {
+  id           uuid       key
+  /// The schedule id (UUIDv7) the broker returned when the message was scheduled.
+  schedule_id  uuid
+  action_code  text       -> schedule_action_codes.code
+  /// Who did it: the text passed with the command, or "system" for the broker's releases.
+  actor        text       max 256
+  at           timestamp
+
+  unique (schedule_id, action_code)
+  fd schedule_id, action_code -> id
+  path by_id (id)
+  path by_schedule (schedule_id)
+}
+
+/// Subtype of a SCHEDULED action: what the message is published to, when it is due, and where it waits in the
+/// delay log. The target is not a foreign key: the audit outlives a deleted topic, queue or exchange.
+table scheduled_messages {
+  action_id           uuid       key -> schedule_actions.id
+  target_kind_code    text       -> schedule_target_kinds.code
+  /// messaging_topics.Id, messaging_queues.Id or messaging_exchanges.Id, by TargetKindCode.
+  target_id           uuid
+  due_at              timestamp
+  delay_partition_id  uuid
+  delay_offset        int64
+
+  unique (delay_partition_id, delay_offset)
+  fd delay_partition_id, delay_offset -> action_id
+  path by_action (action_id)
+  path by_delay_position (delay_partition_id, delay_offset)
+  path by_target (target_kind_code, target_id)
+  check scheduled_messages_delay_offset `delay_offset >= 0`
+}
+
+/// Subtype of a RELEASED action whose publish failed at its due time (its target was deleted, or an exchange
+/// could not route it): why. The message is not delivered and does not wait any longer. No row means it was
+/// published.
+table schedule_release_failures {
+  action_id       uuid  key -> schedule_actions.id
+  /// EF column Reason; renamed because reason is a reserved word.
+  failure_reason  text  max 1024
+
+  path by_action (action_id)
+}
+
+/// MSG 8: a requester instance's reply inbox. The inbox is the hidden topic TopicId (named
+/// __rpc.inbox.&lt;Id&gt;); Id is its incarnation id, carried by every request it sends as __rpc.reply-to. One
+/// inbox per instance id. Heartbeats are in memory; the row is deleted with the topic when the inbox expires.
+table reply_inboxes {
+  id           uuid       key
+  topic_id     uuid       unique -> topics.id
+  /// The requester instance's id (a logical name until separate app instances exist, MSG 12 and 19).
+  instance_id  text       unique max 249
+  created_at   timestamp
+
+  fd instance_id -> id
+  fd topic_id -> id
+  path by_id (id)
+  path by_instance (instance_id)
+  path by_topic (topic_id)
+}
+
+/// How a request ended without a reply (reference data): TIMED_OUT or CANCELLED.
+table request_end_codes {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// What a request was published to (reference data): TOPIC, QUEUE or EXCHANGE.
+table request_target_kinds {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// A request that ended without a reply: it timed out or was cancelled (at most one row per request). Who (the
+/// canceller, or "system" for a timeout) and when, the requester's inbox, the target and the timeout. Successful
+/// round trips are not stored (they are counted in memory). The inbox and the target are not foreign keys: the
+/// audit outlives them.
+table request_ends {
+  /// The request's correlation id (UUIDv7).
+  correlation_id    uuid       key
+  end_code          text       -> request_end_codes.code
+  actor             text       max 256
+  at                timestamp
+  inbox_id          uuid
+  target_kind_code  text       -> request_target_kinds.code
+  /// messaging_topics.Id, messaging_queues.Id or messaging_exchanges.Id, by TargetKindCode.
+  target_id         uuid
+  timeout_ms        int64
+
+  path by_correlation (correlation_id)
+  path by_inbox (inbox_id)
+  path by_target (target_kind_code, target_id)
+  check request_ends_timeout_ms `timeout_ms > 0`
+}
+
+/// Why a reply was not delivered (reference data): TIMED_OUT, CANCELLED, DUPLICATE, UNMATCHED or INBOX_EXPIRED.
+table late_reply_reasons {
+  code  text  key max 32
+  name  text
+
+  path by_code (code)
+}
+
+/// A reply that did not reach a caller: it came after its caller timed out or cancelled, it was a second reply to
+/// the same request, nobody waited for it, or its inbox expired before it was read. Actor is who recorded it (the
+/// broker, "system"). A reply that was stored in its inbox has a LateReplyPosition (where it sat) and, when it
+/// carried __rpc.replied-by, a LateReplyResponder; a reply refused because its inbox was gone (never stored) has
+/// an UnstoredLateReply instead, which holds its responder.
+table late_replies {
+  id              uuid       key
+  correlation_id  uuid
+  reason_code     text       -> late_reply_reasons.code
+  actor           text       max 256
+  at              timestamp
+  /// The inbox the reply was addressed to (its __rpc.reply-to); not a foreign key: the inbox may be gone.
+  inbox_id        uuid
+
+  path by_correlation (correlation_id)
+  path by_id (id)
+  path by_inbox (inbox_id)
+}
+
+/// Subtype of a stored late reply (one with a LateReplyPosition) that carried __rpc.replied-by: the responder's
+/// actor ("system" for the broker's dead-letter reply). An unstored late reply's responder is in
+/// UnstoredLateReply, never here, so each fact is stored once.
+table late_reply_responders {
+  late_reply_id  uuid  key -> late_replies.id
+  replied_by     text  max 256
+
+  path by_late_reply (late_reply_id)
+}
+
+/// Subtype of a late reply that was stored in its inbox: its position there (one row per stored reply, so
+/// recording it twice, after a crash, adds nothing). A reply whose inbox was already gone was never stored and
+/// has no row.
+table late_reply_positions {
+  late_reply_id       uuid   key -> late_replies.id
+  inbox_partition_id  uuid
+  inbox_offset        int64
+
+  unique (inbox_partition_id, inbox_offset)
+  fd inbox_partition_id, inbox_offset -> late_reply_id
+  path by_inbox_position (inbox_partition_id, inbox_offset)
+  path by_late_reply (late_reply_id)
+  check late_reply_positions_inbox_offset `inbox_offset >= 0`
+}
+
+/// Subtype of a late reply that was never stored (its inbox was gone, INBOX_EXPIRED): its natural key, the
+/// request's correlation id, the reason and the responder, unique together, so recording the same refused reply
+/// twice adds nothing (rule 4). CorrelationId and ReasonCode are copies of the LateReply row's, kept so one
+/// unique index covers the key; MessagingDbContext refuses a save where they differ.
+table unstored_late_replies {
+  late_reply_id   uuid  key -> late_replies.id
+  /// Copy reason (EF IsCopiedBecause): A copy of messaging_late_replies.CorrelationId of the same LateReplyId, so
+  /// one unique index covers the natural key (CorrelationId, ReasonCode, RepliedBy) of a reply that was never
+  /// stored; MessagingDbContext refuses a save where it differs.
+  correlation_id  uuid
+  /// Copy reason (EF IsCopiedBecause): A copy of messaging_late_replies.ReasonCode of the same LateReplyId, for the
+  /// same unique index; MessagingDbContext refuses a save where it differs.
+  reason_code     text  max 32
+  /// The responder's actor (__rpc.replied-by).
+  replied_by      text  max 256
+
+  unique (correlation_id, reason_code, replied_by)
+  fd correlation_id, reason_code, replied_by -> late_reply_id
+  path by_late_reply (late_reply_id)
+  path by_natural_key (correlation_id, reason_code, replied_by)
+}
+
+/// A cancelled request a consumer group skipped instead of delivering (MSG 8): acked unseen, at its position in
+/// the group's partition (one row per group and position). The group and partition are not foreign keys: the
+/// audit outlives them.
+table cancelled_request_skips {
+  id              uuid       key
+  correlation_id  uuid
+  group_id        uuid
+  partition_id    uuid
+  offset          int64
+  actor           text       max 256
+  at              timestamp
+
+  unique (group_id, partition_id, offset)
+  fd group_id, partition_id, offset -> id
+  path by_correlation (correlation_id)
+  path by_group (group_id)
+  path by_id (id)
+  path by_position (group_id, partition_id, offset)
+  check cancelled_request_skips_offset `"offset" >= 0`
+}
