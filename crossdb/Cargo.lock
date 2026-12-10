@@ -196,6 +196,7 @@ dependencies = [
  "crossdb-rt",
  "crossdb-sys",
  "crossdb-types",
+ "crossdb-unicode",
 ]
 
 [[package]]
