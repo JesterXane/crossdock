@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-10, during JAM-1031 (ARCH 7a)._
 
 ## Prerequisites
 
@@ -295,7 +295,7 @@ dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- 
 
 ## ARCH
 
-ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1). From `arch/`, the checks CI runs:
+ARCH is a separate Cargo workspace in `arch/` ([Architecture](Architecture#service-catalog-and-fitness-functions-arch-1)). Today it holds the service descriptor format and the architecture fitness functions (ARCH 1), and the contract IDL with its C# and Rust generator (ARCH 7a). From `arch/`, the checks CI runs:
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
@@ -306,12 +306,16 @@ cargo fmt --all --check
 cargo test --workspace --locked
 cargo run -p arch-fitness -- check --root ..
 cargo run -p arch-fitness -- pages --root .. --check
+cargo run -p arch-idlgen -- check --root ..
 ```
 
 - `arch-fitness check --root <repo> [--github]` checks every `service.cxd` against the real `.csproj` and Cargo references. It prints one line per finding, `file:line:column: code: message`, and exits 0 when there is none, 1 when there are findings and 2 on a usage or I/O error. `--github` also prints GitHub error annotations.
 - `arch-fitness pages --root <repo>` rewrites `docs/wiki/Context-Map.md` and `docs/wiki/Services.md` from the descriptors. With `--check` it writes nothing and exits 1 if either is out of date. After changing a descriptor, run it without `--check` and commit both pages.
 - **Adding a project under `src/`:** add a `service.cxd` next to its `.csproj` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)), then run both commands.
 - **The demo:** `cargo run -q --release -p arch-fitness-demo -- [all|green|undeclared|removed|cycle|tier|map]` runs `arch-fitness` on the repository, then on temporary copies of its project files and descriptors with one break each (an undeclared dependency, a declared one removed, a cycle, a tier-1-to-tier-3 sync call), then prints the Context Map of a copy with two example relationships. It exits 0 when every step behaves as shown; the repository is never changed.
+- **Contracts** ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format)): a contract package is one `contracts/<package>.cxi` file. After adding or changing one, run `cargo run -p arch-idlgen -- generate --root ..` from `arch/` and commit what it writes: for each package, `src/Crossdock.<Package>.Contracts/` (the `.csproj`, `service.cxd` and `<Package>.g.cs`) and `arch/contracts/<package>/` (`Cargo.toml`, `src/lib.rs`, `src/contract.rs`). It writes only the files that change. `arch-idlgen check --root .. [--github]` writes nothing and exits 1 if a `.cxi` file has an error (`path:line:column: code: message`), or if a generated file differs, is missing, or belongs to a package that no longer exists; CI runs it in the ARCH job. `--contracts <dir>` and `--out <dir>` read and write elsewhere. Today `contracts/` holds no package yet; ARCH 2 adds the first, and adds `"contracts/*"` to the workspace members with it.
+- **The contract IDL's golden files:** `cargo test -p arch-idl -p arch-idlgen` checks every `.cxi` in `arch/crates/arch-idl/golden/idl/v1/` against its `.model` or `.error` file and its six generated files. `cargo test -p arch-idl-compile` and `dotnet test tests/Crossdock.ContractIdl.Tests` compile and use the generated sample. After a deliberate change, `ARCH_GOLDEN_WRITE=1` writes missing expected files (never overwrites one); then run `crossdb-policy formats --root ../arch --write-digests`.
+- **The ARCH 7a demo:** `cargo run -q --release -p arch-idlgen-demo -- [all|idl|generate|compile|broken|hand-edit]` prints the sample package, generates it into a temporary folder (12 files, each byte-identical to its golden file), runs both compile tests, then shows `arch-idlgen check` rejecting a reused field number and a hand-edited generated file. It exits 0 when every step behaves as shown; the repository is never changed. The `compile` step needs `cargo` and `dotnet` on the `PATH`.
 - **Fuzzing:** `cargo test -p arch-fuzz` runs each target (`service-descriptor`, `msbuild-references`) on 20,000 seeded inputs. `ARCH_FUZZ_ITERS=<n>` and `ARCH_FUZZ_SEED=<n>` change the count and the first seed.
 - **The benchmark:** `cargo run --release -p arch-bench` times a full `arch-fitness check` on the repository and on synthetic repositories of 10, 100 and 1,000 modules (5 warm-up runs, 30 measured; median and 99% confidence interval of the median), against reading the same files with `std::fs::read`, and against listing the same folders and then reading them. It is run by hand, not in CI.
 
@@ -351,7 +355,7 @@ cargo test --workspace --locked
 
 In parallel, the same workflow calls `.github/workflows/crossdb.yml` (the **CrossDB** job) on Ubuntu x86_64, Ubuntu aarch64 (`ubuntu-24.04-arm`) and Windows: install the pinned Rust toolchain (a pinned `rustup-init` checked against its SHA-256), run the CrossDB policy gates compiled with `rustc` alone, build with `--locked --all-features`, clippy (with all features, and the platform crates again without them) and `cargo fmt --check` with warnings as errors, mount network storage on the runner (see [Network storage tests](#network-storage-tests)), run the tests through `crossdb-testreport`, which writes the results and durations per test binary to the run summary and uploads the log as the `crossdb-test-log-<os>` artifact, and run the durability demo against the network storage. **Build and test** needs the .NET, CrossDB, ARCH and ORM jobs, runs unless the run is cancelled, and its steps **.NET result**, **CrossDB result**, **ARCH result** and **ORM result** fail it if any of them did not succeed (GitHub reports a job skipped by a failed `needs:` as a success).
 
-The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check` and `arch-fitness pages --check`, all with `--github` annotations. The workflow also calls `.github/workflows/orm.yml` (the **ORM** job, since ORM 1) on Ubuntu x86_64, Ubuntu aarch64 and Windows: the pinned toolchain the same way, `crossdb-policy check` and `formats` against `orm/`, then build, clippy, `cargo fmt --check` and the tests (see [ORM](#orm)). `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC and on demand, with a first seed from the date; it is not a required check.
+The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH** job) on Ubuntu x86_64 and Windows: install the pinned Rust toolchain the same way, run `crossdb-policy check` and `formats` against `arch/`, then build, clippy and `cargo fmt --check` with warnings as errors, test, `arch-fitness check`, `arch-fitness pages --check` and `arch-idlgen check` (since ARCH 7a), all with `--github` annotations. The workflow also calls `.github/workflows/orm.yml` (the **ORM** job, since ORM 1) on Ubuntu x86_64, Ubuntu aarch64 and Windows: the pinned toolchain the same way, `crossdb-policy check` and `formats` against `orm/`, then build, clippy, `cargo fmt --check` and the tests (see [ORM](#orm)). `.github/workflows/arch-nightly.yml` runs the ARCH fuzz targets with 10,000,000 inputs each every night at 03:41 UTC and on demand, with a first seed from the date; it is not a required check.
 
 `.github/workflows/crossdb-nightly.yml` runs Miri (twice: plain, then with SSE4.2 enabled) every night at 03:17 UTC and on demand. A failed scheduled run is filed in Linear as "DB nightly failed: CrossDB nightly" (`dotnet run --project tools/Crossdock.PostMerge -- nightly-failure`). It is not a required check.
 
@@ -844,6 +848,13 @@ dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/
 ```
 
 with `<step>` each of `green`, `undeclared`, `removed`, `cycle` and `tier`.
+
+The JAM-1031 (ARCH 7a) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p arch-idlgen-demo` in `arch/`, with `cargo` on the `PATH`. `demo` is the whole demo; `generate`, `broken` and `hand-edit` are one step each:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-1031/demo --title "Crossdock ARCH 7a: contract IDL to C# and Rust" --cols 160 --rows 72 --cwd arch --command "cargo run -q --release -p arch-idlgen-demo -- all"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-1031/<step> --title "Crossdock ARCH 7a (<step>)" --cols 160 --rows 40 --cwd arch --command "cargo run -q --release -p arch-idlgen-demo -- <step>"
+```
 
 The JAM-958 (ORM 1) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p orm-gates-demo --locked` in `orm/`, with `cargo` on the `PATH`. `demo` is the whole demo; `registry` and `unsafe` are one step each:
 
