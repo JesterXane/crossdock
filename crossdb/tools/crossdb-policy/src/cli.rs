@@ -11,12 +11,16 @@ usage:
       --github  also print GitHub Actions error annotations, with file paths prefixed by <path-prefix>
   crossdb-policy unsafe-crates [--root <dir>]
       Prints the workspace members whose sources use `unsafe`, one per line (the crates Miri tests).
-  crossdb-policy formats [--root <dir>] [--base <commit>] [--github <path-prefix>] [--write-digests]
-      Runs the format gate (rule 14): formats.txt, the golden directories and their DIGESTS files.
+  crossdb-policy formats [--root <dir>] [--base <commit>] [--github <path-prefix>] [--write-digests] [--release]
+      Runs the format gate (rule 14): formats.txt, the golden directories and their DIGESTS files, and the fuzz gate
+      (rule 13). A format whose fuzz target is `pending:JAM-N` is accepted and listed (PENDING lines; with --github,
+      warning annotations).
       --base           also compare with <commit>: committed golden files are frozen, and a change to a format's
                        source files needs its wiki page and golden directory, or a commit trailer
                        `Format-unchanged: <id>/<version> <reason>`
-      --write-digests  first append a DIGESTS line for each golden file not listed yet (never changes a line)";
+      --write-digests  first append a DIGESTS line for each golden file not listed yet (never changes a line)
+      --release        the release gate: also fail while any format's fuzz target is pending (nightly, and before
+                       the MVP is declared done)";
 
 /// Runs the command line with `args` (without the program name), writing to `out` and `err`. Returns the exit code.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -28,10 +32,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut github: Option<String> = None;
     let mut base: Option<String> = None;
     let mut write_digests = false;
+    let mut release = false;
     let mut i = 0;
     while i < rest.len() {
         if rest[i] == "--write-digests" && command == "formats" {
             write_digests = true;
+            i += 1;
+            continue;
+        }
+        if rest[i] == "--release" && command == "formats" {
+            release = true;
             i += 1;
             continue;
         }
@@ -78,16 +88,38 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             }
         }
         "formats" => {
-            let report = crate::formats::run(&root, base.as_deref(), write_digests);
+            let report = crate::formats::run(&root, base.as_deref(), write_digests, release);
+            if !release {
+                for p in &report.pending {
+                    let _ = writeln!(
+                        out,
+                        "PENDING {} fuzz target: {} (formats.txt:{}; `formats --release` fails until it is added)",
+                        p.format, p.ticket, p.line
+                    );
+                }
+            }
             for f in &report.findings {
                 let _ = writeln!(out, "FAIL {f}");
             }
             if let Some(prefix) = github {
+                if !release {
+                    let _ = write!(out, "{}", report.github_pending_annotations(&prefix));
+                }
                 let _ = write!(out, "{}", report.github_annotations(&prefix));
             }
-            let compared = base
+            let mut compared = base
                 .map(|b| format!(", compared with {b}"))
                 .unwrap_or_default();
+            if release && report.is_clean() {
+                compared.push_str(", release gate: no fuzz target pending");
+            } else if release {
+                compared.push_str(", release gate");
+            } else if !report.pending.is_empty() {
+                compared.push_str(&format!(
+                    ", {} fuzz target(s) pending",
+                    report.pending.len()
+                ));
+            }
             if report.is_clean() {
                 let _ = writeln!(
                     out,

@@ -983,33 +983,35 @@ mod tests {
     /// less, block boundaries, and several blocks, with the default and a derived secret.
     #[test]
     fn the_long_input_kernels_agree() {
-        let mut rng = crate::rng::SplitMix64::new(77);
-        let data: Vec<u8> = (0..5000).map(|_| rng.next_u64() as u8).collect();
-        let lens: Vec<usize> = if cfg!(miri) {
-            vec![241, 1100]
-        } else {
-            (241..1100)
-                .chain([1024, 1025, 2047, 2048, 2049, 4999, 5000])
-                .collect()
-        };
-        for seed in [0u64, 0x9E37_79B9_7F4A_7C15] {
-            let secret = derive_secret(seed);
-            for &n in &lens {
-                let want = long_scalar(&data[..n], &secret);
-                #[cfg(all(target_arch = "x86_64", not(miri)))]
-                {
-                    // SAFETY: SSE2 is part of the x86-64 baseline.
-                    let sse2 = unsafe { vector::long_sse2(&data[..n], &secret) };
-                    assert_eq!(sse2, want, "sse2 n={n}");
-                    if std::arch::is_x86_feature_detected!("avx2") {
-                        // SAFETY: AVX2 was just detected.
-                        let avx2 = unsafe { vector::long_avx2(&data[..n], &secret) };
-                        assert_eq!(avx2, want, "avx2 n={n}");
+        crate::simd::compare::tests::check_kernel("xxhash: the long-input kernels agree", 4, |c| {
+            let data = c.bytes(5000);
+            let lens: Vec<usize> = if cfg!(miri) {
+                vec![241, 1100]
+            } else {
+                (241..1100)
+                    .chain([1024, 1025, 2047, 2048, 2049, 4999, 5000])
+                    .collect()
+            };
+            for seed in [0u64, 0x9E37_79B9_7F4A_7C15] {
+                let secret = derive_secret(seed);
+                for &n in &lens {
+                    let want = long_scalar(&data[..n], &secret);
+                    #[cfg(all(target_arch = "x86_64", not(miri)))]
+                    {
+                        // SAFETY: SSE2 is part of the x86-64 baseline.
+                        let sse2 = unsafe { vector::long_sse2(&data[..n], &secret) };
+                        assert_eq!(sse2, want, "sse2 n={n}");
+                        if std::arch::is_x86_feature_detected!("avx2") {
+                            // SAFETY: AVX2 was just detected.
+                            let avx2 = unsafe { vector::long_avx2(&data[..n], &secret) };
+                            assert_eq!(avx2, want, "avx2 n={n}");
+                        }
                     }
+                    assert_eq!(long_acc(&data[..n], seed).0, want, "dispatched n={n}");
                 }
-                assert_eq!(long_acc(&data[..n], seed).0, want, "dispatched n={n}");
             }
-        }
+            Ok(())
+        });
     }
 
     /// The SSE2 and AVX2 accumulate and scramble steps equal the scalar ones (the vector-file tests only reach the
@@ -1118,23 +1120,29 @@ mod tests {
 
     #[test]
     fn byte_at_a_time_streaming_over_several_blocks() {
-        let mut rng = crate::rng::SplitMix64::new(9);
-        let data: Vec<u8> = (0..5000).map(|_| rng.next_u64() as u8).collect();
-        let lengths: &[usize] = if cfg!(miri) {
-            &[0, 241, 1100]
-        } else {
-            &[0, 1, 240, 241, 256, 257, 1024, 1025, 4999, 5000]
-        };
-        for &n in lengths {
-            let mut a = Xxh3::new(7);
-            let mut b = Xxh64::new(7);
-            for byte in &data[..n] {
-                a.update(std::slice::from_ref(byte));
-                b.update(std::slice::from_ref(byte));
-            }
-            assert_eq!(a.digest64(), xxh3_64(&data[..n], 7), "{n}");
-            assert_eq!(a.digest128(), xxh3_128(&data[..n], 7), "{n}");
-            assert_eq!(b.digest(), xxh64(&data[..n], 7), "{n}");
-        }
+        crate::simd::compare::tests::check_kernel(
+            "xxhash: byte-at-a-time streaming == one-shot",
+            4,
+            |c| {
+                let data = c.bytes(5000);
+                let lengths: &[usize] = if cfg!(miri) {
+                    &[0, 241, 1100]
+                } else {
+                    &[0, 1, 240, 241, 256, 257, 1024, 1025, 4999, 5000]
+                };
+                for &n in lengths {
+                    let mut a = Xxh3::new(7);
+                    let mut b = Xxh64::new(7);
+                    for byte in &data[..n] {
+                        a.update(std::slice::from_ref(byte));
+                        b.update(std::slice::from_ref(byte));
+                    }
+                    assert_eq!(a.digest64(), xxh3_64(&data[..n], 7), "{n}");
+                    assert_eq!(a.digest128(), xxh3_128(&data[..n], 7), "{n}");
+                    assert_eq!(b.digest(), xxh64(&data[..n], 7), "{n}");
+                }
+                Ok(())
+            },
+        );
     }
 }

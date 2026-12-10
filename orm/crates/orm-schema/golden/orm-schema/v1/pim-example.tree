@@ -1,0 +1,29 @@
+format 1
+doc "Product information: items and their brands."
+schema pim @4:8
+  doc "A brand that items are sold under."
+  table brand @7:7
+    column id @8:3 type uuid @8:9
+      key
+    column name @9:3 type text @9:9
+      unique
+      collate "und"
+  doc "A sellable item."
+  table item @13:7
+    column id @14:3 type uuid @14:20
+      key
+    column sku @15:3 type text @15:20
+      unique
+    column name @16:3 type text @16:20
+    column brand_id @17:3 type uuid @17:20
+      references brand @17:29 . id @17:35
+    column discontinued_on @18:3 type date @18:20 nullable
+      reason "only discontinued items have a date"
+    fd @21:3 sku @21:6 -> name @21:13, brand_id @21:19
+    path by_brand @22:8 (brand_id @22:18)
+  doc "Items of one brand, in SKU order."
+  query items_by_brand @26:7
+    param brand @26:22 uuid
+    text @26:36 "\n  FROM item\n  |> WHERE brand_id = @brand\n  |> ORDER BY sku\n"
+  policy publication item_changes @32:13
+    tables (item @32:34, brand @32:40)

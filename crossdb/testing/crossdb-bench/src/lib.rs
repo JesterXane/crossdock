@@ -26,6 +26,12 @@ pub mod randread;
 pub mod session;
 pub mod suites;
 
+/// The fuzz targets, compiled from crossdb-fuzz's own source files so the `fuzz` suite measures the targets the
+/// nightly fuzzes (DB 6, JAM-733; approved 2026-12-09). They cannot move into crossdb-fuzz's library, which a fuzz
+/// build never instruments (DB 6 decision I).
+#[path = "../../crossdb-fuzz/src/targets/mod.rs"]
+pub mod targets;
+
 use std::io::{self, Write};
 use std::path::Path;
 

@@ -1,0 +1,2 @@
+crossdb-bench-accepts 1
+accept run=⹯ name="demo/b c" ticket=JAM-951 decision=not-a-regression

@@ -12,10 +12,11 @@ The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech 
 | CrossDB (`crossdb/`) | Rust, standard library only | In progress |
 | MSG, the broker | C# today (`src/Modules/Crossdock.Messaging`). Rust, standard library only, after the rewrite | Rewrite planned (JAM-910) |
 | ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1) |
+| The ORM (epic JAM-956) | Rust core, standard library only (`orm/`); C# wrapper (`src/Crossdock.Orm`, planned) | In progress: the `orm/` workspace and its CI job (ORM 1); the schema language's parser and printer, `orm-schema` (ORM 2). EF Core and SQLite run the app until ORM 12 |
 | Every other epic | C# on .NET until the epic decides at its start | Decided at epic start |
 | Frontends | Each gets its own stack review when built | Not chosen |
 
-- **Rust workspaces next to `crossdb/`.** `arch/` (the ARCH services) exists since ARCH 1 (JAM-668): a Cargo workspace on the same pinned toolchain, with its own CI job that runs `crossdb-policy`'s gates against it (see [Service catalog and fitness functions](#service-catalog-and-fitness-functions-arch-1)). `msg/` (the Rust broker) is planned, the same way, and will depend on CrossDB crates by path.
+- **Rust workspaces next to `crossdb/`.** `arch/` (the ARCH services) exists since ARCH 1 (JAM-668): a Cargo workspace on the same pinned toolchain, with its own CI job that runs `crossdb-policy`'s gates against it (see [Service catalog and fitness functions](#service-catalog-and-fitness-functions-arch-1)). `msg/` (the Rust broker) is planned, the same way, and will depend on CrossDB crates by path. `orm/` (the ORM's Rust core) exists since ORM 1 (JAM-958), the same way: its CI job (`orm.yml`, on x86_64 and aarch64 Linux and on Windows) runs the gates, and its first crate, `orm-gates`, proves a crate dependency and an unjustified `unsafe` block are refused. It started with no layers of its own (`layers = []`); each ORM ticket adds the layer of the crate it creates. ORM 2 (JAM-959) added the layer `syntax` and its crate `orm-schema`, the parser and canonical printer of the schema language ([ORM Schema Format](ORM-Schema-Format)).
 - **MSG's rewrite.** JAM-910 ("MSG on CrossDB", with JAM-911 to JAM-919) rewrites the C# broker in Rust, on CrossDB. C# modules keep a thin C# side: the outbox and inbox in `Crossdock.Eventing`, plus a client over the C ABI or the wire. Until the rewrite lands, the C# broker described below stays.
 - **Outside the module graph.** MSG and ARCH, once in Rust, are not C# modules. C# modules reach them only through their client in `Crossdock.Contracts` and `Crossdock.Eventing` (rule 1).
 
@@ -103,6 +104,8 @@ Each finding is `file:line:column: code: message`, with a stable code, and a dep
 Each module owns its own SQLite tables, prefixed with its name (`pim_`, `messaging_`), its own `DbContext` and its own migrations history table (`pim___EFMigrationsHistory`, `messaging___EFMigrationsHistory`). The connection string is `ConnectionStrings:Crossdock`; a relative file path is resolved against the app's content root. On startup a hosted service applies pending migrations before the server accepts requests.
 
 Every table is described, with its keys and functional dependencies, on the [Data Model](Data-Model) page.
+
+**Planned: our own ORM.** The ORM epic (JAM-956, ORM 1 to ORM 12) replaces EF Core with Crossdock's own ORM on CrossDB. Each module's model moves into schema files in our own schema language; the schema compiler generates the Rust and C# types, the declared CrossQL queries and the migrations, and rules 5 to 7 are then checked on that schema. SQLite stays only as a test-only oracle. Until ORM 12 ports PIM and Messaging, everything in this section is as built today, on EF Core and SQLite.
 
 ### Change tracking
 

@@ -49,19 +49,23 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 31 engine crates, 10 test crates, 3 tools and 10 demos.
-    assert_eq!(report.crates, 54);
+    // 31 engine crates, 13 test crates, 3 tools and 11 demos.
+    assert_eq!(report.crates, 58);
     assert!(report.source_files >= 41);
 }
 
 /// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. DB 4 (JAM-731) added the
 /// SIMD kernels, the arena and epoch reclamation in crossdb-prims, and the prims demo, which retires raw pointers as
-/// a lock-free structure does. Every other crate forbids it. Nightly Miri tests exactly this list.
+/// a lock-free structure does. DB 6 (JAM-733) added crossdb-fuzz's coverage-counter scan and its counting allocator.
+/// Spike JAM-951's test crate crossdb-ffi-spike shares memory across the C ABI. Every other crate forbids it.
+/// Nightly Miri tests exactly this list.
 #[test]
 fn only_the_platform_bindings_use_unsafe() {
     assert_eq!(
         unsafe_crates(&workspace_root()).unwrap(),
         vec![
+            "crossdb-ffi-spike".to_string(),
+            "crossdb-fuzz".to_string(),
             "crossdb-prims".to_string(),
             "crossdb-prims-demo".to_string(),
             "crossdb-sys".to_string()
@@ -276,18 +280,51 @@ fn same_and_lower_layer_dependencies_pass() {
 }
 
 #[test]
-fn a_dev_dependency_on_a_higher_layer_also_fails() {
+fn a_dev_dependency_on_a_higher_engine_layer_also_fails() {
     let s = copy();
     s.append(
         "crates/crossdb-sys/Cargo.toml",
-        "\n[dev-dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
+        "\n[dev-dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
         "crates/crossdb-sys/Cargo.toml",
         None,
-        &["crossdb-sys (platform, layer 0) depends on crossdb-sim (test) in [dev-dependencies]"],
+        &[
+            "crossdb-sys (platform, layer 0) depends on crossdb-exec (query, layer 4) in [dev-dependencies]",
+        ],
+    );
+}
+
+/// An engine crate may use a test crate in its own tests (DB 6: the property helper), but never ship with one.
+#[test]
+fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
+    let s = copy();
+    s.append(
+        "crates/crossdb-sys/Cargo.toml",
+        "\n[dev-dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
+    );
+    s.append(
+        "crates/crossdb-page/Cargo.toml",
+        "\n[target.'cfg(unix)'.dev-dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
+    );
+    let report = check(&s.root);
+    assert!(report.is_clean(), "{:#?}", report.findings);
+
+    s.append(
+        "crates/crossdb-wal/Cargo.toml",
+        "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
+    );
+    only(
+        &check(&s.root),
+        Rule::Layering,
+        "crates/crossdb-wal/Cargo.toml",
+        None,
+        &[
+            "crossdb-wal (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
+            "on test crates only under [dev-dependencies]",
+        ],
     );
 }
 
@@ -406,6 +443,8 @@ fn a_justified_unsafe_block_passes_and_is_listed_for_miri() {
     assert_eq!(
         unsafe_crates(&s.root).unwrap(),
         vec![
+            "crossdb-ffi-spike".to_string(),
+            "crossdb-fuzz".to_string(),
             "crossdb-page".to_string(),
             "crossdb-prims".to_string(),
             "crossdb-prims-demo".to_string(),
@@ -496,7 +535,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 54 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 58 crates"), "{out}");
 
     let s = copy();
     s.append(
@@ -522,6 +561,89 @@ fn the_cli_reports_ok_findings_and_annotations() {
     assert!(out.contains("crossdb-policy: 1 finding(s)"), "{out}");
 }
 
+/// Decision AL (DB 6): `formats` accepts a pending fuzz target and lists it; `formats --release` fails on it.
+#[test]
+fn the_release_flag_fails_on_a_pending_format() {
+    // The format gate reads the wiki beside the workspace, so the scratch holds both: crossdb/ and docs/wiki/.
+    let s = Scratch::empty("policy-release").expect("scratch");
+    s.copy_into(&workspace_root(), "crossdb")
+        .expect("copy the workspace");
+    s.copy_into(&workspace_root().join("../docs/wiki"), "docs/wiki")
+        .expect("copy the wiki");
+    let line = line_of(&s, "crossdb/formats.txt", "crc32c 1 ");
+    // Formats already pending in the real registry (for example crossql-corpus/1 until JAM-1003), plus crc32c/1.
+    let pending = s
+        .read("crossdb/formats.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#') && l.contains(" pending:JAM-"))
+        .count()
+        + 1;
+    s.replace(
+        "crossdb/formats.txt",
+        "crates/crossdb-prims/src/crc32c.rs hashes
+",
+        "crates/crossdb-prims/src/crc32c.rs pending:JAM-976
+",
+    );
+    let ws = s.path("crossdb");
+    let ws = ws.to_str().unwrap();
+
+    let (code, out, _) = run(&["formats", "--root", ws, "--github", "crossdb/"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "PENDING crc32c/1 fuzz target: JAM-976 (formats.txt:{line};"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("::warning file=crossdb/formats.txt,line={line},")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{pending} fuzz target(s) pending.")),
+        "{out}"
+    );
+
+    let (code, out, _) = run(&["formats", "--root", ws, "--release"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "FAIL [fuzz] formats.txt:{line}: crc32c/1: fuzz target pending (JAM-976)."
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "crossdb-policy formats: {pending} finding(s), release gate."
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("PENDING"), "{out}");
+
+    // The real workspace: its release gate passes when nothing is pending, and otherwise fails on pending targets
+    // only.
+    let root = workspace_root();
+    let (code, out, _) = run(&["formats", "--root", root.to_str().unwrap(), "--release"]);
+    if pending == 1 {
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("release gate: no fuzz target pending."),
+            "{out}"
+        );
+    } else {
+        assert_eq!(code, 1, "{out}");
+        let fails: Vec<&str> = out.lines().filter(|l| l.starts_with("FAIL")).collect();
+        assert_eq!(fails.len(), pending - 1, "{out}");
+        assert!(
+            fails
+                .iter()
+                .all(|l| l.contains("fuzz target pending (JAM-")),
+            "{out}"
+        );
+    }
+}
+
 #[test]
 fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
     let root = workspace_root();
@@ -529,7 +651,9 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
         run(&["unsafe-crates", "--root", root.to_str().unwrap()]),
         (
             0,
-            "crossdb-prims
+            "crossdb-ffi-spike
+crossdb-fuzz
+crossdb-prims
 crossdb-prims-demo
 crossdb-sys
 "

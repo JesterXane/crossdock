@@ -21,7 +21,9 @@ pub const DEPENDENCY_TABLES: [&str; 5] = [
 /// from `[package.metadata.crossdb] layer`, and no sibling workspaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// `layers`: the workspace's own layers, lowest first. `None` means CrossDB's engine layers.
+    /// `layers`: the workspace's own layers, lowest first. `None` means CrossDB's engine layers. An empty list means
+    /// the workspace has only the built-in `test`, `tool` and `demo` layers (ORM 1, JAM-958: `orm/` starts so, and each
+    /// later ticket adds the layer of the crate it creates).
     pub layers: Option<Vec<String>>,
     /// `path-workspaces`: the sibling workspace roots, lexically normalized, whose members a path dependency may
     /// point into. The std-only gate checks each of them too.
@@ -239,7 +241,7 @@ fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
     }
     if let Some(e) = table.get("layers") {
         match string_array(&e.value) {
-            Some(names) if !names.is_empty() => {
+            Some(names) => {
                 let mut ok = true;
                 for (i, n) in names.iter().enumerate() {
                     let bad = if BUILT_IN_LAYERS.contains(&n.as_str()) {
@@ -273,7 +275,7 @@ fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
                 Rule::Manifest,
                 "Cargo.toml",
                 Some(e.line),
-                "[workspace.metadata.policy] layers must be a non-empty array of strings, lowest layer first",
+                "[workspace.metadata.policy] layers must be an array of strings, lowest layer first",
             ),
         }
     }
@@ -313,16 +315,32 @@ fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
         }
     }
     if let Some(e) = table.get("fuzz-targets") {
-        match e.value.as_str() {
-            Some(s) if !s.is_empty() && !s.contains('\\') && !Path::new(s).is_absolute() => {
-                policy.fuzz_targets = Some(s.to_string())
-            }
-            _ => report.add(
+        // A relative path with '/', made of plain names only (no `.` or `..`), naming a folder that exists (DB 6,
+        // JAM-733). Anything else is reported, and the fuzz gate uses its default folder.
+        let mut bad = |msg: String| {
+            report.add(
                 Rule::Manifest,
                 "Cargo.toml",
                 Some(e.line),
-                "[workspace.metadata.policy] fuzz-targets must be a relative path with '/'",
-            ),
+                format!("[workspace.metadata.policy] fuzz-targets {msg}"),
+            )
+        };
+        match e.value.as_str() {
+            None => bad(format!("must be a string, not a {}", e.value.type_name())),
+            Some(s)
+                if s.is_empty()
+                    || s.contains('\\')
+                    || Path::new(s).is_absolute()
+                    || Path::new(s)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_))) =>
+            {
+                bad(format!(
+                    "must be a relative path inside the workspace, with '/' and no `.` or `..`, not {s:?}"
+                ))
+            }
+            Some(s) if !root.join(s).is_dir() => bad(format!("names {s:?}, which is not a folder")),
+            Some(s) => policy.fuzz_targets = Some(s.trim_end_matches('/').to_string()),
         }
     }
     policy

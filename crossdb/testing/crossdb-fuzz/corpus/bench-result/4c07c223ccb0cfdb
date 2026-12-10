@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=2026-mperature_c=none
+state when=after governor=performance turbo="intel_pstate no_turbo=0" power_plan=n/a busy=0.02 load1=0.9 temperaturesolution_ns=1 ticks_per_ns=none calibration_spread=none reason=none
+clopk kind=counter usable=false read_ns=none resolution_ns=none ticks_per_ns=none calibration_spread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX bit 8resol is clear)"
+end benches=0

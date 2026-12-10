@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+roughput role=limit bounded_by=none elements=1 byos=linux arch=x86_64 os_build=6.8.0-1017-azure rustc="rustc 1.100.1 (0000000 2026-11-01)" microcson="the time-stamp counter is not invariant (CPUID 8000_0007\ EDX bit 8 is clear)"
+end 
+gate s=0

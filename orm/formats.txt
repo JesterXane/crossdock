@@ -1,0 +1,13 @@
+# ORM format registry (rule 14; ORM 1, JAM-958). Same layout as crossdb/formats.txt, specified on the wiki page
+# CrossDB-Storage-Format, section "Format registry"; checked by `crossdb-policy formats --root orm`.
+#
+# One format version per line, seven fields separated by single spaces:
+#   <id> <version> <crate> <wiki-page>[#<anchor>] <golden-dir> <source>[,<source>...] <fuzz-target>
+# Paths are relative to orm/.
+#
+# The schema language (ORM 2, JAM-959) is the first format. Its fuzz target is `pending:JAM-1025`: ORM 2m adds it
+# (rule 22: fuzzing is machinery). `crossdb-policy formats` accepts and lists a pending target; `--release` (nightly,
+# and before the MVP is declared done) fails while one is pending (DB 6, JAM-733).
+
+orm-schema 1 orm-schema ORM-Schema-Format crates/orm-schema/golden/orm-schema/v1 crates/orm-schema/src/lex.rs,crates/orm-schema/src/parse.rs,crates/orm-schema/src/check.rs,crates/orm-schema/src/ast.rs,crates/orm-schema/src/print.rs pending:JAM-1025
+
