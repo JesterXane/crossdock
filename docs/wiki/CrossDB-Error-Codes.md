@@ -54,6 +54,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `DiskFull` | `53100` | no | JAM-738 | A write failed because the volume has no free space. |
 | `OutOfMemory` | `53200` | no | JAM-738 | Memory could not be allocated for the request. |
 
+## Class 54: Program limit exceeded
+
+.NET exception: `CrossDbProgramLimitException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `WalHoldLimitReached` | `54000` | no | JAM-743 | A retention hold could not be set because the log already has the most holds it allows. |
+
 ## Class 55: Object not in prerequisite state
 
 .NET exception: `CrossDbObjectStateException`.
@@ -62,6 +70,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | -- | -- | -- | -- | -- |
 | `DirectoryInUse` | `55006` | no | JAM-738 | The data directory is locked by another CrossDB process. |
 | `UnitNotQuarantined` | `55000` | no | JAM-738 | The unit named for release from quarantine is not quarantined. |
+| `WalHoldUnknown` | `55000` | no | JAM-743 | The retention hold named for moving or release does not exist. |
 
 ## Class 57: Operator intervention
 
@@ -97,6 +106,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `InternalError` | `XX000` | no | JAM-738 | A condition that should be impossible happened; it is a CrossDB bug. |
+| `PageLogMissing` | `XX000` | no | JAM-743 | A page with a log sequence number was written to a page store opened without a write-ahead log. |
 | `PageChecksumMismatch` | `XX001` | no | JAM-738 | A page's stored checksum does not match its bytes; the page is quarantined. |
 | `PageQuarantined` | `XX001` | no | JAM-738 | The page asked for is quarantined because it failed its checksum or ID check. |
 | `PageMisdirected` | `XX001` | no | JAM-740 | A page's bytes name another page: a misdirected write; the page is quarantined. |
@@ -108,3 +118,5 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `EncodingInvalid` | `XX001` | no | JAM-738 | Stored bytes are not a valid encoding (for example a truncated or non-canonical varint). |
 | `QuarantineLogCorrupt` | `XX001` | no | JAM-738 | The quarantine registry's log failed a check before its last complete record. |
 | `TelemetryFileCorrupt` | `XX001` | no | JAM-738 | An OTLP telemetry file failed a check before its last complete record. |
+| `WalForeignSegment` | `XX001` | no | JAM-743 | A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file. |
+| `WalControlMissing` | `XX001` | no | JAM-743 | Write-ahead log segments exist but the log's control file does not. |

@@ -28,10 +28,14 @@ pub enum Code {
     DiskFull,
     /// Memory could not be allocated for the request. (53200.)
     OutOfMemory,
+    /// A retention hold could not be set because the log already has the most holds it allows. (54000.)
+    WalHoldLimitReached,
     /// The data directory is locked by another CrossDB process. (55006.)
     DirectoryInUse,
     /// The unit named for release from quarantine is not quarantined. (55000.)
     UnitNotQuarantined,
+    /// The retention hold named for moving or release does not exist. (55000.)
+    WalHoldUnknown,
     /// The operation was canceled before it finished. (57014.)
     OperationCanceled,
     /// The engine is shutting down and refused the operation. (57P01.)
@@ -60,6 +64,8 @@ pub enum Code {
     TelemetryExportFailed,
     /// A condition that should be impossible happened; it is a CrossDB bug. (XX000.)
     InternalError,
+    /// A page with a log sequence number was written to a page store opened without a write-ahead log. (XX000.)
+    PageLogMissing,
     /// A page's stored checksum does not match its bytes; the page is quarantined. (XX001.)
     PageChecksumMismatch,
     /// The page asked for is quarantined because it failed its checksum or ID check. (XX001.)
@@ -82,6 +88,10 @@ pub enum Code {
     QuarantineLogCorrupt,
     /// An OTLP telemetry file failed a check before its last complete record. (XX001.)
     TelemetryFileCorrupt,
+    /// A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file. (XX001.)
+    WalForeignSegment,
+    /// Write-ahead log segments exist but the log's control file does not. (XX001.)
+    WalControlMissing,
 }
 
 impl Code {
@@ -98,8 +108,10 @@ impl Code {
         Code::QueueFull,
         Code::DiskFull,
         Code::OutOfMemory,
+        Code::WalHoldLimitReached,
         Code::DirectoryInUse,
         Code::UnitNotQuarantined,
+        Code::WalHoldUnknown,
         Code::OperationCanceled,
         Code::Shutdown,
         Code::IoError,
@@ -114,6 +126,7 @@ impl Code {
         Code::StorageProbeMismatch,
         Code::TelemetryExportFailed,
         Code::InternalError,
+        Code::PageLogMissing,
         Code::PageChecksumMismatch,
         Code::PageQuarantined,
         Code::PageMisdirected,
@@ -125,6 +138,8 @@ impl Code {
         Code::EncodingInvalid,
         Code::QuarantineLogCorrupt,
         Code::TelemetryFileCorrupt,
+        Code::WalForeignSegment,
+        Code::WalControlMissing,
     ];
 
     /// The stable name: the Problem Details `code`.
@@ -141,8 +156,10 @@ impl Code {
             Code::QueueFull => "QueueFull",
             Code::DiskFull => "DiskFull",
             Code::OutOfMemory => "OutOfMemory",
+            Code::WalHoldLimitReached => "WalHoldLimitReached",
             Code::DirectoryInUse => "DirectoryInUse",
             Code::UnitNotQuarantined => "UnitNotQuarantined",
+            Code::WalHoldUnknown => "WalHoldUnknown",
             Code::OperationCanceled => "OperationCanceled",
             Code::Shutdown => "Shutdown",
             Code::IoError => "IoError",
@@ -157,6 +174,7 @@ impl Code {
             Code::StorageProbeMismatch => "StorageProbeMismatch",
             Code::TelemetryExportFailed => "TelemetryExportFailed",
             Code::InternalError => "InternalError",
+            Code::PageLogMissing => "PageLogMissing",
             Code::PageChecksumMismatch => "PageChecksumMismatch",
             Code::PageQuarantined => "PageQuarantined",
             Code::PageMisdirected => "PageMisdirected",
@@ -168,6 +186,8 @@ impl Code {
             Code::EncodingInvalid => "EncodingInvalid",
             Code::QuarantineLogCorrupt => "QuarantineLogCorrupt",
             Code::TelemetryFileCorrupt => "TelemetryFileCorrupt",
+            Code::WalForeignSegment => "WalForeignSegment",
+            Code::WalControlMissing => "WalControlMissing",
         }
     }
 
@@ -185,8 +205,10 @@ impl Code {
             Code::QueueFull => "53000",
             Code::DiskFull => "53100",
             Code::OutOfMemory => "53200",
+            Code::WalHoldLimitReached => "54000",
             Code::DirectoryInUse => "55006",
             Code::UnitNotQuarantined => "55000",
+            Code::WalHoldUnknown => "55000",
             Code::OperationCanceled => "57014",
             Code::Shutdown => "57P01",
             Code::IoError => "58030",
@@ -201,6 +223,7 @@ impl Code {
             Code::StorageProbeMismatch => "58000",
             Code::TelemetryExportFailed => "58030",
             Code::InternalError => "XX000",
+            Code::PageLogMissing => "XX000",
             Code::PageChecksumMismatch => "XX001",
             Code::PageQuarantined => "XX001",
             Code::PageMisdirected => "XX001",
@@ -212,6 +235,8 @@ impl Code {
             Code::EncodingInvalid => "XX001",
             Code::QuarantineLogCorrupt => "XX001",
             Code::TelemetryFileCorrupt => "XX001",
+            Code::WalForeignSegment => "XX001",
+            Code::WalControlMissing => "XX001",
         }
     }
 
@@ -229,8 +254,10 @@ impl Code {
             Code::QueueFull => true,
             Code::DiskFull => false,
             Code::OutOfMemory => false,
+            Code::WalHoldLimitReached => false,
             Code::DirectoryInUse => false,
             Code::UnitNotQuarantined => false,
+            Code::WalHoldUnknown => false,
             Code::OperationCanceled => false,
             Code::Shutdown => false,
             Code::IoError => false,
@@ -245,6 +272,7 @@ impl Code {
             Code::StorageProbeMismatch => false,
             Code::TelemetryExportFailed => true,
             Code::InternalError => false,
+            Code::PageLogMissing => false,
             Code::PageChecksumMismatch => false,
             Code::PageQuarantined => false,
             Code::PageMisdirected => false,
@@ -256,6 +284,8 @@ impl Code {
             Code::EncodingInvalid => false,
             Code::QuarantineLogCorrupt => false,
             Code::TelemetryFileCorrupt => false,
+            Code::WalForeignSegment => false,
+            Code::WalControlMissing => false,
         }
     }
 
@@ -273,8 +303,10 @@ impl Code {
             Code::QueueFull => "A bounded engine queue was full; the work was not started.",
             Code::DiskFull => "A write failed because the volume has no free space.",
             Code::OutOfMemory => "Memory could not be allocated for the request.",
+            Code::WalHoldLimitReached => "A retention hold could not be set because the log already has the most holds it allows.",
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
             Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
+            Code::WalHoldUnknown => "The retention hold named for moving or release does not exist.",
             Code::OperationCanceled => "The operation was canceled before it finished.",
             Code::Shutdown => "The engine is shutting down and refused the operation.",
             Code::IoError => "The operating system reported an I/O error.",
@@ -289,6 +321,7 @@ impl Code {
             Code::StorageProbeMismatch => "A page the self-test wrote and flushed read back different.",
             Code::TelemetryExportFailed => "A telemetry exporter could not write or send its signals.",
             Code::InternalError => "A condition that should be impossible happened; it is a CrossDB bug.",
+            Code::PageLogMissing => "A page with a log sequence number was written to a page store opened without a write-ahead log.",
             Code::PageChecksumMismatch => "A page's stored checksum does not match its bytes; the page is quarantined.",
             Code::PageQuarantined => "The page asked for is quarantined because it failed its checksum or ID check.",
             Code::PageMisdirected => "A page's bytes name another page: a misdirected write; the page is quarantined.",
@@ -300,6 +333,8 @@ impl Code {
             Code::EncodingInvalid => "Stored bytes are not a valid encoding (for example a truncated or non-canonical varint).",
             Code::QuarantineLogCorrupt => "The quarantine registry's log failed a check before its last complete record.",
             Code::TelemetryFileCorrupt => "An OTLP telemetry file failed a check before its last complete record.",
+            Code::WalForeignSegment => "A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file.",
+            Code::WalControlMissing => "Write-ahead log segments exist but the log's control file does not.",
         }
     }
 
