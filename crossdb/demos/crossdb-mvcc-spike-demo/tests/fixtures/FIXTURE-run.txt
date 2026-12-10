@@ -1,0 +1,44 @@
+crossdb-bench-result 1
+run id=FIXTURE-invented-numbers-not-a-measurement commit=none date=none unix_s=0 seed=1 rounds=1 round_us=1000 clock=instant overhead_ns=0 cpu=0 priority=normal noisy=none plant=none suites=mvcc
+machine class=FIXTURE cpu_model="FIXTURE: invented numbers, not a measurement" cores=6 threads=12 memory_gib=64 disk=FIXTURE os=FIXTURE arch=x86_64 os_build=FIXTURE rustc=FIXTURE microcode=FIXTURE
+state when=before governor=n/a turbo=n/a power_plan=n/a busy=0 load1=0 temperature_c=none
+state when=after governor=n/a turbo=n/a power_plan=n/a busy=0 load1=0 temperature_c=none
+clock kind=instant usable=true read_ns=20 resolution_ns=1 ticks_per_ns=none calibration_spread=none reason=none
+clock kind=counter usable=false read_ns=none resolution_ns=none ticks_per_ns=none calibration_spread=none reason=FIXTURE
+bench name="mvcc/YCSB-A 10M 5w+reader hyper-steam" kind=throughput role=measure bounded_by="YCSB-A 10M 5w+reader single-version ceiling" elements=1 bytes=0 median_ns=1000 median_low=990 median_high=1012 median_coverage=0.99 p99_ns=1012 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader hyper-steam" values=990,1000,1012
+bench name="mvcc/YCSB-A 10M 5w+reader hyper-steam old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=180 median_low=175 median_high=185 median_coverage=0.99 p99_ns=900 p99_low=880 p99_high=920 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader hyper-steam old-snapshot read" values=175,180,185
+bench name="mvcc/YCSB-A 10M 5w+reader hyper-no-epo" kind=throughput role=measure bounded_by=none elements=1 bytes=0 median_ns=none median_low=none median_high=none median_coverage=none p99_ns=none p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=0 warmup_ms=5000 steady=false planted=0 refused="version memory passed 32 GB after 41.2 s of run 0"
+samples name="mvcc/YCSB-A 10M 5w+reader hyper-no-epo" values=none
+bench name="mvcc/YCSB-A 10M 5w+reader copy-on-pin" kind=throughput role=measure bounded_by="YCSB-A 10M 5w+reader single-version ceiling" elements=1 bytes=0 median_ns=960 median_low=940 median_high=985 median_coverage=0.99 p99_ns=985 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader copy-on-pin" values=940,960,985
+bench name="mvcc/YCSB-A 10M 5w+reader copy-on-pin old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=150 median_low=145 median_high=155 median_coverage=0.99 p99_ns=400 p99_low=380 p99_high=420 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader copy-on-pin old-snapshot read" values=145,150,155
+bench name="mvcc/YCSB-A 10M 5w+reader in-row-slot" kind=throughput role=measure bounded_by="YCSB-A 10M 5w+reader single-version ceiling" elements=1 bytes=0 median_ns=850 median_low=840 median_high=862 median_coverage=0.99 p99_ns=862 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader in-row-slot" values=840,850,862
+bench name="mvcc/YCSB-A 10M 5w+reader in-row-slot old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=170 median_low=165 median_high=175 median_coverage=0.99 p99_ns=880 p99_low=860 p99_high=900 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader in-row-slot old-snapshot read" values=165,170,175
+bench name="mvcc/YCSB-A 10M 5w+reader version-arrays" kind=throughput role=measure bounded_by="YCSB-A 10M 5w+reader single-version ceiling" elements=1 bytes=0 median_ns=905 median_low=880 median_high=995 median_coverage=0.99 p99_ns=995 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader version-arrays" values=880,905,995
+bench name="mvcc/YCSB-A 10M 5w+reader version-arrays old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=160 median_low=155 median_high=165 median_coverage=0.99 p99_ns=700 p99_low=680 p99_high=720 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader version-arrays old-snapshot read" values=155,160,165
+bench name="mvcc/YCSB-A 10M 5w+reader single-version ceiling" kind=throughput role=limit bounded_by=none elements=1 bytes=0 median_ns=600 median_low=595 median_high=606 median_coverage=0.99 p99_ns=606 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader single-version ceiling" values=595,600,606
+bench name="mvcc/YCSB-A 10M 5w+reader postgresql" kind=throughput role=measure bounded_by=none elements=1 bytes=0 median_ns=9000 median_low=8800 median_high=9300 median_coverage=0.99 p99_ns=9300 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader postgresql" values=8800,9000,9300
+bench name="mvcc/YCSB-A 10M 5w+reader postgresql old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=20000 median_low=19995 median_high=20005 median_coverage=0.99 p99_ns=60000 p99_low=59980 p99_high=60020 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 10M 5w+reader postgresql old-snapshot read" values=19995,20000,20005
+bench name="mvcc/YCSB-A 10M 5w+reader sqlserver-disk" kind=throughput role=measure bounded_by=none elements=1 bytes=0 median_ns=none median_low=none median_high=none median_coverage=none p99_ns=none p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=0 warmup_ms=5000 steady=false planted=0 refused="SQL Server runs on the Windows leg only"
+samples name="mvcc/YCSB-A 10M 5w+reader sqlserver-disk" values=none
+bench name="mvcc/YCSB-A 1M 2w+reader hyper-steam" kind=throughput role=measure bounded_by="YCSB-A 1M 2w+reader single-version ceiling" elements=1 bytes=0 median_ns=700 median_low=690 median_high=712 median_coverage=0.99 p99_ns=712 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 1M 2w+reader hyper-steam" values=690,700,712
+bench name="mvcc/YCSB-A 1M 2w+reader hyper-steam old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=120 median_low=115 median_high=125 median_coverage=0.99 p99_ns=500 p99_low=480 p99_high=520 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 1M 2w+reader hyper-steam old-snapshot read" values=115,120,125
+bench name="mvcc/YCSB-A 1M 2w+reader in-row-slot" kind=throughput role=measure bounded_by="YCSB-A 1M 2w+reader single-version ceiling" elements=1 bytes=0 median_ns=640 median_low=630 median_high=655 median_coverage=0.99 p99_ns=655 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 1M 2w+reader in-row-slot" values=630,640,655
+bench name="mvcc/YCSB-A 1M 2w+reader in-row-slot old-snapshot read" kind=latency role=measure bounded_by=none elements=1 bytes=0 median_ns=110 median_low=105 median_high=115 median_coverage=0.99 p99_ns=480 p99_low=460 p99_high=500 p99_coverage=0.99 p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 1M 2w+reader in-row-slot old-snapshot read" values=105,110,115
+bench name="mvcc/YCSB-A 1M 2w+reader single-version ceiling" kind=throughput role=limit bounded_by=none elements=1 bytes=0 median_ns=400 median_low=395 median_high=406 median_coverage=0.99 p99_ns=406 p99_low=none p99_high=none p99_coverage=none p999_ns=none ops_per_round=1 warmup_ms=5000 steady=true planted=0 refused=none
+samples name="mvcc/YCSB-A 1M 2w+reader single-version ceiling" values=395,400,406
+end benches=18

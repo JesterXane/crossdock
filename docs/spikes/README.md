@@ -11,5 +11,6 @@ For a component on this list, no design is adopted until its spike has run. The 
 | Code-point lookup tables (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-942 | `unicode-tables.md` (planned) | pending |
 | Unicode normalization (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-943 | `unicode-normalization.md` (planned) | pending |
 | Collation sort-key generation (`crossdb-unicode`) | DB 24 (JAM-751) design round, 2026-12-08 | JAM-944 | `collation-sort-keys.md` (planned) | pending |
+| MVCC version storage and garbage collection (`crossdb-mvcc`) | DB 28 (JAM-755) design round, 2026-12-09 | JAM-954 | [`mvcc-version-store.md`](mvcc-version-store.md) | pending |
 
 Components are added during an epic's stack prediction or a ticket's design round.

@@ -153,6 +153,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-mvcc-spike-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bench",
+ "crossdb-bench-format",
+ "crossdb-mvcc-spike",
+]
+
+[[package]]
 name = "crossdb-opt"
 version = "0.1.0"
 

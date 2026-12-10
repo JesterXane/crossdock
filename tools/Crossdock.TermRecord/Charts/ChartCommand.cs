@@ -9,9 +9,9 @@ internal static class ChartCommand
 {
     public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
     {
-        if (args.Length == 0 || args[0] is not ("history" or "bars"))
+        if (args.Length == 0 || args[0] is not ("history" or "bars" or "values"))
         {
-            error.WriteLine("usage: chart history --results <tree> --class <class> --bench <suite/name> --out <path> [--last 30] | chart bars --run <file> [--suite <name>] --out <path>");
+            error.WriteLine("usage: chart history --results <tree> --class <class> --bench <suite/name> --out <path> [--last 30] | chart bars --run <file> [--suite <name>] --out <path> | chart values --in <tsv> --unit <unit> [--title <text>] --out <path>");
             return 2;
         }
 
@@ -45,6 +45,15 @@ internal static class ChartCommand
                     throw new ArgumentException($"--last must be a whole number of at least 1; it is '{l}'.");
                 var (runs, accepts) = BenchCharts.LoadClass(Path.Combine(Required("results"), Required("class")));
                 chart = BenchCharts.History(runs, accepts, Required("bench"), last);
+            }
+            else if (args[0] == "values")
+            {
+                var allowed = new[] { "in", "unit", "title", "out" };
+                if (options.Keys.FirstOrDefault(k => !allowed.Contains(k)) is { } unknown)
+                    throw new ArgumentException($"Unknown option '--{unknown}'.");
+                var input = Required("in");
+                var values = ValuesChart.Parse(await File.ReadAllTextAsync(input));
+                chart = ValuesChart.Draw(values, Required("unit"), options.GetValueOrDefault("title") ?? Path.GetFileName(input));
             }
             else
             {

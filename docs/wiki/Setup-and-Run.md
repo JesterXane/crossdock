@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1)._
+_Last updated: 2026-12-09, during JAM-954 (DB spike: MVCC version storage)._
 
 ## Prerequisites
 
@@ -134,9 +134,10 @@ From the repository root, `tools/Crossdock.TermRecord` draws the charts, as SVG 
 ```
 dotnet run --project tools/Crossdock.TermRecord -- chart history --results <tree> --class <class> --bench "<suite/name>" --out <path> [--last 30]
 dotnet run --project tools/Crossdock.TermRecord -- chart bars --run <run file> [--suite <name>] --out <path>
+dotnet run --project tools/Crossdock.TermRecord -- chart values --in <tsv> --unit <unit> [--title <text>] --out <path>
 ```
 
-`history` shows one benchmark on one class across its stored runs (the last 30): each run's median with its 99% interval, the pass zone (the newest baseline median plus or minus its threshold), points coloured by verdict, flagged runs ringed and accepted runs marked "A". `bars` shows every benchmark of one run against the median of the hardware limit that bounds it.
+`history` shows one benchmark on one class across its stored runs (the last 30): each run's median with its 99% interval, the pass zone (the newest baseline median plus or minus its threshold), points coloured by verdict, flagged runs ringed and accepted runs marked "A". `bars` shows every benchmark of one run against the median of the hardware limit that bounds it. `values` (JAM-954) draws one bar per line of a tab-separated file (`label<TAB>value`, `-` for not measured, `#` lines skipped), for numbers the result format does not hold; `--unit bytes` prints decimal multiples (kB, MB, GB), any other unit is printed after the number.
 
 The nightly (`.github/workflows/crossdb-bench.yml`) needs the `LINEAR_API_KEY` secret (see [Repository automation](#repository-automation)) for its `store` job, and, to add the self-hosted runner, the repository variable `CROSSDB_BENCH_SELF_HOSTED` set to `true` with a runner labelled `self-hosted`, `linux`, `crossdb-bench`. Its `store` job runs `tools/Crossdock.PostMerge`:
 
@@ -146,6 +147,39 @@ dotnet run --project tools/Crossdock.PostMerge -- bench-triage --results <tree> 
 ```
 
 Both need `LINEAR_API_KEY` and `REPO_URL` in the environment. To accept a regression, close its ticket ("DB perf: regression in <benchmark> on <class>", under JAM-725) as Done with the label "Accepted regression"; close it as Canceled if it is not a regression, or as plain Done once fixed in code. The next nightly writes the accept records.
+
+### The MVCC version-store spike: suites and rival products (JAM-954)
+
+The spike's designs, workload and decision rule are in its report, [`docs/spikes/mvcc-version-store.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/mvcc-version-store.md); the code is on [CrossDB Architecture](CrossDB-Architecture#the-mvcc-version-store-spike-jam-954). It runs on DB 9's harness. From `crossdb/`:
+
+```
+cargo test -p crossdb-mvcc-spike                                  # differential, stress and GC-safety tests
+cargo run --release -p crossdb-bench -- run --suite mvcc-nightly  # 1M records, every design, the ceiling and the rivals
+cargo run --release -p crossdb-bench -- run --suite mvcc          # the full spike: every limit and the whole matrix (hours)
+```
+
+- **P-cores.** Every writer and the long reader run on their own P-core. Until `crossdb-sys` detects P-cores (JAM-1000), set `CROSSDB_PCORES` to one logical CPU per P-core, comma-separated; a cell that needs more P-cores than listed is refused. The rivals also need `CROSSDB_PCORE_CPUS`: every logical CPU of the P-cores (both siblings of each), which their server processes are restricted to.
+- **Results.** The throughput and old-snapshot read results go in the run file. Peak version-store bytes and abort counts, which `bench-result/1` cannot hold, are printed as `bench: group=mvcc ...` lines.
+- **Benchmarks need a quiet machine.** Run them only on a machine no one else is using; the project's runs are on GitHub.
+
+The rival products are test-only tools (CLAUDE.md rule 12), each driven by our own client in `testing/crossdb-rival-clients`. A product whose variables are unset is refused (`refused=` in the run file):
+
+| Product | Install | Variables |
+| -- | -- | -- |
+| PostgreSQL 19.0 | Linux: PGDG `postgresql-19` (`19.0-2.pgdg24.04+1` or `19.0-2.pgdg26.04+1`). Windows: EDB's `postgresql-19.0-3-windows-x64-binaries.zip` (SHA-256 `07acccb9605c7a2debb32b3e4067334a8b5d34247f1e0028da29c20cb3c0fa42`). `initdb -U postgres --auth-local=trust --auth-host=trust`, then start it with `-k <socket dir> -c synchronous_commit=off` | `CROSSDB_PG_SOCKET_DIR` and `CROSSDB_PG_PORT` (a Unix-domain socket, also on Windows), or `CROSSDB_PG_TCP` (`host:port`) |
+| SQL Server 2025 Enterprise Developer (Windows only) | Microsoft's installer, unattended: Database Engine, default instance, SQL authentication, TCP on (the parameters are in `crossdb-bench.yml`'s SQL Server step). Force Encryption must stay off: the client has no TLS yet (JAM-1014) | `CROSSDB_MSSQL_SA_PASSWORD_FILE` (a file holding the `sa` password; never the password itself), `CROSSDB_MSSQL_ADDR` (default `127.0.0.1:1433`) |
+| DuckDB 2.0.1 | The shared library from DuckDB's GitHub release (`duckdb-shared-libs-<platform>.tar.gz`), loaded at run time | `CROSSDB_DUCKDB_LIB` (the path of `duckdb.dll` or `libduckdb.so`) |
+
+The suite drops and reloads each rival's table before every run. On SQL Server it creates the database `crossdb_mvcc` (with a memory-optimized filegroup under the instance's default data path), sets the server's process affinity to `CROSSDB_PCORE_CPUS` for the run, and resets it to `AUTO` afterwards.
+
+The demo's second part reads a finished run: `cargo run --release -p crossdb-mvcc-spike-demo -- --run <bench-result file> --log <bench log> [--tsv <path>]`, with the run file and the job log from the nightly's artifacts. It prints every cell's throughput with its 99% interval, the old-snapshot read p99, peak version-store bytes and aborts, then the rule 18 verdict at the decision cell, and writes the peak bytes as a TSV for `chart values`. Its tests use `demos/crossdb-mvcc-spike-demo/tests/fixtures/`, whose numbers are invented and labelled as such.
+
+The client tests that need a server are ignored by default; with the variables above set:
+
+```
+cargo test -p crossdb-rival-clients -- --ignored
+CROSSDB_PCORES=<2 CPUs> CROSSDB_PCORE_CPUS=<list> cargo test -p crossdb-bench --lib a_short_cell_on_every_configured_rival -- --ignored
+```
 
 ### Unicode: data, tables and the demo (DB 24a)
 

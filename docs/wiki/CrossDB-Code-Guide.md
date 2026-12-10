@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
+_Last updated: 2026-12-09, during JAM-954 (DB spike: MVCC version storage)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -20,11 +20,13 @@ crossdb/
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
                           the rest are empty shells
-  testing/crossdb-*       8 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       10 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
-                          harness, DB 9), crossdb-bench-format (the result files, DB 9) and
-                          crossdb-golden (the golden-file harness, DB 10) are built, the rest are
-                          empty shells
+                          harness, DB 9; the MVCC spike's suites, JAM-954), crossdb-bench-format
+                          (the result files, DB 9), crossdb-golden (the golden-file harness, DB 10),
+                          crossdb-mvcc-spike (the version-store prototypes, JAM-954) and
+                          crossdb-rival-clients (our clients for PostgreSQL, SQL Server and DuckDB,
+                          JAM-954) are built, the rest are empty shells
   formats.txt             the format registry (DB 10)
   data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
@@ -38,6 +40,7 @@ crossdb/
   demos/crossdb-format-demo  the DB 10 visual demo (built)
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
+  demos/crossdb-mvcc-spike-demo  the JAM-954 spike's visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries (test-only, never shipped).
@@ -1347,3 +1350,100 @@ demos/crossdb-unicode-demo/             the visual demo
 4. **Resolve names:** in a test, resolve `"de-at-u-co-phonebk"` and `"German_PhoneBook_100_CI_AS"`. Are their versions equal? *Answer:* no. The first uses `de_AT`'s phonebook rules, and the second uses `de`'s, with SQL flags.
 5. **Fallback or rejection:** why does `sv-u-co-phonebk` resolve, while `es-u-co-trad` fails? *Answer:* Swedish has no phonebook collation in CLDR, even by inheritance, so the type falls back to Swedish standard (UTS 35 Part 5). Spanish does have a traditional collation in CLDR, but CrossDB doesn't ship it, so the error is "co-trad is in CLDR for es but is not shipped".
 6. **Make it quadratic:** in `segment.rs`, replace `ri[i - 1] % 2 == 1` in GB12/GB13 with a backward count of the run, and run `cargo test -p crossdb-unicode --test segmentation_scaling`. *Answer:* the regional-indicator test slows down sharply (and can exceed its 20-second bound), while the conformance tests still pass. That is why the scaling test exists.
+
+## JAM-954: the MVCC version-store spike
+
+Rule 18 spike for DB 28: how `crossdb-mvcc` will store row versions and reclaim them. Nothing in this chapter ships; DB 28 builds the chosen design. The question, the candidates and the result are in [`docs/spikes/mvcc-version-store.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/mvcc-version-store.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-mvcc-spike/src/lib.rs` | The `VersionStore` trait and the table of designs |
+| `testing/crossdb-mvcc-spike/src/core.rs` | What every design shares: `Schema`, `Config`, `TxnError`, `Stats`, timestamps, transaction status, published snapshots, row latches |
+| `testing/crossdb-mvcc-spike/src/chain.rs` | Newest-first version chains and Steam's pruning rule |
+| `testing/crossdb-mvcc-spike/src/hyper.rs` | The proven design (HyPer plus Steam), the no-pruning ablation and copy-on-pin |
+| `testing/crossdb-mvcc-spike/src/inrow.rs`, `arrays.rs`, `single.rs` | The in-row slot, the version arrays and the single-version ceiling |
+| `testing/crossdb-mvcc-spike/src/model.rs` | The sequential reference model every design is checked against |
+| `testing/crossdb-mvcc-spike/tests/differential.rs`, `stress.rs` | Seeded differential runs against the model; real threads with a bank-transfer invariant and the GC-safety check |
+| `testing/crossdb-bench/src/mvcc.rs` | One cell of the matrix as a macro benchmark: the `Driven` trait, the writers, the long reader and the memory monitor |
+| `testing/crossdb-bench/src/suites/mvcc.rs` | The `mvcc` and `mvcc-nightly` suites |
+| `testing/crossdb-bench/src/mvcc_rivals.rs` | The rival products as `Driven`: setup, load and one session per worker |
+| `demos/crossdb-mvcc-spike-demo/src/lib.rs` | The demo's reading of a finished run: the log's `bench:` lines, the rows per cell, the rule 18 verdict and the peak-bytes TSV |
+| `testing/crossdb-rival-clients/src/` | `pg.rs` (PostgreSQL protocol 3.0), `tds.rs` (TDS 7.4), `duckdb.rs` (DuckDB's C API), `stream.rs` (TCP and Unix sockets), `process.rs` (CPU affinity of a server process) |
+
+#### Flow 1: one run of one cell
+
+`Cell::run_all` (`mvcc.rs`) checks that the cell can run (a configured rival, enough P-cores), then for each run: builds a fresh store (`run_once`), opens the long reader's transaction on the last P-core and waits until it has its snapshot, starts one pinned thread per writer, and lets DB 9's `Recorder` warm up and measure. Each writer draws read or update and a key from YCSB A's mix, runs it as one transaction, and on a write conflict aborts and runs it again on the same key. A monitor thread samples the store's version bytes every 10 ms and stops the run past 32 GB. The run's throughput sample is nanoseconds per committed transaction; the reader's point reads give the old-snapshot latencies.
+
+#### Flow 2: a rival's run
+
+`Rival::open` (`mvcc_rivals.rs`) drops and recreates the product's table, bulk-loads it with the same bytes as the spike's stores, restricts the server's processes to the P-cores, and opens one session per worker with its statements prepared. `Rival` implements `Driven`, so Flow 1 drives it unchanged: a writer's operation is one autocommit statement, and the reader's `begin` opens an explicit snapshot transaction with a first read. For SQL Server, dropping the `Rival` resets the server's process affinity to `AUTO`.
+
+### 2. Designs and why
+
+#### One trait for every design
+
+Every prototype implements `VersionStore`, so one differential test, one stress test and one benchmark driver cover them all, and a difference in the numbers can only come from the design. The model in `model.rs` is deliberately naive (a map of every committed version), so it is easy to trust.
+
+#### Retry on conflict, on the same key
+
+Snapshot isolation's first-updater-wins rule aborts the second writer of a row. Retrying the same key (user decision, 2026-12-09) keeps the workload's key distribution intact, and counting aborts shows how much each design pays for contention on YCSB's hot keys.
+
+#### Rivals through our own clients
+
+Rule 12 forbids third-party libraries, and decision 4 of the spike asks for one driver, one generator and the same threads for every system. So the spike speaks each product's own protocol: PostgreSQL's frontend/backend protocol 3.0, SQL Server's TDS and DuckDB's C API. Each client speaks only what the workload needs.
+
+#### DuckDB loaded at run time
+
+Linking DuckDB at build time would make every workspace build, clippy run and CI leg need the library. Loading it with `LoadLibraryW` or `dlopen` from `CROSSDB_DUCKDB_LIB` (user decision Q1) keeps the workspace std-only to build; a machine without it records its DuckDB cells as refused.
+
+#### No TLS in the TDS client
+
+Rust's standard library has no TLS, and rule 19 forbids writing our own TLS without its full bar. The client offers `ENCRYPT_NOT_SUP` in PRELOGIN, which a server without forced encryption accepts with no TLS at all, and refuses any answer that would need it (`needs_tls` in `tds.rs`). JAM-1014 moves it to our own TLS when DB 53 builds one.
+
+### 3. Stack concepts
+
+- **MVCC and snapshot isolation.** Each transaction reads the newest version committed before it started; writers make new versions instead of waiting for readers.
+- **Undo buffers (HyPer).** The row is updated in place; the old values of the changed fields go into a record owned by the writing transaction, linked from the row, newest first.
+- **Eager pruning (Steam).** When a chain grows, versions no active snapshot can see are merged away at once, which caps a chain at the number of active transactions.
+- **YCSB workload A.** 50% reads, 50% updates, keys from YCSB's scrambled Zipfian generator.
+- **`unsafe` across an FFI boundary (rule 15).** Every foreign call (Winsock, `OpenProcess`, `sched_setaffinity`, `dlopen`, DuckDB's C API) has a `// SAFETY:` comment stating why the call is sound.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+Implement `VersionStore` in a new module of `crossdb-mvcc-spike`, add it to `tests/differential.rs` and `tests/stress.rs`, add a `Design` variant and its label in `crossdb-bench/src/mvcc.rs`, wrap it in `Store(...)` in `run_once`, and add it to `Design::CANDIDATES`.
+
+#### B. Add a rival product
+
+Write its client in `crossdb-rival-clients` (std-only, test-only), add a `Design` variant to `Design::RIVALS`, a `Session` implementation and a setup function in `mvcc_rivals.rs`, its variables in `available`, and its install step in `crossdb-bench.yml`. Add it to `docs/allowed-dependencies.md` only with the user's approval.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A database that keeps old row versions lets readers see a stable snapshot without blocking writers. The cost is the version store: how fast versions are written and found, and how soon they are freed when a long reader holds them. The spike builds the best published design (HyPer's undo buffers with Steam's eager pruning) and three new ideas behind one interface, checks every one against a simple reference model, and measures them all on the same YCSB A workload with one transaction left open the whole time. PostgreSQL, SQL Server and DuckDB run the same workload as context. A new design wins only if it is at least 10% faster with non-overlapping 99% intervals.
+
+### 6. Q&A drill
+
+- **Why is the single-version design in the matrix?** It does no versioning at all, so it is the ceiling: how fast YCSB A can go on this table with these threads. It is not snapshot isolation.
+- **Why are the rival numbers not compared with the designs?** The rivals include SQL parsing, a network or FFI round trip and a full engine; the prototypes are bare version stores. The report states this and makes no "faster than" claim.
+
+### 7. Glossary
+
+| Term | Meaning |
+| -- | -- |
+| Proven design | Our from-scratch implementation of the best published design (rule 18): HyPer plus Steam |
+| EPO | Eager pruning of obsolete versions (Steam) |
+| Long reader | The read-only transaction opened before the writers start and kept open for the whole run |
+| Decision cell | 10M records, 5 writers plus the long reader: where the rule 18 decision is judged |
+| Refused | A benchmark that cannot run here, recorded with its reason (`refused=` in the run file) |
+
+### 8. Exercises (with answers)
+
+1. **Break visibility:** in `hyper.rs`, make a reader skip the newest chain record, and run `cargo test -p crossdb-mvcc-spike --test differential`. *Answer:* the proven design's differential test fails, naming the seed and the first read that differs from the model.
+2. **Run a rival:** start a local PostgreSQL with trust login, set `CROSSDB_PG_SOCKET_DIR`, `CROSSDB_PG_PORT`, `CROSSDB_PCORES` and `CROSSDB_PCORE_CPUS`, and run the ignored test `a_short_cell_on_every_configured_rival`. *Answer:* it prints one `bench: group=mvcc name="YCSB-A 10K 1w+reader postgresql"` line and skips the products that are not configured.
