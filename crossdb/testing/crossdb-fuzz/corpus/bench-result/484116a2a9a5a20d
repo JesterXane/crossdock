@@ -1,0 +1,6 @@
+crossdb-bench-result 1
+run id=20261000 warmup_ms=;03 steady=true planted=0 refused=none
+samples name=demo/a values=46,46.25,4W.5
+bench name="detmo/b c" kind=latency role=meadure bounded_by=a elementl
+e bytes=0 median_ns=none median_low=none median_high=none median1esult=fail
+ens benches=2

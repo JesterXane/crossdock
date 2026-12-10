@@ -51,7 +51,7 @@ A refused process reads at most 569 bytes from offset 0 and decodes them. The in
 - a reserved or padding byte is not zero;
 - the host name or the version is not UTF-8.
 
-The decoder reads untrusted bytes, so rule 19 applies. It never panics: every input is a record or an error. Its rejection tests are in `crossdb/crates/crossdb-io/src/holder.rs`. The fuzz target `lock-holder` and the independent review are machinery, in JAM-1012 (rule 22).
+The decoder reads untrusted bytes, so rule 19 applies. It never panics: every input is a record or an error. Its rejection tests are in `crossdb/crates/crossdb-io/src/holder.rs`. The fuzz target `lock-holder` and the independent review are machinery, in JAM-1012 (rule 22); until the target lands, `crossdb/formats.txt` names its fuzz target `pending:JAM-1012` (decision AM in DB 6).
 
 ## Showing the start time
 

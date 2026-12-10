@@ -1,0 +1,2 @@
+crossdb-bench-accepts 1
+accept run=20ab name=demo/a ticket=JAM-950 decision=accepted

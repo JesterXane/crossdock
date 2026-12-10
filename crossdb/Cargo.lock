@@ -15,7 +15,10 @@ name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-fuzz",
+ "crossdb-md5",
  "crossdb-prims",
+ "crossdb-probe",
  "crossdb-rt",
  "crossdb-sys",
 ]
@@ -117,6 +120,24 @@ dependencies = [
 [[package]]
 name = "crossdb-fuzz"
 version = "0.1.0"
+dependencies = [
+ "crossdb-bench-format",
+ "crossdb-md5",
+ "crossdb-prims",
+ "crossdb-probe",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-fuzz-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-logic",
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-gates-demo"
@@ -172,6 +193,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-logic"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-md5",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-md5"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-mvcc"
 version = "0.1.0"
 
@@ -191,6 +226,7 @@ version = "0.1.0"
 name = "crossdb-prims"
 version = "0.1.0"
 dependencies = [
+ "crossdb-fuzz",
  "crossdb-sys",
 ]
 

@@ -353,6 +353,8 @@ pub fn decode_signed(input: &[u8]) -> Result<(i64, usize), VarintError> {
 mod tests {
     use super::*;
     use crate::vectors::{hex, shared_vectors};
+    use crossdb_fuzz::Choices;
+    use crossdb_fuzz::prop;
 
     #[test]
     fn every_leb128_line_of_the_shared_vector_file_matches_dotnet() {
@@ -430,57 +432,59 @@ mod tests {
         }
     }
 
+    /// A value of any length: `raw` shifted right by 0 to 63 bits, so every encoded length 1 to 10 is common.
+    fn any_length(c: &mut Choices) -> u64 {
+        let raw = c.u64();
+        raw >> c.int_in(0, 63)
+    }
+
     #[test]
     fn random_values_round_trip() {
-        let mut rng = crate::rng::SplitMix64::new(4);
-        let count = if cfg!(miri) { 200 } else { 100_000 };
-        for _ in 0..count {
-            let raw = rng.next_u64();
-            let value = raw >> (raw % 64);
-            let mut out = Vec::new();
-            encode_to_vec(value, &mut out);
-            assert_eq!(decode(&out), Ok((value, out.len())));
-            let signed = value as i64;
-            let mut out = Vec::new();
-            encode_signed_to_vec(signed, &mut out);
-            assert_eq!(decode_signed(&out), Ok((signed, out.len())));
-        }
+        prop::check_cases(
+            "varint: random values round-trip",
+            if cfg!(miri) { 200 } else { 100_000 },
+            |c| {
+                let value = any_length(c);
+                c.note(|| format!("value={value:#x}"));
+                let mut out = Vec::new();
+                encode_to_vec(value, &mut out);
+                assert_eq!(decode(&out), Ok((value, out.len())));
+                let signed = value as i64;
+                let mut out = Vec::new();
+                encode_signed_to_vec(signed, &mut out);
+                assert_eq!(decode_signed(&out), Ok((signed, out.len())));
+                Ok(())
+            },
+        );
     }
 
     /// The word-at-a-time decoder against the byte-at-a-time one, on random bytes biased towards short values,
     /// zero bytes and long runs of continuation bits, so every error and every length 1 to 10 occurs.
     #[test]
     fn the_word_decoder_matches_the_byte_decoder() {
-        let mut rng = crate::rng::SplitMix64::new(40);
-        let count = if cfg!(miri) { 300 } else { 300_000 };
-        for _ in 0..count {
-            let mut bytes = [0u8; 12];
-            for b in &mut bytes {
-                let r = rng.next_u64();
-                *b = match r % 4 {
-                    0 => 0,
-                    1 => 0x80 | (r >> 8) as u8,
-                    2 => 0xFF,
-                    _ => (r >> 8) as u8,
-                };
-            }
-            let len = (rng.next_u64() % 13) as usize;
-            assert_eq!(
-                decode(&bytes[..len]),
-                decode_slow(&bytes[..len]),
-                "{:02x?}",
-                &bytes[..len]
-            );
-        }
+        prop::check_cases(
+            "varint: word decoder == byte decoder",
+            if cfg!(miri) { 300 } else { 300_000 },
+            |c| {
+                let len = c.int_in(0, 12) as usize;
+                let bytes: Vec<u8> = (0..len)
+                    .map(|_| match c.int_in(0, 3) {
+                        0 => 0,
+                        1 => 0x80 | c.int_in(0, 255) as u8,
+                        2 => 0xFF,
+                        _ => c.int_in(0, 255) as u8,
+                    })
+                    .collect();
+                c.note(|| format!("bytes={bytes:02x?}"));
+                assert_eq!(decode(&bytes), decode_slow(&bytes));
+                Ok(())
+            },
+        );
     }
 
     #[test]
     fn the_branch_free_encoder_matches_the_byte_loop() {
-        let mut rng = crate::rng::SplitMix64::new(41);
-        let count = if cfg!(miri) { 300 } else { 300_000 };
-        for k in 0..count {
-            let raw = rng.next_u64();
-            let value = if k < 64 { 1u64 << k } else { raw >> (raw % 64) };
+        fn check(value: u64) {
             let mut fast = [0u8; MAX_LEN];
             let n = encode(value, &mut fast);
             let mut want = Vec::new();
@@ -492,6 +496,17 @@ mod tests {
             want.push(v as u8);
             assert_eq!(&fast[..n], &want[..], "{value:#x}");
         }
+        for k in 0..64 {
+            check(1u64 << k);
+        }
+        prop::check_cases(
+            "varint: branch-free encoder == byte loop",
+            if cfg!(miri) { 300 } else { 300_000 },
+            |c| {
+                check(any_length(c));
+                Ok(())
+            },
+        );
     }
 
     type BatchDecoder = fn(&[u8], &mut [u64]) -> Result<usize, VarintError>;
@@ -499,74 +514,73 @@ mod tests {
     /// `decode_batch` returns what repeated `decode` calls return: the same values, bytes read and errors.
     #[test]
     fn batch_decoding_matches_one_at_a_time() {
-        let mut rng = crate::rng::SplitMix64::new(42);
-        let streams = if cfg!(miri) { 20 } else { 3_000 };
-        for s in 0..streams {
-            // Runs of one-byte values (the 16-at-once path), mixed lengths, and long values.
-            let n = (rng.next_u64() % 200) as usize;
-            let values: Vec<u64> = (0..n)
-                .map(|_| {
-                    let r = rng.next_u64();
-                    match (s + (r % 3) as usize) % 3 {
-                        0 => r % 128,
-                        1 => r >> (r % 64),
-                        _ => r,
-                    }
-                })
-                .collect();
-            let mut bytes = vec![0xAA];
-            encode_batch(&values, &mut bytes);
-            let mut one_by_one = vec![0xAA];
-            for &v in &values {
-                encode_to_vec(v, &mut one_by_one);
-            }
-            assert_eq!(bytes, one_by_one, "encode_batch, stream {s}");
-            let mut plain = vec![0xAA];
-            encode_batch_in(&values, &mut plain);
-            assert_eq!(plain, one_by_one, "encode_batch_in, stream {s}");
-            bytes.remove(0);
-            // Sometimes corrupt one byte or cut the input short, so the errors are compared too.
-            match rng.next_u64() % 4 {
-                0 if !bytes.is_empty() => {
-                    let at = (rng.next_u64() % bytes.len() as u64) as usize;
-                    bytes[at] = [0x00, 0x80, 0xFF][(rng.next_u64() % 3) as usize];
+        prop::check_cases(
+            "varint: batch decoding == one at a time",
+            if cfg!(miri) { 20 } else { 3_000 },
+            |c| {
+                // Runs of one-byte values (the 16-at-once path), mixed lengths, and long values.
+                let n = c.int_in(0, 199) as usize;
+                let values: Vec<u64> = (0..n)
+                    .map(|_| match c.int_in(0, 2) {
+                        0 => c.int_in(0, 127),
+                        1 => any_length(c),
+                        _ => c.u64(),
+                    })
+                    .collect();
+                let mut bytes = vec![0xAA];
+                encode_batch(&values, &mut bytes);
+                let mut one_by_one = vec![0xAA];
+                for &v in &values {
+                    encode_to_vec(v, &mut one_by_one);
                 }
-                1 => {
-                    let keep = (rng.next_u64() % (bytes.len() as u64 + 1)) as usize;
-                    bytes.truncate(keep);
+                assert_eq!(bytes, one_by_one, "encode_batch");
+                let mut plain = vec![0xAA];
+                encode_batch_in(&values, &mut plain);
+                assert_eq!(plain, one_by_one, "encode_batch_in");
+                bytes.remove(0);
+                // Sometimes corrupt one byte or cut the input short, so the errors are compared too.
+                match c.int_in(0, 3) {
+                    0 if !bytes.is_empty() => {
+                        let at = c.index(bytes.len());
+                        bytes[at] = *c.pick(&[0x00, 0x80, 0xFF]);
+                    }
+                    1 => {
+                        let keep = c.int_in(0, bytes.len() as u64) as usize;
+                        bytes.truncate(keep);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            let mut want = Vec::new();
-            let mut at = 0;
-            let mut want_err = None;
-            for _ in 0..n {
-                match decode(&bytes[at..]) {
-                    Ok((v, len)) => {
-                        want.push(v);
-                        at += len;
-                    }
-                    Err(e) => {
-                        want_err = Some(shift(e, at));
-                        break;
-                    }
-                }
-            }
-            // The dispatched copy (AVX2 where the CPU has it) and the plain copy.
-            let decoders: [BatchDecoder; 2] = [decode_batch, decode_batch_in];
-            for (d, decoder) in decoders.into_iter().enumerate() {
-                let mut out = vec![0u64; n];
-                match (decoder(&bytes, &mut out), want_err) {
-                    (Ok(read), None) => {
-                        assert_eq!(read, at);
-                        assert_eq!(out, want);
-                    }
-                    (got, want_err) => {
-                        assert_eq!(got.err(), want_err, "stream {s}, decoder {d}")
+                c.note(|| format!("values={values:#x?} bytes={bytes:02x?}"));
+                let mut want = Vec::new();
+                let mut at = 0;
+                let mut want_err = None;
+                for _ in 0..n {
+                    match decode(&bytes[at..]) {
+                        Ok((v, len)) => {
+                            want.push(v);
+                            at += len;
+                        }
+                        Err(e) => {
+                            want_err = Some(shift(e, at));
+                            break;
+                        }
                     }
                 }
-            }
-        }
+                // The dispatched copy (AVX2 where the CPU has it) and the plain copy.
+                let decoders: [BatchDecoder; 2] = [decode_batch, decode_batch_in];
+                for (d, decoder) in decoders.into_iter().enumerate() {
+                    let mut out = vec![0u64; n];
+                    match (decoder(&bytes, &mut out), want_err) {
+                        (Ok(read), None) => {
+                            assert_eq!(read, at);
+                            assert_eq!(out, want);
+                        }
+                        (got, want_err) => assert_eq!(got.err(), want_err, "decoder {d}"),
+                    }
+                }
+                Ok(())
+            },
+        );
     }
 
     #[test]
