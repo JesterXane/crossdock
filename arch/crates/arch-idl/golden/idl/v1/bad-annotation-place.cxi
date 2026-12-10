@@ -1,0 +1,5 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+@cache(max_age: 1s)
+record A {
+}

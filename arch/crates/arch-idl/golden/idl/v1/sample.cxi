@@ -1,0 +1,97 @@
+/// Every construct of contract IDL format 1, in one package.
+///
+/// The golden tests generate C# and Rust from it, and both compile.
+@owner(team: "crossdock-core")
+package sample 2.3.4;
+
+use sample_base.{Money, Page};
+
+/// Every scalar type, once each.
+record AllScalars {
+  1: flag: boolean;
+  2: tiny: int8;
+  3: small: int16;
+  4: medium: int32;
+  5: large: int64;
+  6: utiny: uint8;
+  7: usmall: uint16;
+  8: umedium: uint32;
+  9: ularge: uint64;
+  10: single: float32;
+  11: double: float64;
+  12: price: decimal(28, 2);
+  13: name: text;
+  14: blob: binary;
+  15: id: uuid;
+  16: day: date;
+  17: clock: time;
+  18: at: instant;
+  19: wait: duration;
+}
+
+/// Composite types, a keyword as a name, numbers out of order and reserved numbers.
+record Item {
+  2: sku: text;
+  1: id: uuid;
+  /// Set only once the item is retired.
+  3: retired_on: date?;
+  4: tags: list<text>;
+  5: stock_by_site: map<uuid, int64>;
+  6: price: Money?;
+  7: type: ItemKind;
+  8: children: list<Item>;
+  9: ratings: list<int32?>;
+  10: prices_by_code: map<text, list<Money>>;
+  reserved 11, 12;
+}
+
+/// What kind of item it is.
+enum ItemKind {
+  /// Something on a shelf.
+  1: stock;
+  3: labor;
+  reserved 2;
+}
+
+/// A generic record of this package.
+record Pair<A, B> {
+  1: first: A;
+  2: second: B;
+}
+
+/// A record with no fields.
+record Empty {
+}
+
+/// Why a call failed.
+record SampleError {
+  1: code: SampleErrorCode;
+  2: message: text;
+}
+
+enum SampleErrorCode {
+  1: not_found;
+  2: invalid;
+}
+
+/// Reads items.
+service ItemStore {
+  /// One item.
+  get(1: id: uuid) -> Item ! SampleError;
+
+  /// Up to 1,000 items in one call.
+  @cache(max_age: 60s)
+  get_many(
+    /// The items to read.
+    1: ids: list<uuid>
+  ) -> list<Item> ! SampleErrorCode;
+
+  find(1: sku: text) -> Item?;
+
+  list_page(1: cursor: text?, 2: limit: int32) -> Page<Item> ! SampleError;
+
+  pair(1: ref: text, 2: class: int32) -> Pair<Money, Empty>;
+
+  @cache(max_age: 1d)
+  ping() -> Empty;
+}

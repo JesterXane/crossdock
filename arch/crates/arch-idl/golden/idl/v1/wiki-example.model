@@ -1,0 +1,35 @@
+package pim 1.2.0
+owner crossdock-core
+  doc "PIM's published catalog contract."
+use kernel Money
+use kernel Page
+record Item
+  doc "An item with every pack level."
+  field 1 id uuid
+  field 2 sku text
+  field 3 base_unit_code text
+  field 4 pack_levels list<PackLevel>
+  field 5 retired_on date?
+    doc "Set only once the item is retired."
+  reserved 6
+record PackLevel
+  field 1 level_role_code text
+  field 2 base_unit_quantity decimal(18, 6)
+  field 3 list_price kernel.Money?
+enum CatalogErrorCode
+  value 1 item_not_found
+  value 2 invalid_cursor
+  value 3 invalid_limit
+record CatalogError
+  field 1 code CatalogErrorCode
+  field 2 message text
+service ItemCatalog
+  method get_by_sku -> Item ! CatalogError
+    param 1 sku text
+  method get_many_by_sku -> list<Item> ! CatalogError
+    doc "One call for up to 1,000 SKUs."
+    cache-max-age-seconds 60
+    param 1 skus list<text>
+  method list_items -> kernel.Page<Item> ! CatalogError
+    param 1 cursor text?
+    param 2 limit int32

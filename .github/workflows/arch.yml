@@ -100,3 +100,8 @@ jobs:
 
       - name: Generated wiki pages are up to date
         run: cargo run -q -p arch-fitness --locked -- pages --root .. --check --github
+
+      # Contract IDL (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format): every contracts/*.cxi checks, and the C# and
+      # Rust that arch-idlgen generates from them are committed and current.
+      - name: Generated contract packages are up to date
+        run: cargo run -q -p arch-idlgen --locked -- check --root .. --github

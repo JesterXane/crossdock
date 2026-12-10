@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1)._
+_Last updated: 2026-12-10, during JAM-1031 (ARCH 7a)._
 
 ## Languages
 
@@ -11,7 +11,7 @@ The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech 
 | The app and its modules (`src/`) | C# on .NET 10 | Built |
 | CrossDB (`crossdb/`) | Rust, standard library only | In progress |
 | MSG, the broker | C# today (`src/Modules/Crossdock.Messaging`). Rust, standard library only, after the rewrite | Rewrite planned (JAM-910) |
-| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1) |
+| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1); the contract IDL and its C# and Rust generator (ARCH 7a) |
 | The ORM (epic JAM-956) | Rust core, standard library only (`orm/`); C# wrapper (`src/Crossdock.Orm`, planned) | In progress: the `orm/` workspace and its CI job (ORM 1); the schema language's parser and printer, `orm-schema` (ORM 2). EF Core and SQLite run the app until ORM 12 |
 | Every other epic | C# on .NET until the epic decides at its start | Decided at epic start |
 | Frontends | Each gets its own stack review when built | Not chosen |
@@ -98,6 +98,15 @@ Since ARCH 1 (JAM-668) every project under `src/` declares what it is in a `serv
 - the checks: every project has one descriptor and every descriptor one project; names are unique and of the right kind; consumed contracts are published; declared equals actual; rule 1; no cycle between services through `consumes`; no `sync` consume from tier 1 to tier 3.
 
 Each finding is `file:line:column: code: message`, with a stable code, and a dependency finding names both contexts, for example `orders (Orders) references billing (Billing)`. `arch-fitness check` exits 1 on any finding. `arch-fitness pages` writes the Context Map and Services pages, and `pages --check` fails when they are out of date. CI runs both in the **ARCH** job (`.github/workflows/arch.yml`, on Linux and Windows), which **Build and test** needs. It replaces the .NET `ModuleBoundaryTests`, removed in ARCH 1.
+
+## Contract IDL (ARCH 7a)
+
+Since ARCH 7a (JAM-1031) a contract package can be declared once, in our own interface definition language, and generated into C# and Rust ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format), format 1). A package is one file, `contracts/<package>.cxi`: an `@owner`, a semantic version, the packages it `use`s, and its records, enums and services. Every record field, enum value and method parameter has a stable number, which identifies it on the wire (ARCH 7) whatever it is called.
+
+- **`arch-idl`** (`arch/crates/arch-idl`, layer `catalog`) reads `.cxi` files: a lexer, a recursive-descent parser and a checker that resolves names across packages and applies the format's checks, each error with a stable code and a position. Its golden files in `golden/idl/v1/` pin the canonical model of every valid file and the error of every invalid one (rule 14).
+- **`arch-idlgen`** (`arch/tools/arch-idlgen`, layer `checks`) writes six files per package: a C# class library in `src/Crossdock.<Package>.Contracts/` (its `.csproj`, `service.cxd` and generated code) and a Rust crate in `arch/contracts/<package>/`. Records become positional C# records with `[ContractField(n)]` and Rust structs; enums keep their numbers in both; services become C# interfaces returning `Task<Result<T, E>>` and Rust traits. Generated Rust uses `crossdb-types`' value types, so a value has one representation in a contract and in CrossDB.
+- **Committed, and checked.** The generated files are committed. The ARCH CI job runs `arch-idlgen check`, which fails if any differs from a fresh run. So `dotnet build` needs no Rust.
+- **No package yet.** `contracts/` is empty until ARCH 2 moves today's hand-written contracts into the Kernel and one package per context. Until then `ContractFieldAttribute`, `CacheHintAttribute` and `Result<T, TError>` stay in `Crossdock.Contracts`.
 
 ## Data
 
