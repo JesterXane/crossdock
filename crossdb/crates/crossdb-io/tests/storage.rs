@@ -309,3 +309,25 @@ fn tmpfs_is_refused_as_volatile() {
         "{report:?}"
     );
 }
+
+#[test]
+fn rename_replaces_the_target_even_while_it_is_open() {
+    let dir = scratch("rename");
+    let storage = Storage::open(
+        &dir,
+        StorageOptions::new(Mode::Embedded),
+        Arc::new(RecordingSink::new()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("a"), b"new").unwrap();
+    std::fs::write(dir.join("b"), b"old").unwrap();
+    let held = storage
+        .open_file("b", &OpenOptions::read_write().create(Create::Existing))
+        .unwrap();
+    storage.rename("a", "b").unwrap();
+    drop(held);
+    assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"new");
+    assert!(!dir.join("a").exists());
+    drop(storage);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

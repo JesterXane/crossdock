@@ -232,6 +232,12 @@ impl Storage {
         &self.inner.report
     }
 
+    /// The sink the directory's events go to: the one passed to [`Storage::open`]. Layers above report their own
+    /// events through it (DB 13's page events).
+    pub fn events(&self) -> &dyn EventSink {
+        &*self.inner.sink
+    }
+
     /// The alignment found by the self-test; `None` only when [`DurabilityPolicy::Warn`] let a directory without
     /// working direct I/O open.
     pub fn alignment(&self) -> Option<Alignment> {
@@ -263,6 +269,16 @@ impl Storage {
         self.inner.health.check(&*self.inner.sink)?;
         let dir = self.inner.dir.clone();
         sync_dir(&dir).map_err(|error| self.flush_failed(&dir, error))
+    }
+
+    /// Renames `from` to `to` inside the directory, replacing `to` if it exists, then flushes the directory's entries.
+    /// After it returns, `to` holds `from`'s bytes; a crash before then leaves `to` as it was or with `from`'s bytes,
+    /// never a mix. `from`'s bytes must already be flushed. This is the pattern of PostgreSQL's `durable_rename`
+    /// (`src/backend/storage/file/fd.c`).
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)?;
+        std::fs::rename(self.inner.dir.join(from), self.inner.dir.join(to))?;
+        self.sync_dir()
     }
 
     /// A flush failed: emit the event, then abort (server) or poison (embedded). Never retried.
