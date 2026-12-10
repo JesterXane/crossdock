@@ -51,6 +51,12 @@ pub enum Problem {
     UnknownVersion { version: u64, newest: u64 },
     /// A file written by a newer epoch than this binary knows.
     EpochTooNew { file: u32, binary: u32 },
+    /// A value outside the set the field allows (an unknown enum code, for example).
+    NotAllowed { value: u64 },
+    /// Text that is not UTF-8; the bytes before `valid_up_to` are.
+    NotUtf8 { valid_up_to: u64 },
+    /// A unit whose stored length differs from the length its fields give.
+    LengthMismatch { stored: u64, computed: u64 },
 }
 
 impl fmt::Display for Problem {
@@ -87,6 +93,14 @@ impl fmt::Display for Problem {
             Problem::EpochTooNew { file, binary } => write!(
                 f,
                 "the file's write epoch is {file}, newer than this binary's epoch {binary}"
+            ),
+            Problem::NotAllowed { value } => write!(f, "{value} is not a value this field allows"),
+            Problem::NotUtf8 { valid_up_to } => {
+                write!(f, "not UTF-8: only the first {valid_up_to} bytes are valid")
+            }
+            Problem::LengthMismatch { stored, computed } => write!(
+                f,
+                "the stored length is {stored}, the fields give {computed}"
             ),
         }
     }
@@ -522,6 +536,7 @@ pub const FORMATS: &[&str] = &[
     "probe-journal",
     "bench-result",
     "bench-accepts",
+    "lock-holder",
     "crossql-corpus",
     "compressed-block",
     "constant",
@@ -555,6 +570,7 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("probe-journal", 1),
         ("bench-result", 1),
         ("bench-accepts", 1),
+        ("lock-holder", 1),
         ("crossql-corpus", 1),
         ("compressed-block", 1),
         ("constant", 1),

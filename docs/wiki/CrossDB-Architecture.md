@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 10 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-compress-demo` (DB 79) and `crossdb-crossql-demo` (DB 167). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-compress-demo` (DB 79), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
 
 ## Layers
 
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-compress-demo`, `crossdb-crossql-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 24a, DB 79, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-compress-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 79, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -135,6 +135,23 @@ It never stops at the first failure, so the report lists every problem. An SMB s
 
 The test-only [probe journal](CrossDB-Probe-Journal-Format) proves this end to end: after an injected flush failure, in both modes, recovery keeps every acknowledged record and no torn one.
 
+### The data-directory lock (DB 17a)
+
+Only one open `Storage` at a time holds a data directory, so two processes can never write the same files (`crossdb/crates/crossdb-io/src/storage.rs`). Once the self-test lets the directory open, `Storage::open` takes an exclusive lock on one byte, at offset 2^62, of `crossdb.lock` in the directory's root (`crossdb_sys::lock`):
+
+| OS | Lock | Released |
+| -- | -- | -- |
+| Linux | an open file description lock, `fcntl(F_OFD_SETLK)` with `F_WRLCK` ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html), Linux 3.15 and later). It belongs to the open file, so a second open conflicts even in the same process, and closing another descriptor of the file does not release it | when the last descriptor of that open file closes, including at process exit or kill |
+| Windows | `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK \| LOCKFILE_FAIL_IMMEDIATELY` ([LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)). Windows byte-range locks are mandatory, so the locked byte lies past any data and other processes can still read the record. The file is shared for reading and writing but not deleting | by `UnlockFileEx` when the `Storage` is dropped; at exit or kill by the OS, which Microsoft says happens after a delay that depends on system resources |
+
+Locking past the end of a file is allowed on both systems, so the file never grows. The lock is held until the last clone of the `Storage` (and every file opened from it) is dropped.
+
+The holder then writes a [holder record](CrossDB-Lock-Holder-Format) into the file: its PID, host name, mode, CrossDB version and start time. A second open, from any process (or from the same process), is refused with `OpenError::InUse { holder }`, whose message names the holder: `in use by PID 4120 on db1 (embedded, crossdb 0.1.0, since 2026-12-09T14:02:11Z)`. `holder` is `None` when the record is missing or does not decode. **Only the OS lock decides**: a record left by a killed holder never blocks the next open, which replaces it.
+
+The self-test runs before the lock (approved by the user on 2026-12-09), so network, volatile or FUSE storage is refused for its real reason, not for a lock the storage cannot provide. The self-test's probe file has a unique name, so two processes opening at once cannot collide before the lock decides. CrossDB never deletes `crossdb.lock`.
+
+Tested on Linux and Windows across real processes (`crates/crossdb-io/tests/lock.rs`): a second process is refused and told the holder's PID, host, mode and version; the directory opens at once after the holder is killed or exits; a stale or unreadable record never decides. DB 27 maps `InUse` to the C ABI's "in use" status.
+
 ### Events (rule 8)
 
 The platform reports through typed events (`crossdb_sys::events::Event`) sent to an `EventSink`, not through log strings. The names were approved by the user on 2026-12-07; DB 11 (JAM-738) adds the exporter.
@@ -144,6 +161,7 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `storage.detected` | the self-test learned the file system (`fs`, `fs_name`, `remote`, `volatile`, `remote_signals`) |
 | `storage.alignment` | the alignment was determined (`memory_align`, `offset_align`, sector sizes, `source`: `statx`, `storage-info` or `trial`, `half_rejected`) |
 | `selftest.passed` | the self-test passed (`pages`, `page_size`, `micros`) |
+| `storage.in_use` | `Storage::open` refused a directory another open file holds (DB 17a): `pid`, `host`, `mode`, `version` and `since` from the holder record, or `holder=unreadable` |
 | `selftest.failed` | it failed (`problems`, `detail`, `action`: `refused` or `warned`) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
 | `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
