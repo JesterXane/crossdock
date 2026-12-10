@@ -1,12 +1,12 @@
 # ORM Schema Format
 
-_Last updated: 2026-12-09, during JAM-959 (ORM 2). Format 1 was approved by the user on 2026-12-09._
+_Last updated: 2026-12-10, during JAM-960 (ORM 3). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd` and `jd` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet)._
 
 A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
 
 Rule 14 applies: this page is written before the parser (`orm/crates/orm-schema`, planned), the format is versioned as `orm-schema/1` in `orm/formats.txt`, and the golden files in `orm/crates/orm-schema/golden/orm-schema/v1/` must be read the same way by every later version.
 
-This page says what is **valid** and what the parser builds. What each declaration **does** (code generation, migrations, catalog checks such as BCNF) is specified by later ORM tickets. A file this parser accepts can still be refused by them.
+This page says what is **valid** and what the parser builds, and, in [Compilation](#compilation), what the schema compiler (ORM 3, `orm/crates/orm-compile`) checks and emits. Code generation and migrations are specified by later ORM tickets. A file the parser accepts can still be refused by the compiler.
 
 ## Example
 
@@ -54,12 +54,12 @@ publication item_changes tables (item, brand)
 - **Comments.** `//` to the end of the line. A comment is ignored except by the printer, which keeps it on its own line before the declaration or member that follows it.
 - **Doc text.** `///` to the end of the line. One or more `///` lines directly before a `schema`, `table`, column, `query` or policy declaration are its documentation; the parser keeps their text (after `///` and one optional space) joined by LF. Doc text anywhere else is an error.
 - **Identifiers.** `[a-z][a-z0-9_]*`, at most 63 bytes, case-sensitive. A keyword (below) is never an identifier. There is no quoting.
-- **Reserved words.** `format schema table query key unique fd path reason collate default true false max fixed precision with`. These are never identifiers, because a table member, a column option or a type's next word may start with them (white space is not significant, so a column named `max` after a column would read as an option). Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
+- **Reserved words.** `format schema table query key unique index fd mvd jd path reason collate default true false max fixed precision with`. These are never identifiers, because a table member, a column option or a type's next word may start with them (white space is not significant, so a column named `max` after a column would read as an option). Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
 - **Integers.** `0` or `[1-9][0-9]*`, at most 19 digits (fits a signed 64-bit integer), with an optional leading `-` where a default value allows it.
 - **Decimals.** An integer, `.`, then one or more digits. At most 38 digits in all.
 - **Strings.** `"` … `"` on one line. The escapes are `\"` and `\\`; any other `\` is an error. A string is at most 4,096 bytes.
 - **Query text.** `` ` `` … `` ` ``, may span lines, kept byte for byte (decision 12). It cannot contain a backtick. At most 65,536 bytes. The parser checks only that it is closed; DB 35's CrossQL parser checks its content in a later ORM ticket, and its errors point at lines of this file.
-- **Punctuation.** `{ } ( ) , . -> ? =`.
+- **Punctuation.** `{ } ( ) , . -> ->> ? =`. `->>` is one token, so `->` followed by `>` with nothing between them is always `->>`.
 
 ## File structure
 
@@ -77,7 +77,7 @@ doc         = "///" text-to-end-of-line
 
 ```
 table   = "table" ident "{" { member } "}"
-member  = { doc } ( column | table_key | table_unique | table_fk | fd | path )
+member  = { doc } ( column | table_key | table_unique | table_fk | index | fd | mvd | jd | path )
 column  = ident type [ "?" ] { column_option }
 column_option = "key" | "unique" | "->" ident "." ident
               | "collate" string | "max" integer | "fixed" integer | "precision" integer
@@ -85,7 +85,10 @@ column_option = "key" | "unique" | "->" ident "." ident
 table_key    = "key" "(" ident { "," ident } ")"
 table_unique = "unique" "(" ident { "," ident } ")"
 table_fk     = "(" ident { "," ident } ")" "->" ident "(" ident { "," ident } ")"
+index        = "index" ident "(" ident { "," ident } ")"
 fd           = "fd" ident { "," ident } "->" ident { "," ident }
+mvd          = "mvd" ident { "," ident } "->>" ident { "," ident }
+jd           = "jd" "(" ident { "," ident } ")" "," "(" ident { "," ident } ")" { "," "(" ident { "," ident } ")" }
 path         = "path" ident "(" ident { "," ident } ")"
 literal      = string | integer | decimal | "true" | "false"
 ```
@@ -93,10 +96,14 @@ literal      = string | integer | decimal | "true" | "false"
 - **Primary key.** Exactly one per table: either one column marked `key`, or one `key (…)` member. None or two is `key`.
 - **Nullable columns** are written `type?` and must have `reason "…"` (rule 5, decision 10); without it the error is `missing-reason`. `reason` on a column that is not nullable and not atomic-reason-bearing (below) is `unexpected-reason`.
 - **Atomic reasons.** A `json` or `document` column (a payload kept verbatim as received, rule 5) must have `reason "…"` too. A column that is both nullable and `json` or `document` has one `reason`, which must explain both.
+- **Delimited-list names.** A `text` or `binary` column whose name ends in `_list`, `_csv` or `_ids` looks like a list in one column (a 1NF break). It may carry `reason "…"`, an atomic reason saying why the value is one fact; the parser accepts it there, and the compiler refuses such a column without one (`delimited-list`).
 - **Length and precision** are column options, not part of the type (DB 23): `max n` (1 ≤ n ≤ 2^31 − 1) on `text` (characters) or `binary` (bytes); `fixed n` on `text`, a fixed length in characters padded with spaces on assignment, as SQL's `CHAR(n)`; `precision p` (0 ≤ p ≤ 7 fractional digits, DB 23's 100 ns ticks) on `time`, `time with time zone`, `timestamp` and `timestamp with time zone`. `max` and `fixed` together, or an option on another type, is `bad-option`.
 - **Foreign keys.** `-> table.column` on a column, or `(a, b) -> table (x, y)` as a member, with equal column counts. The target may be in the same file only; cross-module references are forbidden by rule 1.
 - **Functional dependencies.** `fd a, b -> c, d` declares that `a, b` determine `c, d` (rule 5). The parser checks only that each name is a column of the table.
-- **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed.
+- **Indexes.** `index name (a, b)` declares a non-unique index on the table, in column order. Its name shares the file's namespace (`duplicate-name`). A unique index is written `unique (…)`.
+- **Multi-valued dependencies.** `mvd a ->> b` declares that `a` multi-determines `b` (Fagin 1977; rule 5's 4NF).
+- **Join dependencies.** `jd (a, b), (b, c)` declares that the table is the join of its projections on the listed components (rule 5's 5NF). There are at least two components; the compiler checks that together they name every column.
+- **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed. A path's name is local to its table.
 - **Options appear at most once** per column, in any order; the printer writes them in the order of the grammar.
 - **Where a column ends.** A column's options end at the first token that cannot continue them. `key` or `unique` followed by a parenthesized list starts a `key (…)` or `unique (…)` member, not an option of the column before it, unless the list's `)` is followed by `->`: then the word is the column's option and the list starts a foreign key member. So `id uuid key` followed by `(id) -> t (a)` is a keyed column and a foreign key.
 - **Foreign key widths.** `(a, b) -> t (x, y)` needs as many target columns as columns; a mismatch is `syntax`.
@@ -192,9 +199,138 @@ Every error has a code, the file, a 1-based line and column (counted in bytes fr
 | `unexpected-reason` | `reason` on a column that needs none |
 | `bad-option` | `max`, `fixed`, `precision` or `collate` on a type that doesn't take it, out of range, or `max` with `fixed` |
 | `duplicate-option` | A column option, or a `row_security` verb, given twice |
-| `unknown-column` | A key, unique, foreign key, fd, path or policy naming a column the table does not have |
+| `unknown-column` | A key, unique, foreign key, index, fd, mvd, jd, path or policy naming a column the table does not have |
 | `unknown-table` | A foreign key or policy naming a table not declared in the file |
 | `misplaced-doc` | `///` before something that takes no documentation |
+
+## Compilation
+
+The schema compiler (ORM 3, JAM-960; crate `orm/crates/orm-compile`, layer `compile`) reads a file the parser accepted. It builds the **model** that the code generators (ORM 5, ORM 6) and the migration differ (ORM 7) consume, checks rules 5 and 6, and emits the file's **DDL**: CrossQL statements that carry rule 5's declarations to CrossDB's catalog (DB 57). Like the parser, it stops at the first error, in file order.
+
+### The model
+
+For each table, the model holds:
+
+- its columns, in file order, with their types, nullability, options and reasons;
+- its **candidate keys**: the primary key and each `unique` column or `unique (…)` member. Each `unique` is also a **business key** (decision 4);
+- its **functional dependencies**: the primary key's implied one, from the key to every other column (decision 5), plus each written `fd`;
+- its multi-valued and join dependencies, foreign keys and query paths, as written;
+- its **indexes**: the explicit `index` members, plus the derived ones (below);
+- whether it is a **subtype** of another table. A table is a subtype of T when its primary key is also a foreign key to T's primary key (decision 9). ORM 5 and ORM 6 generate a subtype as an optional one-to-zero-or-one part of T. Subtype tables are where rule 5 puts optional facts.
+
+The model is a set of Rust types with no on-disk form (decision 13).
+
+### Rule 5 checks
+
+A table's columns are written U below, and X⁺ is the **closure** of a column set X under the table's functional dependencies. The closure is every column that X determines, found by applying the dependencies until nothing changes (Armstrong's axioms; Beeri and Bernstein 1979, "Computational problems related to the design of normal form relational schemas", ACM TODS 4(1)). X is a **superkey** when X⁺ = U.
+
+For each table, in this order:
+
+1. **Delimited lists.** A `text` or `binary` column named `*_list`, `*_csv` or `*_ids` with no `reason` is `delimited-list`.
+2. **Foreign keys.** A foreign key's target columns must be the target table's primary key or one of its `unique` sets, in any order, with the same types in the same pairing. Otherwise it is `bad-foreign-key`.
+3. **Functional dependencies (BCNF).** For each written `fd X -> Y`:
+   - Y ⊆ X is `fd-trivial`;
+   - X not a superkey is `not-bcnf`. The determinant then decides columns it isn't a key for, so the same fact would be stored in many rows;
+   - X a superkey, but containing no declared candidate key, is `undeclared-key`: X holds a key that has no `unique`, so it would have no unique index.
+4. **Multi-valued dependencies (4NF).** For each `mvd X ->> Y`, with Y′ = Y − X:
+   - Y′ empty, or X ∪ Y = U, is `mvd-trivial`;
+   - X not a superkey is `not-4nf` (Fagin 1977, "Multivalued dependencies and a new normal form for relational databases", ACM TODS 2(3)).
+5. **Join dependencies (5NF).** For each `jd (R1), (R2), …`:
+   - components that together don't name every column are `jd-cover`;
+   - a component that names every column is `jd-trivial`;
+   - a join dependency not implied by the table's candidate keys is `not-5nf`. A table is in 5NF (projection-join normal form) when every join dependency that holds is implied by its candidate keys (Fagin 1979, "Normal forms and relational database operators", SIGMOD).
+   - The test is **the chase** (Maier, Mendelzon and Sagiv 1979, "Testing implications of data dependencies", ACM TODS 4(4)). Build a tableau with one row per component. A row holds the shared symbol aᵢ in each column of its component, and a symbol of its own in every other column. Then apply each candidate key K as the dependency K → U: when two rows agree on every column of K, make them equal in every column, keeping aᵢ over a row's own symbol. Repeat until nothing changes. The join dependency is implied exactly when some row is then aᵢ in every column.
+6. **Indexes.** The compiler derives an index for each need that no explicit or earlier index covers. An index **covers** a need when its leading columns are the need's columns: in the same order for a key, and in any order for a foreign key or a query path, as in the C# `NormalizationRules`. In this order:
+   - the primary key: unique, kind `pk`;
+   - each `unique`: unique, kind `uq`;
+   - each foreign key: kind `fk`;
+   - each `path`: kind `path`, named after the path.
+
+   After this step every foreign key, business key and query path has an index; a test proves it.
+7. **Index names.** A derived index is named `ix_<table>_<kind>_<columns joined by _>`, or `ix_<table>_path_<path name>` for a path (decision 20). For example, `ix_item_pk_id`, `ix_item_uq_sku`, `ix_item_fk_brand_id` and `ix_item_path_by_brand`. A name over 63 bytes is cut to 54 bytes, followed by `_` and the 8 lower-case hex digits of the 32-bit FNV-1a hash of the full name. A derived name equal to any other name in the file is `index-name`.
+
+### Rule 6 checks
+
+The parser accepts only the nine policy forms, so no other kind of policy can be written. The compiler checks each policy's structure. Every failure below is `bad-policy`:
+
+- **`partition … by range (c)`:** c is an integer, decimal, float, date, time or timestamp column. **`by list (c)`** and **`by hash (…)`:** no column is `json`, `document`, `node`, `edge` or `hierarchy`.
+- **`retain` and `downsample`:** the `by` column is a `date` or `timestamp` column, with or without time zone. A `downsample`'s `into` table is another table, not the source.
+- **`graph`:** each node names a different table. Each edge's table has a foreign key to its `from` table and one to its `to` table, and both are nodes of the same graph.
+- **`publication`:** no table is listed twice.
+
+The texts of `row_security`, `downsample`, `duality` and `projection` are checked by ORM 4 (JAM-961), with CrossDB's parser and binder (decision 11).
+
+### Errors
+
+Compiler errors have the parser's form (code, file, line, column, message), plus the rule they enforce. Printed: `pim.cxs:34:3: error[not-bcnf] (rule 5): fd sku -> name: (sku) is not a superkey of item`. The location is the declaration at fault: the column, member or policy.
+
+| Code | Rule | When |
+| -- | -- | -- |
+| `delimited-list` | 5 | A `*_list`, `*_csv` or `*_ids` text or binary column with no atomic `reason` |
+| `bad-foreign-key` | 5 | A foreign key whose target isn't the target table's primary key or a `unique` set, or whose column types differ |
+| `fd-trivial` | 5 | An `fd` whose right side is inside its left side |
+| `not-bcnf` | 5 | An `fd` whose determinant is not a superkey |
+| `undeclared-key` | 5 | An `fd` whose determinant is a superkey containing no declared candidate key |
+| `mvd-trivial` | 5 | An `mvd` that is trivial |
+| `not-4nf` | 5 | A non-trivial `mvd` whose left side is not a superkey |
+| `jd-cover` | 5 | A `jd` whose components don't name every column |
+| `jd-trivial` | 5 | A `jd` with a component that names every column |
+| `not-5nf` | 5 | A `jd` not implied by the candidate keys |
+| `index-name` | 5 | A derived index name equal to another name in the file |
+| `bad-policy` | 6 | A policy whose structure breaks a rule above |
+
+### DDL
+
+The compiler emits one CrossQL script per file. Its rule 5 clauses are specified on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), "Rule 5 declarations" (decision 18). Layout:
+
+- Tables come in **foreign-key order**: a table comes after every table it references, and ties keep file order. When foreign keys form a cycle, the table that comes first in the file is created first. Each of its foreign keys into the cycle is then added after the cycle's last table, with `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY`.
+- Names are schema-qualified (`pim.item`). Index and constraint names are not.
+- Each table is one `CREATE TABLE` statement, followed by a `CREATE INDEX` for each non-unique index (explicit, `fk` and `path`). Statements end with `;` and a line feed, and a blank line separates tables.
+- Inside `CREATE TABLE`, in this order:
+  - each column, in file order: name, type, `NOT NULL` or `NULL`, `COLLATE "…"`, `DEFAULT …`, then `NULLABLE REASON '…'` (nullable) or `ATOMIC REASON '…'` (`json`, `document`, or a delimited-list name). A column that is both nullable and atomic gets both clauses, with the same text;
+  - `CONSTRAINT <pk index name> PRIMARY KEY (…)`;
+  - `CONSTRAINT <uq index name> UNIQUE (…)` and `BUSINESS KEY (…)` for each `unique`;
+  - each foreign key, as `CONSTRAINT fk_<table>_<columns> FOREIGN KEY (…) REFERENCES <schema>.<table> (…)`, named by the same truncation rule;
+  - each written `fd`, `mvd` and `jd`, as `FUNCTIONAL DEPENDENCY (…) -> (…)`, `MULTIVALUED DEPENDENCY (…) ->> (…)` and `JOIN DEPENDENCY (…), (…)`. The primary key's implied dependency is not written: the catalog knows it from the key;
+  - each `path`, as `PATH name (…)`.
+- Strings are single-quoted, with `'` doubled. `true` and `false` become `TRUE` and `FALSE`.
+- Policies are not emitted. Each policy's DDL comes with the ticket that builds it.
+
+Types are written with DB 23's canonical CrossQL names:
+
+| Schema | CrossQL |
+| -- | -- |
+| `boolean`, `int8` … `int256`, `uint8` … `uint256`, `float16` … `float256`, `date`, `uuid`, `hierarchy`, `node`, `edge`, `json`, `document` | the same name in capitals |
+| `decimal(p, s)` | `DECIMAL(p, s)` |
+| `text`; with `max n`; with `fixed n` | `TEXT`; `CHARACTER VARYING(n)`; `CHARACTER(n)` |
+| `binary`; with `max n` | `BINARY`; `BINARY VARYING(n)` |
+| `time`, `timestamp`, `… with time zone`; with `precision p` | `TIME`, `TIMESTAMP`, `… WITH TIME ZONE`; `TIME(p) …`, `TIMESTAMP(p) …` |
+| `interval year to month`, `interval day to second` | `INTERVAL YEAR TO MONTH`, `INTERVAL DAY TO SECOND` |
+
+Example, for the table `item` of [Example](#example):
+
+```
+CREATE TABLE pim.item (
+  id UUID NOT NULL,
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
+  brand_id UUID NOT NULL,
+  discontinued_on DATE NULL NULLABLE REASON 'only discontinued items have a date',
+  CONSTRAINT ix_item_pk_id PRIMARY KEY (id),
+  CONSTRAINT ix_item_uq_sku UNIQUE (sku),
+  BUSINESS KEY (sku),
+  CONSTRAINT fk_item_brand_id FOREIGN KEY (brand_id) REFERENCES pim.brand (id),
+  FUNCTIONAL DEPENDENCY (sku) -> (name, brand_id),
+  PATH by_brand (brand_id)
+);
+CREATE INDEX ix_item_fk_brand_id ON pim.item (brand_id);
+```
+
+The path `by_brand` needs no index of its own: `ix_item_fk_brand_id`'s leading column already covers it.
+
+### Compiler golden files
+
+`orm/crates/orm-compile/golden/orm-compile/v1/` holds valid files with their expected model dump (`.model`) and DDL (`.ddl`), and invalid files with their expected error (`.error`: code, rule, line, column). They are test fixtures, not a registered format: the model has no on-disk form, and the DDL's clauses are CrossQL 1's, which its own corpus freezes.
 
 ## Canonical form
 
@@ -209,4 +345,4 @@ The printer writes a parsed file in one layout, so `parse(print(x)) == x` for ev
 
 `orm/crates/orm-schema/golden/orm-schema/v1/` holds valid files with their expected trees and canonical prints, and invalid files with their expected error (code, line, column). Every later version of the parser must give the same results for them; `crossdb-policy formats` enforces that they never change.
 
-See also: [ORM Code Guide](ORM-Code-Guide), [Architecture](Architecture), [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference).
+See also: [ORM Code Guide](ORM-Code-Guide), [Data Model](Data-Model), [Architecture](Architecture), [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference).
