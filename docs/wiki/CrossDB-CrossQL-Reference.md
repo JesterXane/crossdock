@@ -340,14 +340,62 @@ A table carries rule 5's declarations as table constraints and column options, s
 
 ## Types and conversions
 
-The [type names](#grammar-types) are the syntax. DB 23 defines the type system itself: each type's values, sizes and encodings. CrossQL accepts the ISO SQL names, GQL's names (such as `INT32`, `FLOAT64`, `ZONED DATETIME`, `DURATION`) so plain GQL parses, and its own model types:
+The [type names](#grammar-types) are the syntax. DB 23 (JAM-750) defines the type system: each type's values and ranges, its type code and its two encodings, on [CrossDB Storage Format, "Values and types"](CrossDB-Storage-Format#values-and-types-db-23). CrossQL accepts the ISO SQL names, GQL's names (such as `INT32`, `FLOAT64`, `ZONED DATETIME`, `DURATION`) so plain GQL parses, and its own model types. Every type has one **canonical name**, width-explicit where the type has a width; the other names are aliases for it.
 
-| Type | Holds |
-| -- | -- |
-| `DOCUMENT` | A JSON value (`JSON` is the SQL/JSON type name for the same values) |
-| `NODE`, `EDGE` | A graph element, with its identity: graph, label and key |
-| `PATH` | A graph path: nodes and edges in order |
-| `HIERARCHY` | A position in a tree |
+| Canonical name | Aliases | Holds |
+| -- | -- | -- |
+| `BOOLEAN` | `BOOL` | true or false |
+| `INT8`, `INT16`, `INT32`, `INT64`, `INT128`, `INT256` | `SMALLINT` = `INT16`; `INTEGER`, `INT` = `INT32`; `BIGINT` = `INT64` | signed integers of that many bits |
+| `UINT8`, `UINT16`, `UINT32`, `UINT64`, `UINT128`, `UINT256` | `USMALLINT` = `UINT16`; `UINT` = `UINT32`; `UBIGINT` = `UINT64` | unsigned integers of that many bits |
+| `DECIMAL(p, s)` | `DEC`, `NUMERIC` | exact decimals: up to p digits (1 to 38), s of them after the point (0 to p); `DECIMAL` alone is `DECIMAL(38, 0)` and `DECIMAL(p)` is `DECIMAL(p, 0)` |
+| `FLOAT16`, `FLOAT32`, `FLOAT64`, `FLOAT128`, `FLOAT256` | `REAL` = `FLOAT32`; `DOUBLE PRECISION`, `DOUBLE`, `FLOAT` = `FLOAT64`; `FLOAT(p)` is `FLOAT32` for p 1 to 24 and `FLOAT64` for 25 to 53, as in PostgreSQL ([Floating-Point Types](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT)), `FLOAT128` for 54 to 113 and `FLOAT256` for 114 to 237 | IEEE 754 binary floating point, binary16 to binary256 |
+| `TEXT` | `VARCHAR(n)`, `CHARACTER VARYING(n)`, `CHAR(n)`, `CHARACTER(n)`, `CHARACTER LARGE OBJECT`, `CLOB`, `STRING(n)` | Unicode text; `(n)` limits the length in characters; `CHAR(n)` pads with spaces to n on assignment, as the SQL standard's fixed-length strings do |
+| `BINARY` | `BINARY(n)`, `BINARY VARYING(n)`, `VARBINARY(n)`, `BINARY LARGE OBJECT`, `BLOB`, `BYTES(n)` | bytes; `(n)` limits the length |
+| `DATE` | | a calendar date, 0001-01-01 to 9999-12-31 |
+| `TIME` | `TIME WITHOUT TIME ZONE`, `LOCAL TIME` | a time of day, to 100 ns |
+| `TIME WITH TIME ZONE` | `ZONED TIME` | a time of day and its UTC offset |
+| `TIMESTAMP` | `TIMESTAMP WITHOUT TIME ZONE`, `LOCAL DATETIME`, `DATETIME` | a date and time of day, to 100 ns |
+| `TIMESTAMP WITH TIME ZONE` | `ZONED DATETIME` | an instant and the UTC offset it was given with; values are equal when they are the same instant |
+| `INTERVAL YEAR TO MONTH` | `INTERVAL YEAR`, `INTERVAL MONTH`, `DURATION(YEAR TO MONTH)` | a number of months |
+| `INTERVAL DAY TO SECOND` | every other `INTERVAL` qualifier (`DAY`, `HOUR TO MINUTE`, …), `INTERVAL` alone, `DURATION(DAY TO SECOND)` | a duration in 100 ns ticks |
+| `UUID` | | a UUID; CrossDB generates version 7 (RFC 9562) |
+| `JSON` | | a JSON text kept exactly as it was received |
+| `DOCUMENT` | | a parsed JSON value, stored in binary (DB 62's duality views serve documents from normalized tables, rule 5) |
+| `HIERARCHY` | `HIERARCHYID` under `DIALECT TSQL` (DB 50) | a node's position in a tree (an ORDPATH label) |
+| `NODE`, `EDGE` | `VERTEX` = `NODE`; `RELATIONSHIP` = `EDGE` | a graph element, with its identity: graph, label and key |
+| `PATH` | | a graph path: nodes and edges in order |
+| `ARRAY` | `LIST<T>`, `T ARRAY[n]` | an ordered list of values of one type |
+| `MULTISET` | | an unordered collection of values of one type |
+| `ROW(name type, …)` | | a value with named, typed fields |
+| `RECORD` | | a value with any named fields (GQL's open record type) |
+| `ANY` | | a value of any type, with its type |
+
+`ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY`, `PATH` and `DOCUMENT` are values only: they appear in results, parameters and expressions, but a table column can't have one of these types (rule 5). The exception is a `DOCUMENT` or `JSON` column that keeps a payload verbatim as received, with a written reason.
+
+**.NET types.** The C ABI (DB 27) and the `ADO.NET` provider (DB 54) hand values to .NET as these types. Where .NET has no type that holds every value, Crossdock has its own `readonly struct` in `Crossdock.Infrastructure.Types` (`src/Crossdock.Infrastructure/Types/`), tested against the Rust golden files (`tests/Crossdock.Tests/Types/CrossDbVectorTests.cs`).
+
+| CrossDB type | .NET type | Notes |
+| -- | -- | -- |
+| `BOOLEAN` | `bool` | |
+| `INT8`, `INT16`, `INT32`, `INT64`, `INT128` | `sbyte`, `short`, `int`, `long`, `Int128` | |
+| `UINT8`, `UINT16`, `UINT32`, `UINT64`, `UINT128` | `byte`, `ushort`, `uint`, `ulong`, `UInt128` | |
+| `INT256`, `UINT256` | `Int256`, `UInt256` | Crossdock's own; .NET has no 256-bit integer |
+| `DECIMAL(p, s)` | `ExactDecimal` | Crossdock's own: an `Int128` coefficient and a scale, 38 digits. `System.Decimal` holds a 96-bit integer, 28 or 29 digits ([Decimal](https://learn.microsoft.com/en-us/dotnet/api/system.decimal)), so it is an explicit conversion that throws when the value has no exact `decimal` form |
+| `FLOAT16`, `FLOAT32`, `FLOAT64` | `Half`, `float`, `double` | every bit kept, NaN payloads included |
+| `FLOAT128`, `FLOAT256` | `Float128`, `Float256` | Crossdock's own IEEE 754 binary128 and binary256 |
+| `TEXT` | `string` | |
+| `BINARY` | `byte[]` | |
+| `DATE` | `DateOnly` | the same range, 0001 to 9999 |
+| `TIME` | `TimeOnly` | the same 100 ns ticks |
+| `TIME WITH TIME ZONE` | `TimeWithTimeZone` | Crossdock's own: a `TimeOnly` and an offset in minutes |
+| `TIMESTAMP` | `DateTime` | the same 100 ns ticks |
+| `TIMESTAMP WITH TIME ZONE` | `DateTimeOffset` | the instant and its offset |
+| `INTERVAL YEAR TO MONTH` | `IntervalYearToMonth` | Crossdock's own: a number of months |
+| `INTERVAL DAY TO SECOND` | `TimeSpan` | the same 100 ns ticks |
+| `UUID` | `Guid` | the key's byte order is `Guid.ToByteArray(bigEndian: true)` ([ToByteArray](https://learn.microsoft.com/en-us/dotnet/api/system.guid.tobytearray)); version 7 values from `Crossdock.Infrastructure.Keys.UuidV7` sort in the same order as CrossDB's |
+| `HIERARCHY` | `Hierarchy` | Crossdock's own ORDPATH label |
+| `JSON` | `string` | the text as received |
+| `DOCUMENT`, `NODE`, `EDGE`, `PATH`, `ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY` | not mapped yet | values only (rule 5); their .NET shapes are designed in DB 27 and DB 54 |
 
 **Implicit conversions** happen only within a type family:
 
@@ -359,7 +407,7 @@ A **string literal with no type of its own takes the type its context needs**, a
 
 **Comparing model values:**
 
-- Two `DOCUMENT` values are equal when they are the same JSON value: objects as unordered sets of members, arrays in order, numbers by numeric value, strings by code points. So `=`, `<>`, `DISTINCT`, `GROUP BY` and set operations work on documents. `<`, `>` and `ORDER BY` on a `DOCUMENT` are `CQ-TYPE-0001`; order by a typed path instead.
+- `JSON` values compare as their text. Two `DOCUMENT` values are equal when they are the same JSON value: objects as unordered sets of members, arrays in order, numbers by numeric value, strings by code points. So `=`, `<>`, `DISTINCT`, `GROUP BY` and set operations work on documents. `<`, `>` and `ORDER BY` on a `DOCUMENT` are `CQ-TYPE-0001`; order by a typed path instead.
 - Two `NODE` or `EDGE` values are equal when they have the same identity (graph, label, key). Two rows that reach the same node hold equal values.
 
 ## Name resolution

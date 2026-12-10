@@ -154,6 +154,11 @@ jobs:
       - name: Unicode tables match the pinned data
         run: cargo run -q -p crossdb-ucdgen --locked -- check
 
+      # DB 23 (JAM-750): crossdb-types' compiled time zone tables must equal what crossdb-tzgen makes from the
+      # pinned IANA tzdata release (crossdb/data/tz/). The zone lookups are tested against that data in Test.
+      - name: Time zone tables match the pinned data
+        run: cargo run -q -p crossdb-tzgen --locked -- check
+
       # DB 167 (JAM-894): the CrossQL 1 grammar (LL(1) with its listed exceptions, reserved words), the conformance
       # corpus (crossql-corpus/1) run through the grammar, the corpus's own checks, and the generated regions of
       # the wiki page CrossDB-CrossQL-Reference. Release build: the grammar check runs the whole corpus.
@@ -163,6 +168,21 @@ jobs:
           ./target/release/crossdb-crossql-corpus check-grammar
           ./target/release/crossdb-crossql-corpus check-corpus
           ./target/release/crossdb-crossql-corpus render-grammar --check
+
+      # DB 11 (JAM-738): the Rust and C# error-code tables and the wiki page CrossDB-Error-Codes must equal what
+      # crossdb-errgen makes from crossdb/errors.txt. On a pull request it also compares errors.txt with the base
+      # commit (fetched by the format gate above): a name is never removed, renamed or reused, and its SQLSTATE and
+      # transient flag never change.
+      - name: Error codes match the registry
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            cargo run -q -p crossdb-errgen --locked -- check --base "$BASE_SHA"
+          else
+            cargo run -q -p crossdb-errgen --locked -- check
+          fi
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -276,6 +296,20 @@ jobs:
             echo "CROSSDB_PG_USER=postgres"
             echo "CROSSDB_PG_REQUIRED=1"
           } >> "$GITHUB_ENV"
+
+      # DB 11 (JAM-738): protoc and the opentelemetry-proto v1.12.0 .proto files are CrossDB test-only tools
+      # (CLAUDE.md rule 12). crossdb-diag's otlp_protoc test decodes the OTLP encoder's output with
+      # `protoc --decode` against them; nothing here ships. protoc comes from the runner's Ubuntu release.
+      - name: OTLP reference (Linux, protoc and opentelemetry-proto v1.12.0)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q protobuf-compiler
+          protoc --version
+          git clone --quiet --depth 1 --branch v1.12.0 https://github.com/open-telemetry/opentelemetry-proto.git "$RUNNER_TEMP/opentelemetry-proto"
+          git -C "$RUNNER_TEMP/opentelemetry-proto" rev-parse HEAD
+          echo "CROSSDB_PROTOC=$(command -v protoc)" >> "$GITHUB_ENV"
+          echo "CROSSDB_OTLP_PROTO=$RUNNER_TEMP/opentelemetry-proto" >> "$GITHUB_ENV"
+          echo "CROSSDB_REQUIRE_PROTOC=1" >> "$GITHUB_ENV"
 
       - name: Test
         run: >

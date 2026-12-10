@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-errgen"
+description = "CrossDB tool: generates the error-code tables (Rust, C#) and the wiki error-code page from crossdb/errors.txt, and checks them (DB 11)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "tool"

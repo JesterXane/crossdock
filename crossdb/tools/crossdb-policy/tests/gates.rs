@@ -49,8 +49,8 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 31 engine crates, 13 test crates, 3 tools and 10 demos.
-    assert_eq!(report.crates, 57);
+    // 34 engine crates, 13 test crates, 5 tools and 12 demos.
+    assert_eq!(report.crates, 64);
     assert!(report.source_files >= 41);
 }
 
@@ -79,14 +79,14 @@ fn only_the_platform_bindings_use_unsafe() {
 fn a_registry_dependency_fails() {
     let s = copy();
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[dependencies]\nserde = \"1.0\"\n",
     );
-    let line = line_of(&s, "crates/crossdb-sys/Cargo.toml", "serde");
+    let line = line_of(&s, "crates/crossdb-diag/Cargo.toml", "serde");
     only(
         &check(&s.root),
         Rule::StdOnly,
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         Some(line),
         &[
             "[dependencies] serde",
@@ -117,13 +117,13 @@ fn a_git_dependency_fails_even_with_a_path() {
 fn a_target_specific_registry_dependency_fails() {
     let s = copy();
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[target.'cfg(windows)'.dependencies]\nwindows-sys = { version = \"0.59\" }\n",
     );
     only(
         &check(&s.root),
         Rule::StdOnly,
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         None,
         &[
             "[target.'cfg(windows)'.dependencies] windows-sys",
@@ -137,13 +137,13 @@ fn a_path_dependency_outside_the_workspace_fails() {
     let s = copy();
     s.write("vendor/serde/src/lib.rs", "");
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[dependencies]\nserde = { path = \"../../vendor/serde\" }\n",
     );
     only(
         &check(&s.root),
         Rule::StdOnly,
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         None,
         &["vendor/serde", "not a member of the workspace"],
     );
@@ -154,7 +154,7 @@ fn a_workspace_dependency_from_a_registry_fails_at_the_root() {
     let s = copy();
     s.append("Cargo.toml", "\n[workspace.dependencies]\nlibc = \"0.2\"\n");
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[dependencies]\nlibc = { workspace = true }\n",
     );
     only(
@@ -170,13 +170,13 @@ fn a_workspace_dependency_from_a_registry_fails_at_the_root() {
 fn an_inherited_dependency_the_root_does_not_define_fails() {
     let s = copy();
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[dependencies]\nlibc = { workspace = true }\n",
     );
     only(
         &check(&s.root),
         Rule::StdOnly,
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         None,
         &["does not define it"],
     );
@@ -535,11 +535,11 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 57 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 64 crates"), "{out}");
 
     let s = copy();
     s.append(
-        "crates/crossdb-sys/Cargo.toml",
+        "crates/crossdb-diag/Cargo.toml",
         "\n[dependencies]\nserde = \"1.0\"\n",
     );
     let (code, out, _) = run(&[
@@ -551,11 +551,11 @@ fn the_cli_reports_ok_findings_and_annotations() {
     ]);
     assert_eq!(code, 1);
     assert!(
-        out.contains("FAIL [std-only] crates/crossdb-sys/Cargo.toml:"),
+        out.contains("FAIL [std-only] crates/crossdb-diag/Cargo.toml:"),
         "{out}"
     );
     assert!(
-        out.contains("::error file=crossdb/crates/crossdb-sys/Cargo.toml,line="),
+        out.contains("::error file=crossdb/crates/crossdb-diag/Cargo.toml,line="),
         "{out}"
     );
     assert!(out.contains("crossdb-policy: 1 finding(s)"), "{out}");

@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod buf;
+pub mod diag;
 pub mod metrics;
 mod reactor;
 mod real;
