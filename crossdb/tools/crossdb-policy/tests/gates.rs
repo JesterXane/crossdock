@@ -313,16 +313,16 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     assert!(report.is_clean(), "{:#?}", report.findings);
 
     s.append(
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         None,
         &[
-            "crossdb-wal (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
+            "crossdb-buffer (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
             "on test crates only under [dev-dependencies]",
         ],
     );
@@ -367,13 +367,13 @@ fn a_layer_violation_through_workspace_dependencies_fails() {
         "\n[workspace.dependencies]\ncrossdb-raft = { path = \"crates/crossdb-raft\" }\n",
     );
     s.append(
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         "\n[dependencies]\ncrossdb-raft = { workspace = true }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         None,
         &["depends on crossdb-raft (distribution, layer 6)"],
     );
