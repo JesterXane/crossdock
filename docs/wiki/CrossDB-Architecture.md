@@ -352,7 +352,7 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
   demo (manual runs only): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
   report-failure: a scheduled run that failed other than at a Verdict step -> its Linear ticket
                   ("DB nightly failed: CrossDB benchmarks")
-crossdb-fuzz-nightly.yml  (02:41 UTC daily, on demand, and on pushes that change it or crossdb-fuzz/src)
+crossdb-fuzz-nightly.yml  (02:41 UTC daily and on demand; never on a push, JAM-1001)
   one job per fuzz target, 10 minutes each, the corpus carried between nights in the Actions cache
   report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB fuzz nightly")
 ```

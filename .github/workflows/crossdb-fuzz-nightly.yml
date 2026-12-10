@@ -7,8 +7,7 @@
 # crossdb/testing/crossdb-fuzz/regressions/<target>/ with its fix. The planted target is the fuzzer's own check:
 # its job passes only if the fuzzer finds the planted crash.
 #
-# Runs every night, on demand, and on any push that changes this file or the fuzzer (scheduled and manual runs only
-# start from main, so the push trigger validates changes on their branch). Not a required check.
+# Runs every night and on demand, never on a push (JAM-1001: nightly runs don't start in the day). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`). Not a required check.
 # A failed scheduled run files "DB nightly failed: CrossDB fuzz nightly" in Linear (the report-failure job, as in
 # DB 9's nightlies; approved 2026-12-09).
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
@@ -19,11 +18,6 @@ on:
   schedule:
     - cron: "41 2 * * *" # 02:41 UTC every day
   workflow_dispatch:
-  push:
-    branches: ["**"]
-    paths:
-      - .github/workflows/crossdb-fuzz-nightly.yml
-      - crossdb/testing/crossdb-fuzz/src/**
 
 permissions:
   contents: read
