@@ -1,0 +1,3 @@
+crossdb-bench-accepts 1
+accept run=2026-03-17-0123456789ab!n89ab name=demoLLLLLLLLLLLLLLL/a ticket=JAM-950 decision=accepted
+accept run=2026-12-10T03-17-00Z-89abcdef0123 name="demo/b c" ticket=JAM-951 decision=not-a-regression

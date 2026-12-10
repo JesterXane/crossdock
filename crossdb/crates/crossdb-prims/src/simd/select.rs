@@ -182,8 +182,7 @@ fn filter<T: Element>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::SplitMix64;
-    use crate::simd::compare::tests::{LENGTHS, column, value};
+    use crate::simd::compare::tests::{LENGTHS, check_kernel, column, value};
     use crate::simd::element::{scalar_between, scalar_cmp};
 
     fn reference(mask: &[u64], rows: usize) -> Vec<u32> {
@@ -194,28 +193,30 @@ mod tests {
 
     #[test]
     fn every_tier_selects_like_the_reference() {
-        let mut rng = SplitMix64::new(11);
-        for tier in Tier::available() {
-            for &rows in LENGTHS {
-                for density in [0u32, 1, 2, 3, 64] {
-                    let mask: Vec<u64> = (0..mask_words(rows))
-                        .map(|_| match density {
-                            0 => 0,
-                            64 => u64::MAX,
-                            d => (0..d).fold(u64::MAX, |m, _| m & rng.next_u64()),
-                        })
-                        .collect();
-                    let mut out = vec![7, 8];
-                    select_with(tier, &mask, rows, &mut out).unwrap();
-                    assert_eq!(&out[..2], [7, 8]);
-                    assert_eq!(
-                        out[2..],
-                        reference(&mask, rows),
-                        "{tier} rows {rows} density {density}"
-                    );
+        check_kernel("select: every tier == the reference", 8, |rng| {
+            for tier in Tier::available() {
+                for &rows in LENGTHS {
+                    for density in [0u32, 1, 2, 3, 64] {
+                        let mask: Vec<u64> = (0..mask_words(rows))
+                            .map(|_| match density {
+                                0 => 0,
+                                64 => u64::MAX,
+                                d => (0..d).fold(u64::MAX, |m, _| m & rng.u64()),
+                            })
+                            .collect();
+                        let mut out = vec![7, 8];
+                        select_with(tier, &mask, rows, &mut out).unwrap();
+                        assert_eq!(&out[..2], [7, 8]);
+                        assert_eq!(
+                            out[2..],
+                            reference(&mask, rows),
+                            "{tier} rows {rows} density {density}"
+                        );
+                    }
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     #[test]
@@ -225,50 +226,53 @@ mod tests {
         assert_eq!(out, [0, 1, 2]);
     }
 
-    fn check_filters<T: Element>(seed: u64) {
-        let mut rng = SplitMix64::new(seed);
-        // Past one batch too: 1024 rows per batch, plus a partial batch with a partial block.
-        let lengths = LENGTHS.iter().copied().chain([1024, 1025, 3000]);
-        for tier in Tier::available() {
-            for n in lengths.clone() {
-                let col: Vec<T> = column(&mut rng, n.max(1));
-                let sel: Vec<u32> = (0..n)
-                    .map(|_| (rng.next_u64() % col.len() as u64) as u32)
-                    .collect::<Vec<_>>();
-                let c = value::<T>(&mut rng);
-                let (lo, hi) = (value::<T>(&mut rng), value::<T>(&mut rng));
-                for order in [FloatOrder::Ieee, FloatOrder::Total] {
-                    for op in crate::simd::element::ALL_OPS {
+    fn check_filters<T: Element>() {
+        let name = format!("select: filters == the reference, {}", T::NAME);
+        check_kernel(&name, 8, |rng| {
+            // Past one batch too: 1024 rows per batch, plus a partial batch with a partial block.
+            let lengths = LENGTHS.iter().copied().chain([1024, 1025, 3000]);
+            for tier in Tier::available() {
+                for n in lengths.clone() {
+                    let col: Vec<T> = column(rng, n.max(1));
+                    let sel: Vec<u32> = (0..n)
+                        .map(|_| rng.index(col.len()) as u32)
+                        .collect::<Vec<_>>();
+                    let c = value::<T>(rng);
+                    let (lo, hi) = (value::<T>(rng), value::<T>(rng));
+                    for order in [FloatOrder::Ieee, FloatOrder::Total] {
+                        for op in crate::simd::element::ALL_OPS {
+                            let mut out = Vec::new();
+                            filter_const_with(tier, &col, &sel, op, c, order, &mut out).unwrap();
+                            let want: Vec<u32> = sel
+                                .iter()
+                                .copied()
+                                .filter(|&r| scalar_cmp(op, order, col[r as usize], c))
+                                .collect();
+                            assert_eq!(out, want, "{} {tier} {op:?} {order:?} n={n}", T::NAME);
+                        }
                         let mut out = Vec::new();
-                        filter_const_with(tier, &col, &sel, op, c, order, &mut out).unwrap();
+                        filter_between_with(tier, &col, &sel, lo, hi, order, &mut out).unwrap();
                         let want: Vec<u32> = sel
                             .iter()
                             .copied()
-                            .filter(|&r| scalar_cmp(op, order, col[r as usize], c))
+                            .filter(|&r| scalar_between(order, col[r as usize], lo, hi))
                             .collect();
-                        assert_eq!(out, want, "{} {tier} {op:?} {order:?} n={n}", T::NAME);
+                        assert_eq!(out, want, "{} {tier} between {order:?} n={n}", T::NAME);
                     }
-                    let mut out = Vec::new();
-                    filter_between_with(tier, &col, &sel, lo, hi, order, &mut out).unwrap();
-                    let want: Vec<u32> = sel
-                        .iter()
-                        .copied()
-                        .filter(|&r| scalar_between(order, col[r as usize], lo, hi))
-                        .collect();
-                    assert_eq!(out, want, "{} {tier} between {order:?} n={n}", T::NAME);
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     #[test]
     fn filters_chain_on_selection_vectors() {
-        check_filters::<i8>(21);
-        check_filters::<u16>(22);
-        check_filters::<i32>(23);
-        check_filters::<u64>(24);
-        check_filters::<f32>(25);
-        check_filters::<f64>(26);
+        check_filters::<i8>();
+        check_filters::<u16>();
+        check_filters::<i32>();
+        check_filters::<u64>();
+        check_filters::<f32>();
+        check_filters::<f64>();
         // Two filters chained: rows 0..1000 with 100 <= x and x % 2 == 0 via a second column.
         let x: Vec<i32> = (0..1000).collect();
         let parity: Vec<u8> = (0..1000).map(|i| (i % 2) as u8).collect();

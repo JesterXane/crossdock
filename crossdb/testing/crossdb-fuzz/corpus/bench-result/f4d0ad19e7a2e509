@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run 
+gat
+state none date=none unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raised noisy="machine 45% busy before the run" pljnt=no0
+e

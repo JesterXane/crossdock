@@ -1,0 +1,7 @@
+crossdb-bench-result 1
+run id=local-1796786220 ge=0.0032537960954446845 p_value=0.2731 threshold=0.05
+gate name=demo/a limit="demo/b c" ratio=0.75 threshold=0.8 p_value=0.000020567667626491158 result=fail=fail
+end 
+machi
+end 
+machine 

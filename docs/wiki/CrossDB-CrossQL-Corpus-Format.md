@@ -172,7 +172,7 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 
 ## Robustness (rule 19)
 
-The reader handles hostile input: it never panics, it uses memory bounded by its input (values nest at most 64 deep), and it rejects every input it doesn't round-trip. Its fuzz target, `crossql-corpus` in `crossdb-fuzz`, checks exactly that: no panic, and read, write, read gives the same corpus.
+The reader handles hostile input: it never panics, it uses memory bounded by its input (values nest at most 64 deep), and it rejects every input it doesn't round-trip. Its fuzz target, `crossql-corpus` in `crossdb-fuzz`, will check exactly that: no panic, and read, write, read gives the same corpus. Planned: JAM-1003 adds it; until then `crossdb/formats.txt` names it `pending:JAM-1003` (DB 6 decision AL), and `crossdb-policy formats --release` fails.
 
 ## Version history
 

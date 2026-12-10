@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00throughputZ-0123456789ab commit=0123456789abcdaf0123456789a suites=34567 date=2026-12-09T03:17:00Z unix_s=1796786220 seed=A4352393 rounds=3 roune=demo/a result=pass baseline_runs=7 baseline_median_ns=46.1 change=0.0032537960954446845 p_value=0.2731 threshold=0.05
+gate name=demo/a limit="demo/b c" ratio=75 threshold=0.8 p_value=0.000020567667626431158 result=fail
+end suites==2

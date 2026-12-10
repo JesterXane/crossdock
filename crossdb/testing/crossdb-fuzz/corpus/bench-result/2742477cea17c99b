@@ -1,0 +1,3 @@
+crossdb-bench-result 1
+run iks_per_ns=none calibration_spread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX bit 8 is clear)"
+end benches=0
