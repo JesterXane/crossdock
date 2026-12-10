@@ -259,7 +259,7 @@ The workflow also calls, in parallel, `.github/workflows/arch.yml` (the **ARCH**
 
 - **plan** builds the matrix: each runner asked for (`linux-x86_64` on `ubuntu-latest`, `linux-aarch64` on `ubuntu-24.04-arm`, `windows-x86_64` on `windows-latest`) × each shape. By default that is 3 × 6 = 18 jobs.
 - **measure**, one job per runner and shape, builds the harness (its MSBuild target builds `crossdb-ffi-spike` with the pinned Rust toolchain), prints `info`, runs the exactly-once `check`, then `run` for its one shape with every design interleaved. It uploads `summary.md`, `runs.csv` and `meta.txt` (the runner's CPU, counter rate, stamp cost and hardware limit) as the artifact `spike-<runner>-<shape>`. Rule 18 compares designs within a shape, so within one VM; shapes are never compared across jobs.
-- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`.
+- **merge** runs the harness's `merge` command over every job's files, recorded with TermRecord. It writes one report per runner to the run summary and uploads the reports and the recording as `spike-reports`. The upload runs even when `merge` fails (`if: always()`), so the recording, which shows the error, is kept (JAM-996 follow-up fix).
 - **demo** records the harness's short `demo` with TermRecord on `windows-latest` and uploads it as `spike-demo`.
 
 It is not a required check and stores nothing outside its artifacts.
