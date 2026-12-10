@@ -138,10 +138,12 @@ The registry's source is `crossdb/formats.txt`, one format version per line, and
 | `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
 | `bench-result/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#run-file-bench-result1) | `testing/crossdb-bench-format/golden/bench-result/v1/` | `bench-result` |
 | `bench-accepts/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1) | `testing/crossdb-bench-format/golden/bench-accepts/v1/` | `bench-accepts` |
+| `quarantine-log/1` | crossdb-diag-store | [CrossDB Quarantine Log Format](CrossDB-Quarantine-Log-Format) | `crates/crossdb-diag-store/golden/quarantine-log/v1/` | `pending:JAM-1008` |
+| `otlp-file/1` | crossdb-diag-store | [CrossDB OTLP File Format](CrossDB-OTLP-File-Format) | `crates/crossdb-diag-store/golden/otlp-file/v1/` | `pending:JAM-1008` |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** There are none yet: no engine file or page type exists until DB 13. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** No page type exists until DB 13. The first files with the file prefix are DB 11's: `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`). The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -149,7 +151,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24).
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined epoch 1 the same way. Their fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist.
 
 ## Primitive format IDs
 

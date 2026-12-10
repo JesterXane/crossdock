@@ -96,24 +96,37 @@ pub fn span_line(span: &SpanRecord) -> String {
     line
 }
 
-/// The key=value lines of a metrics snapshot, one per metric.
+/// The key=value lines of a metrics snapshot, one per series: `metric=<name>`, the series' attributes, then its
+/// value (`value=` for counters and gauges; `count= sum=` and `min= max=` for histograms).
 pub fn metric_lines(snapshot: &MetricsSnapshot) -> Vec<String> {
     snapshot
         .points
         .iter()
         .map(|p| {
-            let name = p.descriptor.name;
+            let mut l = format!("metric={}", p.descriptor.name);
+            kv_fields(&mut l, &p.attributes);
+            let min_max = |l: &mut String, min: Option<u64>, max: Option<u64>| {
+                if let (Some(min), Some(max)) = (min, max) {
+                    let _ = write!(l, " min={min} max={max}");
+                }
+            };
             match &p.value {
-                MetricValue::Counter(v) => format!("metric={name} value={v}"),
-                MetricValue::Gauge(v) => format!("metric={name} value={v}"),
+                MetricValue::Counter(v) => {
+                    let _ = write!(l, " value={v}");
+                }
+                MetricValue::Gauge(v) => {
+                    let _ = write!(l, " value={v}");
+                }
                 MetricValue::Histogram(h) => {
-                    let mut l = format!("metric={name} count={} sum={}", h.count, h.sum);
-                    if let (Some(min), Some(max)) = (h.min, h.max) {
-                        let _ = write!(l, " min={min} max={max}");
-                    }
-                    l
+                    let _ = write!(l, " count={} sum={}", h.count, h.sum);
+                    min_max(&mut l, h.min, h.max);
+                }
+                MetricValue::Explicit(h) => {
+                    let _ = write!(l, " count={} sum={}", h.count, h.sum);
+                    min_max(&mut l, h.min, h.max);
                 }
             }
+            l
         })
         .collect()
 }

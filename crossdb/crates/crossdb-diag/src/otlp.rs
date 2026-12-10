@@ -17,7 +17,7 @@
 
 use crate::codes::Code;
 use crate::error::{Error, Field, Value};
-use crate::metrics::{HistogramPoint, MetricValue, MetricsSnapshot};
+use crate::metrics::{ExplicitPoint, HistogramPoint, MetricValue, MetricsSnapshot};
 use crate::telemetry::{LogRecord, Severity, SpanKind, SpanRecord, Status};
 use crate::trace::{SpanId, TraceContext, TraceId};
 
@@ -309,7 +309,10 @@ pub fn encode_metrics(origin: &Origin, snapshot: &MetricsSnapshot) -> Vec<u8> {
                     m.string(2, p.descriptor.description);
                     m.string(3, p.descriptor.unit);
                     // NumberDataPoint { start_time_unix_nano = 2, time_unix_nano = 3, as_int = 6 (sfixed64) }
+                    let attrs = &p.attributes;
+                    // NumberDataPoint.attributes = 7
                     let number = |dp: &mut W, v: i64| {
+                        attributes(dp, 7, attrs);
                         dp.fixed64(2, start);
                         dp.fixed64(3, time);
                         dp.tag(6, 1);
@@ -328,6 +331,8 @@ pub fn encode_metrics(origin: &Origin, snapshot: &MetricsSnapshot) -> Vec<u8> {
                         MetricValue::Histogram(h) => m.message(10, |eh| {
                             // ExponentialHistogram { data_points = 1, aggregation_temporality = 2 }
                             eh.message(1, |dp| {
+                                // ExponentialHistogramDataPoint.attributes = 1
+                                attributes(dp, 1, attrs);
                                 dp.fixed64(2, start);
                                 dp.fixed64(3, time);
                                 dp.fixed64(4, h.count);
@@ -351,6 +356,34 @@ pub fn encode_metrics(origin: &Origin, snapshot: &MetricsSnapshot) -> Vec<u8> {
                                 }
                             });
                             eh.int(2, 2);
+                        }),
+                        MetricValue::Explicit(h) => m.message(9, |hist| {
+                            // Histogram { data_points = 1, aggregation_temporality = 2 }
+                            hist.message(1, |dp| {
+                                // HistogramDataPoint { attributes = 9, start_time_unix_nano = 2,
+                                // time_unix_nano = 3, count = 4, sum = 5, bucket_counts = 6 (packed fixed64),
+                                // explicit_bounds = 7 (packed double), min = 11, max = 12 }
+                                attributes(dp, 9, attrs);
+                                dp.fixed64(2, start);
+                                dp.fixed64(3, time);
+                                dp.fixed64(4, h.count);
+                                dp.double_always(5, h.sum as f64);
+                                let mut counts = Vec::with_capacity(h.counts.len() * 8);
+                                for c in &h.counts {
+                                    counts.extend_from_slice(&c.to_le_bytes());
+                                }
+                                dp.bytes(6, &counts);
+                                let mut bounds = Vec::with_capacity(h.bounds.len() * 8);
+                                for b in &h.bounds {
+                                    bounds.extend_from_slice(&(*b as f64).to_le_bytes());
+                                }
+                                dp.bytes(7, &bounds);
+                                if let (Some(min), Some(max)) = (h.min, h.max) {
+                                    dp.double_always(11, min as f64);
+                                    dp.double_always(12, max as f64);
+                                }
+                            });
+                            hist.int(2, 2);
                         }),
                     }
                 });
@@ -716,15 +749,70 @@ impl DecodedSpan {
     }
 }
 
-/// A decoded metric.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A decoded metric: one data point.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DecodedMetric {
     pub name: String,
     pub description: String,
     pub unit: String,
+    pub attributes: Vec<Attribute>,
     pub start_unix_nano: u64,
     pub time_unix_nano: u64,
     pub value: MetricValue,
+}
+
+/// The attributes of a data point, stored in field `field`.
+fn point_attributes(r: &R<'_>, b: &[u8], field: u32) -> Result<Vec<Attribute>, Error> {
+    let mut dp = r.sub(b)?;
+    let mut out = Vec::new();
+    while let Some((f, w)) = dp.next()? {
+        if let (true, Wire::Len(x)) = (f == field, w) {
+            let (key, value) = read_kv(&dp, x)?;
+            out.push(Attribute { key, value });
+        }
+    }
+    Ok(out)
+}
+
+fn packed_fixed64(b: &[u8]) -> Result<Vec<u64>, Error> {
+    let (chunks, rest) = b.as_chunks::<8>();
+    if !rest.is_empty() {
+        return Err(invalid("packed fixed64 field is not a multiple of 8 bytes"));
+    }
+    Ok(chunks.iter().map(|c| u64::from_le_bytes(*c)).collect())
+}
+
+fn read_explicit(r: &R<'_>, b: &[u8]) -> Result<(u64, u64, ExplicitPoint), Error> {
+    let mut dp = r.sub(b)?;
+    let (mut start, mut time) = (0, 0);
+    let mut h = ExplicitPoint {
+        count: 0,
+        sum: 0,
+        bounds: Vec::new(),
+        counts: Vec::new(),
+        min: None,
+        max: None,
+    };
+    while let Some((f, w)) = dp.next()? {
+        match (f, w) {
+            (2, Wire::I64(x)) => start = x,
+            (3, Wire::I64(x)) => time = x,
+            (4, Wire::I64(x)) => h.count = x,
+            (5, Wire::I64(x)) => h.sum = f64::from_bits(x) as u64,
+            (6, Wire::Len(x)) => h.counts.extend(packed_fixed64(x)?),
+            (6, Wire::I64(x)) => h.counts.push(x),
+            (7, Wire::Len(x)) => h.bounds.extend(
+                packed_fixed64(x)?
+                    .into_iter()
+                    .map(|v| f64::from_bits(v) as u64),
+            ),
+            (7, Wire::I64(x)) => h.bounds.push(f64::from_bits(x) as u64),
+            (11, Wire::I64(x)) => h.min = Some(f64::from_bits(x) as u64),
+            (12, Wire::I64(x)) => h.max = Some(f64::from_bits(x) as u64),
+            _ => {}
+        }
+    }
+    Ok((start, time, h))
 }
 
 fn read_number(r: &R<'_>, b: &[u8]) -> Result<(u64, u64, i64), Error> {
@@ -795,7 +883,8 @@ fn read_exp_histogram(r: &R<'_>, b: &[u8]) -> Result<(u64, u64, HistogramPoint),
     Ok((start, time, h))
 }
 
-/// Decodes an `ExportMetricsServiceRequest`: sums, gauges and exponential histograms.
+/// Decodes an `ExportMetricsServiceRequest`: sums, gauges, exponential and explicit-bucket histograms; one
+/// [`DecodedMetric`] per data point.
 pub fn decode_metrics(bytes: &[u8]) -> Result<(Origin, Vec<DecodedMetric>), Error> {
     let mut out = Vec::new();
     let origin = walk(bytes, |r, b| {
@@ -804,6 +893,7 @@ pub fn decode_metrics(bytes: &[u8]) -> Result<(Origin, Vec<DecodedMetric>), Erro
             name: String::new(),
             description: String::new(),
             unit: String::new(),
+            attributes: Vec::new(),
             start_unix_nano: 0,
             time_unix_nano: 0,
             value: MetricValue::Counter(0),
@@ -813,10 +903,16 @@ pub fn decode_metrics(bytes: &[u8]) -> Result<(Origin, Vec<DecodedMetric>), Erro
                 (1, Wire::Len(x)) => d.name = utf8(x)?,
                 (2, Wire::Len(x)) => d.description = utf8(x)?,
                 (3, Wire::Len(x)) => d.unit = utf8(x)?,
-                (5 | 7 | 10, Wire::Len(x)) => {
+                (5 | 7 | 9 | 10, Wire::Len(x)) => {
                     let mut body = m.sub(x)?;
                     while let Some((g, w)) = body.next()? {
                         if let (1, Wire::Len(dp)) = (g, w) {
+                            let attr_field = match f {
+                                5 | 7 => 7,
+                                9 => 9,
+                                _ => 1,
+                            };
+                            d.attributes = point_attributes(&body, dp, attr_field)?;
                             match f {
                                 5 | 7 => {
                                     let (s, t, v) = read_number(&body, dp)?;
@@ -826,6 +922,11 @@ pub fn decode_metrics(bytes: &[u8]) -> Result<(Origin, Vec<DecodedMetric>), Erro
                                     } else {
                                         MetricValue::Gauge(v)
                                     };
+                                }
+                                9 => {
+                                    let (s, t, h) = read_explicit(&body, dp)?;
+                                    (d.start_unix_nano, d.time_unix_nano) = (s, t);
+                                    d.value = MetricValue::Explicit(h);
                                 }
                                 _ => {
                                     let (s, t, h) = read_exp_histogram(&body, dp)?;
@@ -1033,9 +1134,31 @@ mod tests {
         for v in [0, 1, 5, 100, 100, 9000] {
             h.record(0, v);
         }
+        r.add_source(|out| {
+            out.push(crate::metrics::MetricPoint {
+                descriptor: crate::metrics::Descriptor {
+                    name: "runtime.core.poll_time",
+                    unit: "ns",
+                    description: "Poll time.",
+                },
+                attributes: vec![Field::new("core", 1i64)],
+                value: MetricValue::Explicit(ExplicitPoint {
+                    count: 3,
+                    sum: 12,
+                    bounds: vec![1, 3, 7],
+                    counts: vec![0, 1, 2, 0],
+                    min: Some(2),
+                    max: Some(5),
+                }),
+            })
+        });
         let snap = r.snapshot(20);
         let (_, back) = decode_metrics(&encode_metrics(&Origin::crossdb("x"), &snap)).unwrap();
-        assert_eq!(back.len(), 3);
+        assert_eq!(back.len(), 4);
+        assert_eq!(
+            attribute_pairs(&back[3].attributes),
+            vec![("core".to_string(), Value::I64(1))]
+        );
         for (d, p) in back.iter().zip(&snap.points) {
             assert_eq!(d.name, p.descriptor.name);
             assert_eq!(d.unit, p.descriptor.unit);

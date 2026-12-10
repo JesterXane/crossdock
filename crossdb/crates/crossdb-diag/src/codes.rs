@@ -26,6 +26,8 @@ pub enum Code {
     OutOfMemory,
     /// The data directory is locked by another CrossDB process. (55006.)
     DirectoryInUse,
+    /// The unit named for release from quarantine is not quarantined. (55000.)
+    UnitNotQuarantined,
     /// The operation was canceled before it finished. (57014.)
     OperationCanceled,
     /// The engine is shutting down and refused the operation. (57P01.)
@@ -87,6 +89,7 @@ impl Code {
         Code::DiskFull,
         Code::OutOfMemory,
         Code::DirectoryInUse,
+        Code::UnitNotQuarantined,
         Code::OperationCanceled,
         Code::Shutdown,
         Code::IoError,
@@ -125,6 +128,7 @@ impl Code {
             Code::DiskFull => "DiskFull",
             Code::OutOfMemory => "OutOfMemory",
             Code::DirectoryInUse => "DirectoryInUse",
+            Code::UnitNotQuarantined => "UnitNotQuarantined",
             Code::OperationCanceled => "OperationCanceled",
             Code::Shutdown => "Shutdown",
             Code::IoError => "IoError",
@@ -164,6 +168,7 @@ impl Code {
             Code::DiskFull => "53100",
             Code::OutOfMemory => "53200",
             Code::DirectoryInUse => "55006",
+            Code::UnitNotQuarantined => "55000",
             Code::OperationCanceled => "57014",
             Code::Shutdown => "57P01",
             Code::IoError => "58030",
@@ -203,6 +208,7 @@ impl Code {
             Code::DiskFull => false,
             Code::OutOfMemory => false,
             Code::DirectoryInUse => false,
+            Code::UnitNotQuarantined => false,
             Code::OperationCanceled => false,
             Code::Shutdown => false,
             Code::IoError => false,
@@ -242,6 +248,7 @@ impl Code {
             Code::DiskFull => "A write failed because the volume has no free space.",
             Code::OutOfMemory => "Memory could not be allocated for the request.",
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
+            Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
             Code::OperationCanceled => "The operation was canceled before it finished.",
             Code::Shutdown => "The engine is shutting down and refused the operation.",
             Code::IoError => "The operating system reported an I/O error.",

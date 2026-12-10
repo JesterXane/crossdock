@@ -38,6 +38,7 @@ OutOfMemory 53200 no JAM-738 Memory could not be allocated for the request.
 
 class 55 CrossDbObjectStateException Object not in prerequisite state
 DirectoryInUse 55006 no JAM-738 The data directory is locked by another CrossDB process.
+UnitNotQuarantined 55000 no JAM-738 The unit named for release from quarantine is not quarantined.
 
 class 57 CrossDbInterventionException Operator intervention
 OperationCanceled 57014 no JAM-738 The operation was canceled before it finished.

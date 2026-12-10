@@ -28,6 +28,8 @@ public static class CrossDbCodes
     public const string OutOfMemory = "OutOfMemory";
     /// <summary>The data directory is locked by another CrossDB process. (55006.)</summary>
     public const string DirectoryInUse = "DirectoryInUse";
+    /// <summary>The unit named for release from quarantine is not quarantined. (55000.)</summary>
+    public const string UnitNotQuarantined = "UnitNotQuarantined";
     /// <summary>The operation was canceled before it finished. (57014.)</summary>
     public const string OperationCanceled = "OperationCanceled";
     /// <summary>The engine is shutting down and refused the operation. (57P01.)</summary>
@@ -88,6 +90,7 @@ public static class CrossDbCodes
         [DiskFull] = new("DiskFull", "53100", false, "A write failed because the volume has no free space."),
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
+        [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
         [OperationCanceled] = new("OperationCanceled", "57014", false, "The operation was canceled before it finished."),
         [Shutdown] = new("Shutdown", "57P01", false, "The engine is shutting down and refused the operation."),
         [IoError] = new("IoError", "58030", false, "The operating system reported an I/O error."),

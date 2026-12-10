@@ -11,6 +11,8 @@
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::error::Field;
+
 /// Pads a value to its own 128-byte block, so two shards never share a cache line (128 covers the adjacent-line
 /// prefetcher pairs on x86_64 and the 128-byte lines of some aarch64 cores).
 #[repr(align(128))]
@@ -215,18 +217,35 @@ pub enum MetricValue {
     /// A cumulative, monotonic sum.
     Counter(u64),
     Gauge(i64),
+    /// An exponential histogram (this crate's [`Histogram`]).
     Histogram(HistogramPoint),
+    /// An explicit-bucket histogram (OTLP `Histogram`), for histograms kept elsewhere with fixed bounds, such as
+    /// crossdb-rt's log2 buckets.
+    Explicit(ExplicitPoint),
 }
 
-/// One metric in a snapshot.
+/// An explicit-bucket histogram's state: bucket `i` counts the values `v` with `bounds[i-1] < v <= bounds[i]`
+/// (the first bucket has no lower bound, the last no upper bound), so `counts` has one more entry than `bounds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExplicitPoint {
+    pub count: u64,
+    pub sum: u64,
+    pub bounds: Vec<u64>,
+    pub counts: Vec<u64>,
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+}
+
+/// One metric in a snapshot: one series, named by its descriptor and attributes (for example `core=3`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct MetricPoint {
     pub descriptor: Descriptor,
+    pub attributes: Vec<Field>,
     pub value: MetricValue,
 }
 
 /// Every metric at one moment. Counters and histograms are cumulative since `start_unix_nano`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MetricsSnapshot {
     pub start_unix_nano: u64,
     pub time_unix_nano: u64,
@@ -239,7 +258,11 @@ pub struct MetricsRegistry {
     shards: usize,
     start_unix_nano: u64,
     metrics: Mutex<Vec<(Descriptor, Instrument)>>,
+    sources: Mutex<Vec<Source>>,
 }
+
+/// A function that adds metrics kept outside the registry to each snapshot.
+pub type Source = Box<dyn Fn(&mut Vec<MetricPoint>) + Send + Sync>;
 
 impl MetricsRegistry {
     /// A registry whose instruments have `shards` shards (normally the number of cores the runtime uses).
@@ -248,6 +271,7 @@ impl MetricsRegistry {
             shards: shards.max(1),
             start_unix_nano,
             metrics: Mutex::new(Vec::new()),
+            sources: Mutex::new(Vec::new()),
         }
     }
 
@@ -328,23 +352,44 @@ impl MetricsRegistry {
         }
     }
 
-    /// Every metric now, in registration order.
+    /// Adds a source: metrics kept elsewhere (crossdb-rt's per-core metrics) that each snapshot reads, after the
+    /// registry's own. The source reads its state when the snapshot is taken, so the code that keeps the metrics
+    /// does nothing extra while it records them.
+    pub fn add_source(&self, source: impl Fn(&mut Vec<MetricPoint>) + Send + Sync + 'static) {
+        self.sources
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Box::new(source));
+    }
+
+    /// Every metric now: the registry's in registration order, then each source's.
     pub fn snapshot(&self, time_unix_nano: u64) -> MetricsSnapshot {
         let m = self.metrics.lock().unwrap_or_else(|p| p.into_inner());
+        let mut points: Vec<MetricPoint> = m
+            .iter()
+            .map(|(d, i)| MetricPoint {
+                descriptor: d.clone(),
+                attributes: Vec::new(),
+                value: match i {
+                    Instrument::Counter(c) => MetricValue::Counter(c.value()),
+                    Instrument::Gauge(g) => MetricValue::Gauge(g.value()),
+                    Instrument::Histogram(h) => MetricValue::Histogram(h.snapshot()),
+                },
+            })
+            .collect();
+        drop(m);
+        for source in self
+            .sources
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            source(&mut points);
+        }
         MetricsSnapshot {
             start_unix_nano: self.start_unix_nano,
             time_unix_nano,
-            points: m
-                .iter()
-                .map(|(d, i)| MetricPoint {
-                    descriptor: d.clone(),
-                    value: match i {
-                        Instrument::Counter(c) => MetricValue::Counter(c.value()),
-                        Instrument::Gauge(g) => MetricValue::Gauge(g.value()),
-                        Instrument::Histogram(h) => MetricValue::Histogram(h.snapshot()),
-                    },
-                })
-                .collect(),
+            points,
         }
     }
 }
@@ -430,6 +475,29 @@ mod tests {
             (p.count, p.offset, p.positive.len(), p.min),
             (0, 0, 0, None)
         );
+    }
+
+    #[test]
+    fn sources_add_their_points_after_the_registrys() {
+        let r = MetricsRegistry::new(1, 0);
+        r.counter("own", "1", "Own.").add(0, 1);
+        r.add_source(|out| {
+            for core in 0..2i64 {
+                out.push(MetricPoint {
+                    descriptor: Descriptor {
+                        name: "runtime.core.polls",
+                        unit: "{poll}",
+                        description: "Polls.",
+                    },
+                    attributes: vec![Field::new("core", core)],
+                    value: MetricValue::Counter(10 + core as u64),
+                });
+            }
+        });
+        let s = r.snapshot(1);
+        assert_eq!(s.points.len(), 3);
+        assert_eq!(s.points[2].attributes, vec![Field::new("core", 1i64)]);
+        assert_eq!(s.points[2].value, MetricValue::Counter(11));
     }
 
     #[test]

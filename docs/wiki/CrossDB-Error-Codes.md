@@ -52,6 +52,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `DirectoryInUse` | `55006` | no | JAM-738 | The data directory is locked by another CrossDB process. |
+| `UnitNotQuarantined` | `55000` | no | JAM-738 | The unit named for release from quarantine is not quarantined. |
 
 ## Class 57: Operator intervention
 

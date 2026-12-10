@@ -14,7 +14,7 @@ use std::process::Command;
 
 use crossdb_diag::Code;
 use crossdb_diag::error::Field;
-use crossdb_diag::metrics::MetricsRegistry;
+use crossdb_diag::metrics::{Descriptor, ExplicitPoint, MetricPoint, MetricValue, MetricsRegistry};
 use crossdb_diag::otlp::{Origin, encode_logs, encode_metrics, encode_spans};
 use crossdb_diag::telemetry::{LogRecord, Severity, SpanEvent, SpanKind, SpanRecord, Status};
 use crossdb_diag::trace::{SpanId, TraceContext};
@@ -195,6 +195,24 @@ fn metrics_decode_as_export_metrics_service_request() {
     for v in [0, 1, 5, 100, 9000] {
         h.record(0, v);
     }
+    r.add_source(|out| {
+        out.push(MetricPoint {
+            descriptor: Descriptor {
+                name: "runtime.core.poll_time",
+                unit: "ns",
+                description: "Poll time.",
+            },
+            attributes: vec![Field::new("core", 3i64)],
+            value: MetricValue::Explicit(ExplicitPoint {
+                count: 3,
+                sum: 12,
+                bounds: vec![1, 3, 7],
+                counts: vec![0, 1, 2, 0],
+                min: Some(2),
+                max: Some(5),
+            }),
+        })
+    });
     let bytes = encode_metrics(&Origin::crossdb("x"), &r.snapshot(20));
     let Some(text) = decode(
         &bytes,
@@ -229,6 +247,13 @@ fn metrics_decode_as_export_metrics_service_request() {
             "max: 9000",
             "start_time_unix_nano: 10",
             "time_unix_nano: 20",
+            "histogram {",
+            "key: \"core\"",
+            "int_value: 3",
+            "explicit_bounds: 1",
+            "explicit_bounds: 7",
+            "bucket_counts: 2",
+            "count: 3",
         ],
     );
 }
