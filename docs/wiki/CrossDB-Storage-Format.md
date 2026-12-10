@@ -795,11 +795,11 @@ A transaction's first record begins it; there is no begin record (decision 14).
 | 12..16 | slot | `u32` |
 | 16..20 | old length | `u32` |
 | 20..24 | new length | `u32` |
-| 24..28 | reserved | zero |
-| 28.. | old bytes | `old length` bytes, zero-padded to a multiple of 8 |
+| 24..32 | reserved | zero |
+| 32.. | old bytes | `old length` bytes, zero-padded to a multiple of 8 |
 | .. | new bytes | `new length` bytes, zero-padded to a multiple of 8 |
 
-The record's length must equal its header, body and padding exactly.
+The fixed part is 32 bytes, so every tuple starts 8-byte aligned and a record's length is a multiple of 8 (decision 30: the draft's 28-byte fixed part could not give one). The record's length must equal its header, body and padding exactly.
 
 **`ROW` operations.** A tuple's bytes are the whole [tuple](#row-pages-page-row1), its 8-byte header included, so the MVCC flag is logged with it.
 
@@ -841,7 +841,9 @@ The scan start is moved forward when a batch is first flushed in a new segment, 
 
 A **retention hold** keeps the log from a given LSN onward for a named holder: a CDC consumer, a backup, a replica (decision 10). Setting and releasing a hold rewrite the control file before they return. Moving a hold forward is kept in memory and written with the next control-file change: a hold on disk that is older than in memory only keeps more log.
 
-A segment may be recycled once its whole range is before the scan start and before every hold (and, from DB 17, before the checkpoint's redo start). The **archive hook** is told when a segment is complete (the flushed LSN has passed its end), with its file name; a holder that copies segments (backups, DB 112) keeps a hold until its copy is done.
+A segment may be recycled once its whole range is before the scan start and before every hold (and, from DB 17, before the checkpoint's redo start). At most 2 segments are kept ahead of the one being written (the next one and one spare); a segment no longer needed beyond that is deleted, and the `wal/` folder flushed (decision 31).
+
+A hold **keeps** the whole segments from its own LSN up to the oldest of the scan start and every other hold. When that count first exceeds the WAL option `hold_blocking_segments` (default 16, decision 27), the `wal.hold_blocking` event is emitted (WARN); it is emitted again only after the count has fallen back under the limit (decision 32). The **archive hook** is told when a segment is complete (the flushed LSN has passed its end), with its file name; a holder that copies segments (backups, DB 112) keeps a hold until its copy is done.
 
 ### Opening and reading the log
 
