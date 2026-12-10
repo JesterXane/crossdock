@@ -1,6 +1,8 @@
 //! CrossDB diagnostics (DB 11, JAM-738): one error model and native telemetry for the whole engine.
 //!
 //! - [`codes`]: every error code (a PascalCase name and a SQLSTATE), generated from `crossdb/errors.txt`.
+//! - [`error`]: the engine-boundary [`Error`], and [`Diagnostic`], which every crate's error enum implements.
+//! - [`trace`]: W3C Trace Context, passed explicitly through every entry point.
 //!
 //! This crate depends on nothing in the workspace, so every engine crate, `crossdb-sys` included, can use it.
 #![forbid(unsafe_code)]
@@ -9,4 +11,9 @@
 #[rustfmt::skip]
 pub mod codes;
 
+pub mod error;
+pub mod trace;
+
 pub use codes::Code;
+pub use error::{Diagnostic, Error, Field, Value};
+pub use trace::{SpanId, TraceContext, TraceId};
