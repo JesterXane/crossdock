@@ -268,7 +268,7 @@ cargo run -p arch-fitness -- pages --root .. --check
 
 ## ORM
 
-The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds the gate-proof crate `orm-gates` and its demo (ORM 1), and `orm-schema`, the parser and canonical printer of the schema language ([ORM Schema Format](ORM-Schema-Format)), with its demo (ORM 2). From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
+The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds the gate-proof crate `orm-gates` and its demo (ORM 1), `orm-schema`, the parser and canonical printer of the schema language ([ORM Schema Format](ORM-Schema-Format)), with its demo (ORM 2); and `orm-compile`, the schema compiler (rule 5 and rule 6 checks, the intermediate model and the CrossQL DDL), with its demo (ORM 3). From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
@@ -283,6 +283,9 @@ cargo test --workspace --locked
 - **The schema language:** `cargo test -p orm-schema` reads every golden file in `crates/orm-schema/golden/orm-schema/v1/` and compares it with its expected tree and canonical print, or its expected error; checks that every valid file round-trips through the printer; and tests the size, length, depth and number limits. After adding a golden input, `ORM_GOLDEN_WRITE=1 cargo test -p orm-schema` writes its missing expected files (it never overwrites one); review them, then `cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root . --write-digests` adds their `DIGESTS` lines.
 - **The schema demo:** `cargo run -q --release -p orm-schema-demo -- [all|parse|errors|round-trip]` reads the wiki's example file and lists what it declares, refuses five broken files at their line and column, and prints a carelessly written file in the canonical layout and checks `parse(print(x)) == x`. It exits 0 when every step behaves as shown.
 - **Checking a schema file:** `cargo run -q --release -p orm-schema-demo -- check <file.cxs>` prints a summary and exits 0, or prints the error as `file:line:column: code: message` with the line and a caret under the column, and exits 1 (2 if the file can't be opened).
+- **The schema compiler:** `cargo test -p orm-compile` compiles every golden file in `crates/orm-compile/golden/orm-compile/v1/` (the format `orm-compile 1`) and compares it with its expected model and DDL, or its expected error; every compiler error code must have a failing file. `tests/reserved.rs` checks the copy of CrossQL's reserved words against [CrossQL Reference](CrossDB-CrossQL-Reference). `ORM_GOLDEN_WRITE=1 cargo test -p orm-compile` writes missing expected files, as for `orm-schema`.
+- **The compiler demo:** `cargo run -q --release -p orm-compile-demo -- [all|modules|errors|ddl]` compiles PIM's and Messaging's schema files, refuses one schema per check with its located error and rule, and prints the wiki example's DDL. It exits 0 when every step behaves as shown.
+- **Compiling a schema file:** `cargo run -q --release -p orm-compile-demo -- check <file.cxs> [--ddl]` prints a summary (and the DDL) and exits 0, or prints `file:line:column: error[code] (rule N): message` with a caret and exits 1 (2 if the file can't be read).
 
 ## Continuous integration
 
