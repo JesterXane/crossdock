@@ -844,6 +844,56 @@ fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(1)
 }
 
+/// The `wal-segment/1` example's two segments decode to it (wiki: CrossDB-Storage-Format, "Write-ahead log (DB 16)").
+fn check_wal_segment(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_wal::golden::{build_segments, segments_example, summarize_segments};
+    let expected = segments_example();
+    let mut files = Vec::new();
+    for (name, _) in build_segments(&expected) {
+        let bytes = read(dir, &name)?;
+        files.push((name, bytes));
+    }
+    let found = summarize_segments(&files).map_err(|e| {
+        fail(
+            dir,
+            &e.file,
+            e.offset,
+            e.error.field,
+            e.error.problem.to_string(),
+        )
+    })?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            &files[0].0,
+            0,
+            "log",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(files.len())
+}
+
+/// Every `wal-control/1` example decodes to its fields (wiki: CrossDB-Storage-Format, "The control file").
+fn check_wal_control(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_wal::golden::control_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let found = crossdb_wal::golden::summarize_control(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "control file",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// row-record/1 (DB 23): every vector in `rows.txt` encodes to its bytes and its bytes decode to its values.
 fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let text = String::from_utf8(read(dir, "rows.txt")?)
@@ -1042,6 +1092,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "doublewrite",
         version: 1,
         check: check_doublewrite,
+    },
+    Golden {
+        id: "wal-segment",
+        version: 1,
+        check: check_wal_segment,
+    },
+    Golden {
+        id: "wal-control",
+        version: 1,
+        check: check_wal_control,
     },
 ];
 
