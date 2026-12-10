@@ -12,6 +12,9 @@ crossdb/testing/crossdb-crossql-corpus/golden/** diff
 # of one file on purpose.
 arch/**/golden/** binary
 
+# ORM golden files (rule 14; ORM 2, JAM-959), the same: exact bytes. The schema set has a CRLF file on purpose.
+orm/**/golden/** binary
+
 # CrossDB vector and reference files are compared line by line by Rust and .NET tests: keep LF on every platform.
 crossdb/vectors/** text eol=lf
 crossdb/**/testdata/** text eol=lf

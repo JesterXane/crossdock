@@ -1,0 +1,11 @@
+[package]
+name = "orm-schema"
+description = "The parser and canonical printer of Crossdock's ORM schema language, format 1 (ORM 2, JAM-959)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "syntax"

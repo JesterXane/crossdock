@@ -54,7 +54,7 @@ publication item_changes tables (item, brand)
 - **Comments.** `//` to the end of the line. A comment is ignored except by the printer, which keeps it on its own line before the declaration or member that follows it.
 - **Doc text.** `///` to the end of the line. One or more `///` lines directly before a `schema`, `table`, column, `query` or policy declaration are its documentation; the parser keeps their text (after `///` and one optional space) joined by LF. Doc text anywhere else is an error.
 - **Identifiers.** `[a-z][a-z0-9_]*`, at most 63 bytes, case-sensitive. A keyword (below) is never an identifier. There is no quoting.
-- **Reserved words.** `format schema table query key unique fd path reason collate default true false`. These are never identifiers, because a table member or column option may start with them. Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
+- **Reserved words.** `format schema table query key unique fd path reason collate default true false max fixed precision with`. These are never identifiers, because a table member, a column option or a type's next word may start with them (white space is not significant, so a column named `max` after a column would read as an option). Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
 - **Integers.** `0` or `[1-9][0-9]*`, at most 19 digits (fits a signed 64-bit integer), with an optional leading `-` where a default value allows it.
 - **Decimals.** An integer, `.`, then one or more digits. At most 38 digits in all.
 - **Strings.** `"` … `"` on one line. The escapes are `\"` and `\\`; any other `\` is an error. A string is at most 4,096 bytes.
@@ -80,8 +80,8 @@ table   = "table" ident "{" { member } "}"
 member  = { doc } ( column | table_key | table_unique | table_fk | fd | path )
 column  = ident type [ "?" ] { column_option }
 column_option = "key" | "unique" | "->" ident "." ident
-              | "collate" string | "default" literal | "reason" string
-              | "max" integer | "fixed" integer | "precision" integer
+              | "collate" string | "max" integer | "fixed" integer | "precision" integer
+              | "default" literal | "reason" string
 table_key    = "key" "(" ident { "," ident } ")"
 table_unique = "unique" "(" ident { "," ident } ")"
 table_fk     = "(" ident { "," ident } ")" "->" ident "(" ident { "," ident } ")"
@@ -98,6 +98,8 @@ literal      = string | integer | decimal | "true" | "false"
 - **Functional dependencies.** `fd a, b -> c, d` declares that `a, b` determine `c, d` (rule 5). The parser checks only that each name is a column of the table.
 - **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed.
 - **Options appear at most once** per column, in any order; the printer writes them in the order of the grammar.
+- **Where a column ends.** A column's options end at the first token that cannot continue them. `key` or `unique` followed by a parenthesized list starts a `key (…)` or `unique (…)` member, not an option of the column before it, unless the list's `)` is followed by `->`: then the word is the column's option and the list starts a foreign key member. So `id uuid key` followed by `(id) -> t (a)` is a keyed column and a foreign key.
+- **Foreign key widths.** `(a, b) -> t (x, y)` needs as many target columns as columns; a mismatch is `syntax`.
 
 ## Types
 
@@ -166,11 +168,13 @@ publication  = "publication" ident "tables" "(" ident { "," ident } ")"
 
 - `row_security`'s `using` text is a predicate in rule 6's restricted predicate language; `downsample`, `duality` and `projection` texts are CrossQL (restricted declarative CrossQL for projections). Like declared queries, the parser keeps them verbatim.
 - A policy starts with its kind word (`partition`, `retain`, …); there is no `policy` keyword.
-- Tables named by a policy must be declared in the same file (`unknown-table`).
+- Tables named by a policy must be declared in the same file (`unknown-table`), and columns named by one must be columns of its table (`unknown-column`).
+- A duration's count and a hash partition's count are at least 1 (`syntax`).
+- A `row_security` verb listed twice is `duplicate-option`.
 
 ## Errors
 
-Every error has a code, the file, a 1-based line and column (counted in bytes from the start of the line), and a message. The parser stops at the first error.
+Every error has a code, the file, a 1-based line and column (counted in bytes from the start of the line), and a message. The parser stops at the first error. Comments may appear wherever white space may; the parser attaches each to the next declaration, table member or graph part, or to the end of its block.
 
 | Code | When |
 | -- | -- |
@@ -178,16 +182,16 @@ Every error has a code, the file, a 1-based line and column (counted in bytes fr
 | `too-large` | The file is over 1 MiB, or a string, query text or identifier is over its limit |
 | `line-ending` | A lone CR |
 | `token` | A character that starts no token, an unclosed string or query text, a bad escape, an integer out of range |
-| `syntax` | A token where the grammar does not allow it |
+| `syntax` | A token where the grammar does not allow it, a count below its minimum, or a foreign key whose column counts differ |
 | `unsupported-format` | `format` is not `1` |
-| `depth` | Nesting deeper than 32 |
+| `depth` | Nesting deeper than 32 (format 1's grammar nests at most two levels, so this guards later versions) |
 | `duplicate-name` | Two declarations, or two columns of one table, with the same name |
 | `unknown-type` | A type name DB 23 does not define, or wrong parameters |
 | `key` | A table with no primary key, or with two |
 | `missing-reason` | A nullable, `json` or `document` column without `reason` |
 | `unexpected-reason` | `reason` on a column that needs none |
 | `bad-option` | `max`, `fixed`, `precision` or `collate` on a type that doesn't take it, out of range, or `max` with `fixed` |
-| `duplicate-option` | A column option given twice |
+| `duplicate-option` | A column option, or a `row_security` verb, given twice |
 | `unknown-column` | A key, unique, foreign key, fd, path or policy naming a column the table does not have |
 | `unknown-table` | A foreign key or policy naming a table not declared in the file |
 | `misplaced-doc` | `///` before something that takes no documentation |
@@ -199,7 +203,7 @@ The printer writes a parsed file in one layout, so `parse(print(x)) == x` for ev
 - `format 1`, a blank line, the schema's doc text and `schema`, a blank line, then each declaration in file order, separated by one blank line.
 - Two spaces of indentation inside braces; one member per line; column names, types and options aligned in columns per table.
 - Comments and doc text kept, each on its own line before what follows it.
-- LF line endings and a final LF.
+- LF line endings and a final LF. Query text is written byte for byte, so line endings inside it are kept.
 
 ## Golden files
 

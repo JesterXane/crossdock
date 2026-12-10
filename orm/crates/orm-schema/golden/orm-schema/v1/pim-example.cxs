@@ -1,0 +1,32 @@
+format 1
+
+/// Product information: items and their brands.
+schema pim
+
+/// A brand that items are sold under.
+table brand {
+  id    uuid  key
+  name  text  collate "und" unique
+}
+
+/// A sellable item.
+table item {
+  id               uuid  key
+  sku              text  unique
+  name             text
+  brand_id         uuid  -> brand.id
+  discontinued_on  date?
+    reason "only discontinued items have a date"
+
+  fd sku -> name, brand_id
+  path by_brand (brand_id)
+}
+
+/// Items of one brand, in SKU order.
+query items_by_brand(brand uuid) = `
+  FROM item
+  |> WHERE brand_id = @brand
+  |> ORDER BY sku
+`
+
+publication item_changes tables (item, brand)

@@ -1,0 +1,6 @@
+format 1
+schema s
+table t {
+  id uuid key
+}
+retain r on t by id for 0 years

@@ -1,0 +1,44 @@
+format 1
+schema ops
+table reading {
+  sensor_id uuid
+  at timestamp with time zone
+  value float64
+  tenant text
+  key (sensor_id, at)
+}
+table reading_hourly {
+  sensor_id uuid
+  hour timestamp with time zone
+  mean float64
+  key (sensor_id, hour)
+  (sensor_id) -> reading (sensor_id)
+}
+table person {
+  id uuid key
+  email text unique
+  manager_id uuid? -> person.id reason "the top of the tree has no manager"
+}
+table reports_to {
+  from uuid
+  to uuid
+  key (from, to)
+  unique (to, from)
+}
+/// Monthly partitions by time.
+partition reading_by_month on reading by range (at) every 1 months
+partition reading_by_sensor on reading by hash (sensor_id, at) into 16
+partition reading_by_tenant on reading by list (tenant)
+retain reading_retention on reading by at for 7 years
+downsample reading_hours on reading by at every 1 hours into reading_hourly = `FROM reading |> AGGREGATE AVG(value) AS mean GROUP BY sensor_id, hour`
+row_security tenant_rows on reading for read, update using `tenant = @current_tenant`
+mask hide_email on person.email with keep_domain
+mask hide_email_partly on person.email with keep_prefix(3, "*", true, -1.5)
+duality person_doc = `FROM person |> SELECT id, email`
+graph org {
+  node person label employee
+  // who reports to whom
+  edge reports_to from person to person label manages
+}
+projection reading_count = `FROM reading |> AGGREGATE COUNT(*) AS n GROUP BY sensor_id`
+publication reading_changes tables (reading, reading_hourly)
