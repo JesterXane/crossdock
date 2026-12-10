@@ -7,10 +7,10 @@ using static Crossdock.Tests.Types.BinaryFloatFormatTests;
 namespace Crossdock.Tests.Types;
 
 /// <summary>
-/// The elementary functions of the soft-float core: at binary64 and binary32 against .NET's <see cref="Math"/> and
-/// <see cref="MathF"/> (whose results are not guaranteed correctly rounded, so within one unit in the last place, with
-/// the exact-match rate measured), special values bit for bit, exact cases, and binary64/binary128 results against the
-/// binary256 result rounded to the narrower format.
+/// The elementary functions of the soft-float core: at binary64 against .NET's <see cref="Math"/>, where every
+/// difference must be settled by the binary256 result rounded (the runtime is not always correctly rounded, and differs
+/// between Windows and Linux); at binary32 against <see cref="MathF"/>; special values bit for bit; exact cases;
+/// values computed independently; and binary64/binary128 results against the binary256 result rounded.
 /// </summary>
 public class BinaryFloatMathTests(ITestOutputHelper output)
 {
@@ -68,11 +68,18 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
         }
     }
 
-    /// <summary>Checks ours within one ulp of the reference on every input; returns the share of bit-exact results.</summary>
-    private double CompareWithin1Ulp(string name, IEnumerable<double> inputs, Func<double, double> reference, Func<BinaryFloatFormat, BigInteger, BigInteger> ours, int maxUlps = 1) =>
-        Compare(name, inputs.Select(x => (x, 0.0)), (x, _) => reference(x), (f, a, _) => ours(f, a), maxUlps);
+    /// <summary>
+    /// Checks ours on every input. .NET's <see cref="Math"/> functions call the platform's C runtime, whose results "may
+    /// differ between different operating systems or architectures" (https://learn.microsoft.com/en-us/dotnet/api/system.math.sin)
+    /// and are not always correctly rounded, so the runtime is only the first check: wherever ours differs from it, ours
+    /// must equal the binary256 result rounded to binary64 (237 bits of precision, the reference
+    /// <see cref="Narrow_formats_equal_the_binary256_result_rounded"/> also uses). The share of results identical to the
+    /// runtime is written to the test output, not asserted: it differs between Windows and Linux.
+    /// </summary>
+    private void CompareWithRuntime(string name, IEnumerable<double> inputs, Func<double, double> reference, Func<BinaryFloatFormat, BigInteger, BigInteger> ours) =>
+        Compare(name, inputs.Select(x => (x, 0.0)), (x, _) => reference(x), (f, a, _) => ours(f, a));
 
-    private double Compare(string name, IEnumerable<(double, double)> inputs, Func<double, double, double> reference, Func<BinaryFloatFormat, BigInteger, BigInteger, BigInteger> ours, int maxUlps = 1)
+    private void Compare(string name, IEnumerable<(double, double)> inputs, Func<double, double, double> reference, Func<BinaryFloatFormat, BigInteger, BigInteger, BigInteger> ours)
     {
         int total = 0;
         int exact = 0;
@@ -88,40 +95,66 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
                 continue;
             }
 
-            double ulps = Ulps(expected, got);
-            Assert.True(ulps <= maxUlps, $"{name}({x:R}, {y:R}): expected {expected:R}, got {got:R} ({ulps} ulps)");
-            if (ulps == 0)
+            if (BitConverter.DoubleToInt64Bits(expected) == BitConverter.DoubleToInt64Bits(got))
             {
                 exact++;
+                continue;
             }
+
+            double wide = WideReference(ours, x, y);
+            Assert.True(
+                BitConverter.DoubleToInt64Bits(wide) == BitConverter.DoubleToInt64Bits(got),
+                $"{name}({x:R}, {y:R}): runtime {expected:R}, binary256 rounded {wide:R}, ours {got:R}");
         }
 
         double rate = (double)exact / total;
-        output.WriteLine(FormattableString.Invariant($"{name}: {exact}/{total} bit-exact with the runtime ({rate:P2})"));
-        return rate;
+        output.WriteLine(FormattableString.Invariant($"{name}: {exact}/{total} bit-exact with the runtime ({rate:P2}); the rest equal the binary256 result rounded"));
+    }
+
+    /// <summary>The function computed at binary256 on the same operands, rounded to binary64 (ties to even).</summary>
+    private static double WideReference(Func<BinaryFloatFormat, BigInteger, BigInteger, BigInteger> ours, double x, double y)
+    {
+        BigInteger wx = F256.ConvertFrom(F64, Bits(x), MidpointRounding.ToEven);
+        BigInteger wy = F256.ConvertFrom(F64, Bits(y), MidpointRounding.ToEven);
+        return ToDouble(F64.ConvertFrom(F256, ours(F256, wx, wy), MidpointRounding.ToEven));
+    }
+
+    /// <summary>Ours against the runtime, or, where they differ, against the binary256 result rounded.</summary>
+    private static void AssertMatchesRuntimeOrWide(string name, double x, double runtime, Func<BinaryFloatFormat, BigInteger, BigInteger> ours)
+    {
+        double got = ToDouble(ours(F64, Bits(x)));
+        if (BitConverter.DoubleToInt64Bits(runtime) == BitConverter.DoubleToInt64Bits(got))
+        {
+            return;
+        }
+
+        double wide = WideReference((f, a, _) => ours(f, a), x, 0.0);
+        Assert.True(
+            BitConverter.DoubleToInt64Bits(wide) == BitConverter.DoubleToInt64Bits(got),
+            $"{name}({x:R}): runtime {runtime:R}, binary256 rounded {wide:R}, ours {got:R}");
     }
 
     [Fact]
-    public void Exponentials_and_logarithms_are_within_one_ulp_of_the_runtime_and_mostly_identical()
+    public void Exponentials_and_logarithms_match_the_runtime_or_the_binary256_result()
     {
-        Assert.True(CompareWithin1Ulp("Exp", Inputs(1, Count, r => r.Next(3) == 0 ? Random(r, -60, 0) : (r.NextDouble() * 1460) - 750), Math.Exp, BinaryFloatMath.Exp) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Exp2", Inputs(2, Count, r => (r.NextDouble() * 2100) - 1080), x => Math.Pow(2, x), BinaryFloatMath.Exp2) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Exp10", Inputs(3, Count, r => (r.NextDouble() * 630) - 325), x => Math.Pow(10, x), BinaryFloatMath.Exp10) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("ExpM1", Inputs(4, Count, r => r.Next(2) == 0 ? (r.NextDouble() * 700) - 40 : -1 - (r.NextDouble() * 30)), x => Math.Exp(x) - 1, BinaryFloatMath.ExpM1) > 0.9, "exact-match rate");
+        CompareWithRuntime("Exp", Inputs(1, Count, r => r.Next(3) == 0 ? Random(r, -60, 0) : (r.NextDouble() * 1460) - 750), Math.Exp, BinaryFloatMath.Exp);
+        CompareWithRuntime("Exp2", Inputs(2, Count, r => (r.NextDouble() * 2100) - 1080), x => Math.Pow(2, x), BinaryFloatMath.Exp2);
+        CompareWithRuntime("Exp10", Inputs(3, Count, r => (r.NextDouble() * 630) - 325), x => Math.Pow(10, x), BinaryFloatMath.Exp10);
+        CompareWithRuntime("ExpM1", Inputs(4, Count, r => r.Next(2) == 0 ? (r.NextDouble() * 700) - 40 : -1 - (r.NextDouble() * 30)), x => Math.Exp(x) - 1, BinaryFloatMath.ExpM1);
         Func<Random, double> positive = r => r.Next(3) switch
         {
             0 => BitConverter.UInt64BitsToDouble((ulong)r.NextInt64(1, 0x7FF0_0000_0000_0000)),
             1 => 1 + Random(r, -50, -1),
             _ => r.NextDouble() * 1000,
         };
-        Assert.True(CompareWithin1Ulp("Log", Inputs(5, Count, positive), Math.Log, BinaryFloatMath.Log) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Log2", Inputs(6, Count, positive), Math.Log2, BinaryFloatMath.Log2) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Log10", Inputs(7, Count, positive), Math.Log10, BinaryFloatMath.Log10) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("LogP1", Inputs(8, Count, r => (r.NextDouble() * 1e6) + 1), x => Math.Log(x + 1), BinaryFloatMath.LogP1) > 0.9, "exact-match rate");
+        CompareWithRuntime("Log", Inputs(5, Count, positive), Math.Log, BinaryFloatMath.Log);
+        CompareWithRuntime("Log2", Inputs(6, Count, positive), Math.Log2, BinaryFloatMath.Log2);
+        CompareWithRuntime("Log10", Inputs(7, Count, positive), Math.Log10, BinaryFloatMath.Log10);
+        CompareWithRuntime("LogP1", Inputs(8, Count, r => (r.NextDouble() * 1e6) + 1), x => Math.Log(x + 1), BinaryFloatMath.LogP1);
     }
 
     [Fact]
-    public void Trigonometric_functions_are_within_one_ulp_of_the_runtime_including_huge_arguments()
+    public void Trigonometric_functions_match_the_runtime_or_the_binary256_result_including_huge_arguments()
     {
         Func<Random, double> angle = r => r.Next(4) switch
         {
@@ -129,44 +162,44 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
             1 => Random(r, -40, -1),
             _ => Random(r, -2, 30),
         };
-        Assert.True(CompareWithin1Ulp("Sin", Inputs(11, Count, angle), Math.Sin, BinaryFloatMath.Sin) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Cos", Inputs(12, Count, angle), Math.Cos, BinaryFloatMath.Cos) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Tan", Inputs(13, Count, angle), Math.Tan, BinaryFloatMath.Tan) > 0.9, "exact-match rate");
+        CompareWithRuntime("Sin", Inputs(11, Count, angle), Math.Sin, BinaryFloatMath.Sin);
+        CompareWithRuntime("Cos", Inputs(12, Count, angle), Math.Cos, BinaryFloatMath.Cos);
+        CompareWithRuntime("Tan", Inputs(13, Count, angle), Math.Tan, BinaryFloatMath.Tan);
         Func<Random, double> unit = r => r.Next(3) == 0 ? Random(r, -40, -1) : (r.NextDouble() * 2) - 1;
-        Assert.True(CompareWithin1Ulp("Asin", Inputs(14, Count, unit), Math.Asin, BinaryFloatMath.Asin) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Acos", Inputs(15, Count, unit), Math.Acos, BinaryFloatMath.Acos) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Atan", Inputs(16, Count, angle), Math.Atan, BinaryFloatMath.Atan) > 0.9, "exact-match rate");
-        Assert.True(Compare("Atan2", Pairs(17, Count, r => (Random(r, -20, 20), Random(r, -20, 20))), Math.Atan2, BinaryFloatMath.Atan2) > 0.9, "exact-match rate");
+        CompareWithRuntime("Asin", Inputs(14, Count, unit), Math.Asin, BinaryFloatMath.Asin);
+        CompareWithRuntime("Acos", Inputs(15, Count, unit), Math.Acos, BinaryFloatMath.Acos);
+        CompareWithRuntime("Atan", Inputs(16, Count, angle), Math.Atan, BinaryFloatMath.Atan);
+        Compare("Atan2", Pairs(17, Count, r => (Random(r, -20, 20), Random(r, -20, 20))), Math.Atan2, BinaryFloatMath.Atan2);
         // .NET's SinPi, CosPi and TanPi are off by 2 ulps on some inputs: for SinPi(0.00011791817371238186) .NET gives
         // 0.00037045085978647767, while the value from an 80-digit decimal series, 0.000370450859786477762…, rounds to
-        // 0.0003704508597864778 (ours). So these allow 4 ulps; the binary256 cross-check is the evidence for them.
+        // 0.0003704508597864778 (ours). The binary256 result settles each difference.
         Func<Random, double> small = r => Random(r, -20, 12);
-        CompareWithin1Ulp("SinPi", Inputs(18, Count, small), double.SinPi, BinaryFloatMath.SinPi, 4);
-        CompareWithin1Ulp("CosPi", Inputs(19, Count, small), double.CosPi, BinaryFloatMath.CosPi, 4);
-        CompareWithin1Ulp("TanPi", Inputs(20, Count, small), double.TanPi, BinaryFloatMath.TanPi, 4);
+        CompareWithRuntime("SinPi", Inputs(18, Count, small), double.SinPi, BinaryFloatMath.SinPi);
+        CompareWithRuntime("CosPi", Inputs(19, Count, small), double.CosPi, BinaryFloatMath.CosPi);
+        CompareWithRuntime("TanPi", Inputs(20, Count, small), double.TanPi, BinaryFloatMath.TanPi);
     }
 
     [Fact]
-    public void Hyperbolic_functions_are_within_one_ulp_of_the_runtime()
+    public void Hyperbolic_functions_match_the_runtime_or_the_binary256_result()
     {
         Func<Random, double> argument = r => r.Next(3) == 0 ? Random(r, -40, 0) : (r.NextDouble() - 0.5) * 1420;
-        Assert.True(CompareWithin1Ulp("Sinh", Inputs(21, Count, argument), Math.Sinh, BinaryFloatMath.Sinh) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Cosh", Inputs(22, Count, argument), Math.Cosh, BinaryFloatMath.Cosh) > 0.9, "exact-match rate");
-        Assert.True(CompareWithin1Ulp("Tanh", Inputs(23, Count, r => Random(r, -40, 6)), Math.Tanh, BinaryFloatMath.Tanh) > 0.9, "exact-match rate");
+        CompareWithRuntime("Sinh", Inputs(21, Count, argument), Math.Sinh, BinaryFloatMath.Sinh);
+        CompareWithRuntime("Cosh", Inputs(22, Count, argument), Math.Cosh, BinaryFloatMath.Cosh);
+        CompareWithRuntime("Tanh", Inputs(23, Count, r => Random(r, -40, 6)), Math.Tanh, BinaryFloatMath.Tanh);
         // The runtime's Asinh is less often correctly rounded: for −0.0016958461436554655 it gives
         // −0.0016958453308108523, while a 60-digit decimal ln(x + √(x² + 1)) gives −0.00169584533081085217…, which rounds
-        // to −0.001695845330810852 (ours). So only the one-ulp bound is asserted.
-        CompareWithin1Ulp("Asinh", Inputs(24, Count, r => Random(r, -40, 200)), Math.Asinh, BinaryFloatMath.Asinh);
+        // to −0.001695845330810852 (ours). The binary256 result settles each difference.
+        CompareWithRuntime("Asinh", Inputs(24, Count, r => Random(r, -40, 200)), Math.Asinh, BinaryFloatMath.Asinh);
         // The runtime's Acosh is off by 2 ulps near 1: for 1.0000929934770262 it gives 0.013637597718376044, while a
         // 60-digit decimal ln(x + √(x² − 1)) gives 0.01363759771837604093…, which rounds to 0.01363759771837604 (ours).
-        CompareWithin1Ulp("Acosh", Inputs(25, Count, r => 1 + Math.Abs(Random(r, -40, 200))), Math.Acosh, BinaryFloatMath.Acosh, 2);
+        CompareWithRuntime("Acosh", Inputs(25, Count, r => 1 + Math.Abs(Random(r, -40, 200))), Math.Acosh, BinaryFloatMath.Acosh);
         // The runtime's Atanh is off by 2 ulps for −1.9533958495402557E−06 (it gives −1.9533958495427396E−06; a 60-digit
         // decimal ½·ln((1 + x)/(1 − x)) gives −1.95339584954274026…E−06, which rounds to −1.9533958495427405E−06, ours).
-        CompareWithin1Ulp("Atanh", Inputs(26, Count, r => r.Next(3) == 0 ? Random(r, -40, -1) : (r.NextDouble() * 2) - 1), Math.Atanh, BinaryFloatMath.Atanh, 2);
+        CompareWithRuntime("Atanh", Inputs(26, Count, r => r.Next(3) == 0 ? Random(r, -40, -1) : (r.NextDouble() * 2) - 1), Math.Atanh, BinaryFloatMath.Atanh);
     }
 
     [Fact]
-    public void Power_and_roots_are_within_one_ulp_of_the_runtime()
+    public void Power_and_roots_match_the_runtime_or_the_binary256_result()
     {
         var pairs = Pairs(31, Count, r =>
         {
@@ -174,13 +207,23 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
             double y = x < 0 ? Math.Round((r.NextDouble() - 0.5) * 40) : (r.NextDouble() - 0.5) * 300;
             return (x, y);
         });
-        Assert.True(Compare("Pow", pairs, Math.Pow, BinaryFloatMath.Pow) > 0.9, "exact-match rate");
+        Compare("Pow", pairs, Math.Pow, BinaryFloatMath.Pow);
         Func<Random, double> any = r => BitConverter.UInt64BitsToDouble((ulong)r.NextInt64() ^ ((ulong)r.Next(2) << 63));
         // Ours is computed exactly with an integer cube root; the runtime's Cbrt is not always correctly rounded.
-        CompareWithin1Ulp("Cbrt", Inputs(32, Count, any), Math.Cbrt, BinaryFloatMath.Cbrt);
-        Assert.Equal(1.0, CompareWithin1Ulp("RootN(x, 2)", Inputs(33, Count, any), Math.Sqrt, (f, a) => BinaryFloatMath.RootN(f, a, 2)));
-        CompareWithin1Ulp("ReciprocalSqrt", Inputs(34, Count, any), x => 1 / Math.Sqrt(x), BinaryFloatMath.ReciprocalSqrt);
-        Assert.True(Compare("Hypot", Pairs(35, Count, r => (any(r), any(r))), double.Hypot, BinaryFloatMath.Hypot) > 0.9, "exact-match rate");
+        CompareWithRuntime("Cbrt", Inputs(32, Count, any), Math.Cbrt, BinaryFloatMath.Cbrt);
+        // IEEE 754 requires squareRoot to be correctly rounded, so the runtime is exact on every platform. NaN results
+        // (negative operands) are compared as NaN: the NaN the hardware returns is platform-specific.
+        foreach (double x in Inputs(33, Count, any))
+        {
+            double expected = Math.Sqrt(x);
+            double got = ToDouble(BinaryFloatMath.RootN(F64, Bits(x), 2));
+            Assert.True(
+                double.IsNaN(expected) ? double.IsNaN(got) : BitConverter.DoubleToInt64Bits(expected) == BitConverter.DoubleToInt64Bits(got),
+                $"RootN({x:R}, 2): runtime {expected:R}, ours {got:R}");
+        }
+
+        CompareWithRuntime("ReciprocalSqrt", Inputs(34, Count, any), x => 1 / Math.Sqrt(x), BinaryFloatMath.ReciprocalSqrt);
+        Compare("Hypot", Pairs(35, Count, r => (any(r), any(r))), double.Hypot, BinaryFloatMath.Hypot);
     }
 
     [Fact]
@@ -538,13 +581,34 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    /// Inputs where Linux's C runtime (glibc, on GitHub's ubuntu-latest) and ours differed by 2 ulps, with the correctly
+    /// rounded result computed independently of this code: Python's standard decimal module at 1,200 significant
+    /// digits (π by Machin's formula, then Taylor series or Newton's method), converted with float(Decimal), which rounds
+    /// correctly. Ours equals each one.
+    /// </summary>
+    [Theory]
+    [InlineData("Tanh", -0.44333640460080304, -0.41640616055280183)]
+    [InlineData("Cbrt", 4.8291697836131244e-225, 1.690275480414162e-75)]
+    [InlineData("Cos", 5.319372648326541e255, -4.687165924254628e-19)]
+    public void Results_equal_independently_computed_correctly_rounded_values(string name, double x, double expected)
+    {
+        Func<BinaryFloatFormat, BigInteger, BigInteger> function = name switch
+        {
+            "Tanh" => BinaryFloatMath.Tanh,
+            "Cbrt" => BinaryFloatMath.Cbrt,
+            _ => BinaryFloatMath.Cos,
+        };
+        Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(ToDouble(function(F64, Bits(x)))));
+    }
+
     [Fact]
     public void Huge_trigonometric_arguments_are_reduced_exactly()
     {
         foreach (double x in new[] { 1e22, 1e300, double.MaxValue, 5.319372648326541e255, 1.0e15 + 0.5, 6381956970095103.0 * Math.ScaleB(1, 797) })
         {
-            Assert.True(Ulps(Math.Sin(x), ToDouble(BinaryFloatMath.Sin(F64, Bits(x)))) <= 1, $"sin {x:R}");
-            Assert.True(Ulps(Math.Cos(x), ToDouble(BinaryFloatMath.Cos(F64, Bits(x)))) <= 1, $"cos {x:R}");
+            AssertMatchesRuntimeOrWide("Sin", x, Math.Sin(x), BinaryFloatMath.Sin);
+            AssertMatchesRuntimeOrWide("Cos", x, Math.Cos(x), BinaryFloatMath.Cos);
         }
 
         // binary128 at 2^16000: the reduction needs π to about 16,100 bits; cross-checked against binary256.
@@ -561,7 +625,7 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
         Assert.Equal(Math.Exp(-745.0), ToDouble(BinaryFloatMath.Exp(F64, Bits(-745.0))));
         Assert.Equal(0.0, ToDouble(BinaryFloatMath.Exp(F64, Bits(-746.0))));
         Assert.Equal(double.PositiveInfinity, ToDouble(BinaryFloatMath.Cosh(F64, Bits(711.0))));
-        Assert.True(Ulps(Math.Cosh(710.0), ToDouble(BinaryFloatMath.Cosh(F64, Bits(710.0)))) <= 1);
+        AssertMatchesRuntimeOrWide("Cosh", 710.0, Math.Cosh(710.0), BinaryFloatMath.Cosh);
         Assert.Equal(double.NegativeInfinity, ToDouble(BinaryFloatMath.Sinh(F64, Bits(-711.0))));
         Assert.Equal(double.PositiveInfinity, ToDouble(BinaryFloatMath.Pow(F64, Bits(10.0), Bits(309.0))));
         Assert.Equal(1e308, ToDouble(BinaryFloatMath.Pow(F64, Bits(10.0), Bits(308.0))));
@@ -570,7 +634,7 @@ public class BinaryFloatMathTests(ITestOutputHelper output)
         Assert.Equal(double.PositiveInfinity, ToDouble(BinaryFloatMath.RadiansToDegrees(F64, Bits(double.MaxValue))));
         Assert.Equal(-1.0, ToDouble(BinaryFloatMath.ExpM1(F64, Bits(-100.0))));
         Assert.Equal(1.0, ToDouble(BinaryFloatMath.Tanh(F64, Bits(40.0))));
-        Assert.True(Ulps(Math.Tanh(18.0), ToDouble(BinaryFloatMath.Tanh(F64, Bits(18.0)))) <= 1);
+        AssertMatchesRuntimeOrWide("Tanh", 18.0, Math.Tanh(18.0), BinaryFloatMath.Tanh);
 
         // Exponents far outside binary64, at binary256: e^150000 ≈ 2^216404.3.
         BigInteger e = BinaryFloatMath.Exp(F256, F256.ConvertFrom(F64, Bits(150000.0), MidpointRounding.ToEven));
