@@ -1,0 +1,14 @@
+[package]
+name = "crossdb-compress-demo"
+description = "CrossDB demo: the compression chooser on a real dataset with its ratios, a round trip, a decompression bomb refused and a corrupt block rejected with offset and field (DB 79 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-compress = { path = "../../crates/crossdb-compress" }

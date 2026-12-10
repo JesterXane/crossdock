@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
+_Last updated: 2026-12-10, during JAM-806 (DB 79)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -1667,6 +1667,91 @@ The lexer that calls these (DB 35, JAM-762) is planned.
 4. **Resolve names:** in a test, resolve `"de-at-u-co-phonebk"` and `"German_PhoneBook_100_CI_AS"`. Are their versions equal? *Answer:* no. The first uses `de_AT`'s phonebook rules, and the second uses `de`'s, with SQL flags.
 5. **Fallback or rejection:** why does `sv-u-co-phonebk` resolve, while `es-u-co-trad` fails? *Answer:* Swedish has no phonebook collation in CLDR, even by inheritance, so the type falls back to Swedish standard (UTS 35 Part 5). Spanish does have a traditional collation in CLDR, but CrossDB doesn't ship it, so the error is "co-trad is in CLDR for es but is not shipped".
 6. **Make it quadratic:** in `segment.rs`, replace `ri[i - 1] % 2 == 1` in GB12/GB13 with a backward count of the run, and run `cargo test -p crossdb-unicode --test segmentation_scaling`. *Answer:* the regional-indicator test slows down sharply (and can exceed its 20-second bound), while the conformance tests still pass. That is why the scaling test exists.
+
+## DB 79: columnar compression (crossdb-compress)
+
+DB 79 (JAM-806) adds `crates/crossdb-compress`: our own columnar compression codecs and a cascade chooser, on the Rust standard library only. A column chunk of 1 to 65,536 values is written as one `compressed-block/1`: a tree of codec nodes, specified on [CrossDB Storage Format](CrossDB-Storage-Format#compression-formats). The crate keeps `#![forbid(unsafe_code)]`. Everything is scalar, and nothing is optimized yet (rule 20; JAM-1015 to JAM-1018 plan that work).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-compress/src/lib.rs` (the module list), then `block.rs`.
+
+| File | What it holds |
+| -- | -- |
+| `src/block.rs` | The public API and the framing: `ValueType` (`block.rs:25`), `Codec` (`:118`), `Column` (`:205`), `Problem` and `DecodeError` (`:444`, `:522`), the node writer `node` (`:613`), `plain/1` (`encode_plain` `:652`, `decode_plain` `:1047`), the node reader `decode_node` (`:889`), the block header and the bound (`header` `:1156`, the bound at `:1235`), and `encode` / `encode_with_stats` / `encode_forced` / `decode` / `get` / `view` (`:1123` to `:1302`). The golden inputs are at the end (`golden_input` `:1406`, `golden_blocks` `:1529`). |
+| `src/choose.rs` | The cascade chooser: `candidates` (`:62`), `statistics` (`:79`), `sample` (`:97`), `encode_with` (`:115`, which dispatches to each codec) and `encode_column` (`:139`, which picks a codec). |
+| `src/stats.rs` | `Stats`, `Choice` and `Reason`: what `encode_with_stats` reports. |
+| `src/constant.rs`, `dict.rs`, `rle.rs`, `frequency.rs`, `for_.rs`, `delta.rs`, `fsst.rs`, `alp.rs` | One codec each (`rle.rs` holds `rle/1` and `fl-rle/1`; `alp.rs` holds `alp/1` and `alp-rd/1`). Each has the transform as its paper describes it (plain functions on slices, unit-tested), then the node's `encode_node` and `decode_node`. |
+| `tests/blocks.rs` | Round trips of every codec and type, the chooser, views, the bomb guard, corruption, and the review's crafted blocks. |
+| `tests/golden.rs` | The golden files: each decodes to its seeded input and is reproduced byte for byte. |
+| `demos/crossdb-compress-demo` | The visual demo, plus `ratios` and `chart-csv`. |
+
+**Encoding one block** (`block::encode_with_stats`, `block.rs:1128`):
+
+1. `check_column` turns the `Column` into `Data`, the codecs' working form (fixed-width values as `u64` bits, or byte strings). It refuses an empty column, one with more than 65,536 values, and strings totalling 4 GiB or more.
+2. `choose::encode_column(&data, 0, None, ctx)` picks the root codec. With one distinct value it is `constant/1`. At depth 3 it is `for/1` for integers and `plain/1` otherwise. Otherwise the statistics exclude RLE (average run under 2) and frequency (50% or more distinct values). Each remaining candidate encodes a sample of 10 runs of 64 values (`sample`, seed 79), and the smallest result wins, ties going to `Codec::speed_rank`.
+3. The winning codec's `encode_node` writes its payload and calls `ctx.child(...)` for each child column (for example a dictionary and its codes), which runs step 2 one level down. `node()` frames the result: a 16-byte header, the payload padded to 8, then the children.
+4. `block()` prepends the 16-byte block header (version, type, count, declared decoded size).
+
+**Decoding one block** (`block::decode`, `block.rs:1242`):
+
+1. `header` checks the block header. The declared size must not exceed the caller's `max_out`. It then computes the **bound**: `max(declared, 8 KiB × vectors)`.
+2. `decode_node` reads a node header and checks it against what the parent expects (`Expect`: type, depth, count or count range, codec). Before dispatching it checks that `count × width` (4 per byte string) is within the bound. It then calls the codec's `decode_node` with a `NodeIn` cursor. Children are read through `NodeIn::child`, `child_in` and `child_with`, which recurse into `decode_node`.
+3. Every read goes through `NodeIn` (`take`, `u8` … `u64`, `reserved`, `pad8`, `check_size`), so every error carries an offset (`limits.base + node start + cursor`) and a field name.
+
+### 2. Designs and why
+
+- **One `u64` working form for every fixed type.** `Data::Fixed { ty, bits }` holds every value's bits zero-extended, so each codec has one implementation for 10 types. Order-sensitive codecs map bits through `key` (`block.rs:312`): signed integers flip the sign bit, and floats use the IEEE 754 totalOrder trick. The cost is memory: a `u8` is held in 8 bytes. The approved working-memory rule (8 × the bound) allows for it, because the bound is at least 8 bytes per value. Typed buffers are planned in JAM-1018.
+- **Cascades as a tree of nodes** (BtrBlocks, SIGMOD 2023, §3.2). Each codec's outputs are columns that are compressed again, to depth 3. The format makes this explicit: every node has its own header, and a parent's length is exactly its payload plus its children. The alternative, one fixed layout per codec combination, would multiply formats.
+- **The chooser estimates by encoding a sample.** Codecs interact through their children, so the only accurate estimate is to run the codec on the sample. The cost is chooser time (JAM-1018). It also has a known weakness: a 640-value sample cannot see repetition across a whole block (see the proof's food_prices result).
+- **Bomb guard before allocation.** Every allocation sized from an untrusted count is checked against the bound first. Byte strings are checked from their count (4 bytes each) in `decode_node`, and from their actual bytes before they are built (`check_size`, and FSST's `decoded_len`). The rule 19 review found two places that allocated first (`plain/1` offsets and the `frequency/1` bitmap). Both are fixed and have regression tests.
+- **Canonical encodings only.** Decoders reject bytes that would decode to the right values but are not the writer's output: non-zero row-0 deltas, wrong padding, a wrong fl-rle index width, non-zero ALP_RD exception codes. One column has one encoding, so golden files and fuzzing (DB 79c) can compare bytes.
+- **FastLanes layouts from crossdb-prims.** `for/1` packs with `bitpack::fastlanes` at the column's own word width. `delta/1` uses the Unified Transposed Layout (FastLanes, PVLDB 16(9), §2.3 and §2.4), so each of the `1024 / T` lanes decodes on its own, ready for SIMD later.
+
+### 3. Stack concepts
+
+- **`#![forbid(unsafe_code)]`**: the crate cannot contain `unsafe`, so rule 15 needs no SAFETY comments here ([Rust reference: lint levels](https://doc.rust-lang.org/rustc/lints/levels.html)).
+- **`u64::to_le_bytes` / `from_le_bytes`**: explicit little-endian encoding, the same on every CPU ([std docs](https://doc.rust-lang.org/std/primitive.u64.html#method.to_le_bytes)).
+- **`f64::to_bits` / `from_bits`**: the IEEE 754 bit pattern of a double. NaN payloads and `-0.0` survive, which is why `Column::same_bits` compares bits ([std docs](https://doc.rust-lang.org/std/primitive.f64.html#method.to_bits)).
+- **`impl Iterator + Clone`**: `rle::expand` walks its runs twice, once to size-check and once to build, without collecting them ([std docs: Iterator](https://doc.rust-lang.org/std/iter/trait.Iterator.html)).
+- **`let ... else` and `if let ... &&` chains** (Rust 2024): used for early returns in the node codecs ([Rust reference: let-else](https://doc.rust-lang.org/reference/statements.html#let-else-statements)).
+
+### 4. Change it yourself
+
+- **Add a codec.** Specify it on the wiki first (rule 14), with a new codec ID. Add a `Codec` variant with its `format`, `allows`, `has_children` and `speed_rank` arms. Write `encode_node` and `decode_node`, wire them into `choose::encode_with` and `block::decode_node`, and add the codec to `choose::candidates`. Then add its line to `formats.txt`, its entry to prims' FORMATS/EPOCHS and to crossdb-golden. Write its golden files with `CROSSDB_WRITE_GOLDEN=1 cargo test -p crossdb-compress --test golden`, and raise the format demo's count. Run `cargo test -p crossdb-compress -p crossdb-golden` and `crossdb-policy formats`.
+- **Change a codec's bytes.** That is a new version (`dict/2`), never an edit. The existing golden files must still decode, and `crossdb-policy formats` fails if they change.
+- **Tune the chooser.** `SAMPLE_RUNS`, `SAMPLE_RUN_LEN` and the exclusion thresholds are in `choose.rs`. The chooser is not part of any format, so the bytes it writes may change, but `compressed-block/1`'s golden files were written by the chooser. Changing it changes what `tests/golden.rs` expects to reproduce, which needs the user's decision (rule 14).
+
+### 5. Explain it
+
+**2 minutes.** CrossDB stores columns in chunks of up to 65,536 values. Each chunk is compressed by a cascade, as BtrBlocks does: try a few lightweight codecs on a small sample, keep the smallest, then compress that codec's outputs the same way, up to three levels. The codecs are the established ones: dictionary, run-length (two forms), frame of reference, delta in FastLanes' layout, BtrBlocks' frequency coding, FSST for strings, and ALP for doubles. Every byte is specified on the wiki and frozen by golden files. Every decoder treats its input as hostile: it checks the declared size against the caller's limit before allocating, and reports any bad byte with its offset and field. On the FSST and ALP papers' datasets it gets 1.5 to 3.1× on strings and 1.4 to 6.5× on doubles.
+
+**10 minutes.** Add: the node tree and why a parent's length must equal its payload plus its children; the bound and why it is above the declared size (child columns can be wider, for example `u16` codes under a `u8` column, or padded to 1,024 values); canonical encodings and why they matter for golden files; the chooser's sample and its food_prices weakness; and what rule 20 deferred (SIMD, benchmarks against the hardware limit, competitor comparisons).
+
+### 6. Q&A drill
+
+- **Why not compress with zstd?** Rule 12: no third-party code ships. A general-purpose codec is its own ticket, DB 79b (JAM-984). Columnar codecs also allow random access and compute on compressed data (DB 81), which a byte compressor does not.
+- **How does the decoder stop a bomb?** The caller passes `max_out`. The declared size is checked against it first. Then every node's count and decoded bytes are checked against the bound before anything is allocated. Tests: `a_decompression_bomb_is_refused` and the two `a_huge_*_count_*` tests in `tests/blocks.rs`.
+- **Why sample instead of trying every codec on the whole chunk?** Cost: the estimate needs a full encode, recursively. The trade-off is accuracy. On food_prices the chooser takes `alp/1` at 430.6 KiB, where `fl-rle/1` would give 342.2 KiB.
+- **How is −0.0 kept?** Values are carried as bits, so `-0.0` and NaN payloads survive every codec. ALP stores any value it cannot reproduce exactly as an exception. Test: `special_floats_stay_exact`.
+
+### 7. Glossary
+
+- **Block**: one `compressed-block/1`, 1 to 65,536 values of one type.
+- **Node**: one codec's header, payload and children inside a block.
+- **Declared decoded size**: count × width, or string bytes + 4 per string.
+- **Bound**: `max(declared, 8 KiB × vectors)`, the most bytes any node may decode to.
+- **Vector**: 1,024 consecutive values, FastLanes' unit.
+- **Cascade**: compressing a codec's outputs again.
+- **Canonical encoding**: the one byte form the writer produces for a column.
+- **Exception**: a value a codec cannot represent, stored as is (ALP, frequency).
+- **FSST symbol**: a 1- to 8-byte string with a 1-byte code. Code 255 escapes one literal byte.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo test -p crossdb-compress --test blocks views_expose_the_encoded_form`, then change the dictionary in that test to `[10, 30, 20]`. *It fails: dictionaries are stored ascending, and `View::Dict` returns them in stored order.*
+2. Decode a golden file with `max_out` one byte below its declared size. *`DeclaredTooLarge` at offset `base + 8`, field `block declared decoded size`.*
+3. In `choose.rs`, set `SAMPLE_RUNS` to 1 and run the tests. *The `compressed-block/1` golden test fails if any chosen codec changes, which shows why the chooser is frozen by the golden files.*
 
 ## JAM-996: the C ABI transport spike's GitHub Actions workflow
 

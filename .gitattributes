@@ -51,3 +51,6 @@ crossdb/crates/crossdb-types/golden/** diff
 crossdb/testing/crossdb-logic/data/sqllogictest/** filter=lfs diff=lfs merge=lfs -text
 crossdb/testing/crossdb-logic/data/sqllogictest/README.md -filter -diff -merge text
 crossdb/testing/crossdb-logic/data/sqllogictest/SHA1SUMS -filter -diff -merge text eol=lf
+
+# Compression dataset checksums (JAM-806): sha256sum -c reads them on every platform, so keep LF.
+benchmarks/data/SHA256SUMS text eol=lf

@@ -58,6 +58,16 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-compress"
 version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+]
+
+[[package]]
+name = "crossdb-compress-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-compress",
+]
 
 [[package]]
 name = "crossdb-crossql"
@@ -179,6 +189,7 @@ name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-compress",
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
  "crossdb-io",

@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-compress"
-description = "CrossDB platform: std-only compression library (planned: DB 79)."
+description = "CrossDB platform: std-only columnar compression codecs and the cascade chooser (DB 79)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[dependencies]
+# FastLanes bit-packing and transposition. Same layer.
+crossdb-prims = { path = "../crossdb-prims" }

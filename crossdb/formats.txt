@@ -37,3 +37,15 @@ row-record 1 crossdb-types CrossDB-Storage-Format#row-record1 crates/crossdb-typ
 row-key 1 crossdb-types CrossDB-Storage-Format#row-key1 crates/crossdb-types/golden/row-key/v1 crates/crossdb-types/src/key.rs,crates/crossdb-types/src/ordint.rs pending:JAM-1013
 quarantine-log 1 crossdb-diag-store CrossDB-Quarantine-Log-Format crates/crossdb-diag-store/golden/quarantine-log/v1 crates/crossdb-diag-store/src/quarantine.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008
 otlp-file 1 crossdb-diag-store CrossDB-OTLP-File-Format crates/crossdb-diag-store/golden/otlp-file/v1 crates/crossdb-diag-store/src/otlp_file.rs,crates/crossdb-diag-store/src/lib.rs pending:JAM-1008
+compressed-block 1 crossdb-compress CrossDB-Storage-Format#compressed-block1 crates/crossdb-compress/golden/compressed-block/v1 crates/crossdb-compress/src/block.rs,crates/crossdb-compress/src/choose.rs pending:JAM-985
+constant 1 crossdb-compress CrossDB-Storage-Format#constant1 crates/crossdb-compress/golden/constant/v1 crates/crossdb-compress/src/constant.rs pending:JAM-985
+dict 1 crossdb-compress CrossDB-Storage-Format#dict1 crates/crossdb-compress/golden/dict/v1 crates/crossdb-compress/src/dict.rs pending:JAM-985
+rle 1 crossdb-compress CrossDB-Storage-Format#rle1 crates/crossdb-compress/golden/rle/v1 crates/crossdb-compress/src/rle.rs pending:JAM-985
+fl-rle 1 crossdb-compress CrossDB-Storage-Format#fl-rle1 crates/crossdb-compress/golden/fl-rle/v1 crates/crossdb-compress/src/rle.rs,crates/crossdb-compress/src/delta.rs pending:JAM-985
+frequency 1 crossdb-compress CrossDB-Storage-Format#frequency1 crates/crossdb-compress/golden/frequency/v1 crates/crossdb-compress/src/frequency.rs pending:JAM-985
+for 1 crossdb-compress CrossDB-Storage-Format#for1 crates/crossdb-compress/golden/for/v1 crates/crossdb-compress/src/for_.rs pending:JAM-985
+delta 1 crossdb-compress CrossDB-Storage-Format#delta1 crates/crossdb-compress/golden/delta/v1 crates/crossdb-compress/src/delta.rs pending:JAM-985
+fsst 1 crossdb-compress CrossDB-Storage-Format#fsst1 crates/crossdb-compress/golden/fsst/v1 crates/crossdb-compress/src/fsst.rs pending:JAM-985
+alp 1 crossdb-compress CrossDB-Storage-Format#alp1 crates/crossdb-compress/golden/alp/v1 crates/crossdb-compress/src/alp.rs pending:JAM-985
+alp-rd 1 crossdb-compress CrossDB-Storage-Format#alp-rd1 crates/crossdb-compress/golden/alp-rd/v1 crates/crossdb-compress/src/alp.rs pending:JAM-985
+plain 1 crossdb-compress CrossDB-Storage-Format#plain1 crates/crossdb-compress/golden/plain/v1 crates/crossdb-compress/src/block.rs pending:JAM-985

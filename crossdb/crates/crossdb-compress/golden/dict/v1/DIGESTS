@@ -1,0 +1,11 @@
+u8.bin len=3424 xxh64=720cb6a435434ca4
+u16.bin len=4448 xxh64=e6df613aa0144e33
+u32.bin len=4576 xxh64=e9538f782d297f63
+u64.bin len=4136 xxh64=51cbf930c3dbb69f
+i8.bin len=3424 xxh64=89b08f74f8c4e455
+i16.bin len=4448 xxh64=1473cf7d9add9a74
+i32.bin len=4576 xxh64=355f27e1b48f1e29
+i64.bin len=4264 xxh64=31a66f7b49fba7c6
+f32.bin len=2536 xxh64=0a9eb8d7013471d5
+f64.bin len=2680 xxh64=545b7f18518dda59
+bytes.bin len=2752 xxh64=0d2c5fd0bfcc880a

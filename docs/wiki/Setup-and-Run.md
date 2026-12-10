@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-806 (DB 79)._
 
 ## Prerequisites
 
@@ -69,6 +69,9 @@ cargo run -q -p crossdb-logic --bin crossdb-oracles --locked -- sqlite   # build
 cargo run --release -p crossdb-fuzz-demo                           # the DB 6 demo (scene 1 on Linux only)
 cargo test -p crossdb-golden                                        # every registered format version reads its golden files
 cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
+bash ../benchmarks/data/fetch.sh                                   # DB 79 datasets (dbtext, ALP samples), SHA-256 checked
+cargo run --release -p crossdb-compress-demo                       # the DB 79 demo (see below)
+cargo run --release -q -p crossdb-compress-demo -- ratios          # DB 79 compression ratio of every dataset (CSV)
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a and DB 24b demo (see below)
@@ -80,7 +83,7 @@ cargo run --release -p crossdb-crossql-demo                        # the DB 167 
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
 
-Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 64 crates and 354 Rust source files pass ...`, `crossdb-policy formats` prints `PENDING lock-holder/1 fuzz target: JAM-1012 ...`, `PENDING crossql-corpus/1 fuzz target: JAM-1003 ...` , `PENDING row-record/1 fuzz target: JAM-1013 ...`, `PENDING row-key/1 fuzz target: JAM-1013 ...`, the same for `quarantine-log/1` and `otlp-file/1` (JAM-1008), and `OK. 20 format versions ...`, `crossdb-errgen check` prints `OK. 36 codes in 9 classes`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, `crossdb-tzgen check` prints `... generated_tz.rs matches the pinned tzdata 2026f`, and the tests report 839 passed, 0 failed, 21 ignored on Windows (local run for JAM-738, without a PostgreSQL server); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`), 2 are `crossdb-crossql-demo`'s tests, minutes long in debug, which CI runs in release with `--ignored`; one is `crossdb-md5`'s 512 MiB test against OpenSSL (`cargo test --release -p crossdb-md5 --test rfc1321 -- --ignored`); 6 are `crossdb-bench`'s timing and direct-I/O tests, which the benchmark nightly runs alone (`cargo test -p crossdb-bench --lib -- --ignored --test-threads=1`); the other four are a helper that `crossdb-testreport`'s own tests run and four `write_golden_files` tests, which regenerate the probe journal's, the bench result files', the lock holder record's and DB 11's quarantine log and OTLP file golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
+Warnings are errors in every build (`crossdb/.cargo/config.toml`). Expected: the policy check prints `crossdb-policy: OK. 65 crates and 370 Rust source files pass ...`, `crossdb-policy formats` prints `PENDING lock-holder/1 fuzz target: JAM-1012 ...`, `PENDING crossql-corpus/1 fuzz target: JAM-1003 ...` , `PENDING row-record/1 fuzz target: JAM-1013 ...`, `PENDING row-key/1 fuzz target: JAM-1013 ...`, the same for `quarantine-log/1` and `otlp-file/1` (JAM-1008), the same for the 12 compression formats from `compressed-block/1` to `plain/1` (JAM-985), and `OK. 32 format versions ...`, `crossdb-errgen check` prints `OK. 36 codes in 9 classes`, `crossdb-ucdgen check` prints `5 generated files match the pinned data`, `crossdb-tzgen check` prints `... generated_tz.rs matches the pinned tzdata 2026f`, and the tests report 893 passed, 0 failed, 21 ignored on Windows (local run for JAM-806, without a PostgreSQL server); the Linux counts are in the CI run summary. The counts differ because some tests exist on one OS or architecture only. Of the ignored tests, 7 are the 10^8-input SIMD differential tests (run them with `cargo test --release -p crossdb-prims --test differential -- --ignored`), 2 are `crossdb-crossql-demo`'s tests, minutes long in debug, which CI runs in release with `--ignored`; one is `crossdb-md5`'s 512 MiB test against OpenSSL (`cargo test --release -p crossdb-md5 --test rfc1321 -- --ignored`); 6 are `crossdb-bench`'s timing and direct-I/O tests, which the benchmark nightly runs alone (`cargo test -p crossdb-bench --lib -- --ignored --test-threads=1`); the other four are a helper that `crossdb-testreport`'s own tests run and four `write_golden_files` tests, which regenerate the probe journal's, the bench result files', the lock holder record's and DB 11's quarantine log and OTLP file golden files and must not run by accident. Run the commands inside `crossdb/` so rustup and Cargo pick up `rust-toolchain.toml` and `.cargo/config.toml`.
 
 **Fuzzing and the reference oracles (DB 6).** Coverage-guided fuzzing runs on Linux only: rustc's coverage counters do not link on Windows MSVC, where `cargo test` still replays every corpus and regression file. `run` builds the fuzz binary itself into `crossdb/target/fuzz`. The logic and differential tests use three test-only tools when present and skip with a message otherwise: the `sqlite3` built by `crossdb-oracles sqlite` (it needs the platform C compiler and `openssl`, which checks the download's SHA3-256), the sqllogictest scripts (`git lfs pull --include="crossdb/testing/crossdb-logic/data/sqllogictest/**"`, then `sha1sum -c SHA1SUMS` in that folder), and a PostgreSQL server with `trust` login, found through `CROSSDB_PG_ADDR` (for example `127.0.0.1:5439`), `CROSSDB_PG_USER` and `CROSSDB_PG_DB`. `CROSSDB_ORACLES_REQUIRED=1` and `CROSSDB_PG_REQUIRED=1` turn those skips into failures, as CI does. How to reproduce a crash is on [CrossDB Architecture](CrossDB-Architecture#reproducing-a-crash).
 
@@ -131,6 +134,8 @@ The policy is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Forma
 - `cargo test -p crossdb-golden` decodes every registered format version's golden files.
 - `cargo run --release -p crossdb-bench -- format` times the page header check (`PagePrefix::read` and the version dispatch) and the CRC32C of the same bytes at 4–64 KiB, in 31 interleaved rounds on a pinned CPU. For each case it prints the overhead over the CRC32C with a 99% interval (`overhead: ...` lines). `--summary <file>` appends a markdown table.
 - `cargo run --release -p crossdb-format-demo` runs three parts and exits 1 if one does not behave as expected: the registry and corpus with the per-version counters; a deliberately broken `seq-pack/1` decoder, caught with its file, offset and field; and an edit to a committed golden file, rejected by the gate. The edit is made in a temporary `git worktree` in the system temp folder, which is removed afterwards. The demo needs `git` on the `PATH`.
+- `bash benchmarks/data/fetch.sh` (from the repo root, Git Bash or Linux) fetches DB 79's datasets from their pinned commits into `benchmarks/data/vendor/` (git-ignored) and checks every file against `benchmarks/data/SHA256SUMS`. Licences and origins: `benchmarks/data/README.md`.
+- `cargo run --release -p crossdb-compress-demo [-- --dataset <name>] [--data <dir>]` runs DB 79's four parts and exits 1 if one does not behave as expected: the chooser on a dataset (default `dbtext/urls`) with its codec tree and ratio; a bit-for-bit round trip of every block; a decompression bomb refused; a corrupt block rejected with its offset and field. It needs the fetched datasets. `-- ratios` prints every dataset's ratio as CSV, and `-- chart-csv --out <file>` writes TermRecord's `chart csv` input (compressed size per codec on `dbtext/urls` and `alp/food_prices_tw`). Ratios only: DB 79 makes no speed claim (rule 20).
 
 The pull request template (`.github/pull_request_template.md`) has the format-change checklist.
 
@@ -800,6 +805,14 @@ The JAM-737 (DB 10) media were made the same way, from PowerShell on Windows, af
 ```
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-737/format-demo --title "Crossdock DB 10: formats are forever (rule 14)" --cols 190 --rows 52 --cwd crossdb --command "cargo run -q --release -p crossdb-format-demo --locked"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-737/format-bench --title "Crossdock DB 10: page header check against the CRC32C limit (run 3, Windows, cpu 0)" --markdown docs/proof/media/JAM-737/format-bench-run3-fused.md
+```
+
+The JAM-806 (DB 79) media were made the same way, from Git Bash on Windows in `crossdb/`, after `bash benchmarks/data/fetch.sh` and with `cargo` on the `PATH`:
+
+```
+dotnet run --project ../tools/Crossdock.TermRecord -- record --out ../docs/proof/media/JAM-806/compress-demo --title "CrossDB DB 79: compression" --command "cargo run --release -q -p crossdb-compress-demo"
+cargo run --release -q -p crossdb-compress-demo -- chart-csv --out ../docs/proof/media/JAM-806/compressed-size.csv
+dotnet run --project ../tools/Crossdock.TermRecord -- chart csv --out ../docs/proof/media/JAM-806/compressed-size --csv ../docs/proof/media/JAM-806/compressed-size.csv --unit KiB --title "CrossDB DB 79: compressed size per codec" --group chooser --group "one codec at the root" --neutral uncompressed
 ```
 
 The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`:
