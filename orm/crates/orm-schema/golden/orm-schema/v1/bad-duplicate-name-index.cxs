@@ -1,0 +1,6 @@
+format 1
+schema s
+table t {
+  a text key
+  index t (a)
+}

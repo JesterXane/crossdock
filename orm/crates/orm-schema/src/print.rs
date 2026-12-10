@@ -193,6 +193,32 @@ fn table(out: &mut String, t: &Table) {
                 comments(out, "  ", cs);
                 let _ = writeln!(out, "  fd {} -> {}", names(from), names(to));
             }
+            Member::Index {
+                comments: cs,
+                name,
+                columns,
+            } => {
+                comments(out, "  ", cs);
+                let _ = writeln!(out, "  index {} ({})", name.text, names(columns));
+            }
+            Member::Mvd {
+                comments: cs,
+                from,
+                to,
+                ..
+            } => {
+                comments(out, "  ", cs);
+                let _ = writeln!(out, "  mvd {} ->> {}", names(from), names(to));
+            }
+            Member::Jd {
+                comments: cs,
+                parts,
+                ..
+            } => {
+                comments(out, "  ", cs);
+                let parts: Vec<String> = parts.iter().map(|p| format!("({})", names(p))).collect();
+                let _ = writeln!(out, "  jd {}", parts.join(", "));
+            }
             Member::Path {
                 comments: cs,
                 name,
@@ -488,6 +514,41 @@ impl Dump {
                     depth,
                     &format!("fd @{} {} -> {}", loc.0, Self::list(from), Self::list(to)),
                 );
+            }
+            Member::Index {
+                comments,
+                name,
+                columns,
+            } => {
+                self.comments(depth, comments);
+                self.line(
+                    depth,
+                    &format!("index {} ({})", at(name), Self::list(columns)),
+                );
+            }
+            Member::Mvd {
+                comments,
+                from,
+                to,
+                loc,
+            } => {
+                self.comments(depth, comments);
+                self.line(
+                    depth,
+                    &format!("mvd @{} {} ->> {}", loc.0, Self::list(from), Self::list(to)),
+                );
+            }
+            Member::Jd {
+                comments,
+                parts,
+                loc,
+            } => {
+                self.comments(depth, comments);
+                let parts: Vec<String> = parts
+                    .iter()
+                    .map(|p| format!("({})", Self::list(p)))
+                    .collect();
+                self.line(depth, &format!("jd @{} {}", loc.0, parts.join(", ")));
             }
             Member::Path {
                 comments,

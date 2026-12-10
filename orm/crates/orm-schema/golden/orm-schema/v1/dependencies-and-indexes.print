@@ -1,0 +1,27 @@
+format 1
+
+/// The index, mvd and jd members, and an atomic reason on a list-like name (ORM 3, JAM-960).
+schema school
+
+/// Which teachers teach a course and which books it uses, independently of each other.
+table course_offer {
+  course   text
+  teacher  text
+  book     text
+
+  key (course, teacher, book)
+  mvd course ->> teacher
+  jd (course, teacher), (course, book)
+}
+
+/// A supplier's feed row.
+table feed_row {
+  id        uuid  key
+  supplier  text
+  sku       text
+  tag_ids   text
+    reason "kept verbatim from the supplier feed; split by the importer"
+
+  // A wider index than any key or path needs.
+  index feed_row_supplier_sku (supplier, sku)
+}

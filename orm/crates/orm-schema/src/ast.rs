@@ -119,6 +119,25 @@ pub enum Member {
         to: Vec<Name>,
         loc: Loc,
     },
+    /// `index name (a, b)`.
+    Index {
+        comments: Vec<String>,
+        name: Name,
+        columns: Vec<Name>,
+    },
+    /// `mvd a, b ->> c, d`.
+    Mvd {
+        comments: Vec<String>,
+        from: Vec<Name>,
+        to: Vec<Name>,
+        loc: Loc,
+    },
+    /// `jd (a, b), (b, c)`: two or more components.
+    Jd {
+        comments: Vec<String>,
+        parts: Vec<Vec<Name>>,
+        loc: Loc,
+    },
     /// `path name (a, b)`.
     Path {
         comments: Vec<String>,
@@ -135,6 +154,9 @@ impl Member {
             | Member::Unique { comments, .. }
             | Member::ForeignKey { comments, .. }
             | Member::Fd { comments, .. }
+            | Member::Index { comments, .. }
+            | Member::Mvd { comments, .. }
+            | Member::Jd { comments, .. }
             | Member::Path { comments, .. } => comments,
         }
     }
@@ -157,6 +179,17 @@ pub struct Column {
     pub precision: Option<i64>,
     pub default: Option<Literal>,
     pub reason: Option<String>,
+}
+
+impl Column {
+    /// A `text` or `binary` column named `*_list`, `*_csv` or `*_ids`: it looks like a list in one column, so it may
+    /// carry an atomic reason (wiki ORM-Schema-Format, "Delimited-list names").
+    pub fn is_list_like(&self) -> bool {
+        matches!(self.ty, Type::Text | Type::Binary)
+            && ["_list", "_csv", "_ids"]
+                .iter()
+                .any(|s| self.name.text.ends_with(s))
+    }
 }
 
 /// DB 23's canonical column types (wiki ORM-Schema-Format, "Types").

@@ -34,6 +34,8 @@ pub enum Tok {
     Comma,
     Dot,
     Arrow,
+    /// `->>`, a multi-valued dependency's arrow.
+    DoubleArrow,
     Question,
     Equals,
     Eof,
@@ -185,6 +187,10 @@ impl Lexer<'_> {
                 b'a'..=b'z' => self.word(pos)?,
                 b'0'..=b'9' => self.number(pos, false)?,
                 b'-' => match self.peek(1) {
+                    Some(b'>') if self.peek(2) == Some(b'>') => {
+                        self.i += 3;
+                        self.push(Tok::DoubleArrow, pos);
+                    }
                     Some(b'>') => {
                         self.i += 2;
                         self.push(Tok::Arrow, pos);
