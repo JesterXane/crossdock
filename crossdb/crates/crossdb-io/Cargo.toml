@@ -12,6 +12,8 @@ layer = "platform"
 
 [dependencies]
 crossdb-diag = { path = "../crossdb-diag" }
+# DB 10's file prefix and checksums frame the holder record (DB 17a). Same layer.
+crossdb-prims = { path = "../crossdb-prims" }
 crossdb-sys = { path = "../crossdb-sys" }
 
 [dev-dependencies]

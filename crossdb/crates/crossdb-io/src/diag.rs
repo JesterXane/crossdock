@@ -15,12 +15,20 @@ impl Diagnostic for OpenError {
                 .problems
                 .first()
                 .map_or(Code::StorageRefused, Diagnostic::code),
+            OpenError::InUse { .. } => Code::DirectoryInUse,
         }
     }
 
     fn fields(&self, out: &mut Vec<Field>) {
         match self {
             OpenError::Directory(e) => Diagnostic::fields(e, out),
+            // The holder record as the storage.in_use event shows it, or `unreadable`.
+            OpenError::InUse { holder } => out.push(Field::new(
+                "holder",
+                holder
+                    .as_ref()
+                    .map_or_else(|| "unreadable".to_string(), |h| h.to_string()),
+            )),
             OpenError::Refused(report) => {
                 out.push(Field::new("dir", report.dir.display().to_string()));
                 for p in &report.problems {

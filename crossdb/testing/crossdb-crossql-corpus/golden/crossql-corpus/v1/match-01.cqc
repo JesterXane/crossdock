@@ -1,0 +1,123 @@
+crossql-corpus 1
+# CrossQL's MATCH pipe step, USE and OPTIONAL MATCH.
+
+case match-step-equals-gql
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+equiv gql-match-return
+expect valid
+FROM (VALUES (1)) AS one_row (k)
+|> MATCH ON supply (c:Customer)-[:SHIPS_TO]->(w:Warehouse)
+|> SELECT c.name AS name, w.city AS city
+|> ORDER BY name, city
+====
+
+case match-correlated
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+given customer-orders
+expect valid
+FROM customer_orders AS o
+|> WHERE o.status = 'late'
+|> MATCH ON supply (c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)
+|> SELECT o.id, w.city
+|> ORDER BY o.id, w.city
+----
+order exact
+column id BIGINT
+column city TEXT
+row 500, 'Leeds'
+row 502, 'Leeds'
+row 502, 'York'
+====
+
+case match-output-columns
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+given customer-orders
+expect valid
+FROM customer_orders AS o
+|> WHERE o.id = 500
+|> MATCH ON supply (c:Customer {id: o.customer_id})-[e:SHIPS_TO]->(w)
+|> SELECT o.id, c, e, w
+----
+order exact
+column id BIGINT
+column c NODE graph=supply labels=Customer
+column e EDGE graph=supply labels=SHIPS_TO
+column w NODE graph=supply
+row 500, NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02')
+====
+
+case match-no-match-drops-row
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+FROM (VALUES ('C-88'), ('C-00')) AS v (cid)
+|> MATCH ON supply (c:Customer {id: v.cid})
+|> SELECT v.cid
+----
+order exact
+column cid TEXT
+row 'C-88'
+====
+
+case match-optional-keeps-row
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+FROM (VALUES ('C-88'), ('C-00')) AS v (cid)
+|> OPTIONAL MATCH ON supply (c:Customer {id: v.cid})
+|> SELECT v.cid, c
+|> ORDER BY cid
+----
+order exact
+column cid TEXT
+column c NODE graph=supply labels=Customer
+row 'C-00', NULL
+row 'C-88', NODE(supply, Customer, 'C-88')
+====
+
+case match-use-sets-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+equiv match-step-equals-gql
+expect valid
+FROM (VALUES (1)) AS one_row (k)
+|> USE supply
+|> MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse)
+|> SELECT c.name AS name, w.city AS city
+|> ORDER BY name, city
+====
+
+case match-name-clash
+spec CrossDB-CrossQL-Reference#name-resolution
+given supply-tables
+given supply-graph
+given customer-orders
+expect error 42712 CQ-GRAPH-0005 2:21-2:22
+FROM customer_orders AS o
+|> MATCH ON supply (o:Customer {id: o.customer_id})
+====
+
+case match-no-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42704 CQ-GRAPH-0002 2:4-2:22
+FROM (VALUES (1)) AS one_row (k)
+|> MATCH (c:Customer)
+====
+
+case match-unknown-graph
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42704 CQ-GRAPH-0001 2:13-2:20
+FROM (VALUES (1)) AS one_row (k)
+|> MATCH ON nograph (c)
+====

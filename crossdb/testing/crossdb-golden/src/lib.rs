@@ -587,6 +587,34 @@ fn check_runtime_trace(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
 }
 
 /// Every probe journal recovers as its name says (wiki: CrossDB-Probe-Journal-Format, "Golden files").
+/// crossql-corpus/1 (DB 167): every `.cqc` file reads, and writes back to the same bytes.
+fn check_crossql_corpus(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".cqc"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail(dir, "", 0, "directory", "no .cqc files"));
+    }
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let file = crossdb_crossql_corpus::corpus::read(&bytes)
+            .map_err(|e| fail(dir, name, 0, "corpus", e.to_string()))?;
+        if crossdb_crossql_corpus::corpus::write(&file) != bytes {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "corpus",
+                "doesn't write back to the same bytes",
+            ));
+        }
+    }
+    Ok(names.len())
+}
+
 fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_sys::{DirectFile, OpenOptions};
     let expect: [(&str, usize, u64); 3] = [
@@ -725,6 +753,26 @@ fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     })
 }
 
+/// Every lock-holder file decodes to its example record (wiki: CrossDB-Lock-Holder-Format).
+fn check_lock_holder(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_io::holder::golden_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let record = crossdb_io::HolderRecord::decode(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &record != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "record",
+                format!("decodes to {record:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_bench_format::Accepts;
@@ -854,6 +902,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "bench-accepts",
         version: 1,
         check: check_bench_accepts,
+    },
+    Golden {
+        id: "lock-holder",
+        version: 1,
+        check: check_lock_holder,
+    },
+    Golden {
+        id: "crossql-corpus",
+        version: 1,
+        check: check_crossql_corpus,
     },
     Golden {
         id: "quarantine-log",

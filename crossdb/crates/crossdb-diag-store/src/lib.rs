@@ -15,16 +15,8 @@ use crossdb_prims::format::{Checksum, FilePrefix, FormatError, Problem};
 
 /// The boundary error for a file-format problem in `path`.
 pub(crate) fn format_error(path: &std::path::Path, e: FormatError) -> Error {
-    let code = match e.problem {
-        Problem::Truncated { .. } => Code::FileTruncated,
-        Problem::BadMagic { .. } => Code::FileBadMagic,
-        Problem::ChecksumMismatch { .. } => Code::FormatChecksumMismatch,
-        Problem::UnknownVersion { .. } => Code::FormatVersionUnknown,
-        Problem::EpochTooNew { .. } => Code::FormatEpochTooNew,
-        Problem::NotMultipleOf8 { .. }
-        | Problem::TooSmall { .. }
-        | Problem::NonZeroReserved { .. } => Code::FormatFieldInvalid,
-    };
+    // The registry code is crossdb-prims' mapping (DB 11), so every format reports a problem the same way.
+    let code = crossdb_diag::Diagnostic::code(&e);
     Error::new(code, format!("{}: {e}", path.display()))
         .with_field("file", path.display().to_string())
         .with_field("offset", e.offset)

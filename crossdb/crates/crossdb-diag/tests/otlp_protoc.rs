@@ -8,6 +8,7 @@
 //! It needs `CROSSDB_PROTOC` (the `protoc` binary) and `CROSSDB_OTLP_PROTO` (the opentelemetry-proto checkout).
 //! CI's Linux legs set both and `CROSSDB_REQUIRE_PROTOC=1`, so a missing tool fails there; elsewhere the test says
 //! it was skipped and passes.
+#![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::process::Command;

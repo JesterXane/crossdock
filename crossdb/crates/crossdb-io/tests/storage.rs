@@ -52,8 +52,13 @@ fn the_self_test_passes_on_the_build_disk_and_leaves_nothing_behind() {
             sink.names(),
             vec!["storage.detected", "storage.alignment", "selftest.passed"]
         );
-        assert!(entries(&dir).is_empty(), "the probe file was not deleted");
+        assert_eq!(
+            entries(&dir),
+            vec![crossdb_io::LOCK_FILE],
+            "the probe file was not deleted"
+        );
         eprintln!("{mode:?}: {report:?}");
+        drop(storage);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -182,6 +187,12 @@ fn an_embedded_flush_failure_poisons_the_instance_until_reopened() {
         4
     );
     drop(file);
+    // The poisoned instance still holds the directory's lock until it is dropped.
+    assert!(matches!(
+        Storage::open(&dir, StorageOptions::new(Mode::Embedded), sink.clone()),
+        Err(OpenError::InUse { .. })
+    ));
+    drop(storage);
 
     // Reopening gives a healthy instance.
     let reopened = Storage::open(&dir, StorageOptions::new(Mode::Embedded), sink).unwrap();
@@ -191,6 +202,8 @@ fn an_embedded_flush_failure_poisons_the_instance_until_reopened() {
         .unwrap();
     file.sync_data().unwrap();
     drop(file);
+    // On Windows the held lock file cannot be deleted, so the instance is dropped first.
+    drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

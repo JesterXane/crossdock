@@ -82,7 +82,9 @@ impl Event {
         match self {
             Event::SelfTestFailed { .. }
             | Event::FlushFailed { .. }
-            | Event::InstancePoisoned { .. } => Severity::Error,
+            | Event::InstancePoisoned { .. }
+            // The open is refused.
+            | Event::DirectoryInUse { .. } => Severity::Error,
             Event::RuntimeRegistrationSkipped { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
@@ -182,6 +184,20 @@ mod tests {
                 core: 2,
                 resource: "buffers",
                 error: "ENOMEM".into(),
+            },
+            Event::DirectoryInUse {
+                dir: PathBuf::from("/data"),
+                holder: Some(crate::events::LockHolder {
+                    pid: 4242,
+                    host: "db host".into(),
+                    mode: "server",
+                    version: "0.1.0".into(),
+                    since: "2026-12-09T14:02:11Z".into(),
+                }),
+            },
+            Event::DirectoryInUse {
+                dir: PathBuf::from("/data"),
+                holder: None,
             },
         ]
     }

@@ -24,7 +24,11 @@ impl Diagnostic for FormatError {
             Problem::EpochTooNew { .. } => Code::FormatEpochTooNew,
             Problem::NotMultipleOf8 { .. }
             | Problem::TooSmall { .. }
-            | Problem::NonZeroReserved { .. } => Code::FormatFieldInvalid,
+            | Problem::NonZeroReserved { .. }
+            | Problem::NotAllowed { .. }
+            // Two length fields of a complete unit disagree: no bytes are missing, so not a truncation.
+            | Problem::LengthMismatch { .. } => Code::FormatFieldInvalid,
+            Problem::NotUtf8 { .. } => Code::EncodingInvalid,
         }
     }
 

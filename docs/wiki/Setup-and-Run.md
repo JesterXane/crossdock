@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-996._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 ## Prerequisites
 
@@ -49,6 +49,9 @@ cargo test --workspace --all-features --locked
 cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked   # the same tests, with the CI report
 cargo run -p crossdb-gates-demo                                    # the DB 1 demo: each gate failing, then passing
 cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
+cargo run -p crossdb-lock-demo                                     # the DB 17a demo: a held data directory refused, then reopened after a kill
+cargo run -p crossdb-lock-demo -- hold <dir>                       # DB 17a by hand: hold <dir> until Enter (run `open <dir>` in a second terminal)
+cargo run -p crossdb-lock-demo -- open <dir>                       # DB 17a by hand: try once; says "refused: in use by PID ..." or "opened"
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
@@ -63,6 +66,7 @@ cargo run --release -p crossdb-format-demo                         # the DB 10 d
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
+cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
@@ -149,12 +153,22 @@ Both need `LINEAR_API_KEY` and `REPO_URL` in the environment. To accept a regres
 
 ### Unicode: data, tables and the demo (DB 24a)
 
-The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-db-24a) and the accepted collation names on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations). From `crossdb/`:
+The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-db-24a) and the accepted collation names on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations). From `crossdb/`:
 
 - `cargo run -p crossdb-ucdgen -- generate` reads `data/unicode/18.0.0/` and `data/cldr/49/` and writes `crates/crossdb-unicode/src/generated/`. It stops with an error if a file is missing or does not parse (an LFS pointer left in place of a file does not parse; the read error suggests `git lfs pull`), if the UCD is not final, or if it meets a casing context or tailoring rule it does not understand.
 - `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
 - `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
 - `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+
+### CrossQL: grammar, corpus and reference page (DB 167)
+
+The specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). From `crossdb/`:
+
+- `cargo run --release -p crossdb-crossql-corpus -- check-grammar` checks `crates/crossdb-crossql/grammar/crossql-1.ebnf` (LL(1) with its listed exceptions, the reserved words) and runs every corpus case through the grammar. It took 11 seconds in a release build on the development machine (Windows 11, measured once with `time`); a debug build is much slower.
+- `cargo run -p crossdb-crossql-corpus -- check-corpus` checks the corpus files in `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/`.
+- `cargo run -p crossdb-crossql-corpus -- render-grammar` rewrites the generated sections of the reference page after the grammar or the error catalogue changes; `render-grammar --check` fails if they differ. CI runs the check.
+- While editing the grammar: `keywords` prints the NonReservedWord rule to paste into the grammar, `why-conflict RULE` shows the token sequences that still predict more than one branch, `why-follow RULE TOKEN` where a token enters a rule's FOLLOW set, and `why-reserved WORD...` the conflicts that keep words reserved.
+- `cargo run --release -p crossdb-crossql-demo` runs the three checks above on copies in memory and prints five parts: the checks passing (with the cases per family), then three breakages, each caught by one check (an LL(1) conflict from PostgreSQL's `DISTINCT ON` added to `SetQuantifier`, a reject case given a lex error code instead of its parse error code, the reference page out of sync with a changed catalogue message), and last, that every file it read is unchanged. It exits 1 if a breakage is not caught. Its tests take minutes in a debug build, so they are ignored in a normal `cargo test`; run them with `cargo test --release -p crossdb-crossql-demo -- --ignored`, as CI does.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 
@@ -176,7 +190,7 @@ bash benchmarks/crossdb-rivals/fetch.sh      # pinned rival sources into vendor/
 bash benchmarks/crossdb-rivals/run.sh [--cpu 0] [--quick] [--only hash|unpack|varint|bitset|column|memory] [--summary <file>]
 ```
 
-`run.sh` builds the rivals once (`build.sh`, each with `-O3 -march=native`, its strongest build), builds the harness and CrossDB for the baseline x86-64 CPU, as CrossDB ships (its kernels pick their tier at run time), checks that every rival returns the same output as CrossDB, then times them in interleaved rounds. It prints one `bench:` line per case and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `CROSSDB_RIVALS_NATIVE=1 bash benchmarks/crossdb-rivals/run.sh` builds the harness with `-C target-cpu=native` instead, in its own target directory; the varint-simd crate only uses SIMD when its target features are enabled at compile time, so its rows count only in that build. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
+`run.sh` builds the rivals once (`build.sh`, each with `-O3 -march=native`, its strongest build), builds the harness and CrossDB for the baseline x86-64 CPU, as CrossDB ships (its kernels pick their tier at run time), checks that every rival returns the same output as CrossDB, then times them on DB 9's runner (since JAM-999): each case warms up until steady, then 11 rounds of about 4 ms (5 of 1 ms with `--quick`) run in a seeded shuffled order, with the clock's own cost subtracted. It prints one `bench:` line per case, ending in `steady=` (`false` when the warm-up reached its cap first) and `warmup_ms=`, and a table with CrossDB, the fastest rival and the speed-up. Rows labelled `crossdb@<tier>` time one CrossDB tier on its own. `CROSSDB_RIVALS_NATIVE=1 bash benchmarks/crossdb-rivals/run.sh` builds the harness with `-C target-cpu=native` instead, in its own target directory; the varint-simd crate only uses SIMD when its target features are enabled at compile time, so its rows count only in that build. `sweep-crc32.sh` reruns the sweep that chose the CRC32C variant in `crc32-variant.txt`.
 
 ### Unicode table spike: designs and the ICU head-to-head (JAM-942)
 
