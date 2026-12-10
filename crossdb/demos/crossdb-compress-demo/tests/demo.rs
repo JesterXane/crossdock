@@ -6,7 +6,14 @@ use crossdb_compress_demo::{bomb, compress, corrupt, doubles, lines, round_trips
 
 fn urls() -> Vec<u8> {
     (0..70_000u64)
-        .flat_map(|i| format!("https://www.example{}.org/item/{}\n", i % 13, i * 7919 % 100_000).into_bytes())
+        .flat_map(|i| {
+            format!(
+                "https://www.example{}.org/item/{}\n",
+                i % 13,
+                i * 7919 % 100_000
+            )
+            .into_bytes()
+        })
         .collect()
 }
 
@@ -17,7 +24,9 @@ fn part_1_and_2_the_chooser_compresses_and_round_trips() {
     let c = compress(&d);
     assert!(c.ratio() > 1.5, "{}", c.ratio());
     assert!(round_trips(&d, &c).unwrap());
-    let prices: Vec<u8> = (0..1000u64).flat_map(|i| ((i * 37 % 5000) as f64 / 100.0).to_le_bytes()).collect();
+    let prices: Vec<u8> = (0..1000u64)
+        .flat_map(|i| ((i * 37 % 5000) as f64 / 100.0).to_le_bytes())
+        .collect();
     let d = doubles("prices", &prices);
     let c = compress(&d);
     assert!(round_trips(&d, &c).unwrap());
@@ -29,7 +38,16 @@ fn part_3_the_bomb_is_refused() {
     let b = bomb();
     assert_eq!(b.len(), 56);
     let e = block::decode(&b, 0, 1 << 20).unwrap_err();
-    assert!(matches!(e.problem, Problem::OutputTooLarge { size: 1_310_720, .. }), "{e}");
+    assert!(
+        matches!(
+            e.problem,
+            Problem::OutputTooLarge {
+                size: 1_310_720,
+                ..
+            }
+        ),
+        "{e}"
+    );
 }
 
 #[test]

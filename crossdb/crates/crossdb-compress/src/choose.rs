@@ -37,7 +37,14 @@ impl Ctx {
         encode_column(data, depth, None, self).expect("the chooser always finds a codec")
     }
 
-    fn push(&mut self, data: &Data, depth: u8, codec: Codec, estimates: Vec<(Codec, u64)>, reason: Reason) {
+    fn push(
+        &mut self,
+        data: &Data,
+        depth: u8,
+        codec: Codec,
+        estimates: Vec<(Codec, u64)>,
+        reason: Reason,
+    ) {
         if self.record {
             self.choices.push(Choice {
                 depth,
@@ -106,7 +113,10 @@ pub(crate) fn sample(data: &Data) -> Data {
 
 /// Codes `data` with `codec`, or `None` if the codec does not code it.
 pub(crate) fn encode_with(codec: Codec, data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
-    if !codec.allows(data.ty()) || data.len() == 0 && codec != Codec::Plain || depth >= MAX_DEPTH && codec.has_children() {
+    if !codec.allows(data.ty())
+        || data.len() == 0 && codec != Codec::Plain
+        || depth >= MAX_DEPTH && codec.has_children()
+    {
         return None;
     }
     match codec {
@@ -126,7 +136,12 @@ pub(crate) fn encode_with(codec: Codec, data: &Data, depth: u8, ctx: &mut Ctx) -
 
 /// Codes `data` at `depth` with `forced`, or with the codec the chooser picks. `None` only when a forced codec does
 /// not code the column.
-pub(crate) fn encode_column(data: &Data, depth: u8, forced: Option<Codec>, ctx: &mut Ctx) -> Option<Vec<u8>> {
+pub(crate) fn encode_column(
+    data: &Data,
+    depth: u8,
+    forced: Option<Codec>,
+    ctx: &mut Ctx,
+) -> Option<Vec<u8>> {
     if let Some(codec) = forced {
         let bytes = encode_with(codec, data, depth, ctx)?;
         ctx.push(data, depth, codec, Vec::new(), Reason::Forced);
@@ -142,7 +157,11 @@ pub(crate) fn encode_column(data: &Data, depth: u8, forced: Option<Codec>, ctx: 
         return crate::constant::encode_node(data, depth);
     }
     if depth >= MAX_DEPTH {
-        let codec = if data.ty().is_int() { Codec::For } else { Codec::Plain };
+        let codec = if data.ty().is_int() {
+            Codec::For
+        } else {
+            Codec::Plain
+        };
         ctx.push(data, depth, codec, Vec::new(), Reason::MaxDepth);
         return encode_with(codec, data, depth, ctx);
     }
@@ -166,11 +185,17 @@ pub(crate) fn encode_column(data: &Data, depth: u8, forced: Option<Codec>, ctx: 
     let tie = ranked.len() > 1 && ranked[0].1 == ranked[1].1;
     for (i, &(codec, _)) in ranked.iter().enumerate() {
         let at = ctx.choices.len();
-        ctx.push(data, depth, codec, std::mem::take(&mut estimates), match (i, tie) {
-            (0, true) => Reason::TieFasterDecode,
-            (0, false) => Reason::SmallestEstimate,
-            _ => Reason::Fallback,
-        });
+        ctx.push(
+            data,
+            depth,
+            codec,
+            std::mem::take(&mut estimates),
+            match (i, tie) {
+                (0, true) => Reason::TieFasterDecode,
+                (0, false) => Reason::SmallestEstimate,
+                _ => Reason::Fallback,
+            },
+        );
         if let Some(bytes) = encode_with(codec, data, depth, ctx) {
             return Some(bytes);
         }
@@ -179,7 +204,11 @@ pub(crate) fn encode_column(data: &Data, depth: u8, forced: Option<Codec>, ctx: 
             ctx.choices.truncate(at);
         }
     }
-    let codec = if data.ty().is_int() { Codec::For } else { Codec::Plain };
+    let codec = if data.ty().is_int() {
+        Codec::For
+    } else {
+        Codec::Plain
+    };
     ctx.push(data, depth, codec, estimates, Reason::Fallback);
     encode_with(codec, data, depth, ctx)
 }
@@ -199,8 +228,14 @@ mod tests {
         assert_eq!(s, sample(&data));
         let bits = crate::block::fixed_bits(&s);
         for (k, run) in bits.chunks(64).enumerate() {
-            assert!(run.windows(2).all(|w| w[1] == w[0] + 1), "run {k} is consecutive");
-            assert!(run[0] >= (k * 6553) as u64 && run[63] < ((k + 1) * 6554) as u64, "run {k} is in its tenth");
+            assert!(
+                run.windows(2).all(|w| w[1] == w[0] + 1),
+                "run {k} is consecutive"
+            );
+            assert!(
+                run[0] >= (k * 6553) as u64 && run[63] < ((k + 1) * 6554) as u64,
+                "run {k} is in its tenth"
+            );
         }
         let small = Data::Bytes(vec![b"a".to_vec(); 100]);
         assert_eq!(sample(&small), small);

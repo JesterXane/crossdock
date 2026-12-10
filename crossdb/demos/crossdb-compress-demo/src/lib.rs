@@ -67,20 +67,28 @@ pub fn lines(name: &str, text: &[u8]) -> Dataset {
     Dataset {
         name: name.to_string(),
         file_bytes: text.len() as u64,
-        blocks: all.chunks(MAX_VALUES).map(|c| Column::Bytes(c.to_vec())).collect(),
+        blocks: all
+            .chunks(MAX_VALUES)
+            .map(|c| Column::Bytes(c.to_vec()))
+            .collect(),
     }
 }
 
 /// Little-endian doubles as `f64` blocks; trailing bytes short of a double are ignored.
 pub fn doubles(name: &str, bytes: &[u8]) -> Dataset {
     let all: Vec<f64> = bytes
-        .chunks_exact(8)
-        .map(|c| f64::from_le_bytes(c.try_into().expect("8 bytes")))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&c| f64::from_le_bytes(c))
         .collect();
     Dataset {
         name: name.to_string(),
         file_bytes: bytes.len() as u64,
-        blocks: all.chunks(MAX_VALUES).map(|c| Column::F64(c.to_vec())).collect(),
+        blocks: all
+            .chunks(MAX_VALUES)
+            .map(|c| Column::F64(c.to_vec()))
+            .collect(),
     }
 }
 
@@ -94,7 +102,10 @@ pub fn load_all(dir: &Path) -> Vec<Dataset> {
     }
     for name in ALP {
         if let Ok(b) = std::fs::read(dir.join("alp").join(name)) {
-            out.push(doubles(&format!("alp/{}", name.trim_end_matches(".bin")), &b));
+            out.push(doubles(
+                &format!("alp/{}", name.trim_end_matches(".bin")),
+                &b,
+            ));
         }
     }
     out

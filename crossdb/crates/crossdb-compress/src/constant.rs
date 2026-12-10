@@ -29,7 +29,10 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
     match n.value("constant value")? {
         Value1::Fixed(v) => Ok(Data::fixed(n.ty, decode(&v, n.count))),
         Value1::Bytes(s) => {
-            n.check_size((s.len() as u64 + 4) * n.count as u64, "constant value")?;
+            n.check_size(
+                (s.len() as u64 + 4).saturating_mul(n.count as u64),
+                "constant value",
+            )?;
             Ok(Data::Bytes(decode(&s, n.count)))
         }
     }

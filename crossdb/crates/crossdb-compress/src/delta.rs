@@ -22,14 +22,35 @@ use crate::{VECTOR, mask};
 
 /// The `delta/1` node of `data` (integers): bases and deltas as children, of the unsigned type of the same width.
 pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u8>> {
-    let Data::Fixed { ty, bits } = data else { return None };
+    let Data::Fixed { ty, bits } = data else {
+        return None;
+    };
     let d = encode(bits, ty.bits());
     let uty = ValueType::unsigned(ty.bits());
     let children = [
-        ctx.child(&Data::Fixed { ty: uty, bits: d.bases }, depth + 1),
-        ctx.child(&Data::Fixed { ty: uty, bits: d.deltas }, depth + 1),
+        ctx.child(
+            &Data::Fixed {
+                ty: uty,
+                bits: d.bases,
+            },
+            depth + 1,
+        ),
+        ctx.child(
+            &Data::Fixed {
+                ty: uty,
+                bits: d.deltas,
+            },
+            depth + 1,
+        ),
     ];
-    Some(node(Codec::Delta, *ty, depth, data.len(), Out::default(), &children))
+    Some(node(
+        Codec::Delta,
+        *ty,
+        depth,
+        data.len(),
+        Out::default(),
+        &children,
+    ))
 }
 
 /// Reads a `delta/1` node.
@@ -39,13 +60,22 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
     let vectors = n.count.div_ceil(VECTOR);
     let bases = n.child(uty, Some(vectors * lanes(t)), "delta bases")?;
     let deltas = n.child(uty, Some(vectors * VECTOR), "delta deltas")?;
-    let d = Delta {
-        bits: t,
-        count: n.count,
-        bases: fixed_bits(&bases).to_vec(),
-        deltas: fixed_bits(&deltas).to_vec(),
-    };
-    Ok(Data::Fixed { ty: n.ty, bits: decode(&d) })
+    let bits = decode_checked(
+        t,
+        n.count,
+        fixed_bits(&bases),
+        fixed_bits(&deltas),
+        |_, _| Ok(()),
+    )
+    .map_err(|(field, index)| {
+        n.err(
+            field,
+            crate::block::Problem::NonCanonical {
+                index: index as u64,
+            },
+        )
+    })?;
+    Ok(Data::Fixed { ty: n.ty, bits })
 }
 
 /// A delta-coded column.
@@ -128,6 +158,36 @@ pub fn decode_vector(bits: u32, bases: &[u64], deltas: &[u64], out: &mut [u64; V
         }
     }
     untranspose(&t, out);
+}
+
+/// Decodes `count` values from `bases` and `deltas` (whole vectors), checking that the bytes are the canonical
+/// encoding: every lane's row-0 delta is 0, and the last vector's padding repeats its last real value. Each vector
+/// (all 1024 values, padding included) is passed to `each`. On a non-canonical encoding, returns the field and the
+/// index into `deltas`.
+pub(crate) fn decode_checked(
+    bits: u32,
+    count: usize,
+    bases: &[u64],
+    deltas: &[u64],
+    mut each: impl FnMut(usize, &[u64; VECTOR]) -> Result<(), (&'static str, usize)>,
+) -> Result<Vec<u64>, (&'static str, usize)> {
+    let l = lanes(bits);
+    let mut out = Vec::with_capacity(count);
+    let mut vector = [0u64; VECTOR];
+    for (v, d) in deltas.chunks(VECTOR).enumerate() {
+        if let Some(lane) = (0..l).find(|&lane| d[position(0, lane)] != 0) {
+            return Err(("delta deltas", v * VECTOR + position(0, lane)));
+        }
+        decode_vector(bits, &bases[v * l..(v + 1) * l], d, &mut vector);
+        let take = (count - v * VECTOR).min(VECTOR);
+        if let Some(i) = (take..VECTOR).find(|&i| vector[i] != vector[take - 1]) {
+            let at = crossdb_prims::bitpack::fastlanes::transposed_target(i);
+            return Err(("delta padding", v * VECTOR + at));
+        }
+        each(v, &vector)?;
+        out.extend_from_slice(&vector[..take]);
+    }
+    Ok(out)
 }
 
 /// The values of `d`.

@@ -19,7 +19,9 @@
 
 use std::collections::HashMap;
 
-use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, encode_plain, fixed_bits, node};
+use crate::block::{
+    Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, encode_plain, fixed_bits, node,
+};
 use crate::choose::Ctx;
 
 /// The `fsst/1` node of `data` (byte strings): the symbol table, then the string ends and the code stream as
@@ -53,7 +55,14 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
         bits: f.codes.iter().map(|&c| u64::from(c)).collect(),
     };
     let children = [ctx.child(&ends, depth + 1), encode_plain(&codes, depth + 1)];
-    Some(node(Codec::Fsst, ValueType::Bytes, depth, data.len(), p, &children))
+    Some(node(
+        Codec::Fsst,
+        ValueType::Bytes,
+        depth,
+        data.len(),
+        p,
+        &children,
+    ))
 }
 
 /// Reads an `fsst/1` node.
@@ -82,8 +91,14 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
     for &l in &lens {
         let at = n.pos();
         let w = n.take(8, "fsst symbol")?;
-        if w[l..].iter().any(|&b| b != 0) {
-            return Err(n.err_at(at + l, "fsst symbol", Problem::NonZeroReserved { value: u64::from(w[l]) }));
+        if let Some(k) = (l..8).find(|&k| w[k] != 0) {
+            return Err(n.err_at(
+                at + k,
+                "fsst symbol",
+                Problem::NonZeroReserved {
+                    value: u64::from(w[k]),
+                },
+            ));
         }
         symbols.push(w[..l].to_vec());
     }
@@ -107,7 +122,19 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
                 },
             ));
         }
-        let mut s = Vec::new();
+        let bad = |o: usize| {
+            n.err(
+                "fsst code stream",
+                Problem::OutOfRange {
+                    value: u64::from(codes[start + o]),
+                    min: 0,
+                    max: u64::from(count),
+                },
+            )
+        };
+        let len = table.decoded_len(&codes[start..e]).map_err(bad)?;
+        n.check_size(size + len + 4, "fsst code stream")?;
+        let mut s = Vec::with_capacity(len as usize);
         table.decode_into(&codes[start..e], &mut s).map_err(|o| {
             n.err(
                 "fsst code stream",
@@ -216,6 +243,23 @@ impl SymbolTable {
 
     /// Decompresses one string's codes, appending the bytes to `out`. A code with no symbol, or an escape at the end,
     /// is refused with its offset in `codes`.
+    /// The decoded length of `codes`, or the offset of the first bad code (as [`SymbolTable::decode_into`]).
+    pub fn decoded_len(&self, codes: &[u8]) -> Result<u64, usize> {
+        let (mut i, mut len) = (0, 0u64);
+        while i < codes.len() {
+            let c = codes[i];
+            if c == ESCAPE {
+                codes.get(i + 1).ok_or(i)?;
+                len += 1;
+                i += 2;
+            } else {
+                len += self.symbols.get(c as usize).ok_or(i)?.len() as u64;
+                i += 1;
+            }
+        }
+        Ok(len)
+    }
+
     pub fn decode_into(&self, codes: &[u8], out: &mut Vec<u8>) -> Result<(), usize> {
         let mut i = 0;
         while i < codes.len() {

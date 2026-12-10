@@ -674,11 +674,27 @@ fn check_compress(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
         let back = crossdb_compress::block::decode(&bytes, 0, u64::MAX)
             .map_err(|e| fail(dir, &b.file, e.offset, e.field, e.problem.to_string()))?;
         if !back.same_bits(&b.input) {
-            return Err(fail(dir, &b.file, 0, "values", "do not match the seeded golden input"));
+            return Err(fail(
+                dir,
+                &b.file,
+                0,
+                "values",
+                "do not match the seeded golden input",
+            ));
         }
         if bytes != b.bytes {
-            let at = bytes.iter().zip(&b.bytes).position(|(x, y)| x != y).unwrap_or(bytes.len().min(b.bytes.len()));
-            return Err(fail(dir, &b.file, at as u64, "bytes", "the encoder no longer reproduces the file"));
+            let at = bytes
+                .iter()
+                .zip(&b.bytes)
+                .position(|(x, y)| x != y)
+                .unwrap_or(bytes.len().min(b.bytes.len()));
+            return Err(fail(
+                dir,
+                &b.file,
+                at as u64,
+                "bytes",
+                "the encoder no longer reproduces the file",
+            ));
         }
     }
     Ok(n)

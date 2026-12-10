@@ -6,7 +6,9 @@
 //! The codes are a child column that the chooser codes again (bit-packing at least, in `bit_width(len - 1)` bits).
 
 use crate::bit_width;
-use crate::block::{Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, fixed_bits, key, node, unkey};
+use crate::block::{
+    Codec, Data, DecodeError, NodeIn, Out, Problem, ValueType, fixed_bits, key, node, unkey,
+};
 use crate::choose::Ctx;
 
 /// The `dict/1` node of `data`: the dictionary (ascending) and `u16` codes as children.
@@ -15,7 +17,13 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
         Data::Fixed { ty, bits } => {
             let d = encode(&bits.iter().map(|&b| key(*ty, b)).collect::<Vec<_>>());
             let values = d.values.iter().map(|&k| unkey(*ty, k)).collect();
-            (Data::Fixed { ty: *ty, bits: values }, d.codes)
+            (
+                Data::Fixed {
+                    ty: *ty,
+                    bits: values,
+                },
+                d.codes,
+            )
         }
         Data::Bytes(s) => {
             let d = encode(s);
@@ -26,8 +34,18 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
         ty: ValueType::U16,
         bits: codes.into_iter().map(u64::from).collect(),
     };
-    let children = [ctx.child(&dictionary, depth + 1), ctx.child(&codes, depth + 1)];
-    Some(node(Codec::Dict, data.ty(), depth, data.len(), Out::default(), &children))
+    let children = [
+        ctx.child(&dictionary, depth + 1),
+        ctx.child(&codes, depth + 1),
+    ];
+    Some(node(
+        Codec::Dict,
+        data.ty(),
+        depth,
+        data.len(),
+        Out::default(),
+        &children,
+    ))
 }
 
 /// Reads a `dict/1` node.
@@ -45,11 +63,18 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
         ));
     }
     let ascending = match &dictionary {
-        Data::Fixed { ty, bits } => bits.windows(2).position(|w| key(*ty, w[0]) >= key(*ty, w[1])),
+        Data::Fixed { ty, bits } => bits
+            .windows(2)
+            .position(|w| key(*ty, w[0]) >= key(*ty, w[1])),
         Data::Bytes(s) => s.windows(2).position(|w| w[0] >= w[1]),
     };
     if let Some(i) = ascending {
-        return Err(n.err("dict dictionary", Problem::NotAscending { index: i as u64 + 1 }));
+        return Err(n.err(
+            "dict dictionary",
+            Problem::NotAscending {
+                index: i as u64 + 1,
+            },
+        ));
     }
     let codes = n.child(ValueType::U16, Some(n.count), "dict codes")?;
     let codes = fixed_bits(&codes);
@@ -69,7 +94,10 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
             bits: codes.iter().map(|&c| bits[c as usize]).collect(),
         },
         Data::Bytes(s) => {
-            n.check_size(codes.iter().map(|&c| s[c as usize].len() as u64 + 4).sum(), "dict codes")?;
+            n.check_size(
+                codes.iter().map(|&c| s[c as usize].len() as u64 + 4).sum(),
+                "dict codes",
+            )?;
             Data::Bytes(codes.iter().map(|&c| s[c as usize].clone()).collect())
         }
     })

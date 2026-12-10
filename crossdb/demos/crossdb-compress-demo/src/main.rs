@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crossdb_compress::block;
-use crossdb_compress_demo::{Dataset, bomb, compress, corrupt, default_data_dir, load_all, round_trips, size_chart_csv};
+use crossdb_compress_demo::{
+    Dataset, bomb, compress, corrupt, default_data_dir, load_all, round_trips, size_chart_csv,
+};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
@@ -33,7 +35,9 @@ fn main() -> ExitCode {
     let (mut data, mut dataset, mut out) = (default_data_dir(), "dbtext/urls".to_string(), None);
     let mut i = 0;
     while i < args.len() {
-        let Some(v) = args.get(i + 1).cloned() else { return usage() };
+        let Some(v) = args.get(i + 1).cloned() else {
+            return usage();
+        };
         match args[i].as_str() {
             "--data" => data = PathBuf::from(v),
             "--dataset" => dataset = v,
@@ -44,7 +48,10 @@ fn main() -> ExitCode {
     }
     let all = load_all(&data);
     if all.is_empty() {
-        eprintln!("no datasets under {}: run benchmarks/data/fetch.sh first", data.display());
+        eprintln!(
+            "no datasets under {}: run benchmarks/data/fetch.sh first",
+            data.display()
+        );
         return ExitCode::FAILURE;
     }
     match command.as_str() {
@@ -70,10 +77,16 @@ fn main() -> ExitCode {
 }
 
 fn ratios(all: &[Dataset]) -> ExitCode {
-    println!("dataset,values,file_bytes,declared_bytes,compressed_bytes,ratio_declared,ratio_file,root_codecs");
+    println!(
+        "dataset,values,file_bytes,declared_bytes,compressed_bytes,ratio_declared,ratio_file,root_codecs"
+    );
     for d in all {
         let c = compress(d);
-        let mut roots: Vec<&str> = c.blocks.iter().map(|b| b.1.choices[0].codec.format()).collect();
+        let mut roots: Vec<&str> = c
+            .blocks
+            .iter()
+            .map(|b| b.1.choices[0].codec.format())
+            .collect();
         roots.dedup();
         println!(
             "{},{},{},{},{},{:.2},{:.2},{}",
@@ -86,7 +99,11 @@ fn ratios(all: &[Dataset]) -> ExitCode {
             d.file_bytes as f64 / c.compressed as f64,
             roots.join("+")
         );
-        assert!(round_trips(d, &c).expect("every block decodes"), "{} round-trips", d.name);
+        assert!(
+            round_trips(d, &c).expect("every block decodes"),
+            "{} round-trips",
+            d.name
+        );
     }
     ExitCode::SUCCESS
 }
@@ -96,7 +113,12 @@ fn demo(d: &Dataset) -> ExitCode {
     println!("{BOLD}CrossDB DB 79: std-only columnar compression{RESET}\n");
 
     println!("{BOLD}{CYAN}1. The chooser compresses a real dataset{RESET}");
-    println!("{DIM}   {} ({} values in {} block(s)); the first block's codec tree:{RESET}", d.name, d.blocks.iter().map(|b| b.len()).sum::<usize>(), d.blocks.len());
+    println!(
+        "{DIM}   {} ({} values in {} block(s)); the first block's codec tree:{RESET}",
+        d.name,
+        d.blocks.iter().map(|b| b.len()).sum::<usize>(),
+        d.blocks.len()
+    );
     let c = compress(d);
     let first = &c.blocks[0].1;
     for ch in &first.choices {
@@ -119,7 +141,11 @@ fn demo(d: &Dataset) -> ExitCode {
 
     println!("{BOLD}{CYAN}2. Every block decodes back, bit for bit{RESET}");
     match round_trips(d, &c) {
-        Ok(true) => println!("   {GREEN}OK{RESET}   {} block(s), {} values identical\n", c.blocks.len(), c.values),
+        Ok(true) => println!(
+            "   {GREEN}OK{RESET}   {} block(s), {} values identical\n",
+            c.blocks.len(),
+            c.values
+        ),
         other => {
             ok = false;
             println!("   {RED}FAIL{RESET} {other:?}\n");
@@ -128,7 +154,10 @@ fn demo(d: &Dataset) -> ExitCode {
 
     println!("{BOLD}{CYAN}3. A decompression bomb is refused{RESET}");
     let b = bomb();
-    println!("{DIM}   a {}-byte block that declares 64 bytes but would expand to 1,310,720{RESET}", b.len());
+    println!(
+        "{DIM}   a {}-byte block that declares 64 bytes but would expand to 1,310,720{RESET}",
+        b.len()
+    );
     match block::decode(&b, 0, 1 << 20) {
         Err(e) => println!("   {GREEN}REFUSED{RESET} {e}\n"),
         Ok(_) => {
@@ -140,13 +169,22 @@ fn demo(d: &Dataset) -> ExitCode {
     println!("{BOLD}{CYAN}4. A corrupt block is rejected with its offset and field{RESET}");
     let (bad, at) = corrupt(&c.blocks[0].0);
     let base = 4096;
-    println!("{DIM}   block byte {at} (the root codec ID) set to 200; the block sits at file offset {base}{RESET}");
+    println!(
+        "{DIM}   block byte {at} (the root codec ID) set to 200; the block sits at file offset {base}{RESET}"
+    );
     match block::decode(&bad, base, 1 << 30) {
-        Err(e) => println!("   {GREEN}REJECTED{RESET} offset {} field \"{}\": {}", e.offset, e.field, e.problem),
+        Err(e) => println!(
+            "   {GREEN}REJECTED{RESET} offset {} field \"{}\": {}",
+            e.offset, e.field, e.problem
+        ),
         Ok(_) => {
             ok = false;
             println!("   {RED}DECODED{RESET}");
         }
     }
-    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }

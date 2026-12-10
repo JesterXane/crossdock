@@ -315,7 +315,11 @@ pub(crate) fn key(ty: ValueType, bits: u64) -> u64 {
     if ty.is_signed() {
         bits ^ sign
     } else if ty.is_float() {
-        if bits & sign != 0 { !bits & crate::mask(t) } else { bits | sign }
+        if bits & sign != 0 {
+            !bits & crate::mask(t)
+        } else {
+            bits | sign
+        }
     } else {
         bits
     }
@@ -328,7 +332,11 @@ pub(crate) fn unkey(ty: ValueType, k: u64) -> u64 {
     if ty.is_signed() {
         k ^ sign
     } else if ty.is_float() {
-        if k & sign != 0 { k ^ sign } else { !k & crate::mask(t) }
+        if k & sign != 0 {
+            k ^ sign
+        } else {
+            !k & crate::mask(t)
+        }
     } else {
         k
     }
@@ -454,6 +462,9 @@ pub enum Problem {
     OutputTooLarge { size: u64, max: u64 },
     /// Values that must be strictly ascending are not.
     NotAscending { index: u64 },
+    /// Bytes that decode but are not the format's one encoding of the values (wiki: "Compression formats"); `index`
+    /// is the offending element of the field.
+    NonCanonical { index: u64 },
     /// Bytes left over at the end of a node or block.
     TrailingBytes { count: u64 },
 }
@@ -464,21 +475,43 @@ impl fmt::Display for Problem {
             Problem::Truncated { needed, available } => {
                 write!(f, "truncated: needs {needed} bytes, {available} available")
             }
-            Problem::NonZeroReserved { value } => write!(f, "reserved bytes are {value:#x}, must be zero"),
-            Problem::OutOfRange { value, min, max } => write!(f, "{value} is outside {min}..={max}"),
-            Problem::Mismatch { expected, found } => write!(f, "{found} where {expected} is required"),
+            Problem::NonZeroReserved { value } => {
+                write!(f, "reserved bytes are {value:#x}, must be zero")
+            }
+            Problem::OutOfRange { value, min, max } => {
+                write!(f, "{value} is outside {min}..={max}")
+            }
+            Problem::Mismatch { expected, found } => {
+                write!(f, "{found} where {expected} is required")
+            }
             Problem::UnknownCodec { id } => write!(f, "codec ID {id} is unknown"),
             Problem::CodecNotAllowed { id, value_type } => {
-                write!(f, "codec {id} is not allowed here for value type {value_type}")
+                write!(
+                    f,
+                    "codec {id} is not allowed here for value type {value_type}"
+                )
             }
-            Problem::UnknownVersion { version } => write!(f, "version {version} is unknown; this binary reads 1"),
+            Problem::UnknownVersion { version } => {
+                write!(f, "version {version} is unknown; this binary reads 1")
+            }
             Problem::DeclaredTooLarge { declared, max } => {
-                write!(f, "declared decoded size {declared} is above the maximum {max}")
+                write!(
+                    f,
+                    "declared decoded size {declared} is above the maximum {max}"
+                )
             }
             Problem::OutputTooLarge { size, max } => {
-                write!(f, "decoding would produce {size} bytes, above the bound {max}")
+                write!(
+                    f,
+                    "decoding would produce {size} bytes, above the bound {max}"
+                )
             }
-            Problem::NotAscending { index } => write!(f, "value {index} is not above the one before it"),
+            Problem::NotAscending { index } => {
+                write!(f, "value {index} is not above the one before it")
+            }
+            Problem::NonCanonical { index } => {
+                write!(f, "element {index} is not the canonical encoding")
+            }
             Problem::TrailingBytes { count } => write!(f, "{count} bytes left over"),
         }
     }
@@ -494,7 +527,11 @@ pub struct DecodeError {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "offset {} ({}): {}", self.offset, self.field, self.problem)
+        write!(
+            f,
+            "offset {} ({}): {}",
+            self.offset, self.field, self.problem
+        )
     }
 }
 
@@ -514,8 +551,12 @@ pub enum EncodeError {
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EncodeError::Count { count } => write!(f, "a block holds 1 to 65,536 values, not {count}"),
-            EncodeError::TooManyBytes { bytes } => write!(f, "{bytes} string bytes do not fit u32 offsets"),
+            EncodeError::Count { count } => {
+                write!(f, "a block holds 1 to 65,536 values, not {count}")
+            }
+            EncodeError::TooManyBytes { bytes } => {
+                write!(f, "{bytes} string bytes do not fit u32 offsets")
+            }
             EncodeError::CodecNotApplicable { codec } => {
                 write!(f, "{}/1 does not code this column", codec.format())
             }
@@ -569,7 +610,14 @@ impl Out {
 }
 
 /// A whole node: header, payload padded to 8, then the children.
-pub(crate) fn node(codec: Codec, ty: ValueType, depth: u8, count: usize, payload: Out, children: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn node(
+    codec: Codec,
+    ty: ValueType,
+    depth: u8,
+    count: usize,
+    payload: Out,
+    children: &[Vec<u8>],
+) -> Vec<u8> {
     let mut p = payload;
     p.pad8();
     let len = HEADER_LEN + p.0.len() + children.iter().map(Vec::len).sum::<usize>();
@@ -684,13 +732,19 @@ impl<'a> NodeIn<'a> {
         Ok(self.take(1, field)?[0])
     }
     pub(crate) fn u16(&mut self, field: &'static str) -> Result<u16, DecodeError> {
-        Ok(u16::from_le_bytes(self.take(2, field)?.try_into().expect("2 bytes")))
+        Ok(u16::from_le_bytes(
+            self.take(2, field)?.try_into().expect("2 bytes"),
+        ))
     }
     pub(crate) fn u32(&mut self, field: &'static str) -> Result<u32, DecodeError> {
-        Ok(u32::from_le_bytes(self.take(4, field)?.try_into().expect("4 bytes")))
+        Ok(u32::from_le_bytes(
+            self.take(4, field)?.try_into().expect("4 bytes"),
+        ))
     }
     pub(crate) fn u64(&mut self, field: &'static str) -> Result<u64, DecodeError> {
-        Ok(u64::from_le_bytes(self.take(8, field)?.try_into().expect("8 bytes")))
+        Ok(u64::from_le_bytes(
+            self.take(8, field)?.try_into().expect("8 bytes"),
+        ))
     }
     /// `width` bytes, little-endian, zero-extended.
     pub(crate) fn word(&mut self, width: usize, field: &'static str) -> Result<u64, DecodeError> {
@@ -752,7 +806,12 @@ impl<'a> NodeIn<'a> {
     }
 
     /// Reads the next child node: type `ty`, depth one below this node, and `count` values if given.
-    pub(crate) fn child(&mut self, ty: ValueType, count: Option<usize>, field: &'static str) -> Result<Data, DecodeError> {
+    pub(crate) fn child(
+        &mut self,
+        ty: ValueType,
+        count: Option<usize>,
+        field: &'static str,
+    ) -> Result<Data, DecodeError> {
         self.child_with(ty, count, None, field)
     }
 
@@ -823,7 +882,11 @@ pub(crate) fn decode_node(
     let id = buf[0];
     let codec = Codec::from_id(id).ok_or(e(0, "node codec", Problem::UnknownCodec { id }))?;
     if buf[1] != 1 {
-        return Err(e(1, "node codec version", Problem::UnknownVersion { version: buf[1] }));
+        return Err(e(
+            1,
+            "node codec version",
+            Problem::UnknownVersion { version: buf[1] },
+        ));
     }
     if buf[2] != expect.ty as u8 {
         return Err(e(
@@ -884,8 +947,14 @@ pub(crate) fn decode_node(
         ));
     }
     let len = len as usize;
-    if expect.ty != ValueType::Bytes {
-        let size = count as u64 * expect.ty.width() as u64;
+    {
+        // A byte string counts at least 4 bytes (its length), so this bounds every allocation from the count.
+        let size = count as u64
+            * if expect.ty == ValueType::Bytes {
+                4
+            } else {
+                expect.ty.width() as u64
+            };
         if size > limits.bound {
             return Err(e(
                 4,
@@ -957,7 +1026,10 @@ fn decode_plain(n: &mut NodeIn) -> Result<Data, DecodeError> {
         let total = u64::from(*offsets.last().expect("count + 1 offsets"));
         n.check_size(total + 4 * count as u64, "plain bytes")?;
         let bytes = n.take(total as usize, "plain bytes")?;
-        let strings = offsets.windows(2).map(|w| bytes[w[0] as usize..w[1] as usize].to_vec()).collect();
+        let strings = offsets
+            .windows(2)
+            .map(|w| bytes[w[0] as usize..w[1] as usize].to_vec())
+            .collect();
         n.pad8("plain padding")?;
         Ok(Data::Bytes(strings))
     } else {
@@ -1015,7 +1087,8 @@ pub fn encode_with_stats(column: &Column) -> Result<(Vec<u8>, Stats), EncodeErro
     let started = std::time::Instant::now();
     let data = check_column(column)?;
     let mut ctx = crate::choose::Ctx::new(true);
-    let root = crate::choose::encode_column(&data, 0, None, &mut ctx).expect("the chooser always finds a codec");
+    let root = crate::choose::encode_column(&data, 0, None, &mut ctx)
+        .expect("the chooser always finds a codec");
     let bytes = block(&data, root);
     let stats = Stats {
         value_type: data.ty(),
@@ -1032,12 +1105,17 @@ pub fn encode_with_stats(column: &Column) -> Result<(Vec<u8>, Stats), EncodeErro
 pub fn encode_forced(column: &Column, codec: Codec) -> Result<Vec<u8>, EncodeError> {
     let data = check_column(column)?;
     let mut ctx = crate::choose::Ctx::new(false);
-    let root = crate::choose::encode_column(&data, 0, Some(codec), &mut ctx).ok_or(EncodeError::CodecNotApplicable { codec })?;
+    let root = crate::choose::encode_column(&data, 0, Some(codec), &mut ctx)
+        .ok_or(EncodeError::CodecNotApplicable { codec })?;
     Ok(block(&data, root))
 }
 
 /// Reads the block header and returns the root's limits, type, count and the declared size.
-fn header(bytes: &[u8], base: u64, max_out: u64) -> Result<(ValueType, usize, u64, Limits), DecodeError> {
+fn header(
+    bytes: &[u8],
+    base: u64,
+    max_out: u64,
+) -> Result<(ValueType, usize, u64, Limits), DecodeError> {
     let e = |pos: u64, field: &'static str, problem| DecodeError {
         offset: base + pos,
         field,
@@ -1054,7 +1132,11 @@ fn header(bytes: &[u8], base: u64, max_out: u64) -> Result<(ValueType, usize, u6
         ));
     }
     if bytes[0] != 1 {
-        return Err(e(0, "block version", Problem::UnknownVersion { version: bytes[0] }));
+        return Err(e(
+            0,
+            "block version",
+            Problem::UnknownVersion { version: bytes[0] },
+        ));
     }
     let ty = ValueType::from_code(bytes[1]).ok_or(e(
         1,
@@ -1089,7 +1171,14 @@ fn header(bytes: &[u8], base: u64, max_out: u64) -> Result<(ValueType, usize, u6
     }
     let declared = u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes"));
     if declared > max_out {
-        return Err(e(8, "block declared decoded size", Problem::DeclaredTooLarge { declared, max: max_out }));
+        return Err(e(
+            8,
+            "block declared decoded size",
+            Problem::DeclaredTooLarge {
+                declared,
+                max: max_out,
+            },
+        ));
     }
     if ty != ValueType::Bytes && declared != (count * ty.width()) as u64 {
         return Err(e(
@@ -1157,7 +1246,11 @@ pub enum View {
     /// `rle/1` or `fl-rle/1`: the run values and each run's exclusive end.
     Runs { values: Column, ends: Vec<u32> },
     /// `for/1`: the base's bits, the bit width and the `fastlanes-pack/1` vectors of offsets.
-    For { base: u64, width: u8, packed: Vec<u8> },
+    For {
+        base: u64,
+        width: u8,
+        packed: Vec<u8>,
+    },
     /// Any other codec: the root's codec and the decoded values.
     Other { codec: Codec, values: Column },
 }
@@ -1206,7 +1299,10 @@ pub fn view(bytes: &[u8], base: u64, max_out: u64) -> Result<View, DecodeError> 
                 packed,
             }
         }
-        other => View::Other { codec: other, values },
+        other => View::Other {
+            codec: other,
+            values,
+        },
     })
 }
 
@@ -1229,8 +1325,14 @@ pub const GOLDEN_BLOCK_VALUES: usize = MAX_VALUES;
 /// (decimals, as parsing "12.34" gives), byte strings are `s<m>` in ASCII.
 fn golden_value(ty: ValueType, m: u64) -> Vec<u8> {
     match ty {
-        ValueType::F64 => ((m % 100_000) as f64 / 100.0).to_bits().to_le_bytes().to_vec(),
-        ValueType::F32 => ((m % 100_000) as f32 / 100.0).to_bits().to_le_bytes().to_vec(),
+        ValueType::F64 => ((m % 100_000) as f64 / 100.0)
+            .to_bits()
+            .to_le_bytes()
+            .to_vec(),
+        ValueType::F32 => ((m % 100_000) as f32 / 100.0)
+            .to_bits()
+            .to_le_bytes()
+            .to_vec(),
         ValueType::Bytes => format!("s{m}").into_bytes(),
         _ => (m & crate::mask(ty.bits())).to_le_bytes().to_vec(),
     }
@@ -1297,21 +1399,31 @@ pub fn golden_input(codec: Codec, ty: ValueType) -> Column {
         }
         Codec::Frequency => {
             let top = r() % 1000;
-            golden_column(ty, (0..n).map(|_| if r() % 10 == 0 { r() % 100_000 } else { top }))
+            golden_column(
+                ty,
+                (0..n).map(|_| if r() % 10 == 0 { r() % 100_000 } else { top }),
+            )
         }
         Codec::Alp => golden_column(ty, (0..n).map(|_| 1000 + r() % 5000)),
         Codec::AlpRd => {
             let bits: Vec<u64> = (0..n)
                 .map(|_| {
                     let x = 40.0 + (r() >> 11) as f64 / (1u64 << 53) as f64;
-                    if ty == ValueType::F32 { u64::from((x as f32).to_bits()) } else { x.to_bits() }
+                    if ty == ValueType::F32 {
+                        u64::from((x as f32).to_bits())
+                    } else {
+                        x.to_bits()
+                    }
                 })
                 .collect();
             Column::from_data(Data::Fixed { ty, bits })
         }
         Codec::Fsst => Column::Bytes(
             (0..n)
-                .map(|_| format!("http://www.example{}.org/page/{}", r() % 17, r() % 100_000).into_bytes())
+                .map(|_| {
+                    format!("http://www.example{}.org/page/{}", r() % 17, r() % 100_000)
+                        .into_bytes()
+                })
                 .collect(),
         ),
         Codec::Plain => golden_column(ty, (0..n).map(|_| r())),
@@ -1340,7 +1452,11 @@ pub fn golden_block_input(ty: ValueType) -> Column {
 
 /// The types a codec's golden directory has a block for.
 pub fn golden_types(codec: Codec) -> Vec<ValueType> {
-    ValueType::ALL.iter().copied().filter(|&t| codec.allows(t)).collect()
+    ValueType::ALL
+        .iter()
+        .copied()
+        .filter(|&t| codec.allows(t))
+        .collect()
 }
 
 /// The format IDs of `crossdb-compress`, in `formats.txt` order.

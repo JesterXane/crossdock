@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use crossdb_compress::block::{
-    self, Codec, Column, DecodeError, EncodeError, Problem, ValueType, View, golden_block_input, golden_input,
-    golden_types,
+    self, Codec, Column, DecodeError, EncodeError, Problem, ValueType, View, golden_block_input,
+    golden_input, golden_types,
 };
 use crossdb_compress::stats::Reason;
 use crossdb_prims::rng::SplitMix64;
@@ -16,7 +16,7 @@ fn round_trip(bytes: &[u8], column: &Column) {
     assert!(back.same_bits(column), "{:?}", column.value_type());
     for i in [0, column.len() / 2, column.len() - 1] {
         let v = block::get(bytes, 0, MAX, i).unwrap().unwrap();
-        assert_eq!(Some(v), column.value(i).map(|v| v), "value {i}");
+        assert_eq!(Some(v), column.value(i), "value {i}");
     }
     assert_eq!(block::get(bytes, 0, MAX, column.len()).unwrap(), None);
 }
@@ -26,10 +26,15 @@ fn every_codec_round_trips_every_type_it_codes() {
     for codec in Codec::ALL {
         for ty in golden_types(codec) {
             let column = golden_input(codec, ty);
-            let bytes = block::encode_forced(&column, codec).unwrap_or_else(|e| panic!("{codec:?} {ty:?}: {e}"));
+            let bytes = block::encode_forced(&column, codec)
+                .unwrap_or_else(|e| panic!("{codec:?} {ty:?}: {e}"));
             assert_eq!(bytes[16], codec as u8, "{codec:?} {ty:?} is the root codec");
             round_trip(&bytes, &column);
-            assert_eq!(bytes, block::encode_forced(&column, codec).unwrap(), "the writer is deterministic");
+            assert_eq!(
+                bytes,
+                block::encode_forced(&column, codec).unwrap(),
+                "the writer is deterministic"
+            );
         }
     }
 }
@@ -47,7 +52,10 @@ fn the_chooser_round_trips_every_type_and_reports_its_choices() {
         assert!(stats.choices.iter().all(|c| c.depth <= 3));
         // A quarter of the block is random values of the full width, so narrow types cannot shrink; no block grows
         // by more than its headers.
-        assert!(bytes.len() <= column.decoded_size() as usize + 64, "{ty:?}: {stats}");
+        assert!(
+            bytes.len() <= column.decoded_size() as usize + 64,
+            "{ty:?}: {stats}"
+        );
         assert_eq!(bytes, block::encode(&column).unwrap());
     }
 }
@@ -57,9 +65,15 @@ fn the_chooser_picks_the_expected_codec_for_clear_cases() {
     let root = |c: &Column| block::encode_with_stats(c).unwrap().1.choices[0].clone();
     let one = root(&Column::I32(vec![-7; 5000]));
     assert_eq!((one.codec, one.reason), (Codec::Constant, Reason::OneValue));
-    let sorted = root(&Column::U64((0..60_000u64).map(|i| 1_000_000_000 + i * 3).collect()));
+    let sorted = root(&Column::U64(
+        (0..60_000u64).map(|i| 1_000_000_000 + i * 3).collect(),
+    ));
     assert_eq!(sorted.codec, Codec::Delta);
-    let prices = root(&Column::F64((0..50_000).map(|i| ((i * 7919) % 100_000) as f64 / 100.0).collect()));
+    let prices = root(&Column::F64(
+        (0..50_000)
+            .map(|i| ((i * 7919) % 100_000) as f64 / 100.0)
+            .collect(),
+    ));
     assert_eq!(prices.codec, Codec::Alp);
     let urls = root(&golden_input(Codec::Fsst, ValueType::Bytes));
     assert_eq!(urls.codec, Codec::Fsst);
@@ -78,7 +92,11 @@ fn random_columns_round_trip() {
             2 => Column::I8((0..n).map(|_| m() as i8).collect()),
             3 => Column::F64((0..n).map(|_| f64::from_bits(m())).collect()),
             4 => Column::F32((0..n).map(|_| m() as f32 / 10.0).collect()),
-            _ => Column::Bytes((0..n).map(|_| format!("k{}", m() % 300).into_bytes()).collect()),
+            _ => Column::Bytes(
+                (0..n)
+                    .map(|_| format!("k{}", m() % 300).into_bytes())
+                    .collect(),
+            ),
         };
         let bytes = block::encode(&column).unwrap();
         round_trip(&bytes, &column);
@@ -94,7 +112,13 @@ fn special_floats_stay_exact() {
     v[4] = f64::INFINITY;
     v[5] = f64::MIN_POSITIVE / 7.0;
     let column = Column::F64(v);
-    for codec in [Codec::Alp, Codec::AlpRd, Codec::Dict, Codec::Plain, Codec::Frequency] {
+    for codec in [
+        Codec::Alp,
+        Codec::AlpRd,
+        Codec::Dict,
+        Codec::Plain,
+        Codec::Frequency,
+    ] {
         round_trip(&block::encode_forced(&column, codec).unwrap(), &column);
     }
     round_trip(&block::encode(&column).unwrap(), &column);
@@ -120,8 +144,18 @@ fn views_expose_the_encoded_form() {
             other => panic!("{other:?}"),
         }
     }
-    match block::view(&block::encode_forced(&Column::I8(vec![-3, 4, 0]), Codec::For).unwrap(), 0, MAX).unwrap() {
-        View::For { base, width, packed } => {
+    match block::view(
+        &block::encode_forced(&Column::I8(vec![-3, 4, 0]), Codec::For).unwrap(),
+        0,
+        MAX,
+    )
+    .unwrap()
+    {
+        View::For {
+            base,
+            width,
+            packed,
+        } => {
             assert_eq!((base, width), ((-3i8) as u8 as u64, 3));
             assert_eq!(packed.len(), 3 * 128);
         }
@@ -131,19 +165,33 @@ fn views_expose_the_encoded_form() {
 
 #[test]
 fn encode_refuses_what_a_block_cannot_hold() {
-    assert_eq!(block::encode(&Column::U8(vec![])), Err(EncodeError::Count { count: 0 }));
-    assert_eq!(block::encode(&Column::U8(vec![0; 65_537])), Err(EncodeError::Count { count: 65_537 }));
+    assert_eq!(
+        block::encode(&Column::U8(vec![])),
+        Err(EncodeError::Count { count: 0 })
+    );
+    assert_eq!(
+        block::encode(&Column::U8(vec![0; 65_537])),
+        Err(EncodeError::Count { count: 65_537 })
+    );
     assert_eq!(
         block::encode_forced(&Column::U8(vec![1, 2]), Codec::Constant),
-        Err(EncodeError::CodecNotApplicable { codec: Codec::Constant })
+        Err(EncodeError::CodecNotApplicable {
+            codec: Codec::Constant
+        })
     );
     assert_eq!(
         block::encode_forced(&Column::F64(vec![1.0]), Codec::Delta),
-        Err(EncodeError::CodecNotApplicable { codec: Codec::Delta })
+        Err(EncodeError::CodecNotApplicable {
+            codec: Codec::Delta
+        })
     );
     // Random bytes: every byte escaped doubles the code stream, so FSST refuses and the chooser stores them plain.
     let mut rng = SplitMix64::new(1);
-    let noise = Column::Bytes((0..300).map(|_| rng.next_u64().to_le_bytes().to_vec()).collect());
+    let noise = Column::Bytes(
+        (0..300)
+            .map(|_| rng.next_u64().to_le_bytes().to_vec())
+            .collect(),
+    );
     let (bytes, _) = block::encode_with_stats(&noise).unwrap();
     round_trip(&bytes, &noise);
 }
@@ -159,7 +207,14 @@ fn a_declared_size_above_the_callers_maximum_is_refused_before_decoding() {
     let bytes = block::encode(&column).unwrap();
     assert_eq!(
         problem(block::decode(&bytes, 4096, 7999)),
-        (4096 + 8, "block declared decoded size", Problem::DeclaredTooLarge { declared: 8000, max: 7999 })
+        (
+            4096 + 8,
+            "block declared decoded size",
+            Problem::DeclaredTooLarge {
+                declared: 8000,
+                max: 7999
+            }
+        )
     );
     assert!(block::decode(&bytes, 0, 8000).is_ok());
 }
@@ -184,7 +239,10 @@ fn a_decompression_bomb_is_refused() {
     assert!(matches!(p, Problem::OutputTooLarge { .. }), "{p:?}");
     // Honest about its size, it is refused by the caller's maximum instead.
     b[8..16].copy_from_slice(&((s as u64 + 4) * 65_536).to_le_bytes());
-    assert!(matches!(problem(block::decode(&b, 0, 1 << 30)).2, Problem::DeclaredTooLarge { .. }));
+    assert!(matches!(
+        problem(block::decode(&b, 0, 1 << 30)).2,
+        Problem::DeclaredTooLarge { .. }
+    ));
 }
 
 #[test]
@@ -193,14 +251,26 @@ fn corrupt_blocks_are_rejected_with_offset_and_field() {
     let good = block::encode_forced(&column, Codec::Dict).unwrap();
     let mut bad = good.clone();
     bad[16] = 99;
-    assert_eq!(problem(block::decode(&bad, 100, MAX)), (116, "node codec", Problem::UnknownCodec { id: 99 }));
+    assert_eq!(
+        problem(block::decode(&bad, 100, MAX)),
+        (116, "node codec", Problem::UnknownCodec { id: 99 })
+    );
     let mut bad = good.clone();
     bad[2] = 1;
-    assert!(matches!(problem(block::decode(&bad, 0, MAX)), (2, "block reserved", Problem::NonZeroReserved { .. })));
+    assert!(matches!(
+        problem(block::decode(&bad, 0, MAX)),
+        (2, "block reserved", Problem::NonZeroReserved { .. })
+    ));
     let mut bad = good.clone();
     bad.push(0);
-    assert!(matches!(problem(block::decode(&bad, 0, MAX)).2, Problem::TrailingBytes { .. } | Problem::OutOfRange { .. }));
-    assert!(matches!(problem(block::decode(&good[..good.len() - 8], 0, MAX)).2, Problem::OutOfRange { .. } | Problem::Truncated { .. }));
+    assert!(matches!(
+        problem(block::decode(&bad, 0, MAX)).2,
+        Problem::TrailingBytes { .. } | Problem::OutOfRange { .. }
+    ));
+    assert!(matches!(
+        problem(block::decode(&good[..good.len() - 8], 0, MAX)).2,
+        Problem::OutOfRange { .. } | Problem::Truncated { .. }
+    ));
 }
 
 /// Every single-byte change and every truncation of one block per codec is either refused or decodes to some
@@ -220,7 +290,10 @@ fn no_corruption_panics() {
             }
         }
         for len in (0..good.len()).step_by(step) {
-            assert!(block::decode(&good[..len], 0, MAX).is_err(), "{codec:?} truncated to {len}");
+            assert!(
+                block::decode(&good[..len], 0, MAX).is_err(),
+                "{codec:?} truncated to {len}"
+            );
         }
     }
 }
@@ -235,6 +308,84 @@ fn a_node_deeper_than_three_is_refused() {
     bad[16 + 16 + 3] = 2;
     assert!(matches!(
         problem(block::decode(&bad, 0, MAX)),
-        (35, "node depth", Problem::Mismatch { expected: 1, found: 2 })
+        (
+            35,
+            "node depth",
+            Problem::Mismatch {
+                expected: 1,
+                found: 2
+            }
+        )
     ));
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    s.split_whitespace()
+        .filter(|t| *t != "|")
+        .map(|t| u8::from_str_radix(t, 16).unwrap())
+        .collect()
+}
+
+/// Rule 19 review, finding 1: a byte-string `plain/1` child that claims 2^32 − 1 strings must be refused from its
+/// count, before anything is allocated.
+#[test]
+fn a_huge_string_count_is_refused_before_allocating() {
+    let b = hex(
+        "01 0b 00 00 01 00 00 00 05 00 00 00 00 00 00 00 | 02 01 0b 00 01 00 00 00 20 00 00 00 00 00 00 00 \
+         | 0b 01 0b 01 ff ff ff ff 10 00 00 00 00 00 00 00",
+    );
+    let (offset, field, p) = problem(block::decode(&b, 0, 5));
+    assert_eq!((offset, field), (36, "node value count"));
+    assert!(matches!(p, Problem::OutputTooLarge { .. }), "{p:?}");
+}
+
+/// Rule 19 review, finding 2: the same through a `frequency/1` child (its bitmap is sized from the count).
+#[test]
+fn a_huge_frequency_count_is_refused_before_allocating() {
+    let b = hex(
+        "01 0b 00 00 01 00 00 00 04 00 00 00 00 00 00 00 | 03 01 0b 00 01 00 00 00 28 00 00 00 00 00 00 00 \
+         | 05 01 0b 01 ff ff ff ff 18 00 00 00 00 00 00 00 | 00 00 00 00 00 00 00 00",
+    );
+    let (offset, field, p) = problem(block::decode(&b, 0, u64::MAX));
+    assert_eq!((offset, field), (36, "node value count"));
+    assert!(matches!(p, Problem::OutputTooLarge { .. }), "{p:?}");
+}
+
+/// A `delta/1` block of one `u8` with `plain/1` children: 128 bases and 1024 deltas.
+fn delta_block(base: u8, deltas: &[(usize, u8)]) -> Vec<u8> {
+    let mut b = vec![1u8, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+    b.extend([7u8, 1, 1, 0, 1, 0, 0, 0]);
+    b.extend(1200u64.to_le_bytes());
+    b.extend([11u8, 1, 1, 1, 128, 0, 0, 0]);
+    b.extend(144u64.to_le_bytes());
+    let mut bases = [base; 128];
+    bases[1..].fill(base);
+    b.extend(bases);
+    b.extend([11u8, 1, 1, 1, 0, 4, 0, 0]);
+    b.extend(1040u64.to_le_bytes());
+    let mut d = [0u8; 1024];
+    for &(i, v) in deltas {
+        d[i] = v;
+    }
+    b.extend(d);
+    b
+}
+
+/// Rule 19 review, finding 3: only the canonical `delta/1` encoding is accepted (row 0's delta is 0; padding
+/// repeats the last value).
+#[test]
+fn delta_accepts_only_the_canonical_encoding() {
+    assert_eq!(
+        block::decode(&delta_block(8, &[]), 0, MAX).unwrap(),
+        Column::U8(vec![8])
+    );
+    let (_, field, p) = problem(block::decode(&delta_block(5, &[(0, 3)]), 0, MAX));
+    assert_eq!(
+        (field, p),
+        ("delta deltas", Problem::NonCanonical { index: 0 })
+    );
+    // Row 1 of lane 0 is a padding value: a non-zero delta there changes the padding.
+    let row1 = 128; // position(1, 0) = ORDER[0] × 16 + 1 × 128
+    let (_, field, _) = problem(block::decode(&delta_block(8, &[(row1, 1)]), 0, MAX));
+    assert_eq!(field, "delta padding");
 }

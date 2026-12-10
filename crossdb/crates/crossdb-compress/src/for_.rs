@@ -23,7 +23,11 @@ fn pack_vector<T: Word>(offsets: &[u64], width: u32, out: &mut Out) {
 }
 
 /// Unpacks one vector of `count` real offsets from `bytes`, checking the padding offsets are zero.
-fn unpack_vector<T: Word>(bytes: &[u8], width: u32, count: usize) -> Result<Vec<u64>, crossdb_prims::bitpack::PackError> {
+fn unpack_vector<T: Word>(
+    bytes: &[u8],
+    width: u32,
+    count: usize,
+) -> Result<Vec<u64>, crossdb_prims::bitpack::PackError> {
     let w = T::BITS as usize / 8;
     let packed: Vec<T> = bytes
         .chunks_exact(w)
@@ -40,7 +44,9 @@ fn unpack_vector<T: Word>(bytes: &[u8], width: u32, count: usize) -> Result<Vec<
 
 /// The `for/1` node of `data` (integers).
 pub(crate) fn encode_node(data: &Data, depth: u8) -> Option<Vec<u8>> {
-    let Data::Fixed { ty, bits } = data else { return None };
+    let Data::Fixed { ty, bits } = data else {
+        return None;
+    };
     let keys: Vec<u64> = bits.iter().map(|&b| key(*ty, b)).collect();
     let f = encode(&keys);
     let mut p = Out::default();
@@ -62,7 +68,13 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
     let at = n.pos();
     let base = n.u64("for base")?;
     if base & !crate::mask(t) != 0 {
-        return Err(n.err_at(at, "for base", Problem::NonZeroReserved { value: base & !crate::mask(t) }));
+        return Err(n.err_at(
+            at,
+            "for base",
+            Problem::NonZeroReserved {
+                value: base & !crate::mask(t),
+            },
+        ));
     }
     let at = n.pos();
     let width = u32::from(n.u8("for bit width")?);
@@ -95,12 +107,23 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
                 at,
                 "for packed vector",
                 match e {
-                    crossdb_prims::bitpack::PackError::NonZeroPadding { index } => Problem::NonZeroReserved { value: index as u64 },
-                    _ => Problem::Mismatch { expected: 0, found: 1 },
+                    crossdb_prims::bitpack::PackError::NonZeroPadding { index } => {
+                        Problem::NonZeroReserved {
+                            value: index as u64,
+                        }
+                    }
+                    _ => Problem::Mismatch {
+                        expected: 0,
+                        found: 1,
+                    },
                 },
             )
         })?;
-        bits.extend(offsets.into_iter().map(|o| base.wrapping_add(o) & crate::mask(t)));
+        bits.extend(
+            offsets
+                .into_iter()
+                .map(|o| base.wrapping_add(o) & crate::mask(t)),
+        );
         left -= real;
     }
     Ok(Data::Fixed { ty: n.ty, bits })

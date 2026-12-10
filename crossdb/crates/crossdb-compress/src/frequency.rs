@@ -16,7 +16,14 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
         Data::Fixed { ty, bits } => {
             let f = encode(bits)?;
             let top = bits.iter().position(|&b| b == f.top)?;
-            (top, f.is_top, Data::Fixed { ty: *ty, bits: f.exceptions })
+            (
+                top,
+                f.is_top,
+                Data::Fixed {
+                    ty: *ty,
+                    bits: f.exceptions,
+                },
+            )
         }
         Data::Bytes(s) => {
             let f = encode(s)?;
@@ -30,7 +37,14 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
         p.u64(w);
     }
     let children = [ctx.child(&exceptions, depth + 1)];
-    Some(node(Codec::Frequency, data.ty(), depth, data.len(), p, &children))
+    Some(node(
+        Codec::Frequency,
+        data.ty(),
+        depth,
+        data.len(),
+        p,
+        &children,
+    ))
 }
 
 /// Reads a `frequency/1` node.
@@ -43,11 +57,21 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
         let word = n.u64("frequency bitmap")?;
         let used = (n.count - w * 64).min(64);
         if used < 64 && word >> used != 0 {
-            return Err(n.err_at(at, "frequency bitmap", Problem::NonZeroReserved { value: word >> used }));
+            return Err(n.err_at(
+                at,
+                "frequency bitmap",
+                Problem::NonZeroReserved {
+                    value: word >> used,
+                },
+            ));
         }
         is_top.push(word);
     }
-    let clear = n.count - is_top.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+    let clear = n.count
+        - is_top
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum::<usize>();
     let codec = (clear == 0).then_some(Codec::Plain);
     let exceptions = n.child_with(n.ty, Some(clear), codec, "frequency exceptions")?;
     Ok(match (top, exceptions) {
@@ -62,7 +86,8 @@ pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
         },
         (Value1::Bytes(t), Data::Bytes(s)) => {
             let tops = (n.count - clear) as u64;
-            let size = tops * (t.len() as u64 + 4) + s.iter().map(|x| x.len() as u64 + 4).sum::<u64>();
+            let size = tops.saturating_mul(t.len() as u64 + 4)
+                + s.iter().map(|x| x.len() as u64 + 4).sum::<u64>();
             n.check_size(size, "frequency top value")?;
             Data::Bytes(decode(&Frequency {
                 count: n.count,

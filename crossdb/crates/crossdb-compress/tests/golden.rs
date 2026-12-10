@@ -19,12 +19,20 @@ fn every_golden_block_decodes_to_its_input_and_is_reproduced() {
         let blocks = golden_blocks(id).unwrap();
         let digests = dir.join("DIGESTS");
         if !digests.exists() {
-            assert!(write, "{} is missing; run with CROSSDB_WRITE_GOLDEN=1 to create it", digests.display());
+            assert!(
+                write,
+                "{} is missing; run with CROSSDB_WRITE_GOLDEN=1 to create it",
+                digests.display()
+            );
             std::fs::create_dir_all(&dir).unwrap();
             let mut text = String::new();
             for b in &blocks {
                 let path = dir.join(&b.file);
-                assert!(!path.exists(), "{} exists without a DIGESTS line", path.display());
+                assert!(
+                    !path.exists(),
+                    "{} exists without a DIGESTS line",
+                    path.display()
+                );
                 std::fs::write(&path, &b.bytes).unwrap();
                 text += &format!(
                     "{} len={} xxh64={:016x}\n",
@@ -37,9 +45,18 @@ fn every_golden_block_decodes_to_its_input_and_is_reproduced() {
         }
         for b in blocks {
             let bytes = std::fs::read(dir.join(&b.file)).unwrap();
-            let back = block::decode(&bytes, 0, u64::MAX).unwrap_or_else(|e| panic!("{id}/{}: {e}", b.file));
-            assert!(back.same_bits(&b.input), "{id}/{} decodes to its input", b.file);
-            assert!(bytes == b.bytes, "the encoder no longer reproduces {id}/{}", b.file);
+            let back = block::decode(&bytes, 0, u64::MAX)
+                .unwrap_or_else(|e| panic!("{id}/{}: {e}", b.file));
+            assert!(
+                back.same_bits(&b.input),
+                "{id}/{} decodes to its input",
+                b.file
+            );
+            assert!(
+                bytes == b.bytes,
+                "the encoder no longer reproduces {id}/{}",
+                b.file
+            );
         }
     }
 }
