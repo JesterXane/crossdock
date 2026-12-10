@@ -110,7 +110,7 @@ fn compose_pair(a: char, b: char) -> Option<char> {
         ));
     }
     if (S_BASE..S_BASE + S_COUNT).contains(&a)
-        && (a - S_BASE) % T_COUNT == 0
+        && (a - S_BASE).is_multiple_of(T_COUNT)
         && (T_BASE + 1..T_BASE + T_COUNT).contains(&b)
     {
         return Some(scalar(a + (b - T_BASE)));
