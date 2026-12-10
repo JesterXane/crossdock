@@ -25,6 +25,8 @@ pub enum Code {
     Syn0003,
     /// `CQ-SYN-0004`: a reserved word can't be a name unless it is quoted.
     Syn0004,
+    /// `CQ-SYN-0007`: the statement nests more than [`crate::parse::MAX_DEPTH`] levels deep.
+    Syn0007,
 }
 
 /// The stage an error belongs to.
@@ -35,7 +37,7 @@ pub enum Stage {
 }
 
 impl Code {
-    pub const ALL: [Code; 7] = [
+    pub const ALL: [Code; 8] = [
         Code::Lex0001,
         Code::Lex0002,
         Code::Lex0003,
@@ -43,6 +45,7 @@ impl Code {
         Code::Syn0002,
         Code::Syn0003,
         Code::Syn0004,
+        Code::Syn0007,
     ];
 
     /// The CrossQL code, `CQ-<AREA>-<NNNN>`.
@@ -55,12 +58,16 @@ impl Code {
             Code::Syn0002 => "CQ-SYN-0002",
             Code::Syn0003 => "CQ-SYN-0003",
             Code::Syn0004 => "CQ-SYN-0004",
+            Code::Syn0007 => "CQ-SYN-0007",
         }
     }
 
-    /// The SQLSTATE: `42601` (syntax_error) for all of these.
+    /// The SQLSTATE: `54001` (statement_too_complex) for too deep a statement, `42601` (syntax_error) for the rest.
     pub fn sqlstate(self) -> &'static str {
-        "42601"
+        match self {
+            Code::Syn0007 => "54001",
+            _ => "42601",
+        }
     }
 
     pub fn stage(self) -> Stage {
@@ -80,6 +87,7 @@ impl Code {
             Code::Syn0002 => "unexpected end of input",
             Code::Syn0003 => "the characters of a graph arrow must touch",
             Code::Syn0004 => "a reserved word can't be a name unless it is quoted",
+            Code::Syn0007 => "the statement nests more than 256 levels deep",
         }
     }
 }

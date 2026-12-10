@@ -142,6 +142,10 @@ impl Parser<'_> {
 
     /// `PathPatternExpression ::= PathTerm ('|' (^'+' ^'|')? PathTerm)*`.
     fn path_expression(&mut self) -> R<Id<PathExpr>> {
+        self.nest(|p| p.path_expression_inner())
+    }
+
+    fn path_expression_inner(&mut self) -> R<Id<PathExpr>> {
         let start = self.span().start;
         let first = self.path_term()?;
         let mut terms = vec![first];
@@ -490,6 +494,10 @@ impl Parser<'_> {
     }
 
     fn label_factor(&mut self) -> R<Id<LabelExpr>> {
+        self.nest(|p| p.label_factor_inner())
+    }
+
+    fn label_factor_inner(&mut self) -> R<Id<LabelExpr>> {
         let start = self.span().start;
         let e = if self.eat_p(P::Bang) {
             LabelExpr::Not(self.label_factor()?)
@@ -507,6 +515,10 @@ impl Parser<'_> {
 
     /// `SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*`.
     fn simplified_contents(&mut self) -> R<Id<Simplified>> {
+        self.nest(|p| p.simplified_contents_inner())
+    }
+
+    fn simplified_contents_inner(&mut self) -> R<Id<Simplified>> {
         let start = self.span().start;
         let first = self.simplified_term()?;
         let mut terms = vec![first];

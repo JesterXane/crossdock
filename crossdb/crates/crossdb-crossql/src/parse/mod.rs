@@ -28,6 +28,14 @@ use crate::token::{LexErrorKind, P, Tok, Token};
 /// The most errors reported for one script.
 pub const MAX_ERRORS: usize = 20;
 
+/// The deepest nesting a statement may have (user decisions 14 and 15). Each nesting construct is one level: a
+/// parenthesis, subquery, bracketed list, function call or CASE (each is an expression inside another), a sign or
+/// NOT before an operand, a parenthesized table or query, a type, a pipe subpipeline, a GQL block, a path, label or
+/// row-pattern group, a GROUPING SETS group and a JSON_TABLE NESTED column list. Deeper statements are rejected with
+/// CQ-SYN-0007, so recursion is bounded: the parser needs at most 4 MiB of stack, which callers must provide
+/// (`tests/depth.rs` checks every construct at this depth on a 4 MiB thread).
+pub const MAX_DEPTH: u32 = 256;
+
 /// A parsed statement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedStatement {
@@ -182,6 +190,10 @@ pub(crate) struct Parser<'s> {
     /// Read this token as a name: the re-parse for the SYN-0004 decision.
     as_name: Option<usize>,
     pub(crate) ast: Ast,
+    /// The current nesting depth ([`MAX_DEPTH`]).
+    depth: u32,
+    /// The statement is too deep: no recovery inside it.
+    too_deep: bool,
 }
 
 /// Tokens that start a clause of a SELECT query or what may follow it: where clause-level recovery resumes.
@@ -212,6 +224,8 @@ impl<'s> Parser<'s> {
             candidates: Vec::new(),
             as_name,
             ast: Ast::new(),
+            depth: 0,
+            too_deep: false,
         }
     }
 
@@ -702,9 +716,33 @@ impl<'s> Parser<'s> {
         Fail
     }
 
-    /// Whether more errors may be reported.
+    /// Whether more errors may be reported. Not inside a statement that is too deep: its unwinding goes straight to the
+    /// statement's end.
     pub(crate) fn can_recover(&self) -> bool {
-        self.diags.len() < MAX_ERRORS
+        self.diags.len() < MAX_ERRORS && !self.too_deep
+    }
+
+    /// Runs `f` one nesting level deeper; past [`MAX_DEPTH`] reports CQ-SYN-0007 instead.
+    pub(crate) fn nest<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_DEPTH {
+            self.too_deep = true;
+            let span = self.span();
+            return Err(self.push(Diagnostic {
+                code: Code::Syn0007,
+                span,
+                message: format!("the statement nests more than {MAX_DEPTH} levels deep"),
+                expected: Vec::new(),
+                suggestion: None,
+                hint: Some(
+                    "split the statement, or name its inner parts with WITH or pipe steps"
+                        .to_string(),
+                ),
+            }));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     /// Skips to a token in `stop` (keywords or punctuation) at nesting depth 0, or to `;`, the end, or a closing
@@ -758,6 +796,8 @@ impl<'s> Parser<'s> {
             let errors_before = self.diags.len();
             let start_tok = self.pos;
             self.ast = Ast::new();
+            self.depth = 0;
+            self.too_deep = false;
             let start = self.span().start;
             let result = self.statement(session);
             if result.is_ok() && !self.at_statement_end() {
@@ -783,6 +823,7 @@ impl<'s> Parser<'s> {
                     session = d;
                 }
             }
+            self.too_deep = false;
             if !self.can_recover() {
                 return out;
             }

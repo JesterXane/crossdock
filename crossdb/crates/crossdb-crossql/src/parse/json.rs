@@ -440,6 +440,10 @@ impl Parser<'_> {
     }
 
     fn json_table_columns(&mut self) -> R<Vec<JsonTableColumn>> {
+        self.nest(|p| p.json_table_columns_inner())
+    }
+
+    fn json_table_columns_inner(&mut self) -> R<Vec<JsonTableColumn>> {
         self.expect_kw(Kw::Columns)?;
         self.expect_p(P::LParen)?;
         let mut v = vec![self.json_table_column()?];

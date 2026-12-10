@@ -42,6 +42,10 @@ impl Parser<'_> {
     }
 
     fn or_expr(&mut self, cast: bool) -> R<Id<Expr>> {
+        self.nest(|p| p.or_expr_inner(cast))
+    }
+
+    fn or_expr_inner(&mut self, cast: bool) -> R<Id<Expr>> {
         let mut l = self.xor_expr(cast)?;
         while self.eat_kw(Kw::Or) {
             let r = self.xor_expr(cast)?;
@@ -71,7 +75,7 @@ impl Parser<'_> {
     fn not_expr(&mut self, cast: bool) -> R<Id<Expr>> {
         if self.at_kw(Kw::Not) {
             let start = self.bump().start;
-            let operand = self.not_expr(cast)?;
+            let operand = self.nest(|p| p.not_expr(cast))?;
             return Ok(self.node(
                 Expr::Unary {
                     op: UnaryOp::Not,
@@ -344,7 +348,7 @@ impl Parser<'_> {
         };
         if let Some(op) = op {
             self.bump();
-            let operand = self.unary(cast)?;
+            let operand = self.nest(|p| p.unary(cast))?;
             return Ok(self.node(Expr::Unary { op, operand }, start));
         }
         self.navigated(cast)

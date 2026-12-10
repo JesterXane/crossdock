@@ -116,6 +116,10 @@ impl Parser<'_> {
 
     /// `GqlProcedureBody ::= ('AT' SchemaReference)? BindingDefinition* GqlStatementBlock`.
     pub(crate) fn gql_procedure_body(&mut self) -> R<GqlProcedureBody> {
+        self.nest(|p| p.gql_procedure_body_inner())
+    }
+
+    fn gql_procedure_body_inner(&mut self) -> R<GqlProcedureBody> {
         let at = if self.eat_kw(Kw::At) {
             Some(self.schema_reference()?)
         } else {

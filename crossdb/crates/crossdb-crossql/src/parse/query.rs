@@ -58,7 +58,7 @@ impl Parser<'_> {
     fn query_primary(&mut self) -> R<Id<SetExpr>> {
         let start = self.span().start;
         if self.eat_p(P::LParen) {
-            let q = self.query()?;
+            let q = self.nest(|p| p.query())?;
             self.expect_p(P::RParen)?;
             return Ok(self.ast.push(SetExpr::Nested(q), self.since(start)));
         }
@@ -444,7 +444,7 @@ impl Parser<'_> {
         let lateral = self.eat_kw(Kw::Lateral);
         if lateral || self.at_p(P::LParen) {
             self.expect_p(P::LParen)?;
-            let inner = self.parenthesized_table()?;
+            let inner = self.nest(|p| p.parenthesized_table())?;
             self.expect_p(P::RParen)?;
             let alias = self.alias()?;
             let t = match inner {
@@ -521,7 +521,7 @@ impl Parser<'_> {
             return Ok(ParenTable::Query(self.query_rest(with, left, start)?));
         }
         if self.eat_p(P::LParen) {
-            let inner = self.parenthesized_table()?;
+            let inner = self.nest(|p| p.parenthesized_table())?;
             self.expect_p(P::RParen)?;
             // ParenthesizedTail: more of a query, or an alias and joins.
             if self.starts_query_rest() {
@@ -546,7 +546,7 @@ impl Parser<'_> {
         }
         let t = if self.eat_kw(Kw::Lateral) {
             self.expect_p(P::LParen)?;
-            let inner = self.parenthesized_table()?;
+            let inner = self.nest(|p| p.parenthesized_table())?;
             self.expect_p(P::RParen)?;
             let alias = self.alias()?;
             let t = match inner {
@@ -632,9 +632,9 @@ impl Parser<'_> {
         if self.eat_kw(Kw::Grouping) {
             self.expect_kw(Kw::Sets)?;
             self.expect_p(P::LParen)?;
-            let mut v = vec![self.grouping_element()?];
+            let mut v = vec![self.nest(|p| p.grouping_element())?];
             while self.eat_p(P::Comma) {
-                v.push(self.grouping_element()?);
+                v.push(self.nest(|p| p.grouping_element())?);
             }
             self.expect_p(P::RParen)?;
             return Ok(GroupingElement::Sets(v));

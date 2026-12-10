@@ -138,6 +138,10 @@ pub(crate) fn starts_type(t: Tok) -> bool {
 impl Parser<'_> {
     /// `Type ::= BaseType ('ARRAY' ('[' EXACT_NUMBER ']')? | 'MULTISET')*`.
     pub(crate) fn ty(&mut self) -> R<Id<Type>> {
+        self.nest(|p| p.ty_inner())
+    }
+
+    fn ty_inner(&mut self) -> R<Id<Type>> {
         let start = self.span().start;
         let base = self.base_type()?;
         let mut suffixes = Vec::new();

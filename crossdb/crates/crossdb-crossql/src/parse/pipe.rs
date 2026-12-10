@@ -30,7 +30,7 @@ impl Parser<'_> {
     /// `Subpipeline ::= '(' PipeStep* ')'`.
     fn subpipeline(&mut self) -> R<Vec<Id<PipeStep>>> {
         self.expect_p(P::LParen)?;
-        let v = self.pipe_steps()?;
+        let v = self.nest(|p| p.pipe_steps())?;
         self.expect_p(P::RParen)?;
         Ok(v)
     }
@@ -734,6 +734,10 @@ impl Parser<'_> {
 
     /// `RowPattern ::= RowPatternItem+ ('|' RowPatternItem+)*`.
     fn row_pattern(&mut self) -> R<RowPattern> {
+        self.nest(|p| p.row_pattern_inner())
+    }
+
+    fn row_pattern_inner(&mut self) -> R<RowPattern> {
         let start = self.span().start;
         let mut alternatives = Vec::new();
         loop {
