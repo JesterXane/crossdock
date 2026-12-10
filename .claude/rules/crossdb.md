@@ -101,7 +101,7 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
 
     A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
 
-    For CrossDB MVP tickets (CLAUDE.md rule 22, 2026-12-09), "ships" means the MVP release: MVP PRs merge with their unit tests and demo, and these gates must pass before the MVP is declared done and before cutover. The machinery that runs them (DB 5–8, DB 12) never blocks an MVP ticket from starting.
+    For CrossDB MVP tickets (CLAUDE.md rule 22): MVP PRs merge with their unit tests and demo. The user decided on 2026-12-10 that these gates, and the machinery that runs them (DB 5–8, DB 12), are deferred until after the MVP ships. Until then they block nothing.
 14. **Formats are forever.** [CI: `crossdb-policy formats`, `crossdb-golden`; process] Every CrossDB on-disk and wire format:
     - is specified on the wiki (a `<Name>-Format` page, or its section of CrossDB-Storage-Format) before it is written;
     - is registered in `crossdb/formats.txt` and follows the format policy on the wiki page CrossDB-Storage-Format;
