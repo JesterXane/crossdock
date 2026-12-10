@@ -47,6 +47,10 @@ impl Rig {
             fs::create_dir_all(root.join(d)).unwrap();
         }
         fs::copy(&probe, root.join("probe")).unwrap();
+        // The runner execs itself from a path every instance's user can reach: init runs as a host uid with no
+        // rights in, say, a 0750 home directory holding the build output. In `serve` the path is /proc/self/exe.
+        fs::copy(env!("CARGO_BIN_EXE_arch-run"), dir.join("arch-run")).unwrap();
+        fs::set_permissions(dir.join("arch-run"), fs::Permissions::from_mode(0o555)).unwrap();
         fs::set_permissions(root.join("probe"), fs::Permissions::from_mode(0o555)).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         let top = Path::new("/sys/fs/cgroup");
@@ -115,7 +119,7 @@ impl Rig {
         };
         let launched = spawn::launch(Spec {
             id,
-            exe: PathBuf::from(env!("CARGO_BIN_EXE_arch-run")),
+            exe: self.dir.join("arch-run"),
             uid_base: UID_BASE + slot as u32 * 65_536,
             address,
             host_interface: host_if.clone(),

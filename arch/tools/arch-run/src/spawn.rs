@@ -122,10 +122,18 @@ pub fn launch(spec: Spec<'_>) -> io::Result<Launched> {
             status: status_r,
         }),
         Err(e) => {
+            // If init had already ended (a failed exec exits 127), say so: it is usually the cause.
+            let ended_first = init.wait_exit(0).unwrap_or(false);
             let _ = init.signal(iso::SIGKILL);
-            let _ = init.wait();
+            let status = init.wait();
             let _ = remove_host_link(&host_if);
-            Err(e)
+            match (ended_first, status) {
+                (true, Ok(st)) => Err(io::Error::new(
+                    e.kind(),
+                    format!("{e} (init had already ended: {st:?})"),
+                )),
+                _ => Err(e),
+            }
         }
     }
 }
