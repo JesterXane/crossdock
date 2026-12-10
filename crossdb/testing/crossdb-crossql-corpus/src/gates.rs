@@ -1,4 +1,4 @@
-//! The three gates CI runs, on text in memory: `check-grammar`, `check-corpus` and `render-grammar --check`. The
+//! The gates CI runs, on text in memory: `check-grammar`, `check-parser`, `check-corpus` and `render-grammar --check`. The
 //! binary reads the files and calls these; the demo (`crossdb-crossql-demo`) calls them on edited copies.
 
 use std::path::Path;
@@ -66,6 +66,25 @@ pub fn grammar(
         reserved: words.len() - free.len(),
         run,
     })
+}
+
+/// `check-parser`: every corpus setup and case through the CrossQL parser. On failure, the problems.
+pub fn parser(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String>> {
+    let mut problems = Vec::new();
+    let run = crate::parser::against_parser(files, catalogue, &mut problems);
+    if problems.is_empty() {
+        Ok(run)
+    } else {
+        Err(problems)
+    }
+}
+
+/// The summary line `check-parser` prints.
+pub fn parser_summary(run: &Run) -> String {
+    format!(
+        "{} corpus queries parsed or rejected with the expected code and span, {} T-SQL cases wait for DB 50",
+        run.checked, run.skipped
+    )
 }
 
 /// `check-corpus`: file names and families, ids, references, spec anchors (against the pages in `wiki`) and error
