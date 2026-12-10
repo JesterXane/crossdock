@@ -1209,6 +1209,73 @@ The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `ci
 2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
 3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
 
+## DB 23: types, values, row-record/1 and row-key/1
+
+DB 23 (JAM-750) gives CrossDB its type system: every type, its values and their bytes. It is an MVP ticket (rule 22): the storage engine (DB 13 onward), the catalog (DB 22) and the ORM store and index rows through it. The formats are specified on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23).
+
+### 1. Code map and flow
+
+All paths are under `crossdb/crates/crossdb-types/src/`.
+
+- **A type name to a type.** `Type::parse` (`ty.rs:352`) tokenizes the name and resolves every alias (`BIGINT` → `INT64`, `NUMERIC(12,2)` → `DECIMAL(12, 2)`, `LIST<INT>` → `INT32 ARRAY`). `Type::descriptor` writes the code byte and parameters; `Type::decode_descriptor` (`ty.rs:185`) reads them back, refusing reserved codes and nesting deeper than 64.
+- **Text to a value.** `Value::parse` (`value.rs:422`) reads a scalar's bare text with the scalar's own parser (`Decimal::parse`, `Date::parse`, ...) and a composite through a small cursor (`value.rs:906`). `Value::check` (`value.rs:155`) is the type check every encoder runs first: a `DECIMAL` at the column's scale and within its precision, the right element and field types.
+- **A row to bytes.** `record::encode` (`record.rs:20`) checks each value, writes the 8-byte header and calls `write_body` (`record.rs:73`): the null bitmap, each fixed-width column at its aligned slot, the offset array, the variable data, zero padding to 8. Composites recurse through `write_variable` (`record.rs:187`): an array is an element block, which is the same body with m columns of one type.
+- **Bytes back to a row.** `record::decode` (`record.rs:251`) walks the same layout in `Dec::body` (`record.rs:326`) and rejects every byte that is not where the format puts it, naming the offset and the field.
+- **Values to a key.** `key::encode` (`key.rs:46`) writes each column's marker and `value_key` (`key.rs:178`); a `DESC` column's bytes are inverted. `escape` (`key.rs:105`), `float_key` (`key.rs:122`) and `decimal_key` (`key.rs:133`) are the three tricks that make bytes sort like values. `key::decode` (`key.rs:270`) reverses it, given the columns' types.
+- **Times and zones.** `time/mod.rs` holds the tick-based types and their text; `time/tz.rs` looks zones up in the generated tables (`generated_tz.rs`, written by `crossdb/tools/crossdb-tzgen`). `Zone::local_to_utc` (`tz.rs:257`) applies the gap and overlap policy.
+
+### 2. Designs and why
+
+- **Tick-based times (.NET's model).** Every time is 100 ns ticks, so a value moves to and from .NET's `DateTime`, `DateOnly`, `TimeOnly` and `TimeSpan` with no conversion. PostgreSQL uses microseconds since 2000; that would lose .NET's last digit.
+- **A key encoding separate from the record.** The record is for reading a row fast (fixed offsets, little-endian, aligned); the key is for comparing with `memcmp` (big-endian, sign flipped, escaped). One format can't do both, so CockroachDB's approach was taken for keys and SQL Server's FixedVar layout for rows.
+- **Equality is key equality.** `DECIMAL` 1.0 and 1.00 have one key, every NaN has one key, and two time-zoned values at the same instant have one key. So "equal" means the same thing in an index, a join and `=`.
+- **Exact or fail.** `DECIMAL` arithmetic never rounds silently (`checked_mul`, `decimal.rs:342`, drops only zero digits); rounding happens only in `rescale` (`decimal.rs:202`) with a named mode.
+- **One float core for five widths.** `num/soft.rs` is generic over exponent and fraction width, so the same code that does binary128 and binary256 is tested against the CPU's own binary32 and binary64 arithmetic.
+- **A UUIDv7 source trait.** The runtime has no wall clock (deterministic simulation needs control of time), so `UuidV7Generator` takes a `UuidSource`: the real clock and OS random bytes, or a seeded source.
+- **Rejected:** a self-describing record (each value tagged with its type): the schema already knows the types, and tags would cost bytes on every row.
+
+### 3. Stack concepts
+
+- **Order-preserving encodings.** A big-endian unsigned integer's bytes compare like the number; flipping the sign bit does the same for two's complement; inverting a negative float's bits and flipping a positive one's sign bit does it for IEEE 754 ([IEEE 754-2019](https://standards.ieee.org/ieee/754/6210/), section 5.10's totalOrder is the same idea).
+- **Prefix-free byte strings.** Text can contain `00`, so it is written with `00` → `00 FF` and ended by `00 01`: no encoded string is a prefix of another, so a key column always ends where the next begins ([CockroachDB `encoding.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/util/encoding/encoding.go)).
+- **IEEE 754 rounding attributes.** roundTiesToEven, roundTiesToAway, roundTowardZero, roundTowardPositive and roundTowardNegative (IEEE 754-2019, section 4.3); .NET names the same five `MidpointRounding` members ([MidpointRounding](https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding)).
+- **The IANA time zone database.** Rule, Zone and Link lines compiled by `zic` into transitions ([zic(8)](https://man7.org/linux/man-pages/man8/zic.8.html)); `crossdb-tzgen` does the same compilation in Rust.
+
+### 4. Change it yourself
+
+- **Add a type alias.** Add it to `NameParser::base` in `ty.rs` and a case to `aliases_resolve_to_canonical_types`; update the CrossQL Reference type table. Nothing stored changes.
+- **Load a new tzdata release.** Add `crossdb/data/tz/<release>/` with its checksum in `crossdb/data/README.md`, point `crossdb-tzgen` at it, run `cargo run -p crossdb-tzgen -- generate`, then `cargo test -p crossdb-types --test time_zones`. Stored values don't change: they hold offsets, not zone names.
+- **Change a byte of `row-record/1` or `row-key/1`.** Don't: rule 14. `tests/golden.rs` fails, and `crossdb-policy formats` fails on a changed source file without a new format version. A change is `row-record/2`, with a new golden directory.
+
+### 5. Explain it
+
+**2 minutes.** A database has to store numbers, text, dates and more, compare them and sort them. DB 23 defines every CrossDB type and two byte formats. The record format lays a row out like SQL Server does: a bitmap of NULLs, fixed-size values at fixed positions, then the variable-size ones. The key format makes index keys whose raw bytes sort exactly like the values, so a B-tree can compare keys with a plain byte comparison. Decimals are exact to 38 digits, floats go up to 256 bits in software, times use .NET's 100-nanosecond ticks, and time zones come from the IANA database compiled into the engine. Golden files pin every byte, and the .NET side checks itself against the same files.
+
+**10 minutes.** Add: why the key and record formats are separate; how `DESC` is one XOR; how a decimal key writes the exponent first then the digits two per byte, so magnitude and digits both sort; why NaN sorts after infinity; how a gap in local time is resolved under Temporal's four policies; how UUIDv7's counter keeps values increasing when the clock goes back.
+
+### 6. Q&A drill
+
+- *Why can't a `JSON` column be a key?* Its text has no meaningful order; `DOCUMENT` equality is defined on the CrossQL page, but neither has a key encoding.
+- *What happens to a `TIMESTAMP WITH TIME ZONE` offset in an index?* It is dropped: the key holds the instant only, so 10:00+01:00 and 09:00Z are one key; the record keeps the offset.
+- *How is `-0.0` stored?* The record keeps every bit (−0, NaN payloads); the key makes it +0.
+- *Why ticks, not microseconds?* To round-trip .NET values exactly.
+
+### 7. Glossary
+
+- **Canonical text:** the one text each value is written as.
+- **Descriptor:** a type's bytes: its code and parameters.
+- **Element block:** m values of one type laid out like a row's body.
+- **FixedVar:** the record layout: fixed-width columns first, then variable-width ones through an offset array.
+- **`ord-int`:** CrossDB's order-preserving code for a signed 64-bit integer.
+- **ORDPATH:** a hierarchy label whose components sort depth-first.
+- **Tick:** 100 nanoseconds.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -q -p crossdb-types-demo -- encode "DECIMAL(10,2)" -1.5` and read the key. *Answer: `01 14 7e fe ef ff`: marker, negative tag, then the inverted exponent and digits.*
+2. Encode `TEXT` `'a'` ascending and descending. Why is the descending key `fe 9e ff fe`? *Answer: every byte of `01 61 00 01` inverted.*
+3. Change `escape` (`key.rs:105`) so it no longer writes `00 FF` after a `00` byte and run `cargo test -p crossdb-types`. *Answer: `keys_sort_in_value_order` fails on `TEXT` values containing NUL, and the golden test fails.*
+
 ## DB 24a: Unicode data, case, segmentation and collation names
 
 JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:

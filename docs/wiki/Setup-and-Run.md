@@ -66,6 +66,9 @@ cargo run --release -p crossdb-format-demo                         # the DB 10 d
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
+cargo run -p crossdb-tzgen -- check                                # the time zone tables match the pinned tzdata (DB 23)
+cargo run -p crossdb-tzgen -- generate                             # regenerate them after a new tzdata release
+cargo run --release -p crossdb-types-demo                          # the DB 23 demo (see below)
 cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
 ```
 
@@ -159,6 +162,16 @@ The design is on [CrossDB Architecture, "Unicode"](CrossDB-Architecture#unicode-
 - `cargo run -p crossdb-ucdgen -- check` regenerates the files in memory and fails, naming the file, if a committed one differs. CI runs it on every leg.
 - `cargo test -p crossdb-unicode` runs the conformance tests: every line of the three UAX 29 break test files, CaseFolding.txt and the simple mappings of UnicodeData.txt.
 - `cargo run --release -p crossdb-unicode-demo` prints four scenes and exits 1 if a row does not match the standard: case rules, segmentation (with the break test pass counts), collation names (resolved and rejected), and version flagging. Characters the recorder's font cannot draw (emoji, Devanagari, combining marks) are printed as `{U+XXXX ...}`.
+
+### Types, records and keys (DB 23)
+
+The design is on [CrossDB Architecture, "Types and record encoding"](CrossDB-Architecture#types-and-record-encoding-db-23) and the formats on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23).
+
+- `cargo test -p crossdb-types` runs the unit tests, the float core against the hardware, every binary16 pattern, the time zone transitions and the golden files (`tests/golden.rs`). The wide-float tests take about 40 seconds in a debug build (38 s on the Windows machine used for JAM-750).
+- `cargo run -p crossdb-tzgen -- generate` reads `data/tz/2026f/` and writes `crates/crossdb-types/src/time/generated_tz.rs`; `check` regenerates it in memory and fails if the committed file differs. CI runs `check` on every leg. A new tzdata release is a new folder under `data/tz/`, its checksum in `data/README.md`, and a changed path in the generator.
+- `cargo run --release -p crossdb-types-demo` prints six steps: type names, exact numbers, a row byte by byte (with one byte damaged), values sorted by key bytes, a New York gap and overlap under each policy, and UUIDv7 values through a clock that goes back.
+- Interactive: `cargo run -q -p crossdb-types-demo -- encode "<type>" "<value>"` prints the canonical text, the `row-record/1` bytes of a one-column row and the `row-key/1` bytes ascending and descending, each decoded back. Try `encode "DECIMAL(10,2)" 1.5`, `encode FLOAT64 -0`, `encode "TEXT ARRAY" "ARRAY['a', NULL]"`, `encode "TIMESTAMP WITH TIME ZONE" "2026-12-09T10:00:00Z"`, or a bad value such as `encode INT8 128`. `cargo run -q -p crossdb-types-demo -- zone Europe/London "2026-03-29 01:30:00"` converts a local time under each gap and overlap policy.
+- The .NET value types (`ExactDecimal`, `Int256`, `Float128`, ...) are tested with `dotnet test --filter "FullyQualifiedName~Crossdock.Tests.Types"`, including against the Rust golden files.
 
 ### CrossQL: grammar, corpus and reference page (DB 167)
 
@@ -725,6 +738,13 @@ The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, a
 
 ```
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-947/unicode-demo --title "Crossdock DB 24a: Unicode 18 case rules, segmentation and collation names" --cols 215 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-unicode-demo --locked"
+```
+
+The JAM-750 (DB 23) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p crossdb-types-demo`, with `cargo` on the `PATH`:
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-750/types-demo --title "Crossdock DB 23: types, row-record/1 and row-key/1" --cols 160 --rows 62 --cwd crossdb --command "cargo run -q --release -p crossdb-types-demo --locked"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-750/encode-interactive --title "Crossdock DB 23: encode any value interactively" --cols 160 --rows 50 --cwd crossdb --command "cargo run -q --release -p crossdb-types-demo --locked -- encode DECIMAL(10,2) -1.5" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode ""TEXT ARRAY"" ""ARRAY['a', NULL]""" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode ""TIMESTAMP WITH TIME ZONE"" 2026-12-09T10:00:00Z" --command "cargo run -q --release -p crossdb-types-demo --locked -- encode INT8 128" --command "cargo run -q --release -p crossdb-types-demo --locked -- zone Europe/London ""2026-03-29 01:30:00"""
 ```
 
 The JAM-668 (ARCH 1) media were made the same way, from Git Bash on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`. `demo` is the whole demo; the five short recordings are one step each, for the LinkedIn carousel:

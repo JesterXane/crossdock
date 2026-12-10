@@ -382,22 +382,23 @@ All times are on the proleptic Gregorian calendar, in **ticks** of 100 nanosecon
 
 **Equality.** Two values are equal when their `row-key/1` bytes are equal, for every key-able type. So `DECIMAL` 1.0 equals 1.00, float −0 equals +0 and every NaN equals every NaN, and two `TIMESTAMP WITH TIME ZONE` (or `TIME WITH TIME ZONE`) values are equal when they are the same instant, whatever their offsets. `JSON` values are compared as text bytes; `DOCUMENT` equality is on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#types-and-conversions).
 
-**Time zones.** Converting between a zone name and an offset uses the IANA time zone database release compiled into `crossdb-types` by `crossdb-tzgen` from `crossdb/data/tz/<release>/` (2026f in DB 23). `crossdb_types::tz::release()` returns it. A stored `TIMESTAMP WITH TIME ZONE` holds an instant and an offset, never a zone name, so a new tzdata release never changes a stored value.
+**Time zones.** Converting between a zone name and an offset uses the IANA time zone database release compiled into `crossdb-types` by `crossdb-tzgen` from `crossdb/data/tz/<release>/` (2026f in DB 23). `crossdb_types::tz::release()` returns it. A stored `TIMESTAMP WITH TIME ZONE` holds an instant and an offset, never a zone name, so a new tzdata release never changes a stored value. Converting a local time in a zone that falls in a gap or an overlap follows TC39 Temporal's `disambiguation` option ([Temporal.ZonedDateTime](https://tc39.es/proposal-temporal/docs/zoneddatetime.html)): `Compatible` (the later instant in a gap, the earlier in an overlap), `Earlier`, `Later` or `Reject`. An instant whose offset in the zone is not a whole number of minutes, or is beyond ±14:00 (local mean time before about 1900), cannot be stored and is an error. Approved by the user on 2026-12-09.
 
 ### Canonical text
 
-Every value has one **canonical text**, used by the vector files, the demo and `CAST` to `TEXT`. Parsing accepts exactly what the CrossQL literal rules accept; formatting writes the canonical form.
+Every value has one **canonical text**, used by the vector files, the demo and `CAST` to `TEXT`. Formatting writes the canonical form; parsing also accepts the other spellings listed here.
 
-- `BOOLEAN`: `true`, `false`. Integers: decimal, `-` for negatives, no leading zeros.
+- `BOOLEAN`: `true`, `false`. Integers: decimal, `-` for negatives, no leading zeros; parsing accepts only this form.
 - `DECIMAL(p, s)`: decimal with exactly s fraction digits (`12.50` for `DECIMAL(10, 2)`).
-- `FLOATn`: `NaN`, `Infinity`, `-Infinity`, or the shortest decimal that reads back to the same value, in scientific notation `d.ddde±x` when the exponent is below −5 or above 20 and plain otherwise; `-0` keeps its sign. A NaN's payload and sign are shown only by the hexadecimal form `0x1.8p+1`, which parsing also accepts (IEEE 754-2019, 5.12.3).
+- `FLOATn`: `NaN`, `Infinity`, `-Infinity`, or the shortest decimal that reads back to the same value, in scientific notation `d.ddde±x` when the exponent is below −5 or above 20 and plain otherwise; `-0` keeps its sign. When two shortest decimals are equally close, the one whose last digit is even is written, as ECMAScript's `Number::toString` does. Parsing rounds to nearest, ties to even, and accepts every CrossQL numeric literal spelling (`.5`, `5.`, `007`, `1e5`, a leading `+` or `-`) and the hexadecimal form `0x1.8p+1` (IEEE 754-2019, 5.12.3). Every bit pattern also has an exact hexadecimal text: finite values as `0x1.8p+1` (subnormals normalized, `0x1p-1074`), the default NaN (positive, quiet, payload 0) as `NaN`, any other quiet NaN as `[-]NaN(0x<payload>)` and a signaling NaN as `[-]sNaN(0x<payload>)`, the payload being the trailing significand without the quiet bit, in lowercase hex with no leading zeros. Parsing accepts these too. Approved by the user on 2026-12-09.
 - `TEXT`: the string. `BINARY`: `\x` and lowercase hex, as PostgreSQL's `bytea` hex format.
-- `DATE`: `YYYY-MM-DD`. `TIME`: `hh:mm:ss[.fffffff]`, trailing fraction zeros removed. `TIMESTAMP`: `YYYY-MM-DD hh:mm:ss[.fffffff]`. With time zone: the local time followed by `±hh:mm` (`2026-12-09 10:00:00+01:00`).
-- `INTERVAL YEAR TO MONTH`: `[-]Y-M`. `INTERVAL DAY TO SECOND`: `[-]D hh:mm:ss[.fffffff]` (the SQL standard's interval literal forms).
+- `DATE`: `YYYY-MM-DD`. `TIME`: `hh:mm:ss[.fffffff]`, trailing fraction zeros removed. `TIMESTAMP`: `YYYY-MM-DD hh:mm:ss[.fffffff]`. With time zone: the local time followed by `±hh:mm` (`2026-12-09 10:00:00+01:00`). Parsing also accepts `T` or `t` for the space and `Z` or `z` for `+00:00` (RFC 3339, section 5.6), and rejects `-00:00`, which RFC 3339 (section 4.3) reserves for an unknown offset that cannot be stored. Offsets are whole minutes within ±14:00; there is no leap second.
+- `INTERVAL YEAR TO MONTH`: `[-]Y-M`. `INTERVAL DAY TO SECOND`: `[-]D hh:mm:ss[.fffffff]` (the SQL standard's interval literal forms). Parsing accepts only these forms: no zero padding (`1-02`), no `+`, no negative zero.
 - `UUID`: 36 lowercase characters, `8-4-4-4-12` (RFC 9562, section 4).
 - `JSON`: the text. `DOCUMENT`: compact JSON with members in stored order and numbers in their canonical form.
 - `HIERARCHY`: `/` for the root, otherwise `/` + levels + `/`, levels separated by `/`, components within a level by `.` (`/1/4.1/`, the node between siblings `/1/3/` and `/1/5/`).
-- Composites: `ARRAY[1, 2, NULL]`, `MULTISET[...]`, `ROW(1, 'a')`, `RECORD{a: 1, b: 'x'}`, `ANY` as `<type> <value>`.
+- `NODE`, `EDGE`: `NODE(<graph ID>, <label ID>, <key as BINARY text>)`, for example `NODE(1, 7, \x01800004)`. `PATH`: `PATH[NODE(...), EDGE(...), NODE(...)]`.
+- Composites: `ARRAY[1, 2, NULL]`, `MULTISET[...]` (elements in key order), `ROW(1, 'a')`, `RECORD{a: INT32 1, b: TEXT 'x'}` (fields in name order; a name that is not a simple identifier is in double quotes), `ANY` as `<type> <value>`. Inside a composite, booleans, integers, `DECIMAL` and floats are written bare; every other scalar is a SQL string literal with `'` doubled (`'2026-12-09'`, `'\x00ff'`); `NULL` and nested composites are bare.
 
 ### Document values
 
