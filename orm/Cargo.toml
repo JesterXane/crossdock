@@ -1,0 +1,24 @@
+# The ORM Cargo workspace (ORM 1, JAM-958): Crossdock's own object-relational mapper, a Rust core with a C# wrapper
+# (epic JAM-956), in Rust with the standard library only.
+#
+# Rule 12: every dependency is a `path` dependency on a member of this workspace or of a sibling workspace listed in
+# `path-workspaces` below. `crossdb-policy check --root orm` (run in CI before any cargo command) fails on anything
+# else, and fails any `unsafe` without its `// SAFETY:` comment (rule 15).
+#
+# Every member declares its layer in `[package.metadata.policy] layer`. The list starts empty, so only the built-in
+# `test`, `tool` and `demo` layers exist; each ORM ticket adds the layer of the crate it creates (JAM-958 decision 3).
+
+[workspace]
+resolver = "3"
+members = ["testing/*", "demos/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license-file = "../LICENSE"
+publish = false
+
+[workspace.metadata.policy]
+layers = []
+path-workspaces = ["../crossdb"]

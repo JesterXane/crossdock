@@ -447,6 +447,9 @@ crossdb/target/
 # ARCH build output (arch/ Cargo workspace, JAM-668)
 arch/target/
 
+# ORM build output (orm/ Cargo workspace, JAM-958)
+orm/target/
+
 # JAM-731: rival sources for the rule 17 benchmarks, fetched by benchmarks/crossdb-rivals/fetch.sh, never committed
 benchmarks/crossdb-rivals/vendor/
 benchmarks/crossdb-rivals/target/

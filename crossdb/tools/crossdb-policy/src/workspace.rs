@@ -21,7 +21,9 @@ pub const DEPENDENCY_TABLES: [&str; 5] = [
 /// from `[package.metadata.crossdb] layer`, and no sibling workspaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
-    /// `layers`: the workspace's own layers, lowest first. `None` means CrossDB's engine layers.
+    /// `layers`: the workspace's own layers, lowest first. `None` means CrossDB's engine layers. An empty list means
+    /// the workspace has only the built-in `test`, `tool` and `demo` layers (ORM 1, JAM-958: `orm/` starts so, and each
+    /// later ticket adds the layer of the crate it creates).
     pub layers: Option<Vec<String>>,
     /// `path-workspaces`: the sibling workspace roots, lexically normalized, whose members a path dependency may
     /// point into. The std-only gate checks each of them too.
@@ -239,7 +241,7 @@ fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
     }
     if let Some(e) = table.get("layers") {
         match string_array(&e.value) {
-            Some(names) if !names.is_empty() => {
+            Some(names) => {
                 let mut ok = true;
                 for (i, n) in names.iter().enumerate() {
                     let bad = if BUILT_IN_LAYERS.contains(&n.as_str()) {
@@ -273,7 +275,7 @@ fn read_policy(root: &Path, workspace: &Table, report: &mut Report) -> Policy {
                 Rule::Manifest,
                 "Cargo.toml",
                 Some(e.line),
-                "[workspace.metadata.policy] layers must be a non-empty array of strings, lowest layer first",
+                "[workspace.metadata.policy] layers must be an array of strings, lowest layer first",
             ),
         }
     }

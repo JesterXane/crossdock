@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -42,6 +42,7 @@ crossdb/
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
   demos/crossdb-fuzz-demo  the DB 6 visual demo (built)
+  demos/crossdb-lock-demo  the DB 17a visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -1361,6 +1362,46 @@ Add to the above:
 3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
    *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
 
+## DB 17a: the data-directory lock
+
+DB 17a (JAM-953) makes a data directory belong to one open `Storage` at a time. A second open, from another process or the same one, is refused with an error that names the holder. This is an MVP ticket under rule 22, so this chapter is short. The fuzz target, the rule 19 review and the cost measurement are machinery (JAM-1012).
+
+### 1. Code map and flow
+
+Start at `Storage::open` (`crates/crossdb-io/src/storage.rs`). After the self-test passes (or `Warn` lets it through), it calls `take_lock` (`storage.rs:292`):
+
+1. `open_lock_file` (`storage.rs:332`) opens `<dir>/crossdb.lock` (`LOCK_FILE`, `storage.rs:25`) for reading and writing, creating it if needed. On Windows the share mode allows other readers and writers but not deletion.
+2. `crossdb_sys::lock::try_lock` (`crates/crossdb-sys/src/lock.rs:42`) tries once to lock byte `LOCK_BYTE` (2^62, `lock.rs:22`):
+   - Linux: `ofd_lock_byte` (`crates/crossdb-sys/src/linux.rs:377`), `fcntl(F_OFD_SETLK)` with a `struct flock`;
+   - Windows: `lock_byte` (`crates/crossdb-sys/src/windows.rs:551`), `LockFileEx`. `FileLock`'s `Drop` (`lock.rs:57`) calls `unlock_byte` before the handle closes.
+3. **Locked:** the holder writes its `HolderRecord` (`crates/crossdb-io/src/holder.rs`, `encode` at line 101) with `write_record` (`storage.rs:347`). The `FileLock` is kept in `Storage`'s shared `Inner`, so the lock lives until the last clone, and every `DurableFile` made from it, is dropped.
+4. **Held:** `read_record` (`storage.rs:355`) reads at most 569 bytes and decodes them (`decode`, `holder.rs:126`). `take_lock` emits `storage.in_use` and returns `OpenError::InUse { holder }` (`storage.rs:325`), where `holder` is `None` if the record does not decode.
+
+The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `civil_from_days` (`holder.rs:294`).
+
+### 2. Designs and why
+
+- **The OS lock decides; the record only names.** A lock dies with its holder, even on `kill -9`; a file does not. So a stale record never blocks an open, and a record that doesn't decode only loses the holder's name. Rejected: a PID file checked for a live process, because PIDs are reused and a check-then-create sequence races.
+- **OFD locks on Linux, not `F_SETLK` or `flock`.** `F_SETLK` locks belong to the process, and closing *any* descriptor of the file drops them ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html)), so an unrelated `open`/`close` of `crossdb.lock` elsewhere in the process would silently unlock the directory. OFD locks belong to the open file, which is also what makes a second `Storage::open` in the same process conflict. The user chose OFD over `flock` (decision 1).
+- **One byte far past the data, on Windows.** `LockFileEx` locks are mandatory, so locking the record itself would stop a refused process from reading who holds it. Locking byte 2^62 leaves the record readable. Rejected: opening with no sharing, like the broker's `.lock`, because nobody else could read the record then.
+- **Self-test first, then the lock** (decision 9). Storage the self-test refuses (NFS, SMB, tmpfs, FUSE) is refused for that reason, never for a lock the server cannot provide.
+- **The record is a rule 14 format** in DB 10's framing: magic `CDBLOCK1`, `crc32c/1`, fixed fields, then two length-prefixed texts ([CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format)).
+
+### 3. Change it yourself
+
+- **Add a field to the record.** That is a new format version: write `lock-holder/2` on the wiki page first, add a decoder for version 2 next to version 1 (version 1's golden files must still decode), put the new version in a new write epoch in `crossdb-prims::format::EPOCHS`, add golden files under `golden/lock-holder/v2`, and register the version in `formats.txt`. Run `cargo run -p crossdb-policy -- formats` and `cargo test -p crossdb-io -p crossdb-golden`.
+- **Change what the refusal says.** Edit `HolderRecord`'s `Display` (`holder.rs`) and `OpenError`'s `Display` (`storage.rs`). The tests that compare text are in `holder.rs` and `tests/lock.rs`.
+
+### 4. Explain it
+
+*Two minutes.* "A CrossDB data directory can only be open in one process at a time. Opening it takes an operating-system lock on a file in the directory, and the OS drops that lock the moment the process ends, even if it crashes. The process that gets the lock writes a small checksummed record saying who it is, so a second process gets a useful error: 'in use by PID 4120 on db1, embedded, since 14:02 UTC'. That record is only a label: if the holder is killed, its record is still in the file, but the lock is gone, so the next open succeeds at once and overwrites it."
+
+### 5. Exercises
+
+1. **Run it by hand.** In one terminal, from `crossdb/`, run `cargo run -p crossdb-lock-demo -- hold ../lockdir`. In a second, run `cargo run -p crossdb-lock-demo -- open ../lockdir`. *Answer:* the second prints `refused: in use by PID … (embedded, …)`. Press Enter in the first terminal and run `open` again: it prints `opened`.
+2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
+3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
+
 ## DB 24a: Unicode data, case, segmentation and collation names
 
 JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:
@@ -1752,3 +1793,138 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+## JAM-951 (spike): the C ABI async transport
+
+Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-ffi-spike/src/lib.rs` | The table of designs and where each lives |
+| `src/engine.rs` | The simulated engine core: `EngineSide` (the trait every transport implements), `SpinBudget`, and the loop `run` |
+| `src/wake.rs` | Sleeping and waking: `park` and `unpark`, the same for every design |
+| `src/mem.rs` | The shared block (`Shared`), 128-byte `Line`s, and the 32-byte completion `Cqe` |
+| `src/queue.rs` | The proven design (queue exports) and the platform option (callbacks) |
+| `src/rings.rs` | Candidates 1 and 2: the submission and completion rings, with their layout and protocol in the module docs |
+| `src/inplace.rs` | Candidate 3: in-place completion slots |
+| `src/topology.rs` | Which logical processors share a core (candidate 4) |
+| `src/clock.rs` | The CPU counter used for per-operation stamps |
+| `src/rivals.rs` | io_uring and IOCP rivals through `crossdb-sys` |
+| `src/ffi.rs` | The C interface: every export, each wrapped in `catch_unwind` |
+| `tests/exactly_once.rs` | The correctness tests, also run under Miri in the nightly GitHub workflow |
+| `benchmarks/Crossdock.CrossDb.Transport.Spike/Transports.cs` | The .NET side of each protocol |
+| `…/Bench.cs`, `Stats.cs`, `Program.cs` | The harness: placement, the run loop, the bootstrap, the report |
+
+#### Flow: one round trip on the rings (candidate 2)
+
+1. **Submit (.NET).** `RingTransport.Submit` (`Transports.cs`) checks for room against `sq_head`, then writes one 32-byte entry per statement into the submission ring and copies each payload into its slot. It publishes them all with one release store of `sq_tail`. Then a full fence and a read of `engine_sleeping`: only if the engine is asleep does it call `spike_ring_doorbell`, which unparks the engine thread.
+2. **Take (engine).** `RingEngine::take` (`src/rings.rs`) acquire-loads `sq_tail`, reads every new entry, computes each statement's result, and release-stores `sq_head`.
+3. **Complete (engine).** `RingEngine::complete` writes one completion per statement and release-stores `cq_tail`. Then a full fence and a read of `caller_waiting`: it unparks the caller only if the caller is asleep.
+4. **Wait (.NET).** `RingTransport.Wait` reads `cq_tail`. If nothing is there, it spins up to its adaptive budget, then calls `spike_ring_wait`, which parks the thread until the completion ring is not empty. It copies the completions out and release-stores `cq_head`.
+
+With both sides hot, a round trip makes no function call into Rust at all: it is stores and loads on shared memory.
+
+#### Flow: the proven design
+
+`spike_q_submit` copies the statements into a `crossdb_prims::spsc` queue and wakes the engine if it sleeps. The engine pushes completions into a second queue. `spike_q_poll` copies them out, or `spike_q_wait` blocks until one arrives. Every request and every result is a call.
+
+### 2. Designs and why
+
+#### One engine loop for every design
+
+Every transport implements `EngineSide` (`take`, `complete`, `has_work`, `prepare_sleep`, `finish_sleep`), and one loop drives them all (`engine.rs`, `run`). Differences in the measurements then come from the transports, not from different engine loops. The spike deliberately does not use `crossdb-rt` itself, so nothing else runs on the core.
+
+#### The sleeping flag and the fence (the Dekker pattern)
+
+Before parking, a side stores 1 into its "sleeping" flag, issues a `SeqCst` fence, and checks for work once more. The other side publishes, fences, then reads the flag. With a fence on both sides, at least one of them sees the other's write, so a sleeper is never left asleep with work pending. When the flag is 0, the doorbell (a system call) is skipped. That is the common case under load. io_uring's SQ-poll mode uses the same idea with `IORING_SQ_NEED_WAKEUP`.
+
+#### Adaptive spinning
+
+`SpinBudget` spins for twice an exponentially weighted mean of recent idle gaps (weight 1/8), capped. A partner that answers quickly keeps the side spinning; a long pause stops the spinning. Gaps above the cap count as the cap, so one long pause cannot switch spinning off for good. glibc's adaptive mutex uses the same formula for locks.
+
+#### In-place slots need more than three states
+
+FlexSC's syscall pages use free, submitted, busy and done. Our slots add `FOLLOWER` for the second and later statements of an entry, and `TAKEN` for an entry the engine holds. Without `TAKEN`, an engine that holds entries (to complete them out of order) can lap the array and take a held entry twice. The exactly-once tests caught exactly that in the first version.
+
+#### Engine-owned shared memory, read by layout
+
+The Rust side allocates each block (`mem.rs`, `Shared`) and writes a header with a magic number, a version and the offsets. The .NET side reads the header to find everything else and refuses an unknown layout. One allocation, aligned to 128 bytes, and every counter on its own 128-byte line, so two counters never share a cache line or an adjacent-line prefetch pair.
+
+#### A panic never crosses the boundary
+
+Every export runs inside `catch_unwind` (`ffi.rs`, `guard`) and returns an error code instead. Unwinding out of an `extern "C"` function aborts the process.
+
+#### The CPU counter, not `Stopwatch`
+
+On Windows, `Stopwatch` ticks every 100 ns, coarser than the differences being measured. `spike_ticks` reads RDTSC (x86_64) or `CNTVCT_EL0` (aarch64). The harness calibrates its rate against `Stopwatch` and reports what one stamp costs.
+
+### 3. Stack concepts
+
+- **`LibraryImport` and source-generated P/Invoke.** .NET generates the marshalling code at compile time. Every argument here is blittable (integers and pointers), so a call is a direct native call. [Docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation).
+- **`SuppressGCTransition`.** It skips the switch from cooperative to preemptive GC mode on a call. It is allowed only for functions that run for under 1 µs, never block, never call back, never throw and do not touch locks or other concurrency primitives. That is why `spike_q_submit`, which may wake the engine, does not carry it. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute).
+- **`UnmanagedCallersOnly` and `delegate* unmanaged`.** These let native code call a static C# method through a plain function pointer, which is how the callbacks design delivers completions. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.unmanagedcallersonlyattribute).
+- **`Volatile.Read` and `Volatile.Write`, `Interlocked.MemoryBarrier`.** These are the .NET counterparts of Rust's Acquire loads, Release stores and `fence(SeqCst)`. Both sides must use matching orderings on the same shared memory.
+- **`std::thread::park` and `unpark`.** Each thread has a token, so an `unpark` that comes before the `park` is not lost. `park` may return spuriously, so every park sits in a loop that re-checks its condition. [Docs](https://doc.rust-lang.org/std/thread/fn.park.html).
+- **SMT (Hyper-Threading).** Two hardware threads on one core share its L1 data cache, so a cache line moves between them without leaving the core.
+- **Percentile bootstrap.** Resample the 30 per-run values with replacement 10,000 times, take each resample's median, and read the 0.5th and 99.5th percentiles: a 99% interval with no assumption about the distribution's shape.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+1. Implement `EngineSide` for its engine side in a new module under `src/`, and add a Rust caller with the same protocol.
+2. Add `create`, `base` or submit, wait and `destroy` exports to `ffi.rs`, each inside `guard`.
+3. Add a case to `tests/exactly_once.rs`, then run `cargo test -p crossdb-ffi-spike`. Miri covers it in the nightly GitHub workflow (rule 21: never locally).
+4. Add its .NET side to `Transports.cs`, a row to `Designs.All` (`Bench.cs`), and a case to `Check.cs`. Then run `-- check`.
+
+#### B. Change a ring's size or layout
+
+The layout lives in two places: the Rust module docs and constants (`rings.rs`, `inplace.rs`) and the .NET constants (`Transports.cs`). Change both, then bump the version field on both sides so a mismatch is refused, not misread.
+
+#### C. Run a quick measurement
+
+`dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run --runs 3 --ops 100000 --scenarios 1x1`, or `-- demo`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A .NET program calls CrossDB through a C interface. The question was how requests and results should cross that boundary. The usual way, as in PostgreSQL's libpq, is a function call for each request and each result. The alternative is shared memory: the caller writes requests into a ring the engine reads, and the engine writes results into a ring the caller reads, as Linux's io_uring does with the kernel. Then, while both sides are busy, a round trip involves no function call at all, only memory both can see. The spike built the conventional design, four new ones and five rivals behind one interface. It checked each for exactly-once delivery under random delays and reordering, in Rust (also under Miri) and in .NET, and timed millions of round trips from .NET with the CPU's own clock. The report holds the numbers, the 99% intervals and the decision. The numbers came from a shared dev machine, so they are not verified. The first version of the engine's C interface builds the conventional design; the rings are reconsidered with GitHub measurements at the end of the project.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Why sleeping matters.** Spinning is fastest but burns a core. Sleeping saves the core but costs a wake-up through the OS. The adaptive budget spins only as long as the partner usually takes to answer.
+2. **Why the doorbell is usually free.** Each side announces when it sleeps. The other side only makes the wake-up call when that flag is set, and a fence on both sides guarantees nobody is missed.
+3. **In-place completion.** The result goes back into the request's own slot, an idea from FlexSC (OSDI 2010). The question is whether that saves cache-line traffic.
+4. **Sibling hardware threads.** Two hardware threads of one core share its L1 cache, so the hand-off never leaves the core. The cost is that they also share the core's execution units.
+5. **How it was measured fairly.** Every design ran in every round in a shuffled order, 30 times. Every result was checked. The figures are medians with bootstrap intervals, and the decision rule is fixed in advance.
+
+### 6. Q&A drill
+
+1. **Why not just use callbacks?** A callback runs on the engine thread, so the caller still needs a queue and a wake-up to learn about it; it moves the problem rather than solving it. It also puts managed code on an engine core.
+2. **Why `SeqCst` fences and not just Acquire/Release?** The sleep handshake needs a store followed by a load of a different location on each side (store "sleeping", load the ring; store the ring, load "sleeping"). Release/Acquire does not order a store before a later load. A full fence does.
+3. **What stops the completion ring from overflowing?** The caller keeps at most as many statements outstanding as the ring holds, and the rings are the same size. The engine also waits for room if a caller breaks the rule.
+4. **How do you know the .NET side follows the protocol?** `-- check` runs it under the same reordering and delay settings as the Rust tests, verifying every result and that each statement completes exactly once.
+5. **Why is the stamp an FFI call?** .NET has no RDTSC intrinsic. The call costs a few nanoseconds, is the same for every design, and is reported.
+
+### 7. Glossary
+
+- **Doorbell:** the call that wakes a sleeping engine thread.
+- **Entry:** one submission of 1 to 64 statements, completed as a unit.
+- **SQ / CQ:** submission queue / completion queue (ring buffers).
+- **In flight:** entries submitted and not yet completed.
+- **Spin-then-park:** spin for a while, then sleep.
+- **SMT sibling:** the other hardware thread of the same physical core.
+- **Invariant TSC:** a time-stamp counter that runs at a constant rate in every power state.
+- **Percentile bootstrap:** a confidence interval made by resampling the data.
+
+### 8. Exercises (with answers)
+
+1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
+2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
+3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.

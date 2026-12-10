@@ -133,6 +133,19 @@ impl FuzzCrashKind {
     }
 }
 
+/// The holder of a data directory's lock, as its holder record names it (DB 17a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockHolder {
+    pub pid: u32,
+    pub host: String,
+    /// `server` or `embedded`.
+    pub mode: &'static str,
+    /// The holder's CrossDB version.
+    pub version: String,
+    /// When the holder took the lock, in UTC (`2026-12-09T14:02:11Z`).
+    pub since: String,
+}
+
 /// A structured platform event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -148,6 +161,13 @@ pub enum Event {
         source: AlignmentSource,
         /// Whether a transfer at half the alignment was rejected by the OS (`None`: not tried).
         half_rejected: Option<bool>,
+    },
+    /// `Storage::open` refused a data directory because another open file holds its lock (DB 17a). `holder` is
+    /// `None` when the holder record is missing or does not decode; only the OS lock decides that the directory is
+    /// held.
+    DirectoryInUse {
+        dir: PathBuf,
+        holder: Option<LockHolder>,
     },
     /// The durability self-test passed.
     SelfTestPassed {
@@ -260,6 +280,7 @@ impl Event {
         match self {
             Event::StorageDetected { .. } => "storage.detected",
             Event::AlignmentDetermined { .. } => "storage.alignment",
+            Event::DirectoryInUse { .. } => "storage.in_use",
             Event::SelfTestPassed { .. } => "selftest.passed",
             Event::SelfTestFailed { .. } => "selftest.failed",
             Event::FlushFailed { .. } => "flush.failed",
@@ -313,6 +334,19 @@ impl Event {
                 f.push(("source", source.label().to_string()));
                 if let Some(v) = half_rejected {
                     f.push(("half_rejected", v.to_string()));
+                }
+            }
+            Event::DirectoryInUse { dir, holder } => {
+                f.push(("dir", dir.display().to_string()));
+                match holder {
+                    Some(h) => {
+                        f.push(("pid", h.pid.to_string()));
+                        f.push(("host", h.host.clone()));
+                        f.push(("mode", h.mode.to_string()));
+                        f.push(("version", h.version.clone()));
+                        f.push(("since", h.since.clone()));
+                    }
+                    None => f.push(("holder", "unreadable".to_string())),
                 }
             }
             Event::SelfTestPassed {
@@ -629,6 +663,32 @@ mod tests {
         );
         assert_eq!(quote("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote(""), "\"\"");
+    }
+
+    #[test]
+    fn in_use_events_name_the_holder_or_say_it_is_unreadable() {
+        let named = Event::DirectoryInUse {
+            dir: PathBuf::from("/data"),
+            holder: Some(LockHolder {
+                pid: 4120,
+                host: "db1".into(),
+                mode: "embedded",
+                version: "0.1.0".into(),
+                since: "2026-12-09T14:02:11Z".into(),
+            }),
+        };
+        assert_eq!(
+            named.kv_line(),
+            "event=storage.in_use dir=/data pid=4120 host=db1 mode=embedded version=0.1.0 since=2026-12-09T14:02:11Z"
+        );
+        let unknown = Event::DirectoryInUse {
+            dir: PathBuf::from("/data"),
+            holder: None,
+        };
+        assert_eq!(
+            unknown.kv_line(),
+            "event=storage.in_use dir=/data holder=unreadable"
+        );
     }
 
     #[test]

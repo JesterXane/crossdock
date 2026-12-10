@@ -231,6 +231,8 @@ fn an_embedded_flush_failure_poisons_then_recovery_keeps_every_acknowledged_reco
         drop(journal);
         drop(guard);
         assert!(sink.names().contains(&"flush.failed"));
+        // The poisoned instance holds the directory's lock (DB 17a) until it is dropped.
+        drop(storage);
 
         let storage =
             Storage::open(&dir, StorageOptions::new(Mode::Embedded), sink.clone()).unwrap();
@@ -247,6 +249,7 @@ fn an_embedded_flush_failure_poisons_then_recovery_keeps_every_acknowledged_reco
         // The recovered journal accepts appends again.
         journal.append(&[payload(recovered as u64)]).unwrap();
         drop(journal);
+        drop(storage);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -321,5 +324,7 @@ fn a_server_aborts_on_flush_failure_and_recovery_keeps_every_acknowledged_record
     assert!(recovery.records.len() >= acknowledged);
     assert!(recovery.records.len() == 6 || recovery.records.len() == 8);
     assert_payloads(&recovery);
+    // On Windows the held lock file (DB 17a) cannot be deleted, so the instance is dropped first.
+    drop(storage);
     std::fs::remove_dir_all(&dir).unwrap();
 }

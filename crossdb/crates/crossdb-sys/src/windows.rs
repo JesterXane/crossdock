@@ -39,6 +39,11 @@ pub const FILE_FLAG_BACKUP_SEMANTICS: Dword = 0x0200_0000;
 
 pub const ERROR_HANDLE_EOF: i32 = 38;
 pub const ERROR_IO_PENDING: i32 = 997;
+pub const ERROR_LOCK_VIOLATION: i32 = 33;
+pub const LOCKFILE_FAIL_IMMEDIATELY: Dword = 0x1;
+pub const LOCKFILE_EXCLUSIVE_LOCK: Dword = 0x2;
+/// `COMPUTER_NAME_FORMAT::ComputerNameDnsHostname` (the enum counts from 0: `ComputerNameNetBIOS` = 0).
+pub const COMPUTER_NAME_DNS_HOSTNAME: i32 = 1;
 
 pub const MEM_COMMIT: Dword = 0x0000_1000;
 pub const MEM_RESERVE: Dword = 0x0000_2000;
@@ -111,7 +116,7 @@ pub struct StorageAccessAlignmentDescriptor {
 }
 
 // SAFETY: each declaration matches the documented Win32 prototype in `fileapi.h`, `ioapiset.h`, `memoryapi.h`,
-// `synchapi.h`, `winbase.h`, `processthreadsapi.h` and `fileapi.h`, with the `WINAPI` (`system`) calling convention:
+// `synchapi.h`, `winbase.h`, `processthreadsapi.h`, `fileapi.h` and `sysinfoapi.h`, with the `WINAPI` (`system`) calling convention:
 // `HANDLE` and pointers are pointer-sized, `BOOL` is `i32`, `DWORD` and `UINT` are `u32`, `SIZE_T` and `DWORD_PTR`
 // are `usize` and `LPCWSTR` is a pointer to NUL-terminated UTF-16.
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -218,6 +223,22 @@ unsafe extern "system" {
     pub fn UnmapViewOfFile(base: *const c_void) -> Bool;
     pub fn GetCurrentThread() -> Handle;
     pub fn SetThreadAffinityMask(thread: Handle, mask: usize) -> usize;
+    pub fn LockFileEx(
+        file: Handle,
+        flags: Dword,
+        reserved: Dword,
+        bytes_low: Dword,
+        bytes_high: Dword,
+        overlapped: *mut Overlapped,
+    ) -> Bool;
+    pub fn UnlockFileEx(
+        file: Handle,
+        reserved: Dword,
+        bytes_low: Dword,
+        bytes_high: Dword,
+        overlapped: *mut Overlapped,
+    ) -> Bool;
+    pub fn GetComputerNameExW(name_type: i32, buffer: *mut u16, size: *mut Dword) -> Bool;
 }
 
 // SAFETY: matches `BCryptGenRandom` in `bcrypt.h`: an algorithm handle (pointer-sized, null with
@@ -531,6 +552,62 @@ pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn overlapped_at(at: u64) -> Overlapped {
+    Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: at as Dword,
+        offset_high: (at >> 32) as Dword,
+        h_event: std::ptr::null_mut(),
+    }
+}
+
+/// `LockFileEx` on byte `at` of `file`, exclusive and failing at once. Returns `Ok(false)` when another handle holds
+/// the byte (`ERROR_LOCK_VIOLATION`). `file` must be a synchronous handle, so the call completes before it returns.
+pub fn lock_byte(file: Handle, at: u64) -> io::Result<bool> {
+    let mut overlapped = overlapped_at(at);
+    // SAFETY: `file` is an open synchronous handle the caller owns; `overlapped` is live for the call, which on a
+    // synchronous handle completes before returning, and carries only the offset.
+    let ok = unsafe {
+        LockFileEx(
+            file,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+/// `UnlockFileEx` on byte `at` of `file`, which this handle locked with [`lock_byte`].
+pub fn unlock_byte(file: Handle, at: u64) -> io::Result<()> {
+    let mut overlapped = overlapped_at(at);
+    // SAFETY: as in `lock_byte`.
+    check(unsafe { UnlockFileEx(file, 0, 1, 0, &mut overlapped) })
+}
+
+/// The DNS host name (`GetComputerNameExW` with `ComputerNameDnsHostname`).
+pub fn host_name() -> io::Result<String> {
+    // 255 UTF-16 units and the NUL; a longer name fails with `ERROR_MORE_DATA`.
+    let mut buf = [0u16; 256];
+    let mut size = buf.len() as Dword;
+    // SAFETY: `buf` is writable for `size` UTF-16 units, the size passed; on success `size` is the length without
+    // the NUL.
+    check(unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, buf.as_mut_ptr(), &mut size) })?;
+    let len = (size as usize).min(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
 pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
