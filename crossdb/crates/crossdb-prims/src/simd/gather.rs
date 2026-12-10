@@ -97,40 +97,42 @@ pub unsafe fn gather_unchecked<T: Element>(values: &[T], rows: &[u32], out: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::SplitMix64;
-    use crate::simd::compare::tests::{LENGTHS, column};
+    use crate::simd::compare::tests::{LENGTHS, check_kernel, column};
 
-    fn check<T: Element + PartialEq>(seed: u64) {
-        let mut rng = SplitMix64::new(seed);
-        for tier in Tier::available() {
-            for &n in LENGTHS {
-                let values: Vec<T> = column(&mut rng, 300);
-                let rows: Vec<u32> = (0..n).map(|_| (rng.next_u64() % 300) as u32).collect();
-                let mut out = vec![T::default(); n];
-                gather_with(tier, &values, &rows, &mut out).unwrap();
-                for (i, &r) in rows.iter().enumerate() {
-                    // Compare bits, so NaN payloads are checked too.
-                    assert_eq!(
-                        format!("{:?}", out[i]),
-                        format!("{:?}", values[r as usize]),
-                        "{} {tier}",
-                        T::NAME
-                    );
+    fn check<T: Element + PartialEq>() {
+        let name = format!("gather: every tier gathers, {}", T::NAME);
+        check_kernel(&name, 8, |rng| {
+            for tier in Tier::available() {
+                for &n in LENGTHS {
+                    let values: Vec<T> = column(rng, 300);
+                    let rows: Vec<u32> = (0..n).map(|_| rng.index(300) as u32).collect();
+                    let mut out = vec![T::default(); n];
+                    gather_with(tier, &values, &rows, &mut out).unwrap();
+                    for (i, &r) in rows.iter().enumerate() {
+                        // Compare bits, so NaN payloads are checked too.
+                        assert_eq!(
+                            format!("{:?}", out[i]),
+                            format!("{:?}", values[r as usize]),
+                            "{} {tier}",
+                            T::NAME
+                        );
+                    }
                 }
             }
-        }
+            Ok(())
+        });
     }
 
     #[test]
     fn every_tier_gathers_every_type() {
-        check::<i8>(31);
-        check::<u16>(32);
-        check::<i32>(33);
-        check::<u32>(34);
-        check::<f32>(35);
-        check::<i64>(36);
-        check::<u64>(37);
-        check::<f64>(38);
+        check::<i8>();
+        check::<u16>();
+        check::<i32>();
+        check::<u32>();
+        check::<f32>();
+        check::<i64>();
+        check::<u64>();
+        check::<f64>();
         let v = [10u64, 20, 30];
         let mut out = [0u64; 4];
         // SAFETY: every row number is below 3.

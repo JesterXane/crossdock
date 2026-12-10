@@ -253,6 +253,18 @@ fn props_file(ucd_dir: &Path) -> Result<String, String> {
         "ID_CONTINUE",
         &ucd::property_file(&derived, Some("ID_Continue"))?,
     );
+    bool_table(
+        &mut out,
+        "XID_Start (DerivedCoreProperties.txt; UAX 31, sections 2 and 5.1): ID_Start modified for closure under NFKC.",
+        "XID_START",
+        &ucd::property_file(&derived, Some("XID_Start"))?,
+    );
+    bool_table(
+        &mut out,
+        "XID_Continue (DerivedCoreProperties.txt; UAX 31, sections 2 and 5.1): ID_Continue modified for closure under NFKC.",
+        "XID_CONTINUE",
+        &ucd::property_file(&derived, Some("XID_Continue"))?,
+    );
 
     let mut ccc = RangeMap::default();
     let mut pc = RangeMap::default();

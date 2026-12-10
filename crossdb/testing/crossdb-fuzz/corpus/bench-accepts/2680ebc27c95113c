@@ -1,0 +1,5 @@
+crossdb-bench-accepts 1
+accept run=2026-13-17-00Z-89abcdef0123 name="" ticket=Jickecket=JAM-950 decision=accepted
+accept run=2026-12-10T03-17-00Z-89abcdef0123 name="" ticket=Jicket=JAM-950 decision=accepted
+accept run=2026-12-10T03-17-00Z-89acdef0123 name="" ticket=Jicket=JAM-950 decision=accepted
+acression

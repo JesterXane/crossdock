@@ -5,7 +5,8 @@
 
 use crate::generated::props::{
     self, CANONICAL_COMBINING_CLASS, CASE_IGNORABLE, CASED, CONNECTOR_PUNCTUATION,
-    EXTENDED_PICTOGRAPHIC, Gcb, ID_CONTINUE, ID_START, InCb, SOFT_DOTTED, Sb, Wb,
+    EXTENDED_PICTOGRAPHIC, Gcb, ID_CONTINUE, ID_START, InCb, SOFT_DOTTED, Sb, Wb, XID_CONTINUE,
+    XID_START,
 };
 
 /// The value of `cp` in a table of `(first, last, value)` ranges, or `default`.
@@ -89,6 +90,14 @@ pub fn id_start(c: char) -> bool {
 
 pub fn id_continue(c: char) -> bool {
     in_ranges(ID_CONTINUE, c as u32)
+}
+
+pub fn xid_start(c: char) -> bool {
+    in_ranges(XID_START, c as u32)
+}
+
+pub fn xid_continue(c: char) -> bool {
+    in_ranges(XID_CONTINUE, c as u32)
 }
 
 pub fn connector_punctuation(c: char) -> bool {

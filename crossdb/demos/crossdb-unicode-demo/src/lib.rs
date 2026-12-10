@@ -6,8 +6,9 @@
 //! 3. Collation names: BCP 47 and SQL Server names resolved to their canonical form and settings, and rejected
 //!    names with their reasons.
 //! 4. Version flagging: the indexes whose recorded collation version no longer matches.
-//! 5. Identifiers (DB 24b, JAM-1020): tokens checked with CrossQL's UAX 31 identifier rule, and the number of code
-//!    points with ID_Start, ID_Continue and Pc counted against the UCD's totals.
+//! 5. Identifiers (DB 24b, JAM-1020): tokens checked with CrossQL's UAX 31 identifier rule, characters where the
+//!    ID and XID properties differ, and the number of code points with ID_Start, ID_Continue, XID_Start,
+//!    XID_Continue and Pc counted against the UCD's totals.
 //!
 //! Each scene returns its rows, so the tests check what the demo shows.
 #![forbid(unsafe_code)]
@@ -370,7 +371,45 @@ pub fn identifiers() -> Vec<Row> {
         .collect()
 }
 
-/// One line of scene 5, part 2: a property, how many Unicode scalar values the function says have it, and how many
+/// Scene 5, part 2's characters: label, character, and its four identifier properties as `DerivedCoreProperties.txt`
+/// lists them. UAX #31 section 5.1 removes these from the XID properties so identifiers stay closed under NFKC.
+pub const XID_DIFFERENCES: [(&str, char, &str); 3] = [
+    (
+        "GREEK YPOGEGRAMMENI",
+        '\u{037A}',
+        "ID_Start y  XID_Start n  ID_Continue y  XID_Continue n",
+    ),
+    (
+        "THAI CHARACTER SARA AM",
+        '\u{0E33}',
+        "ID_Start y  XID_Start n  ID_Continue y  XID_Continue y",
+    ),
+    (
+        "LATIN SMALL LETTER A",
+        'a',
+        "ID_Start y  XID_Start y  ID_Continue y  XID_Continue y",
+    ),
+];
+
+/// Scene 5, part 2: the four identifier properties of each character of [`XID_DIFFERENCES`].
+pub fn xid_differences() -> Vec<Row> {
+    let yn = |b: bool| if b { "y" } else { "n" };
+    XID_DIFFERENCES
+        .iter()
+        .map(|&(label, c, expected)| {
+            let output = format!(
+                "ID_Start {}  XID_Start {}  ID_Continue {}  XID_Continue {}",
+                yn(ident::is_id_start(c)),
+                yn(ident::is_xid_start(c)),
+                yn(ident::is_id_continue(c)),
+                yn(ident::is_xid_continue(c))
+            );
+            row(label, &c.to_string(), output, expected)
+        })
+        .collect()
+}
+
+/// One line of scene 5, part 3: a property, how many Unicode scalar values the function says have it, and how many
 /// code points the UCD says have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertyCount {
@@ -379,7 +418,7 @@ pub struct PropertyCount {
     pub ucd: usize,
 }
 
-/// Scene 5, part 2: every Unicode scalar value (U+0000 to U+10FFFF without the surrogates) through each function,
+/// Scene 5, part 3: every Unicode scalar value (U+0000 to U+10FFFF without the surrogates) through each function,
 /// counted against the totals the UCD gives: the `# Total code points` lines of `DerivedCoreProperties.txt`, and
 /// the `Pc` rows of `UnicodeData.txt`. The per-code-point comparison is `crossdb-unicode`'s `tests/ident_data.rs`.
 pub fn property_counts(ucd_dir: &Path) -> Result<Vec<PropertyCount>, String> {
@@ -421,6 +460,16 @@ pub fn property_counts(ucd_dir: &Path) -> Result<Vec<PropertyCount>, String> {
             property: "ID_Continue",
             function: count(ident::is_id_continue),
             ucd: total("ID_Continue")?,
+        },
+        PropertyCount {
+            property: "XID_Start",
+            function: count(ident::is_xid_start),
+            ucd: total("XID_Start")?,
+        },
+        PropertyCount {
+            property: "XID_Continue",
+            function: count(ident::is_xid_continue),
+            ucd: total("XID_Continue")?,
         },
         PropertyCount {
             property: "Pc",
@@ -517,10 +566,23 @@ mod tests {
     fn property_counts_match_the_ucd() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/unicode/18.0.0/ucd");
         let counts = property_counts(&dir).unwrap();
-        assert_eq!(counts.len(), 3);
+        assert_eq!(counts.len(), 5);
         for c in &counts {
             assert_eq!(c.function, c.ucd, "{}", c.property);
         }
-        assert_eq!(counts[2].ucd, 10);
+        assert_eq!(counts[4].ucd, 10);
+    }
+
+    #[test]
+    fn xid_rows_match_the_standard() {
+        for r in xid_differences() {
+            assert!(
+                r.ok(),
+                "{}: {:?}, expected {:?}",
+                r.label,
+                r.output,
+                r.expected
+            );
+        }
     }
 }

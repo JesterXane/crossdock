@@ -8,7 +8,7 @@ use crossdb_unicode::collation::version::Change;
 use crossdb_unicode::{UNICODE_VERSION, collation::CLDR_VERSION, segment};
 use crossdb_unicode_demo::{
     SEGMENT_TEXT, break_test, case_rules, identifiers, names, property_counts, segmentation,
-    version_flagging,
+    version_flagging, xid_differences,
 };
 
 /// A UAX 29 boundary function.
@@ -146,6 +146,19 @@ fn main() -> ExitCode {
     for r in identifiers() {
         println!(
             "  {:<22} {:<26} -> {:<26} {}",
+            r.label,
+            show(&r.input),
+            r.output,
+            mark(r.ok())
+        );
+        ok &= r.ok();
+    }
+    println!(
+        "  {DIM}ID and XID: UAX31-R1-1's default uses XID, the ID classes changed for closure under NFKC (UAX 31, 5.1){RESET}"
+    );
+    for r in xid_differences() {
+        println!(
+            "  {:<22} {:<26} -> {:<54} {}",
             r.label,
             show(&r.input),
             r.output,

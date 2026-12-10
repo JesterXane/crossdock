@@ -1,0 +1,17 @@
+[package]
+name = "crossdb-fuzz-demo"
+description = "CrossDB demo: the fuzzer finds and shrinks a planted crash, a property shrinks to its smallest case, and TLP catches a planted logic bug (DB 6 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-fuzz = { path = "../../testing/crossdb-fuzz" }
+crossdb-logic = { path = "../../testing/crossdb-logic" }
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }

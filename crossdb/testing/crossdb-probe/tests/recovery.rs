@@ -124,6 +124,45 @@ fn a_damaged_committed_record_is_reported_not_hidden() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A marker that claims more records than any file could hold is reported as a missing record, not trusted for an
+/// allocation (DB 6, JAM-733: the probe-journal fuzz target found that it panicked with "capacity overflow").
+#[test]
+fn a_marker_claiming_an_impossible_record_count_is_reported_not_allocated() {
+    for committed in [0x0300_0000_0000_0000u64, u64::MAX, 1 << 40] {
+        let dir = scratch("huge-count");
+        let path = dir.join(JOURNAL);
+        let mut bytes = crossdb_probe::encode_header().to_vec();
+        bytes.extend_from_slice(&crossdb_probe::encode_marker(0, committed));
+        std::fs::write(&path, &bytes).unwrap();
+        match Journal::recover(plain(&path)) {
+            Err(RecoverError::CommittedRecordDamaged { seq: 0, reason }) => {
+                assert_eq!(reason, "missing")
+            }
+            other => panic!("committed {committed:#x}: {:?}", other.map(|(_, r)| r)),
+        }
+    }
+}
+
+/// A marker at the last generation recovers, but `append` refuses to write: there is no next generation (DB 6,
+/// JAM-733: the probe-journal fuzz target found that it panicked on overflow; behavior approved 2026-12-09).
+#[test]
+fn a_journal_at_the_last_generation_recovers_and_refuses_to_append() {
+    let dir = scratch("last-generation");
+    let path = dir.join(JOURNAL);
+    let mut bytes = crossdb_probe::encode_header().to_vec();
+    bytes.extend_from_slice(&[0u8; 64]); // slot A: no valid marker
+    bytes.extend_from_slice(&crossdb_probe::encode_marker(u64::MAX, 0)); // slot B: odd generations
+    std::fs::write(&path, &bytes).unwrap();
+    let (mut journal, recovery) = Journal::recover(plain(&path)).expect("it recovers");
+    assert_eq!(recovery.generation, u64::MAX);
+    let error = journal.append(&[payload(0)]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "generation exhausted");
+    drop(journal);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing was written");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny deterministic generator (xorshift64), so the mutation test is reproducible.
 fn next(state: &mut u64) -> u64 {
     *state ^= *state << 13;

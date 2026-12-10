@@ -531,16 +531,27 @@ impl<'a> RankSelect<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::SplitMix64;
+    use crossdb_fuzz::Choices;
+    use crossdb_fuzz::prop::{self, Config};
+    use crossdb_sys::events::WriterSink;
 
-    fn random(rng: &mut SplitMix64, len: usize, density: u32) -> Bitset {
-        let mut b = Bitset::new(len);
-        for i in 0..len {
-            if rng.next_u64() % 8 < u64::from(density) {
-                b.set(i);
-            }
+    /// A bitset of `len` bits, each set with probability `density / 8` (0, 1, 4 or 8), drawn a word at a time.
+    fn random(c: &mut Choices, len: usize, density: u32) -> Bitset {
+        let words = len.div_ceil(64);
+        let word = |c: &mut Choices| match density {
+            0 => 0,
+            1 => c.u64() & c.u64() & c.u64(),
+            4 => c.u64(),
+            8 => u64::MAX,
+            _ => unreachable!("density is 0, 1, 4 or 8"),
+        };
+        let mut w: Vec<u64> = (0..words).map(|_| word(c)).collect();
+        if !len.is_multiple_of(64)
+            && let Some(last) = w.last_mut()
+        {
+            *last &= (1u64 << (len % 64)) - 1;
         }
-        b
+        Bitset::from_words(w, len).unwrap()
     }
 
     #[test]
@@ -567,13 +578,19 @@ mod tests {
 
     #[test]
     fn set_operations_and_not_keep_the_tail_clear() {
-        let mut rng = SplitMix64::new(51);
-        for len in [0, 1, 63, 64, 65, 1000] {
-            let a = random(&mut rng, len, 4);
-            let b = random(&mut rng, len, 4);
+        prop::check("bitset: set operations and not keep the tail clear", |c| {
+            // The word-boundary lengths are drawn half the time.
+            let len = if c.bool() {
+                *c.pick(&[0, 1, 63, 64, 65, 1000])
+            } else {
+                c.int_in(0, 1000) as usize
+            };
+            let a = random(c, len, 4);
+            let b = random(c, len, 4);
+            c.note(|| format!("len={len} a={:x?} b={:x?}", a.words(), b.words()));
             let check = |r: &Bitset, f: &dyn Fn(bool, bool) -> bool| {
                 for i in 0..len {
-                    assert_eq!(r.test(i), f(a.test(i), b.test(i)), "len {len} bit {i}");
+                    assert_eq!(r.test(i), f(a.test(i), b.test(i)), "bit {i}");
                 }
                 assert_eq!(Bitset::from_words(r.words().to_vec(), len).as_ref(), Ok(r));
             };
@@ -593,7 +610,8 @@ mod tests {
             r.not();
             check(&r, &|x, _| !x);
             assert_eq!(r.count(), len - a.count());
-        }
+            Ok(())
+        });
     }
 
     #[test]
@@ -614,47 +632,62 @@ mod tests {
 
     #[test]
     fn select_in_word_matches_a_scan() {
-        let mut rng = SplitMix64::new(52);
-        for _ in 0..if cfg!(miri) { 100 } else { 100_000 } {
-            let w = rng.next_u64() & rng.next_u64();
-            let ones: Vec<u32> = (0..64).filter(|b| w >> b & 1 == 1).collect();
-            for (k, &p) in ones.iter().enumerate() {
-                assert_eq!(select_in_word(w, k as u32), p);
-                assert_eq!(select_in_word_portable(w, k as u32), p);
-            }
-        }
+        prop::check_cases(
+            "bitset: select_in_word == a scan",
+            if cfg!(miri) { 100 } else { 100_000 },
+            |c| {
+                let w = c.u64() & c.u64();
+                c.note(|| format!("w={w:#x}"));
+                let ones: Vec<u32> = (0..64).filter(|b| w >> b & 1 == 1).collect();
+                for (k, &p) in ones.iter().enumerate() {
+                    assert_eq!(select_in_word(w, k as u32), p, "k={k}");
+                    assert_eq!(select_in_word_portable(w, k as u32), p, "portable k={k}");
+                }
+                Ok(())
+            },
+        );
         assert_eq!(select_in_word(u64::MAX, 63), 63);
         assert_eq!(select_in_word(1 << 63, 0), 63);
     }
 
+    /// Every length and density is its own property, so each is always covered; the bits are drawn.
     #[test]
     fn the_index_agrees_with_scanning_rank_and_select() {
-        let mut rng = SplitMix64::new(53);
         let lens: &[usize] = if cfg!(miri) {
             &[0, 1, 600]
         } else {
             &[0, 1, 63, 64, 511, 512, 513, 5000, 70_001, 200_003]
         };
+        let config = Config {
+            cases: if cfg!(miri) { 1 } else { 4 },
+            max_len: 1 << 20,
+            ..Config::default()
+        };
         for &len in lens {
             for density in [0, 1, 4, 8] {
-                let b = random(&mut rng, len, density);
-                let rs = b.rank_select();
-                assert_eq!(rs.count(), b.count());
-                let ones: Vec<usize> = b.iter_ones().collect();
-                // The scanning rank and select are quadratic over a whole bitset: long ones check every 97th.
-                let step = if len > 5000 { 97 } else { 1 };
-                for i in (0..=len).step_by(step) {
-                    assert_eq!(rs.rank(i), b.rank(i), "len {len} rank {i}");
-                }
-                for (k, &p) in ones.iter().enumerate() {
-                    assert_eq!(rs.select(k), Some(p), "len {len} select {k}");
-                    assert_eq!(rs.rank(p), k);
-                    if k % step == 0 {
-                        assert_eq!(b.select(k), Some(p));
+                let name = format!("bitset: rank/select index, len {len} density {density}/8");
+                prop::check_with(&name, config, &WriterSink::stderr(), |c| {
+                    let b = random(c, len, density);
+                    c.note(|| format!("words={:x?}", b.words()));
+                    let rs = b.rank_select();
+                    assert_eq!(rs.count(), b.count());
+                    let ones: Vec<usize> = b.iter_ones().collect();
+                    // The scanning rank and select are quadratic over a whole bitset: long ones check every 97th.
+                    let step = if len > 5000 { 97 } else { 1 };
+                    for i in (0..=len).step_by(step) {
+                        assert_eq!(rs.rank(i), b.rank(i), "len {len} rank {i}");
                     }
-                }
-                assert_eq!(rs.select(ones.len()), None);
-                assert_eq!(b.select(ones.len()), None);
+                    for (k, &p) in ones.iter().enumerate() {
+                        assert_eq!(rs.select(k), Some(p), "len {len} select {k}");
+                        assert_eq!(rs.rank(p), k);
+                        if k % step == 0 {
+                            assert_eq!(b.select(k), Some(p));
+                        }
+                    }
+                    assert_eq!(rs.select(ones.len()), None);
+                    assert_eq!(b.select(ones.len()), None);
+                    Ok(())
+                });
             }
         }
     }

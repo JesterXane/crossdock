@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00Z-0123456789ab commit=0123456789abcdef0123456789abcdef01234567 date=2026-12-09T03:17:00Z unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raised noisy=none plant="demo/b c=10" suites=demo
+machine class=linux-x86_64-4c8t-16g-0a1b2c3d cpu_model="Example CPU @ 3.00GHz" cores=4 threads=8 memory_gib=16 disk=virtual os=linux arch=x86_64 os_build=6.8.0-1017-azure rustc="rustc 1.100.1 (0000000 2026-1_64-4c8t-16g-0a1b2c3d 3456789abYొ commit=0123456789abcdef0123456789abcfTdef01[34526-12P09T03-ొ commit67 date=2026-1Z-012345L789mit=01234bYొ commit67 date=2026-1Z-012345L789ab com2-09T03:17:00Z uni
+run 796786 overhead_ns=2393 rounds=3 round_us=1000 clock=coun=0
