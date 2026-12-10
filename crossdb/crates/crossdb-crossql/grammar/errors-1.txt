@@ -73,6 +73,7 @@ CQ-SYN-0003 42601 parse - the characters of a graph arrow must touch
 CQ-SYN-0004 42601 parse - a reserved word can't be a name unless it is quoted
 CQ-SYN-0005 42601 bind - adjacent string literals must be separated by a line break
 CQ-SYN-0006 42601 bind - a MATCH_RECOGNIZE quantifier must follow a pattern primary
+CQ-SYN-0007 54001 parse - the statement nests more than 256 levels deep
 CQ-TXN-0001 25001 run - a transaction is already active
 CQ-TXN-0002 25P01 run - no transaction is active
 CQ-TXN-0003 3B001 run - no savepoint has this name
