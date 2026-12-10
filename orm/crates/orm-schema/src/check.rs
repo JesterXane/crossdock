@@ -18,6 +18,16 @@ pub fn check(s: &Schema) -> Result<(), Error> {
         if !names.insert(n.text.as_str()) {
             return Err(dup(n, "declaration"));
         }
+        // Index names share the file's namespace (wiki ORM-Schema-Format, "Indexes").
+        if let Decl::Table(t) = d {
+            for m in &t.members {
+                if let Member::Index { name, .. } | Member::Check { name, .. } = m
+                    && !names.insert(name.text.as_str())
+                {
+                    return Err(dup(name, "declaration or index"));
+                }
+            }
+        }
     }
     let tables: Vec<&Table> = s
         .decls
@@ -152,6 +162,17 @@ fn table<'a>(t: &'a Table, find: &dyn Fn(&Name) -> Result<&'a Table, Error>) -> 
                 columns_of(t, from)?;
                 columns_of(t, to)?;
             }
+            Member::Index { columns, .. } => columns_of(t, columns)?,
+            Member::Check { .. } => {}
+            Member::Mvd { from, to, .. } => {
+                columns_of(t, from)?;
+                columns_of(t, to)?;
+            }
+            Member::Jd { parts, .. } => {
+                for p in parts {
+                    columns_of(t, p)?;
+                }
+            }
             Member::Path { columns, .. } => columns_of(t, columns)?,
         }
     }
@@ -181,12 +202,12 @@ fn column(c: &Column) -> Result<(), Error> {
                 format!("'{}' is {why} and needs a reason (rule 5)", c.name.text),
             ));
         }
-        (Some(_), false) => {
+        (Some(_), false) if !c.is_list_like() => {
             return Err(Error::new(
                 code::UNEXPECTED_REASON,
                 at,
                 format!(
-                    "'{}' is neither nullable nor json or document, so it takes no reason",
+                    "'{}' is neither nullable, json or document, nor named like a list, so it takes no reason",
                     c.name.text
                 ),
             ));

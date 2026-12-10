@@ -1,6 +1,6 @@
 # Data Model
 
-_Last updated: 2026-12-07, after JAM-164 (MSG 9)._
+_Last updated: 2026-12-10, after JAM-960 (ORM 3)._
 
 This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRequestReply`). Both are SQLite, accessed through EF Core. Since MSG 9 a module can also opt in to the transactional outbox and inbox tables of the shared `Crossdock.Eventing` project, under its own prefix; no production module has done so yet (see [Transactional outbox and inbox](#transactional-outbox-and-inbox-opt-in-per-module)).
 
@@ -15,6 +15,19 @@ From rule 5 in `CLAUDE.md`, checked automatically:
 - **Indexes.** Every foreign key, business key (SKU, GTIN) and declared query path has an index. `QueryPlanTests` runs `EXPLAIN QUERY PLAN` on every SQL statement the PIM API and the Messaging topic registry issue and fails on a table scan.
 - **No database code** (rule 6): no triggers, views, stored procedures or user-defined functions. Check constraints are allowed.
 - **Change log** (rule 7): every insert, update and delete is logged in the module's change-log tables, in the same transaction.
+
+### Rule 5 from schema files (ORM 3)
+
+PIM and Messaging also have schema files, written for the ORM that replaces EF Core: `src/Modules/Crossdock.Pim/pim.cxs` and `src/Modules/Crossdock.Messaging/messaging.cxs` ([ORM Schema Format](ORM-Schema-Format)). The app does not read them yet; ORM 12 (JAM-969) moves the modules onto them, and until then the EF model and the tests above are what the app runs. The ORM's compiler (`orm/crates/orm-compile`) checks rule 5 on a schema file before any code is generated, and refuses it with the file, line, column and rule:
+
+- **Keys and 1NF.** Every table has a primary key (the parser). Every nullable column has a written reason, and so does a `json` or `document` column (the parser). A text or binary column named `*_list`, `*_csv` or `*_ids` needs a reason too (`delimited-list`).
+- **Foreign keys** point at a primary key or a `unique` set, with the same types (`bad-foreign-key`).
+- **BCNF.** For each written `fd X -> Y`, X's closure under the candidate keys' dependencies and the written ones must be every column (`not-bcnf`), and X must hold a declared key (`undeclared-key`).
+- **4NF and 5NF.** An `mvd`'s left side must be a superkey (`not-4nf`). A `jd` must be implied by the candidate keys, tested with the chase (`not-5nf`).
+- **Optional facts.** A table whose primary key is also a foreign key to another table's primary key is recorded as a subtype table.
+- **Indexes.** Every primary key, business key, foreign key and query path gets an index; the compiler derives any that no declared index covers.
+
+The schema files leave out the change-log tables, which CrossDB's engine owns (rule 7), and drop the module prefix from table names (`pim.items`; JAM-960 decisions 27 and 28). Compiled, PIM has 24 tables and Messaging 81 (`cargo run -q -p orm-compile-demo -- modules` in `orm/`). The DDL the compiler emits carries the declarations (`BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `PATH`, `NULLABLE REASON`, …), which CrossDB will store and re-check at DDL time (DB 57, planned).
 
 Keys: entities use UUIDv7 primary keys (time-ordered). Weak entities use composite natural keys. Reference tables use their code as the key.
 

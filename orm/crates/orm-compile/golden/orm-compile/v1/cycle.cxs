@@ -1,0 +1,15 @@
+format 1
+
+/// Two tables that refer to each other: the second foreign key is added at the end.
+schema org
+
+table department {
+  id       uuid  key
+  head_id  uuid  -> employee.id
+}
+
+table employee {
+  id             uuid  key
+  department_id  uuid  -> department.id
+  manager_id     uuid  -> employee.id
+}

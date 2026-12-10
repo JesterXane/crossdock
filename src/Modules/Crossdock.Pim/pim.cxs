@@ -1,0 +1,249 @@
+format 1
+
+/// Product information management: items, their pack levels and the reference data they use.
+schema pim
+
+/// What a unit measures: COUNT, MASS or LENGTH.
+table measure_dimensions {
+  code  text  key
+  name  text
+}
+
+/// A unit of measure, coded with UN/CEFACT Recommendation 20 (for example EA, KGM, INH).
+table units_of_measure {
+  code            text  key
+  name            text
+  dimension_code  text  -> measure_dimensions.code
+}
+
+/// A package type, coded with UN/CEFACT Recommendation 21 (for example XCS Case, XPX Pallet).
+table package_types {
+  code  text  key
+  name  text
+}
+
+/// A pack level role: BASE, INNER, CASE or PALLET.
+table pack_level_roles {
+  code  text  key
+  name  text
+
+  path by_code (code)
+}
+
+/// A role whose levels hold a quantity of one contained level (pim_pack_level_contents).
+table contents_roles {
+  level_role_code  text  key -> pack_level_roles.code
+}
+
+/// A role whose levels hold Ti per layer × Hi layers of one contained level (pim_pallet_configs).
+table pallet_config_roles {
+  level_role_code  text  key -> pack_level_roles.code
+}
+
+/// An allowed pair: a level of a contents role may directly contain a level with the contained role.
+table contents_rules {
+  level_role_code            text  -> contents_roles.level_role_code
+  contained_level_role_code  text  -> pack_level_roles.code
+
+  key (level_role_code, contained_level_role_code)
+  path by_role (level_role_code)
+}
+
+/// An allowed pair: a level of a pallet-config role may be built from layers of the contained role.
+table pallet_config_rules {
+  level_role_code            text  -> pallet_config_roles.level_role_code
+  contained_level_role_code  text  -> pack_level_roles.code
+
+  key (level_role_code, contained_level_role_code)
+  path by_role (level_role_code)
+}
+
+/// An external code list, such as X12 element 355 or the GS1 GDSN trade item unit descriptor.
+table code_schemes {
+  code  text  key
+  name  text
+}
+
+/// Inbound mapping: an external code in a scheme version translates to one internal code. Many external codes may
+/// map to one internal code.
+table external_unit_codes {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  external_code   text
+  internal_code   text  -> units_of_measure.code
+
+  key (scheme_code, scheme_version, external_code)
+  path translate_inbound (scheme_code, scheme_version, external_code)
+}
+
+/// Outbound mapping: the one external code to send for an internal code in a scheme version.
+table external_unit_outbound {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  internal_code   text  -> units_of_measure.code
+  external_code   text
+
+  key (scheme_code, scheme_version, internal_code)
+  unique (scheme_code, scheme_version, external_code)
+  (scheme_code, scheme_version, external_code) -> external_unit_codes (scheme_code, scheme_version, external_code)
+  fd scheme_code, scheme_version, external_code -> internal_code
+  path translate_outbound (scheme_code, scheme_version, internal_code)
+}
+
+/// Inbound mapping: an external code in a scheme version translates to one internal code. Many external codes may
+/// map to one internal code.
+table external_package_type_codes {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  external_code   text
+  internal_code   text  -> package_types.code
+
+  key (scheme_code, scheme_version, external_code)
+  path translate_inbound (scheme_code, scheme_version, external_code)
+}
+
+/// Outbound mapping: the one external code to send for an internal code in a scheme version.
+table external_package_type_outbound {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  internal_code   text  -> package_types.code
+  external_code   text
+
+  key (scheme_code, scheme_version, internal_code)
+  unique (scheme_code, scheme_version, external_code)
+  (scheme_code, scheme_version, external_code) -> external_package_type_codes (scheme_code, scheme_version, external_code)
+  fd scheme_code, scheme_version, external_code -> internal_code
+  path translate_outbound (scheme_code, scheme_version, internal_code)
+}
+
+/// Inbound mapping: an external code in a scheme version translates to one internal code. Many external codes may
+/// map to one internal code.
+table external_level_role_codes {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  external_code   text
+  internal_code   text  -> pack_level_roles.code
+
+  key (scheme_code, scheme_version, external_code)
+  path translate_inbound (scheme_code, scheme_version, external_code)
+}
+
+/// Outbound mapping: the one external code to send for an internal code in a scheme version.
+table external_level_role_outbound {
+  scheme_code     text  -> code_schemes.code
+  scheme_version  text
+  internal_code   text  -> pack_level_roles.code
+  external_code   text
+
+  key (scheme_code, scheme_version, internal_code)
+  unique (scheme_code, scheme_version, external_code)
+  (scheme_code, scheme_version, external_code) -> external_level_role_codes (scheme_code, scheme_version, external_code)
+  fd scheme_code, scheme_version, external_code -> internal_code
+  path translate_outbound (scheme_code, scheme_version, internal_code)
+}
+
+table locales {
+  code  text  key
+  name  text
+}
+
+/// Where a description is used: DEFAULT, or EDI documents.
+table channels {
+  code  text  key
+  name  text
+}
+
+/// A sellable item. The BASE level of its pack hierarchy is the each.
+table items {
+  id              uuid  key
+  sku             text  unique
+  /// A COUNT unit (EA).
+  base_unit_code  text  -> units_of_measure.code
+
+  fd sku -> id, base_unit_code
+  path by_id (id)
+  path by_sku (sku)
+}
+
+/// An item's description text for one locale and channel.
+table item_descriptions {
+  item_id       uuid  -> items.id
+  locale_code   text  -> locales.code
+  channel_code  text  -> channels.code
+  text          text
+
+  key (item_id, locale_code, channel_code)
+  path by_item (item_id)
+}
+
+/// One level of an item's pack hierarchy, keyed by role, with its dimensions and weights.
+table pack_levels {
+  item_id           uuid            -> items.id
+  level_role_code   text            -> pack_level_roles.code
+  length            decimal(18, 6)
+  width             decimal(18, 6)
+  height            decimal(18, 6)
+  length_unit_code  text            -> units_of_measure.code
+  gross_weight      decimal(18, 6)
+  net_weight        decimal(18, 6)
+  weight_unit_code  text            -> units_of_measure.code
+
+  key (item_id, level_role_code)
+  path by_item (item_id)
+}
+
+/// The Rec 21 package type of a non-BASE level.
+table pack_level_package_types {
+  item_id            uuid
+  level_role_code    text
+  package_type_code  text  -> package_types.code
+
+  key (item_id, level_role_code)
+  (item_id, level_role_code) -> pack_levels (item_id, level_role_code)
+  path by_item (item_id)
+}
+
+/// What an INNER or CASE level directly contains.
+table pack_level_contents {
+  item_id                    uuid
+  level_role_code            text
+  contained_level_role_code  text
+  quantity                   decimal(18, 6)
+
+  key (item_id, level_role_code)
+  (item_id, contained_level_role_code) -> pack_levels (item_id, level_role_code)
+  (item_id, level_role_code) -> pack_levels (item_id, level_role_code)
+  (level_role_code, contained_level_role_code) -> contents_rules (level_role_code, contained_level_role_code)
+  path by_item (item_id)
+}
+
+/// The PALLET level: Ti units of the contained level per layer, Hi layers. Quantity = Ti × Hi, never stored.
+table pallet_configs {
+  item_id                    uuid
+  level_role_code            text
+  contained_level_role_code  text
+  ti                         int32
+  hi                         int32
+
+  key (item_id, level_role_code)
+  (item_id, contained_level_role_code) -> pack_levels (item_id, level_role_code)
+  (item_id, level_role_code) -> pack_levels (item_id, level_role_code)
+  (level_role_code, contained_level_role_code) -> pallet_config_rules (level_role_code, contained_level_role_code)
+  path by_item (item_id)
+  check pallet_configs_hi `hi > 0`
+  check pallet_configs_ti `ti > 0`
+}
+
+/// The GTIN of one level, as 14 digits.
+table pack_level_gtins {
+  item_id          uuid
+  level_role_code  text
+  gtin             text  unique fixed 14
+
+  key (item_id, level_role_code)
+  (item_id, level_role_code) -> pack_levels (item_id, level_role_code)
+  fd gtin -> item_id, level_role_code
+  path by_gtin (gtin)
+  path by_item (item_id)
+  check pack_level_gtins_gtin `length(gtin) = 14`
+}

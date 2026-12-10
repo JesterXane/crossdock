@@ -1,0 +1,32 @@
+schema ops
+table person @6:7
+  column id UUID
+  column name TEXT
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_person_pk_id (id) unique [pk]
+table knows @11:7
+  column id UUID
+  column a_id UUID
+  column b_id UUID
+  primary key (id)
+  foreign key fk_knows_a_id (a_id) -> person (id)
+  foreign key fk_knows_b_id (b_id) -> person (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_knows_pk_id (id) unique [pk]
+  index ix_knows_fk_a_id (a_id) [fk]
+  index ix_knows_fk_b_id (b_id) [fk]
+table reading @17:7
+  column id UUID
+  column at TIMESTAMP WITH TIME ZONE
+  column value FLOAT64
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_reading_pk_id (id) unique [pk]
+table reading_hourly @23:7
+  column id UUID
+  column at TIMESTAMP WITH TIME ZONE
+  column value FLOAT64
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_reading_hourly_pk_id (id) unique [pk]

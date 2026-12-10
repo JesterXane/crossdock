@@ -1,0 +1,21 @@
+format 1
+doc "The index, mvd and jd members, and an atomic reason on a list-like name (ORM 3, JAM-960)."
+schema school @4:8
+  doc "Which teachers teach a course and which books it uses, independently of each other."
+  table course_offer @7:7
+    column course @8:3 type text @8:12
+    column teacher @9:3 type text @9:12
+    column book @10:3 type text @10:12
+    key @12:3 (course @12:8, teacher @12:16, book @12:25)
+    mvd @13:3 course @13:7 ->> teacher @13:18
+    jd @14:3 (course @14:7, teacher @14:15), (course @14:26, book @14:34)
+  doc "A supplier's feed row."
+  table feed_row @18:7
+    column id @19:3 type uuid @19:13
+      key
+    column supplier @20:3 type text @20:13
+    column sku @21:3 type text @21:13
+    column tag_ids @22:3 type text @22:13
+      reason "kept verbatim from the supplier feed; split by the importer"
+    comment " A wider index than any key or path needs."
+    index feed_row_supplier_sku @26:9 (supplier @26:32, sku @26:42)

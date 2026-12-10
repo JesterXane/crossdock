@@ -1,0 +1,20 @@
+schema org
+table department @6:7
+  column id UUID
+  column head_id UUID
+  primary key (id)
+  foreign key fk_department_head_id (head_id) -> employee (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_department_pk_id (id) unique [pk]
+  index ix_department_fk_head_id (head_id) [fk]
+table employee @11:7
+  column id UUID
+  column department_id UUID
+  column manager_id UUID
+  primary key (id)
+  foreign key fk_employee_department_id (department_id) -> department (id)
+  foreign key fk_employee_manager_id (manager_id) -> employee (id)
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_employee_pk_id (id) unique [pk]
+  index ix_employee_fk_department_id (department_id) [fk]
+  index ix_employee_fk_manager_id (manager_id) [fk]

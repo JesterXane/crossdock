@@ -11,3 +11,6 @@
 
 orm-schema 1 orm-schema ORM-Schema-Format crates/orm-schema/golden/orm-schema/v1 crates/orm-schema/src/lex.rs,crates/orm-schema/src/parse.rs,crates/orm-schema/src/check.rs,crates/orm-schema/src/ast.rs,crates/orm-schema/src/print.rs pending:JAM-1025
 
+# The schema compiler's output (ORM 3, JAM-960, decision 32): the model dump and the CrossQL DDL a schema file
+# compiles to, which ORM 7's migrations emit and DB 57 stores. Its fuzz target is ORM 3m's (JAM-1029).
+orm-compile 1 orm-compile ORM-Schema-Format#compilation crates/orm-compile/golden/orm-compile/v1 crates/orm-compile/src/build.rs,crates/orm-compile/src/deps.rs,crates/orm-compile/src/policy.rs,crates/orm-compile/src/ddl.rs,crates/orm-compile/src/dump.rs pending:JAM-1029
