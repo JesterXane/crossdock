@@ -49,6 +49,9 @@ cargo test --workspace --all-features --locked
 cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked   # the same tests, with the CI report
 cargo run -p crossdb-gates-demo                                    # the DB 1 demo: each gate failing, then passing
 cargo run -p crossdb-durability-demo                               # the DB 2 demo (see below)
+cargo run -p crossdb-lock-demo                                     # the DB 17a demo: a held data directory refused, then reopened after a kill
+cargo run -p crossdb-lock-demo -- hold <dir>                       # DB 17a by hand: hold <dir> until Enter (run `open <dir>` in a second terminal)
+cargo run -p crossdb-lock-demo -- open <dir>                       # DB 17a by hand: try once; says "refused: in use by PID ..." or "opened"
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
