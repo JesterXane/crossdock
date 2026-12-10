@@ -44,7 +44,7 @@ cargo fmt --all --check
 cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked
 ```
 
-For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
+For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Never run Miri locally (rule 21); it runs nightly on GitHub.
 
 ## arch/
 
@@ -102,6 +102,8 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
     - fuzzing of every new format.
 
     A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
+
+    For CrossDB MVP tickets (CLAUDE.md rule 22): MVP PRs merge with their unit tests and demo. The user decided on 2026-12-10 that these gates, and the machinery that runs them (DB 5–8, DB 12), are deferred until after the MVP ships. Until then they block nothing.
 14. **Formats are forever.** [CI: `crossdb-policy formats`, `crossdb-golden`; process] Every CrossDB on-disk and wire format:
     - is specified on the wiki (a `<Name>-Format` page, or its section of CrossDB-Storage-Format) before it is written;
     - is registered in `crossdb/formats.txt` and follows the format policy on the wiki page CrossDB-Storage-Format;
@@ -109,6 +111,11 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
     - is covered by golden files that every later version must read.
 15. **`unsafe` is justified.** [CI: `crossdb-policy`] Every Rust `unsafe` block has a `SAFETY:` comment and is covered by tests, and by Miri where possible.
 16. **Self-tuning is logged and reversible.** [process] Every automatic physical change CrossDB makes is recorded in its decision log and can be undone. Every logical change (schema, or indexes in the EF model) is a proposal a human approves, as in rule 3.
+
+CLAUDE.md rules 20, 21 and 22 (2026-12-09) also apply to all Rust code here. Rule 22 (MVP first; MVP and machinery are separate) is in full in CLAUDE.md.
+
+20. **Optimize at the end of the project.** [process] Optimization for performance, speed and bottlenecks in CrossDB, MSG and ARCH is done at the end of the Crossdock project, not while functionality is built. Where rule 17 or the `design-round` skill would have a ticket do optimization work, defer it. As each piece of functionality is created, create a Linear ticket that plans its optimization for that final phase.
+21. **Miri runs nightly on GitHub only.** [process] Skip Miri during development. It runs only in `.github/workflows/crossdb-nightly.yml`, never locally, so it does not slow development. Rule 15's Miri coverage is checked there.
 
 ## Rule 7 on CrossDB
 
