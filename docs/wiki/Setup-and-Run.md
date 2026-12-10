@@ -279,7 +279,7 @@ cargo test --workspace --locked
 
 `.github/workflows/ci.yml` runs on every PR into `main` and every push to `main`, once per push (JAM-1001). Its **.NET** job, on Ubuntu:
 
-1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check.
+1. Scan every commit for secrets with [Gitleaks](https://github.com/gitleaks/gitleaks), pinned to a version and checked against its SHA-256. A finding fails the check. `.gitleaks.toml` keeps Gitleaks' default rules and allows one path, `crossdb/data/rfc/rfc8032.txt` (RFC 8032 as published, whose section 7.1 lists Ed25519 test-vector keys; JAM-1021). The scan reads every fetched branch, so a finding on any pushed branch fails every run.
 1. Restore, with NuGet packages cached between runs.
 2. Build in Release. Warnings are errors.
 3. Test. Results appear in the run summary through `GitHubActionsTestLogger`, and coverage is collected with coverlet.
