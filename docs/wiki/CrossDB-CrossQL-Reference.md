@@ -453,7 +453,7 @@ These rules decide which of the `lex` and `parse` codes a script gets. The parse
 
 - **The first error is the primary one.** Lexical errors come first, because the whole script is lexed before it is parsed; then parse errors in text order.
 - **`CQ-SYN-0002` or `CQ-SYN-0001`.** `CQ-SYN-0002` when the parser needed more and the script ended; `CQ-SYN-0001` for any other token the grammar doesn't accept there. The message names what was found and what was expected at that point.
-- **`CQ-SYN-0003`** when the characters of a graph arrow don't touch (see [Graph arrows](#graph-arrows)).
+- **`CQ-SYN-0003`** when the characters of a graph arrow (see [Graph arrows](#graph-arrows)) or of a dependency arrow, `->` or `->>` in a [rule 5 declaration](#rule-5-declarations), don't touch.
 - **`CQ-SYN-0004` or `CQ-SYN-0001` for a reserved word where a name could go.** It is `CQ-SYN-0004` when either:
   - (a) read as a quoted name, the word would let the parser accept the token after it, and that token is not the end of the statement (`SELECT order FROM t`; `SELECT FROM t`, where `from` would be a column and `t` its alias); or
   - (b) the word comes right after `AS`, where only a name can go (`SELECT a AS select`).
@@ -534,7 +534,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0008` | `21000` | run | relational | a scalar subquery returned more than one row |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
-| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow must touch |
+| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
 | `CQ-SYN-0004` | `42601` | parse | - | a reserved word can't be a name unless it is quoted |
 | `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |

@@ -260,7 +260,7 @@ error CQ-SYN-0001 (42601) at 1:10-1:15: expected (, an operator, ,, a GQL statem
 
 == 36 Schema definition
 CREATE TABLE t (a INT, b TEXT,)
-error CQ-SYN-0001 (42601) at 1:31-1:32: expected CONSTRAINT, PRIMARY, FOREIGN, CHECK or a name, found )
+error CQ-SYN-0001 (42601) at 1:31-1:32: expected CONSTRAINT, PRIMARY, FOREIGN, CHECK, PATH, JOIN, BUSINESS, FUNCTIONAL, MULTIVALUED or a name, found )
 1 | CREATE TABLE t (a INT, b TEXT,)
   |                               ^
   hint: remove the trailing comma before )

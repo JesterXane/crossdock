@@ -383,11 +383,26 @@ impl Parser<'_> {
     }
 
     /// Whether a table constraint starts here (ll2: `UNIQUE (` is a constraint, `UNIQUE` then a type is a column
-    /// named unique).
+    /// named unique; likewise `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY` and `MULTIVALUED DEPENDENCY`, whose first
+    /// words are non-reserved).
     fn starts_table_constraint(&mut self) -> bool {
         let mut any = false;
-        for k in [Kw::Constraint, Kw::Primary, Kw::Foreign, Kw::Check] {
+        for k in [
+            Kw::Constraint,
+            Kw::Primary,
+            Kw::Foreign,
+            Kw::Check,
+            Kw::Path,
+            Kw::Join,
+        ] {
             any |= self.at_kw(k);
+        }
+        for (first, second) in [
+            (Kw::Business, Kw::Key),
+            (Kw::Functional, Kw::Dependency),
+            (Kw::Multivalued, Kw::Dependency),
+        ] {
+            any |= self.at_kw(first) && self.nth(1) == Tok::Kw(second);
         }
         any || (self.peek() == Tok::Kw(Kw::Unique) && self.nth(1) == Tok::Punct(P::LParen))
     }
@@ -440,6 +455,18 @@ impl Parser<'_> {
         if self.eat_kw(Kw::Collate) {
             return Ok(Some(ColumnOption::Collate(self.name()?)));
         }
+        if let Some(k) = self.eat_one_of(&[Kw::Nullable, Kw::Atomic]) {
+            self.expect_kw(Kw::Reason)?;
+            let kind = if k == Kw::Nullable {
+                ReasonKind::Nullable
+            } else {
+                ReasonKind::Atomic
+            };
+            return Ok(Some(ColumnOption::Reason {
+                kind,
+                text: self.character_string()?,
+            }));
+        }
         let name = if self.eat_kw(Kw::Constraint) {
             Some(self.ident()?)
         } else {
@@ -485,6 +512,8 @@ impl Parser<'_> {
                     Kw::Default,
                     Kw::Generated,
                     Kw::Collate,
+                    Kw::Nullable,
+                    Kw::Atomic,
                     Kw::Constraint,
                     Kw::Not,
                     Kw::Null,
@@ -498,6 +527,18 @@ impl Parser<'_> {
                 return Ok(None);
             }
         }))
+    }
+
+    /// One `CHARACTER_STRING` (not the adjacent strings of `StringLiteral`).
+    fn character_string(&mut self) -> R<Literal> {
+        if self.peek() != Tok::String {
+            self.note(Exp::String);
+            return Err(self.fail());
+        }
+        Ok(Literal {
+            kind: LiteralKind::String,
+            parts: vec![self.bump()],
+        })
     }
 
     fn paren_expr(&mut self) -> R<Id<Expr>> {
@@ -598,7 +639,17 @@ impl Parser<'_> {
         } else {
             None
         };
-        let kind = match self.expect_one_of(&[Kw::Primary, Kw::Unique, Kw::Foreign, Kw::Check])? {
+        let kind = match self.expect_one_of(&[
+            Kw::Primary,
+            Kw::Unique,
+            Kw::Foreign,
+            Kw::Check,
+            Kw::Business,
+            Kw::Functional,
+            Kw::Multivalued,
+            Kw::Path,
+            Kw::Join,
+        ])? {
             Kw::Primary => {
                 self.expect_kw(Kw::Key)?;
                 TableConstraintKind::PrimaryKey(self.paren_ident_list()?)
@@ -613,11 +664,65 @@ impl Parser<'_> {
                     references: self.references_rest()?,
                 }
             }
-            _ => TableConstraintKind::Check(self.paren_expr()?),
+            Kw::Check => TableConstraintKind::Check(self.paren_expr()?),
+            k => TableConstraintKind::Rule5(self.rule5_rest(k)?),
         };
         Ok(self
             .ast
             .push(TableConstraint { name, kind }, self.since(start)))
+    }
+
+    /// `Rule5Declaration`, its first word `k` already read.
+    fn rule5_rest(&mut self, k: Kw) -> R<Rule5Declaration> {
+        Ok(match k {
+            Kw::Business => {
+                self.expect_kw(Kw::Key)?;
+                Rule5Declaration::BusinessKey(self.paren_ident_list()?)
+            }
+            Kw::Functional | Kw::Multivalued => {
+                self.expect_kw(Kw::Dependency)?;
+                let from = self.paren_ident_list()?;
+                let multivalued = k == Kw::Multivalued;
+                self.dependency_arrow(if multivalued { 2 } else { 1 })?;
+                let to = self.paren_ident_list()?;
+                if multivalued {
+                    Rule5Declaration::MultivaluedDependency { from, to }
+                } else {
+                    Rule5Declaration::FunctionalDependency { from, to }
+                }
+            }
+            Kw::Path => {
+                let name = self.ident()?;
+                Rule5Declaration::Path {
+                    name,
+                    columns: self.paren_ident_list()?,
+                }
+            }
+            _ => {
+                self.expect_kw(Kw::Dependency)?;
+                let mut components = vec![self.paren_ident_list()?];
+                // ll2: `, (` is another component; `,` then anything else is the next table element. The
+                // grammar asks for at least two components, so the first comma is required.
+                self.expect_p(P::Comma)?;
+                components.push(self.paren_ident_list()?);
+                while self.peek() == Tok::Punct(P::Comma) && self.nth(1) == Tok::Punct(P::LParen) {
+                    self.bump();
+                    components.push(self.paren_ident_list()?);
+                }
+                Rule5Declaration::JoinDependency(components)
+            }
+        })
+    }
+
+    /// `'-' ^'>'` (`gts` = 1) or `'-' ^'>' ^'>'` (`gts` = 2): each `>` touches the token before it.
+    fn dependency_arrow(&mut self, gts: usize) -> R<()> {
+        self.expect_p(P::Minus)?;
+        for _ in 0..gts {
+            if !self.eat_touch_in(P::Gt, "a dependency arrow (-> or ->>)")? {
+                return Err(self.fail());
+            }
+        }
+        Ok(())
     }
 
     /// `IndexRest`.

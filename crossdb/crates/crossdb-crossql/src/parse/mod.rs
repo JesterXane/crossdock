@@ -357,6 +357,11 @@ impl<'s> Parser<'s> {
 
     /// An optional terminal that must touch: absent is `false`; present without touching is CQ-SYN-0003.
     pub(crate) fn eat_touch(&mut self, p: P) -> R<bool> {
+        self.eat_touch_in(p, "a graph arrow")
+    }
+
+    /// [`Self::eat_touch`] for an arrow other than a graph arrow; `arrow` names it in the message.
+    pub(crate) fn eat_touch_in(&mut self, p: P, arrow: &str) -> R<bool> {
         if !self.at_p(p) {
             return Ok(false);
         }
@@ -366,7 +371,7 @@ impl<'s> Parser<'s> {
                 Code::Syn0003,
                 span,
                 format!(
-                    "the characters of a graph arrow must touch: remove the space before {}",
+                    "the characters of {arrow} must touch: remove the space before {}",
                     p.text()
                 ),
                 None,
