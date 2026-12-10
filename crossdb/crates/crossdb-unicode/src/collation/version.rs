@@ -5,19 +5,27 @@
 //! computed under the old order. Rebuilds run on request for now (approved 2026-12-08; automatic rebuilds are a
 //! follow-up): [`affected`] lists the indexes whose recorded version no longer matches.
 //!
-//! The hash is XXH3-128 (crossdb-prims) over a canonical encoding of everything the order depends on. Until the
-//! sort-key spike JAM-944 generates the weight tables, that is the sources the tables will be built from: the
-//! Unicode and CLDR versions, the base, the tailoring's rules and the resolved settings. When the generated tables
-//! exist, the hash covers them and [`VERSION_FORMAT`] increases. Versions are not yet written to disk; when the
-//! catalog stores them, this encoding becomes a registered format (rule 14, `crossdb/formats.txt`).
+//! The hash is XXH3-128 (crossdb-prims) over a canonical encoding of everything an index's keys depend on
+//! (version format 2, approved by the user in DB 24): the Unicode and CLDR versions, the sort-key format
+//! ([`super::SORT_KEY_FORMAT`]), the base, the tailoring's rules, the resolved settings, and digests of the
+//! generated tables the collation uses: the shared root tables (mappings, implicit-weight ranges, digit values,
+//! width and kana folds, and the constants) and its tailoring's tables. A change to any weight, even one from a
+//! generator fix under the same Unicode and CLDR versions, changes the version. Versions are not yet written to
+//! disk; when the catalog stores them, this encoding becomes a registered format (rule 14, `crossdb/formats.txt`).
 
 use crossdb_prims::xxhash::xxh3_128;
 
-use super::{Alternate, Base, CLDR_VERSION, CaseFirst, Collation, Strength};
+use std::sync::OnceLock;
+
+use super::{Alternate, Base, CLDR_VERSION, CaseFirst, Collation, SORT_KEY_FORMAT, Strength};
 use crate::UNICODE_VERSION;
+use crate::generated::uca::{
+    CLDR_LAST_VARIABLE, COMMON, CORE_HAN, DECIMAL, DUCET_LAST_VARIABLE, KANA_FOLD, NUMERIC_GAP,
+    OTHER_HAN, ROOT_CES, ROOT_CONTRACTIONS, ROOT_SINGLE, SINIFORM, TAILORING_TABLES, WIDTH,
+};
 
 /// The version of the hash input encoding below.
-pub const VERSION_FORMAT: u16 = 1;
+pub const VERSION_FORMAT: u16 = 2;
 
 /// A collation's version.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -34,6 +42,100 @@ fn field(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+fn words(out: &mut Vec<u8>, name: &str, len: usize, mut each: impl FnMut(&mut Vec<u8>, usize)) {
+    field(out, name);
+    out.extend_from_slice(&(len as u64).to_le_bytes());
+    for i in 0..len {
+        each(out, i);
+    }
+}
+
+fn u32s(out: &mut Vec<u8>, xs: &[u32]) {
+    for x in xs {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+}
+
+/// Appends a mapping table: its elements, single code points and contractions. An empty table and no table
+/// encode the same, so a locale whose tailoring is empty has the root's version.
+fn table(
+    out: &mut Vec<u8>,
+    ces: &[(u32, u32, u32)],
+    single: &[(u32, u32)],
+    contractions: &[(&[u32], u32)],
+) {
+    words(out, "ces", ces.len(), |o, i| {
+        u32s(o, &[ces[i].0, ces[i].1, ces[i].2])
+    });
+    words(out, "single", single.len(), |o, i| {
+        u32s(o, &[single[i].0, single[i].1])
+    });
+    words(out, "contractions", contractions.len(), |o, i| {
+        let (k, v) = contractions[i];
+        o.extend_from_slice(&(k.len() as u32).to_le_bytes());
+        u32s(o, k);
+        u32s(o, &[v]);
+    });
+}
+
+/// XXH3-128 of the shared root tables, computed once.
+pub(crate) fn root_digest() -> u128 {
+    static DIGEST: OnceLock<u128> = OnceLock::new();
+    *DIGEST.get_or_init(|| {
+        let mut out = Vec::new();
+        u32s(
+            &mut out,
+            &[DUCET_LAST_VARIABLE, CLDR_LAST_VARIABLE, NUMERIC_GAP, COMMON],
+        );
+        table(&mut out, ROOT_CES, ROOT_SINGLE, ROOT_CONTRACTIONS);
+        words(&mut out, "siniform", SINIFORM.len(), |o, i| {
+            let (a, b, c, d) = SINIFORM[i];
+            u32s(o, &[a, b, c, d])
+        });
+        for (name, pairs) in [
+            ("core-han", CORE_HAN),
+            ("other-han", OTHER_HAN),
+            ("width", WIDTH),
+            ("kana-fold", KANA_FOLD),
+        ] {
+            words(&mut out, name, pairs.len(), |o, i| {
+                u32s(o, &[pairs[i].0, pairs[i].1])
+            });
+        }
+        words(&mut out, "decimal", DECIMAL.len(), |o, i| {
+            u32s(o, &[DECIMAL[i].0, u32::from(DECIMAL[i].1)])
+        });
+        xxh3_128(&out, 0)
+    })
+}
+
+/// XXH3-128 of a tailoring's tables (of an empty table when it has none), computed once per tailoring.
+pub(crate) fn tailoring_digest(locale: &str, kind: &str) -> u128 {
+    static DIGESTS: OnceLock<Vec<u128>> = OnceLock::new();
+    static EMPTY: OnceLock<u128> = OnceLock::new();
+    let all = DIGESTS.get_or_init(|| {
+        TAILORING_TABLES
+            .iter()
+            .map(|t| {
+                let mut out = Vec::new();
+                table(&mut out, t.ces, t.single, t.contractions);
+                xxh3_128(&out, 0)
+            })
+            .collect()
+    });
+    match TAILORING_TABLES
+        .iter()
+        .position(|t| t.locale == locale && t.kind == kind)
+    {
+        Some(i) => all[i],
+        None => *EMPTY.get_or_init(|| {
+            let mut out = Vec::new();
+            table(&mut out, &[], &[], &[]);
+            xxh3_128(&out, 0)
+        }),
+    }
+}
+
 /// The canonical hash input of a collation.
 pub fn encode(c: &Collation) -> Vec<u8> {
     let mut out = Vec::new();
@@ -42,13 +144,24 @@ pub fn encode(c: &Collation) -> Vec<u8> {
     field(&mut out, UNICODE_VERSION);
     match c.base {
         Base::CodePoint => out.push(0),
-        Base::Ducet => out.push(1),
+        Base::Ducet => {
+            out.push(1);
+            field(&mut out, SORT_KEY_FORMAT);
+            out.extend_from_slice(&root_digest().to_le_bytes());
+        }
         Base::Cldr(t) => {
             out.push(2);
             field(&mut out, CLDR_VERSION);
-            // Only the rules: two locales with the same rules (nb and no; de, fr and und, which use the root
-            // order) have the same order, so they have the same version.
+            // Only the rules and the tables built from them: two locales with the same rules (nb and no; de, fr
+            // and und, which use the root order) have the same order, so they have the same version.
             field(&mut out, t.map_or("", |t| t.rules));
+            field(&mut out, SORT_KEY_FORMAT);
+            out.extend_from_slice(&root_digest().to_le_bytes());
+            let digest = t.map_or_else(
+                || tailoring_digest("", ""),
+                |t| tailoring_digest(t.locale, t.kind),
+            );
+            out.extend_from_slice(&digest.to_le_bytes());
         }
     }
     if c.base != Base::CodePoint {
@@ -168,6 +281,23 @@ mod tests {
         assert_eq!(v("de"), v("und"), "de standard is the root order");
         assert_eq!(v("fr"), v("und"));
         assert_eq!(v("de-AT"), v("und"));
+    }
+
+    #[test]
+    fn the_hash_covers_the_tables_and_the_key_format() {
+        let c = Collation::resolve("sv").unwrap();
+        let input = encode(&c);
+        let has = |needle: &[u8]| input.windows(needle.len()).any(|w| w == needle);
+        assert!(has(SORT_KEY_FORMAT.as_bytes()));
+        assert!(has(&root_digest().to_le_bytes()));
+        assert!(has(&tailoring_digest("sv", "standard").to_le_bytes()));
+        assert_ne!(tailoring_digest("sv", "standard"), tailoring_digest("", ""));
+        assert_eq!(
+            tailoring_digest("de", "standard"),
+            tailoring_digest("", ""),
+            "an empty tailoring is the root"
+        );
+        assert_eq!(c.version().format, 2);
     }
 
     #[test]

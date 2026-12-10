@@ -19,6 +19,9 @@ use std::fmt;
 pub use crate::generated::collation::{CLDR_VERSION, TAILORINGS, Tailoring};
 pub use version::{CollationVersion, IndexCollation, affected};
 
+/// The sort-key format collated keys are written in (wiki CrossDB-Sort-Key-Format, `crossdb/formats.txt`).
+pub const SORT_KEY_FORMAT: &str = "uca-sortkey/1";
+
 /// The comparison strength (UTS 10, section 3.1; UTS 35 Part 5, `ks`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Strength {
