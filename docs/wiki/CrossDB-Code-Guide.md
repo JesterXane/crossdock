@@ -40,6 +40,7 @@ crossdb/
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
   demos/crossdb-lock-demo  the DB 17a visual demo (built)
+  demos/crossdb-parse-demo  the DB 35 visual demo: four scenes and a REPL (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -1609,3 +1610,118 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+
+## DB 35: the CrossQL parser
+
+JAM-762 built the engine's reader for CrossQL 1: a hand-written lexer, a recursive-descent parser, a typed tree with a span on every node, errors with recovery and suggestions, a printer and statement fingerprints. Its specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference); the sections [Lex and parse errors](CrossDB-CrossQL-Reference#lex-and-parse-errors) and [Parser](CrossDB-CrossQL-Reference#parser) describe what this chapter's code does.
+
+### 1. Code map and flow
+
+```
+crates/crossdb-crossql/src/
+  lex.rs           the lexer: one pass, dialect headers, GQL rules, "touching" flags
+  keywords_table.rs  the 371 keywords and which 235 are reserved (generated; tests/keywords.rs checks it)
+  ast.rs           the typed tree: one arena per statement, Id<T> handles, a Span per node
+  parse/mod.rs     the Parser: tokens, expected sets, errors, recovery, the nesting limit, script()
+  parse/query.rs   SELECT, set operations, FROM, joins, ORDER BY / LIMIT / OFFSET / FETCH
+  parse/pipe.rs    pipe steps and MATCH_RECOGNIZE row patterns
+  parse/expr.rs    expressions by precedence, CASE, CAST, subqueries
+  parse/graph.rs   graph patterns: paths, arrows, labels, quantifiers (GQL and SQL/PGQ)
+  parse/gql.rs     GQL statements and procedure bodies
+  parse/json.rs    the SQL/JSON functions and JSON_TABLE
+  parse/ddl.rs     schema statements, data change, transactions and sessions
+  parse/types.rs   data types
+  error.rs         Code (the parse catalogue codes), Diagnostic and its rendering
+  suggest.rs       "did you mean" and the curated hints
+  print.rs         canonical and masked text
+  fingerprint.rs   the masked text, its dialect and its XXH3-64
+testing/crossdb-crossql-corpus/src/parser.rs   check-parser: the corpus through the parser, with the round trip
+demos/crossdb-parse-demo/                      the visual demo: four scenes and a REPL
+```
+
+**Start reading at** `parse::parse` (`crates/crossdb-crossql/src/parse/mod.rs:70`). One call goes like this:
+
+1. `lex_script` (`src/lex.rs:46`) lexes the whole script. It reads each statement's `DIALECT` header and `SET SESSION DIALECT`, and lexes GQL statements by the GQL rules. Identifier characters come from `crossdb_unicode::ident` (`src/lex.rs:15`). Each token records whether it touches the one before it. A character that starts no token becomes a `Tok::Error` token, so lexing never stops.
+2. `parse` turns each error token into a lex diagnostic. Then `Parser::script` (`src/parse/mod.rs:786`) parses statement by statement. Before each one it resets the nesting depth and the `too_deep` flag.
+3. `Parser::statement` (`src/parse/mod.rs:936`) picks the statement from its first token and calls down through the rule functions. Each function records what it would have accepted (`note`, `src/parse/mod.rs:283`) before it fails, so an error can list the expected set. Nodes go into the statement's arena with `Ast::push` (`src/ast.rs:105`), which takes the node and its span.
+4. On an error, `fail` (`src/parse/mod.rs:603`) builds the diagnostic from the expected set. `resolve_candidates` (`src/parse/mod.rs:878`) applies the `CQ-SYN-0004` rules: it re-parses the statement with the reserved word read as a name and keeps that run's diagnostics if the word helped. Recovery then skips to the next clause (`recover_clause`, `src/parse/mod.rs:774`), pipe step or statement (`skip_to`, `src/parse/mod.rs:750`).
+5. Back in `parse`, lex errors come first, the list is capped at `MAX_ERRORS` (20, `src/parse/mod.rs:29`), and `suggest::hint` (`src/suggest.rs:205`) adds the curated hints.
+
+Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A fingerprint is `fingerprint::of` (`src/fingerprint.rs:27`): the masked text, the statement's dialect, and `xxh3_64(text, 0)`.
+
+`check-parser` is `parser::against_parser` (`testing/crossdb-crossql-corpus/src/parser.rs:85`). For an accepted query, `round_trip` (`:58`) prints it, parses the print, compares the two trees' `Debug` output with spans removed (`without_spans`, `:40`), and checks that printing again gives the same text.
+
+### 2. Designs and why
+
+- **Hand-written recursive descent.** The grammar is LL(1) apart from 17 listed exceptions (DB 167), so each rule becomes a function that decides from the next token, or two or three at the exceptions. There is no backtracking, apart from the one re-parse `CQ-SYN-0004` does after an error. The alternative, a generated parser, is ruled out by rule 12 and gives poorer errors. Rule 22 also says an MVP ticket builds the proven design; spike JAM-972 measures alternatives later.
+- **One arena per statement, typed handles.** Nodes of each kind live in a `Vec` and are referred to by `Id<T>`, a typed index. Building a tree is pushes, with no allocation per node, and an `Id<Expr>` can't be passed where an `Id<Query>` belongs. The alternative, `Box` per node, allocates per node and frees per node.
+- **Spans on every node.** The diagnostics, the demo's tree and later the binder (DB 36) point at the exact text. A span is two byte offsets; `line:column` is computed only when an error is shown.
+- **Recover and report all, capped.** One run reports every independent mistake in a script, as compilers do. The cap (20) and "one error per token" keep a badly broken script from flooding the output. A bracket opened before the failure isn't reported again when it closes (`open_brackets`, `src/parse/mod.rs:861`).
+- **Three layers of help.** The expected set (always), keyword typos by optimal string alignment distance (`suggest::distance`, `src/suggest.rs:51`), and curated hints for known habits from other SQL dialects and for graph arrows (`suggest.rs`). The 50 mistakes from the design round are snapshot tests.
+- **A nesting limit, not a bigger stack only.** Recursion depth follows the input, so without a limit a statement of 100,000 `(` would overflow the stack and abort the process. `nest` (`src/parse/mod.rs:726`) counts levels and reports `CQ-SYN-0007` past `MAX_DEPTH` (256, `:37`). The user chose 256 levels and a 4 MiB stack over 64 levels (decision recorded in the proof).
+- **Fingerprints from the tree, not from the text.** Printing the tree in mask mode makes spacing, comments, keyword case and optional words (`INNER`, `AS`) irrelevant, which a text-level scrubber can't do reliably. The round trip in `check-parser` is what makes the printer trustworthy.
+
+### 3. Stack concepts
+
+- **Recursive descent and LL(1).** One function per grammar rule, choosing a branch from the next token. Source: Aho, Lam, Sethi and Ullman, *Compilers: Principles, Techniques, and Tools*, 2nd ed., section 4.4 (book, not linked).
+- **Optimal string alignment distance.** Levenshtein distance plus the swap of two adjacent characters, each pair swapped at most once. It is the restricted form of Damerau-Levenshtein distance. Source: Damerau, "A technique for computer detection and correction of spelling errors", *Communications of the ACM* 7(3), 1964 (https://doi.org/10.1145/363958.363994).
+- **Thread stack size.** Rust's `std::thread::Builder::stack_size` sets a spawned thread's stack (https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size). The demo and `tests/depth.rs` run the parser on a 4 MiB thread.
+- **XXH3-64.** A 64-bit non-cryptographic hash (https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), here `crossdb_prims::xxhash` from DB 4. It identifies a statement shape; it is not a security boundary.
+- **Default case folding.** The Unicode Standard, chapter 3, section 3.13 (https://www.unicode.org/versions/latest/core-spec/chapter-3/#G33992), `crossdb_unicode` from DB 24a. Fingerprints fold unquoted names with it, because unquoted names are case-insensitive.
+- **SQLSTATE.** Class `42` is syntax errors and access rule violations, `42601` a syntax error and `54001` "statement too complex", as PostgreSQL lists them (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+
+### 4. Change it yourself
+
+**Add syntax.** Change the grammar first (DB 167's chapter, "Add syntax to CrossQL"), then:
+1. Add the node or variant to `ast.rs`, and its kind to the demo's `kind()` in `demos/crossdb-parse-demo/src/lib.rs`.
+2. Parse it in the matching `parse/*.rs` file. If it nests (brackets, a recursive rule), wrap the recursive call in `self.nest(|p| ...)`.
+3. Print it in `print.rs`, in both modes. Run `cargo run -p crossdb-crossql-corpus -- check-parser`: the round trip fails if the printer and parser disagree.
+4. Add corpus cases in a new corpus file, and a test in `tests/`.
+
+What can break: the round trip (a printed form that parses differently), `tests/depth.rs` (a new recursion without `nest`), or an existing error span.
+
+**Add a curated hint.** Add a function to `suggest.rs` beside `dialect_habits` (`src/suggest.rs:488`) and call it from `hint`. Add the mistake and its expected message to the mistakes tests.
+
+**Add a parse error code.** Add the line to `grammar/errors-1.txt`, a `Code` variant to `error.rs` (with `ALL`, `sqlstate` and the message), and run `render-grammar`.
+
+### 5. Explain it
+
+**2 minutes.** CrossDB's query language mixes SQL, graph patterns and document paths. This ticket wrote the program that reads it. It's a hand-written parser: one function per grammar rule, reading one token ahead, so it never backtracks. It builds a tree where every node knows exactly which characters it came from. When the query is wrong, it says where, with a standard SQLSTATE and our own code, lists what it expected, suggests a fix for typos and common habits from other databases, and carries on to report the next mistake too. It also prints a "fingerprint" of each query, with the values taken out, so the same query with different values counts as one. Every one of the 237 corpus queries goes through it in CI, and each is printed and parsed again to prove the printer is right.
+
+**10 minutes.** Add these points:
+- **The arena tree.** Typed indexes, spans as byte offsets, and why that's cheap.
+- **How errors are chosen.** The expected set, the reserved-word rule and its re-parse, recovery points and the cap.
+- **The nesting limit.** Why a parser fed by users needs one, and how 256 and 4 MiB were measured and chosen.
+- **The fingerprint.** What is masked, what keeps its case (JSON keys), and why the dialect is kept beside the hash.
+- **The round trip.** Why it's the printer's proof.
+
+### 6. Q&A drill
+
+- *Why not report only the first error?* A script often has several independent mistakes; reporting them together saves round trips. The first is still marked as the primary one, and later errors are capped so a cascade can't drown it.
+- *How do you avoid cascades after an error?* Recovery skips to a clause, pipe step or statement boundary, reports at most one error per token, and doesn't re-report a bracket the failed statement opened.
+- *Why is `SELECT a FROM t WHERE` not "reserved word" but "unexpected end"?* Reading `WHERE` as a name would not let the parser go on, so `CQ-SYN-0004` would mislead. The rule is on the reference page.
+- *What happens with a 100,000-deep expression?* One `CQ-SYN-0007` at the token that would be level 257, and the rest of the statement is skipped; `tests/depth.rs` checks this.
+- *Does `IN (1)` fingerprint like `IN (1, 2, 3)`?* Yes: a list of constants is `?...` whatever its length, including one constant. `IN (c)` with a column stays as it is.
+- *Is the fingerprint secure?* No. XXH3 is not cryptographic; the fingerprint groups statements, it doesn't authenticate them.
+
+### 7. Glossary
+
+- **Token:** one lexical unit: a keyword, name, literal, operator or punctuation, with its span.
+- **Span:** start and end byte offsets in the script text.
+- **Arena:** one vector per node kind holding a statement's nodes; nodes refer to each other by index.
+- **Expected set:** what the grammar would have accepted where the parser stopped.
+- **Recovery point:** a token where the parser starts again after an error.
+- **Primary error:** the first diagnostic of a script.
+- **Canonical text:** the tree printed back as CrossQL in one fixed spelling.
+- **Masked text:** canonical text with values replaced by `?` and constant lists by `?...`.
+- **Fingerprint:** the masked text, its dialect and its XXH3-64 hash.
+- **Round trip:** parse, print, parse again, and compare the trees.
+- **Nesting level:** one entry into a construct that can contain itself; the parser allows 256.
+
+### 8. Exercises (with answers)
+
+1. *Run the demo.* From `crossdb/`: `cargo run --release -p crossdb-parse-demo`. **Answer:** four scenes, each ending "The scene behaved as it should."
+2. *Use the REPL.* `cargo run --release -p crossdb-parse-demo -- --repl`, then type `SELECT id FORM orders;`. **Answer:** `CQ-SYN-0001` at `orders` (1:16), because `FORM` was read as an alias of `id`. It carries "did you mean ORDER?" for `orders` itself, and the hint "FORM was read as an alias; did you mean FROM?". Type `\gql` and `MATCH (a)-[e]->(b) RETURN b;` to see a GQL tree; `\q` quits.
+3. *Same shape, same fingerprint.* In the REPL, enter `SELECT * FROM t WHERE id IN (1, 2)` and `select * from T where ID in (7)`. **Answer:** the same masked text `SELECT * FROM t WHERE id IN (?...)` and the same hash.
+4. *Break the printer.* In `print.rs`, in the `Expr::Between` arm (`src/print.rs:2898`), print `NOT BETWEEN` where it prints `BETWEEN`, and run `cargo run -p crossdb-crossql-corpus -- check-parser`. **Answer:** the round trip fails on the corpus queries that use `BETWEEN`. Revert it.
+5. *Remove a nesting guard.* Replace `self.nest(|p| p.or_expr_inner(cast))` in `parse/expr.rs` with a direct call and run `cargo test -p crossdb-crossql --test depth`. **Answer:** `the_limit_is_exact_and_the_next_statement_still_parses` and `every_construct_parses_to_the_limit_and_no_deeper` fail, then the test process overflows its stack (on Windows, exit code `0xc00000fd`, `STATUS_STACK_OVERFLOW`). Revert it.

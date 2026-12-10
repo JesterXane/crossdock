@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 10 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a) and `crossdb-parse-demo` (DB 35). |
 
 ## Layers
 
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-parse-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 35, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -308,7 +308,7 @@ Rule 19 applies to all of it (Unicode). Met: the official conformance files, in 
 
 ## CrossQL 1: the specification (DB 167)
 
-CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. No parser or executor exists yet: DB 35, DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
+CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. DB 35 built the parser (next section). The binder and executor don't exist yet: DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
 
 | Piece | Where | What it does | Tested against |
 | -- | -- | -- | -- |
@@ -320,6 +320,20 @@ CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [
 | Demo | `crossdb/demos/crossdb-crossql-demo` | The three gates passing, then three breakages made in memory and caught: an LL(1) conflict, a reject case with a wrong error code, the page out of sync | its own tests (release, `--ignored`) |
 
 The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
+
+## CrossQL parser (DB 35)
+
+DB 35 (JAM-762) built the engine's reader for CrossQL 1 in `crossdb-crossql`, a `query`-layer crate. How it reads text is in the reference page's [Parser](CrossDB-CrossQL-Reference#parser) section, and its code in the [Code Guide](CrossDB-Code-Guide#db-35-the-crossql-parser).
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Lexer | `crossdb/crates/crossdb-crossql/src/lex.rs` | One pass over a script: dialect headers, the GQL lexical rules, UAX 31 identifiers (`crossdb_unicode::ident`), and whether each token touches the one before it | unit tests; `check-parser` |
+| Parser | `src/parse/` | Recursive descent over all of CrossQL 1, in both dialects; a typed tree with a span on every node, one arena per statement; errors with SQLSTATE, code, span, expected set, suggestions and recovery; at most 256 nesting levels (`CQ-SYN-0007`) | `tests/parse.rs`, the 50 mistakes, `tests/depth.rs`; `check-parser` |
+| Printer and fingerprints | `src/print.rs`, `src/fingerprint.rs` | Canonical text; masked text and its XXH3-64 for the Query Store (DB 44, planned) | `tests/print.rs`; the round trip in `check-parser` |
+| `check-parser` | `crossdb/testing/crossdb-crossql-corpus` | Every corpus setup and case through the parser: valid queries parse and print back to the same tree; lex and parse error cases get their code and span | CI, `crossdb.yml` |
+| Demo | `crossdb/demos/crossdb-parse-demo` | Four scenes (a multi-model query's tree, fingerprints, a script of mistakes, the corpus) and a REPL | its own tests, including the REPL through stdin |
+
+Code that calls the parser runs it on a thread with at least 4 MiB of stack, which the 256-level limit needs.
 
 ## CI
 

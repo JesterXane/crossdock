@@ -67,6 +67,9 @@ cargo run -p crossdb-ucdgen -- check                               # the Unicode
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a and DB 24b demo (see below)
 cargo run --release -p crossdb-crossql-demo                        # the DB 167 demo (see below)
+cargo run -p crossdb-crossql-corpus -- check-parser                # every corpus case through the parser (DB 35)
+cargo run --release -p crossdb-parse-demo                          # the DB 35 demo: four scenes (see below)
+cargo run --release -p crossdb-parse-demo -- --repl                # DB 35 by hand: a CrossQL REPL
 ```
 
 `--all-features` turns on the `fault-injection` feature of `crossdb-sys` and `crossdb-io`, which the flush-failure tests need; a product build leaves it off.
@@ -169,6 +172,15 @@ The specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference). Fro
 - `cargo run -p crossdb-crossql-corpus -- render-grammar` rewrites the generated sections of the reference page after the grammar or the error catalogue changes; `render-grammar --check` fails if they differ. CI runs the check.
 - While editing the grammar: `keywords` prints the NonReservedWord rule to paste into the grammar, `why-conflict RULE` shows the token sequences that still predict more than one branch, `why-follow RULE TOKEN` where a token enters a rule's FOLLOW set, and `why-reserved WORD...` the conflicts that keep words reserved.
 - `cargo run --release -p crossdb-crossql-demo` runs the three checks above on copies in memory and prints five parts: the checks passing (with the cases per family), then three breakages, each caught by one check (an LL(1) conflict from PostgreSQL's `DISTINCT ON` added to `SetQuantifier`, a reject case given a lex error code instead of its parse error code, the reference page out of sync with a changed catalogue message), and last, that every file it read is unchanged. It exits 1 if a breakage is not caught. Its tests take minutes in a debug build, so they are ignored in a normal `cargo test`; run them with `cargo test --release -p crossdb-crossql-demo -- --ignored`, as CI does.
+
+### CrossQL parser (DB 35)
+
+From `crossdb/`:
+
+- `cargo test -p crossdb-crossql` runs the parser's tests: the lexer, the parser and its errors (`tests/parse.rs`), the 50 common mistakes, the printer and fingerprints (`tests/print.rs`), the keyword table (`tests/keywords.rs`; `UPDATE_KEYWORDS=1` regenerates it) and the nesting limit (`tests/depth.rs`).
+- `cargo run -p crossdb-crossql-corpus -- check-parser` runs every corpus setup and case through the parser, including the round trip (parse, print, parse again, compare the trees). CI runs it.
+- `cargo run --release -p crossdb-parse-demo` prints four scenes and exits 1 if one does not behave as it should: one multi-model query's tree with the span of each node; fingerprints (the same shape gives the same fingerprint); a script of six statements with five mistakes, each reported and recovered from; and the whole corpus through the parser. `--scene <1-4>` prints one scene.
+- `cargo run --release -p crossdb-parse-demo -- --repl` reads statements and prints, for each, its canonical text, fingerprint and tree, or its errors with their hints. End a statement with `;` or an empty line. `\gql` and `\crossql` set the session dialect, `\q` quits. Try `SELECT id FORM orders;` (a misspelt `FROM`), `SELECT TOP 5 id FROM t;` (T-SQL), `SELECT * FROM t WHERE a BETWEEN 1 OR 2;`, and two statements that differ only in their values, to compare fingerprints.
 
 ### The primitives demo, benchmarks and rivals (DB 4)
 
