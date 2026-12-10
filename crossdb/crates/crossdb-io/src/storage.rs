@@ -232,6 +232,12 @@ impl Storage {
         &self.inner.report
     }
 
+    /// The sink the directory's events go to: the one passed to [`Storage::open`]. Layers above report their own
+    /// events through it (DB 13's page events).
+    pub fn events(&self) -> &dyn EventSink {
+        &*self.inner.sink
+    }
+
     /// The alignment found by the self-test; `None` only when [`DurabilityPolicy::Warn`] let a directory without
     /// working direct I/O open.
     pub fn alignment(&self) -> Option<Alignment> {

@@ -2,34 +2,43 @@
 //!
 //! 1. Round trip: `ROW` pages of 64 KiB, 1 MiB and 64 MiB are written through the doublewrite file, the store is
 //!    closed and reopened, and each page reads back with its tuples.
-//! 2. A flipped byte: one bit of a 1 MiB page is flipped on disk. The read is refused with the page, the offset and
-//!    both checksums.
-//! 3. A misdirected write: page 16:0's bytes are copied over page 16:1. The read is refused: page 16:1 holds 16:0.
+//! 2. Quarantine: one bit of a 1 MiB page is flipped on disk, with no copy of it in the doublewrite file. The read is
+//!    refused with the page, the offset and both checksums, and the page is quarantined: the next read and a write
+//!    are refused without touching it, until it is released.
+//! 3. A misdirected write: page 16:0's bytes are copied over page 16:1. The read detects it and repairs 16:1 from
+//!    the doublewrite file on the spot.
 //! 4. A torn write: a new version of a page reaches the doublewrite file, but only half of it reaches its place, as
-//!    a crash would leave it. The read is refused; on reopen, recovery restores it from the doublewrite file.
+//!    a crash would leave it. On reopen, recovery restores it from the doublewrite file.
+//! 5. The page metrics: pages allocated and pages written, per size class.
+//!
+//! Every page event (`page.*`) is printed as its key=value line as it happens.
 //!
 //! For trying it by hand: `write <dir> <class> <index> <text>` writes a one-tuple page, `read <dir> <class> <index>`
-//! reads one, `flip <dir> <class> <index> <byte>` flips a bit of one on disk, and `tear <dir> <class> <index>
-//! <text>` writes a new version of one torn in half. Each opens the directory (running recovery) and says what
-//! recovery did.
+//! reads one, `flip <dir> <class> <index> <byte>` flips a bit of one on disk, `tear <dir> <class> <index> <text>`
+//! writes a new version of one torn in half, and `release <dir> <class> <index> <reason>` releases a quarantined
+//! one. Each opens the directory (running recovery) and says what recovery did.
 #![forbid(unsafe_code)]
 
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use crossdb_diag::Telemetry;
+use crossdb_diag::metrics::MetricValue;
+use crossdb_diag::telemetry::Config;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::{PageError, PageId, PageStore, Recovery, RowPage, data_file, doublewrite};
-use crossdb_sys::events::NoopSink;
+use crossdb_sys::events::{Event, EventSink};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const RED: &str = "\x1b[31m";
 const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 const RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "usage: crossdb-page-demo [--work <dir>] | write <dir> <class> <index> <text> | read <dir> <class> <index> | flip <dir> <class> <index> <byte> | tear <dir> <class> <index> <text>";
+const USAGE: &str = "usage: crossdb-page-demo [--work <dir>] | write <dir> <class> <index> <text> | read <dir> <class> <index> | flip <dir> <class> <index> <byte> | tear <dir> <class> <index> <text> | release <dir> <class> <index> <reason>";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -48,6 +57,13 @@ fn main() -> ExitCode {
         ["read", dir, class, index] => {
             id(class, index).and_then(|id| by_hand_read(Path::new(dir), id))
         }
+        ["release", dir, class, index, reason] => id(class, index).and_then(|id| {
+            let (store, recovery) = open(Path::new(dir))?;
+            show_recovery(&recovery);
+            store.release(id, reason)?;
+            println!("released {id}");
+            Ok(())
+        }),
         ["flip", dir, class, index, byte] => id(class, index).and_then(|id| {
             let byte: u64 = byte.parse()?;
             flip(Path::new(dir), id, byte)?;
@@ -75,10 +91,29 @@ fn id(class: &str, index: &str) -> Result<PageId> {
         .ok_or_else(|| format!("no page {class}:{index}: classes are 12 to 31").into())
 }
 
+/// Prints each page event as its key=value line; the directory's other events (the self-test's) are not shown.
+struct PageEvents;
+
+impl EventSink for PageEvents {
+    fn emit(&self, event: &Event) {
+        if event.name().starts_with("page.") {
+            println!("  {YELLOW}{}{RESET}", event.kv_line());
+        }
+    }
+}
+
 fn open(dir: &Path) -> Result<(PageStore, Recovery)> {
+    open_with(dir, None)
+}
+
+fn open_with(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Result<(PageStore, Recovery)> {
     std::fs::create_dir_all(dir)?;
-    let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), Arc::new(NoopSink))?;
-    Ok(PageStore::open(storage)?)
+    let storage = Storage::open(
+        dir,
+        StorageOptions::new(Mode::Embedded),
+        Arc::new(PageEvents),
+    )?;
+    Ok(PageStore::open(storage, telemetry)?)
 }
 
 fn show_recovery(r: &Recovery) {
@@ -155,7 +190,7 @@ fn step(n: u32, title: &str) {
 fn demo(work: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(work);
     println!(
-        "{BOLD}CrossDB DB 13: variable-size pages, checked on every read, repaired after a torn write{RESET}"
+        "{BOLD}CrossDB DB 13: variable-size pages, checked on every read, repaired or quarantined{RESET}"
     );
     println!("{DIM}data directory: {}{RESET}", work.display());
 
@@ -169,16 +204,14 @@ fn demo(work: &Path) -> Result<()> {
         PageId::new(20, 0).ok_or("id")?,
         PageId::new(26, 0).ok_or("id")?,
     ];
+    let first = |id: &PageId| {
+        let text = format!("order {} on page {id}", id.index() + 1000);
+        row_page(*id, 1, &[text.as_bytes(), b"status shipped"])
+    };
     {
         let (store, recovery) = open(work)?;
         show_recovery(&recovery);
-        let pages: Vec<Vec<u8>> = ids
-            .iter()
-            .map(|id| {
-                let text = format!("order {} on page {id}", id.index() + 1000);
-                row_page(*id, 1, &[text.as_bytes(), b"status shipped"])
-            })
-            .collect();
+        let pages: Vec<Vec<u8>> = ids.iter().map(first).collect();
         let refs: Vec<&[u8]> = pages.iter().map(|p| &p[..]).collect();
         store.write(&refs)?;
         for id in &ids {
@@ -201,27 +234,47 @@ fn demo(work: &Path) -> Result<()> {
 
     step(
         2,
-        "A flipped byte in a 1 MiB page is refused, with the page, the offset and both checksums",
+        "A flipped byte with no copy to repair it from: the 1 MiB page is refused and quarantined",
     );
-    // Without the doublewrite file, recovery has no copy to restore: the read shows detection alone.
+    // Without the doublewrite file, there is no copy of the page to restore it from.
     std::fs::remove_file(work.join(doublewrite::FILE_NAME))?;
     let big = ids[2];
     flip(work, big, 500_000)?;
-    println!("  flipped bit 4 of byte 500000 of page {big} on disk");
+    println!("  deleted crossdb.dwb, then flipped bit 4 of byte 500000 of page {big} on disk");
     {
         let (store, _) = open(work)?;
         if show_read(&store, big).is_ok() {
             return Err("the flipped byte was not detected".into());
         }
-        store.write(&[&row_page(big, 2, &[b"rewritten"])])?;
-        println!("  {DIM}rewrote {big} so the next steps start clean{RESET}");
+        println!("  {DIM}read it again: the quarantine log answers, the disk is not read{RESET}");
+        if !matches!(show_read(&store, big), Err(PageError::Quarantined { .. })) {
+            return Err("the page was not quarantined".into());
+        }
+        let fixed = row_page(big, 2, &[b"rewritten"]);
+        match store.write(&[&fixed]) {
+            Err(PageError::Quarantined { .. }) => {
+                println!("  {RED}write refused{RESET}: page {big} is quarantined")
+            }
+            _ => return Err("a write to a quarantined page was not refused".into()),
+        }
+        store.release(big, "operator: rewriting the page")?;
+        println!("  released {big}");
+        store.write(&[&fixed])?;
+        println!("  rewrote {big}");
+        show_read(&store, big)?;
     }
 
     step(
         3,
-        "A misdirected write: page 16:0's bytes land where page 16:1 belongs",
+        "A misdirected write: page 16:0's bytes land where page 16:1 belongs, and the read repairs it",
     );
     let (a, b) = (ids[0], ids[1]);
+    {
+        // Put 16:0 and 16:1 back in the doublewrite file (step 2 deleted it).
+        let (store, _) = open(work)?;
+        store.write(&[&first(&a), &first(&b)])?;
+        println!("  rewrote {a} and {b}: the doublewrite file holds a copy of each");
+    }
     {
         let path = work.join(data_file::file_name(16));
         let mut bytes = std::fs::read(&path)?;
@@ -237,15 +290,7 @@ fn demo(work: &Path) -> Result<()> {
     }
     {
         let (store, _) = open(work)?;
-        if show_read(&store, b).is_ok() {
-            return Err("the misdirected write was not detected".into());
-        }
-        store.write(&[&row_page(
-            b,
-            3,
-            &[b"order 1001 on page 16:1", b"status shipped"],
-        )])?;
-        println!("  {DIM}rewrote {b}{RESET}");
+        show_read(&store, b)?;
     }
 
     step(
@@ -260,18 +305,43 @@ fn demo(work: &Path) -> Result<()> {
         println!(
             "  wrote version 2 of {torn}: the doublewrite batch is durable, but only the first half reached its place (the crash)"
         );
-        if show_read(&store, torn).is_ok() {
-            return Err("the torn page was not detected".into());
-        }
     }
     println!("  {DIM}reopened: recovery runs before any page is read{RESET}");
-    let (store, recovery) = open(work)?;
-    show_recovery(&recovery);
-    if recovery.repaired != vec![torn] {
-        return Err("recovery did not repair the torn page".into());
+    {
+        let (store, recovery) = open(work)?;
+        show_recovery(&recovery);
+        if recovery.repaired != vec![torn] {
+            return Err("recovery did not repair the torn page".into());
+        }
+        show_read(&store, torn)?;
     }
-    show_read(&store, torn)?;
-    drop(store);
+
+    step(
+        5,
+        "Page metrics: pages each data file holds, and pages written, per size class",
+    );
+    {
+        let telemetry = Arc::new(Telemetry::new(Config::default()));
+        let (store, _) = open_with(work, Some(&telemetry))?;
+        store.write(&[&row_page(b, 5, &[b"order 1001, version 2"])])?;
+        println!("  {DIM}opened with a telemetry hub and wrote {b} once{RESET}");
+        for p in telemetry.metrics().snapshot(telemetry.now()).points {
+            if !p.descriptor.name.starts_with("crossdb.page.") {
+                continue;
+            }
+            let class = p
+                .attributes
+                .iter()
+                .map(|f| format!("{}={}", f.key, f.value))
+                .collect::<Vec<_>>();
+            let value = match p.value {
+                MetricValue::Counter(n) => n.to_string(),
+                MetricValue::Gauge(n) => n.to_string(),
+                _ => continue,
+            };
+            println!("  {} {{{}}} = {value}", p.descriptor.name, class.join(","));
+        }
+    }
     println!("\n{BOLD}{GREEN}done{RESET}");
     let _ = std::fs::remove_dir_all(work);
     Ok(())
@@ -287,8 +357,7 @@ fn by_hand_write(dir: &Path, id: PageId, text: &str, tear: bool) -> Result<()> {
     let page = row_page(id, lsn, &[text.as_bytes()]);
     if tear {
         store.write_torn(&[&page], id.size() / 2)?;
-        println!("wrote {id} (lsn {lsn}) torn in half, as a crash would leave it:");
-        let _ = show_read(&store, id);
+        println!("wrote {id} (lsn {lsn}) torn in half, as a crash would leave it");
         println!(
             "run `read` to reopen the directory: recovery repairs it from the doublewrite file"
         );

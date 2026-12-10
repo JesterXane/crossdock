@@ -1,7 +1,9 @@
 use std::fmt;
 use std::io;
 
-use crossdb_prims::format::FormatError;
+use crossdb_diag::Code;
+use crossdb_diag::error::{Diagnostic, Field, io_code};
+use crossdb_prims::format::{FormatError, Problem};
 
 use crate::header::PageId;
 
@@ -23,11 +25,19 @@ pub enum PageError {
     NeverWritten {
         page: PageId,
     },
+    /// The page is in the quarantine log: it failed its checks and could not be repaired. It is not read again until
+    /// it is released.
+    Quarantined {
+        page: PageId,
+    },
     /// The ID cannot name a page (its class bits are out of range) or its file offset does not fit a `u64`.
     BadId {
         raw: u64,
     },
     Io(io::Error),
+    /// The quarantine log could not be read or written, or a release named a page that is not quarantined
+    /// (`UnitNotQuarantined`).
+    QuarantineLog(crossdb_diag::Error),
 }
 
 impl PageError {
@@ -40,8 +50,8 @@ impl PageError {
         match self {
             PageError::Format { page, .. } => *page,
             PageError::Misdirected { expected, .. } => Some(*expected),
-            PageError::NeverWritten { page } => Some(*page),
-            PageError::BadId { .. } | PageError::Io(_) => None,
+            PageError::NeverWritten { page } | PageError::Quarantined { page } => Some(*page),
+            PageError::BadId { .. } | PageError::Io(_) | PageError::QuarantineLog(_) => None,
         }
     }
 }
@@ -65,8 +75,10 @@ impl fmt::Display for PageError {
                 ),
             },
             PageError::NeverWritten { page } => write!(f, "page {page}: never written"),
+            PageError::Quarantined { page } => write!(f, "page {page}: quarantined"),
             PageError::BadId { raw } => write!(f, "{raw:#x} is not a page ID"),
             PageError::Io(e) => write!(f, "{e}"),
+            PageError::QuarantineLog(e) => write!(f, "{e}"),
         }
     }
 }
@@ -76,6 +88,7 @@ impl std::error::Error for PageError {
         match self {
             PageError::Format { error, .. } => Some(error),
             PageError::Io(e) => Some(e),
+            PageError::QuarantineLog(e) => Some(e),
             _ => None,
         }
     }
@@ -84,5 +97,48 @@ impl std::error::Error for PageError {
 impl From<io::Error> for PageError {
     fn from(e: io::Error) -> PageError {
         PageError::Io(e)
+    }
+}
+
+/// Error codes (DB 13 decision 21): a page whose checksum fails is `PageChecksumMismatch`, a misdirected write
+/// `PageMisdirected`, a page never written `PageNeverWritten`, a quarantined page `PageQuarantined`; any other broken
+/// field has its `FormatError` code, a bad ID is `InvalidArgument`, and I/O has its `io_code`.
+impl Diagnostic for PageError {
+    fn code(&self) -> Code {
+        match self {
+            PageError::Format {
+                page: Some(_),
+                error:
+                    FormatError {
+                        problem: Problem::ChecksumMismatch { .. },
+                        ..
+                    },
+            } => Code::PageChecksumMismatch,
+            PageError::Format { error, .. } => Diagnostic::code(error),
+            PageError::Misdirected { .. } => Code::PageMisdirected,
+            PageError::NeverWritten { .. } => Code::PageNeverWritten,
+            PageError::Quarantined { .. } => Code::PageQuarantined,
+            PageError::BadId { .. } => Code::InvalidArgument,
+            PageError::Io(e) => io_code(e),
+            PageError::QuarantineLog(e) => e.code(),
+        }
+    }
+
+    fn fields(&self, out: &mut Vec<Field>) {
+        if let Some(page) = self.page() {
+            out.push(Field::new("page", page.to_string()));
+        }
+        match self {
+            PageError::Format { error, .. } => error.fields(out),
+            PageError::Misdirected { found, .. } => out.push(Field::new(
+                "found",
+                match PageId::from_raw(*found) {
+                    Some(id) => id.to_string(),
+                    None => format!("{found:#x}"),
+                },
+            )),
+            PageError::BadId { raw } => out.push(Field::new("raw", format!("{raw:#x}"))),
+            _ => {}
+        }
     }
 }

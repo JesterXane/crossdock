@@ -1,5 +1,6 @@
 //! `PageStore` against a real data directory: round trips per size class, a flipped byte, a misdirected write, a
-//! torn write repaired from the doublewrite file, and the ring wrapping and growing.
+//! torn write repaired from the doublewrite file, and the ring wrapping and growing. Then DB 11's integration: a
+//! damaged page repaired on read, quarantine and release, the events and the metrics.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -7,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crossdb_diag::metrics::MetricValue;
+use crossdb_diag::telemetry::Config;
+use crossdb_diag::{Code, Diagnostic, Telemetry};
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::data_file;
 use crossdb_page::doublewrite;
 use crossdb_page::row::Tuple;
 use crossdb_page::{PageError, PageId, PageStore, Recovery, RowPage};
-use crossdb_sys::events::NoopSink;
+use crossdb_sys::events::{Event, NoopSink, RecordingSink};
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -29,7 +33,7 @@ fn scratch(name: &str) -> PathBuf {
 fn open(dir: &Path) -> (PageStore, Recovery) {
     let storage =
         Storage::open(dir, StorageOptions::new(Mode::Embedded), Arc::new(NoopSink)).unwrap();
-    PageStore::open(storage).unwrap()
+    PageStore::open(storage, None).unwrap()
 }
 
 fn row_page(id: PageId, lsn: u64, body: &[u8]) -> Vec<u8> {
@@ -172,7 +176,6 @@ fn a_torn_in_place_write_is_repaired_from_the_doublewrite_file() {
         store.write(&[&old]).unwrap();
         // The crash: the batch is durable, but only the first half of the page reached its place.
         store.write_torn(&[&new], id.size() / 2).unwrap();
-        assert!(store.read(id).is_err());
     }
     let (store, recovery) = open(&dir);
     assert_eq!(recovery.repaired, vec![id]);
@@ -275,6 +278,247 @@ fn concurrent_writers_that_wrap_the_ring_leave_every_page_readable() {
             format!("writer {t} round 9").into_bytes()
         );
     }
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn open_recording(
+    dir: &Path,
+    telemetry: Option<&Arc<Telemetry>>,
+) -> (PageStore, Arc<RecordingSink>) {
+    let sink = Arc::new(RecordingSink::new());
+    let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), sink.clone()).unwrap();
+    let (store, _) = PageStore::open(storage, telemetry).unwrap();
+    (store, sink)
+}
+
+/// The page events among `sink`'s, as their names.
+fn page_events(sink: &RecordingSink) -> Vec<Event> {
+    sink.events()
+        .into_iter()
+        .filter(|e| e.name().starts_with("page."))
+        .collect()
+}
+
+fn copy_page(dir: &Path, from: PageId, to: PageId) {
+    let path = dir.join(data_file::file_name(from.class()));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let (fo, to_at, size) = (
+        from.offset().unwrap() as usize,
+        to.offset().unwrap() as usize,
+        from.size(),
+    );
+    let page = bytes[fo..fo + size].to_vec();
+    bytes[to_at..to_at + size].copy_from_slice(&page);
+    std::fs::write(&path, bytes).unwrap();
+}
+
+#[test]
+fn a_damaged_page_with_a_copy_in_the_ring_is_repaired_by_the_read() {
+    let dir = scratch("read-repair");
+    let a = PageId::new(16, 0).unwrap();
+    let b = PageId::new(16, 1).unwrap();
+    {
+        let (store, _) = open(&dir);
+        store
+            .write(&[&row_page(a, 1, b"a"), &row_page(b, 1, b"b")])
+            .unwrap();
+    }
+    copy_page(&dir, a, b);
+    let (store, sink) = open_recording(&dir, None);
+    assert_eq!(first_body(&store, b), b"b");
+    let events = page_events(&sink);
+    assert_eq!(
+        events,
+        vec![
+            Event::PageChecksumFailed {
+                file: "crossdb.data.16".into(),
+                page: "16:1".into(),
+                offset: b.offset().unwrap(),
+                problem: "misdirected".into(),
+                found: Some("16:0".into()),
+            },
+            Event::PageTornDetected {
+                file: "crossdb.data.16".into(),
+                page: "16:1".into(),
+                offset: b.offset().unwrap(),
+                sequence: 1,
+            },
+            Event::PageTornRepaired {
+                file: "crossdb.data.16".into(),
+                page: "16:1".into(),
+                sequence: 1,
+            },
+        ]
+    );
+    assert!(store.quarantined().is_empty());
+    drop(store);
+    // The repair was written in place and flushed: the bytes on disk are right again.
+    let (store, sink) = open_recording(&dir, None);
+    assert_eq!(first_body(&store, b), b"b");
+    assert!(page_events(&sink).is_empty());
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_damaged_page_with_no_copy_is_quarantined_until_released() {
+    let dir = scratch("quarantine");
+    let id = PageId::new(16, 2).unwrap();
+    {
+        let (store, _) = open(&dir);
+        store.write(&[&row_page(id, 5, b"balance 100")]).unwrap();
+    }
+    std::fs::remove_file(dir.join(doublewrite::FILE_NAME)).unwrap();
+    poke(&dir, id, 40_000, |b| b[0] ^= 0x10);
+    {
+        let (store, sink) = open_recording(&dir, None);
+        let err = store.read(id).unwrap_err();
+        assert_eq!(err.code(), Code::PageChecksumMismatch);
+        assert_eq!(
+            page_events(&sink),
+            vec![
+                Event::PageChecksumFailed {
+                    file: "crossdb.data.16".into(),
+                    page: "16:2".into(),
+                    offset: id.offset().unwrap(),
+                    problem: "checksum".into(),
+                    found: None,
+                },
+                Event::PageQuarantined {
+                    file: "crossdb.data.16".into(),
+                    page: "16:2".into(),
+                    code: "PageChecksumMismatch".into(),
+                },
+            ]
+        );
+        assert_eq!(store.quarantined(), vec![id]);
+    }
+    // The quarantine is durable: after a reopen the page is still refused, without being read.
+    poke(&dir, id, 40_000, |b| b[0] ^= 0x10);
+    let (store, sink) = open_recording(&dir, None);
+    let err = store.read(id).unwrap_err();
+    assert!(
+        matches!(err, PageError::Quarantined { page } if page == id),
+        "{err:?}"
+    );
+    assert_eq!(err.code(), Code::PageQuarantined);
+    let fixed = row_page(id, 6, b"balance 100, restored");
+    assert!(matches!(
+        store.write(&[&fixed]),
+        Err(PageError::Quarantined { .. })
+    ));
+    // A write naming a quarantined page writes none of its pages.
+    let other = PageId::new(16, 3).unwrap();
+    assert!(
+        store
+            .write(&[&row_page(other, 1, b"other"), &fixed])
+            .is_err()
+    );
+    assert!(matches!(
+        store.read(other),
+        Err(PageError::NeverWritten { .. })
+    ));
+    store.release(id, "restored from backup").unwrap();
+    assert!(store.quarantined().is_empty());
+    assert_eq!(
+        page_events(&sink),
+        vec![Event::PageReleased {
+            file: "crossdb.data.16".into(),
+            page: "16:2".into(),
+            reason: "restored from backup".into(),
+        }]
+    );
+    store.write(&[&fixed]).unwrap();
+    assert_eq!(first_body(&store, id), b"balance 100, restored");
+    // Releasing a page that is not quarantined is refused.
+    let err = store.release(id, "again").unwrap_err();
+    assert_eq!(err.code(), Code::UnitNotQuarantined);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn errors_carry_their_registry_codes() {
+    let dir = scratch("codes");
+    let a = PageId::new(16, 0).unwrap();
+    let b = PageId::new(16, 1).unwrap();
+    {
+        let (store, _) = open(&dir);
+        store
+            .write(&[&row_page(a, 1, b"a"), &row_page(b, 1, b"b")])
+            .unwrap();
+    }
+    std::fs::remove_file(dir.join(doublewrite::FILE_NAME)).unwrap();
+    copy_page(&dir, a, b);
+    let (store, _) = open(&dir);
+    let err = store.read(b).unwrap_err();
+    assert_eq!(err.code(), Code::PageMisdirected);
+    let mut fields = Vec::new();
+    err.fields(&mut fields);
+    let fields: Vec<String> = fields
+        .iter()
+        .map(|f| format!("{}={}", f.key, f.value))
+        .collect();
+    assert_eq!(fields, ["page=16:1", "found=16:0"]);
+    let never = PageId::new(16, 9).unwrap();
+    assert_eq!(
+        store.read(never).unwrap_err().code(),
+        Code::PageNeverWritten
+    );
+    assert_eq!(
+        PageError::BadId { raw: u64::MAX }.code(),
+        Code::InvalidArgument
+    );
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_metrics_count_allocated_and_written_pages_per_class() {
+    let dir = scratch("metrics");
+    {
+        let (store, _) = open(&dir);
+        let pages = [
+            row_page(PageId::new(16, 0).unwrap(), 1, b"x"),
+            row_page(PageId::new(16, 4).unwrap(), 1, b"x"),
+            row_page(PageId::new(20, 0).unwrap(), 1, b"x"),
+        ];
+        store.write(&[&pages[0], &pages[1], &pages[2]]).unwrap();
+    }
+    let telemetry = Arc::new(Telemetry::new(Config::default()));
+    let (store, _) = open_recording(&dir, Some(&telemetry));
+    store
+        .write(&[&row_page(PageId::new(16, 1).unwrap(), 2, b"y")])
+        .unwrap();
+    let mut points: Vec<String> = telemetry
+        .metrics()
+        .snapshot(telemetry.now())
+        .points
+        .into_iter()
+        .filter(|p| p.descriptor.name.starts_with("crossdb.page."))
+        .map(|p| {
+            let value = match p.value {
+                MetricValue::Counter(n) => format!("counter {n}"),
+                MetricValue::Gauge(n) => format!("gauge {n}"),
+                other => panic!("{other:?}"),
+            };
+            format!(
+                "{} {}={} {value}",
+                p.descriptor.name, p.attributes[0].key, p.attributes[0].value
+            )
+        })
+        .collect();
+    points.sort();
+    // The gauge counts what the files held at open (16:0 to 16:4, and 20:0); the counter, the writes since.
+    assert_eq!(
+        points,
+        [
+            "crossdb.page.allocated class=16 gauge 5",
+            "crossdb.page.allocated class=20 gauge 1",
+            "crossdb.page.writes class=16 counter 1",
+        ]
+    );
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -272,6 +272,43 @@ pub enum Event {
         /// Bytes in the shrunk choice sequence.
         shrunk_size: u64,
     },
+    /// A page failed its checks on a read (DB 13, JAM-740). `page` is `class:index` (for example `16:1`); `problem` is
+    /// `checksum`, `misdirected` or the header field that is wrong; `found` is the page the bytes name, when
+    /// misdirected.
+    PageChecksumFailed {
+        file: String,
+        page: String,
+        offset: u64,
+        problem: String,
+        found: Option<String>,
+    },
+    /// A page that failed its checks has an image in the doublewrite file: a torn or damaged page that can be
+    /// repaired. `sequence` is the doublewrite batch holding the newest image.
+    PageTornDetected {
+        file: String,
+        page: String,
+        offset: u64,
+        sequence: u64,
+    },
+    /// A page was rewritten in place from its doublewrite image and flushed.
+    PageTornRepaired {
+        file: String,
+        page: String,
+        sequence: u64,
+    },
+    /// A page that failed its checks and could not be repaired was recorded in the quarantine log. `code` is the
+    /// registry name of the failure (for example `PageChecksumMismatch`).
+    PageQuarantined {
+        file: String,
+        page: String,
+        code: String,
+    },
+    /// A quarantined page was released by `PageStore::release`.
+    PageReleased {
+        file: String,
+        page: String,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -294,6 +331,11 @@ impl Event {
             Event::FuzzCrash { .. } => "fuzz.crash",
             Event::LogicMismatch { .. } => "logic.mismatch",
             Event::PropFailed { .. } => "prop.failed",
+            Event::PageChecksumFailed { .. } => "page.checksum_failed",
+            Event::PageTornDetected { .. } => "page.torn_detected",
+            Event::PageTornRepaired { .. } => "page.torn_repaired",
+            Event::PageQuarantined { .. } => "page.quarantined",
+            Event::PageReleased { .. } => "page.released",
         }
     }
 
@@ -510,6 +552,51 @@ impl Event {
                 f.push(("property", property.clone()));
                 f.push(("seed", seed.to_string()));
                 f.push(("shrunk_size", shrunk_size.to_string()));
+            }
+            Event::PageChecksumFailed {
+                file,
+                page,
+                offset,
+                problem,
+                found,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("offset", offset.to_string()));
+                f.push(("problem", problem.clone()));
+                if let Some(found) = found {
+                    f.push(("found", found.clone()));
+                }
+            }
+            Event::PageTornDetected {
+                file,
+                page,
+                offset,
+                sequence,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("offset", offset.to_string()));
+                f.push(("sequence", sequence.to_string()));
+            }
+            Event::PageTornRepaired {
+                file,
+                page,
+                sequence,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("sequence", sequence.to_string()));
+            }
+            Event::PageQuarantined { file, page, code } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("code", code.clone()));
+            }
+            Event::PageReleased { file, page, reason } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("reason", reason.clone()));
             }
         }
         f

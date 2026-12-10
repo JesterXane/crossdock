@@ -666,7 +666,7 @@ Only after step 2 is the batch no longer needed. A crash during step 1 leaves th
 
 1. Scan the ring from its start, in steps of 4096 bytes. At each position, a batch is accepted if its length fits in the ring and its checksum matches; the scan then continues after it.
 2. For each page ID, keep the image from the accepted batch with the highest sequence number. Ignore an image that fails its own page checks.
-3. For each kept image, read the page in place. If the in-place page fails its checks (checksum, page ID, page prefix), write the image in place and flush. Each repair emits `page.torn_repaired`.
+3. For each kept image, read the page in place. If the in-place page fails its checks (checksum, page ID, page prefix) or was never written, write the image in place and flush. A failed check emits `page.checksum_failed`; each repair emits `page.torn_detected` before the write and `page.torn_repaired` after the flush.
 
 An in-place page that passes its checks is never replaced, whether it is the old or the new version: the WAL (DB 16) decides which changes it still needs.
 
@@ -685,7 +685,12 @@ Every page read checks, in this order, and rejects the page with its page ID, th
 - reserved bytes, the flags, the nonce and the tag are zero;
 - for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero.
 
-A checksum failure emits `page.checksum_failed` with the page ID and both checksums, through DB 11's telemetry. The page decoders never panic: every input is a page or an error. Their fuzz targets, `page-row` and `doublewrite`, are machinery, in JAM-1022 (rule 22).
+**Repair and quarantine.** A page that fails its checksum or page ID check (or another field of the page prefix) on a read emits `page.checksum_failed`, with the data file, the page ID, its offset, the problem (`checksum`, `misdirected` with the page ID found, or the field's name) and, for a misdirected page, the ID its bytes name. The read error itself carries both checksums. Then, holding the ring's lock so no write of the page is half done:
+
+1. If the ring holds an image of the page (the newest one, as recovery picks it), the image is written in place and flushed, and the read returns it (`page.torn_detected`, then `page.torn_repaired`). Every write goes through the ring, so its newest image of a page is the page's last write.
+2. Otherwise the page is recorded in the [quarantine log](CrossDB-Quarantine-Log-Format) (`quarantine.cdbq`): the file is `crossdb.data.<n>`, the unit is the page index, the code is the failure's (`PageChecksumMismatch`, `PageMisdirected`, or the field's format code). The read returns that error and `page.quarantined` is emitted. Later reads return `PageQuarantined` without reading the disk, and a write that names the page is refused with `PageQuarantined` before anything is written, until the page is released (`PageStore::release`, or `crossdb-diag quarantine release` while no engine has the directory open), which emits `page.released`.
+
+The events go through the data directory's event sink, and so to DB 11's telemetry. The page decoders never panic: every input is a page or an error. Their fuzz targets, `page-row` and `doublewrite`, are machinery, in JAM-1022 (rule 22).
 
 ### Golden files
 

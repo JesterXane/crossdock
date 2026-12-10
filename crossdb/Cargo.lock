@@ -249,6 +249,8 @@ version = "0.1.0"
 name = "crossdb-page"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
+ "crossdb-diag-store",
  "crossdb-io",
  "crossdb-prims",
  "crossdb-sys",
@@ -258,6 +260,7 @@ dependencies = [
 name = "crossdb-page-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
  "crossdb-sys",

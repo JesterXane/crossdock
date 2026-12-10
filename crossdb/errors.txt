@@ -64,7 +64,9 @@ TelemetryExportFailed 58030 yes JAM-738 A telemetry exporter could not write or 
 class XX CrossDbInternalException Internal error and data corruption
 InternalError XX000 no JAM-738 A condition that should be impossible happened; it is a CrossDB bug.
 PageChecksumMismatch XX001 no JAM-738 A page's stored checksum does not match its bytes; the page is quarantined.
-PageQuarantined XX001 no JAM-738 The page asked for is quarantined because it failed a checksum check.
+PageQuarantined XX001 no JAM-738 The page asked for is quarantined because it failed its checksum or ID check.
+PageMisdirected XX001 no JAM-740 A page's bytes name another page: a misdirected write; the page is quarantined.
+PageNeverWritten XX001 no JAM-740 The page asked for was never written: its bytes are all zero or lie past the end of its file.
 FileTruncated XX001 no JAM-738 A file or unit ended before its header said it would.
 FileBadMagic XX001 no JAM-738 A file does not start with the magic its type requires.
 FormatFieldInvalid XX001 no JAM-738 A stored header or record field holds a value its format forbids.

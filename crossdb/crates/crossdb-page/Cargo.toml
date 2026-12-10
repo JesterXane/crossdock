@@ -11,6 +11,10 @@ publish.workspace = true
 layer = "storage"
 
 [dependencies]
+# DB 11's error model and telemetry hub (error codes, metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# DB 11's quarantine log: pages that fail their checks and cannot be repaired.
+crossdb-diag-store = { path = "../crossdb-diag-store" }
 # Files, direct I/O and the data directory (DB 2, DB 17a).
 crossdb-io = { path = "../crossdb-io" }
 # DB 10's prefixes and checksums frame every page and file.

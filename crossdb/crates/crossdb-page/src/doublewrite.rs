@@ -283,12 +283,20 @@ pub fn decode_batch(batch: &[u8], base: u64) -> Result<Batch, FormatError> {
     Ok(Batch { sequence, pages })
 }
 
+/// A page image found in the ring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// The sequence of the batch holding it.
+    pub sequence: u64,
+    pub bytes: Vec<u8>,
+}
+
 /// What a scan of the ring found.
 #[derive(Debug, Default)]
 pub struct Scan {
     /// For each page ID, the image from the accepted batch with the highest sequence (step 2 of the wiki's
-    /// recovery), as owned bytes.
-    pub images: BTreeMap<PageId, Vec<u8>>,
+    /// recovery).
+    pub images: BTreeMap<PageId, Image>,
     /// The accepted batches: (sequence, ring offset, length), in ring order.
     pub batches: Vec<(u64, u64, u64)>,
 }
@@ -311,7 +319,7 @@ pub fn scan(
     read: &mut dyn FnMut(u64, &mut [u8]) -> io::Result<()>,
 ) -> Result<Scan, PageError> {
     let mut found = Scan::default();
-    let mut best: BTreeMap<PageId, (u64, Vec<u8>)> = BTreeMap::new();
+    let mut best: BTreeMap<PageId, Image> = BTreeMap::new();
     let mut block = vec![0u8; BLOCK as usize];
     let mut at = 0u64;
     while at < ring {
@@ -331,15 +339,23 @@ pub fn scan(
             if read_header(image, id, 0).is_err() {
                 continue;
             }
-            let newer = best.get(&id).is_none_or(|(seq, _)| *seq < decoded.sequence);
+            let newer = best
+                .get(&id)
+                .is_none_or(|old| old.sequence < decoded.sequence);
             if newer {
-                best.insert(id, (decoded.sequence, image.to_vec()));
+                best.insert(
+                    id,
+                    Image {
+                        sequence: decoded.sequence,
+                        bytes: image.to_vec(),
+                    },
+                );
             }
         }
         found.batches.push((decoded.sequence, at, head.len));
         at += head.len;
     }
-    found.images = best.into_iter().map(|(id, (_, img))| (id, img)).collect();
+    found.images = best;
     Ok(found)
 }
 
@@ -416,8 +432,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.batches, vec![(2, 0, 8192), (1, 8192, 12288)]);
-        assert_eq!(s.images[&a.0], a2.1);
-        assert_eq!(s.images[&c.0], c.1);
+        assert_eq!(s.images[&a.0].bytes, a2.1);
+        assert_eq!(s.images[&c.0].bytes, c.1);
         assert_eq!(s.tail(), Some((2, 8192)));
     }
 
@@ -437,6 +453,6 @@ mod tests {
         .unwrap();
         assert_eq!(s.batches.len(), 1);
         assert_eq!(s.images.len(), 1);
-        assert_eq!(s.images[&a.0], a.1);
+        assert_eq!(s.images[&a.0].bytes, a.1);
     }
 }
