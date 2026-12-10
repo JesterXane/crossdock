@@ -140,7 +140,7 @@ fn demo(d: &Dataset) -> ExitCode {
     println!("{BOLD}{CYAN}4. A corrupt block is rejected with its offset and field{RESET}");
     let (bad, at) = corrupt(&c.blocks[0].0);
     let base = 4096;
-    println!("{DIM}   byte {at} of the first block (the root codec ID) set to 200; the block starts at offset {base} of its file{RESET}");
+    println!("{DIM}   block byte {at} (the root codec ID) set to 200; the block sits at file offset {base}{RESET}");
     match block::decode(&bad, base, 1 << 30) {
         Err(e) => println!("   {GREEN}REJECTED{RESET} offset {} field \"{}\": {}", e.offset, e.field, e.problem),
         Ok(_) => {
