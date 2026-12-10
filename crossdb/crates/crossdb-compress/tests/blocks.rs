@@ -334,9 +334,18 @@ fn a_huge_string_count_is_refused_before_allocating() {
         "01 0b 00 00 01 00 00 00 05 00 00 00 00 00 00 00 | 02 01 0b 00 01 00 00 00 20 00 00 00 00 00 00 00 \
          | 0b 01 0b 01 ff ff ff ff 10 00 00 00 00 00 00 00",
     );
+    // The child is a dict/1 dictionary, so its header's count is refused by the dictionary's range (1 to 65,536)
+    // before the bomb bound is reached; either way nothing is allocated.
     let (offset, field, p) = problem(block::decode(&b, 0, 5));
     assert_eq!((offset, field), (36, "node value count"));
-    assert!(matches!(p, Problem::OutputTooLarge { .. }), "{p:?}");
+    assert_eq!(
+        p,
+        Problem::OutOfRange {
+            value: u64::from(u32::MAX),
+            min: 1,
+            max: 65_536
+        }
+    );
 }
 
 /// Rule 19 review, finding 2: the same through a `frequency/1` child (its bitmap is sized from the count).

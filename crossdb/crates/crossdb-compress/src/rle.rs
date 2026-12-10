@@ -54,29 +54,28 @@ pub(crate) fn encode_data_runs(data: &Data) -> (Data, Vec<u32>) {
 fn expand(
     n: &NodeIn,
     values: &Data,
-    times: impl Iterator<Item = (usize, usize)>,
+    times: impl Iterator<Item = (usize, usize)> + Clone,
 ) -> Result<Data, DecodeError> {
-    let pairs: Vec<(usize, usize)> = times.collect();
+    // Streamed twice (size check, then output), never collected: no per-value intermediate (working memory).
+    let pairs = times;
     Ok(match values {
         Data::Fixed { ty, bits } => Data::Fixed {
             ty: *ty,
             bits: pairs
-                .iter()
-                .flat_map(|&(i, k)| std::iter::repeat_n(bits[i], k))
+                .flat_map(|(i, k)| std::iter::repeat_n(bits[i], k))
                 .collect(),
         },
         Data::Bytes(s) => {
             n.check_size(
                 pairs
-                    .iter()
-                    .map(|&(i, k)| (s[i].len() as u64 + 4).saturating_mul(k as u64))
-                    .sum(),
+                    .clone()
+                    .map(|(i, k)| (s[i].len() as u64 + 4).saturating_mul(k as u64))
+                    .fold(0u64, u64::saturating_add),
                 "run values",
             )?;
             Data::Bytes(
                 pairs
-                    .iter()
-                    .flat_map(|&(i, k)| std::iter::repeat_n(s[i].clone(), k))
+                    .flat_map(|(i, k)| std::iter::repeat_n(s[i].clone(), k))
                     .collect(),
             )
         }
@@ -253,18 +252,17 @@ pub(crate) fn decode_fl_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
             },
         ));
     }
-    let mut start = 0usize;
-    let mut pairs = Vec::with_capacity(count);
+    // Make each index absolute (a run number over all vectors), in place.
+    let mut index = index;
+    let mut start = 0u64;
     for (v, &runs) in runs_per_vector.iter().enumerate() {
         let real = (count - v * VECTOR).min(VECTOR);
-        pairs.extend(
-            index[v * VECTOR..v * VECTOR + real]
-                .iter()
-                .map(|&i| (start + i as usize, 1)),
-        );
-        start += runs;
+        for i in &mut index[v * VECTOR..v * VECTOR + real] {
+            *i += start;
+        }
+        start += runs as u64;
     }
-    expand(n, &values, pairs.into_iter())
+    expand(n, &values, index.iter().map(|&i| (i as usize, 1)))
 }
 
 /// A classic run-length-coded column.

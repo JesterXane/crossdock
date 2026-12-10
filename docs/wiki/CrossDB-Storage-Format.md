@@ -384,7 +384,8 @@ Codec IDs 0 and 12 to 255 are rejected, and so is a codec applied to a type the 
 **Decoding and the bomb guard.** Every decode call takes the caller's **maximum output size** in bytes. The decoder rejects, with the byte offset and the field:
 
 - a declared decoded size above the maximum, or, for a fixed-width type, not equal to count × width; for byte strings the decoded size must equal the declared size when decoding ends;
-- before it allocates, any node whose decoded size (its count times its type's width, or its strings' bytes plus 4 per string) would exceed the declared decoded size, so every intermediate column is bounded by the declared size, and a block of depth at most 3 uses at most a small multiple of it;
+- before it allocates, any node whose decoded size (its count times its type's width, or its strings' bytes plus 4 per string; a byte-string node's count alone counts 4 bytes per string) would exceed the block's **bound**: the larger of the declared decoded size and 8 KiB × the number of 1,024-value vectors in the block. The bound is above the declared size only to allow for child columns that are wider than the block's values (for example `dict/1`'s `u16` codes under a `u8` column) or padded to whole vectors (`delta/1`, `fl-rle/1`). Approved by the user on 2026-12-09;
+- **working memory**: every column a decoder holds in memory (a node's decoded values, a child's values, or an intermediate such as an index vector) uses at most 8 × the bound (approved by the user on 2026-12-09). A block of depth at most 3 holds a bounded number of such columns at once;
 - a node whose header does not match what its parent expects: codec allowed for the type, value type, depth, value count (each codec states its children's counts) or length;
 - any byte past the end of its node or block, any unused byte left over, and any reserved or padding byte that is not zero.
 

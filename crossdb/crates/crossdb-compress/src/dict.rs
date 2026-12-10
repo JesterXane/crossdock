@@ -50,18 +50,8 @@ pub(crate) fn encode_node(data: &Data, depth: u8, ctx: &mut Ctx) -> Option<Vec<u
 
 /// Reads a `dict/1` node.
 pub(crate) fn decode_node(n: &mut NodeIn) -> Result<Data, DecodeError> {
-    let dictionary = n.child(n.ty, None, "dict dictionary")?;
+    let dictionary = n.child_in(n.ty, 1, crate::block::MAX_VALUES, "dict dictionary")?;
     let len = dictionary.len();
-    if len == 0 || len > crate::block::MAX_VALUES {
-        return Err(n.err(
-            "dict dictionary",
-            Problem::OutOfRange {
-                value: len as u64,
-                min: 1,
-                max: crate::block::MAX_VALUES as u64,
-            },
-        ));
-    }
     let ascending = match &dictionary {
         Data::Fixed { ty, bits } => bits
             .windows(2)

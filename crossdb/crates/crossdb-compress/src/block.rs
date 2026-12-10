@@ -815,6 +815,32 @@ impl<'a> NodeIn<'a> {
         self.child_with(ty, count, None, field)
     }
 
+    /// Reads the next child node, whose count must be in `min..=max` (checked from its header, before decoding).
+    pub(crate) fn child_in(
+        &mut self,
+        ty: ValueType,
+        min: usize,
+        max: usize,
+        field: &'static str,
+    ) -> Result<Data, DecodeError> {
+        let rest = &self.buf[self.pos..];
+        let (data, len) = decode_node(
+            rest,
+            self.at + self.pos as u64,
+            Expect {
+                ty,
+                depth: self.depth + 1,
+                count: None,
+                range: Some((min, max)),
+                codec: None,
+            },
+            self.limits,
+            field,
+        )?;
+        self.pos += len;
+        Ok(data)
+    }
+
     /// [`NodeIn::child`], with the child's codec fixed to `codec` if given.
     pub(crate) fn child_with(
         &mut self,
@@ -832,6 +858,7 @@ impl<'a> NodeIn<'a> {
                 depth: self.depth + 1,
                 count,
                 codec,
+                range: None,
             },
             self.limits,
             field,
@@ -852,6 +879,8 @@ pub(crate) struct Expect {
     pub(crate) ty: ValueType,
     pub(crate) depth: u8,
     pub(crate) count: Option<usize>,
+    /// The allowed range of the count, when the parent does not fix it.
+    pub(crate) range: Option<(usize, usize)>,
     pub(crate) codec: Option<Codec>,
 }
 
@@ -931,6 +960,19 @@ pub(crate) fn decode_node(
             Problem::Mismatch {
                 expected: c as u64,
                 found: count as u64,
+            },
+        ));
+    }
+    if let Some((min, max)) = expect.range
+        && !(min..=max).contains(&count)
+    {
+        return Err(e(
+            4,
+            "node value count",
+            Problem::OutOfRange {
+                value: count as u64,
+                min: min as u64,
+                max: max as u64,
             },
         ));
     }
@@ -1207,6 +1249,7 @@ pub fn decode(bytes: &[u8], base: u64, max_out: u64) -> Result<Column, DecodeErr
             depth: 0,
             count: Some(count),
             codec: None,
+            range: None,
         },
         &limits,
         "root node",

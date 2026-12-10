@@ -1,6 +1,6 @@
 # Setup and Run
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-806 (DB 79)._
 
 ## Prerequisites
 
@@ -60,6 +60,9 @@ cargo run --release -p crossdb-bench -- prims [--cpu 0] [--quick] [--only <group
 cargo run --release -p crossdb-bench -- format [--cpu 0] [--quick] [--summary <file>]        # DB 10 page header check against CRC32C
 cargo test -p crossdb-golden                                        # every registered format version reads its golden files
 cargo run --release -p crossdb-format-demo                         # the DB 10 demo (see below)
+bash ../benchmarks/data/fetch.sh                                   # DB 79 datasets (dbtext, ALP samples), SHA-256 checked
+cargo run --release -p crossdb-compress-demo                       # the DB 79 demo (see below)
+cargo run --release -q -p crossdb-compress-demo -- ratios          # DB 79 compression ratio of every dataset (CSV)
 cargo run -p crossdb-ucdgen -- check                               # the Unicode tables match the pinned data (DB 24a)
 cargo run -p crossdb-ucdgen -- generate                            # regenerate them after changing the data or the generator
 cargo run --release -p crossdb-unicode-demo                        # the DB 24a demo (see below)
@@ -117,6 +120,8 @@ The policy is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Forma
 - `cargo test -p crossdb-golden` decodes every registered format version's golden files.
 - `cargo run --release -p crossdb-bench -- format` times the page header check (`PagePrefix::read` and the version dispatch) and the CRC32C of the same bytes at 4–64 KiB, in 31 interleaved rounds on a pinned CPU. For each case it prints the overhead over the CRC32C with a 99% interval (`overhead: ...` lines). `--summary <file>` appends a markdown table.
 - `cargo run --release -p crossdb-format-demo` runs three parts and exits 1 if one does not behave as expected: the registry and corpus with the per-version counters; a deliberately broken `seq-pack/1` decoder, caught with its file, offset and field; and an edit to a committed golden file, rejected by the gate. The edit is made in a temporary `git worktree` in the system temp folder, which is removed afterwards. The demo needs `git` on the `PATH`.
+- `bash benchmarks/data/fetch.sh` (from the repo root, Git Bash or Linux) fetches DB 79's datasets from their pinned commits into `benchmarks/data/vendor/` (git-ignored) and checks every file against `benchmarks/data/SHA256SUMS`. Licences and origins: `benchmarks/data/README.md`.
+- `cargo run --release -p crossdb-compress-demo [-- --dataset <name>] [--data <dir>]` runs DB 79's four parts and exits 1 if one does not behave as expected: the chooser on a dataset (default `dbtext/urls`) with its codec tree and ratio; a bit-for-bit round trip of every block; a decompression bomb refused; a corrupt block rejected with its offset and field. It needs the fetched datasets. `-- ratios` prints every dataset's ratio as CSV, and `-- chart-csv --out <file>` writes TermRecord's `chart csv` input (compressed size per codec on `dbtext/urls` and `alp/food_prices_tw`). Ratios only: DB 79 makes no speed claim (rule 20).
 
 The pull request template (`.github/pull_request_template.md`) has the format-change checklist.
 
@@ -716,6 +721,14 @@ The JAM-737 (DB 10) media were made the same way, from PowerShell on Windows, af
 ```
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-737/format-demo --title "Crossdock DB 10: formats are forever (rule 14)" --cols 190 --rows 52 --cwd crossdb --command "cargo run -q --release -p crossdb-format-demo --locked"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- render --out docs/proof/media/JAM-737/format-bench --title "Crossdock DB 10: page header check against the CRC32C limit (run 3, Windows, cpu 0)" --markdown docs/proof/media/JAM-737/format-bench-run3-fused.md
+```
+
+The JAM-806 (DB 79) media were made the same way, from Git Bash on Windows in `crossdb/`, after `bash benchmarks/data/fetch.sh` and with `cargo` on the `PATH`:
+
+```
+dotnet run --project ../tools/Crossdock.TermRecord -- record --out ../docs/proof/media/JAM-806/compress-demo --title "CrossDB DB 79: compression" --command "cargo run --release -q -p crossdb-compress-demo"
+cargo run --release -q -p crossdb-compress-demo -- chart-csv --out ../docs/proof/media/JAM-806/compressed-size.csv
+dotnet run --project ../tools/Crossdock.TermRecord -- chart csv --out ../docs/proof/media/JAM-806/compressed-size --csv ../docs/proof/media/JAM-806/compressed-size.csv --unit KiB --title "CrossDB DB 79: compressed size per codec" --group chooser --group "one codec at the root" --neutral uncompressed
 ```
 
 The JAM-947 (DB 24a) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord`, with `cargo` on the `PATH`:
