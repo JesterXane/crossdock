@@ -5,6 +5,7 @@
 
 use crossdb_crossql::lex::Dialect as ParserDialect;
 use crossdb_crossql::parse::parse;
+use crossdb_crossql::print;
 use crossdb_crossql::span::LineIndex;
 
 use crate::catalogue::{Catalogue, Stage};
@@ -24,7 +25,7 @@ fn dialect(d: Dialect) -> Option<ParserDialect> {
 fn accept(text: &str, d: ParserDialect) -> Result<(), String> {
     let script = parse(text, d);
     if script.is_ok() {
-        return Ok(());
+        return round_trip(text, &script);
     }
     let lines = LineIndex::new(text);
     Err(script
@@ -33,6 +34,51 @@ fn accept(text: &str, d: ParserDialect) -> Result<(), String> {
         .map(|g| format!("{} {} {}", g.code.as_str(), lines.format(g.span), g.message))
         .collect::<Vec<_>>()
         .join("; "))
+}
+
+/// `s` with every span's offsets removed, so trees from two texts can be compared.
+fn without_spans(s: &str) -> String {
+    const OPEN: &str = "Span { start: ";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(OPEN) {
+        out.push_str(&rest[..i]);
+        out.push_str("Span");
+        match rest[i..].find('}') {
+            Some(j) => rest = &rest[i + j + 1..],
+            None => rest = "",
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Every statement printed by `crossdb_crossql::print` parses back to the same tree, and printing that tree gives
+/// the same text.
+fn round_trip(text: &str, script: &crossdb_crossql::parse::Script) -> Result<(), String> {
+    for st in &script.statements {
+        let printed = print::statement(text, st);
+        let again = parse(&printed, st.dialect);
+        if !again.is_ok() || again.statements.len() != 1 {
+            let d = again
+                .diagnostics
+                .first()
+                .map(|g| format!("{} {}", g.code.as_str(), g.message))
+                .unwrap_or_else(|| format!("{} statements", again.statements.len()));
+            return Err(format!("printed text does not parse back: {d}: {printed}"));
+        }
+        let back = &again.statements[0];
+        if without_spans(&format!("{:?}", st.ast)) != without_spans(&format!("{:?}", back.ast)) {
+            return Err(format!(
+                "printed text parses to a different tree: {printed}"
+            ));
+        }
+        let twice = print::statement(&printed, back);
+        if twice != printed {
+            return Err(format!("printing is not stable: {printed} then {twice}"));
+        }
+    }
+    Ok(())
 }
 
 /// Runs the corpus through the parser.

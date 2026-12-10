@@ -6,9 +6,11 @@
 
 pub mod ast;
 pub mod error;
+pub mod fingerprint;
 pub mod keywords;
 pub mod lex;
 pub mod parse;
+pub mod print;
 pub mod span;
 mod suggest;
 pub mod token;
