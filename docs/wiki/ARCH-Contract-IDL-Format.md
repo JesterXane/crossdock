@@ -12,6 +12,7 @@ The syntax is a brace language of Crossdock's own, shaped like Protocol Buffers 
 
 ```
 /// PIM's published catalog contract.
+@owner(team: "crossdock-core")
 package pim 1.2.0;
 
 use kernel.{Money, Page};
@@ -76,7 +77,7 @@ service ItemCatalog {
 In this notation, `{ x }` is zero or more, `[ x ]` is optional, and quoted text is literal.
 
 ```
-file        = doc package { use } { declaration }
+file        = doc { annotation } package { use } { declaration }
 package     = "package" package_name version ";"
 version     = number "." number "." number
 use         = "use" package_name "." "{" type_name { "," type_name } "}" ";"
@@ -148,7 +149,12 @@ The names follow DB 23's type system ([CrossDB Storage Format](CrossDB-Storage-F
 
 - Each method has numbered **parameters**, with the same rules as record fields (approved by the user on 2026-12-10). ARCH 7 sends them as an implicit request record, so a new optional parameter is a compatible change. The generated C# and Rust methods take an ordinary parameter list.
 - `-> T` is the result type and is required. `! E` names the error type, a record or enum. With `! E`, the C# method returns `Task<Result<T, E>>` and the Rust method returns `Result<T, E>`. Without it, they return `Task<T>` and `T`.
-- **Annotations** on a method: only `@cache(max_age: <duration>)` in format 1. It is a hint that a reply may be reused for that long. Any other annotation, or a missing or extra argument, is `bad-annotation`.
+### Annotations
+
+Format 1 has two annotations. Any other annotation, one in the wrong place, one given twice, or a missing, extra or mistyped argument, is `bad-annotation`.
+
+- `@owner(team: "<word>")` on the package, exactly once: the team that owns the contract. It is written into the generated `service.cxd` as its `owner`, so `<word>` follows that format's word grammar, `[A-Za-z][A-Za-z0-9_-]*` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format#value-types)). Approved by the user on 2026-12-10.
+- `@cache(max_age: <duration>)` on a method: a hint that a reply may be reused for that long. The duration is at least `1s` and at most `1d`.
 
 ## Packages and versions
 
@@ -184,11 +190,25 @@ Names are converted for each language:
 - A service becomes `pub trait`, with `fn name(&self, ...) -> Result<T, E>`. ARCH 7 and ARCH 8 decide how calls become remote.
 - One crate per package. It depends on `crossdb-types` and on the crates of the packages it uses, and nothing else.
 
+**Files.** `arch-idlgen generate` writes every file that follows from a package, so nothing kept by hand can drift from its `.cxi` (approved by the user on 2026-12-10). For package `pim`:
+
+| File | Holds |
+| -- | -- |
+| `src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj` | A class library with a `ProjectReference` to `Crossdock.Contracts` and to the project of each package it uses. |
+| `src/Crossdock.Pim.Contracts/service.cxd` | `kind: library`, `name: pim-contracts`, the `@owner` team, and `libraries:` listing `contracts` and each used package's library name. |
+| `src/Crossdock.Pim.Contracts/Pim.g.cs` | The generated C#. |
+| `arch/contracts/pim/Cargo.toml` | Crate `contract-pim`, layer `contract`, with path dependencies on `crossdb-types` and on each used package's crate. |
+| `arch/contracts/pim/src/lib.rs` | The generated Rust. |
+
+A package name with an underscore is joined in Pascal case for C# (`sample_base` gives `Crossdock.SampleBase.Contracts`) and with hyphens for names (`sample-base-contracts`, `contract-sample-base`); its Rust directory keeps the package name (`arch/contracts/sample_base/`).
+
+**Layers.** The contract crates are in a new lowest policy layer, `contract`, below `foundation`, so a contract crate may depend only on other contract crates and on `crossdb-types`, never on ARCH's tooling. `arch-idl` is in `catalog` and `arch-idlgen` in `checks`. Approved by the user on 2026-12-10.
+
 **Every generated file** starts with a header naming the generator, the format version and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
 
 ## Checks after parsing
 
-`arch-idlgen` reads every file under `contracts/` before it checks references, so a `use` can name any package. It then checks:
+`arch-idlgen` reads every file under `contracts/` before it checks references, so a `use` can name any package, and checks that each file is named `<package>.cxi` (`duplicate-name` otherwise names the file and its package). It then checks:
 
 - names are unique within their scope (`duplicate-name`);
 - numbers are in range (`bad-number`), unique (`duplicate-number`) and not reserved (`reserved-number`);
@@ -204,13 +224,14 @@ The checker stops at the first error in a file and reports `path:line:column: co
 
 `arch/crates/arch-idl/golden/idl/v1/`, registered in `arch/formats.txt` so `crossdb-policy formats --root arch` freezes them. Git treats them as binary (`.gitattributes`), so line endings are never converted.
 
-- Each valid `<name>.cxi` has `<name>.model` (the canonical checked model, one fact per line), `<name>.cs` and `<name>.rs` (the generated code). The set includes `sample.cxi`, which uses every construct on this page (approved by the user on 2026-12-10), and a CRLF copy that must read to the same model and generate the same code.
+- A golden file's `use` is resolved from `<package>.cxi` in the same directory (approved by the user on 2026-12-10). The file-name rule is checked only for `contracts/`, so a golden case may have any file name.
+- Each valid `<name>.cxi` has `<name>.model` (the canonical checked model, one fact per line), and the files the generator writes for it: `<name>.cs`, `<name>.rs`, `<name>.csproj`, `<name>.service.cxd` and `<name>.Cargo.toml`. `sample.cxi` uses `sample_base.cxi`. The set includes `sample.cxi`, which uses every construct on this page (approved by the user on 2026-12-10), and a CRLF copy that must read to the same model and generate the same code.
 - Each invalid `<name>.cxi` has `<name>.error`: the code and `line:column` every reader must report. Every error code on this page is pinned by at least one file.
-- A C# test project compiles `sample.cs`, and a Rust test crate compiles `sample.rs`, so the golden output is known to build.
+- `tests/Crossdock.ContractIdl.Tests` compiles the golden `.cs` files against `Crossdock.Contracts` and checks their `[ContractField]` numbers by reflection. `arch/testing/arch-idl-compile` includes the golden `.rs` files as modules and uses them. So the golden output is known to build (approved by the user on 2026-12-10).
 
 ## Fuzzing
 
-Under rule 22 (2026-12-10), fuzzing waits until the MVP ships. The fuzz target `contract-idl` (rule 13) is planned for then. It will check that every input is either rejected with one of this page's error codes, or accepted, with the generated code unchanged when its model is written back and read again. Until then the field in `arch/formats.txt` names it as planned.
+Under rule 22 (2026-12-10), fuzzing waits until the MVP ships. The fuzz target `contract-idl` (rule 13) is planned for then. It will check that every input is either rejected with one of this page's error codes, or accepted, with the generated code unchanged when its model is written back and read again. Until then `arch/formats.txt` names its ticket, `pending:JAM-1032` (ARCH 7b), which the release gate refuses.
 
 ## Versioning
 
