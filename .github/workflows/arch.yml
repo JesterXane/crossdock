@@ -131,6 +131,21 @@ jobs:
           sudo cat "$t/child/io.weight" || true
           sudo rmdir "$t/child" "$t" || true
 
+      # ARCH 59 (JAM-727 decision 91): the tests, like `serve`, require the kernel to apply io.weight on the disk they
+      # write to (decision 88). This runner's kernel has iocost built in but off, so this step turns it on for the disk
+      # holding /tmp, standing in for the machine's own setup (ARCH 37 provisioning in production). The runner itself
+      # never enables iocost.
+      - name: Enable iocost on the test disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          src=$(findmnt -no SOURCE -T /tmp)
+          disk=$(lsblk -ndo PKNAME "$src")
+          [ -n "$disk" ] || disk=$(basename "$src")
+          dev=$(cat "/sys/class/block/$disk/dev")
+          echo "/tmp is on $src, disk $disk ($dev)"
+          echo "$dev enable=1" | sudo tee /sys/fs/cgroup/io.cost.qos
+          sudo cat /sys/fs/cgroup/io.cost.qos
+
       # ARCH 59 (JAM-727 decision 21): the isolation tests start real instances (namespaces, a cgroup, a veth pair),
       # which needs root. The static probe they run is built first, as the runner user.
       - name: Isolation tests as root (Linux)
