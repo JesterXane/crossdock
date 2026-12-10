@@ -11,6 +11,7 @@ publish.workspace = true
 layer = "platform"
 
 [dependencies]
+crossdb-diag = { path = "../crossdb-diag" }
 # The OS random source keys `RandomSipState`; the CPU features feed the dispatch report. Same layer.
 crossdb-sys = { path = "../crossdb-sys" }
 

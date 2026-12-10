@@ -661,6 +661,80 @@ fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(3)
 }
 
+/// Every quarantine log opens as the wiki says (wiki: CrossDB-Quarantine-Log-Format, "Golden files").
+fn check_quarantine_log(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_diag_store::quarantine::{self, Kind};
+    let expect: [(&str, usize, u64); 3] = [
+        ("empty.cdbq", 0, 0),
+        ("two-pages.cdbq", 3, 0),
+        ("torn-tail.cdbq", 3, 20),
+    ];
+    for (name, records, tail) in expect {
+        let bytes = read(dir, name)?;
+        let c = quarantine::read(&dir.join(name), &bytes)
+            .map_err(|e| fail(dir, name, 0, "file prefix", e.to_string()))?;
+        if c.entries.len() != records || c.tail != tail {
+            return Err(fail(
+                dir,
+                name,
+                c.valid_len,
+                "records",
+                format!(
+                    "reads {} records and {} tail bytes, expected {records} and {tail}",
+                    c.entries.len(),
+                    c.tail
+                ),
+            ));
+        }
+        if records == 3 {
+            let kinds: Vec<(Kind, u64)> = c.entries.iter().map(|e| (e.kind, e.unit)).collect();
+            if kinds
+                != [
+                    (Kind::Quarantine, 7),
+                    (Kind::Quarantine, 9),
+                    (Kind::Release, 7),
+                ]
+            {
+                return Err(fail(
+                    dir,
+                    name,
+                    32,
+                    "records",
+                    format!("records are {kinds:?}"),
+                ));
+            }
+        }
+    }
+    Ok(3)
+}
+
+/// Every OTLP file reads as the wiki says (wiki: CrossDB-OTLP-File-Format, "Golden files").
+fn check_otlp_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_diag_store::otlp_file::{self, Signal};
+    for (name, tail) in [("three-signals.cdbotlp", 0u64), ("torn-tail.cdbotlp", 12)] {
+        let bytes = read(dir, name)?;
+        let c = otlp_file::read(&dir.join(name), &bytes)
+            .map_err(|e| fail(dir, name, 0, "header", e.to_string()))?;
+        let signals: Vec<Signal> = c.records.iter().map(|r| r.0).collect();
+        if signals != [Signal::Logs, Signal::Traces, Signal::Metrics]
+            || c.tail != tail
+            || c.header.sequence != 1
+        {
+            return Err(fail(
+                dir,
+                name,
+                otlp_file::HEADER_LEN as u64,
+                "records",
+                format!(
+                    "reads {signals:?} with {} tail bytes, expected logs, traces, metrics and {tail}",
+                    c.tail
+                ),
+            ));
+        }
+    }
+    Ok(2)
+}
+
 /// The golden check of every registered format version.
 /// Every bench-result file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -872,6 +946,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "row-key",
         version: 1,
         check: check_row_key,
+    },
+    Golden {
+        id: "quarantine-log",
+        version: 1,
+        check: check_quarantine_log,
+    },
+    Golden {
+        id: "otlp-file",
+        version: 1,
+        check: check_otlp_file,
     },
 ];
 
