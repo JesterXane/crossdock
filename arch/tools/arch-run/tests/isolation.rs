@@ -8,7 +8,9 @@
 //! ```
 //!
 //! Each test makes its own cgroup subtree under `/sys/fs/cgroup`, enabling the io controller at the root if it is not
-//! (a throwaway CI machine or a WSL distro), and removes what it made.
+//! (a throwaway CI machine or a WSL distro), and removes what it made. Like `serve`, each first checks that the kernel
+//! applies `io.weight` on the disk the test writes to, and fails naming the requirement if not (decision 89): on WSL
+//! they fail.
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
@@ -16,6 +18,7 @@ use arch_artifact::manifest::Resources;
 use arch_run::api::Exit;
 use arch_run::cgroup::{Cgroup, Tree};
 use arch_run::handoff::{Handoff, Net};
+use arch_run::iosupport;
 use arch_run::runlog::{self, Body, Header, Stream, Writer};
 use arch_run::slots::{GATEWAY, INNER_INTERFACE, host_interface};
 use arch_run::spawn::{self, Launched, Spec};
@@ -54,7 +57,13 @@ impl Rig {
         let cg_root = top.join(format!("arch-run-iso-{name}-{}", std::process::id()));
         fs::create_dir_all(&cg_root).unwrap();
         let tree = Tree::adopt_at(cg_root.clone()).unwrap();
-        Rig { dir, cg_root, tree }
+        let rig = Rig { dir, cg_root, tree };
+        // Decision 89: on a kernel that doesn't apply io.weight (WSL, for one) the tests fail, naming the requirement.
+        let devices = iosupport::devices_of(&[rig.dir.as_path()]).unwrap();
+        if let Err(e) = iosupport::check_tree(&iosupport::Roots::default(), &rig.tree, &devices) {
+            panic!("{e}");
+        }
+        rig
     }
 
     fn start(
