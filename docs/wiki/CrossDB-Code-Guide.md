@@ -1949,6 +1949,13 @@ Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A
 
 What can break: the round trip (a printed form that parses differently), `tests/depth.rs` (a new recursion without `nest`), or an existing error span.
 
+A worked example is rule 5's declarations (ORM 3, JAM-960):
+- **Grammar.** Lane C added `Rule5Declaration` and the `NULLABLE`/`ATOMIC REASON` column options to the grammar, with seven new non-reserved words. `UPDATE_KEYWORDS=1 cargo test -p crossdb-crossql --test keywords` then regenerated `src/keywords_table.rs`.
+- **Tree.** The tree gained `TableConstraintKind::Rule5(Rule5Declaration)` and `ColumnOption::Reason { kind, text }` in `src/ast.rs`.
+- **Parser.** `Parser::rule5_rest` and `Parser::dependency_arrow` in `src/parse/ddl.rs` do the parsing. `starts_table_constraint` looks two tokens ahead for `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY` and `MULTIVALUED DEPENDENCY`, so a column named `business` still parses. A spaced `- >` gets `CQ-SYN-0003`, through `eat_touch_in`, with a message that names a dependency arrow.
+- **Printer.** `Printer::rule5` in `src/print.rs` prints the declarations. A reason masks to `?` in a fingerprint, like any literal.
+- **Tests.** `tests/rule5.rs`. The expected set of a trailing-comma mistake grew by the five new constraint words, so `tests/snapshots/mistakes.txt` changed too.
+
 **Add a curated hint.** Add a function to `suggest.rs` beside `dialect_habits` (`src/suggest.rs:488`) and call it from `hint`. Add the mistake and its expected message to the mistakes tests.
 
 **Add a parse metric.** In `metrics.rs`, register an instrument in `ParseMetrics::new` and record it in `record`. A metric without attributes can be a DB 11 instrument; one with attributes goes in `Cells` and `Shared::points`. Add it to the table on the reference page and a check to `tests/metrics.rs`. What can break: the demo's scene 5 and `tests/metrics.rs`, which compare every series with what the parser returned.
