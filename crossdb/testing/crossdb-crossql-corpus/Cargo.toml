@@ -13,3 +13,6 @@ layer = "test"
 [[bin]]
 name = "crossdb-crossql-corpus"
 path = "src/main.rs"
+
+[dependencies]
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
