@@ -84,6 +84,16 @@ name = "crossdb-diag"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-diag-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-diag-store",
+ "crossdb-errgen",
+ "crossdb-prims",
+]
+
+[[package]]
 name = "crossdb-diag-store"
 version = "0.1.0"
 dependencies = [
