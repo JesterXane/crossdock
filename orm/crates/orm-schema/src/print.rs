@@ -201,6 +201,14 @@ fn table(out: &mut String, t: &Table) {
                 comments(out, "  ", cs);
                 let _ = writeln!(out, "  index {} ({})", name.text, names(columns));
             }
+            Member::Check {
+                comments: cs,
+                name,
+                expr,
+            } => {
+                comments(out, "  ", cs);
+                let _ = writeln!(out, "  check {} `{}`", name.text, expr.text);
+            }
             Member::Mvd {
                 comments: cs,
                 from,
@@ -513,6 +521,17 @@ impl Dump {
                 self.line(
                     depth,
                     &format!("fd @{} {} -> {}", loc.0, Self::list(from), Self::list(to)),
+                );
+            }
+            Member::Check {
+                comments,
+                name,
+                expr,
+            } => {
+                self.comments(depth, comments);
+                self.line(
+                    depth,
+                    &format!("check {} @{} {}", at(name), expr.loc.0, q(&expr.text)),
                 );
             }
             Member::Index {

@@ -1,0 +1,24 @@
+schema pim
+table item @6:7
+  column id UUID
+  column sku TEXT
+  column ti INT32
+  primary key (id)
+  business key (sku)
+  check ti_positive "ti > 0"
+  fd (id) -> (every column) [implied by the primary key]
+  index ix_item_pk_id (id) unique [pk]
+  index ix_item_uq_sku (sku) unique [uq]
+table discontinued_item @15:7
+  subtype of item
+  column item_id UUID
+  column on_date DATE
+  column note TEXT nullable nullable-reason "a note is written only when the buyer gives one"
+  column feed DOCUMENT atomic-reason "kept verbatim as the supplier sent it"
+  column tag_ids TEXT atomic-reason "the supplier's own tag string, read only as one value"
+  primary key (item_id)
+  foreign key fk_discontinued_item_item_id (item_id) -> item (id)
+  fd (item_id) -> (every column) [implied by the primary key]
+  path by_date (on_date)
+  index discontinued_by_date (on_date, item_id) [explicit]
+  index ix_discontinued_item_pk_item_id (item_id) unique [pk]

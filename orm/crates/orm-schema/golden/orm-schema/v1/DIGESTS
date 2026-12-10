@@ -120,3 +120,12 @@ bad-unknown-column-mvd.error len=20 xxh64=cfbc3d5fb19168f1
 dependencies-and-indexes.cxs len=660 xxh64=4919663b1fa83468
 dependencies-and-indexes.print len=660 xxh64=4919663b1fa83468
 dependencies-and-indexes.tree len=962 xxh64=8896a02c6a266d8b
+bad-duplicate-name-check.cxs len=62 xxh64=765bae30c4ba73a3
+bad-duplicate-name-check.error len=19 xxh64=3d34289aa7b138d6
+bad-syntax-check-text.cxs len=63 xxh64=e92f1c1daca780d5
+bad-syntax-check-text.error len=12 xxh64=f6fc976042f7e716
+bad-token-check-unquoted.cxs len=67 xxh64=ecf2575509685c64
+bad-token-check-unquoted.error len=11 xxh64=9f55d2972b06e2d5
+check-constraint.cxs len=207 xxh64=6feb39b2bc149d2c
+check-constraint.print len=210 xxh64=4538484835c9fc61
+check-constraint.tree len=320 xxh64=d246722686ffa344

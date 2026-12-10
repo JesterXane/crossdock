@@ -1,0 +1,6 @@
+format 1
+schema s
+table t {
+  a int32 key
+  check t `a > 0`
+}

@@ -1,0 +1,13 @@
+format 1
+
+/// A CHECK constraint member (ORM 3, JAM-960).
+schema s
+
+table pack {
+  id    uuid   key
+  ti    int32
+  gtin  text   fixed 14
+
+  check ti_positive `ti > 0`
+  check gtin_length `length(gtin) = 14`
+}

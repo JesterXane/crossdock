@@ -138,6 +138,12 @@ pub enum Member {
         parts: Vec<Vec<Name>>,
         loc: Loc,
     },
+    /// ``check name `expr` ``: a CHECK constraint, its CrossQL expression kept verbatim.
+    Check {
+        comments: Vec<String>,
+        name: Name,
+        expr: QueryText,
+    },
     /// `path name (a, b)`.
     Path {
         comments: Vec<String>,
@@ -157,6 +163,7 @@ impl Member {
             | Member::Index { comments, .. }
             | Member::Mvd { comments, .. }
             | Member::Jd { comments, .. }
+            | Member::Check { comments, .. }
             | Member::Path { comments, .. } => comments,
         }
     }

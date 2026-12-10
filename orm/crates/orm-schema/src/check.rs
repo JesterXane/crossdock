@@ -21,7 +21,7 @@ pub fn check(s: &Schema) -> Result<(), Error> {
         // Index names share the file's namespace (wiki ORM-Schema-Format, "Indexes").
         if let Decl::Table(t) = d {
             for m in &t.members {
-                if let Member::Index { name, .. } = m
+                if let Member::Index { name, .. } | Member::Check { name, .. } = m
                     && !names.insert(name.text.as_str())
                 {
                     return Err(dup(name, "declaration or index"));
@@ -163,6 +163,7 @@ fn table<'a>(t: &'a Table, find: &dyn Fn(&Name) -> Result<&'a Table, Error>) -> 
                 columns_of(t, to)?;
             }
             Member::Index { columns, .. } => columns_of(t, columns)?,
+            Member::Check { .. } => {}
             Member::Mvd { from, to, .. } => {
                 columns_of(t, from)?;
                 columns_of(t, to)?;

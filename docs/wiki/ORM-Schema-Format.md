@@ -1,6 +1,6 @@
 # ORM Schema Format
 
-_Last updated: 2026-12-10, during JAM-960 (ORM 3). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd` and `jd` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet)._
+_Last updated: 2026-12-10, during JAM-960 (ORM 3). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd`, `jd` and `check` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet)._
 
 A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
 
@@ -54,7 +54,7 @@ publication item_changes tables (item, brand)
 - **Comments.** `//` to the end of the line. A comment is ignored except by the printer, which keeps it on its own line before the declaration or member that follows it.
 - **Doc text.** `///` to the end of the line. One or more `///` lines directly before a `schema`, `table`, column, `query` or policy declaration are its documentation; the parser keeps their text (after `///` and one optional space) joined by LF. Doc text anywhere else is an error.
 - **Identifiers.** `[a-z][a-z0-9_]*`, at most 63 bytes, case-sensitive. A keyword (below) is never an identifier. There is no quoting.
-- **Reserved words.** `format schema table query key unique index fd mvd jd path reason collate default true false max fixed precision with`. These are never identifiers, because a table member, a column option or a type's next word may start with them (white space is not significant, so a column named `max` after a column would read as an option). Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
+- **Reserved words.** `format schema table query key unique index fd mvd jd check path reason collate default true false max fixed precision with`. These are never identifiers, because a table member, a column option or a type's next word may start with them (white space is not significant, so a column named `max` after a column would read as an option). Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
 - **Integers.** `0` or `[1-9][0-9]*`, at most 19 digits (fits a signed 64-bit integer), with an optional leading `-` where a default value allows it.
 - **Decimals.** An integer, `.`, then one or more digits. At most 38 digits in all.
 - **Strings.** `"` … `"` on one line. The escapes are `\"` and `\\`; any other `\` is an error. A string is at most 4,096 bytes.
@@ -77,7 +77,7 @@ doc         = "///" text-to-end-of-line
 
 ```
 table   = "table" ident "{" { member } "}"
-member  = { doc } ( column | table_key | table_unique | table_fk | index | fd | mvd | jd | path )
+member  = { doc } ( column | table_key | table_unique | table_fk | index | fd | mvd | jd | check | path )
 column  = ident type [ "?" ] { column_option }
 column_option = "key" | "unique" | "->" ident "." ident
               | "collate" string | "max" integer | "fixed" integer | "precision" integer
@@ -88,6 +88,7 @@ table_fk     = "(" ident { "," ident } ")" "->" ident "(" ident { "," ident } ")
 index        = "index" ident "(" ident { "," ident } ")"
 fd           = "fd" ident { "," ident } "->" ident { "," ident }
 mvd          = "mvd" ident { "," ident } "->>" ident { "," ident }
+check        = "check" ident query_text
 jd           = "jd" "(" ident { "," ident } ")" "," "(" ident { "," ident } ")" { "," "(" ident { "," ident } ")" }
 path         = "path" ident "(" ident { "," ident } ")"
 literal      = string | integer | decimal | "true" | "false"
@@ -103,6 +104,7 @@ literal      = string | integer | decimal | "true" | "false"
 - **Indexes.** `index name (a, b)` declares a non-unique index on the table, in column order. Its name shares the file's namespace (`duplicate-name`). A unique index is written `unique (…)`.
 - **Multi-valued dependencies.** `mvd a ->> b` declares that `a` multi-determines `b` (Fagin 1977; rule 5's 4NF).
 - **Join dependencies.** `jd (a, b), (b, c)` declares that the table is the join of its projections on the listed components (rule 5's 5NF). There are at least two components; the compiler checks that together they name every column.
+- **CHECK constraints.** ``check name `expr` `` declares a CHECK constraint (decision 25). The expression is CrossQL over the table's columns, kept verbatim like query text; ORM 4 (JAM-961) binds it (decision 26). Its name shares the file's namespace (`duplicate-name`).
 - **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed. A path's name is local to its table.
 - **Options appear at most once** per column, in any order; the printer writes them in the order of the grammar.
 - **Where a column ends.** A column's options end at the first token that cannot continue them. `key` or `unique` followed by a parenthesized list starts a `key (…)` or `unique (…)` member, not an option of the column before it, unless the list's `)` is followed by `->`: then the word is the column's option and the list starts a foreign key member. So `id uuid key` followed by `(id) -> t (a)` is a keyed column and a foreign key.
@@ -214,7 +216,7 @@ For each table, the model holds:
 - its columns, in file order, with their types, nullability, options and reasons;
 - its **candidate keys**: the primary key and each `unique` column or `unique (…)` member. Each `unique` is also a **business key** (decision 4);
 - its **functional dependencies**: the primary key's implied one, from the key to every other column (decision 5), plus each written `fd`;
-- its multi-valued and join dependencies, foreign keys and query paths, as written;
+- its multi-valued and join dependencies, foreign keys, CHECK constraints and query paths, as written;
 - its **indexes**: the explicit `index` members, plus the derived ones (below);
 - whether it is a **subtype** of another table. A table is a subtype of T when its primary key is also a foreign key to T's primary key (decision 9). ORM 5 and ORM 6 generate a subtype as an optional one-to-zero-or-one part of T. Subtype tables are where rule 5 puts optional facts.
 
@@ -240,7 +242,7 @@ For each table, in this order:
    - a component that names every column is `jd-trivial`;
    - a join dependency not implied by the table's candidate keys is `not-5nf`. A table is in 5NF (projection-join normal form) when every join dependency that holds is implied by its candidate keys (Fagin 1979, "Normal forms and relational database operators", SIGMOD).
    - The test is **the chase** (Maier, Mendelzon and Sagiv 1979, "Testing implications of data dependencies", ACM TODS 4(4)). Build a tableau with one row per component. A row holds the shared symbol aᵢ in each column of its component, and a symbol of its own in every other column. Then apply each candidate key K as the dependency K → U: when two rows agree on every column of K, make them equal in every column, keeping aᵢ over a row's own symbol. Repeat until nothing changes. The join dependency is implied exactly when some row is then aᵢ in every column.
-6. **Indexes.** The compiler derives an index for each need that no explicit or earlier index covers. An index **covers** a need when its leading columns are the need's columns: in the same order for a key, and in any order for a foreign key or a query path, as in the C# `NormalizationRules`. In this order:
+6. **Indexes.** The compiler derives an index for each need that no explicit or earlier index covers. An index **covers** a need when its leading columns are the need's columns, in any order, as in the C# `NormalizationRules`. A key is the exception: it needs a unique index on exactly its columns, in order, because a unique index on more columns would not enforce it. In this order:
    - the primary key: unique, kind `pk`;
    - each `unique`: unique, kind `uq`;
    - each foreign key: kind `fk`;
@@ -283,14 +285,15 @@ Compiler errors have the parser's form (code, file, line, column, message), plus
 
 The compiler emits one CrossQL script per file. Its rule 5 clauses are specified on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), "Rule 5 declarations" (decision 18). Layout:
 
-- Tables come in **foreign-key order**: a table comes after every table it references, and ties keep file order. When foreign keys form a cycle, the table that comes first in the file is created first. Each of its foreign keys into the cycle is then added after the cycle's last table, with `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY`.
-- Names are schema-qualified (`pim.item`). Index and constraint names are not.
+- Tables come in **foreign-key order**: a table comes after every table it references (a reference to itself doesn't count), and ties keep file order. When the remaining tables form a cycle, the first of them in file order is created next, and each of its foreign keys to a table not yet created is added at the end of the script, with `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY`.
+- Names are schema-qualified (`pim.item`). Index and constraint names are not. A name that is a CrossQL reserved word is written as a delimited identifier (`"value"`).
 - Each table is one `CREATE TABLE` statement, followed by a `CREATE INDEX` for each non-unique index (explicit, `fk` and `path`). Statements end with `;` and a line feed, and a blank line separates tables.
 - Inside `CREATE TABLE`, in this order:
   - each column, in file order: name, type, `NOT NULL` or `NULL`, `COLLATE "…"`, `DEFAULT …`, then `NULLABLE REASON '…'` (nullable) or `ATOMIC REASON '…'` (`json`, `document`, or a delimited-list name). A column that is both nullable and atomic gets both clauses, with the same text;
   - `CONSTRAINT <pk index name> PRIMARY KEY (…)`;
   - `CONSTRAINT <uq index name> UNIQUE (…)` and `BUSINESS KEY (…)` for each `unique`;
   - each foreign key, as `CONSTRAINT fk_<table>_<columns> FOREIGN KEY (…) REFERENCES <schema>.<table> (…)`, named by the same truncation rule;
+  - each `check`, as `CONSTRAINT name CHECK (expr)`;
   - each written `fd`, `mvd` and `jd`, as `FUNCTIONAL DEPENDENCY (…) -> (…)`, `MULTIVALUED DEPENDENCY (…) ->> (…)` and `JOIN DEPENDENCY (…), (…)`. The primary key's implied dependency is not written: the catalog knows it from the key;
   - each `path`, as `PATH name (…)`.
 - Strings are single-quoted, with `'` doubled. `true` and `false` become `TRUE` and `FALSE`.
@@ -330,7 +333,7 @@ The path `by_brand` needs no index of its own: `ix_item_fk_brand_id`'s leading c
 
 ### Compiler golden files
 
-`orm/crates/orm-compile/golden/orm-compile/v1/` holds valid files with their expected model dump (`.model`) and DDL (`.ddl`), and invalid files with their expected error (`.error`: code, rule, line, column). They are test fixtures, not a registered format: the model has no on-disk form, and the DDL's clauses are CrossQL 1's, which its own corpus freezes.
+`orm/crates/orm-compile/golden/orm-compile/v1/` holds valid files with their expected model dump (`.model`) and DDL (`.ddl`), and invalid files with their expected error (`.error`: code, rule, line, column). They are registered as the format `orm-compile 1` in `orm/formats.txt` (decision 32), with a `DIGESTS` file, so rule 14's gate freezes them: once merged, a change to what a schema file compiles to needs a new version. The DDL is what ORM 7's migrations emit and DB 57 stores, so it is treated as a format, like the schema language. Its fuzz target comes with ORM 3m (JAM-1029).
 
 ## Canonical form
 

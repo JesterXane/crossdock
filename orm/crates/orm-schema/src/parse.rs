@@ -23,6 +23,7 @@ pub const RESERVED: &[&str] = &[
     "fd",
     "mvd",
     "jd",
+    "check",
     "path",
     "reason",
     "collate",
@@ -415,7 +416,7 @@ impl Parser {
                 Tok::Word(w)
                     if matches!(
                         w.as_str(),
-                        "key" | "unique" | "index" | "fd" | "mvd" | "jd" | "path"
+                        "key" | "unique" | "index" | "fd" | "mvd" | "jd" | "check" | "path"
                     ) =>
                 {
                     if let Some(p) = doc_pos {
@@ -467,6 +468,15 @@ impl Parser {
                                 from,
                                 to,
                                 loc: Loc(pos),
+                            }
+                        }
+                        "check" => {
+                            let name = self.ident("a check name")?;
+                            let expr = self.query_text()?;
+                            Member::Check {
+                                comments,
+                                name,
+                                expr,
                             }
                         }
                         "jd" => {
