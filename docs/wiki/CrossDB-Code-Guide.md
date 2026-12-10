@@ -1,6 +1,5 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 _Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
