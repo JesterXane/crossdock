@@ -281,7 +281,7 @@ cargo run -p arch-fitness -- pages --root .. --check
 
 ## ORM
 
-The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds only the gate-proof crate `orm-gates` and its demo. From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
+The ORM's Rust core is a separate Cargo workspace in `orm/` (ORM 1, JAM-958; see [Architecture](Architecture#languages)). So far it holds the gate-proof crate `orm-gates` and its demo (ORM 1), and `orm-schema`, the parser and canonical printer of the schema language ([ORM Schema Format](ORM-Schema-Format)), with its demo (ORM 2). From `orm/`, the checks CI runs (`.github/workflows/orm.yml`):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
@@ -293,6 +293,9 @@ cargo test --workspace --locked
 ```
 
 - **The demo:** `cargo run -q --release -p orm-gates-demo -- [all|green|registry|unsafe|justified]` runs the gates on the real `orm/` workspace, then on throwaway workspaces in the temp folder built from `orm/`'s own root `Cargo.toml`: one with a crates.io dependency, one with an `unsafe` block and no `// SAFETY:` comment, and one with the same block justified. It exits 0 when every step behaves as shown; `orm/` is never changed.
+- **The schema language:** `cargo test -p orm-schema` reads every golden file in `crates/orm-schema/golden/orm-schema/v1/` and compares it with its expected tree and canonical print, or its expected error; checks that every valid file round-trips through the printer; and tests the size, length, depth and number limits. After adding a golden input, `ORM_GOLDEN_WRITE=1 cargo test -p orm-schema` writes its missing expected files (it never overwrites one); review them, then `cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root . --write-digests` adds their `DIGESTS` lines.
+- **The schema demo:** `cargo run -q --release -p orm-schema-demo -- [all|parse|errors|round-trip]` reads the wiki's example file and lists what it declares, refuses five broken files at their line and column, and prints a carelessly written file in the canonical layout and checks `parse(print(x)) == x`. It exits 0 when every step behaves as shown.
+- **Checking a schema file:** `cargo run -q --release -p orm-schema-demo -- check <file.cxs>` prints a summary and exits 0, or prints the error as `file:line:column: code: message` with the line and a caret under the column, and exits 1 (2 if the file can't be opened).
 
 ## Continuous integration
 
@@ -809,6 +812,15 @@ The JAM-958 (ORM 1) media were made the same way, from PowerShell on Windows, af
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/demo --title "Crossdock ORM 1: the orm/ workspace's gates" --cols 200 --rows 30 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- all"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/<step> --title "Crossdock ORM 1: the orm/ gates (<step>)" --cols 200 --rows 9 --cwd orm --command "cargo run -q --release -p orm-gates-demo --locked -- <step>"
 dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-958/ci --title "Crossdock ORM 1: CI on PR #37 (ORM on x86_64 Linux, aarch64 Linux and Windows)" --cols 110 --rows 28 --command "gh run view 48435544057"
+```
+
+The JAM-959 (ORM 2) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `cargo build --release -p orm-schema-demo --locked` in `orm/`, with `cargo` on the `PATH`. `demo` is the whole demo, `errors` and `round-trip` are one step each, and `check` runs `check` on a valid and an invalid golden file (it ends with exit code 1, from the invalid one):
+
+```
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/demo --title "Crossdock ORM 2: the schema language (parse, located errors, round trip)" --cols 120 --rows 116 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- all"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/errors --title "Crossdock ORM 2: broken schema files refused at their line and column" --cols 120 --rows 32 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- errors"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/round-trip --title "Crossdock ORM 2: parse(print(x)) == x" --cols 120 --rows 44 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- round-trip"
+dotnet run --project tools/Crossdock.TermRecord --no-build -- record --out docs/proof/media/JAM-959/check --title "Crossdock ORM 2: check <file>, interactive" --cols 120 --rows 26 --cwd orm --command "cargo run -q --release -p orm-schema-demo --locked -- check crates/orm-schema/golden/orm-schema/v1/every-policy.cxs" --command "cargo run -q --release -p orm-schema-demo --locked -- check crates/orm-schema/golden/orm-schema/v1/bad-missing-reason-nullable.cxs"
 ```
 
 The JAM-731 (DB 4) media were made the same way, from PowerShell on Windows, after `dotnet build tools/Crossdock.TermRecord` and `dotnet build tests/Crossdock.Messaging.Tests`, with `cargo` on the `PATH`. The Linux recording runs the demo built in WSL2 (Ubuntu 24.04) by `cargo build --release -p crossdb-prims-demo`, copied with `crossdb/vectors/hashes-v1.txt` to the home folder. The rivals picture renders `rivals-run1.md`, written by `run.sh --summary`. The CI recording reads CI run 48072589402 with `gh`, through a PowerShell filter saved as `crossdb/target/ci-prims.ps1` (not committed), whose content is in the JAM-731 proof of done.

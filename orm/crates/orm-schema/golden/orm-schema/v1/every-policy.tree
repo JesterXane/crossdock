@@ -1,0 +1,71 @@
+format 1
+schema ops @2:8
+  table reading @3:7
+    column sensor_id @4:3 type uuid @4:13
+    column at @5:3 type timestamp with time zone @5:6
+    column value @6:3 type float64 @6:9
+    column tenant @7:3 type text @7:10
+    key @8:3 (sensor_id @8:8, at @8:19)
+  table reading_hourly @10:7
+    column sensor_id @11:3 type uuid @11:13
+    column hour @12:3 type timestamp with time zone @12:8
+    column mean @13:3 type float64 @13:8
+    key @14:3 (sensor_id @14:8, hour @14:19)
+    foreign-key @15:3 (sensor_id @15:4) -> reading @15:18 (sensor_id @15:27)
+  table person @17:7
+    column id @18:3 type uuid @18:6
+      key
+    column email @19:3 type text @19:9
+      unique
+    column manager_id @20:3 type uuid @20:14 nullable
+      references person @20:23 . id @20:30
+      reason "the top of the tree has no manager"
+  table reports_to @22:7
+    column from @23:3 type uuid @23:8
+    column to @24:3 type uuid @24:6
+    key @25:3 (from @25:8, to @25:14)
+    unique @26:3 (to @26:11, from @26:15)
+  doc "Monthly partitions by time."
+  policy partition reading_by_month @29:11
+    on reading @29:31
+    by range at @29:49 every 1 months
+  policy partition reading_by_sensor @30:11
+    on reading @30:32
+    by hash (sensor_id @30:49, at @30:60) into 16
+  policy partition reading_by_tenant @31:11
+    on reading @31:32
+    by list tenant @31:49
+  policy retain reading_retention @32:8
+    on reading @32:29
+    by at @32:40
+    for 7 years
+  policy downsample reading_hours @33:12
+    on reading @33:29
+    by at @33:40
+    every 1 hours
+    into reading_hourly @33:62
+    text @33:79 "FROM reading |> AGGREGATE AVG(value) AS mean GROUP BY sensor_id, hour"
+  policy row_security tenant_rows @34:14
+    on reading @34:29
+    for read, update
+    using @34:60 "tenant = @current_tenant"
+  policy mask hide_email @35:6
+    on person @35:20 . email @35:27
+    with keep_domain @35:38
+  policy mask hide_email_partly @36:6
+    on person @36:27 . email @36:34
+    with keep_prefix @36:45
+      arg 3
+      arg "*"
+      arg true
+      arg -1.5
+  policy duality person_doc @37:9
+    text @37:22 "FROM person |> SELECT id, email"
+  policy graph org @38:7
+    node person @39:8 label employee @39:21
+    comment " who reports to whom"
+    edge reports_to @41:8 from person @41:24 to person @41:34 label manages @41:47
+  policy projection reading_count @43:12
+    text @43:28 "FROM reading |> AGGREGATE COUNT(*) AS n GROUP BY sensor_id"
+  policy publication reading_changes @44:13
+    tables (reading @44:37, reading_hourly @44:46)

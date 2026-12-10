@@ -1,0 +1,7 @@
+format 1
+schema s
+table t {
+  id uuid key
+  n int64
+  key (n)
+}
