@@ -1319,7 +1319,7 @@ pub fn golden_input(codec: Codec, ty: ValueType) -> Column {
 }
 
 /// The golden input of `compressed-block/1`'s golden block for type `ty`: a whole block of [`GOLDEN_BLOCK_VALUES`]
-/// values whose quarters have different shapes (runs, a few distinct values, a narrow range, wide values), written
+/// values whose quarters have different shapes (runs, a few distinct values, a narrow range, a wider range), written
 /// by the chooser.
 pub fn golden_block_input(ty: ValueType) -> Column {
     use crossdb_prims::rng::SplitMix64;
@@ -1331,7 +1331,7 @@ pub fn golden_block_input(ty: ValueType) -> Column {
             0 => (i as u64 / 100) % 7,
             1 => rng.next_u64() % 12,
             2 => 5000 + rng.next_u64() % 3000,
-            _ => rng.next_u64(),
+            _ => rng.next_u64() % 1_000_000,
         };
         out.push(m);
     }
@@ -1341,4 +1341,62 @@ pub fn golden_block_input(ty: ValueType) -> Column {
 /// The types a codec's golden directory has a block for.
 pub fn golden_types(codec: Codec) -> Vec<ValueType> {
     ValueType::ALL.iter().copied().filter(|&t| codec.allows(t)).collect()
+}
+
+/// The format IDs of `crossdb-compress`, in `formats.txt` order.
+pub const FORMATS: [&str; 12] = [
+    "compressed-block",
+    "constant",
+    "dict",
+    "rle",
+    "fl-rle",
+    "frequency",
+    "for",
+    "delta",
+    "fsst",
+    "alp",
+    "alp-rd",
+    "plain",
+];
+
+/// One golden block: the file name in the format's `v1/` directory, its input and its bytes.
+pub struct GoldenBlock {
+    pub file: String,
+    pub input: Column,
+    pub bytes: Vec<u8>,
+}
+
+/// The golden blocks of format `id` (one of [`FORMATS`]), or `None` for another ID.
+pub fn golden_blocks(id: &str) -> Option<Vec<GoldenBlock>> {
+    if id == "compressed-block" {
+        return Some(
+            ValueType::ALL
+                .iter()
+                .map(|&ty| {
+                    let input = golden_block_input(ty);
+                    let bytes = encode(&input).expect("a whole block encodes");
+                    GoldenBlock {
+                        file: format!("{}.bin", ty.name()),
+                        input,
+                        bytes,
+                    }
+                })
+                .collect(),
+        );
+    }
+    let codec = Codec::ALL.into_iter().find(|c| c.format() == id)?;
+    Some(
+        golden_types(codec)
+            .into_iter()
+            .map(|ty| {
+                let input = golden_input(codec, ty);
+                let bytes = encode_forced(&input, codec).expect("the golden input fits its codec");
+                GoldenBlock {
+                    file: format!("{}.bin", ty.name()),
+                    input,
+                    bytes,
+                }
+            })
+            .collect(),
+    )
 }

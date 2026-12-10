@@ -1,0 +1,8 @@
+u8.bin len=1888 xxh64=f74fb841b32c3db8
+u16.bin len=2528 xxh64=4373731afa52f78d
+u32.bin len=2528 xxh64=da2a5ae609764d97
+u64.bin len=1856 xxh64=99509bb0b6114ec9
+i8.bin len=1888 xxh64=883fdf0bf3690aa2
+i16.bin len=2528 xxh64=27d6705f3d23df4a
+i32.bin len=2528 xxh64=424f2a6a5dd47eff
+i64.bin len=1856 xxh64=8ca6458bc0626d47

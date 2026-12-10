@@ -27,3 +27,15 @@ runtime-trace 1 crossdb-rt CrossDB-Runtime-Trace-Format crates/crossdb-rt/golden
 probe-journal 1 crossdb-probe CrossDB-Probe-Journal-Format testing/crossdb-probe/golden/probe-journal/v1 testing/crossdb-probe/src/lib.rs probe-journal
 bench-result 1 crossdb-bench-format CrossDB-Bench-Result-Format#run-file-bench-result1 testing/crossdb-bench-format/golden/bench-result/v1 testing/crossdb-bench-format/src/lib.rs bench-result
 bench-accepts 1 crossdb-bench-format CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1 testing/crossdb-bench-format/golden/bench-accepts/v1 testing/crossdb-bench-format/src/lib.rs bench-accepts
+compressed-block 1 crossdb-compress CrossDB-Storage-Format#compressed-block1 crates/crossdb-compress/golden/compressed-block/v1 crates/crossdb-compress/src/block.rs,crates/crossdb-compress/src/choose.rs compress-block
+constant 1 crossdb-compress CrossDB-Storage-Format#constant1 crates/crossdb-compress/golden/constant/v1 crates/crossdb-compress/src/constant.rs compress-block
+dict 1 crossdb-compress CrossDB-Storage-Format#dict1 crates/crossdb-compress/golden/dict/v1 crates/crossdb-compress/src/dict.rs compress-block
+rle 1 crossdb-compress CrossDB-Storage-Format#rle1 crates/crossdb-compress/golden/rle/v1 crates/crossdb-compress/src/rle.rs compress-block
+fl-rle 1 crossdb-compress CrossDB-Storage-Format#fl-rle1 crates/crossdb-compress/golden/fl-rle/v1 crates/crossdb-compress/src/rle.rs,crates/crossdb-compress/src/delta.rs compress-block
+frequency 1 crossdb-compress CrossDB-Storage-Format#frequency1 crates/crossdb-compress/golden/frequency/v1 crates/crossdb-compress/src/frequency.rs compress-block
+for 1 crossdb-compress CrossDB-Storage-Format#for1 crates/crossdb-compress/golden/for/v1 crates/crossdb-compress/src/for_.rs compress-block
+delta 1 crossdb-compress CrossDB-Storage-Format#delta1 crates/crossdb-compress/golden/delta/v1 crates/crossdb-compress/src/delta.rs compress-block
+fsst 1 crossdb-compress CrossDB-Storage-Format#fsst1 crates/crossdb-compress/golden/fsst/v1 crates/crossdb-compress/src/fsst.rs compress-block
+alp 1 crossdb-compress CrossDB-Storage-Format#alp1 crates/crossdb-compress/golden/alp/v1 crates/crossdb-compress/src/alp.rs compress-block
+alp-rd 1 crossdb-compress CrossDB-Storage-Format#alp-rd1 crates/crossdb-compress/golden/alp-rd/v1 crates/crossdb-compress/src/alp.rs compress-block
+plain 1 crossdb-compress CrossDB-Storage-Format#plain1 crates/crossdb-compress/golden/plain/v1 crates/crossdb-compress/src/block.rs compress-block

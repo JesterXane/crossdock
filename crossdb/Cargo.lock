@@ -113,6 +113,7 @@ name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-compress",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",

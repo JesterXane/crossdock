@@ -451,3 +451,5 @@ benchmarks/crossdb-rivals/build/
 benchmarks/crossdb-unicode-rivals/vendor/
 benchmarks/crossdb-unicode-rivals/target/
 benchmarks/crossdb-unicode-rivals/build/
+# JAM-806: compression datasets, fetched by benchmarks/data/fetch.sh, never committed
+benchmarks/data/vendor/

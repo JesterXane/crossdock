@@ -663,6 +663,27 @@ fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
 
 /// Runs `parse` on every `.txt` file in `dir`; each must parse and write back to the same bytes. `parse` returns the
 /// rewritten text, or the error and its 1-based line.
+/// Every block of a compression format decodes to its seeded input and is reproduced by the encoder (wiki:
+/// CrossDB-Storage-Format, "Compression formats", "Golden files").
+fn check_compress(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let blocks = crossdb_compress::block::golden_blocks(g.id)
+        .ok_or_else(|| fail(dir, "", 0, g.id, "not a crossdb-compress format"))?;
+    let n = blocks.len();
+    for b in blocks {
+        let bytes = read(dir, &b.file)?;
+        let back = crossdb_compress::block::decode(&bytes, 0, u64::MAX)
+            .map_err(|e| fail(dir, &b.file, e.offset, e.field, e.problem.to_string()))?;
+        if !back.same_bits(&b.input) {
+            return Err(fail(dir, &b.file, 0, "values", "do not match the seeded golden input"));
+        }
+        if bytes != b.bytes {
+            let at = bytes.iter().zip(&b.bytes).position(|(x, y)| x != y).unwrap_or(bytes.len().min(b.bytes.len()));
+            return Err(fail(dir, &b.file, at as u64, "bytes", "the encoder no longer reproduces the file"));
+        }
+    }
+    Ok(n)
+}
+
 fn check_text_files(
     dir: &Path,
     parse: impl Fn(&str, &str) -> Result<String, (String, usize)>,
@@ -780,6 +801,66 @@ pub const GOLDEN: &[Golden] = &[
         id: "bench-accepts",
         version: 1,
         check: check_bench_accepts,
+    },
+    Golden {
+        id: "compressed-block",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "constant",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "dict",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "rle",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "fl-rle",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "frequency",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "for",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "delta",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "fsst",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "alp",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "alp-rd",
+        version: 1,
+        check: check_compress,
+    },
+    Golden {
+        id: "plain",
+        version: 1,
+        check: check_compress,
     },
 ];
 

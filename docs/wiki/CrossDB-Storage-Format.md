@@ -1,12 +1,13 @@
 # CrossDB Storage Format
 
-_Last updated: 2026-12-08, during JAM-737 (DB 10)._
+_Last updated: 2026-12-09, during JAM-806 (DB 79)._
 
-This page has three parts:
+This page has four parts:
 
 1. The **[format policy](#format-policy)** (DB 10, JAM-737): the rules every byte CrossDB writes, to disk or to the wire, follows. These include versioning, compatibility, byte conventions, checksums, golden files and the checks that enforce them.
 2. The **[format registry](#format-registry)**: every CrossDB format in use, with its version, owner, specification and golden files.
 3. The **primitive formats** (DB 4, JAM-731), from [Primitive format IDs](#primitive-format-ids) on. These are the checksums, hashes, variable-length integers and bit-packed integer layouts that other formats are built from. A file or message format names the primitives it uses by their format IDs.
+4. The **[compression formats](#compression-formats)** (DB 79, JAM-806): the column compression block and its codecs.
 
 Rule 14 (CLAUDE.md) applies to all of them. Every format is specified on the wiki before it is written, is versioned, and is covered by golden files that every later version must read. The wire protocol has its own page, [CrossDB Wire Protocol](CrossDB-Wire-Protocol) (planned, DB 51), and follows the same policy.
 
@@ -138,6 +139,18 @@ The registry's source is `crossdb/formats.txt`, one format version per line, and
 | `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
 | `bench-result/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#run-file-bench-result1) | `testing/crossdb-bench-format/golden/bench-result/v1/` | `bench-result` |
 | `bench-accepts/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1) | `testing/crossdb-bench-format/golden/bench-accepts/v1/` | `bench-accepts` |
+| `compressed-block/1` | crossdb-compress | [compressed-block/1](#compressed-block1) | `crates/crossdb-compress/golden/compressed-block/v1/` | `compress-block` |
+| `constant/1` | crossdb-compress | [constant/1](#constant1) | `crates/crossdb-compress/golden/constant/v1/` | `compress-block` |
+| `dict/1` | crossdb-compress | [dict/1](#dict1) | `crates/crossdb-compress/golden/dict/v1/` | `compress-block` |
+| `rle/1` | crossdb-compress | [rle/1](#rle1) | `crates/crossdb-compress/golden/rle/v1/` | `compress-block` |
+| `fl-rle/1` | crossdb-compress | [fl-rle/1](#fl-rle1) | `crates/crossdb-compress/golden/fl-rle/v1/` | `compress-block` |
+| `frequency/1` | crossdb-compress | [frequency/1](#frequency1) | `crates/crossdb-compress/golden/frequency/v1/` | `compress-block` |
+| `for/1` | crossdb-compress | [for/1](#for1) | `crates/crossdb-compress/golden/for/v1/` | `compress-block` |
+| `delta/1` | crossdb-compress | [delta/1](#delta1) | `crates/crossdb-compress/golden/delta/v1/` | `compress-block` |
+| `fsst/1` | crossdb-compress | [fsst/1](#fsst1) | `crates/crossdb-compress/golden/fsst/v1/` | `compress-block` |
+| `alp/1` | crossdb-compress | [alp/1](#alp1) | `crates/crossdb-compress/golden/alp/v1/` | `compress-block` |
+| `alp-rd/1` | crossdb-compress | [alp-rd/1](#alp-rd1) | `crates/crossdb-compress/golden/alp-rd/v1/` | `compress-block` |
+| `plain/1` | crossdb-compress | [plain/1](#plain1) | `crates/crossdb-compress/golden/plain/v1/` | `compress-block` |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
@@ -150,6 +163,8 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
 
 The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24).
+
+The twelve compression formats joined epoch 1 in DB 79 (JAM-806) under the same decision. They all name one robustness fuzz target, `compress-block` (approved by the user on 2026-12-09; JAM-985 keeps the differential targets).
 
 ## Primitive format IDs
 
@@ -473,4 +488,4 @@ The candidates are, for integers: `for/1`, `delta/1`, `dict/1`, `fl-rle/1`, `rle
 
 ### Golden files
 
-`crossdb/crates/crossdb-compress/golden/<id>/v1/` holds, for each format, one block per value type the format accepts (`<type>.bin`, for example `i32.bin` or `bytes.bin`), each written with that format forced at the root from a seeded input that the crate's `block::golden_input` defines; `compressed-block/1`'s directory holds blocks written by the chooser. The tests decode every file to its input and re-encode the input to the same bytes.
+`crossdb/crates/crossdb-compress/golden/<id>/v1/` holds, for each format, one block per value type the format accepts (`<type>.bin`, for example `i32.bin` or `bytes.bin`), each written with that format forced at the root from a seeded input that the crate's `block::golden_input` defines; `compressed-block/1`'s directory holds, for each value type, a block of 65,536 values written by the chooser from `block::golden_block_input`. The tests decode every file to its input and re-encode the input to the same bytes.
