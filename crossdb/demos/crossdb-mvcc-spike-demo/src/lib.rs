@@ -1,15 +1,18 @@
 //! The JAM-954 visual demo (`crossdb-mvcc-spike-demo`, proof decisions 15 and D1 to D3).
 //!
-//! - **Part 1** runs the spike's designs live (see `main.rs`).
+//! - **Part 1** ([`live`]) runs the spike's designs live, in turn, on the same P-cores: 100K records, 2 writers
+//!   plus the long reader, 20 s each, one line per second, then a side-by-side table.
 //! - **Part 2** reads the overnight run: its `bench-result/1` file (`--run`) and the job log (`--log`), whose
 //!   `bench: group=mvcc` lines hold what the result format cannot: peak version-store bytes and aborts. It prints,
 //!   per cell, every design's throughput with its 99% interval, the old-snapshot read p99, peak bytes and aborts,
 //!   then the rule 18 verdict at the decision cell, and writes the peak bytes as a TSV for TermRecord's
 //!   `chart values`.
 //!
-//! This module is the part 2 logic, kept apart from the printing so it can be tested on the fixture files in
+//! The rest of this module is the part 2 logic, kept apart from the printing so it can be tested on the fixture files in
 //! `tests/fixtures/` (invented numbers, labelled as such).
 #![forbid(unsafe_code)]
+
+pub mod live;
 
 use crossdb_bench::mvcc::Design;
 use crossdb_bench_format::{BenchRecord, RunFile};

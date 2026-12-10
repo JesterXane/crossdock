@@ -159,6 +159,8 @@ dependencies = [
  "crossdb-bench",
  "crossdb-bench-format",
  "crossdb-mvcc-spike",
+ "crossdb-prims",
+ "crossdb-sys",
 ]
 
 [[package]]

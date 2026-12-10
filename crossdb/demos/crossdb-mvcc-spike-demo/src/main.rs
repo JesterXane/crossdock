@@ -1,14 +1,19 @@
-//! `crossdb-mvcc-spike-demo --run <bench-result file> --log <bench log> [--tsv <path>]`: the JAM-954 visual demo.
-//! See the library documentation.
+//! `crossdb-mvcc-spike-demo [--no-live] [--seconds N] [--run <bench-result file> --log <bench log> [--tsv <path>]]`:
+//! the JAM-954 visual demo. Part 1 (live, needs `CROSSDB_PCORES` with at least 3 CPUs) runs unless `--no-live`;
+//! part 2 runs when `--run` and `--log` are given. See the library documentation.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
+
+use crossdb_bench::harness::machine::Fingerprint;
+use crossdb_bench::mvcc::{Design, count};
 
 use crossdb_bench_format::RunFile;
 use crossdb_mvcc_spike_demo::{
-    DECISION_GROUP, MARGIN, Row, Verdict, bytes, duration, groups, parse_log, peak_tsv, rate, rows,
-    rule18,
+    DECISION_GROUP, MARGIN, Row, Verdict, bytes, duration, groups, live, parse_log, peak_tsv, rate,
+    rows, rule18,
 };
 
 const BOLD: &str = "\x1b[1m";
@@ -25,9 +30,19 @@ const USAGE: &str =
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut run, mut log, mut tsv) = (None, None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match (a.as_str(), it.next()) {
+    let (mut live_part, mut seconds) = (true, live::SECONDS);
+    let mut i = 0;
+    while i < args.len() {
+        let value = args.get(i + 1);
+        match (args[i].as_str(), value) {
+            ("--no-live", _) => {
+                live_part = false;
+                i += 1;
+                continue;
+            }
+            ("--seconds", Some(v)) if v.parse::<u64>().is_ok_and(|n| n > 0) => {
+                seconds = v.parse().unwrap_or(live::SECONDS)
+            }
             ("--run", Some(p)) => run = Some(PathBuf::from(p)),
             ("--log", Some(p)) => log = Some(PathBuf::from(p)),
             ("--tsv", Some(p)) => tsv = Some(PathBuf::from(p)),
@@ -36,18 +51,115 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+        i += 2;
     }
-    let (Some(run), Some(log)) = (run, log) else {
+    if run.is_some() != log.is_some() || (!live_part && run.is_none()) {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
-    };
-    let tsv = tsv.unwrap_or_else(|| std::env::temp_dir().join("crossdb-mvcc-spike-peak.tsv"));
-    match overnight(&run, &log, &tsv) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+    }
+    println!("{BOLD}CrossDB spike JAM-954: MVCC version storage and garbage collection{RESET}\n");
+    if live_part && let Err(e) = live_runs(seconds) {
+        eprintln!("{RED}crossdb-mvcc-spike-demo: {e}{RESET}");
+        return ExitCode::FAILURE;
+    }
+    if let (Some(run), Some(log)) = (run, log) {
+        let tsv = tsv.unwrap_or_else(|| std::env::temp_dir().join("crossdb-mvcc-spike-peak.tsv"));
+        if let Err(e) = overnight(&run, &log, &tsv) {
             eprintln!("{RED}crossdb-mvcc-spike-demo: {e}{RESET}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Part 1: each design live, in turn, on the same P-cores, then the side-by-side table.
+fn live_runs(seconds: u64) -> Result<(), String> {
+    let cores = crossdb_bench::mvcc::performance_cores().map_err(|e| e.to_string())?;
+    let threads = live::WRITERS + 1;
+    if cores.len() < threads {
+        return Err(format!(
+            "part 1 needs {threads} P-cores in CROSSDB_PCORES, it lists {}",
+            cores.len()
+        ));
+    }
+    let fp = Fingerprint::collect(&std::env::temp_dir());
+    println!(
+        "{BOLD}{CYAN}1. Live: YCSB A, {} records, {} writers plus one long reader, {seconds} s per design{RESET}",
+        count(live::RECORDS),
+        live::WRITERS
+    );
+    println!(
+        "   machine: {} | {} cores, {} threads | {} GiB | {} {}",
+        fp.cpu_model, fp.physical_cores, fp.logical_cores, fp.memory_gib, fp.os_family, fp.arch
+    );
+    println!(
+        "   P-cores used: CPUs {:?} (writers, then the reader)",
+        &cores[..threads]
+    );
+    println!(
+        "   {DIM}the long reader keeps one snapshot open for the whole run; no warm-up and one run each, so this shows behaviour, not results (those are part 2){RESET}"
+    );
+    let mut summaries = Vec::new();
+    for (n, d) in live::DESIGNS.into_iter().enumerate() {
+        println!("\n   {BOLD}{}{RESET}  {DIM}{}{RESET}", d.label(), about(d));
+        println!(
+            "   {DIM}{:>5} {:>10} {:>14} {:>14}{RESET}",
+            "s", "tx/s", "version bytes", "longest chain"
+        );
+        let s = live::run(
+            &live::Live {
+                design: d,
+                records: live::RECORDS,
+                writers: live::WRITERS,
+                duration: Duration::from_secs(seconds),
+                tick: Duration::from_secs(1),
+                cores: Some(&cores[..threads]),
+                seed: 0x4A41_4D39_3534 ^ n as u64,
+            },
+            &mut |t| {
+                println!(
+                    "   {:>5.0} {:>10} {:>14} {:>14}",
+                    t.at.as_secs_f64(),
+                    rate(t.tps),
+                    bytes(t.version_bytes),
+                    t.longest_chain
+                )
+            },
+        )
+        .map_err(|e| format!("{}: {e}", d.label()))?;
+        summaries.push(s);
+    }
+    println!("\n   {BOLD}Side by side{RESET}");
+    println!(
+        "   {DIM}{:<16} {:>10} {:>14} {:>14} {:>10} {:>12}{RESET}",
+        "design", "tx/s", "peak bytes", "longest chain", "aborts", "old reads"
+    );
+    for s in &summaries {
+        println!(
+            "   {:<16} {:>10} {:>14} {:>14} {:>10} {:>12}",
+            s.design.label(),
+            rate(s.tps),
+            bytes(s.peak_bytes),
+            s.longest_chain,
+            s.aborts,
+            s.old_reads
+        );
+    }
+    println!(
+        "   {DIM}peak bytes: the largest of the once-a-second samples; tx/s: committed transactions over the whole run{RESET}\n"
+    );
+    Ok(())
+}
+
+/// One line on what a design is.
+fn about(d: Design) -> &'static str {
+    match d {
+        Design::Proven => "the proven design: HyPer undo buffers + Steam's eager pruning",
+        Design::NoEpo => "ablation: HyPer's collection alone, no eager pruning",
+        Design::CopyOnPin => "candidate 2 (conjecture): the long reader copies what it needs",
+        Design::InRow => "candidate 1: an in-row slot for the newest older version",
+        Design::Arrays => "candidate 3 (conjecture): per-row version arrays, SIMD search",
+        _ => "",
     }
 }
 
