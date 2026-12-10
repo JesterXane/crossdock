@@ -47,6 +47,10 @@ summary: <one line for the Progress Log>
 ---
 ```
 
+### Short proof for MVP PRs (CLAUDE.md rule 22)
+
+An MVP ticket's PR carries a short proof, delivered in the same three places so the post-merge automation keeps working. It has only: the front matter, **Summary**, **Done-when evidence** (the tests run and their output), **Visual demo** (including how to test any interactive parts by hand) and **Decisions**. Every other section below is left out until the MVP ships (CLAUDE.md rule 22).
+
 ### Required sections
 
 - **Summary:** what was built and why.
