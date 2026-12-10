@@ -94,6 +94,8 @@ impl Event {
             | Event::PageQuarantined { .. } => Severity::Error,
             // DB 13: a damaged page that the doublewrite file can repair.
             Event::RuntimeRegistrationSkipped { .. } | Event::PageTornDetected { .. } => Severity::Warn,
+            // DB 16: one retention hold keeps too much of the log.
+            Event::WalHoldBlocking { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -104,7 +106,10 @@ impl Event {
             | Event::FuzzProgress { .. }
             | Event::FuzzNewInput { .. }
             | Event::PageTornRepaired { .. }
-            | Event::PageReleased { .. } => Severity::Info,
+            | Event::PageReleased { .. }
+            | Event::WalSegmentRecycled { .. }
+            | Event::WalHoldSet { .. }
+            | Event::WalHoldReleased { .. } => Severity::Info,
         }
     }
 
@@ -268,6 +273,24 @@ mod tests {
                 page: "20:0".into(),
                 reason: "restored from backup".into(),
             },
+            Event::WalSegmentRecycled {
+                from: "crossdb.wal.0000000000000000".into(),
+                to: "crossdb.wal.0000000008000000".into(),
+            },
+            Event::WalHoldSet {
+                name: "cdc.orders".into(),
+                lsn: 4096,
+            },
+            Event::WalHoldReleased {
+                name: "cdc.orders".into(),
+                lsn: 8192,
+            },
+            Event::WalHoldBlocking {
+                name: "backup-1".into(),
+                lsn: 4096,
+                segments: 17,
+                limit: 16,
+            },
         ]
     }
 
@@ -298,6 +321,11 @@ mod tests {
         assert_eq!(events()[1].severity(), Severity::Error);
         assert_eq!(events()[0].severity(), Severity::Info);
         assert_eq!(events()[6].severity(), Severity::Warn);
+        let wal = events();
+        let blocking = wal.last().unwrap();
+        assert_eq!(blocking.name(), "wal.hold_blocking");
+        assert_eq!(blocking.severity(), Severity::Warn);
+        assert_eq!(wal[wal.len() - 2].severity(), Severity::Info);
         assert_eq!(
             Diagnostic::code(&StorageProblem::NoAlignment),
             Code::StorageNoAlignment
