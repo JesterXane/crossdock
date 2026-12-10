@@ -2,7 +2,7 @@
 
 Rule 18 spike for DB 28 ([JAM-755](https://linear.app/jgodowns/issue/JAM-755)): how `crossdb-mvcc` stores row versions and reclaims them. Lane 4. Proof: [`docs/proof/JAM-954.md`](../proof/JAM-954.md).
 
-> **Status:** built; **numbers pending the GitHub run.** Every section that needs a measurement says so. No result, comparison or recommendation is stated until the run file exists.
+> **Status:** built; **numbers pending the cloud job's run.** Every section that needs a measurement says so. No result, comparison or recommendation is stated until the run file exists.
 
 ## Question and decision rule
 
@@ -34,7 +34,7 @@ Our implementation is `crossdb/testing/crossdb-mvcc-spike/src/hyper.rs` (with `c
 
 ## Method
 
-- **Machine:** the GitHub runners of `crossdb-bench.yml`; the project's benchmarks run on GitHub only. *Pending: each runner's CPU, P-cores and class, from the run file.*
+- **Machine:** the full `mvcc` suite, with the decision cell, runs in the nightly Claude cloud job (a scheduled Claude Code task, `trig_011cE97S114xyFqBTYBUAzEF`, 01:00 America/New_York), which builds and runs `crossdb-bench run --suite mvcc` in its own sandbox and posts the log and run file on JAM-954; GitHub's hosted runners have 2 (x86-64) or 4 (Arm) cores, too few for the 2-, 4- and 5-writer cells (run 48483915027, 2026-12-10). `mvcc-nightly` still runs on the GitHub runners of `crossdb-bench.yml`. User decision A15. *Pending: the cloud machine's CPU, P-cores and class, from the job's first comment.*
 - **Runner:** DB 9's macro runner (`Driver`), closed loop, one pinned P-core per thread; a run whose version memory passes 32 GB stops and its cell is refused (decision A5).
 - **Correctness first:** every design passes the seeded differential tests against a sequential snapshot-isolation model, the real-thread bank-transfer stress test and the GC-safety checks (`crossdb-mvcc-spike/tests/`) before its numbers count.
 
@@ -69,15 +69,15 @@ Measured on the same runner in the same run (`crossdb-bench/src/mvcc_limits.rs`,
 
 | Limit | What it bounds | Value |
 | -- | -- | -- |
-| DRAM pointer chase (one dependent load missing every cache, over a 1 GiB random cycle) | one hop of a version-chain walk | *pending the GitHub run* |
-| Contended `fetch_add` on one 64-bit counter, 1 to 6 P-cores | the commit-timestamp counter every writer increments | *pending the GitHub run* |
-| Allocator cost per version-sized block, 1 to 6 threads (a 4,096-deep FIFO) | a design that allocates a version per update | *pending the GitHub run* |
-| DB 9's read bandwidth and cache-line ping-pong | scans of version arrays; latch and counter hand-offs | *pending the GitHub run* |
-| Single-version YCSB A | the ceiling for any MVCC design on this table and these threads | *pending the GitHub run* |
+| DRAM pointer chase (one dependent load missing every cache, over a 1 GiB random cycle) | one hop of a version-chain walk | *pending the cloud job's run* |
+| Contended `fetch_add` on one 64-bit counter, 1 to 6 P-cores | the commit-timestamp counter every writer increments | *pending the cloud job's run* |
+| Allocator cost per version-sized block, 1 to 6 threads (a 4,096-deep FIFO) | a design that allocates a version per update | *pending the cloud job's run* |
+| DB 9's read bandwidth and cache-line ping-pong | scans of version arrays; latch and counter hand-offs | *pending the cloud job's run* |
+| Single-version YCSB A | the ceiling for any MVCC design on this table and these threads | *pending the cloud job's run* |
 
 ## Results
 
-*Pending the GitHub run.* This section will hold, per cell: throughput with the 99% interval, old-snapshot p99, peak version bytes and aborts (from the run's `bench: group=mvcc` log lines, which `bench-result/1` cannot hold), each design's ratio to the proven design, and the rivals as context.
+*Pending the cloud job's run.* This section will hold, per cell: throughput with the 99% interval, old-snapshot p99, peak version bytes and aborts (from the run's `bench: group=mvcc` log lines, which `bench-result/1` cannot hold), each design's ratio to the proven design, and the rivals as context.
 
 ## Bug found by the stress test
 
@@ -99,7 +99,7 @@ The PostgreSQL and TDS clients parse what a server sends, but they are test-only
 
 ## Limitations
 
-- Shared GitHub runners; a dedicated Linux server re-run is a tech-debt ticket (decision 3).
+- Shared machines: the cloud job's sandbox and GitHub's runners are not dedicated; a dedicated Linux server re-run is a tech-debt ticket (decision 3).
 - The rivals are full engines driven over a protocol; the prototypes are bare version stores. The comparison is context only.
 - SQL Server runs on the Windows leg only (SQL Server 2025 on Linux supports Ubuntu 22.04/24.04 and RHEL 9/10 on x86-64; `ubuntu-latest` is 26.04, and there is no Arm build).
 - The TDS client has no TLS (JAM-1014).
@@ -107,4 +107,4 @@ The PostgreSQL and TDS clients parse what a server sends, but they are test-only
 
 ## Recommendation and decision
 
-*Pending the GitHub run.* The rule 18 verdict for each candidate, then the user's decision, recorded here and in the proof's Decisions section.
+*Pending the cloud job's run.* The rule 18 verdict for each candidate, then the user's decision, recorded here and in the proof's Decisions section.
