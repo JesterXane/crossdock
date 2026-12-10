@@ -109,6 +109,30 @@ pub enum FlushAction {
     Poison,
 }
 
+/// How a fuzz target failed (DB 6, JAM-733).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuzzCrashKind {
+    /// The target panicked; the fuzz process caught it.
+    Panic,
+    /// The process died: an abort, a stack overflow or a fatal signal.
+    Abort,
+    /// One execution ran past the time limit.
+    Timeout,
+    /// One execution went past the memory limit, or an allocation failed.
+    OutOfMemory,
+}
+
+impl FuzzCrashKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            FuzzCrashKind::Panic => "panic",
+            FuzzCrashKind::Abort => "abort",
+            FuzzCrashKind::Timeout => "timeout",
+            FuzzCrashKind::OutOfMemory => "oom",
+        }
+    }
+}
+
 /// The holder of a data directory's lock, as its holder record names it (DB 17a).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockHolder {
@@ -203,6 +227,51 @@ pub enum Event {
         resource: &'static str,
         error: String,
     },
+    /// Progress of one fuzz process (DB 6), emitted periodically.
+    FuzzProgress {
+        target: &'static str,
+        /// Executions so far in this process.
+        execs: u64,
+        /// Executions per second over the last interval.
+        execs_per_sec: u64,
+        /// Coverage counters reached at least once.
+        edges_hit: u64,
+        /// Coverage counters in the instrumented code.
+        edges_total: u64,
+        corpus_size: u64,
+    },
+    /// An input reached new coverage and joined the corpus.
+    FuzzNewInput {
+        target: &'static str,
+        /// New coverage features (counter and hit-count bucket) the input reached.
+        edges_new: u64,
+        size: u64,
+    },
+    /// A fuzz target failed. The input is saved under its hash.
+    FuzzCrash {
+        target: &'static str,
+        kind: FuzzCrashKind,
+        /// XXH3-64 of the crashing input, which names its regression file.
+        input_hash: u64,
+        /// The size of the input after shrinking.
+        minimized_size: u64,
+    },
+    /// A logic oracle found results that disagree.
+    LogicMismatch {
+        /// `tlp`, `norec`, `pqs` or `diff`.
+        oracle: &'static str,
+        /// The engine whose result was wrong, for example `crossdb`, `sqlite` or `postgres`.
+        engine: String,
+        /// XXH3-64 of the query text.
+        query_hash: u64,
+    },
+    /// A property test failed; its choice sequence was shrunk.
+    PropFailed {
+        property: String,
+        seed: u64,
+        /// Bytes in the shrunk choice sequence.
+        shrunk_size: u64,
+    },
 }
 
 impl Event {
@@ -220,6 +289,11 @@ impl Event {
             Event::RuntimeReactor { .. } => "runtime.reactor",
             Event::RuntimeRegistrationSkipped { .. } => "runtime.registration_skipped",
             Event::PrimsDispatch { .. } => "prims.dispatch",
+            Event::FuzzProgress { .. } => "fuzz.progress",
+            Event::FuzzNewInput { .. } => "fuzz.new_input",
+            Event::FuzzCrash { .. } => "fuzz.crash",
+            Event::LogicMismatch { .. } => "logic.mismatch",
+            Event::PropFailed { .. } => "prop.failed",
         }
     }
 
@@ -383,6 +457,59 @@ impl Event {
                 f.push(("core", core.to_string()));
                 f.push(("resource", resource.to_string()));
                 f.push(("error", error.clone()));
+            }
+            Event::FuzzProgress {
+                target,
+                execs,
+                execs_per_sec,
+                edges_hit,
+                edges_total,
+                corpus_size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("execs", execs.to_string()));
+                f.push(("execs_per_sec", execs_per_sec.to_string()));
+                f.push(("edges_hit", edges_hit.to_string()));
+                f.push(("edges_total", edges_total.to_string()));
+                f.push(("corpus_size", corpus_size.to_string()));
+            }
+            Event::FuzzNewInput {
+                target,
+                edges_new,
+                size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("edges_new", edges_new.to_string()));
+                f.push(("size", size.to_string()));
+            }
+            Event::FuzzCrash {
+                target,
+                kind,
+                input_hash,
+                minimized_size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("kind", kind.label().to_string()));
+                f.push(("input_hash", format!("{input_hash:016x}")));
+                f.push(("minimized_size", minimized_size.to_string()));
+            }
+            Event::LogicMismatch {
+                oracle,
+                engine,
+                query_hash,
+            } => {
+                f.push(("oracle", oracle.to_string()));
+                f.push(("engine", engine.clone()));
+                f.push(("query_hash", format!("{query_hash:016x}")));
+            }
+            Event::PropFailed {
+                property,
+                seed,
+                shrunk_size,
+            } => {
+                f.push(("property", property.clone()));
+                f.push(("seed", seed.to_string()));
+                f.push(("shrunk_size", shrunk_size.to_string()));
             }
         }
         f
@@ -630,6 +757,68 @@ mod tests {
         assert_eq!(
             skipped.kv_line(),
             "event=runtime.registration_skipped core=2 resource=buffers error=ENOMEM"
+        );
+    }
+    #[test]
+    fn fuzz_events_have_stable_lines() {
+        let progress = Event::FuzzProgress {
+            target: "varint",
+            execs: 1_000_000,
+            execs_per_sec: 250_000,
+            edges_hit: 412,
+            edges_total: 9000,
+            corpus_size: 37,
+        };
+        assert_eq!(
+            progress.kv_line(),
+            "event=fuzz.progress target=varint execs=1000000 execs_per_sec=250000 edges_hit=412 edges_total=9000 \
+             corpus_size=37"
+        );
+        let new = Event::FuzzNewInput {
+            target: "varint",
+            edges_new: 3,
+            size: 11,
+        };
+        assert_eq!(
+            new.kv_line(),
+            "event=fuzz.new_input target=varint edges_new=3 size=11"
+        );
+        for (kind, label) in [
+            (FuzzCrashKind::Panic, "panic"),
+            (FuzzCrashKind::Abort, "abort"),
+            (FuzzCrashKind::Timeout, "timeout"),
+            (FuzzCrashKind::OutOfMemory, "oom"),
+        ] {
+            let crash = Event::FuzzCrash {
+                target: "planted",
+                kind,
+                input_hash: 0xAB,
+                minimized_size: 9,
+            };
+            assert_eq!(
+                crash.kv_line(),
+                format!(
+                    "event=fuzz.crash target=planted kind={label} input_hash=00000000000000ab minimized_size=9"
+                )
+            );
+        }
+        let mismatch = Event::LogicMismatch {
+            oracle: "tlp",
+            engine: "crossdb".to_string(),
+            query_hash: u64::MAX,
+        };
+        assert_eq!(
+            mismatch.kv_line(),
+            "event=logic.mismatch oracle=tlp engine=crossdb query_hash=ffffffffffffffff"
+        );
+        let prop = Event::PropFailed {
+            property: "varint round trip".to_string(),
+            seed: 42,
+            shrunk_size: 2,
+        };
+        assert_eq!(
+            prop.kv_line(),
+            "event=prop.failed property=\"varint round trip\" seed=42 shrunk_size=2"
         );
     }
 }

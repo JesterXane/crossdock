@@ -1,0 +1,9 @@
+# ORM format registry (rule 14; ORM 1, JAM-958). Same layout as crossdb/formats.txt, specified on the wiki page
+# CrossDB-Storage-Format, section "Format registry"; checked by `crossdb-policy formats --root orm`.
+#
+# One format version per line, seven fields separated by single spaces:
+#   <id> <version> <crate> <wiki-page>[#<anchor>] <golden-dir> <source>[,<source>...] <fuzz-target>
+# Paths are relative to orm/.
+#
+# Empty until ORM 2 (JAM-959) registers the schema language. The gate runs in CI from ORM 1 on, so every format added
+# here is checked from its first commit.

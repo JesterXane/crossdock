@@ -38,6 +38,7 @@ pub const STATX_DIOALIGN: c_uint = 0x2000;
 
 pub const PROT_READ: c_int = 0x1;
 pub const PROT_WRITE: c_int = 0x2;
+pub const MAP_SHARED: c_int = 0x01;
 pub const MAP_PRIVATE: c_int = 0x02;
 pub const MAP_ANONYMOUS: c_int = 0x20;
 pub const MADV_NORMAL: c_int = 0;
@@ -330,10 +331,32 @@ pub fn map_anonymous(len: usize) -> io::Result<*mut u8> {
     Ok(ptr.cast())
 }
 
+/// A shared, read-write mapping of the first `len` bytes of the open file `fd` (DB 6, JAM-733). Stores through it
+/// reach the file's page cache, so other processes mapping the same file see them, and they survive the death of the
+/// process that made them.
+pub fn map_shared_file(fd: c_int, len: usize) -> io::Result<*mut u8> {
+    // SAFETY: a null address lets the kernel choose; `fd` is an open, read-write descriptor the caller keeps open for
+    // the call, and offset 0 is page-aligned. A failed call returns `MAP_FAILED` and touches no memory.
+    let ptr = unsafe {
+        mmap64(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    if ptr as isize == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ptr.cast())
+}
+
 /// # Safety
 ///
-/// `ptr` and `len` must be exactly a mapping returned by [`map_anonymous`] that has not been unmapped, and no
-/// reference into it may be used afterwards.
+/// `ptr` and `len` must be exactly a mapping returned by [`map_anonymous`] or [`map_shared_file`] that has not been
+/// unmapped, and no reference into it may be used afterwards.
 pub unsafe fn unmap(ptr: *mut u8, len: usize) -> io::Result<()> {
     // SAFETY: the caller guarantees `ptr`/`len` describe a live mapping that nothing references any more.
     check(unsafe { munmap(ptr.cast(), len) })

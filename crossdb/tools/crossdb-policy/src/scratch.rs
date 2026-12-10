@@ -37,6 +37,11 @@ impl Scratch {
         Ok(scratch)
     }
 
+    /// Copies the folder `source` to `rel` in this scratch folder, without `target/` and `.git`.
+    pub fn copy_into(&self, source: &Path, rel: &str) -> io::Result<()> {
+        copy_dir(source, &self.path(rel))
+    }
+
     pub fn path(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
     }

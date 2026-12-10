@@ -93,7 +93,7 @@ Bytes read from disk or the wire may be corrupt or hostile, so every decoder:
 
 - rejects bad input with an error that names the byte offset and the field, and never panics;
 - uses memory bounded by the input it was given;
-- has a robustness fuzz target (no crash or hang, bounded memory, every input either rejected or round-tripped) plus its golden files. The fuzz targets arrive with DB 6's fuzzer (JAM-733) and each format's own ticket. Until then, unit tests cover the framing code's rejections.
+- has a robustness fuzz target (no crash or hang, bounded memory, every input either rejected or round-tripped) plus its golden files. Every registered format has its target in DB 6's fuzzer (JAM-733), run nightly; each later format adds its own in its ticket ([Testing](CrossDB-Architecture#testing-fuzzing-property-tests-and-logic-oracles-db-6)).
 
 ### Observability
 
@@ -120,7 +120,9 @@ The pull request template (`.github/pull_request_template.md`) carries the same 
 
 ## Format registry
 
-The registry's source is `crossdb/formats.txt`, one format version per line, and `crossdb-policy` checks it. Each line has seven fields: the format ID, the version, the owning crate, the wiki page (with an optional anchor), the golden directory, the source files that define its bytes, and the format's **fuzz target** in crossdb-fuzz's registry. The fuzz target is required for every format, with no opt-out (rule 13; approved by the user on 2026-12-08 in DB 6). DB 6 (JAM-733) adds the check that each named target exists. This table shows the same lines.
+The registry's source is `crossdb/formats.txt`, one format version per line, and `crossdb-policy` checks it. Each line has seven fields: the format ID, the version, the owning crate, the wiki page (with an optional anchor), the golden directory, the source files that define its bytes, and the format's **fuzz target** in crossdb-fuzz's registry. The fuzz target is required for every format, with no opt-out (rule 13; approved by the user on 2026-12-08 in DB 6). DB 6 (JAM-733) added the check that each named target exists: `crossdb-policy formats` looks for the target's module file (`probe-journal` is `probe_journal.rs`) and its `TARGET` in `ALL` in the folder `[workspace.metadata.policy] fuzz-targets` names (default `testing/crossdb-fuzz/src/targets`).
+
+The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear machinery ticket that will add the target (decision AL in DB 6, approved by the user on 2026-12-09). The per-PR `crossdb-policy formats` accepts a pending target and prints each pending format with its ticket (`PENDING <id>/<version> fuzz target: JAM-N`; with `--github`, also a warning annotation on the run). It still fails on a named target whose file or `ALL` entry is missing. `crossdb-policy formats --release` fails while any format is pending: it runs every night in `crossdb-fuzz-nightly.yml` and before the MVP is declared done. Anything after `pending:` other than `JAM-` and digits is a syntax error. This table shows the same lines.
 
 | Format | Crate | Specification | Golden or reference files (under `crossdb/`) | Fuzz target |
 | -- | -- | -- | -- | -- |
@@ -138,8 +140,8 @@ The registry's source is `crossdb/formats.txt`, one format version per line, and
 | `probe-journal/1` | crossdb-probe | [CrossDB Probe Journal Format](CrossDB-Probe-Journal-Format) | `testing/crossdb-probe/golden/probe-journal/v1/` | `probe-journal` |
 | `bench-result/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#run-file-bench-result1) | `testing/crossdb-bench-format/golden/bench-result/v1/` | `bench-result` |
 | `bench-accepts/1` | crossdb-bench-format | [CrossDB Bench Result Format](CrossDB-Bench-Result-Format#accepts-ledger-bench-accepts1) | `testing/crossdb-bench-format/golden/bench-accepts/v1/` | `bench-accepts` |
-| `lock-holder/1` | crossdb-io | [CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format) | `crates/crossdb-io/golden/lock-holder/v1/` | `lock-holder` (machinery: JAM-1012) |
-| `crossql-corpus/1` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/` | `crossql-corpus` |
+| `lock-holder/1` | crossdb-io | [CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format) | `crates/crossdb-io/golden/lock-holder/v1/` | `pending:JAM-1012` (decision AM: the target lands in JAM-1012) |
+| `crossql-corpus/1` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v1/` | `pending:JAM-1003` (decision AL: the target lands in JAM-1003) |
 | `quarantine-log/1` | crossdb-diag-store | [CrossDB Quarantine Log Format](CrossDB-Quarantine-Log-Format) | `crates/crossdb-diag-store/golden/quarantine-log/v1/` | `pending:JAM-1008` |
 | `otlp-file/1` | crossdb-diag-store | [CrossDB OTLP File Format](CrossDB-OTLP-File-Format) | `crates/crossdb-diag-store/golden/otlp-file/v1/` | `pending:JAM-1008` |
 

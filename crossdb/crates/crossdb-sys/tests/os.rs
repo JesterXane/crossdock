@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crossdb_sys::fault::{self, Op, Rule};
 use crossdb_sys::fs::FsKind;
 use crossdb_sys::{
-    AlignedBuf, Create, DirectFile, FileIo, Mapping, OpenOptions, WindowsIo, random_bytes, sync_dir,
+    AlignedBuf, Create, DirectFile, FileIo, Mapping, OpenOptions, SharedFileMapping, WindowsIo,
+    random_bytes, sync_dir,
 };
 
 /// A fresh directory under Cargo's target `tmp` directory, which is on the build machine's disk (not tmpfs).
@@ -224,6 +225,48 @@ fn an_anonymous_mapping_is_zeroed_page_aligned_and_writable() {
         map[0] = 1;
         assert_eq!(map[0], 1);
     }
+}
+
+#[test]
+fn a_shared_file_mapping_is_seen_by_every_mapping_of_the_file_and_kept_in_the_file() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = scratch("shared");
+    let path = dir.join("shared");
+    assert!(SharedFileMapping::open(&path, 0).is_err());
+    assert!(SharedFileMapping::open(&path, 12).is_err());
+
+    let a = SharedFileMapping::open(&path, 64 * 1024).unwrap();
+    let b = SharedFileMapping::open(&path, 64 * 1024).unwrap();
+    assert_eq!(a.len(), 64 * 1024);
+    assert_eq!(a.words().len(), 8 * 1024);
+    assert!(a.words().iter().all(|w| w.load(SeqCst) == 0));
+    a.words()[0].store(0xDEAD_BEEF, SeqCst);
+    a.words()[8191].store(u64::MAX, SeqCst);
+    // Two mappings of one file share their pages.
+    assert_eq!(b.words()[0].load(SeqCst), 0xDEAD_BEEF);
+    b.words()[1].fetch_add(5, SeqCst);
+    assert_eq!(a.words()[1].load(SeqCst), 5);
+    drop(a);
+    drop(b);
+
+    // The stores reached the file: read it back with plain file I/O.
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 64 * 1024);
+    assert_eq!(
+        u64::from_ne_bytes(bytes[0..8].try_into().unwrap()),
+        0xDEAD_BEEF
+    );
+    assert_eq!(u64::from_ne_bytes(bytes[8..16].try_into().unwrap()), 5);
+    assert_eq!(
+        u64::from_ne_bytes(bytes[65528..].try_into().unwrap()),
+        u64::MAX
+    );
+
+    // Reopening keeps the contents, and a shorter mapping does not truncate the file.
+    let c = SharedFileMapping::open(&path, 8).unwrap();
+    assert_eq!(c.words()[0].load(SeqCst), 0xDEAD_BEEF);
+    drop(c);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 64 * 1024);
 }
 
 #[test]

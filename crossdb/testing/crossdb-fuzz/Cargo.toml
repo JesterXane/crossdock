@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-fuzz"
-description = "CrossDB testing: std-only fuzzing and property testing (planned: DB 6)."
+description = "CrossDB testing: std-only coverage-guided fuzzing and property testing (DB 6). Never ships."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,17 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "test"
+
+[dependencies]
+crossdb-prims = { path = "../../crates/crossdb-prims" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+# Formats under test. Only the `crossdb-fuzz` binary (the targets) uses these.
+crossdb-probe = { path = "../crossdb-probe" }
+crossdb-bench-format = { path = "../crossdb-bench-format" }
+# Test tooling held to rule 19 (DB 6 decision W).
+crossdb-md5 = { path = "../crossdb-md5" }
+crossdb-rt = { path = "../../crates/crossdb-rt" }
+
+# `cfg(fuzzing)` is set by `crossdb-fuzz run` (through its rustc wrapper) on fuzz builds only.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

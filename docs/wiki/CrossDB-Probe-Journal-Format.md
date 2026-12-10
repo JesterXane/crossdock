@@ -66,6 +66,8 @@ A marker found in the wrong slot for its generation is ignored.
 3. Write marker generation `g + 1` with the new committed count into slot `(g + 1) % 2`, the slot that does **not** hold the current marker.
 4. Flush. Only now does `append` return `Ok`: the records are **acknowledged**.
 
+If the current generation `g` is 2^64−1, there is no next generation: `append` returns an error (`InvalidData`, "generation exhausted") before step 1 and writes nothing. Appending can never reach that generation; only a damaged or crafted marker claims it, and such a file still recovers (DB 6, JAM-733, approved by the user 2026-12-09; found by the probe-journal fuzz target).
+
 If any step fails, `append` returns the error and no record of the batch is acknowledged. A flush error is never retried: on the real platform it poisons the instance or aborts the process ([CrossDB Architecture](CrossDB-Architecture#the-durability-self-test-and-flush-failures)).
 
 **Recover** (`Journal::recover`):

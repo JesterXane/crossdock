@@ -31,8 +31,14 @@ jobs:
     name: ARCH
     uses: ./.github/workflows/arch.yml
 
-  # The .NET solution: the secret scan, restore, build, tests and coverage. It runs in parallel with CrossDB and ARCH
-  # (JAM-1001); before, it ran inside "Build and test", after them.
+  # The ORM Rust workspace (orm/): the policy gates and the tests, on x86_64 and aarch64 Linux and on Windows. See
+  # orm.yml.
+  orm:
+    name: ORM
+    uses: ./.github/workflows/orm.yml
+
+  # The .NET solution: the secret scan, restore, build, tests and coverage. It runs in parallel with CrossDB, ARCH
+  # and ORM (JAM-1001); before, it ran inside "Build and test", after them.
   dotnet:
     name: .NET
     runs-on: ubuntu-latest
@@ -104,10 +110,10 @@ jobs:
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
-    # "Build and test" is the single required check, so it needs the .NET, CrossDB and ARCH jobs. GitHub reports a job
+    # "Build and test" is the single required check, so it needs the .NET, CrossDB, ARCH and ORM jobs. GitHub reports a job
     # skipped because a needed job failed as a success, which would let a red job merge; so this job runs unless the
     # run is cancelled, and each step fails it if its job did not succeed.
-    needs: [dotnet, crossdb, arch]
+    needs: [dotnet, crossdb, arch, orm]
     if: ${{ !cancelled() }}
     steps:
       - name: .NET result
@@ -142,3 +148,14 @@ jobs:
             exit 1
           fi
           echo "ARCH: success on Linux and Windows."
+
+      - name: ORM result
+        if: always()
+        env:
+          ORM_RESULT: ${{ needs.orm.result }}
+        run: |
+          if [ "$ORM_RESULT" != "success" ]; then
+            echo "::error title=ORM::The ORM job (x86_64 and aarch64 Linux, Windows) finished with '$ORM_RESULT'. See the ORM jobs in this run."
+            exit 1
+          fi
+          echo "ORM: success on x86_64 and aarch64 Linux and on Windows."

@@ -84,7 +84,11 @@ impl Event {
             | Event::FlushFailed { .. }
             | Event::InstancePoisoned { .. }
             // The open is refused.
-            | Event::DirectoryInUse { .. } => Severity::Error,
+            | Event::DirectoryInUse { .. }
+            // DB 6: a found failure (a fuzz crash, oracles that disagree, a failed property).
+            | Event::FuzzCrash { .. }
+            | Event::LogicMismatch { .. }
+            | Event::PropFailed { .. } => Severity::Error,
             Event::RuntimeRegistrationSkipped { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
@@ -92,7 +96,9 @@ impl Event {
             | Event::SelfTestPassed { .. }
             | Event::RuntimeProbe { .. }
             | Event::RuntimeReactor { .. }
-            | Event::PrimsDispatch { .. } => Severity::Info,
+            | Event::PrimsDispatch { .. }
+            | Event::FuzzProgress { .. }
+            | Event::FuzzNewInput { .. } => Severity::Info,
         }
     }
 
@@ -198,6 +204,35 @@ mod tests {
             Event::DirectoryInUse {
                 dir: PathBuf::from("/data"),
                 holder: None,
+            },
+            Event::FuzzProgress {
+                target: "varint",
+                execs: 1_000_000,
+                execs_per_sec: 250_000,
+                edges_hit: 412,
+                edges_total: 9000,
+                corpus_size: 37,
+            },
+            Event::FuzzNewInput {
+                target: "varint",
+                edges_new: 3,
+                size: 11,
+            },
+            Event::FuzzCrash {
+                target: "planted",
+                kind: crate::events::FuzzCrashKind::Timeout,
+                input_hash: 0xab,
+                minimized_size: 9,
+            },
+            Event::LogicMismatch {
+                oracle: "tlp",
+                engine: "crossdb".into(),
+                query_hash: 0x1234,
+            },
+            Event::PropFailed {
+                property: "a property with spaces".into(),
+                seed: 42,
+                shrunk_size: 5,
             },
         ]
     }

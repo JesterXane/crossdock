@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -20,12 +20,14 @@ crossdb/
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
                           DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
                           the rest are empty shells
-  testing/crossdb-*       9 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       11 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
-                          harness, DB 9), crossdb-bench-format (the result files, DB 9),
-                          crossdb-golden (the golden-file harness, DB 10) and
-                          crossdb-unicode-tables (the table design prototypes, spike JAM-942)
-                          are built, the rest are empty shells
+                          harness, DB 9; the fuzz suite, DB 6), crossdb-bench-format (the result
+                          files, DB 9), crossdb-golden (the golden-file harness, DB 10),
+                          crossdb-unicode-tables (the table design prototypes, spike JAM-942),
+                          crossdb-fuzz (the fuzzer, its targets and the property helper, DB 6),
+                          crossdb-logic (TLP, NoREC, PQS, SQLite, PostgreSQL, sqllogictest, DB 6)
+                          and crossdb-md5 (RFC 1321, DB 6) are built, the rest are empty shells
   formats.txt             the format registry (DB 10)
   data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
@@ -39,6 +41,7 @@ crossdb/
   demos/crossdb-format-demo  the DB 10 visual demo (built)
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
+  demos/crossdb-fuzz-demo  the DB 6 visual demo (built)
   demos/crossdb-lock-demo  the DB 17a visual demo (built)
 ```
 
@@ -791,6 +794,196 @@ Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather cas
    *Answer:* `a_pinned_reader_blocks_reclamation_until_it_unpins` fails its count assertion. A bag sealed at epoch `t` may hold a node that a reader pinned at `t` still sees; the epoch can reach `t + 1` while that reader is pinned (it was pinned at `t`, and the epoch only waits for readers pinned at an older epoch), so freeing at `t + 1` frees a node that may still be read. Two epochs guarantee every reader of epoch `t` has unpinned. Undo the change.
 5. **See the cost of the baseline build.** From `crossdb/`, run `cargo run --release -p crossdb-bench -- prims --cpu 0 --only bitset`, then the same with `RUSTFLAGS="-C target-cpu=native"` and `CARGO_TARGET_DIR=target-native` (on Linux, or in WSL). Compare `rank (1024 random queries)` at 64 Kib.
    *Answer:* on the development machine 2,221 ns against 1,870 ns (1.19x). Both builds use POPCNT for the popcount itself (the baseline build switches to a POPCNT copy at run time, `fast_bits` in `src/bitset.rs`); the difference is the per-call check and call, which the native build does not need because it inlines everything. Tech-debt ticket JAM-926 proposes choosing the function once per index.
+
+## DB 6: fuzzing, property tests and logic oracles
+
+DB 6 (JAM-733) built the testing machinery rule 13 needs: a coverage-guided fuzzer, a fuzz target for every registered format with a CI gate, a property-test helper, SQLancer's three logic oracles, SQLite and PostgreSQL as reference engines, SQLite's sqllogictest scripts, and an MD5 for checking them. All of it is Rust's standard library only, and none of it ships in the engine.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `crossdb/testing/crossdb-fuzz/src/engine.rs` | The in-process fuzz loop. Start with `Fuzzer::run` (`engine.rs:250`), then `exec` (`engine.rs:140`) and `learn` (`engine.rs:160`). |
+| `crossdb/testing/crossdb-fuzz/src/coverage.rs` | The counter map: the software counters (`soft_hit`, `coverage.rs:34`), AFL's buckets (`bucket`, `coverage.rs:86`), features, and `CounterMap::collect` (`coverage.rs:195`), which scans the compiler's counters through `scan_slice` (`coverage.rs:364`). |
+| `crossdb/testing/crossdb-fuzz/src/schedule.rs` | The Entropic power schedule: rare features, each seed's energy, `Entropic::choose` (`schedule.rs:247`). |
+| `crossdb/testing/crossdb-fuzz/src/mutate.rs` | Byte mutators, the dictionary, splicing, and the format-aware layout (`FieldKind`, `mutate.rs:39`; `Mutator::mutate`, `mutate.rs:104`). |
+| `crossdb/testing/crossdb-fuzz/src/supervise.rs` | The parent: one child per job, the shared slot file, crash kinds, timeouts, shrinking with repair (`supervise`, `supervise.rs:401`; `shrink_repairing`, `supervise.rs:519`; `replay`, `supervise.rs:746`). |
+| `crossdb/testing/crossdb-fuzz/src/wrapper.rs` | The rustc wrapper that adds the SanitizerCoverage flags to the crates under test only (`extra_flags`, `wrapper.rs:30`). |
+| `crossdb/testing/crossdb-fuzz/src/alloc.rs` | The counting allocator and its live-heap cap (`LIMIT`, `alloc.rs:17`). |
+| `crossdb/testing/crossdb-fuzz/src/cli.rs` | `list`, `run`, `replay`, `minimize`, `shrink`; `main_for(&Tool, targets)` (`cli.rs:180`), reused by other workspaces. |
+| `crossdb/testing/crossdb-fuzz/src/choice.rs`, `shrink.rs`, `prop.rs` | The property helper: the choice stream (`Choices`, `choice.rs:46`), the shrinker (`shrink`, `shrink.rs:192`) and the runner (`check`, `prop.rs:144`). |
+| `crossdb/testing/crossdb-fuzz/src/targets/` | One file per target, listed in `ALL` (`targets/mod.rs:18`); `planted.rs` holds the planted crash (`planted.rs:78`). |
+| `crossdb/testing/crossdb-logic/src/oracle.rs` | TLP (`oracle.rs:173`), NoREC (`oracle.rs:344`) and PQS (`oracle.rs:382`). |
+| `crossdb/testing/crossdb-logic/src/tiny.rs` | The tiny engine and its three switchable bugs (`Bugs`, `tiny.rs:28`). |
+| `crossdb/testing/crossdb-logic/src/sqlite.rs`, `postgres.rs`, `slt.rs` | The reference engines (`Sqlite`, `sqlite.rs:151`; `Postgres::connect`, `postgres.rs:270`) and the sqllogictest reader (`parse`, `slt.rs:108`). |
+| `crossdb/testing/crossdb-md5/src/lib.rs` | RFC 1321 MD5 (`digest`, `lib.rs:197`). |
+| `crossdb/tools/crossdb-policy/src/formats.rs` | Rule 13's fuzz gate (`check_fuzz_targets`, `formats.rs:577`). |
+| `crossdb/testing/crossdb-bench/src/suites/fuzz.rs` | The fuzzer's benchmarks. |
+| `.github/workflows/crossdb-fuzz-nightly.yml` | The nightly: one 10-minute job per target. |
+
+#### Flow 1: one fuzz campaign, `cargo run -p crossdb-fuzz -- run <target>` on Linux
+
+1. The CLI builds the fuzz binary with `cargo build --release`, debug assertions and overflow checks on, and `RUSTC_WRAPPER` set to itself (`cli.rs:281`).
+2. In wrapper mode it adds `--cfg fuzzing`, `-C passes=sancov-module` and the inline 8-bit counter options to the crates under test: those whose names start with `crossdb_`, including the fuzz binary that holds the targets. The `crossdb-fuzz` library gets `--cfg fuzzing` only, so the engine's own loop never counts as coverage (decision I; `wrapper.rs:1`).
+3. `supervise` starts one child per job. Each child shares a mapped slot file with the parent, where it writes the input it is about to run.
+4. Each child runs `Fuzzer::run`:
+   1. It replays the corpus folder and the target's seeds.
+   2. In a loop, it picks an input by Entropic energy and mutates a copy.
+   3. `exec` clears the counters, runs the target under `catch_unwind`, and collects the counters into features: counter index × AFL hit-count bucket.
+   4. An input with a new feature is kept and saved to the corpus folder (`fuzz.new_input`).
+5. A crash ends the campaign. The child copied the input into its slot before running it, so the parent always has it. The crash kind (`supervise.rs:1`):
+   - `panic`: the child's panic hook wrote the message and location into the slot;
+   - `oom`: the counting allocator marked the slot before aborting at the 2 GiB cap;
+   - `timeout`: the slot's heartbeat did not move for 5 s, so the parent killed the child;
+   - `abort`: the child died any other way (abort, stack overflow, a fatal signal).
+6. The parent shrinks the input with `shrink_repairing`, which fixes each candidate's checksum and length fields from the target's layout. It keeps only candidates that fail the same way (same kind; for a panic, the same location). It saves the result in `regressions/<target>/` and prints `crash kind=... at=file:line:col`.
+
+#### Flow 2: one property test
+
+1. `prop::check("name", |c| { ... })` makes a `Choices` stream from the test's seed (`seed_of`, `prop.rs:208`: the XXH3 hash of the name, or `CROSSDB_PROP_SEED`).
+2. The test draws its values from the stream (`c.u64()`, `c.list(...)`, `c.int_in(...)`), so every value is a function of the bytes it read.
+3. On a failure, `shrink` tries smaller streams, in the passes of Hypothesis's reducer: delete spans, delete blocks, zero blocks, then lower each block's integer value by binary search (`shrink.rs:1`). It keeps any candidate that still fails and is shortlex smaller (shorter, then smaller byte by byte), and repeats until a round changes nothing.
+4. The report prints the smallest case and `CROSSDB_PROP_REPLAY=<hex>`. With that variable set, the test replays exactly that stream (`prop.failed` event).
+
+#### Flow 3: one TLP check
+
+1. `generate` builds a random schema and rows and inserts them into the engine.
+2. `tlp` (`oracle.rs:173`) draws a query Q and a predicate p.
+3. It runs Q, then Q with `WHERE p`, `WHERE NOT p` and `WHERE p IS NULL`.
+4. The union of the three results must equal Q's result as a multiset. If not, it reports a `logic.mismatch` with all the statements, and the property helper shrinks them.
+
+NoREC checks that the number of rows `WHERE p` keeps equals the number of rows for which `p` evaluates to true, computed without a `WHERE` the engine could optimize. PQS picks pivot rows, builds a predicate that is true for them, and checks that the query returns them.
+
+### 2. Designs and why
+
+#### Our own coverage, from the compiler's counters
+
+LLVM's SanitizerCoverage pass can put an 8-bit counter on every edge and tell the program where the counters are (`__sanitizer_cov_8bit_counters_init`). rustc runs it with `-C passes` and `-C llvm-args`, so no C++ runtime is linked; libFuzzer is not used (rule 12). The cost: those flags are not covered by rustc's stability guarantees, and the counter section does not link on Windows MSVC. Coverage fuzzing is therefore Linux-only, and Windows replays the corpora as ordinary tests (decision 1).
+
+#### Features: counter × bucket
+
+A counter going from 0 to 1 hits and from 1 to 3 hits is new behaviour (a loop ran more). AFL's buckets (1, 2, 3, 4–7, 8–15, 16–31, 32–127, 128+) turn counts into a few classes, so loop counts matter without every count being new.
+
+#### Entropic scheduling
+
+Uniform choice spends most time on inputs that already explored their neighbourhood. Entropic gives each input an energy based on how much information its rare features still yield, and picks by energy. It is the published schedule built into libFuzzer (Böhme, Manès and Cha, ESEC/FSE 2020).
+
+#### Format-aware mutation and shrinking
+
+A byte mutator almost always breaks a CRC, so the parser rejects the input at its first check and the deep code is never reached. Each target can declare a layout: magic, checksum, length-of, fields. The mutator then recomputes the checksum and keeps lengths consistent, and the shrinker repairs each candidate the same way. `FieldKind::LenOf` lets the shrinker delete bytes of a value and fix its length field (decision AF).
+
+#### A supervising parent
+
+`catch_unwind` catches panics only. An abort, a stack overflow or an out-of-memory error ends the process. So the target runs in a child, and the parent learns the input from a shared slot file the child writes before each run (decision H).
+
+#### Property tests on a byte stream
+
+Shrinking generated values directly needs a shrinker per type. Instead, every value is generated from one stream of choices, and the stream is shrunk: any generator gets shrinking for free, and a shrunk stream always decodes to a valid value. The design follows the Hypothesis reducer (MacIver and Donaldson, ECOOP 2020); only that paper's title, authors and venue were checked, not its text. The same stream type, `Choices`, also turns fuzzer bytes into typed inputs.
+
+#### Oracles that need no second engine
+
+Differential testing needs a second engine that agrees on semantics, which SQL dialects rarely do exactly. TLP, NoREC and PQS each compare an engine with itself. They will work on CrossDB alone, and SQLite and PostgreSQL serve to prove the oracles raise no false alarms (decision 8).
+
+#### The fuzz gate
+
+`crossdb-policy formats` reads each format's fuzz-target field in `formats.txt` and fails if the target has no file in `src/targets/` or no entry in `ALL`. There is no opt-out (decision 4): a format cannot merge without its fuzz target.
+
+### 3. Stack concepts
+
+- **`std::panic::catch_unwind`** catches a panic that unwinds; it cannot catch an abort. [Documentation](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html).
+- **`#[global_allocator]` and `GlobalAlloc`** replace the allocator for the whole program; the fuzzer's counts live bytes and refuses past the cap. [Documentation](https://doc.rust-lang.org/std/alloc/trait.GlobalAlloc.html).
+- **Conditional compilation (`cfg(fuzzing)`)**: code compiled only in fuzz builds. [The Rust Reference](https://doc.rust-lang.org/reference/conditional-compilation.html).
+- **rustc codegen options** `-C passes` and `-C llvm-args`. [rustc book](https://doc.rust-lang.org/rustc/codegen-options/index.html).
+- **`RUSTC_WRAPPER`**: Cargo runs `<wrapper> <rustc> <args>` for every crate, so the wrapper can add flags per crate. [Cargo configuration, `build.rustc-wrapper`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustc-wrapper).
+- **SanitizerCoverage**: inline 8-bit counters and the init callback. [Clang documentation](https://clang.llvm.org/docs/SanitizerCoverage.html).
+- **`#[path]`**: compile a module from another file path; crossdb-bench uses it to compile the real targets. [The Rust Reference](https://doc.rust-lang.org/reference/items/modules.html#the-path-attribute).
+- **PostgreSQL's frontend/backend protocol 3.0**, simple query flow. [PostgreSQL documentation](https://www.postgresql.org/docs/current/protocol-flow.html).
+
+### 4. Change it yourself
+
+#### A. Add a fuzz target for a new format
+
+1. Register the format in `crossdb/formats.txt` with its fuzz-target name (rule 14).
+2. Add `crossdb/testing/crossdb-fuzz/src/targets/<name>.rs` with a `Target`: a `run` function that parses the input and must not panic, `seeds` (the golden files), `max_len` and, if the format has checksums or lengths, a layout.
+3. Add it to `ALL` in `targets/mod.rs`.
+4. Run `cargo run -p crossdb-policy -- formats --base origin/main` and `cargo test -p crossdb-fuzz`.
+5. On Linux, run `cargo run --release -p crossdb-fuzz -- run <name> --duration 300 --jobs 8`, then `minimize`, and commit `corpus/<name>/`. The nightly picks it up from `list`.
+
+#### B. Write a property test
+
+In any crate with `crossdb-fuzz` as a dev-dependency:
+
+```rust
+crossdb_fuzz::prop::check("varint.round-trips", |c| {
+    let v = c.u64();
+    let mut buf = Vec::new();
+    encode(v, &mut buf);
+    assert_eq!(decode(&buf).unwrap().0, v);
+});
+```
+
+On a failure, rerun with the printed `CROSSDB_PROP_REPLAY` value to get exactly that case.
+
+#### C. Reproduce a crash from the nightly
+
+Download the job's artifact, then run `cargo run -p crossdb-fuzz -- replay <target> <file>` from `crossdb/`. It runs on any OS. Fix the bug and commit the file to `regressions/<target>/`, where `cargo test` replays it from then on.
+
+### 5. Explain it
+
+#### 2-minute version
+
+Hand-written tests only check what someone thought of. A fuzzer writes millions of inputs instead. The compiler puts a counter on every branch, and inputs that reach new branches are kept and mutated further. Every CrossDB file format must have a fuzz target, CI enforces it, and each target runs 10 minutes every night. A crash is shrunk to its smallest form and becomes a regression test. For SQL, three published methods (TLP, NoREC, PQS) find wrong answers by comparing the engine with itself, checked today on SQLite and PostgreSQL. All of it is in Rust's standard library. On its first night it found an overflow in CrossDB's durability journal.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+- **Coverage:** LLVM's SanitizerCoverage counters, added by rustc flags through our own wrapper, Linux only. Features are counter × AFL hit-count bucket.
+- **Scheduling:** Entropic, which favours inputs whose rare features still teach something.
+- **Structure:** each target's layout lets mutation keep checksums and lengths valid, so deep code is reached.
+- **Robustness:** a supervising parent catches aborts, stack overflows, 5 s timeouts and a 2 GiB heap cap.
+- **Property tests:** one stream of choices, shrunk as bytes, with a replay string.
+- **The proof:** blind random input missed the planted crash in 1.87 million tries; the guided fuzzer found it.
+- **Benchmarks:** the empty loop costs 1.12 µs per execution, measured, with optimization deferred to the project's end (JAM-1002).
+
+### 6. Q&A drill
+
+1. **Why not libFuzzer or cargo-fuzz?** Rule 12: nothing third-party. libFuzzer is a C++ runtime; we use only the compiler's instrumentation pass, which is part of the pinned toolchain.
+2. **Why does fuzzing need Linux?** On Windows MSVC the instrumented build fails to link: the symbol `__start___sancov_cntrs`, the start of the counter section, is not defined (decision 1). Windows still replays every corpus and regression as tests.
+3. **How do you know guidance helps?** `guidance_finds_the_staircase_bug_and_blind_mutation_does_not` (`engine.rs:405`), and the demo's blind-versus-guided scene.
+4. **What happens when the target aborts?** The child dies. The input is already in its slot file, and the slot's state says no panic or out-of-memory was recorded, so the parent calls it `abort` and shrinks it in a fresh child per attempt.
+5. **Why are the targets compiled into crossdb-bench with `#[path]`?** The targets must be in the fuzz binary, not the library, to be instrumented (decision I). The benchmarks still need the real code (decision AH).
+6. **How do you know the oracles find real bugs?** Each finds its planted bug in the tiny engine (`tlp_finds_not_unknown_is_true` and the other two), and finds nothing on SQLite and PostgreSQL.
+7. **Why MD5, of all things?** sqllogictest's hash-threshold records store an MD5 of the results. It is test-only and never used for security; rule 19 still applied because it parses input.
+
+### 7. Glossary
+
+- **Fuzz target:** a function that takes bytes and must not crash, plus its seeds and layout.
+- **Corpus:** inputs that each reached some new coverage, kept to mutate later.
+- **Regression input:** a shrunk crash, replayed by `cargo test` forever.
+- **Feature:** a counter index combined with its hit-count bucket.
+- **Edge:** a branch from one basic block to another; SanitizerCoverage counts each.
+- **Energy:** how often the schedule picks an input.
+- **Shrinking:** making a failing input smaller while it still fails.
+- **Shortlex:** order by length first, then byte by byte; the shrinker's notion of smaller.
+- **Choice stream:** the bytes a property test's generators read from.
+- **TLP (ternary logic partitioning):** a query must equal the union of its `p`, `NOT p` and `p IS NULL` parts.
+- **NoREC:** an optimized query must agree with an unoptimizable rewrite.
+- **PQS (pivoted query synthesis):** a predicate built to be true for a chosen row must return that row.
+- **sqllogictest:** SQLite's script format of statements and expected results.
+
+### 8. Exercises (with answers)
+
+1. **Replay the planted crash.** From `crossdb/`: `cargo run -p crossdb-fuzz -- replay planted testing/crossdb-fuzz/regressions/planted/4fbcf2a79158c59e`.
+   *Answer:* it prints `crashes: kind=panic at=testing/crossdb-fuzz/src/targets/planted.rs:80:27 index out of bounds: the len is 4 but the index is 4` and exits 1. The file is 31 bytes: `PTLV`, the version, records `0x10`, `0x20` and a `0x30` record of length 4, then the CRC.
+2. **Change a bucket.** In `coverage.rs`, `bucket`, change `3 => 4` to `3 => 2` and run `cargo test -p crossdb-fuzz --lib buckets_follow_afl`.
+   *Answer:* it fails with `count 3`, because 2 and 3 hits would share a bucket and a loop running once more would no longer count as new. Undo the change.
+3. **Run the oracles against their planted bugs.** `cargo test -p crossdb-logic --test oracles`.
+   *Answer:* 4 tests pass: each oracle finds its planted bug within 20,000 cases, and all three pass on the correct engine. Switch off the check in `tiny.rs:467` (`Truth::Unknown if self.bugs.not_null_true`) and `tlp_finds_not_unknown_is_true` fails with "the planted bug was not found".
+4. **See the gate fail.** In `crossdb/formats.txt`, change the last field of the `leb128 1` line from `varint` to `no-such-target` and run `cargo run -p crossdb-policy -- formats --base origin/main`.
+   *Answer:* it exits 1 with `FAIL [fuzz] formats.txt:21: leb128/1: fuzz target 'no-such-target' has no file testing/crossdb-fuzz/src/targets/no_such_target.rs. Add the target before the format ships (rule 13).` Undo the change.
 
 ## DB 9: the benchmark harness and regression gate
 
@@ -1600,6 +1793,141 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+## JAM-951 (spike): the C ABI async transport
+
+Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-ffi-spike/src/lib.rs` | The table of designs and where each lives |
+| `src/engine.rs` | The simulated engine core: `EngineSide` (the trait every transport implements), `SpinBudget`, and the loop `run` |
+| `src/wake.rs` | Sleeping and waking: `park` and `unpark`, the same for every design |
+| `src/mem.rs` | The shared block (`Shared`), 128-byte `Line`s, and the 32-byte completion `Cqe` |
+| `src/queue.rs` | The proven design (queue exports) and the platform option (callbacks) |
+| `src/rings.rs` | Candidates 1 and 2: the submission and completion rings, with their layout and protocol in the module docs |
+| `src/inplace.rs` | Candidate 3: in-place completion slots |
+| `src/topology.rs` | Which logical processors share a core (candidate 4) |
+| `src/clock.rs` | The CPU counter used for per-operation stamps |
+| `src/rivals.rs` | io_uring and IOCP rivals through `crossdb-sys` |
+| `src/ffi.rs` | The C interface: every export, each wrapped in `catch_unwind` |
+| `tests/exactly_once.rs` | The correctness tests, also run under Miri in the nightly GitHub workflow |
+| `benchmarks/Crossdock.CrossDb.Transport.Spike/Transports.cs` | The .NET side of each protocol |
+| `…/Bench.cs`, `Stats.cs`, `Program.cs` | The harness: placement, the run loop, the bootstrap, the report |
+
+#### Flow: one round trip on the rings (candidate 2)
+
+1. **Submit (.NET).** `RingTransport.Submit` (`Transports.cs`) checks for room against `sq_head`, then writes one 32-byte entry per statement into the submission ring and copies each payload into its slot. It publishes them all with one release store of `sq_tail`. Then a full fence and a read of `engine_sleeping`: only if the engine is asleep does it call `spike_ring_doorbell`, which unparks the engine thread.
+2. **Take (engine).** `RingEngine::take` (`src/rings.rs`) acquire-loads `sq_tail`, reads every new entry, computes each statement's result, and release-stores `sq_head`.
+3. **Complete (engine).** `RingEngine::complete` writes one completion per statement and release-stores `cq_tail`. Then a full fence and a read of `caller_waiting`: it unparks the caller only if the caller is asleep.
+4. **Wait (.NET).** `RingTransport.Wait` reads `cq_tail`. If nothing is there, it spins up to its adaptive budget, then calls `spike_ring_wait`, which parks the thread until the completion ring is not empty. It copies the completions out and release-stores `cq_head`.
+
+With both sides hot, a round trip makes no function call into Rust at all: it is stores and loads on shared memory.
+
+#### Flow: the proven design
+
+`spike_q_submit` copies the statements into a `crossdb_prims::spsc` queue and wakes the engine if it sleeps. The engine pushes completions into a second queue. `spike_q_poll` copies them out, or `spike_q_wait` blocks until one arrives. Every request and every result is a call.
+
+### 2. Designs and why
+
+#### One engine loop for every design
+
+Every transport implements `EngineSide` (`take`, `complete`, `has_work`, `prepare_sleep`, `finish_sleep`), and one loop drives them all (`engine.rs`, `run`). Differences in the measurements then come from the transports, not from different engine loops. The spike deliberately does not use `crossdb-rt` itself, so nothing else runs on the core.
+
+#### The sleeping flag and the fence (the Dekker pattern)
+
+Before parking, a side stores 1 into its "sleeping" flag, issues a `SeqCst` fence, and checks for work once more. The other side publishes, fences, then reads the flag. With a fence on both sides, at least one of them sees the other's write, so a sleeper is never left asleep with work pending. When the flag is 0, the doorbell (a system call) is skipped. That is the common case under load. io_uring's SQ-poll mode uses the same idea with `IORING_SQ_NEED_WAKEUP`.
+
+#### Adaptive spinning
+
+`SpinBudget` spins for twice an exponentially weighted mean of recent idle gaps (weight 1/8), capped. A partner that answers quickly keeps the side spinning; a long pause stops the spinning. Gaps above the cap count as the cap, so one long pause cannot switch spinning off for good. glibc's adaptive mutex uses the same formula for locks.
+
+#### In-place slots need more than three states
+
+FlexSC's syscall pages use free, submitted, busy and done. Our slots add `FOLLOWER` for the second and later statements of an entry, and `TAKEN` for an entry the engine holds. Without `TAKEN`, an engine that holds entries (to complete them out of order) can lap the array and take a held entry twice. The exactly-once tests caught exactly that in the first version.
+
+#### Engine-owned shared memory, read by layout
+
+The Rust side allocates each block (`mem.rs`, `Shared`) and writes a header with a magic number, a version and the offsets. The .NET side reads the header to find everything else and refuses an unknown layout. One allocation, aligned to 128 bytes, and every counter on its own 128-byte line, so two counters never share a cache line or an adjacent-line prefetch pair.
+
+#### A panic never crosses the boundary
+
+Every export runs inside `catch_unwind` (`ffi.rs`, `guard`) and returns an error code instead. Unwinding out of an `extern "C"` function aborts the process.
+
+#### The CPU counter, not `Stopwatch`
+
+On Windows, `Stopwatch` ticks every 100 ns, coarser than the differences being measured. `spike_ticks` reads RDTSC (x86_64) or `CNTVCT_EL0` (aarch64). The harness calibrates its rate against `Stopwatch` and reports what one stamp costs.
+
+### 3. Stack concepts
+
+- **`LibraryImport` and source-generated P/Invoke.** .NET generates the marshalling code at compile time. Every argument here is blittable (integers and pointers), so a call is a direct native call. [Docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation).
+- **`SuppressGCTransition`.** It skips the switch from cooperative to preemptive GC mode on a call. It is allowed only for functions that run for under 1 µs, never block, never call back, never throw and do not touch locks or other concurrency primitives. That is why `spike_q_submit`, which may wake the engine, does not carry it. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute).
+- **`UnmanagedCallersOnly` and `delegate* unmanaged`.** These let native code call a static C# method through a plain function pointer, which is how the callbacks design delivers completions. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.unmanagedcallersonlyattribute).
+- **`Volatile.Read` and `Volatile.Write`, `Interlocked.MemoryBarrier`.** These are the .NET counterparts of Rust's Acquire loads, Release stores and `fence(SeqCst)`. Both sides must use matching orderings on the same shared memory.
+- **`std::thread::park` and `unpark`.** Each thread has a token, so an `unpark` that comes before the `park` is not lost. `park` may return spuriously, so every park sits in a loop that re-checks its condition. [Docs](https://doc.rust-lang.org/std/thread/fn.park.html).
+- **SMT (Hyper-Threading).** Two hardware threads on one core share its L1 data cache, so a cache line moves between them without leaving the core.
+- **Percentile bootstrap.** Resample the 30 per-run values with replacement 10,000 times, take each resample's median, and read the 0.5th and 99.5th percentiles: a 99% interval with no assumption about the distribution's shape.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+1. Implement `EngineSide` for its engine side in a new module under `src/`, and add a Rust caller with the same protocol.
+2. Add `create`, `base` or submit, wait and `destroy` exports to `ffi.rs`, each inside `guard`.
+3. Add a case to `tests/exactly_once.rs`, then run `cargo test -p crossdb-ffi-spike`. Miri covers it in the nightly GitHub workflow (rule 21: never locally).
+4. Add its .NET side to `Transports.cs`, a row to `Designs.All` (`Bench.cs`), and a case to `Check.cs`. Then run `-- check`.
+
+#### B. Change a ring's size or layout
+
+The layout lives in two places: the Rust module docs and constants (`rings.rs`, `inplace.rs`) and the .NET constants (`Transports.cs`). Change both, then bump the version field on both sides so a mismatch is refused, not misread.
+
+#### C. Run a quick measurement
+
+`dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run --runs 3 --ops 100000 --scenarios 1x1`, or `-- demo`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A .NET program calls CrossDB through a C interface. The question was how requests and results should cross that boundary. The usual way, as in PostgreSQL's libpq, is a function call for each request and each result. The alternative is shared memory: the caller writes requests into a ring the engine reads, and the engine writes results into a ring the caller reads, as Linux's io_uring does with the kernel. Then, while both sides are busy, a round trip involves no function call at all, only memory both can see. The spike built the conventional design, four new ones and five rivals behind one interface. It checked each for exactly-once delivery under random delays and reordering, in Rust (also under Miri) and in .NET, and timed millions of round trips from .NET with the CPU's own clock. The report holds the numbers, the 99% intervals and the decision. The numbers came from a shared dev machine, so they are not verified. The first version of the engine's C interface builds the conventional design; the rings are reconsidered with GitHub measurements at the end of the project.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Why sleeping matters.** Spinning is fastest but burns a core. Sleeping saves the core but costs a wake-up through the OS. The adaptive budget spins only as long as the partner usually takes to answer.
+2. **Why the doorbell is usually free.** Each side announces when it sleeps. The other side only makes the wake-up call when that flag is set, and a fence on both sides guarantees nobody is missed.
+3. **In-place completion.** The result goes back into the request's own slot, an idea from FlexSC (OSDI 2010). The question is whether that saves cache-line traffic.
+4. **Sibling hardware threads.** Two hardware threads of one core share its L1 cache, so the hand-off never leaves the core. The cost is that they also share the core's execution units.
+5. **How it was measured fairly.** Every design ran in every round in a shuffled order, 30 times. Every result was checked. The figures are medians with bootstrap intervals, and the decision rule is fixed in advance.
+
+### 6. Q&A drill
+
+1. **Why not just use callbacks?** A callback runs on the engine thread, so the caller still needs a queue and a wake-up to learn about it; it moves the problem rather than solving it. It also puts managed code on an engine core.
+2. **Why `SeqCst` fences and not just Acquire/Release?** The sleep handshake needs a store followed by a load of a different location on each side (store "sleeping", load the ring; store the ring, load "sleeping"). Release/Acquire does not order a store before a later load. A full fence does.
+3. **What stops the completion ring from overflowing?** The caller keeps at most as many statements outstanding as the ring holds, and the rings are the same size. The engine also waits for room if a caller breaks the rule.
+4. **How do you know the .NET side follows the protocol?** `-- check` runs it under the same reordering and delay settings as the Rust tests, verifying every result and that each statement completes exactly once.
+5. **Why is the stamp an FFI call?** .NET has no RDTSC intrinsic. The call costs a few nanoseconds, is the same for every design, and is reported.
+
+### 7. Glossary
+
+- **Doorbell:** the call that wakes a sleeping engine thread.
+- **Entry:** one submission of 1 to 64 statements, completed as a unit.
+- **SQ / CQ:** submission queue / completion queue (ring buffers).
+- **In flight:** entries submitted and not yet completed.
+- **Spin-then-park:** spin for a while, then sleep.
+- **SMT sibling:** the other hardware thread of the same physical core.
+- **Invariant TSC:** a time-stamp counter that runs at a constant rate in every power state.
+- **Percentile bootstrap:** a confidence interval made by resampling the data.
+
+### 8. Exercises (with answers)
+
+1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
+2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
+3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.
 
 ## DB 11: errors, diagnostics and telemetry
 
