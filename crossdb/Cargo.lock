@@ -427,5 +427,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-wal-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-wal",
+]
+
+[[package]]
 name = "crossdb-wire"
 version = "0.1.0"
