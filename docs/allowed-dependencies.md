@@ -4,9 +4,9 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 
 ## Platform (may ship)
 
-- The .NET shared frameworks and EF Core.
+- The .NET shared frameworks and EF Core. EF Core leaves this list when ORM 12 (JAM-969) lands: Crossdock's own ORM (epic JAM-956) replaces it, and SQLite stays only as a test-only oracle (DB 165). Until then EF Core and SQLite keep running the app.
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
-- For CrossDB, MSG (the broker) and ARCH, the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
+- For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
