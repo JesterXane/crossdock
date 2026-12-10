@@ -6,6 +6,8 @@
 //! 3. Collation names: BCP 47 and SQL Server names resolved to their canonical form and settings, and rejected
 //!    names with their reasons.
 //! 4. Version flagging: the indexes whose recorded collation version no longer matches.
+//! 5. Identifiers (DB 24b, JAM-1020): tokens checked with CrossQL's UAX 31 identifier rule, and the number of code
+//!    points with ID_Start, ID_Continue and Pc counted against the UCD's totals.
 //!
 //! Each scene returns its rows, so the tests check what the demo shows.
 #![forbid(unsafe_code)]
@@ -16,7 +18,7 @@ use crossdb_unicode::case::{self, CaseLanguage, FoldMode, FoldOptions};
 use crossdb_unicode::collation::{
     Base, Collation, CollationVersion, IndexCollation, affected, version::Change,
 };
-use crossdb_unicode::segment;
+use crossdb_unicode::{ident, segment};
 
 /// One row of a scene: a label, the input, the output, and whether it matched what the standard says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,6 +315,121 @@ pub fn version_flagging() -> Flagging {
     (recorded, (v("nb"), v("no")), flagged)
 }
 
+/// CrossQL's identifier rule, `[\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*` (`crossql-1.ebnf`), over the whole of `s`:
+/// `Ok(())`, or the first character that breaks it, as `(character index, character)`.
+pub fn identifier(s: &str) -> Result<(), (usize, char)> {
+    for (i, c) in s.chars().enumerate() {
+        let ok = if i == 0 {
+            ident::is_id_start(c) || ident::is_pc(c)
+        } else {
+            ident::is_id_continue(c)
+        };
+        if !ok {
+            return Err((i, c));
+        }
+    }
+    if s.is_empty() {
+        return Err((0, '\0'));
+    }
+    Ok(())
+}
+
+fn verdict(r: Result<(), (usize, char)>) -> String {
+    match r {
+        Ok(()) => "identifier".into(),
+        Err((i, c)) => format!("stops at char {i}, U+{:04X}", c as u32),
+    }
+}
+
+/// Scene 5's tokens: label, token, and what UAX 31's classes give. Each expected value is from
+/// `DerivedCoreProperties.txt` (ID_Start, ID_Continue, and their derivations in its comments) and `UnicodeData.txt`
+/// (General_Category).
+pub const IDENTIFIERS: [(&str, &str, &str); 11] = [
+    ("ASCII with _", "customer_id", "identifier"),
+    ("starts with Pc _", "_private", "identifier"),
+    ("starts with Pc U+203F", "\u{203F}tie", "identifier"),
+    ("Latin-1 letters", "Größe", "identifier"),
+    ("Greek", "ΣΤΟΙΧΕΙΟ", "identifier"),
+    ("Han", "名前", "identifier"),
+    ("combining mark (Mn)", "cafe\u{301}", "identifier"),
+    ("U+00B7 continues", "l\u{B7}l", "identifier"),
+    ("digit first (Nd)", "1st", "stops at char 0, U+0031"),
+    ("hyphen (Pd)", "order-line", "stops at char 5, U+002D"),
+    (
+        "combining mark first",
+        "\u{301}x",
+        "stops at char 0, U+0301",
+    ),
+];
+
+/// Scene 5, part 1: each token of [`IDENTIFIERS`] checked with `crossdb_unicode::ident`.
+pub fn identifiers() -> Vec<Row> {
+    IDENTIFIERS
+        .iter()
+        .map(|&(label, token, expected)| row(label, token, verdict(identifier(token)), expected))
+        .collect()
+}
+
+/// One line of scene 5, part 2: a property, how many Unicode scalar values the function says have it, and how many
+/// code points the UCD says have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyCount {
+    pub property: &'static str,
+    pub function: usize,
+    pub ucd: usize,
+}
+
+/// Scene 5, part 2: every Unicode scalar value (U+0000 to U+10FFFF without the surrogates) through each function,
+/// counted against the totals the UCD gives: the `# Total code points` lines of `DerivedCoreProperties.txt`, and
+/// the `Pc` rows of `UnicodeData.txt`. The per-code-point comparison is `crossdb-unicode`'s `tests/ident_data.rs`.
+pub fn property_counts(ucd_dir: &Path) -> Result<Vec<PropertyCount>, String> {
+    let read = |name: &str| {
+        std::fs::read_to_string(ucd_dir.join(name))
+            .map_err(|e| format!("reading {}: {e}", ucd_dir.join(name).display()))
+    };
+    let derived = read("DerivedCoreProperties.txt")?;
+    let total = |property: &str| -> Result<usize, String> {
+        let header = format!("# Derived Property: {property}");
+        let start = derived
+            .lines()
+            .position(|l| l.trim() == header)
+            .ok_or_else(|| format!("no {property} in DerivedCoreProperties.txt"))?;
+        derived
+            .lines()
+            .skip(start)
+            .find_map(|l| l.strip_prefix("# Total code points: "))
+            .and_then(|n| n.trim().parse().ok())
+            .ok_or_else(|| format!("no total for {property}"))
+    };
+    let pc_rows = read("UnicodeData.txt")?
+        .lines()
+        .filter(|l| l.split(';').nth(2) == Some("Pc"))
+        .count();
+    let count = |f: fn(char) -> bool| {
+        (0..=0x10_FFFFu32)
+            .filter_map(char::from_u32)
+            .filter(|&c| f(c))
+            .count()
+    };
+    Ok(vec![
+        PropertyCount {
+            property: "ID_Start",
+            function: count(ident::is_id_start),
+            ucd: total("ID_Start")?,
+        },
+        PropertyCount {
+            property: "ID_Continue",
+            function: count(ident::is_id_continue),
+            ucd: total("ID_Continue")?,
+        },
+        PropertyCount {
+            property: "Pc",
+            function: count(ident::is_pc),
+            ucd: pc_rows,
+        },
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +496,31 @@ mod tests {
         assert_eq!(nb, no);
         let ids: Vec<u64> = flagged.iter().map(|f| f.0).collect();
         assert_eq!(ids, vec![2, 5]);
+    }
+
+    #[test]
+    fn identifier_rows_match_the_standard() {
+        for r in identifiers() {
+            assert!(
+                r.ok(),
+                "{}: {:?} -> {:?}, expected {:?}",
+                r.label,
+                r.input,
+                r.output,
+                r.expected
+            );
+        }
+        assert!(identifier("").is_err());
+    }
+
+    #[test]
+    fn property_counts_match_the_ucd() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/unicode/18.0.0/ucd");
+        let counts = property_counts(&dir).unwrap();
+        assert_eq!(counts.len(), 3);
+        for c in &counts {
+            assert_eq!(c.function, c.ucd, "{}", c.property);
+        }
+        assert_eq!(counts[2].ucd, 10);
     }
 }
