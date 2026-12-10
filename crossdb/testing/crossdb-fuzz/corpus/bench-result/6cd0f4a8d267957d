@@ -1,0 +1,3 @@
+crossdb-bench-result 1
+run id=local-1796786220 commit=none date=none unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=reshold=0.8 p_value=0.000020567667626491158 result=fail
+end benches=2

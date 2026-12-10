@@ -57,6 +57,15 @@ impl Layer {
         }
     }
 
+    /// Whether a crate in `self` may list a crate in `to` under `[dev-dependencies]`, beyond what
+    /// [`Layer::may_depend_on`] allows: an engine crate may use a test crate in its own tests (for example
+    /// `crossdb-fuzz`'s property helper), because dev-dependencies are built only for the crate's tests, benchmarks
+    /// and examples, never into what ships (<https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#development-dependencies>).
+    /// A dev-dependency on a higher engine layer, a tool or a demo still fails (user-approved 2026-12-08, DB 6).
+    pub fn may_dev_depend_on(self, to: Layer) -> bool {
+        matches!((self, to), (Layer::Engine(_), Layer::Test))
+    }
+
     /// Whether a crate in `self` may depend on a crate in `to`.
     pub fn may_depend_on(self, to: Layer) -> bool {
         match (self, to) {
@@ -178,7 +187,7 @@ pub fn check(ws: &Workspace, report: &mut Report) {
             let Some(to) = layer_of(ws, &layers, to_member, &mut scratch) else {
                 continue;
             };
-            if !from.may_depend_on(to) {
+            if !from.may_depend_on(to) && !(dev_table(&dep.table) && from.may_dev_depend_on(to)) {
                 report.add(
                     Rule::Layering,
                     member.manifest_file(),
@@ -198,10 +207,15 @@ pub fn check(ws: &Workspace, report: &mut Report) {
     }
 }
 
+/// Whether a dependency table (as [`Dependency::table`] spells it, possibly target-specific) is a dev-dependency table.
+fn dev_table(table: &str) -> bool {
+    table.contains("dev-dependencies") || table.contains("dev_dependencies")
+}
+
 fn rule_text(from: Layer, layers: &[String]) -> String {
     match from {
         Layer::Engine(_) => format!(
-            "An engine crate may depend only on crates in its own layer or a lower one ({}); never on test, tool or demo crates. Move the shared code down a layer, or reverse the dependency.",
+            "An engine crate may depend only on crates in its own layer or a lower one ({}); never on tool or demo crates, and on test crates only under [dev-dependencies]. Move the shared code down a layer, or reverse the dependency.",
             layers.join(" < ")
         ),
         Layer::Test => "A test crate may depend only on engine crates and other test crates.".to_string(),
@@ -227,6 +241,13 @@ mod tests {
         for other in [Layer::Test, Layer::Tool, Layer::Demo] {
             assert!(!interfaces.may_depend_on(other));
         }
+        assert!(platform.may_dev_depend_on(Layer::Test));
+        assert!(!platform.may_dev_depend_on(storage));
+        assert!(!platform.may_dev_depend_on(Layer::Tool));
+        assert!(!Layer::Test.may_dev_depend_on(Layer::Tool));
+        assert!(dev_table("[dev-dependencies]"));
+        assert!(dev_table("[target.'cfg(windows)'.dev-dependencies]"));
+        assert!(!dev_table("[dependencies]"));
     }
 
     #[test]

@@ -1,0 +1,4 @@
+crossdb-bench-result 1
+run id="026-12-09T03-1 \\\s=s=23456789ab commi\\\\\\s=46.1 change=0.0032537960954446845 p_value=0.2731 threshold=0.05
+gate name=demo/a limmit="demo/b c" ratio=0.7 boundLd_by=5 threshold@0.8 p_veshold=0.05
+gate name=demo/a limmit="demo/b c2 ratio=2

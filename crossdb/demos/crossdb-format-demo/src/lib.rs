@@ -126,7 +126,7 @@ pub fn edited_golden_file(root: &Path) -> Result<Edit, String> {
                 "Demo: edit a committed golden file",
             ],
         )?;
-        let report = crossdb_policy::formats::run(&ws, Some(&base), false);
+        let report = crossdb_policy::formats::run(&ws, Some(&base), false, false);
         Ok(Edit {
             base: base.clone(),
             offset,

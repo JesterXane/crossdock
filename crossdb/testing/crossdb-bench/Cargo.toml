@@ -12,6 +12,10 @@ layer = "test"
 
 [dependencies]
 crossdb-bench-format = { path = "../crossdb-bench-format" }
+# The fuzz suite (DB 6): the fuzz engine, and the formats its targets (compiled in from crossdb-fuzz) call.
+crossdb-fuzz = { path = "../crossdb-fuzz" }
+crossdb-md5 = { path = "../crossdb-md5" }
+crossdb-probe = { path = "../crossdb-probe" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 crossdb-rt = { path = "../../crates/crossdb-rt" }
 crossdb-sys = { path = "../../crates/crossdb-sys" }

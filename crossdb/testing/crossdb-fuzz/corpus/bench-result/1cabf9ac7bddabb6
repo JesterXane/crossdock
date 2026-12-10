@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=local-1796786220 commit=none date=none unix_s=1796786220 seed=1435239c rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raieed noisy="machine 45% busy before the run" plant=none suites=demo
+machine class=linux-x86_64-4c8t-16g-0a1b2c3d cpu_model="Example CPU @ 3.00GHz" cores=4 threads=8 memory_gib=16 disk=virtual os=linux arch=x86_64 os_build=6.8.0-1017-azure rust3="rustc 1.100.1 (0000000 2026-11-01)" microcode=0xffffffff
+state when=befspread=none reason="the time-stamp counter is not invariant (CPUID 8000_0007h EDX bit 8 is clear)"
+end benches=0

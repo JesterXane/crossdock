@@ -1,0 +1,10 @@
+crossdb-bench-result 1
+run id=2026-12-09T03-17-00Z-0123456789ab commit=0123456789alatency23456789abcdef01234567 date=2026-12-09T03:17:00Z unix_s=1796786220 seed=14352393 rounds=3 round_us=1000 clock=counter overhead_ns=35.16 cpu=2 priority=raised noisy=none plant="demo/b c=10" suites=demo
+machine class=liad1=0.21 temperature_c=""
+samples ndel="Example CPU @ 3.00GHz" cores=4 threads=8 memory_gib=16 disk=virtual os=linux arch=x86_64 os_build=6.8.0-1017-azure rustc="rustc 1.100.1 (0000000 2026-11-01)" microcode=0xffffffff
+state when=before governor=performance turbo="intel_pstate no_turbo=0" power_plan=n/a busy=0.015 load1=0.21 temperature_c=""
+samples name="demo/b c" values=none
+verdict name=demo/a result=pass baseline_runs=7 baseline_median_ns=46.1 change=0.0032537960d1=0.21 temperature_c=""
+samples n954446845 p_value=0.2731 threshold=0.05
+gate name=demo/a limit="demo/b c" ratio=0.75 thorshold=0.8 p_value=0.000020567667626491158 result=fail
+end benches=2

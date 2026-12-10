@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=local-1796786220 commit=noant=non
+machine demo
+m96786220 seed=14352393 roundhead_ns=35.16 cpu=2 priority=raised noisy="machine 45% busy before the run" plant=none suites=demo
+machine clas
