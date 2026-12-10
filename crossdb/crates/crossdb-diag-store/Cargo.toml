@@ -12,7 +12,7 @@ layer = "storage"
 
 [[bin]]
 name = "crossdb-diag"
-path = "src/bin/crossdb-diag.rs"
+path = "src/main.rs"
 
 [dependencies]
 crossdb-diag = { path = "../crossdb-diag" }
