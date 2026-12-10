@@ -24,6 +24,9 @@ FeatureNotSupported 0A000 no JAM-738 The request needs a feature this CrossDB bu
 FormatVersionUnknown 0A000 no JAM-738 A file or page was written in a format version this binary cannot read.
 FormatEpochTooNew 0A000 no JAM-738 A file was written by a newer CrossDB whose formats this binary may not write.
 
+class 22 CrossDbDataException Data exception
+InvalidArgument 22023 no JAM-738 A call passed an argument outside the values it accepts.
+
 class 23 CrossDbIntegrityException Integrity constraint violation
 NotNullViolation 23502 no JAM-738 A NOT NULL column was given no value.
 UniqueViolation 23505 no JAM-738 A row would duplicate a key that must be unique.
@@ -33,6 +36,7 @@ SerializationFailure 40001 yes JAM-738 The transaction could not be serialized w
 Deadlock 40P01 yes JAM-738 The transaction was chosen as the victim of a deadlock and was rolled back.
 
 class 53 CrossDbResourceException Insufficient resources
+QueueFull 53000 yes JAM-738 A bounded engine queue was full; the work was not started.
 DiskFull 53100 no JAM-738 A write failed because the volume has no free space.
 OutOfMemory 53200 no JAM-738 Memory could not be allocated for the request.
 

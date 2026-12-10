@@ -18,6 +18,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `FormatVersionUnknown` | `0A000` | no | JAM-738 | A file or page was written in a format version this binary cannot read. |
 | `FormatEpochTooNew` | `0A000` | no | JAM-738 | A file was written by a newer CrossDB whose formats this binary may not write. |
 
+## Class 22: Data exception
+
+.NET exception: `CrossDbDataException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `InvalidArgument` | `22023` | no | JAM-738 | A call passed an argument outside the values it accepts. |
+
 ## Class 23: Integrity constraint violation
 
 .NET exception: `CrossDbIntegrityException`.
@@ -42,6 +50,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
+| `QueueFull` | `53000` | yes | JAM-738 | A bounded engine queue was full; the work was not started. |
 | `DiskFull` | `53100` | no | JAM-738 | A write failed because the volume has no free space. |
 | `OutOfMemory` | `53200` | no | JAM-738 | Memory could not be allocated for the request. |
 

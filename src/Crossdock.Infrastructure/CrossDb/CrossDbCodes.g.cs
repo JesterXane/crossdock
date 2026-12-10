@@ -14,6 +14,8 @@ public static class CrossDbCodes
     public const string FormatVersionUnknown = "FormatVersionUnknown";
     /// <summary>A file was written by a newer CrossDB whose formats this binary may not write. (0A000.)</summary>
     public const string FormatEpochTooNew = "FormatEpochTooNew";
+    /// <summary>A call passed an argument outside the values it accepts. (22023.)</summary>
+    public const string InvalidArgument = "InvalidArgument";
     /// <summary>A NOT NULL column was given no value. (23502.)</summary>
     public const string NotNullViolation = "NotNullViolation";
     /// <summary>A row would duplicate a key that must be unique. (23505.)</summary>
@@ -22,6 +24,8 @@ public static class CrossDbCodes
     public const string SerializationFailure = "SerializationFailure";
     /// <summary>The transaction was chosen as the victim of a deadlock and was rolled back. (40P01, transient.)</summary>
     public const string Deadlock = "Deadlock";
+    /// <summary>A bounded engine queue was full; the work was not started. (53000, transient.)</summary>
+    public const string QueueFull = "QueueFull";
     /// <summary>A write failed because the volume has no free space. (53100.)</summary>
     public const string DiskFull = "DiskFull";
     /// <summary>Memory could not be allocated for the request. (53200.)</summary>
@@ -83,10 +87,12 @@ public static class CrossDbCodes
         [FeatureNotSupported] = new("FeatureNotSupported", "0A000", false, "The request needs a feature this CrossDB build does not have."),
         [FormatVersionUnknown] = new("FormatVersionUnknown", "0A000", false, "A file or page was written in a format version this binary cannot read."),
         [FormatEpochTooNew] = new("FormatEpochTooNew", "0A000", false, "A file was written by a newer CrossDB whose formats this binary may not write."),
+        [InvalidArgument] = new("InvalidArgument", "22023", false, "A call passed an argument outside the values it accepts."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),
         [Deadlock] = new("Deadlock", "40P01", true, "The transaction was chosen as the victim of a deadlock and was rolled back."),
+        [QueueFull] = new("QueueFull", "53000", true, "A bounded engine queue was full; the work was not started."),
         [DiskFull] = new("DiskFull", "53100", false, "A write failed because the volume has no free space."),
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
@@ -120,6 +126,7 @@ public static class CrossDbCodes
     internal static CrossDbException ForClass(CrossDbCode code, string message, string? traceId, Exception? inner) => code.SqlState[..2] switch
     {
         "0A" => new CrossDbFeatureNotSupportedException(code, message, traceId, inner),
+        "22" => new CrossDbDataException(code, message, traceId, inner),
         "23" => new CrossDbIntegrityException(code, message, traceId, inner),
         "40" => new CrossDbSerializationException(code, message, traceId, inner),
         "53" => new CrossDbResourceException(code, message, traceId, inner),
@@ -133,6 +140,10 @@ public static class CrossDbCodes
 
 /// <summary>A CrossDB error in SQLSTATE class 0A (Feature not supported).</summary>
 public sealed class CrossDbFeatureNotSupportedException(CrossDbCode code, string message, string? traceId, Exception? inner)
+    : CrossDbException(code, message, traceId, inner);
+
+/// <summary>A CrossDB error in SQLSTATE class 22 (Data exception).</summary>
+public sealed class CrossDbDataException(CrossDbCode code, string message, string? traceId, Exception? inner)
     : CrossDbException(code, message, traceId, inner);
 
 /// <summary>A CrossDB error in SQLSTATE class 23 (Integrity constraint violation).</summary>
