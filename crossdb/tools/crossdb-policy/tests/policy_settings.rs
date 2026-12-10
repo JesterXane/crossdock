@@ -274,3 +274,26 @@ fn sibling_workspaces_are_followed_transitively_and_cycles_end() {
     let report = crossdb_policy::check(&s.path("orm"));
     assert!(report.is_clean(), "{:#?}", report.findings);
 }
+
+#[test]
+fn an_empty_layer_list_allows_only_the_built_in_layers() {
+    // ORM 1 (JAM-958): `orm/` starts with `layers = []`; each later ticket adds its own layer.
+    let s = Scratch::empty("policy-layers-empty").unwrap();
+    let empty = "\n[workspace.metadata.policy]\nlayers = []\n";
+    workspace(
+        &s,
+        "orm",
+        empty,
+        "policy",
+        &[("gates", "test", ""), ("tool", "tool", "")],
+    );
+    let report = crossdb_policy::check(&s.path("orm"));
+    assert!(report.is_clean(), "{:#?}", report.findings);
+    let s = Scratch::empty("policy-layers-empty-bad").unwrap();
+    workspace(&s, "orm", empty, "policy", &[("core", "model", "")]);
+    let report = crossdb_policy::check(&s.path("orm"));
+    assert!(
+        !report.is_clean(),
+        "a crate in a layer the empty list doesn't name is refused"
+    );
+}
