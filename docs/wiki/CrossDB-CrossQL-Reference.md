@@ -353,6 +353,31 @@ The [type names](#grammar-types) are the syntax. DB 23 (JAM-750) defines the typ
 
 `ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY`, `PATH` and `DOCUMENT` are values only: they appear in results, parameters and expressions, but a table column can't have one of these types (rule 5). The exception is a `DOCUMENT` or `JSON` column that keeps a payload verbatim as received, with a written reason.
 
+**.NET types.** The C ABI (DB 27) and the `ADO.NET` provider (DB 54) hand values to .NET as these types. Where .NET has no type that holds every value, Crossdock has its own `readonly struct` in `Crossdock.Infrastructure.Types` (`src/Crossdock.Infrastructure/Types/`), tested against the Rust golden files (`tests/Crossdock.Tests/Types/CrossDbVectorTests.cs`).
+
+| CrossDB type | .NET type | Notes |
+| -- | -- | -- |
+| `BOOLEAN` | `bool` | |
+| `INT8`, `INT16`, `INT32`, `INT64`, `INT128` | `sbyte`, `short`, `int`, `long`, `Int128` | |
+| `UINT8`, `UINT16`, `UINT32`, `UINT64`, `UINT128` | `byte`, `ushort`, `uint`, `ulong`, `UInt128` | |
+| `INT256`, `UINT256` | `Int256`, `UInt256` | Crossdock's own; .NET has no 256-bit integer |
+| `DECIMAL(p, s)` | `ExactDecimal` | Crossdock's own: an `Int128` coefficient and a scale, 38 digits. `System.Decimal` holds a 96-bit integer, 28 or 29 digits ([Decimal](https://learn.microsoft.com/en-us/dotnet/api/system.decimal)), so it is an explicit conversion that throws when the value has no exact `decimal` form |
+| `FLOAT16`, `FLOAT32`, `FLOAT64` | `Half`, `float`, `double` | every bit kept, NaN payloads included |
+| `FLOAT128`, `FLOAT256` | `Float128`, `Float256` | Crossdock's own IEEE 754 binary128 and binary256 |
+| `TEXT` | `string` | |
+| `BINARY` | `byte[]` | |
+| `DATE` | `DateOnly` | the same range, 0001 to 9999 |
+| `TIME` | `TimeOnly` | the same 100 ns ticks |
+| `TIME WITH TIME ZONE` | `TimeWithTimeZone` | Crossdock's own: a `TimeOnly` and an offset in minutes |
+| `TIMESTAMP` | `DateTime` | the same 100 ns ticks |
+| `TIMESTAMP WITH TIME ZONE` | `DateTimeOffset` | the instant and its offset |
+| `INTERVAL YEAR TO MONTH` | `IntervalYearToMonth` | Crossdock's own: a number of months |
+| `INTERVAL DAY TO SECOND` | `TimeSpan` | the same 100 ns ticks |
+| `UUID` | `Guid` | the key's byte order is `Guid.ToByteArray(bigEndian: true)` ([ToByteArray](https://learn.microsoft.com/en-us/dotnet/api/system.guid.tobytearray)); version 7 values from `Crossdock.Infrastructure.Keys.UuidV7` sort in the same order as CrossDB's |
+| `HIERARCHY` | `Hierarchy` | Crossdock's own ORDPATH label |
+| `JSON` | `string` | the text as received |
+| `DOCUMENT`, `NODE`, `EDGE`, `PATH`, `ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY` | not mapped yet | values only (rule 5); their .NET shapes are designed in DB 27 and DB 54 |
+
 **Implicit conversions** happen only within a type family:
 
 - numbers widen to numbers (exact to exact, exact to approximate);
