@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -1600,3 +1600,138 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+## JAM-951 (spike): the C ABI async transport
+
+Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-ffi-spike/src/lib.rs` | The table of designs and where each lives |
+| `src/engine.rs` | The simulated engine core: `EngineSide` (the trait every transport implements), `SpinBudget`, and the loop `run` |
+| `src/wake.rs` | Sleeping and waking: `park` and `unpark`, the same for every design |
+| `src/mem.rs` | The shared block (`Shared`), 128-byte `Line`s, and the 32-byte completion `Cqe` |
+| `src/queue.rs` | The proven design (queue exports) and the platform option (callbacks) |
+| `src/rings.rs` | Candidates 1 and 2: the submission and completion rings, with their layout and protocol in the module docs |
+| `src/inplace.rs` | Candidate 3: in-place completion slots |
+| `src/topology.rs` | Which logical processors share a core (candidate 4) |
+| `src/clock.rs` | The CPU counter used for per-operation stamps |
+| `src/rivals.rs` | io_uring and IOCP rivals through `crossdb-sys` |
+| `src/ffi.rs` | The C interface: every export, each wrapped in `catch_unwind` |
+| `tests/exactly_once.rs` | The correctness tests, also run under Miri in the nightly GitHub workflow |
+| `benchmarks/Crossdock.CrossDb.Transport.Spike/Transports.cs` | The .NET side of each protocol |
+| `…/Bench.cs`, `Stats.cs`, `Program.cs` | The harness: placement, the run loop, the bootstrap, the report |
+
+#### Flow: one round trip on the rings (candidate 2)
+
+1. **Submit (.NET).** `RingTransport.Submit` (`Transports.cs`) checks for room against `sq_head`, then writes one 32-byte entry per statement into the submission ring and copies each payload into its slot. It publishes them all with one release store of `sq_tail`. Then a full fence and a read of `engine_sleeping`: only if the engine is asleep does it call `spike_ring_doorbell`, which unparks the engine thread.
+2. **Take (engine).** `RingEngine::take` (`src/rings.rs`) acquire-loads `sq_tail`, reads every new entry, computes each statement's result, and release-stores `sq_head`.
+3. **Complete (engine).** `RingEngine::complete` writes one completion per statement and release-stores `cq_tail`. Then a full fence and a read of `caller_waiting`: it unparks the caller only if the caller is asleep.
+4. **Wait (.NET).** `RingTransport.Wait` reads `cq_tail`. If nothing is there, it spins up to its adaptive budget, then calls `spike_ring_wait`, which parks the thread until the completion ring is not empty. It copies the completions out and release-stores `cq_head`.
+
+With both sides hot, a round trip makes no function call into Rust at all: it is stores and loads on shared memory.
+
+#### Flow: the proven design
+
+`spike_q_submit` copies the statements into a `crossdb_prims::spsc` queue and wakes the engine if it sleeps. The engine pushes completions into a second queue. `spike_q_poll` copies them out, or `spike_q_wait` blocks until one arrives. Every request and every result is a call.
+
+### 2. Designs and why
+
+#### One engine loop for every design
+
+Every transport implements `EngineSide` (`take`, `complete`, `has_work`, `prepare_sleep`, `finish_sleep`), and one loop drives them all (`engine.rs`, `run`). Differences in the measurements then come from the transports, not from different engine loops. The spike deliberately does not use `crossdb-rt` itself, so nothing else runs on the core.
+
+#### The sleeping flag and the fence (the Dekker pattern)
+
+Before parking, a side stores 1 into its "sleeping" flag, issues a `SeqCst` fence, and checks for work once more. The other side publishes, fences, then reads the flag. With a fence on both sides, at least one of them sees the other's write, so a sleeper is never left asleep with work pending. When the flag is 0, the doorbell (a system call) is skipped. That is the common case under load. io_uring's SQ-poll mode uses the same idea with `IORING_SQ_NEED_WAKEUP`.
+
+#### Adaptive spinning
+
+`SpinBudget` spins for twice an exponentially weighted mean of recent idle gaps (weight 1/8), capped. A partner that answers quickly keeps the side spinning; a long pause stops the spinning. Gaps above the cap count as the cap, so one long pause cannot switch spinning off for good. glibc's adaptive mutex uses the same formula for locks.
+
+#### In-place slots need more than three states
+
+FlexSC's syscall pages use free, submitted, busy and done. Our slots add `FOLLOWER` for the second and later statements of an entry, and `TAKEN` for an entry the engine holds. Without `TAKEN`, an engine that holds entries (to complete them out of order) can lap the array and take a held entry twice. The exactly-once tests caught exactly that in the first version.
+
+#### Engine-owned shared memory, read by layout
+
+The Rust side allocates each block (`mem.rs`, `Shared`) and writes a header with a magic number, a version and the offsets. The .NET side reads the header to find everything else and refuses an unknown layout. One allocation, aligned to 128 bytes, and every counter on its own 128-byte line, so two counters never share a cache line or an adjacent-line prefetch pair.
+
+#### A panic never crosses the boundary
+
+Every export runs inside `catch_unwind` (`ffi.rs`, `guard`) and returns an error code instead. Unwinding out of an `extern "C"` function aborts the process.
+
+#### The CPU counter, not `Stopwatch`
+
+On Windows, `Stopwatch` ticks every 100 ns, coarser than the differences being measured. `spike_ticks` reads RDTSC (x86_64) or `CNTVCT_EL0` (aarch64). The harness calibrates its rate against `Stopwatch` and reports what one stamp costs.
+
+### 3. Stack concepts
+
+- **`LibraryImport` and source-generated P/Invoke.** .NET generates the marshalling code at compile time. Every argument here is blittable (integers and pointers), so a call is a direct native call. [Docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation).
+- **`SuppressGCTransition`.** It skips the switch from cooperative to preemptive GC mode on a call. It is allowed only for functions that run for under 1 µs, never block, never call back, never throw and do not touch locks or other concurrency primitives. That is why `spike_q_submit`, which may wake the engine, does not carry it. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute).
+- **`UnmanagedCallersOnly` and `delegate* unmanaged`.** These let native code call a static C# method through a plain function pointer, which is how the callbacks design delivers completions. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.unmanagedcallersonlyattribute).
+- **`Volatile.Read` and `Volatile.Write`, `Interlocked.MemoryBarrier`.** These are the .NET counterparts of Rust's Acquire loads, Release stores and `fence(SeqCst)`. Both sides must use matching orderings on the same shared memory.
+- **`std::thread::park` and `unpark`.** Each thread has a token, so an `unpark` that comes before the `park` is not lost. `park` may return spuriously, so every park sits in a loop that re-checks its condition. [Docs](https://doc.rust-lang.org/std/thread/fn.park.html).
+- **SMT (Hyper-Threading).** Two hardware threads on one core share its L1 data cache, so a cache line moves between them without leaving the core.
+- **Percentile bootstrap.** Resample the 30 per-run values with replacement 10,000 times, take each resample's median, and read the 0.5th and 99.5th percentiles: a 99% interval with no assumption about the distribution's shape.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+1. Implement `EngineSide` for its engine side in a new module under `src/`, and add a Rust caller with the same protocol.
+2. Add `create`, `base` or submit, wait and `destroy` exports to `ffi.rs`, each inside `guard`.
+3. Add a case to `tests/exactly_once.rs`, then run `cargo test -p crossdb-ffi-spike`. Miri covers it in the nightly GitHub workflow (rule 21: never locally).
+4. Add its .NET side to `Transports.cs`, a row to `Designs.All` (`Bench.cs`), and a case to `Check.cs`. Then run `-- check`.
+
+#### B. Change a ring's size or layout
+
+The layout lives in two places: the Rust module docs and constants (`rings.rs`, `inplace.rs`) and the .NET constants (`Transports.cs`). Change both, then bump the version field on both sides so a mismatch is refused, not misread.
+
+#### C. Run a quick measurement
+
+`dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run --runs 3 --ops 100000 --scenarios 1x1`, or `-- demo`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A .NET program calls CrossDB through a C interface. The question was how requests and results should cross that boundary. The usual way, as in PostgreSQL's libpq, is a function call for each request and each result. The alternative is shared memory: the caller writes requests into a ring the engine reads, and the engine writes results into a ring the caller reads, as Linux's io_uring does with the kernel. Then, while both sides are busy, a round trip involves no function call at all, only memory both can see. The spike built the conventional design, four new ones and five rivals behind one interface. It checked each for exactly-once delivery under random delays and reordering, in Rust (also under Miri) and in .NET, and timed millions of round trips from .NET with the CPU's own clock. The report holds the numbers, the 99% intervals and the decision. The numbers came from a shared dev machine, so they are not verified. The first version of the engine's C interface builds the conventional design; the rings are reconsidered with GitHub measurements at the end of the project.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Why sleeping matters.** Spinning is fastest but burns a core. Sleeping saves the core but costs a wake-up through the OS. The adaptive budget spins only as long as the partner usually takes to answer.
+2. **Why the doorbell is usually free.** Each side announces when it sleeps. The other side only makes the wake-up call when that flag is set, and a fence on both sides guarantees nobody is missed.
+3. **In-place completion.** The result goes back into the request's own slot, an idea from FlexSC (OSDI 2010). The question is whether that saves cache-line traffic.
+4. **Sibling hardware threads.** Two hardware threads of one core share its L1 cache, so the hand-off never leaves the core. The cost is that they also share the core's execution units.
+5. **How it was measured fairly.** Every design ran in every round in a shuffled order, 30 times. Every result was checked. The figures are medians with bootstrap intervals, and the decision rule is fixed in advance.
+
+### 6. Q&A drill
+
+1. **Why not just use callbacks?** A callback runs on the engine thread, so the caller still needs a queue and a wake-up to learn about it; it moves the problem rather than solving it. It also puts managed code on an engine core.
+2. **Why `SeqCst` fences and not just Acquire/Release?** The sleep handshake needs a store followed by a load of a different location on each side (store "sleeping", load the ring; store the ring, load "sleeping"). Release/Acquire does not order a store before a later load. A full fence does.
+3. **What stops the completion ring from overflowing?** The caller keeps at most as many statements outstanding as the ring holds, and the rings are the same size. The engine also waits for room if a caller breaks the rule.
+4. **How do you know the .NET side follows the protocol?** `-- check` runs it under the same reordering and delay settings as the Rust tests, verifying every result and that each statement completes exactly once.
+5. **Why is the stamp an FFI call?** .NET has no RDTSC intrinsic. The call costs a few nanoseconds, is the same for every design, and is reported.
+
+### 7. Glossary
+
+- **Doorbell:** the call that wakes a sleeping engine thread.
+- **Entry:** one submission of 1 to 64 statements, completed as a unit.
+- **SQ / CQ:** submission queue / completion queue (ring buffers).
+- **In flight:** entries submitted and not yet completed.
+- **Spin-then-park:** spin for a while, then sleep.
+- **SMT sibling:** the other hardware thread of the same physical core.
+- **Invariant TSC:** a time-stamp counter that runs at a constant rate in every power state.
+- **Percentile bootstrap:** a confidence interval made by resampling the data.
+
+### 8. Exercises (with answers)
+
+1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
+2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
+3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.
