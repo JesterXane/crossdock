@@ -1,11 +1,12 @@
-//! Checks `ident::is_id_start`, `is_id_continue` and `is_pc` against the UCD files directly, for every code point
-//! from U+0000 to U+10FFFF: `ID_Start` and `ID_Continue` in `DerivedCoreProperties.txt`, and General_Category `Pc`
-//! in `UnicodeData.txt`. The files are parsed here on their own, not through `crossdb-ucdgen`.
+//! Checks `ident::is_id_start`, `is_id_continue`, `is_xid_start`, `is_xid_continue` and `is_pc` against the UCD
+//! files directly, for every code point from U+0000 to U+10FFFF: `ID_Start`, `ID_Continue`, `XID_Start` and
+//! `XID_Continue` in `DerivedCoreProperties.txt`, and General_Category `Pc` in `UnicodeData.txt`. The files are
+//! parsed here on their own, not through `crossdb-ucdgen`.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 
-use crossdb_unicode::ident::{is_id_continue, is_id_start, is_pc};
+use crossdb_unicode::ident::{is_id_continue, is_id_start, is_pc, is_xid_continue, is_xid_start};
 
 const CODE_POINTS: usize = 0x11_0000;
 
@@ -111,6 +112,18 @@ fn id_start_matches_derived_core_properties() {
 fn id_continue_matches_derived_core_properties() {
     let (set, total) = derived(&ucd("DerivedCoreProperties.txt"), "ID_Continue");
     assert_eq!(check_all("is_id_continue", &set, is_id_continue), total);
+}
+
+#[test]
+fn xid_start_matches_derived_core_properties() {
+    let (set, total) = derived(&ucd("DerivedCoreProperties.txt"), "XID_Start");
+    assert_eq!(check_all("is_xid_start", &set, is_xid_start), total);
+}
+
+#[test]
+fn xid_continue_matches_derived_core_properties() {
+    let (set, total) = derived(&ucd("DerivedCoreProperties.txt"), "XID_Continue");
+    assert_eq!(check_all("is_xid_continue", &set, is_xid_continue), total);
 }
 
 #[test]
