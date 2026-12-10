@@ -151,6 +151,21 @@ jobs:
       - name: Unicode tables match the pinned data
         run: cargo run -q -p crossdb-ucdgen --locked -- check
 
+      # DB 11 (JAM-738): the Rust and C# error-code tables and the wiki page CrossDB-Error-Codes must equal what
+      # crossdb-errgen makes from crossdb/errors.txt. On a pull request it also compares errors.txt with the base
+      # commit (fetched by the format gate above): a name is never removed, renamed or reused, and its SQLSTATE and
+      # transient flag never change.
+      - name: Error codes match the registry
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            cargo run -q -p crossdb-errgen --locked -- check --base "$BASE_SHA"
+          else
+            cargo run -q -p crossdb-errgen --locked -- check
+          fi
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 

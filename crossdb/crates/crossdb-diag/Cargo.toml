@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-diag"
+description = "CrossDB platform: error codes, the telemetry facade, trace context and the OTLP encoder (DB 11)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "platform"

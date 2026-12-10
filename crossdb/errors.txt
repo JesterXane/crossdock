@@ -1,0 +1,69 @@
+# CrossDB error-code registry (DB 11, JAM-738). Specified on the wiki page CrossDB-Error-Codes, which
+# `crossdb-errgen` generates from this file, with the Rust table (crates/crossdb-diag/src/codes.rs) and the C# table
+# (src/Crossdock.Infrastructure/CrossDb/CrossDbCodes.g.cs). `cargo run -p crossdb-errgen -- check --base origin/main`
+# fails if a generated file is stale, or if a name is removed, renamed or reused.
+#
+# Three kinds of line, fields separated by single spaces; the last field runs to the end of the line:
+#   class <CC> <ExceptionType> <title>       a SQLSTATE class: its two characters, the .NET exception type for it
+#                                            (a subclass of CrossDbException) and the class's title.
+#   <Name> <SQLSTATE> <transient> <since> <meaning>
+#   retired <Name> <ticket>                  a name no longer used, kept so it is never reused.
+# Every code's class needs a `class` line above it.
+# - Name: PascalCase ASCII letters and digits, starting with a capital. It is the Problem Details "code" as-is.
+#   A name is never removed, renamed or reused, and its SQLSTATE and transient flag never change. To stop using a
+#   name, replace its line with a `retired` line.
+# - SQLSTATE: five characters, digits and capital letters; the first two are the class. Classes starting with 0-4 or
+#   A-H are the SQL standard's; 5-9 and I-Z are implementation-defined. Most values follow PostgreSQL's errcodes.txt.
+# - transient: yes when retrying the same work may succeed (the .NET IsTransient), else no.
+# - since: the Linear issue that added the code.
+# - meaning: one sentence, ending with a full stop.
+# Lines starting with '#' and empty lines are ignored.
+
+class 0A CrossDbFeatureNotSupportedException Feature not supported
+FeatureNotSupported 0A000 no JAM-738 The request needs a feature this CrossDB build does not have.
+FormatVersionUnknown 0A000 no JAM-738 A file or page was written in a format version this binary cannot read.
+FormatEpochTooNew 0A000 no JAM-738 A file was written by a newer CrossDB whose formats this binary may not write.
+
+class 23 CrossDbIntegrityException Integrity constraint violation
+NotNullViolation 23502 no JAM-738 A NOT NULL column was given no value.
+UniqueViolation 23505 no JAM-738 A row would duplicate a key that must be unique.
+
+class 40 CrossDbSerializationException Transaction rollback
+SerializationFailure 40001 yes JAM-738 The transaction could not be serialized with concurrent ones and was rolled back.
+Deadlock 40P01 yes JAM-738 The transaction was chosen as the victim of a deadlock and was rolled back.
+
+class 53 CrossDbResourceException Insufficient resources
+DiskFull 53100 no JAM-738 A write failed because the volume has no free space.
+OutOfMemory 53200 no JAM-738 Memory could not be allocated for the request.
+
+class 55 CrossDbObjectStateException Object not in prerequisite state
+DirectoryInUse 55006 no JAM-738 The data directory is locked by another CrossDB process.
+
+class 57 CrossDbInterventionException Operator intervention
+OperationCanceled 57014 no JAM-738 The operation was canceled before it finished.
+Shutdown 57P01 no JAM-738 The engine is shutting down and refused the operation.
+
+class 58 CrossDbSystemException System error (outside CrossDB)
+IoError 58030 no JAM-738 The operating system reported an I/O error.
+StorageRefused 58000 no JAM-738 The durability self-test refused the data directory.
+StorageNetworkFileSystem 58000 no JAM-738 The data directory is on a network file system, which the self-test refuses.
+StorageVolatileFileSystem 58000 no JAM-738 The data directory is on a memory-backed file system such as tmpfs.
+StorageFuseFileSystem 58000 no JAM-738 The data directory is on a FUSE file system, which the self-test refuses.
+StorageNoDirectIo 58000 no JAM-738 The data directory's file system rejected direct I/O.
+StorageNoAlignment 58000 no JAM-738 No direct-I/O alignment worked on the data directory.
+StoragePreallocationUnsupported 58000 no JAM-738 The data directory's file system cannot preallocate files.
+StorageProbeFailed 58000 no JAM-738 A step of the durability self-test's probe failed.
+StorageProbeMismatch 58000 no JAM-738 A page the self-test wrote and flushed read back different.
+TelemetryExportFailed 58030 yes JAM-738 A telemetry exporter could not write or send its signals.
+
+class XX CrossDbInternalException Internal error and data corruption
+InternalError XX000 no JAM-738 A condition that should be impossible happened; it is a CrossDB bug.
+PageChecksumMismatch XX001 no JAM-738 A page's stored checksum does not match its bytes; the page is quarantined.
+PageQuarantined XX001 no JAM-738 The page asked for is quarantined because it failed a checksum check.
+FileTruncated XX001 no JAM-738 A file or unit ended before its header said it would.
+FileBadMagic XX001 no JAM-738 A file does not start with the magic its type requires.
+FormatFieldInvalid XX001 no JAM-738 A stored header or record field holds a value its format forbids.
+FormatChecksumMismatch XX001 no JAM-738 A file header or record's stored checksum does not match its bytes.
+EncodingInvalid XX001 no JAM-738 Stored bytes are not a valid encoding (for example a truncated or non-canonical varint).
+QuarantineLogCorrupt XX001 no JAM-738 The quarantine registry's log failed a check before its last complete record.
+TelemetryFileCorrupt XX001 no JAM-738 An OTLP telemetry file failed a check before its last complete record.
