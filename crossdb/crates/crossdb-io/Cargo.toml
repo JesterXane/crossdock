@@ -11,6 +11,7 @@ publish.workspace = true
 layer = "platform"
 
 [dependencies]
+crossdb-diag = { path = "../crossdb-diag" }
 crossdb-sys = { path = "../crossdb-sys" }
 
 [dev-dependencies]

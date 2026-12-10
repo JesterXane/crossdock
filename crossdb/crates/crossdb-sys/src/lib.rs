@@ -57,6 +57,7 @@ use windows as os;
 
 pub mod aligned;
 pub mod clock;
+pub mod diag;
 pub mod events;
 pub mod fault;
 mod file;

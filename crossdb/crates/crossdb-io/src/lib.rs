@@ -8,6 +8,7 @@
 //!   poisoned until the directory is reopened. Either way, recovery on the next open decides what survived.
 #![forbid(unsafe_code)]
 
+pub mod diag;
 pub mod selftest;
 mod storage;
 
