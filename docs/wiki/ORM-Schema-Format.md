@@ -1,0 +1,182 @@
+# ORM Schema Format
+
+_Last updated: 2026-12-09, during JAM-959 (ORM 2). **Draft: format 1 is not yet approved.**_
+
+A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
+
+Rule 14 applies: this page is written before the parser (`orm/crates/orm-schema`, planned), the format is versioned as `orm-schema/1` in `orm/formats.txt`, and the golden files in `orm/crates/orm-schema/golden/orm-schema/v1/` must be read the same way by every later version.
+
+This page says what is **valid** and what the parser builds. What each declaration **does** (code generation, migrations, catalog checks such as BCNF) is specified by later ORM tickets. A file this parser accepts can still be refused by them.
+
+## Example
+
+```
+format 1
+
+/// Product information: items and their brands.
+schema pim
+
+/// A brand that items are sold under.
+table brand {
+  id    uuid  key
+  name  text  collate "und" unique
+}
+
+/// A sellable item.
+table item {
+  id               uuid  key
+  sku              text  unique
+  name             text
+  brand_id         uuid  -> brand.id
+  discontinued_on  date?
+    reason "only discontinued items have a date"
+
+  fd sku -> name, brand_id
+  path by_brand (brand_id)
+}
+
+/// Items of one brand, in SKU order.
+query items_by_brand(brand uuid) = `
+  FROM item
+  |> WHERE brand_id = @brand
+  |> ORDER BY sku
+`
+
+publication item_changes tables (item, brand)
+```
+
+## Lexical rules
+
+- **Encoding.** UTF-8 with no byte-order mark. Outside string literals, doc text, comments and query text every byte is ASCII. Inside them any UTF-8 is kept byte for byte, with no normalization. Invalid UTF-8 is an error.
+- **Size.** A file is at most 1 MiB (1,048,576 bytes); a larger file is refused before parsing.
+- **Line endings.** LF or CRLF, mixed freely. A lone CR is an error.
+- **White space.** Spaces, tabs and line endings separate tokens and are otherwise ignored: the format is not indentation-sensitive. The canonical printer (below) fixes the layout.
+- **Comments.** `//` to the end of the line. A comment is ignored except by the printer, which keeps it on its own line before the declaration or member that follows it.
+- **Doc text.** `///` to the end of the line. One or more `///` lines directly before a `schema`, `table`, column, `query` or policy declaration are its documentation; the parser keeps their text (after `///` and one optional space) joined by LF. Doc text anywhere else is an error.
+- **Identifiers.** `[a-z][a-z0-9_]*`, at most 63 bytes, case-sensitive. A keyword (below) is never an identifier. There is no quoting.
+- **Reserved words.** `format schema table query key unique fd path reason collate default true false`. These are never identifiers, because a table member or column option may start with them. Every other word in the grammar below (`partition`, `on`, `by`, `from`, `to`, `label`, `years`, …) is contextual: it is a keyword only where the grammar expects it, so `from`, `to` and `label` stay usable as column names. Type names are not reserved either.
+- **Integers.** `0` or `[1-9][0-9]*`, at most 19 digits (fits a signed 64-bit integer), with an optional leading `-` where a default value allows it.
+- **Decimals.** An integer, `.`, then one or more digits. At most 38 digits in all.
+- **Strings.** `"` … `"` on one line. The escapes are `\"` and `\\`; any other `\` is an error. A string is at most 4,096 bytes.
+- **Query text.** `` ` `` … `` ` ``, may span lines, kept byte for byte (decision 12). It cannot contain a backtick. At most 65,536 bytes. The parser checks only that it is closed; DB 35's CrossQL parser checks its content in a later ORM ticket, and its errors point at lines of this file.
+- **Punctuation.** `{ } ( ) , . -> ? =`.
+
+## File structure
+
+```
+file        = "format" "1" { doc } "schema" ident { declaration }
+declaration = { doc } ( table | query | policy )
+doc         = "///" text-to-end-of-line
+```
+
+- The first token of a file is `format` and the second is the format number. A number other than `1` is refused with `unsupported-format`.
+- One `schema` per file. Its name is the module's schema name (`pim`, `messaging`); every table it declares belongs to it.
+- Names are unique within a file across tables, queries and policies (`duplicate-name`).
+
+## Tables
+
+```
+table   = "table" ident "{" { member } "}"
+member  = { doc } ( column | table_key | table_unique | table_fk | fd | path )
+column  = ident type [ "?" ] { column_option }
+column_option = "key" | "unique" | "->" ident "." ident
+              | "collate" string | "default" literal | "reason" string
+table_key    = "key" "(" ident { "," ident } ")"
+table_unique = "unique" "(" ident { "," ident } ")"
+table_fk     = "(" ident { "," ident } ")" "->" ident "(" ident { "," ident } ")"
+fd           = "fd" ident { "," ident } "->" ident { "," ident }
+path         = "path" ident "(" ident { "," ident } ")"
+literal      = string | integer | decimal | "true" | "false"
+```
+
+- **Primary key.** Exactly one per table: either one column marked `key`, or one `key (…)` member. None or two is `key`.
+- **Nullable columns** are written `type?` and must have `reason "…"` (rule 5, decision 10); without it the error is `missing-reason`. `reason` on a column that is not nullable and not atomic-reason-bearing (below) is `unexpected-reason`.
+- **Atomic reasons.** A `document` column (a payload kept verbatim as received, rule 5) must have `reason "…"` too. A column that is both nullable and `document` has one `reason`, which must explain both.
+- **Foreign keys.** `-> table.column` on a column, or `(a, b) -> table (x, y)` as a member, with equal column counts. The target may be in the same file only; cross-module references are forbidden by rule 1.
+- **Functional dependencies.** `fd a, b -> c, d` declares that `a, b` determine `c, d` (rule 5). The parser checks only that each name is a column of the table.
+- **Query paths.** `path name (a, b)` declares a query path, which rule 5 requires to be indexed.
+- **Options appear at most once** per column, in any order; the printer writes them in the order of the grammar.
+
+## Types
+
+**Pending DB 23's approved canonical names** (requested from Lane 3, 2026-12-09). Decision 4: a column's type is written with exactly DB 23's canonical names, in lower case, with no aliases, for example `int32`, `uint64`, `decimal(38,4)`, `uuid`, `text`, `date`, `timestamptz`. Composite types (ARRAY, ROW, …) are not column types (rule 5); `document` is, with a reason.
+
+```
+type = type_name [ "(" integer { "," integer } ")" ]
+```
+
+## Declared queries
+
+```
+query = "query" ident "(" [ param { "," param } ] ")" "=" query_text
+param = ident type
+```
+
+A parameter is referred to in the text as `@name`. The parser keeps the text and its location; it does not read it.
+
+## Policies
+
+Rule 6's closed list of declarative engine policies. Each form is fixed here so format 1 never changes for them; what each does is specified when a ticket builds it.
+
+```
+policy = partition | retain | downsample | row_security | mask
+       | duality | graph | projection | publication
+duration = integer ( "years" | "months" | "days" | "hours" | "minutes" | "seconds" )
+
+partition    = "partition" ident "on" ident "by" ( "range" "(" ident ")" "every" duration
+             | "hash" "(" ident { "," ident } ")" "into" integer
+             | "list" "(" ident ")" )
+retain       = "retain" ident "on" ident "by" ident "for" duration
+downsample   = "downsample" ident "on" ident "by" ident "every" duration "into" ident "=" query_text
+row_security = "row_security" ident "on" ident "for" verb { "," verb } "using" query_text
+verb         = "read" | "insert" | "update" | "delete"
+mask         = "mask" ident "on" ident "." ident "with" ident [ "(" literal { "," literal } ")" ]
+duality      = "duality" ident "=" query_text
+graph        = "graph" ident "{" { graph_part } "}"
+graph_part   = "node" ident "label" ident
+             | "edge" ident "from" ident "to" ident "label" ident
+projection   = "projection" ident "=" query_text
+publication  = "publication" ident "tables" "(" ident { "," ident } ")"
+```
+
+- `row_security`'s `using` text is a predicate in rule 6's restricted predicate language; `downsample`, `duality` and `projection` texts are CrossQL (restricted declarative CrossQL for projections). Like declared queries, the parser keeps them verbatim.
+- A policy starts with its kind word (`partition`, `retain`, …); there is no `policy` keyword.
+- Tables named by a policy must be declared in the same file (`unknown-table`).
+
+## Errors
+
+Every error has a code, the file, a 1-based line and column (counted in bytes from the start of the line), and a message. The parser stops at the first error.
+
+| Code | When |
+| -- | -- |
+| `encoding` | Invalid UTF-8, a byte-order mark, a non-ASCII byte outside strings, doc text, comments and query text |
+| `too-large` | The file is over 1 MiB, or a string, query text or identifier is over its limit |
+| `line-ending` | A lone CR |
+| `token` | A character that starts no token, an unclosed string or query text, a bad escape, an integer out of range |
+| `syntax` | A token where the grammar does not allow it |
+| `unsupported-format` | `format` is not `1` |
+| `depth` | Nesting deeper than 32 |
+| `duplicate-name` | Two declarations, or two columns of one table, with the same name |
+| `unknown-type` | A type name DB 23 does not define, or wrong parameters |
+| `key` | A table with no primary key, or with two |
+| `missing-reason` | A nullable or `document` column without `reason` |
+| `unexpected-reason` | `reason` on a column that needs none |
+| `duplicate-option` | A column option given twice |
+| `unknown-column` | A key, unique, foreign key, fd, path or policy naming a column the table does not have |
+| `unknown-table` | A foreign key or policy naming a table not declared in the file |
+| `misplaced-doc` | `///` before something that takes no documentation |
+
+## Canonical form
+
+The printer writes a parsed file in one layout, so `parse(print(x)) == x` for every file the parser accepts, and `print(parse(print(x))) == print(x)`:
+
+- `format 1`, a blank line, the schema's doc text and `schema`, a blank line, then each declaration in file order, separated by one blank line.
+- Two spaces of indentation inside braces; one member per line; column names, types and options aligned in columns per table.
+- Comments and doc text kept, each on its own line before what follows it.
+- LF line endings and a final LF.
+
+## Golden files
+
+`orm/crates/orm-schema/golden/orm-schema/v1/` holds valid files with their expected trees and canonical prints, and invalid files with their expected error (code, line, column). Every later version of the parser must give the same results for them; `crossdb-policy formats` enforces that they never change.
+
+See also: [ORM Code Guide](ORM-Code-Guide), [Architecture](Architecture), [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference).
