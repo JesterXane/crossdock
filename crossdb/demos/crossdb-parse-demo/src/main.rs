@@ -1,7 +1,7 @@
 //! `crossdb-parse-demo [--root <workspace>] [--repl]`: the DB 35 visual demo. See the library documentation.
 #![forbid(unsafe_code)]
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -154,6 +154,8 @@ fn repl() -> bool {
     let mut session = Dialect::CrossQl1;
     let mut buf = String::new();
     let stdin = std::io::stdin();
+    // Input from a file or pipe is echoed after the prompt, so a scripted session reads like a typed one.
+    let echo = !stdin.is_terminal();
     let prompt = |buf: &str, d: Dialect| {
         let p = if buf.is_empty() {
             format!("{} > ", d.name())
@@ -166,6 +168,9 @@ fn repl() -> bool {
     prompt(&buf, session);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        if echo {
+            println!("{line}");
+        }
         let t = line.trim();
         if buf.is_empty() {
             match t {
@@ -205,10 +210,15 @@ fn repl() -> bool {
 fn run(args: Vec<String>) -> ExitCode {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut interactive = false;
+    let mut scene: Option<u32> = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repl" => interactive = true,
+            "--scene" => match it.next().and_then(|n| n.parse().ok()) {
+                Some(n @ 1..=4) => scene = Some(n),
+                _ => return usage(),
+            },
             "--root" => match it.next() {
                 Some(d) => root = PathBuf::from(d),
                 None => return usage(),
@@ -224,13 +234,28 @@ fn run(args: Vec<String>) -> ExitCode {
         };
     }
     println!("{BOLD}CrossDB DB 35: the CrossQL parser{RESET}");
-    let mut ok = scene_tree();
-    ok &= scene_fingerprint();
-    ok &= scene_mistakes();
-    ok &= scene_corpus(&root);
+    let wanted = |n: u32| scene.is_none_or(|s| s == n);
+    let mut ok = true;
+    if wanted(1) {
+        ok &= scene_tree();
+    }
+    if wanted(2) {
+        ok &= scene_fingerprint();
+    }
+    if wanted(3) {
+        ok &= scene_mistakes();
+    }
+    if wanted(4) {
+        ok &= scene_corpus(&root);
+    }
     println!();
     if ok {
-        println!("{GREEN}{BOLD}All four scenes behaved as they should.{RESET}");
+        let what = if scene.is_some() {
+            "The scene behaved as it should."
+        } else {
+            "All four scenes behaved as they should."
+        };
+        println!("{GREEN}{BOLD}{what}{RESET}");
         ExitCode::SUCCESS
     } else {
         println!("{RED}{BOLD}A scene did not behave as it should.{RESET}");
@@ -239,7 +264,7 @@ fn run(args: Vec<String>) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: crossdb-parse-demo [--root <workspace>] [--repl]");
+    eprintln!("usage: crossdb-parse-demo [--root <workspace>] [--scene <1-4>] [--repl]");
     ExitCode::from(2)
 }
 

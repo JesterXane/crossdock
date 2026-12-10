@@ -86,6 +86,15 @@ fn masks_literals_parameters_and_constant_lists() {
         ),
         ("SELECT A FROM T", "SELECT a FROM t"),
         ("SELECT \"A\" FROM t", "SELECT \"A\" FROM t"),
+        // JSON keys keep their case, quoted or not (decision 16); the document column is a name and folds.
+        (
+            "SELECT D NAVIGATE Shipping[0].Zip FROM t",
+            "SELECT d NAVIGATE \"Shipping\"[?].\"Zip\" FROM t",
+        ),
+        (
+            "SELECT d FROM t WHERE d HAS \"Shipping\".zip",
+            "SELECT d FROM t WHERE d HAS \"Shipping\".\"zip\"",
+        ),
     ];
     for (input, want) in cases {
         assert_eq!(masked(input), want, "{input}");

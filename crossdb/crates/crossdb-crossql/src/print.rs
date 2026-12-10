@@ -6,8 +6,9 @@
 //! a label as `:`).
 //!
 //! With `mask` set the printer writes the statement's fingerprint text (user decision 7): literals and parameters
-//! become `?`, a list of only literals and parameters becomes `?...`, unquoted names are case-folded (UAX #44 default
-//! case folding, as names compare, DB 24), and the `DIALECT` header is left out because the fingerprint keeps the
+//! become `?`, a list of only literals and parameters becomes `?...`, unquoted names are case-folded (default case
+//! folding, The Unicode Standard section 3.13, as names compare, DB 24) apart from the JSON keys of `NAVIGATE` and `HAS` paths, which match exactly
+//! and keep their case (user decision 16), and the `DIALECT` header is left out because the fingerprint keeps the
 //! dialect separately.
 
 use crossdb_unicode::case::{FoldOptions, fold};
@@ -2674,7 +2675,14 @@ impl<'a> Printer<'a> {
                         self.g(".");
                         self.tight = true;
                     }
-                    self.ident(n);
+                    if self.mask {
+                        // A JSON key matches exactly (user decision 16): quoted or not, it keeps its case, written
+                        // as a delimited identifier so both spellings give one fingerprint.
+                        let q = format!("\"{}\"", n.value.replace('"', "\"\""));
+                        self.w(&q);
+                    } else {
+                        self.ident(n);
+                    }
                 }
                 DocumentStep::Wildcard => {
                     if i > 0 {

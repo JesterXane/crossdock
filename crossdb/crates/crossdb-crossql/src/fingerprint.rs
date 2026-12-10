@@ -1,7 +1,8 @@
 //! Statement fingerprints (user decision 7).
 //!
 //! A fingerprint identifies a statement's shape: two statements that differ only in literal values, parameter names,
-//! the length of a constant list, the case of unquoted names, spacing or comments have the same fingerprint. It is built
+//! the length of a constant list, the case of unquoted names (not of JSON keys in document paths, user decision 16),
+//! spacing or comments have the same fingerprint. It is built
 //! from the AST, not the tokens: [`crate::print::masked`] writes the canonical text, and its XXH3-64 hash (DB 4) is the
 //! fingerprint's value. The dialect is kept beside the hash, so the same text in two dialects never collides.
 
