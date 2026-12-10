@@ -2,9 +2,11 @@
 //!
 //! - `crossdb-diag dump <path>`: prints an OTLP file (`*.cdbotlp`), a quarantine log (`*.cdbq`), or every one of
 //!   them in a directory, one key=value line per record.
-//! - `crossdb-diag quarantine list <dir>`: the units quarantined now in the database directory `<dir>`.
+//! - `crossdb-diag quarantine list <dir>`: the units quarantined now in the database directory `<dir>`. It only
+//!   reads, so it is safe while an engine has the directory open.
 //! - `crossdb-diag quarantine release <dir> <file> <unit> <reason>`: releases a unit (an operator's command, after
-//!   repairing or rebuilding it).
+//!   repairing or rebuilding it). It takes the directory's DB 17a lock first, so it is refused with
+//!   `DirectoryInUse` while an engine has the directory open; a running engine releases through its own API.
 //!
 //! Exit codes: 0 success, 1 an error (printed as `<Code> (<SQLSTATE>): <message>`), 2 a usage error.
 #![forbid(unsafe_code)]
@@ -18,7 +20,7 @@ use crossdb_diag::console::quote;
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::otlp::{Attribute, decode_logs, decode_metrics, decode_spans};
 use crossdb_diag_store::otlp_file::{self, Signal};
-use crossdb_diag_store::quarantine::{self, Kind, QuarantineLog};
+use crossdb_diag_store::quarantine::{self, Kind};
 
 fn attrs(line: &mut String, a: &[Attribute]) {
     for x in a {
@@ -169,8 +171,7 @@ fn run(args: &[String]) -> Result<bool, Error> {
     match a.as_slice() {
         ["dump", path] => dump(Path::new(path)).map(|()| true),
         ["quarantine", "list", dir] => {
-            let log = QuarantineLog::open(Path::new(dir), None)?;
-            let q = log.quarantined();
+            let q = quarantine::list(Path::new(dir))?;
             println!("quarantined={}", q.len());
             for e in q {
                 println!(
@@ -190,8 +191,7 @@ fn run(args: &[String]) -> Result<bool, Error> {
                     format!("unit '{unit}' is not a number"),
                 )
             })?;
-            let mut log = QuarantineLog::open(Path::new(dir), None)?;
-            log.release(file, unit, reason, now())?;
+            quarantine::release_offline(Path::new(dir), file, unit, reason, now())?;
             println!("released file={} unit={unit}", quote(file));
             Ok(true)
         }

@@ -98,6 +98,7 @@ name = "crossdb-diag-store"
 version = "0.1.0"
 dependencies = [
  "crossdb-diag",
+ "crossdb-io",
  "crossdb-prims",
  "crossdb-sys",
 ]

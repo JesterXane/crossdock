@@ -172,7 +172,7 @@ The design is on [CrossDB Architecture, "Errors, diagnostics and telemetry"](Cro
 
   `<scratch>` (default: a new folder in the system temp directory) keeps the files, so you can then try the tool by hand:
   - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-1` prints the quarantine log;
-  - `cargo run -p crossdb-diag-store -- quarantine list <scratch>/scene-1`, then `quarantine release <scratch>/scene-1 orders.cdb 2 "restored from backup"` and `list` again;
+  - `cargo run -p crossdb-diag-store -- quarantine list <scratch>/scene-1`, then `quarantine release <scratch>/scene-1 orders.cdb 2 "restored from backup"` and `list` again. `release` takes the directory's data-directory lock (`crossdb.lock`, DB 17a) first, so while another process holds the directory it is refused with `DirectoryInUse (55006)` naming the holder; `list` only reads and works either way;
   - `cargo run -p crossdb-diag-store -- dump <scratch>/scene-2/telemetry` prints every record of the OTLP file;
   - with `protoc` and an opentelemetry-proto v1.12.0 checkout at `<proto>`: `protoc -I <proto> --decode=opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest opentelemetry/proto/collector/trace/v1/trace_service.proto < <scratch>/scene-2/telemetry/traces.pb` decodes the same trace payload with Google's tool.
 - `cargo test -p crossdb-diag --test otlp_protoc` checks the encoder against `protoc` when `CROSSDB_PROTOC` and `CROSSDB_OTLP_PROTO` are set, and skips otherwise (CI sets `CROSSDB_REQUIRE_PROTOC=1` on Linux, so it cannot skip there).

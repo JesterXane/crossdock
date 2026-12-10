@@ -16,5 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 crossdb-diag = { path = "../crossdb-diag" }
+# DB 17a's data-directory lock: the release tool never writes while an engine has the directory open.
+crossdb-io = { path = "../crossdb-io" }
 crossdb-prims = { path = "../crossdb-prims" }
 crossdb-sys = { path = "../crossdb-sys" }

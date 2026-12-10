@@ -304,14 +304,7 @@ impl QuarantineLog {
 
     /// The units quarantined now, each with the record that quarantined it, in the order they were quarantined.
     pub fn quarantined(&self) -> Vec<&Entry> {
-        let mut out: Vec<&Entry> = Vec::new();
-        for e in &self.entries {
-            out.retain(|x| !(x.file == e.file && x.unit == e.unit));
-            if e.kind == Kind::Quarantine {
-                out.push(e);
-            }
-        }
-        out
+        quarantined(&self.entries)
     }
 
     /// Every record, in order.
@@ -327,6 +320,54 @@ impl QuarantineLog {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// The units `entries` leave quarantined, each with the record that quarantined it, in the order they were
+/// quarantined.
+pub fn quarantined(entries: &[Entry]) -> Vec<&Entry> {
+    let mut out: Vec<&Entry> = Vec::new();
+    for e in entries {
+        out.retain(|x| !(x.file == e.file && x.unit == e.unit));
+        if e.kind == Kind::Quarantine {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// The units quarantined in database directory `dir`, read without writing: a torn tail is ignored, not cut, so
+/// this is safe while an engine has the directory open. A directory with no log has none.
+pub fn list(dir: &Path) -> Result<Vec<Entry>, Error> {
+    let path = dir.join(FILE_NAME);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(&path, "reading", e)),
+    };
+    let c = read(&path, &bytes)?;
+    Ok(quarantined(&c.entries).into_iter().cloned().collect())
+}
+
+/// Releases a unit from outside the engine (the `crossdb-diag quarantine release` command; user decision, 2026-12-09):
+/// it first opens the directory with [`crossdb_io::Storage::open`], which takes DB 17a's data-directory lock, so a
+/// release never races an engine that has the directory open. While one does, this fails with `DirectoryInUse`
+/// naming the holder; a running engine releases through its own API instead (DB 13's `PageStore::release`).
+pub fn release_offline(
+    dir: &Path,
+    file: &str,
+    unit: u64,
+    reason: &str,
+    time_unix_nano: u64,
+) -> Result<(), Error> {
+    use crossdb_io::{Mode, Storage, StorageOptions};
+    let _storage = Storage::open(
+        dir,
+        StorageOptions::new(Mode::Embedded),
+        std::sync::Arc::new(crossdb_sys::events::NoopSink),
+    )
+    .map_err(Error::from_diagnostic)?;
+    let mut log = QuarantineLog::open(dir, None)?;
+    log.release(file, unit, reason, time_unix_nano)
 }
 
 #[cfg(test)]
