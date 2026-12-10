@@ -101,6 +101,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-grammar") => check_grammar(),
+        Some("check-parser") => {
+            let mut problems = Vec::new();
+            let catalogue = read_catalogue(&mut problems).unwrap_or_default();
+            let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+            match gates::parser(&catalogue, &files) {
+                Ok(run) => finish(&problems, || gates::parser_summary(&run)),
+                Err(p) => {
+                    problems.extend(p);
+                    finish(&problems, String::new)
+                }
+            }
+        }
         Some("check-corpus") => {
             let mut problems = Vec::new();
             let catalogue = read_catalogue(&mut problems);
@@ -254,6 +266,7 @@ fn usage() -> ExitCode {
         "",
         "  check-corpus            check the corpus files: names, ids, references, spec anchors, error codes",
         "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
+        "  check-parser            run the corpus through the CrossQL parser (crossdb-crossql): codes and spans",
         "  render-grammar [--check]  write the generated regions of CrossDB-CrossQL-Reference (or check them)",
         "  keywords                compute the NonReservedWord rule",
         "  why-conflict RULE       the token sequences that still predict more than one branch",

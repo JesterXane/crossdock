@@ -1,0 +1,16 @@
+[package]
+name = "crossdb-parse-demo"
+description = "CrossDB demo: a multi-model CrossQL query parsed into a typed tree with spans, three spellings of one query sharing a fingerprint, a script of mistakes reported and recovered from, the conformance corpus through the parser, the parse metrics exported through DB 11's telemetry, and an interactive --repl with \\metrics (DB 35 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-crossql-corpus = { path = "../../testing/crossdb-crossql-corpus" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }

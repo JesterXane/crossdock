@@ -542,6 +542,9 @@ pub const FORMATS: &[&str] = &[
     "row-key",
     "quarantine-log",
     "otlp-file",
+    "page-row",
+    "data-file",
+    "doublewrite",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -568,6 +571,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("row-key", 1),
         ("quarantine-log", 1),
         ("otlp-file", 1),
+        ("page-row", 1),
+        ("data-file", 1),
+        ("doublewrite", 1),
     ],
 }];
 

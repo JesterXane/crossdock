@@ -428,6 +428,22 @@ Every CrossQL error carries:
 
 Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
 
+### Lex and parse errors
+
+These rules decide which of the `lex` and `parse` codes a script gets. The parser (DB 35, [Parser](#parser)) follows them.
+
+- **The first error is the primary one.** Lexical errors come first, because the whole script is lexed before it is parsed; then parse errors in text order.
+- **`CQ-SYN-0002` or `CQ-SYN-0001`.** `CQ-SYN-0002` when the parser needed more and the script ended; `CQ-SYN-0001` for any other token the grammar doesn't accept there. The message names what was found and what was expected at that point.
+- **`CQ-SYN-0003`** when the characters of a graph arrow don't touch (see [Graph arrows](#graph-arrows)).
+- **`CQ-SYN-0004` or `CQ-SYN-0001` for a reserved word where a name could go.** It is `CQ-SYN-0004` when either:
+  - (a) read as a quoted name, the word would let the parser accept the token after it, and that token is not the end of the statement (`SELECT order FROM t`; `SELECT FROM t`, where `from` would be a column and `t` its alias); or
+  - (b) the word comes right after `AS`, where only a name can go (`SELECT a AS select`).
+
+  Otherwise it is `CQ-SYN-0001`: in `SELECT a FROM t WHERE`, reading `WHERE` as a name would not help, so the end of input is reported. The diagnostics after a `CQ-SYN-0004` are the ones the statement gets with the word read as a name, so one mistake gives one error.
+- **`CQ-SYN-0007`** when a statement nests more than 256 levels deep. A level is one nesting construct: a parenthesis, a subquery, a bracketed list, a function call's arguments, a `CASE`, a sign or `NOT` before an operand, a parenthesized table or query, a type, a pipe subpipeline, a GQL block, a path, label or row-pattern group, a `GROUPING SETS` group and a `JSON_TABLE` `NESTED` column list. The limit bounds the parser's recursion, so no input can exhaust its stack. Its SQLSTATE is `54001` (`statement_too_complex` in PostgreSQL's [Appendix A](https://www.postgresql.org/docs/current/errcodes-appendix.html)). The error is reported once, at the first token of the construct that would be level 257, and the rest of the statement is skipped.
+- **Recovery.** After an error the parser resynchronises at the next pipe step (`|>`), the next clause of a `SELECT` (`FROM`, `WHERE`, `GROUP`, `HAVING`, `WINDOW`, `ORDER`, `LIMIT`, `OFFSET`, `FETCH`, or a set operator) or the next statement (`;`), and reports later errors too. It reports at most one error per token and at most 20 per script. A closing bracket that closes a bracket the failed statement opened is not a second error.
+- **Help.** Each diagnostic lists what the grammar accepted at that point. A word of three or more letters that is one or two edits from an expected keyword gets a "did you mean" (optimal string alignment distance, and fewer edits than half the word's length). Common mistakes get a written hint, for example `TOP 5` (T-SQL), `LIMIT 5, 10` (MySQL), `BETWEEN 1 OR 2` or a misspelt `FROM` read as an alias.
+
 ### Error catalogue
 
 The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`. SQLSTATE values and their names are PostgreSQL's ([Appendix A](https://www.postgresql.org/docs/current/errcodes-appendix.html)), which includes the standard's codes.
@@ -503,6 +519,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-SYN-0004` | `42601` | parse | - | a reserved word can't be a name unless it is quoted |
 | `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
+| `CQ-SYN-0007` | `54001` | parse | - | the statement nests more than 256 levels deep |
 | `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
 | `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
 | `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
@@ -1342,8 +1359,32 @@ The **conformance corpus** pins down what CrossQL 1 accepts, rejects and returns
 | `cargo run -p crossdb-crossql-corpus -- check-grammar` | The grammar is LL(1) apart from its exceptions; the reserved-word list is as short as it can be; every corpus query and setup lexes and parses as its case expects |
 | `cargo run -p crossdb-crossql-corpus -- check-corpus` | The corpus files: names, ids, references, spec anchors on this page, error codes against the catalogue |
 | `cargo run -p crossdb-crossql-corpus -- render-grammar --check` | The generated sections of this page match the grammar file and the error catalogue |
+| `cargo run -p crossdb-crossql-corpus -- check-parser` | Every setup and case through the parser (DB 35): every valid query, and every query whose error is a `bind` or `run` error, parses; each is printed and parses back to the same tree; every `lex` and `parse` error case gets its code and exact span as the parser's first diagnostic. T-SQL cases wait for DB 50 |
 
-The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. Those need DB 35, DB 36 and DB 167a, which must pass the same corpus.
+The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. The parser (`check-parser`) tells the `lex` and `parse` codes apart; the `bind` and `run` checks need DB 36 and DB 167a, which must pass the same corpus.
+
+## Parser
+
+DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-crossql`. This section describes how it reads text; the language is the rest of this page. Planned: the binder (DB 36) checks names and types on its tree.
+
+- **Lexer** (`src/lex.rs`). Hand-written, one pass over the script. It follows [Lexical structure](#lexical-structure), switches to the GQL lexical rules for GQL statements, and records whether each token touches the one before it (for graph arrows). Identifier characters come from `crossdb_unicode::ident` (DB 24b).
+- **Parser** (`src/parse/`). Hand-written recursive descent: one function per grammar rule or small group of rules, choosing a branch by one token except at the [LL(1) exceptions](#ll1-exceptions), where it looks two or three tokens ahead. It parses every statement of this page, in both dialects; T-SQL statements wait for DB 50.
+- **Tree** (`src/ast.rs`). Each statement gets its own arena of typed nodes (statements, queries, table references, expressions, pipe steps, graph patterns, types, SQL/JSON functions and the schema statements). Each node has its byte span in the text. Nodes the language keeps distinct stay distinct: `(a + b)` is a parenthesized expression, so printing the tree gives back the grouping as written.
+- **Errors** (`src/error.rs`, `src/suggest.rs`). As [Lex and parse errors](#lex-and-parse-errors) says.
+- **Canonical text** (`src/print.rs`). The tree printed back as CrossQL: keywords in capitals, one space between tokens, names and literals as written. Where the language has two spellings the printer writes one: `JOIN` for `INNER JOIN`, `OFFSET` for `SKIP`. The text parses to the same tree: `check-parser` checks this for every corpus query.
+- **Fingerprints** (`src/fingerprint.rs`). For the Query Store (DB 44, planned). Two statements that differ only in literal values, parameters, the length of a list of constants, the case of unquoted names, spacing or comments get the same fingerprint. It is the canonical text with literals and parameters written `?`, lists of constants (an `IN` list, `VALUES` rows, a bracketed list) written `?...`, unquoted names case-folded (Unicode default case folding, The Unicode Standard section 3.13) and the `DIALECT` header left out; then its XXH3-64 hash with seed 0 (`crossdb_prims::xxhash`, DB 4). The JSON keys of `NAVIGATE` and `HAS` paths keep their case, because they match exactly. Plain dot access (`o.details.priority`) is folded: the parser can't tell a column from a document field there. The dialect is kept beside the hash, so the same text in two dialects gives two fingerprints.
+- **Metrics** (`src/metrics.rs`). `parse` itself records nothing. `parse_observed` parses the same way, times the call, fingerprints each statement, and records in a `ParseMetrics` registered in a [DB 11](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11) metrics registry. It returns the script with its fingerprints. The metrics, all exported through DB 11's exporters:
+
+  | Name | Kind | Unit | Attributes | What it counts |
+  | -- | -- | -- | -- | -- |
+  | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | | time to lex and parse one script, measured with `std::time::Instant` |
+  | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | | statements parsed without error, per script |
+  | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` | every diagnostic reported, by catalogue code |
+  | `crossql.parse.fingerprints` | counter | `{statement}` | `dialect` | statements fingerprinted |
+  | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | `dialect` | estimated distinct fingerprints: a HyperLogLog sketch of the hashes, 4096 registers, one per dialect, read with Ertl's improved raw estimator ([arXiv 1702.01284](https://arxiv.org/abs/1702.01284), equation 32) |
+
+  A series with attributes appears once its count is above zero. The standard error of a 4096-register HyperLogLog is about 1.04/√4096 = 1.6% (Flajolet et al., [HyperLogLog, 2007](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf)); `tests/metrics.rs` checks 5,000 shapes come within 5%.
+- **Stack.** With the 256-level limit, the parser needs up to 4 MiB of stack. Code that calls it runs it on a thread with at least that much: `tests/depth.rs` parses every nesting construct at the limit on a 4 MiB thread.
 
 ## Collations
 
@@ -1463,3 +1504,4 @@ Every resolved collation has a version: format 1, plus an XXH3-128 hash of every
 | Version | Since | Change |
 | -- | -- | -- |
 | CrossQL 1 | DB 167 (JAM-894) | First version. The Collations section moved here unchanged from CrossDB SQL Reference (DB 24a). |
+| CrossQL 1 | DB 35 (JAM-762) | The parser: [Lex and parse errors](#lex-and-parse-errors), [Parser](#parser), `check-parser`, and `CQ-SYN-0007` for statements nested more than 256 levels deep. |

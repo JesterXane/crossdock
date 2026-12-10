@@ -1,4 +1,18 @@
-//! CrossDB query: the CrossQL parser, SQL core and GQL (planned: DB 35, DB 68, DB 167).
+//! CrossDB query: CrossQL 1's lexer, parser, typed AST, diagnostics and statement fingerprints (DB 35, JAM-762).
 //!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: query.
+//! The language is specified on the wiki page CrossDB-CrossQL-Reference, from the grammar in
+//! `grammar/crossql-1.ebnf` and the error catalogue in `grammar/errors-1.txt` (DB 167). Layer: query.
 #![forbid(unsafe_code)]
+
+pub mod ast;
+pub mod error;
+pub mod fingerprint;
+mod hll;
+pub mod keywords;
+pub mod lex;
+pub mod metrics;
+pub mod parse;
+pub mod print;
+pub mod span;
+mod suggest;
+pub mod token;

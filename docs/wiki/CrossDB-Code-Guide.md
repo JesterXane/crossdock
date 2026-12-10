@@ -43,6 +43,8 @@ crossdb/
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
   demos/crossdb-fuzz-demo  the DB 6 visual demo (built)
   demos/crossdb-lock-demo  the DB 17a visual demo (built)
+  demos/crossdb-parse-demo  the DB 35 visual demo: four scenes and a REPL (built)
+  demos/crossdb-page-demo  the DB 13 visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -58,7 +60,7 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | Read | Why |
 | -- | -- |
 | `Cargo.toml` (workspace) | the members, the shared package keys, the layer rules in the header comment |
-| `crates/crossdb-page/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
+| `crates/crossdb-buffer/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
 | `tools/crossdb-policy/src/lib.rs:29` | `check`: the entry point that loads the workspace and runs the three gates |
 | `tools/crossdb-policy/src/workspace.rs:114` | `load`: reads the root manifest, expands members, reads each member, finds stray crates, reads `Cargo.lock` |
 | `tools/crossdb-policy/src/stdonly.rs:16` | the std-only gate |
@@ -1869,6 +1871,142 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+
+## DB 35: the CrossQL parser
+
+JAM-762 built the engine's reader for CrossQL 1: a hand-written lexer, a recursive-descent parser, a typed tree with a span on every node, errors with recovery and suggestions, a printer, statement fingerprints, and parse metrics exported through DB 11's telemetry. Its specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference); the sections [Lex and parse errors](CrossDB-CrossQL-Reference#lex-and-parse-errors) and [Parser](CrossDB-CrossQL-Reference#parser) describe what this chapter's code does.
+
+### 1. Code map and flow
+
+```
+crates/crossdb-crossql/src/
+  lex.rs           the lexer: one pass, dialect headers, GQL rules, "touching" flags
+  keywords_table.rs  the 371 keywords and which 235 are reserved (generated; tests/keywords.rs checks it)
+  ast.rs           the typed tree: one arena per statement, Id<T> handles, a Span per node
+  parse/mod.rs     the Parser: tokens, expected sets, errors, recovery, the nesting limit, script()
+  parse/query.rs   SELECT, set operations, FROM, joins, ORDER BY / LIMIT / OFFSET / FETCH
+  parse/pipe.rs    pipe steps and MATCH_RECOGNIZE row patterns
+  parse/expr.rs    expressions by precedence, CASE, CAST, subqueries
+  parse/graph.rs   graph patterns: paths, arrows, labels, quantifiers (GQL and SQL/PGQ)
+  parse/gql.rs     GQL statements and procedure bodies
+  parse/json.rs    the SQL/JSON functions and JSON_TABLE
+  parse/ddl.rs     schema statements, data change, transactions and sessions
+  parse/types.rs   data types
+  error.rs         Code (the parse catalogue codes), Diagnostic and its rendering
+  suggest.rs       "did you mean" and the curated hints
+  print.rs         canonical and masked text
+  fingerprint.rs   the masked text, its dialect and its XXH3-64
+  metrics.rs       ParseMetrics and parse_observed: the parse metrics on DB 11's registry
+  hll.rs           the HyperLogLog sketch behind crossql.parse.fingerprints.distinct
+testing/crossdb-crossql-corpus/src/parser.rs   check-parser: the corpus through the parser, with the round trip
+demos/crossdb-parse-demo/                      the visual demo: five scenes and a REPL
+```
+
+**Start reading at** `parse::parse` (`crates/crossdb-crossql/src/parse/mod.rs:70`). One call goes like this:
+
+1. `lex_script` (`src/lex.rs:46`) lexes the whole script. It reads each statement's `DIALECT` header and `SET SESSION DIALECT`, and lexes GQL statements by the GQL rules. Identifier characters come from `crossdb_unicode::ident` (`src/lex.rs:15`). Each token records whether it touches the one before it. A character that starts no token becomes a `Tok::Error` token, so lexing never stops.
+2. `parse` turns each error token into a lex diagnostic. Then `Parser::script` (`src/parse/mod.rs:786`) parses statement by statement. Before each one it resets the nesting depth and the `too_deep` flag.
+3. `Parser::statement` (`src/parse/mod.rs:936`) picks the statement from its first token and calls down through the rule functions. Each function records what it would have accepted (`note`, `src/parse/mod.rs:283`) before it fails, so an error can list the expected set. Nodes go into the statement's arena with `Ast::push` (`src/ast.rs:105`), which takes the node and its span.
+4. On an error, `fail` (`src/parse/mod.rs:603`) builds the diagnostic from the expected set. `resolve_candidates` (`src/parse/mod.rs:878`) applies the `CQ-SYN-0004` rules: it re-parses the statement with the reserved word read as a name and keeps that run's diagnostics if the word helped. Recovery then skips to the next clause (`recover_clause`, `src/parse/mod.rs:774`), pipe step or statement (`skip_to`, `src/parse/mod.rs:750`).
+5. Back in `parse`, lex errors come first, the list is capped at `MAX_ERRORS` (20, `src/parse/mod.rs:29`), and `suggest::hint` (`src/suggest.rs:205`) adds the curated hints.
+
+Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A fingerprint is `fingerprint::of` (`src/fingerprint.rs:27`): the masked text, the statement's dialect, and `xxh3_64(text, 0)`.
+
+**Parse metrics.** `parse_observed` (`src/metrics.rs:195`) takes an `Instant` (`:201`), calls `parse`, fingerprints each statement, and hands all of it to `ParseMetrics::record` (`:169`). Recording is relaxed atomic adds: two DB 11 histograms (duration and statements per script), and this shard's block of counters (`Cells`, `:73`), one per error code and per dialect, plus `Hll::add` (`src/hll.rs:34`) on the dialect's sketch. Nothing is formatted while parsing. `ParseMetrics::new` (`:142`) registers the histograms and adds a snapshot source (`:160`). When DB 11 takes a snapshot, `Shared::points` (`:96`) sums the shards, emits the non-zero error and statement series with their attributes, and reads each sketch's estimate (`src/hll.rs:47`).
+
+`check-parser` is `parser::against_parser` (`testing/crossdb-crossql-corpus/src/parser.rs:85`). For an accepted query, `round_trip` (`:58`) prints it, parses the print, compares the two trees' `Debug` output with spans removed (`without_spans`, `:40`), and checks that printing again gives the same text.
+
+### 2. Designs and why
+
+- **Hand-written recursive descent.** The grammar is LL(1) apart from 17 listed exceptions (DB 167), so each rule becomes a function that decides from the next token, or two or three at the exceptions. There is no backtracking, apart from the one re-parse `CQ-SYN-0004` does after an error. The alternative, a generated parser, is ruled out by rule 12 and gives poorer errors. Rule 22 also says an MVP ticket builds the proven design; spike JAM-972 measures alternatives later.
+- **One arena per statement, typed handles.** Nodes of each kind live in a `Vec` and are referred to by `Id<T>`, a typed index. Building a tree is pushes, with no allocation per node, and an `Id<Expr>` can't be passed where an `Id<Query>` belongs. The alternative, `Box` per node, allocates per node and frees per node.
+- **Spans on every node.** The diagnostics, the demo's tree and later the binder (DB 36) point at the exact text. A span is two byte offsets; `line:column` is computed only when an error is shown.
+- **Recover and report all, capped.** One run reports every independent mistake in a script, as compilers do. The cap (20) and "one error per token" keep a badly broken script from flooding the output. A bracket opened before the failure isn't reported again when it closes (`open_brackets`, `src/parse/mod.rs:861`).
+- **Three layers of help.** The expected set (always), keyword typos by optimal string alignment distance (`suggest::distance`, `src/suggest.rs:51`), and curated hints for known habits from other SQL dialects and for graph arrows (`suggest.rs`). The 50 mistakes from the design round are snapshot tests.
+- **A nesting limit, not a bigger stack only.** Recursion depth follows the input, so without a limit a statement of 100,000 `(` would overflow the stack and abort the process. `nest` (`src/parse/mod.rs:726`) counts levels and reports `CQ-SYN-0007` past `MAX_DEPTH` (256, `:37`). The user chose 256 levels and a 4 MiB stack over 64 levels (decision recorded in the proof).
+- **Parse metrics beside `parse`, not inside it.** `parse` stays a pure function of its text, so tests, the corpus gate and the binder call it with no registry. `parse_observed` is the wrapper the engine's entry points will use. Other designs weighed: `parse` taking a `&Telemetry`, or every caller recording for itself (user decision 17).
+- **Attribute series kept here, emitted by a source.** DB 11's registry instruments have no attributes, and its `Counter` can only be created by the registry. So the per-code and per-dialect counts are this crate's own per-shard atomics in 128-byte blocks (as DB 11's counters are), and a snapshot source turns them into points with `code`, `sqlstate` or `dialect` attributes.
+- **HyperLogLog for distinct shapes.** An exact set of fingerprints grows with every new shape; a 4096-register sketch is 4 KiB per dialect, whatever the workload, with about 1.6% standard error. The estimator is Ertl's improved raw estimator, which needs no empirical bias table (the user chose it over Flajolet 2007's, decision 21).
+- **Fingerprints from the tree, not from the text.** Printing the tree in mask mode makes spacing, comments, keyword case and optional words (`INNER`, `AS`) irrelevant, which a text-level scrubber can't do reliably. The round trip in `check-parser` is what makes the printer trustworthy.
+
+### 3. Stack concepts
+
+- **Recursive descent and LL(1).** One function per grammar rule, choosing a branch from the next token. Source: Aho, Lam, Sethi and Ullman, *Compilers: Principles, Techniques, and Tools*, 2nd ed., section 4.4 (book, not linked).
+- **Optimal string alignment distance.** Levenshtein distance plus the swap of two adjacent characters, each pair swapped at most once. It is the restricted form of Damerau-Levenshtein distance. Source: Damerau, "A technique for computer detection and correction of spelling errors", *Communications of the ACM* 7(3), 1964 (https://doi.org/10.1145/363958.363994).
+- **Thread stack size.** Rust's `std::thread::Builder::stack_size` sets a spawned thread's stack (https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size). The demo and `tests/depth.rs` run the parser on a 4 MiB thread.
+- **XXH3-64.** A 64-bit non-cryptographic hash (https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), here `crossdb_prims::xxhash` from DB 4. It identifies a statement shape; it is not a security boundary.
+- **Default case folding.** The Unicode Standard, chapter 3, section 3.13 (https://www.unicode.org/versions/latest/core-spec/chapter-3/#G33992), `crossdb_unicode` from DB 24a. Fingerprints fold unquoted names with it, because unquoted names are case-insensitive.
+- **HyperLogLog.** Hash each item, use the first `p` bits to pick one of `2^p` registers, and keep in that register the largest position of the first 1 bit among the other bits. Many distinct items make long runs of 0s likely, so the registers estimate the count. Sources: Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog" (2007, https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf); Ertl, "New cardinality estimation algorithms for HyperLogLog sketches" (2017, https://arxiv.org/abs/1702.01284), whose equation 32 `hll.rs` implements.
+- **Exponential histograms.** DB 11's histograms use OpenTelemetry's base-2 exponential buckets (https://opentelemetry.io/docs/specs/otel/metrics/data-model/#exponentialhistogram). At scale 3 each power of two is split into 8 buckets, so each bucket is about 9% wide, and every statement count from 1 to 14 has its own bucket.
+- **SQLSTATE.** Class `42` is syntax errors and access rule violations, `42601` a syntax error and `54001` "statement too complex", as PostgreSQL lists them (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+
+### 4. Change it yourself
+
+**Add syntax.** Change the grammar first (DB 167's chapter, "Add syntax to CrossQL"), then:
+1. Add the node or variant to `ast.rs`, and its kind to the demo's `kind()` in `demos/crossdb-parse-demo/src/lib.rs`.
+2. Parse it in the matching `parse/*.rs` file. If it nests (brackets, a recursive rule), wrap the recursive call in `self.nest(|p| ...)`.
+3. Print it in `print.rs`, in both modes. Run `cargo run -p crossdb-crossql-corpus -- check-parser`: the round trip fails if the printer and parser disagree.
+4. Add corpus cases in a new corpus file, and a test in `tests/`.
+
+What can break: the round trip (a printed form that parses differently), `tests/depth.rs` (a new recursion without `nest`), or an existing error span.
+
+**Add a curated hint.** Add a function to `suggest.rs` beside `dialect_habits` (`src/suggest.rs:488`) and call it from `hint`. Add the mistake and its expected message to the mistakes tests.
+
+**Add a parse metric.** In `metrics.rs`, register an instrument in `ParseMetrics::new` and record it in `record`. A metric without attributes can be a DB 11 instrument; one with attributes goes in `Cells` and `Shared::points`. Add it to the table on the reference page and a check to `tests/metrics.rs`. What can break: the demo's scene 5 and `tests/metrics.rs`, which compare every series with what the parser returned.
+
+**Add a parse error code.** Add the line to `grammar/errors-1.txt`, a `Code` variant to `error.rs` (with `ALL`, `sqlstate` and the message), and run `render-grammar`.
+
+### 5. Explain it
+
+**2 minutes.** CrossDB's query language mixes SQL, graph patterns and document paths. This ticket wrote the program that reads it. It's a hand-written parser: one function per grammar rule, reading one token ahead, so it never backtracks. It builds a tree where every node knows exactly which characters it came from. When the query is wrong, it says where, with a standard SQLSTATE and our own code, lists what it expected, suggests a fix for typos and common habits from other databases, and carries on to report the next mistake too. It also prints a "fingerprint" of each query, with the values taken out, so the same query with different values counts as one. A wrapper records metrics as it parses: time per script, errors by code, statements, and an estimate of how many distinct query shapes it has seen, exported through the engine's telemetry. Every one of the 237 corpus queries goes through it in CI, and each is printed and parsed again to prove the printer is right.
+
+**10 minutes.** Add these points:
+- **The arena tree.** Typed indexes, spans as byte offsets, and why that's cheap.
+- **How errors are chosen.** The expected set, the reserved-word rule and its re-parse, recovery points and the cap.
+- **The nesting limit.** Why a parser fed by users needs one, and how 256 and 4 MiB were measured and chosen.
+- **The fingerprint.** What is masked, what keeps its case (JSON keys), and why the dialect is kept beside the hash.
+- **The round trip.** Why it's the printer's proof.
+- **The metrics.** Why `parse` stays pure, how the per-shard counters avoid shared cache lines, and how a HyperLogLog counts distinct shapes in 4 KiB.
+
+### 6. Q&A drill
+
+- *Why not report only the first error?* A script often has several independent mistakes; reporting them together saves round trips. The first is still marked as the primary one, and later errors are capped so a cascade can't drown it.
+- *How do you avoid cascades after an error?* Recovery skips to a clause, pipe step or statement boundary, reports at most one error per token, and doesn't re-report a bracket the failed statement opened.
+- *Why is `SELECT a FROM t WHERE` not "reserved word" but "unexpected end"?* Reading `WHERE` as a name would not let the parser go on, so `CQ-SYN-0004` would mislead. The rule is on the reference page.
+- *What happens with a 100,000-deep expression?* One `CQ-SYN-0007` at the token that would be level 257, and the rest of the statement is skipped; `tests/depth.rs` checks this.
+- *Does `IN (1)` fingerprint like `IN (1, 2, 3)`?* Yes: a list of constants is `?...` whatever its length, including one constant. `IN (c)` with a column stays as it is.
+- *Why estimate distinct shapes instead of counting them?* An exact set grows with every new shape, so its memory follows the workload. A 4096-register HyperLogLog stays at 4 KiB per dialect with about 1.6% standard error. The demo's scene 5 shows its estimate against the exact count.
+- *Does recording slow the parser?* It's a few relaxed atomic adds per script, on this shard's own cache lines, plus one byte `fetch_max` per statement. The fingerprinting it needs is the main extra work, and the caller would need the fingerprints anyway, so `parse_observed` returns them. Measuring that cost is deferred to the end of the project (rule 20).
+- *Is the fingerprint secure?* No. XXH3 is not cryptographic; the fingerprint groups statements, it doesn't authenticate them.
+
+### 7. Glossary
+
+- **Token:** one lexical unit: a keyword, name, literal, operator or punctuation, with its span.
+- **Span:** start and end byte offsets in the script text.
+- **Arena:** one vector per node kind holding a statement's nodes; nodes refer to each other by index.
+- **Expected set:** what the grammar would have accepted where the parser stopped.
+- **Recovery point:** a token where the parser starts again after an error.
+- **Primary error:** the first diagnostic of a script.
+- **Canonical text:** the tree printed back as CrossQL in one fixed spelling.
+- **Masked text:** canonical text with values replaced by `?` and constant lists by `?...`.
+- **Fingerprint:** the masked text, its dialect and its XXH3-64 hash.
+- **Round trip:** parse, print, parse again, and compare the trees.
+- **Nesting level:** one entry into a construct that can contain itself; the parser allows 256.
+- **HyperLogLog:** a fixed-size sketch that estimates how many distinct hashes it has seen.
+- **Register:** one byte of the sketch; it keeps the longest run of leading zeros (plus one) of the hashes that chose it.
+- **Snapshot source:** a function DB 11's registry calls at each snapshot, to add metrics kept outside the registry.
+- **Shard:** one copy of a counter, written by one core and summed at snapshot time.
+
+### 8. Exercises (with answers)
+
+1. *Run the demo.* From `crossdb/`: `cargo run --release -p crossdb-parse-demo`. **Answer:** five scenes, then "All five scenes behaved as they should."
+2. *Use the REPL.* `cargo run --release -p crossdb-parse-demo -- --repl`, then type `SELECT id FORM orders;`. **Answer:** `CQ-SYN-0001` at `orders` (1:16), because `FORM` was read as an alias of `id`. It carries "did you mean ORDER?" for `orders` itself, and the hint "FORM was read as an alias; did you mean FROM?". Type `\gql` and `MATCH (a)-[e]->(b) RETURN b;` to see a GQL tree; `\q` quits.
+3. *Same shape, same fingerprint.* In the REPL, enter `SELECT * FROM t WHERE id IN (1, 2)` and `select * from T where ID in (7)`. **Answer:** the same masked text `SELECT * FROM t WHERE id IN (?...)` and the same hash.
+4. *Break the printer.* In `print.rs`, in the `Expr::Between` arm (`src/print.rs:2898`), print `NOT BETWEEN` where it prints `BETWEEN`, and run `cargo run -p crossdb-crossql-corpus -- check-parser`. **Answer:** the round trip fails on the corpus queries that use `BETWEEN`. Revert it.
+5. *Remove a nesting guard.* Replace `self.nest(|p| p.or_expr_inner(cast))` in `parse/expr.rs` with a direct call and run `cargo test -p crossdb-crossql --test depth`. **Answer:** `the_limit_is_exact_and_the_next_statement_still_parses` and `every_construct_parses_to_the_limit_and_no_deeper` fail, then the test process overflows its stack (on Windows, exit code `0xc00000fd`, `STATUS_STACK_OVERFLOW`). Revert it.
+6. *Watch the metrics.* In the REPL, enter `SELECT 1;`, `SELECT 2;` and `SELECT FROM;`, then `\metrics`. **Answer:** `crossql.parse.duration count=3`; `crossql.parse.statements count=3 sum=2`; `crossql.parse.errors code=CQ-SYN-0001 sqlstate=42601 value=2` (`SELECT FROM` reports two errors: no select list, and no table after `FROM`); `crossql.parse.fingerprints dialect="CROSSQL 1" value=2`; and `crossql.parse.fingerprints.distinct dialect="CROSSQL 1" value=1`, because `SELECT 1` and `SELECT 2` have one shape.
+7. *Break the error count.* In `ParseMetrics::record` (`src/metrics.rs:169`), make the error loop add 2 instead of 1 (`fetch_add(2, Ordering::Relaxed)`), and run `cargo test -p crossdb-crossql --test metrics` and `cargo run -p crossdb-parse-demo -- --scene 5`. **Answer:** `every_series_matches_what_parse_reported` fails (the other four tests pass), and scene 5 prints `FAIL crossql.parse.errors equals the diagnostics returned, code by code` and exits 1 with "A scene did not behave as it should." (Deleting the loop instead doesn't compile: `code_index` becomes unused, and warnings are errors.) Revert it.
+
 ## JAM-951 (spike): the C ABI async transport
 
 Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
@@ -2020,6 +2158,8 @@ One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs
 3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
 4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
 
+In the engine, DB 13's `PageStore::read` (`crates/crossdb-page/src/store.rs`) runs this flow for a page that fails its checksum or its ID check (a misdirected write): it first repairs the page from the doublewrite file when that holds an image of it, and quarantines it only when it does not.
+
 One traced request:
 
 1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
@@ -2060,7 +2200,7 @@ One traced request:
 
 ### 5. Explain it
 
-**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then quarantined so it is never served again."
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then repaired from the doublewrite file or, with no copy there, quarantined so it is never served again."
 
 **10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
 
@@ -2082,3 +2222,71 @@ One traced request:
 1. Run `cargo run -p crossdb-diag-demo -- --dir <scratch>`, then `cargo run -p crossdb-diag-store -- quarantine release <scratch>/scene-1 orders.cdb 2 test` twice. *The second release fails with `UnitNotQuarantined (55000)` and exits 1.*
 2. Rename a code in `errors.txt` and run `cargo run -p crossdb-errgen -- check --base HEAD`. *It reports that the old name was removed or renamed.*
 3. Delete the `Event::DirectoryInUse` arm of `Event::severity` in `crates/crossdb-sys/src/diag.rs`. *`cargo build` fails with a non-exhaustive match error.*
+
+## DB 13: pages, data files and the doublewrite file
+
+DB 13 (JAM-740) is an MVP ticket (rule 22), so this section is short. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13); the pieces are on [CrossDB Architecture](CrossDB-Architecture#pages-db-13).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-page/src/header.rs`: `PageId` (`:50`, `new`) packs a size class and an index; `offset` (`:82`) is where the page lives in its data file. `write_header` (`:137`) and `seal` (`:154`) build a page's 72-byte header; `read_header` (`:204`) checks it.
+
+One write, `PageStore::write` (`crates/crossdb-page/src/store.rs:526`):
+
+1. It takes the ring's lock and checks each page with `ids` (`:467`): a sealed page with a valid ID that is not quarantined.
+2. `write_batch` (`:490`) encodes one batch (`doublewrite::encode_batch`, `doublewrite.rs:124`), appends it to the ring of `crossdb.dwb` and flushes it.
+3. Each page is written in place (`write_in_place`, `:452`) and the data files are flushed (`flush`, `:459`). Only then is the ring's lock released.
+
+One read, `PageStore::read` (`:349`):
+
+1. A quarantined page is refused at once, without reading the disk.
+2. `read_in_place` (`:360`) reads the page and checks it with `read_header`.
+3. A page that fails its checksum or ID check goes to `repair_or_quarantine` (`:385`). It takes the ring's lock, reads the page again (a write may have just fixed it), scans the ring (`doublewrite::scan`, `doublewrite.rs:317`) and rewrites the page from its newest image there. With no image, it records the page in DB 11's quarantine log.
+
+Opening, `PageStore::open` (`:185`), runs `recover` (`:272`) before any read: every page in the ring whose copy in place fails its checks is restored from its newest image.
+
+### 2. Designs and why
+
+- **A doublewrite file.** A crash during an in-place write can leave a page half old and half new (a torn page). Its checksum catches that, but cannot undo it. A full copy of each page is written and flushed to `crossdb.dwb` first, so a torn page always has an intact copy. MySQL's InnoDB uses the same idea ([doublewrite buffer](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html)). The rejected alternative was full-page images in the WAL (PostgreSQL's [`full_page_writes`](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-FULL-PAGE-WRITES)), since DB 16's WAL did not exist yet.
+- **The page ID in every page.** A page written to the wrong place still has a valid checksum. Only the stored ID shows it is in the wrong place (`PageError::Misdirected`).
+- **One lock from batch to flush.** The ring wraps and grows. If a later batch could overwrite an earlier one before that one's pages were flushed in place, a crash could leave a torn page with no copy. Holding the ring's lock for the whole write rules that out.
+- **Create, flush, rename.** A data file or the doublewrite file is written as `<name>.new`, flushed and renamed over `<name>` (`create`, `store.rs:123`), so a crash never leaves a file with a torn header.
+- **Repair on read, else quarantine** (decision 25). Every write goes through the ring, so the ring's newest image of a page is the page's last write. A damaged page with no image cannot be trusted, so it is set aside instead of being served.
+- **Telemetry without a handle in the hot path.** Events go through the `Storage`'s event sink. The metrics are atomics that a registry source reads only when a snapshot is taken (`Stats::points`, `store.rs:72`).
+
+### 3. Stack concepts
+
+- **`Mutex` guards as scopes.** The ring's lock is a `MutexGuard` held across the whole write. It is released when it goes out of scope, or explicitly with `drop` ([`std::sync::Mutex`](https://doc.rust-lang.org/std/sync/struct.Mutex.html)).
+- **Atomic counters.** `fetch_add` and `fetch_max` with `Ordering::Relaxed`: only the values matter, not their order relative to other memory ([`AtomicU64`](https://doc.rust-lang.org/std/sync/atomic/struct.AtomicU64.html)).
+- **Renaming over a file.** `std::fs::rename` replaces the target if it exists ([`std::fs::rename`](https://doc.rust-lang.org/std/fs/fn.rename.html)); `Storage::rename` then flushes the directory so the rename itself survives a crash.
+
+### 4. Change it yourself
+
+- **Add a page type:** give it an ID in `PageType` (`header.rs`), write its body checks like `row.rs`'s `check_body` (`:301`), specify its layout on the Storage Format wiki page first (rule 14), and add golden files.
+- **Change the default ring size:** `doublewrite::DEFAULT_RING`. A larger batch still grows the ring by itself.
+- **Add a page event:** add a variant to `Event` (`crates/crossdb-sys/src/events.rs`), its name and fields, its severity in `diag.rs` (the match is exhaustive, so it won't compile until you choose), and an entry in the console test's `events()`.
+
+### 5. Explain it
+
+**2 minutes:** "Each page is a power-of-two size, from 4 KiB to 2 GiB, and starts with a checked header that names the page. Every read checks the checksum and the name, so a flipped bit or a page written to the wrong place is caught. Every write first goes to a doublewrite file and is flushed, then to its place. So if the machine dies mid-write, the next open repairs the page from the copy. A damaged page with no copy is quarantined, and is never served until an operator releases it."
+
+**10 minutes:** walk through the write and read flows above, then the trade-offs: two flushes per write in exchange for torn-page repair, why the ID check is needed beyond the checksum, and why the ring's lock covers the whole write.
+
+### 6. Q&A drill
+
+- *Why not rely on the checksum alone?* It detects a torn page but cannot repair it, and it passes a whole page written to the wrong place.
+- *What does a write cost?* Two flushes: the batch, then the data files. Benchmarks are deferred until after the MVP (rules 20 and 22).
+- *Can recovery restore an older version over a newer one?* No. A page that passes its checks in place is never replaced, and the ring keeps the image with the highest sequence.
+
+### 7. Glossary
+
+- **Size class:** n in 2^n bytes, 12 to 31; one data file per class, `crossdb.data.<n>`.
+- **Torn page:** a page only partly written when a crash hit.
+- **Misdirected write:** a whole, valid page written at the wrong offset.
+- **Ring:** the doublewrite file's area of batches; writing wraps to its start when the next batch does not fit before its end.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-page-demo`. *Step 3 prints `problem=misdirected found=16:0`, then `page.torn_repaired`, and the read succeeds.*
+2. In `PageStore::read` (`store.rs:349`), return the error instead of calling `repair_or_quarantine`, then run `cargo test -p crossdb-page --test store`. *`a_damaged_page_with_a_copy_in_the_ring_is_repaired_by_the_read` fails.*
+3. Remove the quarantine check in `ids` (`store.rs:467`) and run the same tests. *`a_damaged_page_with_no_copy_is_quarantined_until_released` fails: the write is no longer refused.*
