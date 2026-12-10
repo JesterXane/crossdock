@@ -1,0 +1,7 @@
+format 1
+schema crlf @2:8
+  table t @3:7
+    column id @4:3 type uuid @4:6
+      key
+  query q @6:7
+    text @6:13 "\r\nFROM t\r\n"

@@ -1,0 +1,7 @@
+format 1
+schema s
+table t {
+  id uuid key
+  /// docs for a key member
+  unique (id)
+}

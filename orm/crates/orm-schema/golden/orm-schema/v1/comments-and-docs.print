@@ -1,0 +1,36 @@
+// A file header comment.
+//no space after the slashes
+format 1
+
+// before the schema's doc
+///
+///   indented doc text, with "quotes" and ünïcödé
+schema notes
+
+// trailing comment on the schema line
+// before the table
+/// The table.
+table note {
+  // before a column
+  /// The key.
+  id     uuid            key
+  // after the key
+  body   text            default "say \"hi\" \\ bye"
+  /// A count.
+  n      int64           default -42
+  ratio  decimal(10, 2)  default 0.25
+  live   boolean         default true
+
+  // before the fd
+  fd body -> n
+  // last in the table
+}
+
+// before a graph
+graph g {
+  // first in the graph
+  node note label n
+  // last in the graph
+}
+
+// the end
