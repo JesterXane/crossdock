@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11) and `crossdb-parse-demo` (DB 35). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35) and `crossdb-page-demo` (DB 13). |
 
 ## Layers
 
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -298,7 +298,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 20 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 23 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -408,7 +408,7 @@ DB 11 (JAM-738) gives the engine one error model and its own telemetry, std-only
 | Telemetry hub | `crossdb-diag::telemetry` | Log records and finished spans in bounded buffers (`Config::max_logs`, `max_spans`, 4096 each by default); records beyond them are dropped and counted. Exporters get each batch at `flush` (or after every record with `flush_each_record`), and each exporter's health (batches exported and failed, last error) is kept. |
 | OTLP | `crossdb-diag::otlp` | A hand-written protobuf encoder and decoder of the [OTLP](https://opentelemetry.io/docs/specs/otlp/) logs, traces and metrics requests (opentelemetry-proto v1.12.0). On Linux CI, `protoc --decode` reads its bytes with the pinned `.proto` files (test `otlp_protoc`). |
 | Console exporter | `crossdb-diag::console` | `key=value` lines (`Style::KeyValue`) or a readable layout (`Style::Pretty`), with optional metric lines. |
-| Quarantine log | `crossdb-diag-store::quarantine` | The append-only log of quarantined units (`quarantine.cdbq`, format [`quarantine-log/1`](CrossDB-Quarantine-Log-Format)). Opening it cuts a torn tail and reports `quarantine.log_cut`; a release names a reason and is logged too. |
+| Quarantine log | `crossdb-diag-store::quarantine` | The append-only log of quarantined units (`quarantine.cdbq`, format [`quarantine-log/1`](CrossDB-Quarantine-Log-Format)). Opening it cuts a torn tail and reports `quarantine.log_cut`; a release names a reason and is logged too. DB 13's `PageStore` records here each page that fails its checksum or ID check and that the doublewrite file cannot repair (see [Pages (DB 13)](#pages-db-13)). |
 | OTLP file exporter | `crossdb-diag-store::otlp_file` | Writes each batch as one record of an OTLP file ([`otlp-file/1`](CrossDB-OTLP-File-Format)), synced, rotated at 64 MiB and keeping the newest 8 files by default. |
 | `crossdb-diag` tool | `crossdb-diag-store/src/main.rs` | `dump <path>` (a quarantine log, an OTLP file or a directory of them), `quarantine list <dir>` (reads only, so it is safe while an engine runs), `quarantine release <dir> <file> <unit> <reason>`. A release first opens the directory with `crossdb_io::Storage::open`, which takes DB 17a's data-directory lock, so it is refused with `DirectoryInUse` while an engine has the directory open (user decision, 2026-12-09); a running engine releases through its own API (DB 13). |
 | .NET | `src/Crossdock.Infrastructure` (`CrossDbException`, `CrossDbCodes.g.cs`) | `CrossDbException.Create` picks one exception subclass per SQLSTATE class (for example `CrossDbSerializationException` for class 40) from the generated table, with `SqlState` and `IsTransient`; the C ABI that will carry codes to .NET is DB 27. |
@@ -416,6 +416,23 @@ DB 11 (JAM-738) gives the engine one error model and its own telemetry, std-only
 The platform crates implement `Diagnostic` for their errors in their own `diag` modules: `crossdb-sys` (`StorageProblem`, `AlignError`, Linux `PushError`), `crossdb-prims` (`FormatError` and the kernel errors; `register_format_metrics` exports the per-format counters), `crossdb-io` (`OpenError`: `InUse` is `DirectoryInUse` with a `holder` field) and `crossdb-rt` (`JoinError`, the trace reader's errors, `SimError`; `otlp_points` exports the per-core runtime metrics as `runtime.core.*`, with the runtime's log2 histograms as explicit-bucket histograms whose bounds are `2^(i+1) - 1`, exact for integer nanoseconds). Nothing is added to the runtime's scheduling loop: its counters are read when a snapshot is taken.
 
 The demo is `crossdb/demos/crossdb-diag-demo` ([Setup and Run](Setup-and-Run#errors-and-telemetry-demo-db-11)).
+
+## Pages (DB 13)
+
+DB 13 (JAM-740) built the first storage-layer crate, `crossdb-page`. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Page IDs and the common header | `crates/crossdb-page/src/header.rs` | A `PageId` is a size class (12 to 31: 4 KiB to 2 GiB) and an index. Every page starts with the 72-byte header: DB 10's page prefix with an `xxh3-64/1` checksum, the LSN, the page ID, the class, flags and 32 bytes for encryption's nonce and tag. `read_header` checks it on every read: an all-zero page was never written; a page whose ID differs is a misdirected write. |
+| `ROW` pages | `crates/crossdb-page/src/row.rs` | `RowPage`: a slot directory growing up from byte 88, tuples growing down from the end. Each tuple has an 8-byte header with one MVCC flag bit (has older versions) and a `u8` record version. `RowPage::open` checks every rule of the format; inserts reuse dead slots and compact the page before refusing. |
+| Data files | `crates/crossdb-page/src/data_file.rs` | `crossdb.data.<n>`: one file per size class, a 4 KiB header (magic `CDBDATA1`), then page `i` at `4096 + i × 2^n`. |
+| Doublewrite file | `crates/crossdb-page/src/doublewrite.rs` | `crossdb.dwb`: a ring of 4096-aligned batches of page images, each with an `xxh3-64/1` checksum and a sequence number. `scan` finds every intact batch and the newest image of each page. |
+| Page store | `crates/crossdb-page/src/store.rs` | `PageStore::write` appends one batch and flushes it, then writes each page in place and flushes. `PageStore::open` runs recovery first: a page in the ring whose copy in place fails its checks is restored. A read that finds a page failing its checksum or ID check later restores it the same way, from the newest image of it in the ring. |
+| Quarantine | `crates/crossdb-page/src/store.rs` | A damaged page with no image in the ring is recorded in DB 11's quarantine log (`quarantine.cdbq`; file `crossdb.data.<n>`, unit the page index). Its reads return `PageQuarantined` without reading the disk, and writes to it are refused, until `PageStore::release(page, reason)` releases it. With the engine stopped, `crossdb-diag quarantine release` does the same; it refuses while the directory's lock is held. |
+| Events, errors and metrics | `crates/crossdb-page/src/store.rs`, `src/error.rs` | Events through the `Storage`'s sink: `page.checksum_failed` (ERROR), `page.torn_detected` (WARN), `page.torn_repaired` (INFO), `page.quarantined` (ERROR), `page.released` (INFO). `PageError` implements `Diagnostic`, with the codes `PageChecksumMismatch`, `PageMisdirected`, `PageNeverWritten` and `PageQuarantined`. With a telemetry hub passed to `PageStore::open`, a metrics source reports the gauge `crossdb.page.allocated` (pages each data file holds) and the counter `crossdb.page.writes` (pages written in place), each with a `class` attribute. |
+| Demo | `crossdb/demos/crossdb-page-demo` | 64 KiB, 1 MiB and 64 MiB pages round trip; a flipped byte with no copy is quarantined, refused, then released; a misdirected write is repaired by the read; a torn write is repaired on reopen; the page metrics. |
+
+Writes are buffered with explicit flushes. Direct I/O, and benchmarks of every path, are deferred to the final phase (rule 20; JAM-1022 holds the fuzz targets and benchmarks).
 
 ## CI
 

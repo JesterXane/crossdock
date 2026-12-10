@@ -44,6 +44,7 @@ crossdb/
   demos/crossdb-fuzz-demo  the DB 6 visual demo (built)
   demos/crossdb-lock-demo  the DB 17a visual demo (built)
   demos/crossdb-parse-demo  the DB 35 visual demo: four scenes and a REPL (built)
+  demos/crossdb-page-demo  the DB 13 visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -59,7 +60,7 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | Read | Why |
 | -- | -- |
 | `Cargo.toml` (workspace) | the members, the shared package keys, the layer rules in the header comment |
-| `crates/crossdb-page/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
+| `crates/crossdb-buffer/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
 | `tools/crossdb-policy/src/lib.rs:29` | `check`: the entry point that loads the workspace and runs the three gates |
 | `tools/crossdb-policy/src/workspace.rs:114` | `load`: reads the root manifest, expands members, reads each member, finds stray crates, reads `Cargo.lock` |
 | `tools/crossdb-policy/src/stdonly.rs:16` | the std-only gate |
@@ -2164,6 +2165,8 @@ One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs
 3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
 4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
 
+In the engine, DB 13's `PageStore::read` (`crates/crossdb-page/src/store.rs`) runs this flow for a page that fails its checksum or its ID check (a misdirected write): it first repairs the page from the doublewrite file when that holds an image of it, and quarantines it only when it does not.
+
 One traced request:
 
 1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
@@ -2204,7 +2207,7 @@ One traced request:
 
 ### 5. Explain it
 
-**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then quarantined so it is never served again."
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then repaired from the doublewrite file or, with no copy there, quarantined so it is never served again."
 
 **10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
 
@@ -2226,3 +2229,71 @@ One traced request:
 1. Run `cargo run -p crossdb-diag-demo -- --dir <scratch>`, then `cargo run -p crossdb-diag-store -- quarantine release <scratch>/scene-1 orders.cdb 2 test` twice. *The second release fails with `UnitNotQuarantined (55000)` and exits 1.*
 2. Rename a code in `errors.txt` and run `cargo run -p crossdb-errgen -- check --base HEAD`. *It reports that the old name was removed or renamed.*
 3. Delete the `Event::DirectoryInUse` arm of `Event::severity` in `crates/crossdb-sys/src/diag.rs`. *`cargo build` fails with a non-exhaustive match error.*
+
+## DB 13: pages, data files and the doublewrite file
+
+DB 13 (JAM-740) is an MVP ticket (rule 22), so this section is short. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13); the pieces are on [CrossDB Architecture](CrossDB-Architecture#pages-db-13).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-page/src/header.rs`: `PageId` (`:50`, `new`) packs a size class and an index; `offset` (`:82`) is where the page lives in its data file. `write_header` (`:137`) and `seal` (`:154`) build a page's 72-byte header; `read_header` (`:204`) checks it.
+
+One write, `PageStore::write` (`crates/crossdb-page/src/store.rs:526`):
+
+1. It takes the ring's lock and checks each page with `ids` (`:467`): a sealed page with a valid ID that is not quarantined.
+2. `write_batch` (`:490`) encodes one batch (`doublewrite::encode_batch`, `doublewrite.rs:124`), appends it to the ring of `crossdb.dwb` and flushes it.
+3. Each page is written in place (`write_in_place`, `:452`) and the data files are flushed (`flush`, `:459`). Only then is the ring's lock released.
+
+One read, `PageStore::read` (`:349`):
+
+1. A quarantined page is refused at once, without reading the disk.
+2. `read_in_place` (`:360`) reads the page and checks it with `read_header`.
+3. A page that fails its checksum or ID check goes to `repair_or_quarantine` (`:385`). It takes the ring's lock, reads the page again (a write may have just fixed it), scans the ring (`doublewrite::scan`, `doublewrite.rs:317`) and rewrites the page from its newest image there. With no image, it records the page in DB 11's quarantine log.
+
+Opening, `PageStore::open` (`:185`), runs `recover` (`:272`) before any read: every page in the ring whose copy in place fails its checks is restored from its newest image.
+
+### 2. Designs and why
+
+- **A doublewrite file.** A crash during an in-place write can leave a page half old and half new (a torn page). Its checksum catches that, but cannot undo it. A full copy of each page is written and flushed to `crossdb.dwb` first, so a torn page always has an intact copy. MySQL's InnoDB uses the same idea ([doublewrite buffer](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html)). The rejected alternative was full-page images in the WAL (PostgreSQL's [`full_page_writes`](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-FULL-PAGE-WRITES)), since DB 16's WAL did not exist yet.
+- **The page ID in every page.** A page written to the wrong place still has a valid checksum. Only the stored ID shows it is in the wrong place (`PageError::Misdirected`).
+- **One lock from batch to flush.** The ring wraps and grows. If a later batch could overwrite an earlier one before that one's pages were flushed in place, a crash could leave a torn page with no copy. Holding the ring's lock for the whole write rules that out.
+- **Create, flush, rename.** A data file or the doublewrite file is written as `<name>.new`, flushed and renamed over `<name>` (`create`, `store.rs:123`), so a crash never leaves a file with a torn header.
+- **Repair on read, else quarantine** (decision 25). Every write goes through the ring, so the ring's newest image of a page is the page's last write. A damaged page with no image cannot be trusted, so it is set aside instead of being served.
+- **Telemetry without a handle in the hot path.** Events go through the `Storage`'s event sink. The metrics are atomics that a registry source reads only when a snapshot is taken (`Stats::points`, `store.rs:72`).
+
+### 3. Stack concepts
+
+- **`Mutex` guards as scopes.** The ring's lock is a `MutexGuard` held across the whole write. It is released when it goes out of scope, or explicitly with `drop` ([`std::sync::Mutex`](https://doc.rust-lang.org/std/sync/struct.Mutex.html)).
+- **Atomic counters.** `fetch_add` and `fetch_max` with `Ordering::Relaxed`: only the values matter, not their order relative to other memory ([`AtomicU64`](https://doc.rust-lang.org/std/sync/atomic/struct.AtomicU64.html)).
+- **Renaming over a file.** `std::fs::rename` replaces the target if it exists ([`std::fs::rename`](https://doc.rust-lang.org/std/fs/fn.rename.html)); `Storage::rename` then flushes the directory so the rename itself survives a crash.
+
+### 4. Change it yourself
+
+- **Add a page type:** give it an ID in `PageType` (`header.rs`), write its body checks like `row.rs`'s `check_body` (`:301`), specify its layout on the Storage Format wiki page first (rule 14), and add golden files.
+- **Change the default ring size:** `doublewrite::DEFAULT_RING`. A larger batch still grows the ring by itself.
+- **Add a page event:** add a variant to `Event` (`crates/crossdb-sys/src/events.rs`), its name and fields, its severity in `diag.rs` (the match is exhaustive, so it won't compile until you choose), and an entry in the console test's `events()`.
+
+### 5. Explain it
+
+**2 minutes:** "Each page is a power-of-two size, from 4 KiB to 2 GiB, and starts with a checked header that names the page. Every read checks the checksum and the name, so a flipped bit or a page written to the wrong place is caught. Every write first goes to a doublewrite file and is flushed, then to its place. So if the machine dies mid-write, the next open repairs the page from the copy. A damaged page with no copy is quarantined, and is never served until an operator releases it."
+
+**10 minutes:** walk through the write and read flows above, then the trade-offs: two flushes per write in exchange for torn-page repair, why the ID check is needed beyond the checksum, and why the ring's lock covers the whole write.
+
+### 6. Q&A drill
+
+- *Why not rely on the checksum alone?* It detects a torn page but cannot repair it, and it passes a whole page written to the wrong place.
+- *What does a write cost?* Two flushes: the batch, then the data files. Benchmarks are deferred until after the MVP (rules 20 and 22).
+- *Can recovery restore an older version over a newer one?* No. A page that passes its checks in place is never replaced, and the ring keeps the image with the highest sequence.
+
+### 7. Glossary
+
+- **Size class:** n in 2^n bytes, 12 to 31; one data file per class, `crossdb.data.<n>`.
+- **Torn page:** a page only partly written when a crash hit.
+- **Misdirected write:** a whole, valid page written at the wrong offset.
+- **Ring:** the doublewrite file's area of batches; writing wraps to its start when the next batch does not fit before its end.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-page-demo`. *Step 3 prints `problem=misdirected found=16:0`, then `page.torn_repaired`, and the read succeeds.*
+2. In `PageStore::read` (`store.rs:349`), return the error instead of calling `repair_or_quarantine`, then run `cargo test -p crossdb-page --test store`. *`a_damaged_page_with_a_copy_in_the_ring_is_repaired_by_the_read` fails.*
+3. Remove the quarantine check in `ids` (`store.rs:467`) and run the same tests. *`a_damaged_page_with_no_copy_is_quarantined_until_released` fails: the write is no longer refused.*

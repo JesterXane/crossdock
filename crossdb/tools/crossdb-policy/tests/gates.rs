@@ -49,8 +49,8 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 34 engine crates, 13 test crates, 5 tools and 13 demos.
-    assert_eq!(report.crates, 65);
+    // 34 engine crates, 13 test crates, 5 tools and 14 demos.
+    assert_eq!(report.crates, 66);
     assert!(report.source_files >= 41);
 }
 
@@ -244,17 +244,17 @@ fn a_missing_lock_file_fails() {
 fn a_lower_layer_depending_on_a_higher_one_fails() {
     let s = copy();
     s.append(
-        "crates/crossdb-page/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
-    let line = line_of(&s, "crates/crossdb-page/Cargo.toml", "crossdb-exec");
+    let line = line_of(&s, "crates/crossdb-buffer/Cargo.toml", "crossdb-exec");
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-page/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         Some(line),
         &[
-            "crossdb-page (storage, layer 1) depends on crossdb-exec (query, layer 4) in [dependencies]",
+            "crossdb-buffer (storage, layer 1) depends on crossdb-exec (query, layer 4) in [dependencies]",
             "platform < storage < transactions",
         ],
     );
@@ -535,7 +535,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 65 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 66 crates"), "{out}");
 
     let s = copy();
     s.append(

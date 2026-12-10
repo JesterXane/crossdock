@@ -64,8 +64,12 @@ public static class CrossDbCodes
     public const string InternalError = "InternalError";
     /// <summary>A page's stored checksum does not match its bytes; the page is quarantined. (XX001.)</summary>
     public const string PageChecksumMismatch = "PageChecksumMismatch";
-    /// <summary>The page asked for is quarantined because it failed a checksum check. (XX001.)</summary>
+    /// <summary>The page asked for is quarantined because it failed its checksum or ID check. (XX001.)</summary>
     public const string PageQuarantined = "PageQuarantined";
+    /// <summary>A page's bytes name another page: a misdirected write; the page is quarantined. (XX001.)</summary>
+    public const string PageMisdirected = "PageMisdirected";
+    /// <summary>The page asked for was never written: its bytes are all zero or lie past the end of its file. (XX001.)</summary>
+    public const string PageNeverWritten = "PageNeverWritten";
     /// <summary>A file or unit ended before its header said it would. (XX001.)</summary>
     public const string FileTruncated = "FileTruncated";
     /// <summary>A file does not start with the magic its type requires. (XX001.)</summary>
@@ -112,7 +116,9 @@ public static class CrossDbCodes
         [TelemetryExportFailed] = new("TelemetryExportFailed", "58030", true, "A telemetry exporter could not write or send its signals."),
         [InternalError] = new("InternalError", "XX000", false, "A condition that should be impossible happened; it is a CrossDB bug."),
         [PageChecksumMismatch] = new("PageChecksumMismatch", "XX001", false, "A page's stored checksum does not match its bytes; the page is quarantined."),
-        [PageQuarantined] = new("PageQuarantined", "XX001", false, "The page asked for is quarantined because it failed a checksum check."),
+        [PageQuarantined] = new("PageQuarantined", "XX001", false, "The page asked for is quarantined because it failed its checksum or ID check."),
+        [PageMisdirected] = new("PageMisdirected", "XX001", false, "A page's bytes name another page: a misdirected write; the page is quarantined."),
+        [PageNeverWritten] = new("PageNeverWritten", "XX001", false, "The page asked for was never written: its bytes are all zero or lie past the end of its file."),
         [FileTruncated] = new("FileTruncated", "XX001", false, "A file or unit ended before its header said it would."),
         [FileBadMagic] = new("FileBadMagic", "XX001", false, "A file does not start with the magic its type requires."),
         [FormatFieldInvalid] = new("FormatFieldInvalid", "XX001", false, "A stored header or record field holds a value its format forbids."),
