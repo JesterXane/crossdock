@@ -5,6 +5,8 @@
 //! The checks run with `kf-false`, because a rule's `<<<` states the tertiary order before case ordering is applied
 //! (Danish sets `[caseFirst upper]`, which then puts `AA` before `aa`; that is checked separately).
 
+#![forbid(unsafe_code)]
+
 use std::cmp::Ordering;
 
 use crossdb_unicode::collation::{Collation, TAILORINGS};

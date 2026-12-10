@@ -4,6 +4,8 @@
 //! separated by spaces, then `;`, then its sort key in hex. The test rebuilds every key and fails on any difference.
 //! `CROSSDB_UNICODE_WRITE_GOLDEN=1` rewrites the files and `DIGESTS`; that is done once, when the format is created.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 use crossdb_prims::xxhash::xxh64;

@@ -5,6 +5,8 @@
 //! previous line's. The collations use strength identical, so the keys end with the identical level (the NFD code
 //! points, UTS 10 S3.10), which breaks ties as the files' order assumes.
 
+#![forbid(unsafe_code)]
+
 use std::cmp::Ordering;
 use std::path::PathBuf;
 

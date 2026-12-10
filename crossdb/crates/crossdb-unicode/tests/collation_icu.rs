@@ -13,6 +13,8 @@
 //! In `uca-sortkey/1` the byte `01` occurs only between levels, so the level of a difference is the index of the
 //! first level segment that differs.
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 use crossdb_unicode::collation::Collation;
