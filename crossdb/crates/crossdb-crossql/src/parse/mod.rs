@@ -800,7 +800,12 @@ impl<'s> Parser<'s> {
             self.too_deep = false;
             let start = self.span().start;
             let result = self.statement(session);
-            if result.is_ok() && !self.at_statement_end() {
+            // After an error, recovery may stop at a closing bracket the statement opened before the error: the
+            // resync below skips it, so it is not a second error.
+            let at_open_close = self.diags.len() > errors_before
+                && matches!(self.peek(), Tok::Punct(P::RParen | P::RBracket | P::RBrace))
+                && self.open_brackets(start_tok) > 0;
+            if result.is_ok() && !self.at_statement_end() && !at_open_close {
                 self.note(Exp::EndOfStatement);
                 self.note(Exp::P(P::Semi));
                 self.fail();
