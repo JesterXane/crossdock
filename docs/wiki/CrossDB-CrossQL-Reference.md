@@ -1373,6 +1373,17 @@ DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-c
 - **Errors** (`src/error.rs`, `src/suggest.rs`). As [Lex and parse errors](#lex-and-parse-errors) says.
 - **Canonical text** (`src/print.rs`). The tree printed back as CrossQL: keywords in capitals, one space between tokens, names and literals as written. Where the language has two spellings the printer writes one: `JOIN` for `INNER JOIN`, `OFFSET` for `SKIP`. The text parses to the same tree: `check-parser` checks this for every corpus query.
 - **Fingerprints** (`src/fingerprint.rs`). For the Query Store (DB 44, planned). Two statements that differ only in literal values, parameters, the length of a list of constants, the case of unquoted names, spacing or comments get the same fingerprint. It is the canonical text with literals and parameters written `?`, lists of constants (an `IN` list, `VALUES` rows, a bracketed list) written `?...`, unquoted names case-folded (Unicode default case folding, The Unicode Standard section 3.13) and the `DIALECT` header left out; then its XXH3-64 hash with seed 0 (`crossdb_prims::xxhash`, DB 4). The JSON keys of `NAVIGATE` and `HAS` paths keep their case, because they match exactly. Plain dot access (`o.details.priority`) is folded: the parser can't tell a column from a document field there. The dialect is kept beside the hash, so the same text in two dialects gives two fingerprints.
+- **Metrics** (`src/metrics.rs`). `parse` itself records nothing. `parse_observed` parses the same way, times the call, fingerprints each statement, and records in a `ParseMetrics` registered in a [DB 11](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11) metrics registry. It returns the script with its fingerprints. The metrics, all exported through DB 11's exporters:
+
+  | Name | Kind | Unit | Attributes | What it counts |
+  | -- | -- | -- | -- | -- |
+  | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | | time to lex and parse one script, measured with `std::time::Instant` |
+  | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | | statements parsed without error, per script |
+  | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` | every diagnostic reported, by catalogue code |
+  | `crossql.parse.fingerprints` | counter | `{statement}` | `dialect` | statements fingerprinted |
+  | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | `dialect` | estimated distinct fingerprints: a HyperLogLog sketch of the hashes, 4096 registers, one per dialect, read with Ertl's improved raw estimator ([arXiv 1702.01284](https://arxiv.org/abs/1702.01284), equation 32) |
+
+  A series with attributes appears once its count is above zero. The standard error of a 4096-register HyperLogLog is about 1.04/√4096 = 1.6% (Flajolet et al., [HyperLogLog, 2007](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf)); `tests/metrics.rs` checks 5,000 shapes come within 5%.
 - **Stack.** With the 256-level limit, the parser needs up to 4 MiB of stack. Code that calls it runs it on a thread with at least that much: `tests/depth.rs` parses every nesting construct at the limit on a 4 MiB thread.
 
 ## Collations

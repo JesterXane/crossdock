@@ -387,9 +387,10 @@ DB 35 (JAM-762) built the engine's reader for CrossQL 1 in `crossdb-crossql`, a 
 | -- | -- | -- | -- |
 | Lexer | `crossdb/crates/crossdb-crossql/src/lex.rs` | One pass over a script: dialect headers, the GQL lexical rules, UAX 31 identifiers (`crossdb_unicode::ident`), and whether each token touches the one before it | unit tests; `check-parser` |
 | Parser | `src/parse/` | Recursive descent over all of CrossQL 1, in both dialects; a typed tree with a span on every node, one arena per statement; errors with SQLSTATE, code, span, expected set, suggestions and recovery; at most 256 nesting levels (`CQ-SYN-0007`) | `tests/parse.rs`, the 50 mistakes, `tests/depth.rs`; `check-parser` |
+| Metrics | `src/metrics.rs`, `src/hll.rs` | `parse_observed`: the parse time, statements per script, errors by code, statements and estimated distinct fingerprints per dialect, in a DB 11 metrics registry (the list is on the reference page's [Parser](CrossDB-CrossQL-Reference#parser) section) | `tests/metrics.rs`; the demo's scene 5 |
 | Printer and fingerprints | `src/print.rs`, `src/fingerprint.rs` | Canonical text; masked text and its XXH3-64 for the Query Store (DB 44, planned) | `tests/print.rs`; the round trip in `check-parser` |
 | `check-parser` | `crossdb/testing/crossdb-crossql-corpus` | Every corpus setup and case through the parser: valid queries parse and print back to the same tree; lex and parse error cases get their code and span | CI, `crossdb.yml` |
-| Demo | `crossdb/demos/crossdb-parse-demo` | Four scenes (a multi-model query's tree, fingerprints, a script of mistakes, the corpus) and a REPL | its own tests, including the REPL through stdin |
+| Demo | `crossdb/demos/crossdb-parse-demo` | Five scenes (a multi-model query's tree, fingerprints, a script of mistakes, the corpus, the parse metrics) and a REPL with `\metrics` | its own tests, including the REPL through stdin |
 
 Code that calls the parser runs it on a thread with at least 4 MiB of stack, which the 256-level limit needs.
 

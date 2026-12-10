@@ -1873,7 +1873,7 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 
 ## DB 35: the CrossQL parser
 
-JAM-762 built the engine's reader for CrossQL 1: a hand-written lexer, a recursive-descent parser, a typed tree with a span on every node, errors with recovery and suggestions, a printer and statement fingerprints. Its specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference); the sections [Lex and parse errors](CrossDB-CrossQL-Reference#lex-and-parse-errors) and [Parser](CrossDB-CrossQL-Reference#parser) describe what this chapter's code does.
+JAM-762 built the engine's reader for CrossQL 1: a hand-written lexer, a recursive-descent parser, a typed tree with a span on every node, errors with recovery and suggestions, a printer, statement fingerprints, and parse metrics exported through DB 11's telemetry. Its specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference); the sections [Lex and parse errors](CrossDB-CrossQL-Reference#lex-and-parse-errors) and [Parser](CrossDB-CrossQL-Reference#parser) describe what this chapter's code does.
 
 ### 1. Code map and flow
 
@@ -1895,8 +1895,10 @@ crates/crossdb-crossql/src/
   suggest.rs       "did you mean" and the curated hints
   print.rs         canonical and masked text
   fingerprint.rs   the masked text, its dialect and its XXH3-64
+  metrics.rs       ParseMetrics and parse_observed: the parse metrics on DB 11's registry
+  hll.rs           the HyperLogLog sketch behind crossql.parse.fingerprints.distinct
 testing/crossdb-crossql-corpus/src/parser.rs   check-parser: the corpus through the parser, with the round trip
-demos/crossdb-parse-demo/                      the visual demo: four scenes and a REPL
+demos/crossdb-parse-demo/                      the visual demo: five scenes and a REPL
 ```
 
 **Start reading at** `parse::parse` (`crates/crossdb-crossql/src/parse/mod.rs:70`). One call goes like this:
@@ -1909,6 +1911,8 @@ demos/crossdb-parse-demo/                      the visual demo: four scenes and 
 
 Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A fingerprint is `fingerprint::of` (`src/fingerprint.rs:27`): the masked text, the statement's dialect, and `xxh3_64(text, 0)`.
 
+**Parse metrics.** `parse_observed` (`src/metrics.rs:195`) takes an `Instant` (`:201`), calls `parse`, fingerprints each statement, and hands all of it to `ParseMetrics::record` (`:169`). Recording is relaxed atomic adds: two DB 11 histograms (duration and statements per script), and this shard's block of counters (`Cells`, `:73`), one per error code and per dialect, plus `Hll::add` (`src/hll.rs:34`) on the dialect's sketch. Nothing is formatted while parsing. `ParseMetrics::new` (`:142`) registers the histograms and adds a snapshot source (`:160`). When DB 11 takes a snapshot, `Shared::points` (`:96`) sums the shards, emits the non-zero error and statement series with their attributes, and reads each sketch's estimate (`src/hll.rs:47`).
+
 `check-parser` is `parser::against_parser` (`testing/crossdb-crossql-corpus/src/parser.rs:85`). For an accepted query, `round_trip` (`:58`) prints it, parses the print, compares the two trees' `Debug` output with spans removed (`without_spans`, `:40`), and checks that printing again gives the same text.
 
 ### 2. Designs and why
@@ -1919,6 +1923,9 @@ Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A
 - **Recover and report all, capped.** One run reports every independent mistake in a script, as compilers do. The cap (20) and "one error per token" keep a badly broken script from flooding the output. A bracket opened before the failure isn't reported again when it closes (`open_brackets`, `src/parse/mod.rs:861`).
 - **Three layers of help.** The expected set (always), keyword typos by optimal string alignment distance (`suggest::distance`, `src/suggest.rs:51`), and curated hints for known habits from other SQL dialects and for graph arrows (`suggest.rs`). The 50 mistakes from the design round are snapshot tests.
 - **A nesting limit, not a bigger stack only.** Recursion depth follows the input, so without a limit a statement of 100,000 `(` would overflow the stack and abort the process. `nest` (`src/parse/mod.rs:726`) counts levels and reports `CQ-SYN-0007` past `MAX_DEPTH` (256, `:37`). The user chose 256 levels and a 4 MiB stack over 64 levels (decision recorded in the proof).
+- **Parse metrics beside `parse`, not inside it.** `parse` stays a pure function of its text, so tests, the corpus gate and the binder call it with no registry. `parse_observed` is the wrapper the engine's entry points will use. Other designs weighed: `parse` taking a `&Telemetry`, or every caller recording for itself (user decision 17).
+- **Attribute series kept here, emitted by a source.** DB 11's registry instruments have no attributes, and its `Counter` can only be created by the registry. So the per-code and per-dialect counts are this crate's own per-shard atomics in 128-byte blocks (as DB 11's counters are), and a snapshot source turns them into points with `code`, `sqlstate` or `dialect` attributes.
+- **HyperLogLog for distinct shapes.** An exact set of fingerprints grows with every new shape; a 4096-register sketch is 4 KiB per dialect, whatever the workload, with about 1.6% standard error. The estimator is Ertl's improved raw estimator, which needs no empirical bias table (the user chose it over Flajolet 2007's, decision 21).
 - **Fingerprints from the tree, not from the text.** Printing the tree in mask mode makes spacing, comments, keyword case and optional words (`INNER`, `AS`) irrelevant, which a text-level scrubber can't do reliably. The round trip in `check-parser` is what makes the printer trustworthy.
 
 ### 3. Stack concepts
@@ -1928,6 +1935,8 @@ Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A
 - **Thread stack size.** Rust's `std::thread::Builder::stack_size` sets a spawned thread's stack (https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size). The demo and `tests/depth.rs` run the parser on a 4 MiB thread.
 - **XXH3-64.** A 64-bit non-cryptographic hash (https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), here `crossdb_prims::xxhash` from DB 4. It identifies a statement shape; it is not a security boundary.
 - **Default case folding.** The Unicode Standard, chapter 3, section 3.13 (https://www.unicode.org/versions/latest/core-spec/chapter-3/#G33992), `crossdb_unicode` from DB 24a. Fingerprints fold unquoted names with it, because unquoted names are case-insensitive.
+- **HyperLogLog.** Hash each item, use the first `p` bits to pick one of `2^p` registers, and keep in that register the largest position of the first 1 bit among the other bits. Many distinct items make long runs of 0s likely, so the registers estimate the count. Sources: Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog" (2007, https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf); Ertl, "New cardinality estimation algorithms for HyperLogLog sketches" (2017, https://arxiv.org/abs/1702.01284), whose equation 32 `hll.rs` implements.
+- **Exponential histograms.** DB 11's histograms use OpenTelemetry's base-2 exponential buckets (https://opentelemetry.io/docs/specs/otel/metrics/data-model/#exponentialhistogram). At scale 3 each power of two is split into 8 buckets, so each bucket is about 9% wide, and every statement count from 1 to 14 has its own bucket.
 - **SQLSTATE.** Class `42` is syntax errors and access rule violations, `42601` a syntax error and `54001` "statement too complex", as PostgreSQL lists them (https://www.postgresql.org/docs/current/errcodes-appendix.html).
 
 ### 4. Change it yourself
@@ -1942,11 +1951,13 @@ What can break: the round trip (a printed form that parses differently), `tests/
 
 **Add a curated hint.** Add a function to `suggest.rs` beside `dialect_habits` (`src/suggest.rs:488`) and call it from `hint`. Add the mistake and its expected message to the mistakes tests.
 
+**Add a parse metric.** In `metrics.rs`, register an instrument in `ParseMetrics::new` and record it in `record`. A metric without attributes can be a DB 11 instrument; one with attributes goes in `Cells` and `Shared::points`. Add it to the table on the reference page and a check to `tests/metrics.rs`. What can break: the demo's scene 5 and `tests/metrics.rs`, which compare every series with what the parser returned.
+
 **Add a parse error code.** Add the line to `grammar/errors-1.txt`, a `Code` variant to `error.rs` (with `ALL`, `sqlstate` and the message), and run `render-grammar`.
 
 ### 5. Explain it
 
-**2 minutes.** CrossDB's query language mixes SQL, graph patterns and document paths. This ticket wrote the program that reads it. It's a hand-written parser: one function per grammar rule, reading one token ahead, so it never backtracks. It builds a tree where every node knows exactly which characters it came from. When the query is wrong, it says where, with a standard SQLSTATE and our own code, lists what it expected, suggests a fix for typos and common habits from other databases, and carries on to report the next mistake too. It also prints a "fingerprint" of each query, with the values taken out, so the same query with different values counts as one. Every one of the 237 corpus queries goes through it in CI, and each is printed and parsed again to prove the printer is right.
+**2 minutes.** CrossDB's query language mixes SQL, graph patterns and document paths. This ticket wrote the program that reads it. It's a hand-written parser: one function per grammar rule, reading one token ahead, so it never backtracks. It builds a tree where every node knows exactly which characters it came from. When the query is wrong, it says where, with a standard SQLSTATE and our own code, lists what it expected, suggests a fix for typos and common habits from other databases, and carries on to report the next mistake too. It also prints a "fingerprint" of each query, with the values taken out, so the same query with different values counts as one. A wrapper records metrics as it parses: time per script, errors by code, statements, and an estimate of how many distinct query shapes it has seen, exported through the engine's telemetry. Every one of the 237 corpus queries goes through it in CI, and each is printed and parsed again to prove the printer is right.
 
 **10 minutes.** Add these points:
 - **The arena tree.** Typed indexes, spans as byte offsets, and why that's cheap.
@@ -1954,6 +1965,7 @@ What can break: the round trip (a printed form that parses differently), `tests/
 - **The nesting limit.** Why a parser fed by users needs one, and how 256 and 4 MiB were measured and chosen.
 - **The fingerprint.** What is masked, what keeps its case (JSON keys), and why the dialect is kept beside the hash.
 - **The round trip.** Why it's the printer's proof.
+- **The metrics.** Why `parse` stays pure, how the per-shard counters avoid shared cache lines, and how a HyperLogLog counts distinct shapes in 4 KiB.
 
 ### 6. Q&A drill
 
@@ -1962,6 +1974,8 @@ What can break: the round trip (a printed form that parses differently), `tests/
 - *Why is `SELECT a FROM t WHERE` not "reserved word" but "unexpected end"?* Reading `WHERE` as a name would not let the parser go on, so `CQ-SYN-0004` would mislead. The rule is on the reference page.
 - *What happens with a 100,000-deep expression?* One `CQ-SYN-0007` at the token that would be level 257, and the rest of the statement is skipped; `tests/depth.rs` checks this.
 - *Does `IN (1)` fingerprint like `IN (1, 2, 3)`?* Yes: a list of constants is `?...` whatever its length, including one constant. `IN (c)` with a column stays as it is.
+- *Why estimate distinct shapes instead of counting them?* An exact set grows with every new shape, so its memory follows the workload. A 4096-register HyperLogLog stays at 4 KiB per dialect with about 1.6% standard error. The demo's scene 5 shows its estimate against the exact count.
+- *Does recording slow the parser?* It's a few relaxed atomic adds per script, on this shard's own cache lines, plus one byte `fetch_max` per statement. The fingerprinting it needs is the main extra work, and the caller would need the fingerprints anyway, so `parse_observed` returns them. Measuring that cost is deferred to the end of the project (rule 20).
 - *Is the fingerprint secure?* No. XXH3 is not cryptographic; the fingerprint groups statements, it doesn't authenticate them.
 
 ### 7. Glossary
@@ -1977,14 +1991,20 @@ What can break: the round trip (a printed form that parses differently), `tests/
 - **Fingerprint:** the masked text, its dialect and its XXH3-64 hash.
 - **Round trip:** parse, print, parse again, and compare the trees.
 - **Nesting level:** one entry into a construct that can contain itself; the parser allows 256.
+- **HyperLogLog:** a fixed-size sketch that estimates how many distinct hashes it has seen.
+- **Register:** one byte of the sketch; it keeps the longest run of leading zeros (plus one) of the hashes that chose it.
+- **Snapshot source:** a function DB 11's registry calls at each snapshot, to add metrics kept outside the registry.
+- **Shard:** one copy of a counter, written by one core and summed at snapshot time.
 
 ### 8. Exercises (with answers)
 
-1. *Run the demo.* From `crossdb/`: `cargo run --release -p crossdb-parse-demo`. **Answer:** four scenes, each ending "The scene behaved as it should."
+1. *Run the demo.* From `crossdb/`: `cargo run --release -p crossdb-parse-demo`. **Answer:** five scenes, then "All five scenes behaved as they should."
 2. *Use the REPL.* `cargo run --release -p crossdb-parse-demo -- --repl`, then type `SELECT id FORM orders;`. **Answer:** `CQ-SYN-0001` at `orders` (1:16), because `FORM` was read as an alias of `id`. It carries "did you mean ORDER?" for `orders` itself, and the hint "FORM was read as an alias; did you mean FROM?". Type `\gql` and `MATCH (a)-[e]->(b) RETURN b;` to see a GQL tree; `\q` quits.
 3. *Same shape, same fingerprint.* In the REPL, enter `SELECT * FROM t WHERE id IN (1, 2)` and `select * from T where ID in (7)`. **Answer:** the same masked text `SELECT * FROM t WHERE id IN (?...)` and the same hash.
 4. *Break the printer.* In `print.rs`, in the `Expr::Between` arm (`src/print.rs:2898`), print `NOT BETWEEN` where it prints `BETWEEN`, and run `cargo run -p crossdb-crossql-corpus -- check-parser`. **Answer:** the round trip fails on the corpus queries that use `BETWEEN`. Revert it.
 5. *Remove a nesting guard.* Replace `self.nest(|p| p.or_expr_inner(cast))` in `parse/expr.rs` with a direct call and run `cargo test -p crossdb-crossql --test depth`. **Answer:** `the_limit_is_exact_and_the_next_statement_still_parses` and `every_construct_parses_to_the_limit_and_no_deeper` fail, then the test process overflows its stack (on Windows, exit code `0xc00000fd`, `STATUS_STACK_OVERFLOW`). Revert it.
+6. *Watch the metrics.* In the REPL, enter `SELECT 1;`, `SELECT 2;` and `SELECT FROM;`, then `\metrics`. **Answer:** `crossql.parse.duration count=3`; `crossql.parse.statements count=3 sum=2`; `crossql.parse.errors code=CQ-SYN-0001 sqlstate=42601 value=2` (`SELECT FROM` reports two errors: no select list, and no table after `FROM`); `crossql.parse.fingerprints dialect="CROSSQL 1" value=2`; and `crossql.parse.fingerprints.distinct dialect="CROSSQL 1" value=1`, because `SELECT 1` and `SELECT 2` have one shape.
+7. *Break the error count.* In `ParseMetrics::record` (`src/metrics.rs:169`), make the error loop add 2 instead of 1 (`fetch_add(2, Ordering::Relaxed)`), and run `cargo test -p crossdb-crossql --test metrics` and `cargo run -p crossdb-parse-demo -- --scene 5`. **Answer:** `every_series_matches_what_parse_reported` fails (the other four tests pass), and scene 5 prints `FAIL crossql.parse.errors equals the diagnostics returned, code by code` and exits 1 with "A scene did not behave as it should." (Deleting the loop instead doesn't compile: `code_index` becomes unused, and warnings are errors.) Revert it.
 
 ## JAM-951 (spike): the C ABI async transport
 
