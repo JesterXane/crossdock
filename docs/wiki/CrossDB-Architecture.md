@@ -56,7 +56,7 @@ The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on
 
 These are the built-in layers of `crossdb/`. Since ARCH 1 (JAM-668) another workspace can run the same gates with its own settings, in its root `Cargo.toml` (`crossdb/tools/crossdb-policy/src/workspace.rs`):
 
-- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
+- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. An empty list (`layers = []`) leaves only those three, as `orm/` starts (JAM-958). With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
 - `path-workspaces = ["../crossdb"]`: a path dependency may go into a member of a listed workspace, and the std-only gate checks that workspace too. Layering applies within a workspace only.
 - `fuzz-targets`: the folder of the workspace's fuzz targets.
 
