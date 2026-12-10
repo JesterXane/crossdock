@@ -2906,7 +2906,12 @@ impl<'a> Printer<'a> {
                 self.expr(*expr);
                 self.not(*not);
                 self.kw(Kw::In);
-                self.expr(*set);
+                // `IN (x)` parses as a parenthesized expression; as an IN list of one constant it masks like any
+                // other constant list.
+                match &ast[*set] {
+                    Expr::Parenthesized(v) if self.mask => self.paren_list(v),
+                    _ => self.expr(*set),
+                }
             }
             Expr::Like {
                 expr,

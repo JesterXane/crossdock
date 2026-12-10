@@ -1,5 +1,6 @@
 //! Parser behaviour the conformance corpus does not reach: scripts of several statements, dialect switches, error
 //! recovery at each level, the error limit and the CQ-SYN-0004 rule (user decision 12).
+#![forbid(unsafe_code)]
 
 use crossdb_crossql::ast::{Statement, StatementBody};
 use crossdb_crossql::error::Code;

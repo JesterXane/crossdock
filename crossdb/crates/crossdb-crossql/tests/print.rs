@@ -1,4 +1,5 @@
 //! The canonical printer and statement fingerprints (decision 7).
+#![forbid(unsafe_code)]
 
 use crossdb_crossql::fingerprint;
 use crossdb_crossql::lex::Dialect;
@@ -65,6 +66,15 @@ fn masks_literals_parameters_and_constant_lists() {
         (
             "SELECT a FROM t WHERE b IN (1, 2, 3)",
             "SELECT a FROM t WHERE b IN (?...)",
+        ),
+        // One constant in parentheses is an IN list too.
+        (
+            "SELECT a FROM t WHERE b IN (1)",
+            "SELECT a FROM t WHERE b IN (?...)",
+        ),
+        (
+            "SELECT a FROM t WHERE b IN (c)",
+            "SELECT a FROM t WHERE b IN (c)",
         ),
         (
             "SELECT a FROM t WHERE b = $p AND c = -1",

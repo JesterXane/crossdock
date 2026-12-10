@@ -4,6 +4,7 @@
 //! unless the rule `NonReservedWord` lists it. These are the definitions `crossdb-crossql-corpus check-grammar` uses
 //! (wiki: CrossDB-CrossQL-Reference, "Reserved words"). The test fails when the table and the grammar differ;
 //! `UPDATE_KEYWORDS=1 cargo test -p crossdb-crossql --test keywords` rewrites the table.
+#![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

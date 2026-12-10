@@ -1,6 +1,7 @@
 //! The nesting limit (user decisions 14 and 15): every construct that nests parses up to `MAX_DEPTH` levels on a
 //! 4 MiB stack, and deeper input is rejected with CQ-SYN-0007 instead of overflowing the stack (rule 19: no input
 //! crashes the parser). The tests run on a thread with exactly the stack callers must provide.
+#![forbid(unsafe_code)]
 
 use crossdb_crossql::error::Code;
 use crossdb_crossql::lex::Dialect;

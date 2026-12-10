@@ -1,5 +1,6 @@
 //! The 50 common mistakes (user decision 9): each input's rendered diagnostics, compared with
 //! `snapshots/mistakes.txt`. Run with `UPDATE_SNAPSHOTS=1` to rewrite the snapshot after a reviewed change.
+#![forbid(unsafe_code)]
 
 use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
