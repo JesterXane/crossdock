@@ -47,7 +47,7 @@ key = L1 [01 L2] [01 L3] [01 L4] [01 LI] [01 LV]
 | -- | -- | -- |
 | L1 | primary weights | always |
 | L2 | secondary weights, compressed | strength secondary or higher; for SQL Server names, `_AS` |
-| L3 | tertiary weights (with case, see [Case](#case)), compressed | strength tertiary or higher; for SQL Server names, any of `_CS`, `_KS`, `_WS` |
+| L3 | tertiary weights (with case, see [Case](#case)), compressed | strength tertiary or higher; for SQL Server names, `_KS` or `_WS` |
 | L4 | quaternary weights, compressed | strength quaternary or higher **and** `ka-shifted` |
 | LI | the identical level: the string's NFD code points | strength identical |
 | LV | variation selectors | SQL Server names with `_VSS` |
@@ -59,7 +59,7 @@ Parameters"):
 key = L1 [01 L2] 01 LC [01 L3] [01 L4] [01 LI]
 ```
 
-LC is present at every strength when `kc-true` is set. At strength primary the key is `L1 01 LC`.
+LC is present at every strength when `kc-true` is set. At strength primary the key is `L1 01 LC`. SQL Server names use LC for `_CS` without `_KS` and `_WS` ([below](#sql-server-names)).
 
 ## Collation elements
 
@@ -148,14 +148,20 @@ written as a 2- or 3-byte string.
 
 This is UTS 10 9.1.4's BOUND rule, with BOUND = `46`.
 
-**Weights other than the common weight** are written in the same scheme as primaries:
-- The root weights above common, in order: the *n*-th is `[86 + n / 127, 02 + 2 × (n mod 127)]`.
-- Tailored weights go in the odd gaps, `[lead, odd, k]`.
-- Weights below common (from tailorings) are `[02 + n / 127, 02 + 2 × (n mod 127)]`, counting up from the lowest.
+**Weights other than the common weight** are written by **slot**, in the same scheme as primaries:
+- Slot 0 is the common weight. Slot *s* = *n* + 1 is the *n*-th root weight above common (from 0), in order.
+- A slot *s* ≥ 1 is written `[86 + s / 127, 02 + 2 × (s mod 127)]`.
+- Every slot, slot 0 included, has a gap after it, `[86 + s / 127, 03 + 2 × (s mod 127), k]`, for tailored
+  weights, as for primaries. The gap after slot 0 holds tailored weights just above the common weight, for example
+  Norwegian `&D << đ`. The bytes `[86, 02]` of slot 0 are never written.
+- No root weight is below common. A tailoring that would place one there (`[before 2]` or `[before 3]` on a common
+  weight) is rejected by the build. None of the shipped tailorings does. Bytes `02`–`05` are kept for such weights
+  and for the case blocks below.
 
 The root secondary weights above common are the distinct non-zero secondaries of the pinned DUCET other than
 `0020`, sorted; the same holds for tertiary weights. Both roots have the same weights here:
-263 secondary weights above `0020` and 27 tertiary weights above `0002`.
+263 secondary weights above `0020` and 27 tertiary weights above `0002`. The build checks that every tertiary
+slot, tailored ones included, is below 127, so each tertiary weight has lead byte `86` (needed by [Case](#case)).
 
 The order is kept for the reason UTS 10 9.1.4 gives: a run followed by a lower weight or by the end sorts below the
 same run followed by a common weight, and a run followed by a higher weight sorts above it. The format's golden
@@ -195,8 +201,14 @@ The case weight `c` follows that section:
 
 How it is used:
 - **`kf-upper` or `kf-lower` without `kc`.** The L3 weight is the pair (c, t), compared c first, as the section's
-  table says (`p.s.ct`). A tertiary CE (`0.0.T`) always gets c = 3. The pairs are ordered and written as L3 weights.
-  The common weight is the pair of the lowercase common tertiary: (1, `0002`), or (3, `0002`) with `kf-upper`.
+  table says (`p.s.ct`). A tertiary CE (`0.0.T`) always gets c = 3. Let c₀ be the case weight of lowercase and
+  uncased CEs: 1 with `kf-lower`, 3 with `kf-upper`.
+  - A pair (c₀, t) is written as t is without case: slot 0 is the common weight.
+  - Any other pair (c, t) is written in its own block, `[B(c), 02 + 2 × slot(t)]`, with gaps
+    `[B(c), 03 + 2 × slot(t), k]`. Slot 0 is written here too.
+  - With `kf-lower`: B(2) = `87` and B(3) = `88`, above every lowercase weight (lead `86`).
+  - With `kf-upper`: B(1) = `02` and B(2) = `03`, below the common weight. So the runs before them are runs
+    followed by a lower weight.
 - **`kc-true`.** The case weights form LC, between L2 and L3, one byte per CE whose case weight counts: `01 + c`
   (`02`, `03` or `04`).
   - Primary-ignorable CEs are left out at strength primary.
@@ -215,21 +227,25 @@ to levels as follows:
 | -- | -- |
 | `_AI` | no L2 |
 | `_AS` | L2 |
-| `_CS`, `_KS` or `_WS`: any of them | L3, through the filter below |
-| none of `_CS`, `_KS`, `_WS` | no L3 |
+| `_KS` or `_WS`, or both | L3, after the steps below |
+| `_CS` without `_KS` and `_WS` | LC, the case level, as with `kc-true` and `kf-false`; no L3 |
+| none of `_CS`, `_KS`, `_WS` | no LC, no L3 |
 | `_VSS` | LV |
 
-**The tertiary filter.** Before a CE's tertiary weight is written, each distinction the name does *not* ask for is
-folded away, using the rows of UTS 10 Table 17:
-- **without `_CS`:** the Uppercase rows fold onto their base row: `08`→`02`, `09`→`03`, `0A`→`04`, `0B`→`05`,
-  `0C`→`06`, `1D`→`1C`;
-- **without `_KS`:** the hiragana rows fold onto the katakana rows: `0D`→`0F`, `0E`→`11`;
+**Removing distinctions.** When L3 is present, each distinction the name does *not* ask for is removed:
+- **without `_CS`:** the text is case-folded before collation, by the pinned `CaseFolding.txt` with status C and S
+  (simple case folding, [Unicode Standard, section 3.13](https://www.unicode.org/versions/latest/core-spec/)). This
+  removes case in tailored strings too, for example Czech's `ch <<< cH <<< Ch <<< CH`.
+- **without `_KS`:** the hiragana rows of UTS 10 Table 17 fold onto the katakana rows in each CE's tertiary weight:
+  `0D`→`0F`, `0E`→`11`.
 - **without `_WS`:** characters whose Decomposition_Type is Wide or Narrow are replaced by their decomposition
-  before collation elements are looked up. Width is a property of the character, not of a single tertiary row:
-  narrow Hangul and narrow katakana share row `12`.
+  before collation. Width is a property of the character, not of a single tertiary row: narrow Hangul and narrow
+  katakana share row `12`.
 
-**LV** lists the string's variation selectors (U+FE00–U+FE0F and U+E0100–U+E01EF), in order, in the identical level's
-code point encoding. DUCET makes them completely ignorable, so no other level sees them.
+The steps run in this order: case folding, width, NFD, then collation.
+
+**LV** lists the variation selectors of the original string (U+FE00–U+FE0F and U+E0100–U+E01EF), in order, in the
+identical level's code point encoding. DUCET makes them completely ignorable, so no other level sees them.
 
 `_BIN` and `_BIN2` names have no sort key: they compare UTF-8 bytes.
 
