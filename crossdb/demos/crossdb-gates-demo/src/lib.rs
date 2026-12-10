@@ -31,12 +31,12 @@ pub const SCENARIOS: [Scenario; 5] = [
     Scenario {
         title: "2. A PR adds an external crate",
         change: &[
-            "crates/crossdb-sys/Cargo.toml  + [dependencies] serde = \"1.0\"",
+            "crates/crossdb-diag/Cargo.toml + [dependencies] serde = \"1.0\"",
             "Cargo.lock                     + [[package]] serde 1.0.219 from crates.io",
         ],
         apply: |s| {
             s.append(
-                "crates/crossdb-sys/Cargo.toml",
+                "crates/crossdb-diag/Cargo.toml",
                 "\n[dependencies]\nserde = \"1.0\"\n",
             );
             s.append("Cargo.lock", SERDE_LOCK);

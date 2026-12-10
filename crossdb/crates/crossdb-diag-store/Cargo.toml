@@ -1,0 +1,22 @@
+[package]
+name = "crossdb-diag-store"
+description = "CrossDB storage: the quarantine log and the OTLP file exporter, the on-disk side of diagnostics (DB 11)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "storage"
+
+[[bin]]
+name = "crossdb-diag"
+path = "src/main.rs"
+
+[dependencies]
+crossdb-diag = { path = "../crossdb-diag" }
+# DB 17a's data-directory lock: the release tool never writes while an engine has the directory open.
+crossdb-io = { path = "../crossdb-io" }
+crossdb-prims = { path = "../crossdb-prims" }
+crossdb-sys = { path = "../crossdb-sys" }
