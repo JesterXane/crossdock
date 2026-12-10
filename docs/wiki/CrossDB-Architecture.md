@@ -1,6 +1,6 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-09, during JAM-947 (DB 24a)._
+_Last updated: 2026-12-09, during JAM-894 (DB 167)._
 
 CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation; and the first part of its Unicode layer (DB 24a): pinned Unicode 18.0.0 and CLDR 49 data, generated property tables, case mapping and folding, UAX 29 segmentation, and collation names and versions. This page describes that as built, and marks everything else as planned.
 
@@ -17,10 +17,10 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
 | `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 9 test crates. |
+| `crossdb/testing/` | The 10 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a) and `crossdb-lock-demo` (DB 17a). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167) and `crossdb-lock-demo` (DB 17a). |
 
 ## Layers
 
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 17a, DB 24a, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -262,7 +262,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 14 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 15 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -299,11 +299,26 @@ Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-benc
 | Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim. Spike JAM-942 chose the combined record; DB 24 replaces this layout with it | unit tests |
 | Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
 | Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
-| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB SQL Reference](CrossDB-SQL-Reference#collations) | unit tests per rule and rejection |
+| Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations) | unit tests per rule and rejection |
 | Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
 | Table design prototypes (spike JAM-942) | `crossdb/testing/crossdb-unicode-tables` | The candidate layouts for code-point property lookups (CodePointTrie fast and small, a tuned multi-stage table, a block cache, a UTF-8-driven table, one 12-byte record per code point, SIMD gather batches), behind one interface, and the seeded CLDR-exemplar corpus they are timed on. Test-only. The [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md) chose the combined record (adopted by the user on 2026-12-09); DB 24 builds the shipped tables on it | every design against the property tables for all 1,114,112 code points (`tests/differential.rs`) |
 
 Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+
+## CrossQL 1: the specification (DB 167)
+
+CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. No parser or executor exists yet: DB 35, DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Grammar | `crossdb/crates/crossdb-crossql/grammar/crossql-1.ebnf` | The single source of CrossQL 1's syntax, in W3C EBNF with a few documented extensions | `check-grammar` |
+| Error catalogue | `crossdb/crates/crossdb-crossql/grammar/errors-1.txt` | Every CrossQL error code with its SQLSTATE, stage and model | its reader's tests; `check-corpus` |
+| Grammar checker | `crossdb/testing/crossdb-crossql-corpus` (`check-grammar`) | Checks the grammar is LL(1) apart from its listed exceptions (strong LL(K) for those), that every rule is defined and reachable, and that no reserved word could be a name; then runs every corpus query through a grammar-driven lexer and recognizer | unit tests on small grammars |
+| Corpus checker | same crate (`check-corpus`) | Reads and writes the [corpus format](CrossDB-CrossQL-Corpus-Format), and checks file names, ids, references, the spec anchors on the reference page and the error codes | unit tests; round trip on every file |
+| Page renderer | same crate (`render-grammar`) | Writes the grammar, its exceptions, the reserved words and the error catalogue into the reference page; `--check` fails when the page differs | unit tests |
+| Demo | `crossdb/demos/crossdb-crossql-demo` | The three gates passing, then three breakages made in memory and caught: an LL(1) conflict, a reject case with a wrong error code, the page out of sync | its own tests (release, `--ignored`) |
+
+The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
 
 ## CI
 

@@ -1,0 +1,14 @@
+[package]
+name = "crossdb-crossql-demo"
+description = "CrossDB demo: the CrossQL 1 grammar and conformance corpus passing their gates, then three breakages caught in memory: an LL(1) conflict, a reject case with a wrong error code, and the reference page out of sync with the error catalogue (DB 167 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-crossql-corpus = { path = "../../testing/crossdb-crossql-corpus" }
