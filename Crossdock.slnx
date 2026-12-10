@@ -23,6 +23,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Crossdock.BenchFormat.Tests/Crossdock.BenchFormat.Tests.csproj" />
+    <Project Path="tests/Crossdock.ContractIdl.Tests/Crossdock.ContractIdl.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />

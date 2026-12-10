@@ -1,0 +1,18 @@
+[package]
+name = "arch-idl-compile"
+description = "Compiles and uses the golden Rust that arch-idlgen generates for sample.cxi (ARCH 7a, JAM-1031)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+contract-sample-base = { path = "../arch-idl-compile-base" }

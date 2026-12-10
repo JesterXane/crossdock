@@ -1,0 +1,2 @@
+@owner(team: "crossdock-core")
+package minimal 0.1.0;

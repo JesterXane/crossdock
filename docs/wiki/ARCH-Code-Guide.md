@@ -1,6 +1,6 @@
 # ARCH Code Guide
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1)._
+_Last updated: 2026-12-10, during JAM-1031 (ARCH 7a)._
 
 This page teaches the code in `arch/`, the Rust workspace of the ARCH services. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ARCH ticket adds its chapter. For the design as built see [Architecture](Architecture#service-catalog-and-fitness-functions-arch-1); for the descriptor format see [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 
@@ -14,18 +14,22 @@ arch/
                           fuzz-targets) and [workspace.metadata.arch] (deployable-layers, empty)
   Cargo.lock              committed; only workspace crates and the crossdb-policy path dependency
   rust-toolchain.toml     Rust 1.100.1 + clippy + rustfmt (the same pin as crossdb/)
-  formats.txt             the format registry: service-descriptor v1 (rule 14)
+  formats.txt             the format registry: service-descriptor v1 and contract-idl v1 (rule 14)
   crates/decl-lex         foundation: the shared lexer of the declaration formats (ORM 2 will reuse it)
   crates/arch-chassis     model: ServiceDescriptor and its parts
   crates/arch-descriptor  catalog: the service.cxd parser, writer and canonical form, with golden files
   crates/arch-msbuild     catalog: .csproj project references, through an XML subset reader
+  crates/arch-idl         catalog: the contract IDL (.cxi) lexer, parser, checker and canonical model, with golden files
   tools/arch-fitness      checks: the fitness functions and the generated wiki pages
+  tools/arch-idlgen       checks: writes the C# and Rust contract packages, and checks they are current
   testing/arch-fuzz       test: the fuzz targets and their seeded mutation driver
   testing/arch-bench      test: the rule 17 benchmark, run by hand
+  testing/arch-idl-compile(-base)  test: compile and use the golden generated Rust
   demos/arch-fitness-demo demo: the ARCH 1 visual demo
+  demos/arch-idlgen-demo  demo: the ARCH 7a visual demo
 ```
 
-Layers, lowest first: foundation < model < catalog < checks. A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
+Layers, lowest first: contract < foundation < model < catalog < checks. `contract` holds the crates `arch-idlgen` generates into `arch/contracts/` (none yet; ARCH 2 adds the first). A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
 
 ## ARCH 1: service catalog and fitness functions
 
@@ -169,3 +173,129 @@ Add: the format is our own, versioned and specified on the wiki first, with gold
 1. **Add `<ProjectReference Include="..\Crossdock.Billing\Crossdock.Billing.csproj" />` to Orders. What does `check` print?** *Answer:* one `rule-1` finding at the new line, naming `orders (Orders)` and `billing (Billing)` (the demo's step 2).
 2. **Delete `- infrastructure` from Pim's descriptor. What changes?** *Answer:* `undeclared-reference` at Pim's `.csproj` line that references Infrastructure (the demo's step 3).
 3. **Give Simulation `tier: 1`. Does anything fail?** *Answer:* `check` passes; `pages --check` fails with `stale-page` until the pages are regenerated, because the Context Map moves Simulation to the Tier 1 group.
+
+## ARCH 7a: the contract IDL and its generators
+
+ARCH 7a (JAM-1031) adds a small language for contracts, `.cxi` files, and a tool that turns each file into a C# class library and a Rust crate. The format is specified on [ARCH Contract IDL Format](ARCH-Contract-IDL-Format); this chapter teaches the code.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What to read first |
+| -- | -- |
+| `crates/arch-idl/src/lib.rs` | `code` (the 20 error codes, line 39), `parse` (line 100), `read_case` (line 133) and `read_contracts` (line 159) |
+| `crates/arch-idl/src/lex.rs` | `lex` (line 64): bytes to tokens, with doc comments kept as tokens |
+| `crates/arch-idl/src/parse.rs` | `Parser::file` and `Parser::decl`: one function per grammar rule; `KEYWORDS` (line 12) |
+| `crates/arch-idl/src/ast.rs` | `File`, `Decl`, `Record`, `Field`, `Type`, `Base` and `Scalar`: the syntax tree, with a position on everything an error can point at |
+| `crates/arch-idl/src/check.rs` | `check` (line 99), `Ctx::file` (line 148), `Ctx::ty` (line 579), and `Recursion` (line 725) for `recursive-type` |
+| `crates/arch-idl/src/names.rs` | `pascal`, `camel`, `kebab`, `screaming`, and the Rust and C# keyword lists |
+| `crates/arch-idl/src/canonical.rs` | `canonical` (line 12): the text the golden `.model` files freeze |
+| `tools/arch-idlgen/src/lib.rs` | `package_outputs` (line 42): the six files of a package; `compare` (line 118) and `generated_files` (line 137): what `check` reports |
+| `tools/arch-idlgen/src/cs.rs`, `rs.rs`, `project.rs` | one generator each: `cs::generate` (line 18), `rs::contract` (line 62) and `rs::lib` (line 26), `project::csproj`, `service_cxd` and `cargo_toml` |
+| `tools/arch-idlgen/src/cli.rs` | `run` (line 23): `generate` and `check` |
+
+#### Flow: one `arch-idlgen check --root ..`
+
+1. `cli::run` reads the options and calls `arch_idl::read_contracts(<root>/contracts)`.
+2. `read_contracts` lists `*.cxi` in name order. For each file, `parse` runs `decl_lex::check_source` (size, UTF-8, line endings; shared with `service.cxd`), then `lex::lex`, then `parse::parse`. A file not named after its package is `duplicate-name`.
+3. `check::check` takes every file at once, because a `use` can name any package. For each file in order it runs `Ctx::file`, which collects every error it finds, plus `Recursion::check`. It returns the error with the smallest position in the first file that has one.
+4. With a `Model`, `all_outputs` calls `package_outputs` for each package, and `compare` reads each target file (as LF) and lists what differs, is missing, or is stale.
+5. `run` prints one line per finding (and a `::error` annotation with `--github`) and exits 1, or prints OK and exits 0.
+
+#### Flow: one type name
+
+`Item` in `6: price: Money?;` is a `Type { base: Base::Named(Ident "Money", []), optional: true }`. `check::resolve` looks it up in this order: the record's type parameters, the file's own declarations, then the names its `use` lines import. `Ctx::ty` checks the result (an unknown name, a service, the wrong number of type arguments, an optional type parameter). The generators call the same `resolve`, through `Model::resolve`, so they cannot disagree with the checker: C# writes `global::Crossdock.SampleBase.Contracts.Money?`, Rust `::core::option::Option<::contract_sample_base::Money>`.
+
+### 2. Designs and why
+
+#### Numbers, not names, identify fields
+
+- **Problem:** two services built at different times must agree on a message. If fields were identified by name or position, renaming or reordering one would break the other.
+- **Design:** every field, enum value and parameter has a number, `reserved` lists retired numbers, and the checker enforces both (`Ctx::numbers`). This is the Protocol Buffers rule ([Reserved fields](https://protobuf.dev/programming-guides/proto3/#reserved)). C# carries the number as `[ContractField(n)]`, Rust as the enum discriminant, and ARCH 7's codec will read them.
+- **Rejected:** a version number per type (the user chose package semver only). Evolution then comes from numbers alone.
+
+#### Every error is collected, the smallest position is reported
+
+`Ctx` pushes each error into a list instead of returning at the first one, then `check` reports the smallest position. So the reported error does not depend on the order of the checks in the code, and the golden `.error` files stay stable when a check is added or moved.
+
+#### What the IDL accepts, both languages can compile
+
+A valid `.cxi` that generated broken code would be worse than a rejected one. So the checker refuses, up front, everything that cannot be generated: names that cannot be written (`reserved-name`), an optional type parameter that C# cannot express (`bad-generic`), an empty enum Rust rejects (`empty-enum`), and an optional result inside `Result<T, E>` (`bad-result`). Keywords that *can* be written are escaped instead (`r#type`, `@class`). The golden sample uses each escape, and the compile tests prove the output builds.
+
+#### Full paths for everything not declared
+
+Generated code writes `global::System.Guid` and `::std::vec::Vec`, never `Guid` or `Vec`. A contract may then declare a record called `Guid` or `Vec` without changing what the generated code means.
+
+#### Generated files are committed, and checked
+
+`dotnet build` must not need Rust, so the C# is committed, not generated at build time. `arch-idlgen check` in the ARCH job is what keeps it honest: a hand edit, a missing file or a stale package fails CI. Comparing as LF makes a Windows checkout with `core.autocrlf` pass.
+
+#### rustfmt skips the generated Rust
+
+`cargo fmt --check` would otherwise require the generator to reproduce rustfmt's exact line breaking. `lib.rs`, which rustfmt does format, is small and fixed; the types are in `contract.rs`, declared with `#[rustfmt::skip] mod contract;`. Verified locally with the pinned toolchain: `cargo fmt --check` reports nothing for a badly formatted module declared that way.
+
+### 3. Stack concepts
+
+- **Recursive descent:** one function per grammar rule, each consuming tokens and calling the functions of the rules inside it (`Parser::decl` calls `Parser::field`, which calls `Parser::ty`). It suits a small grammar with one token of lookahead, as this one is.
+- **Positional records (C#):** `public sealed record Item(Guid Id, string Sku)` declares the properties, a constructor, value equality and `Deconstruct` in one line. `[property: ...]` puts an attribute on the generated property, not on the constructor parameter ([Records, positional syntax](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/record#positional-syntax-for-property-definition)).
+- **Verbatim identifiers (C#):** `@class` is the identifier `class` ([verbatim identifiers](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/tokens/verbatim)). **Raw identifiers (Rust):** `r#type` is the identifier `type`, except `self`, `super`, `crate` and `Self` ([Raw identifiers](https://doc.rust-lang.org/reference/identifiers.html#raw-identifiers)).
+- **Dyn compatibility (Rust):** a trait can be used as `dyn Trait` only if it has no associated constants, among other rules ([Dyn compatibility](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility)). That is why cache hints are module-level constants, and `arch-idl-compile`'s test calls the generated trait through `Box<dyn ItemStore>`.
+- **Tool attributes (Rust):** `#[rustfmt::skip]` is an attribute for a tool, which the compiler ignores ([Tool attributes](https://doc.rust-lang.org/reference/attributes.html#tool-attributes)).
+- **`#[path]` (Rust):** `#[path = "..."] mod contract;` loads a module from any file. The compile-test crates use it to compile the golden `.rs` files in place ([The `path` attribute](https://doc.rust-lang.org/reference/items/modules.html#the-path-attribute)).
+
+### 4. Change it yourself
+
+#### A. Add a contract package
+
+1. Write `contracts/<package>.cxi` with `@owner(team: "...")` and `package <package> 1.0.0;`.
+2. If it is the first package, add `"contracts/*"` to `members` in `arch/Cargo.toml`.
+3. From `arch/`: `cargo run -p arch-idlgen -- generate --root ..`, then add the new C# project to `Crossdock.slnx`.
+4. Run `cargo run -p arch-fitness -- check --root ..` and `pages --root ..` (the new `service.cxd` is a library), and commit everything generated.
+
+#### B. Add a scalar type
+
+1. Add it to `Scalar` and `Scalar::ALL` (`ast.rs`), to `KEYWORDS` (`parse.rs`), and to `cs::scalar` and `rs::scalar`.
+2. Specify it on the format page first (rule 14): it is a minor format revision.
+3. Add it to a new golden file (never change `sample.cxi`, which is frozen) and run the golden tests with `ARCH_GOLDEN_WRITE=1`, then `crossdb-policy formats --root ../arch --write-digests`.
+4. What can break: `crossdb-policy formats` fails if a committed golden file changed.
+
+#### C. Add a check
+
+Add the code to `code` and `code::ALL`, push the error from `Ctx` at the position it is about, add it to the format page's Errors section, and add a `bad-<case>.cxi` golden file. `version_1_golden_files_read_to_their_model_or_error` fails until every code is pinned by a file.
+
+### 5. Explain it
+
+#### 2-minute version
+
+Services in Crossdock talk through contracts: the records, enums and calls one context offers another. Until now those were hand-written C#, and Rust services would have needed a second copy. ARCH 7a adds one source of truth, a small IDL like Protocol Buffers. A `.cxi` file declares a package, and `arch-idlgen` generates a C# library and a Rust crate from it. Every field has a stable number, so fields can be renamed safely. The checker rejects anything either language could not compile, and CI fails if the committed generated code drifts from the IDL.
+
+#### 10-minute version
+
+Start from the problem: contracts are the seams between bounded contexts, and ARCH 2 will split them into one package per context. With C# and Rust both in the system, a hand-written copy per language would drift. So the contract is written once: package, owner and semver; records with numbered fields; enums with numbered values; services with numbered parameters, a result and an optional error. The parser is a hand-written lexer plus recursive descent, with exact positions. The checker resolves names across packages and enforces numbering, generics, recursion (a record may contain itself only through a list or map, computed as a fixed point over generic records), cycles between packages, and the names each language reserves. The generators share the checker's name resolution, write full paths for everything they did not declare, and produce six files per package, including the `.csproj`, `service.cxd` and `Cargo.toml`, so nothing hand-kept can drift. Generated files are committed so the .NET build needs no Rust, and `arch-idlgen check` in CI fails on any drift. Rule 14 freezes the format: 48 golden `.cxi` files (6 valid, 42 invalid) pin a model or an error each, every one of the 20 error codes is pinned, and two compile tests build and use the generated sample in both languages.
+
+### 6. Q&A drill
+
+1. **Q: Why numbers on fields?** A: The number identifies the field on the wire, so a rename changes nothing for a peer. A removed number goes in `reserved`, and the checker refuses to reuse it.
+2. **Q: What stops a valid `.cxi` from generating code that does not compile?** A: The checker refuses names, generics, empty enums and results that cannot be generated, and two compile tests build the golden sample, which uses every construct and every escape.
+3. **Q: Why is the generated C# committed?** A: So `dotnet build` and the .NET CI job need no Rust. `arch-idlgen check` in the ARCH job fails if a committed file differs from a fresh run.
+4. **Q: How does `recursive-type` handle generics?** A: `Recursion` first computes, as a fixed point, which type parameters each generic record contains directly. `Box<A>` then contains `A` directly only if `Box`'s parameter is used directly, not through a list.
+5. **Q: Why is `T?` refused for a type parameter?** A: For an unconstrained `T`, C#'s `T?` cannot hold null when `T` is a value type. The caller writes `Box<int32?>` instead, which both languages express exactly.
+6. **Q: Why HashMap in Rust?** A: The user chose it. Iteration order is unspecified in both languages, so code that needs a repeatable order sorts the keys.
+
+### 7. Glossary
+
+- **IDL:** interface definition language, a language for declaring types and calls independent of any programming language.
+- **Package:** one `.cxi` file; one C# library and one Rust crate.
+- **Field number:** a field's stable identity, from 1 to 65,535.
+- **Reserved number:** a retired number that may never be used again in that record or enum.
+- **Canonical model:** the one-fact-per-line text of a checked package, frozen by the golden `.model` files.
+- **Golden file:** a committed input with its expected output, which every later version of the code must reproduce (rule 14).
+- **Stale file:** a generated file whose package no longer exists in `contracts/`.
+
+### 8. Exercises
+
+1. In `arch/crates/arch-idl/golden/idl/v1/sample.cxi`, find field 7 of `Item`. What does the generated Rust call it, and why? *Answer:* `r#type`, because `type` is a Rust keyword (`sample.rs`).
+2. Copy `sample.cxi` and `sample_base.cxi` to a new folder, change `9: ratings` to `8: ratings`, and run `cargo run -p arch-idlgen -- check --contracts <folder> --out <empty folder>`. *Answer:* `sample.cxi:43:3: duplicate-number: number 8 is already used`.
+3. In the same copy, add `1: value: T?;` to a new `record Box<T>`. Which code, and why? *Answer:* `bad-generic`: a type parameter cannot be optional.
+4. Run `cargo run -p arch-idlgen -- generate --contracts <folder> --out <out>`, then add a line to `<out>/arch/contracts/sample/src/contract.rs` and run `check` with the same options. *Answer:* exit 1, `differs from a fresh run`.
