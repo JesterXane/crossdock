@@ -1,6 +1,6 @@
 # ARCH Code Guide
 
-_Last updated: 2026-12-10, during JAM-1031 (ARCH 7a)._
+_Last updated: 2026-12-11, during JAM-727 (ARCH 59)._
 
 This page teaches the code in `arch/`, the Rust workspace of the ARCH services. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ARCH ticket adds its chapter. For the design as built see [Architecture](Architecture#service-catalog-and-fitness-functions-arch-1); for the descriptor format see [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 
@@ -14,12 +14,15 @@ arch/
                           fuzz-targets) and [workspace.metadata.arch] (deployable-layers, empty)
   Cargo.lock              committed; only workspace crates and the crossdb-policy path dependency
   rust-toolchain.toml     Rust 1.100.1 + clippy + rustfmt (the same pin as crossdb/)
-  formats.txt             the format registry: service-descriptor v1 and contract-idl v1 (rule 14)
+  formats.txt             the format registry: service-descriptor, contract-idl, and ARCH 59's artifact, run-api,
+                          run-log and run-state (rule 14)
   crates/decl-lex         foundation: the shared lexer of the declaration formats (ORM 2 will reuse it)
   crates/arch-chassis     model: ServiceDescriptor and its parts
   crates/arch-descriptor  catalog: the service.cxd parser, writer and canonical form, with golden files
   crates/arch-msbuild     catalog: .csproj project references, through an XML subset reader
   crates/arch-idl         catalog: the contract IDL (.cxi) lexer, parser, checker and canonical model, with golden files
+  crates/arch-artifact    catalog: the signed artifact format, the content-addressed store and the arch-artifact tool
+  tools/arch-run          node: the process runner (ARCH 59): serve, hold, record, log and the client commands
   tools/arch-fitness      checks: the fitness functions and the generated wiki pages
   tools/arch-idlgen       checks: writes the C# and Rust contract packages, and checks they are current
   testing/arch-fuzz       test: the fuzz targets and their seeded mutation driver
@@ -27,9 +30,11 @@ arch/
   testing/arch-idl-compile(-base)  test: compile and use the golden generated Rust
   demos/arch-fitness-demo demo: the ARCH 1 visual demo
   demos/arch-idlgen-demo  demo: the ARCH 7a visual demo
+  testing/arch-run-probe  test: the static probe the runner's tests start, one step per argument
+  demos/arch-run-demo     demo: the ARCH 59 visual demo
 ```
 
-Layers, lowest first: contract < foundation < model < catalog < checks. `contract` holds the crates `arch-idlgen` generates into `arch/contracts/` (none yet; ARCH 2 adds the first). A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
+Layers, lowest first: contract < foundation < model < catalog < checks < node. `contract` holds the crates `arch-idlgen` generates into `arch/contracts/` (none yet; ARCH 2 adds the first). A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
 
 ## ARCH 1: service catalog and fitness functions
 
@@ -301,3 +306,74 @@ Start from the problem: contracts are the seams between bounded contexts, and AR
 2. Copy `sample.cxi` and `sample_base.cxi` to a new folder, change `9: ratings` to `8: ratings`, and run `cargo run -p arch-idlgen -- check --contracts <folder> --out <empty folder>`. *Answer:* `sample.cxi:43:3: duplicate-number: number 8 is already used`.
 3. In the same copy, add `1: value: T?;` to a new `record Box<T>`. Which code, and why? *Answer:* `bad-generic`: a type parameter cannot be optional.
 4. Run `cargo run -p arch-idlgen -- generate --contracts <folder> --out <out>`, then add a line to `<out>/arch/contracts/sample/src/contract.rs` and run `check` with the same options. *Answer:* exit 1, `differs from a fresh run`.
+
+## ARCH 59: the process runner
+
+ARCH 59 (JAM-727) starts Crossdock's programs without a container runtime: `arch-artifact` packs and signs a program, and `arch-run` starts it on a Linux machine in its own namespaces and cgroup, with a system call allow-list, and supervises it. This is an MVP ticket under rule 22, so this chapter is short. The fuzz targets of the four new formats wait for JAM-1010; the benchmarks wait for the final phase (rule 20).
+
+### 1. Code map and flow
+
+Start with `crates/arch-artifact/src/signed.rs`: `open` (`:105`) is the trust boundary. It checks the size, then the 104-byte signature block, then that the signer is a trusted key, then the Ed25519 signature over the SHA-512 of the manifest bytes, and only then parses one manifest field (`Manifest::decode`, `manifest.rs:502`).
+
+One `arch-run start`, through `serve` (`tools/arch-run/src/serve.rs`):
+
+1. The daemon's loop (`Daemon::serve`, `serve.rs:707`) reads a frame of the run API (`api::decode`, `api.rs:431`) and `Daemon::start` (`:1013`) takes a slot: a uid range and an address (`slots.rs`). A worker thread (`worker`, `:403`) runs the slow part.
+2. `start::open_artifact` (`start.rs:168`) opens `artifacts/<unit>/<release>.cxa` from the source store, checks it, and copies any missing file into the node's store by its SHA-512 (`Store::fill_from`, `crates/arch-artifact/src/store.rs:146`).
+3. `start::start` (`start.rs:232`) compiles the seccomp filter (`seccomp::compile`, `seccomp.rs:157`), builds the root from hard links to the store (`root::build`, `root.rs:31`), creates the cgroup (`Tree::create`, `cgroup.rs:99`), opens the run log, and hands everything to `spawn::launch`.
+4. `spawn::launch` (`spawn.rs:170`) starts `arch-run init` with `clone3` in six new namespaces (`spawn_gated`, `crossdb/crates/crossdb-sys/src/isolation.rs:293`). While init waits at a gate, the runner writes its uid and gid maps, puts it in the cgroup, sets its `oom_score_adj`, opens the gate, builds the veth pair over rtnetlink (`rtnl.rs`), and writes the handoff (`handoff.rs`).
+5. `init::main` (`init.rs:56`) is PID 1 inside. `setup` (`:132`) mounts `/tmp`, a minimal `/dev`, `/proc`, the volumes and the secrets tmpfs, makes the root read-only and `pivot_root`s into it. `entry_child` (`:316`) drops the capability bounding set, becomes uid and gid 1000, sets `no_new_privs`, installs the seccomp filter and execs the entry. `supervise` (`:397`) writes each line of its output to the run log and, when it exits, the exit.
+6. The runner watches init's pidfd. When it is readable, `Daemon::run_ended` (`serve.rs:1361`) reaps init, takes the exit from the run log, reports an OOM kill from `memory.events`, and deletes the root and the host link.
+
+At start, `Daemon::open` (`serve.rs:547`) takes over the instances' cgroup (`Tree::adopt_at`, `cgroup.rs:52`), and `Daemon::reattach` (`:635`) reads every state file (`state.rs`) and reattaches to each instance still running: its pidfd, and its init in its own cgroup.
+
+### 2. Designs and why
+
+- **No container runtime.** The isolation is the kernel's own: namespaces, cgroup v2, seccomp, a read-only root. There is no image format, daemon or shim to trust or patch; the runner is one static binary.
+- **Sign, then parse.** `signed::open` refuses an artifact before reading any manifest field, so a tampered or untrusted file never reaches the parser. The files themselves are named by their SHA-512, and the store checks each hash as it copies (`Store::ingest`).
+- **An init per instance.** The runner's own `arch-run init` is PID 1 of each instance. It reaps orphans, forwards signals, keeps logging, and protects itself from the OOM killer (`oom_score_adj` -1000, decision 82) so an OOM kill is always reported. The entry goes back to 0.
+- **Instances outlive the runner, in their own unit** (decisions 70 and 134 to 136). With `Delegate=yes`, systemd gives the unit's cgroup to its processes. The instances live in `arch-run-instances.service`, which holds only `arch-run hold`. The runner's unit stays plain, so systemd can restart a runner that stopped or crashed: the kernel refuses processes in a cgroup that has controllers enabled for its children, so a runner could not be started again in a cgroup that held the instances'. The state files and the pidfds let it reattach.
+- **Allow-lists recorded, not guessed.** `arch-run record` runs a program under a seccomp listener and writes the system calls it made; the per-profile lists in `seccomp/` were made that way on x86_64 and aarch64 (decisions 119, 120 and 126).
+
+### 3. Stack concepts
+
+- **Namespaces** give a process its own view of users, processes, mounts, host name, IPC and network ([`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)). `clone3` creates them with the child ([`clone(2)`](https://man7.org/linux/man-pages/man2/clone.2.html)); `CLONE_PIDFD` returns a file descriptor for the child, so the runner never signals a reused PID.
+- **User namespaces** map uid 0 inside to an unprivileged uid range outside ([`user_namespaces(7)`](https://man7.org/linux/man-pages/man7/user_namespaces.7.html)), so root in an instance is nobody on the host.
+- **cgroup v2** limits and counts a group of processes through files: `memory.max`, `pids.max`, `cpu.max`, `io.weight`, `cgroup.kill` ([kernel documentation](https://docs.kernel.org/admin-guide/cgroup-v2.html)). Delegation and `DelegateSubgroup=` are in [`systemd.resource-control(5)`](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+- **seccomp** filters system calls with a small BPF program the kernel runs on each call ([kernel documentation](https://docs.kernel.org/userspace-api/seccomp_filter.html)). `no_new_privs` is required first.
+- **`pivot_root`** swaps the mount namespace's root, and detaching the old one leaves only the new ([`pivot_root(2)`](https://man7.org/linux/man-pages/man2/pivot_root.2.html)).
+- **Ed25519** is the signature scheme of [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032); `crossdb-crypto` implements it, checked against RFC 8032's vectors and Wycheproof.
+
+### 4. Change it yourself
+
+- **Change an instance limit:** the manifest's `Resources` (`crates/arch-artifact/src/manifest.rs:35`) is written to cgroup files by `cgroup::settings` (`cgroup.rs:119`). A new limit is a new manifest field, so a new artifact format version (rule 14).
+- **Allow a system call for one program:** declare it in the program's `service.cxd`, as a `syscalls` item under `run` with a `reason` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)); the manifest carries it and `start::enforcing_filter` (`start.rs:146`) adds it.
+- **Allow one for a whole profile:** re-record with `arch-run record` on both architectures and update `seccomp/<profile>.<arch>.list`, as the wiki Setup-and-Run page describes.
+- **Add a run API request:** specify it on ARCH-Run-API-Format first, add it to `Request` (`api.rs:54`), its encoding and decoding, a golden file, and a `Daemon::request` arm (`serve.rs:958`).
+
+### 5. Explain it
+
+**2 minutes:** "Each of our programs ships as one signed file listing its files by hash. On a server, our runner checks the signature, links the files into a fresh read-only root, and starts the program as PID 1's child in its own Linux namespaces, so it sees only itself, with cgroup limits on memory, CPU, I/O and processes, and a list of the system calls it may make. Its output goes to a run log. If the runner restarts, the programs keep running and it reattaches."
+
+**10 minutes:** walk through one start (steps 1 to 6 above), then why init is our own (signals, orphans, logging, the OOM report), then why the instances live in their own systemd unit.
+
+### 6. Q&A drill
+
+- *What stops a tampered artifact?* `signed::open` checks the signature before parsing, and every file's SHA-512 is checked as it enters the store. `an_artifact_with_a_bad_signature_is_refused` in `tests/serve.rs` proves the refusal through the API.
+- *Can an instance see another instance?* No: `the_entry_sees_only_its_own_user_host_name_processes_and_interfaces` in `tests/isolation.rs`, and the demo's scene 7.
+- *What happens on an OOM kill?* The cgroup's `memory.oom.group` kills the whole instance but init, which is protected; init logs the exit and the runner reports `oom-killed` (`an_oom_kill_is_reported`).
+- *What if the runner crashes?* The instances run on in their own unit; systemd restarts the runner and it reattaches (`a_restarted_runner_reattaches_to_its_instances`).
+
+### 7. Glossary
+
+- **Artifact (`.cxa`):** a signed manifest that names a program's files by SHA-512, its entry, its limits and its system call profile.
+- **Store:** a directory of read-only files named by their SHA-512; roots are hard links into it.
+- **Instance:** one program started from an artifact, with its id, slot, cgroup, state file and run logs.
+- **Slot:** an instance's uid range and address, from `--first-uid` and `--instance-subnet`.
+- **Run log (`.cxl`):** one start's output lines and its exit.
+- **Handoff:** what the runner tells an instance's init on a pipe: root, volumes, secrets, entry, network and filter.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo test -p arch-artifact --test format sealed_artifacts_open_only_for_trusted_keys_and_intact_bytes`. *It flips bytes of a sealed artifact and checks every flip is refused.*
+2. In `cgroup::settings` (`cgroup.rs:119`), change `memory.swap.max` from `0` to `max`, then run `cargo test -p arch-run --lib cgroup`. *`settings_follow_the_manifest_and_decisions_60_and_61` fails: decision 60 makes `memory.max` a hard limit on RAM.*
+3. In `seccomp::compile` (`seccomp.rs:157`), add `numbers.remove(0);` after `numbers.sort_unstable();`, then run `cargo test -p arch-run --lib seccomp`. *`allowed_calls_pass_and_everything_else_is_eperm` fails: `read`, the lowest number on its list, now returns EPERM.*
