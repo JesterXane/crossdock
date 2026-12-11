@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    AnnoValue, Annotation, Base, Decl, DeclKind, Field, File, Ident, NumLit, Record, Type,
+    AnnoValue, Annotation, Base, Const, ConstValue, Decl, DeclKind, Field, File, Ident, Method,
+    NumLit, Record, Scalar, Type,
 };
 use crate::names::{CS_RECORD_MEMBERS, RUST_NOT_RAW, camel, pascal, screaming};
 use crate::{Error, code};
@@ -173,6 +174,20 @@ impl Ctx<'_> {
         }
         self.uses();
         self.top_names();
+        self.constants(&f.consts, &[]);
+        if !f.consts.is_empty() {
+            let class = format!("{}Constants", pascal(&f.name.text));
+            if let Some(d) = f.decl(&class) {
+                self.err(
+                    code::RESERVED_NAME,
+                    d.name.pos,
+                    format!(
+                        "`{class}` is the C# class of package `{}`'s constants",
+                        f.name.text
+                    ),
+                );
+            }
+        }
         for d in &f.decls {
             for a in &d.annotations {
                 self.err(
@@ -222,6 +237,12 @@ impl Ctx<'_> {
                     self.numbers(&numbers, &e.reserved, MAX_ENUM_VALUE);
                 }
                 DeclKind::Service(s) => {
+                    let method_names: Vec<String> = s
+                        .methods
+                        .iter()
+                        .map(|m| format!("{}Async", pascal(&m.name.text)))
+                        .collect();
+                    self.constants(&s.consts, &method_names);
                     let mut names = Names::new();
                     for m in &s.methods {
                         if !names.add(&m.name.text, &pascal(&m.name.text)) {
@@ -233,6 +254,9 @@ impl Ctx<'_> {
                         }
                         self.not_raw(&m.name);
                         self.method_annotations(&m.annotations);
+                        if m.is_command() {
+                            self.command(m);
+                        }
                         let mut pnames = Names::new();
                         for p in &m.params {
                             if !pnames.add(&p.name.text, &camel(&p.name.text)) {
@@ -323,7 +347,18 @@ impl Ctx<'_> {
 
     fn method_annotations(&mut self, annos: &[Annotation]) {
         let mut cache = false;
+        let mut command = false;
         for a in annos {
+            if a.name.text == "command" {
+                if command {
+                    self.err(code::BAD_ANNOTATION, a.pos, "`@command` is given twice");
+                }
+                command = true;
+                if !a.args.is_empty() {
+                    self.err(code::BAD_ANNOTATION, a.pos, "`@command` takes no arguments");
+                }
+                continue;
+            }
             if a.name.text != "cache" {
                 self.err(
                     code::BAD_ANNOTATION,
@@ -344,6 +379,74 @@ impl Ctx<'_> {
                     a.pos,
                     "`@cache` takes one argument, `max_age: <duration>`, a whole number of seconds from 1s to 1d",
                 );
+            }
+        }
+    }
+
+    /// `@command`: parameter 1 is the Kernel's `IdempotencyKey`, not optional.
+    fn command(&mut self, m: &Method) {
+        let Some(p) = m.params.iter().find(|p| p.number.value() == Some(1)) else {
+            let pos = m
+                .annotations
+                .iter()
+                .find(|a| a.name.text == "command")
+                .map_or(m.name.pos, |a| a.pos);
+            self.err(
+                code::BAD_COMMAND,
+                pos,
+                format!("command `{}` needs parameter 1: `1: key: IdempotencyKey` from package `kernel`", m.name.text),
+            );
+            return;
+        };
+        let ok = !p.ty.optional
+            && matches!(&p.ty.base, Base::Named(n, args) if args.is_empty()
+                && n.text == "IdempotencyKey"
+                && matches!(resolve(self.files, self.f, &[], &n.text),
+                    Some(Target::Decl { package, decl })
+                        if package.name.text == "kernel" && matches!(decl.kind, DeclKind::Record(_))));
+        if !ok {
+            self.err(
+                code::BAD_COMMAND,
+                p.ty.pos,
+                format!(
+                    "parameter 1 of command `{}` must be `IdempotencyKey` from package `kernel`, not optional",
+                    m.name.text
+                ),
+            );
+        }
+    }
+
+    /// The constants of one scope (the package, or a service whose C# method names are `taken`).
+    fn constants(&mut self, consts: &[Const], taken: &[String]) {
+        let mut names = Names::new();
+        for t in taken {
+            names.add(t, t);
+        }
+        for c in consts {
+            let cs = pascal(&c.name.text);
+            if !names.add(&c.name.text, &cs) || taken.contains(&cs) {
+                self.err(
+                    code::DUPLICATE_NAME,
+                    c.name.pos,
+                    format!(
+                        "a constant or method named `{}` (C# `{cs}`) is already in this scope",
+                        c.name.text
+                    ),
+                );
+            }
+            let scalar = match (&c.ty.base, c.ty.optional) {
+                (Base::Scalar(s), false) if is_const_type(*s) => *s,
+                _ => {
+                    self.err(
+                        code::BAD_CONST,
+                        c.ty.pos,
+                        "a constant is boolean, an integer type or text, and not optional",
+                    );
+                    continue;
+                }
+            };
+            if let Some(msg) = const_value_error(scalar, &c.value) {
+                self.err(code::BAD_CONST, c.value_pos, msg);
             }
         }
     }
@@ -438,20 +541,33 @@ impl Ctx<'_> {
                 );
             }
         }
-        // The Rust cache-hint constants are unique.
+        // The Rust module constants (cache hints, command flags and constants) are unique.
         let mut consts = BTreeSet::new();
+        let mut rust_const = |me: &mut Self, name: String, pos: crate::Pos| {
+            if !consts.insert(name.clone()) {
+                me.err(
+                    code::DUPLICATE_NAME,
+                    pos,
+                    format!("the Rust constant `{name}` is already generated for another item"),
+                );
+            }
+        };
+        for c in &f.consts {
+            rust_const(self, screaming(&c.name.text), c.name.pos);
+        }
         for d in &f.decls {
             if let DeclKind::Service(s) = &d.kind {
+                for c in &s.consts {
+                    let name = format!("{}_{}", screaming(&d.name.text), screaming(&c.name.text));
+                    rust_const(self, name, c.name.pos);
+                }
                 for m in &s.methods {
+                    let base = format!("{}_{}", screaming(&d.name.text), screaming(&m.name.text));
                     if m.annotations.iter().any(|a| a.name.text == "cache") {
-                        let c = format!("{}_{}", screaming(&d.name.text), screaming(&m.name.text));
-                        if !consts.insert(c.clone()) {
-                            self.err(
-                                code::DUPLICATE_NAME,
-                                m.name.pos,
-                                format!("the Rust constant `{c}_CACHE_MAX_AGE_SECONDS` is already generated for another method"),
-                            );
-                        }
+                        rust_const(self, format!("{base}_CACHE_MAX_AGE_SECONDS"), m.name.pos);
+                    }
+                    if m.is_command() {
+                        rust_const(self, format!("{base}_IS_COMMAND"), m.name.pos);
                     }
                 }
             }
@@ -699,6 +815,59 @@ impl Ctx<'_> {
                 "the error type must be a record or an enum",
             );
         }
+    }
+}
+
+/// The types a constant may have: boolean, an integer type or text.
+fn is_const_type(s: Scalar) -> bool {
+    matches!(
+        s,
+        Scalar::Boolean
+            | Scalar::Int8
+            | Scalar::Int16
+            | Scalar::Int32
+            | Scalar::Int64
+            | Scalar::UInt8
+            | Scalar::UInt16
+            | Scalar::UInt32
+            | Scalar::UInt64
+            | Scalar::Text
+    )
+}
+
+/// Why a constant's value does not fit its type, if it does not.
+fn const_value_error(ty: Scalar, v: &ConstValue) -> Option<String> {
+    let (lo, hi): (i128, i128) = match ty {
+        Scalar::Boolean => {
+            return (!matches!(v, ConstValue::Bool(_)))
+                .then(|| "a boolean constant is `true` or `false`".to_string());
+        }
+        Scalar::Text => {
+            return (!matches!(v, ConstValue::Str(_)))
+                .then(|| "a text constant is a string in double quotes".to_string());
+        }
+        Scalar::Int8 => (i8::MIN.into(), i8::MAX.into()),
+        Scalar::Int16 => (i16::MIN.into(), i16::MAX.into()),
+        Scalar::Int32 => (i32::MIN.into(), i32::MAX.into()),
+        Scalar::Int64 => (i64::MIN.into(), i64::MAX.into()),
+        Scalar::UInt8 => (0, u8::MAX.into()),
+        Scalar::UInt16 => (0, u16::MAX.into()),
+        Scalar::UInt32 => (0, u32::MAX.into()),
+        _ => (0, u64::MAX.into()),
+    };
+    let ConstValue::Int { negative, digits } = v else {
+        return Some(format!("a {} constant is a number", ty.name()));
+    };
+    let value = digits.value().map(|n| {
+        let n = i128::from(n);
+        if *negative { -n } else { n }
+    });
+    match value {
+        Some(n) if (lo..=hi).contains(&n) && !(*negative && n == 0) => None,
+        _ => Some(format!(
+            "a {} constant is a number from {lo} to {hi}, with no leading zero",
+            ty.name()
+        )),
     }
 }
 

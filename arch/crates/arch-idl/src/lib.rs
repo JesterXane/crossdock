@@ -7,6 +7,7 @@
 //! C# and Rust from a model are in `arch-idlgen`.
 #![forbid(unsafe_code)]
 
+pub mod api;
 mod ast;
 mod canonical;
 mod check;
@@ -18,8 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use ast::{
-    AnnoArg, AnnoValue, Annotation, Base, Decl, DeclKind, Enum, EnumValue, Field, File, Ident,
-    Method, NumLit, Record, Scalar, Service, Type, Use,
+    AnnoArg, AnnoValue, Annotation, Base, Const, ConstValue, Decl, DeclKind, Enum, EnumValue,
+    Field, File, Ident, Method, NumLit, Record, Scalar, Service, Type, Use,
 };
 pub use canonical::{canonical, quote, type_text};
 pub use check::{Model, Target, check, duration_seconds, resolve};
@@ -70,9 +71,13 @@ pub mod code {
     pub const RESERVED_NAME: &str = "reserved-name";
     /// An optional result or error with `!`, or an error that is not a record or an enum.
     pub const BAD_RESULT: &str = "bad-result";
+    /// A `@command` method whose parameter 1 is not the Kernel's `IdempotencyKey` (ARCH 2).
+    pub const BAD_COMMAND: &str = "bad-command";
+    /// A constant whose type is not allowed, or whose value is of the wrong kind or out of range (ARCH 2).
+    pub const BAD_CONST: &str = "bad-const";
 
     /// Every code, in the order of the wiki page's Errors section.
-    pub const ALL: [&str; 20] = [
+    pub const ALL: [&str; 22] = [
         ENCODING,
         TOO_LARGE,
         LINE_ENDING,
@@ -93,6 +98,8 @@ pub mod code {
         EMPTY_ENUM,
         RESERVED_NAME,
         BAD_RESULT,
+        BAD_COMMAND,
+        BAD_CONST,
     ];
 }
 

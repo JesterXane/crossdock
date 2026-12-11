@@ -73,7 +73,7 @@ internal sealed partial class GroupRuntime
     /// in the same record batch as the new snapshots (the rewind's marker, so its audit can be finished after a crash).
     /// Returns the outcome, or why it was refused (nothing changed).
     /// </summary>
-    public async Task<Crossdock.Contracts.Result<RewindOutcome, RewindRefused>> RewindAsync(
+    public async Task<Crossdock.Kernel.Result<RewindOutcome, RewindRefused>> RewindAsync(
         IReadOnlyList<RewindTarget> targets, Func<RewindOutcome, Task>? beforeWrite = null, Func<RewindOutcome, IReadOnlyList<OffsetWrite>>? alsoWrite = null,
         CancellationToken cancellationToken = default)
     {
@@ -89,7 +89,7 @@ internal sealed partial class GroupRuntime
             lock (_lock)
             {
                 if (Prepare(targets) is { } refused)
-                    return Crossdock.Contracts.Result<RewindOutcome, RewindRefused>.Failure(refused);
+                    return Crossdock.Kernel.Result<RewindOutcome, RewindRefused>.Failure(refused);
                 plan = Pause(targets);
             }
 
@@ -118,7 +118,7 @@ internal sealed partial class GroupRuntime
             lock (_lock)
                 Rebuild(plan, durable: false);
             LogRewound(_logger, Name, outcome.Partitions.Count, outcome.Superseded.Count, outcome.Waiting.Count);
-            return Crossdock.Contracts.Result<RewindOutcome, RewindRefused>.Success(outcome);
+            return Crossdock.Kernel.Result<RewindOutcome, RewindRefused>.Success(outcome);
         }
         finally
         {
@@ -389,8 +389,8 @@ internal sealed partial class GroupRuntime
         Rebalance(balance: false, NowMs(), durable ? "a rewind failed and was undone" : "a rewind reset partitions");
     }
 
-    private static Crossdock.Contracts.Result<RewindOutcome, RewindRefused> Refuse(RewindFailure code, string message) =>
-        Crossdock.Contracts.Result<RewindOutcome, RewindRefused>.Failure(new RewindRefused(code, message));
+    private static Crossdock.Kernel.Result<RewindOutcome, RewindRefused> Refuse(RewindFailure code, string message) =>
+        Crossdock.Kernel.Result<RewindOutcome, RewindRefused>.Failure(new RewindRefused(code, message));
 
     /// <summary>A rewind being decided: the targets, the paused partitions and their old state, and the new snapshots.</summary>
     private sealed class Plan

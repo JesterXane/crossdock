@@ -1,5 +1,6 @@
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
 using Crossdock.Pim.Domain;
+using ConversionError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.ConversionErrorCode>;
 
 namespace Crossdock.Pim.Tests;
 
@@ -157,6 +158,6 @@ public class PackConversionTests
         Assert.Equal(ConversionErrorCode.QuantityOutOfRange, result.Error.Code);
     }
 
-    private static Contracts.Result<ConversionResult, ConversionError> Convert(PackHierarchy hierarchy, decimal quantity, string from, string to) =>
+    private static Kernel.Result<ConversionResult, ConversionError> Convert(PackHierarchy hierarchy, decimal quantity, string from, string to) =>
         PackConversion.Convert(Guid.CreateVersion7(), "TEST-1", hierarchy, KnownRoles.Contains, quantity, from, to);
 }

@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using BenchmarkDotNet.Environments;
-using Crossdock.Contracts.Messaging;
-using Crossdock.Contracts.Wire;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
+using Crossdock.Wire;
 using Crossdock.Eventing.Wire;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Groups;

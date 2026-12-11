@@ -1,0 +1,3 @@
+## 1.0.0 (2026-12-11)
+
+The first Kernel (ARCH 2, JAM-669): `Error<C>`, `Page<T>`, `Money`, `Quantity` and `IdempotencyKey`, the types every context shares, each approved by the user in ARCH 2's design round (decisions 10 to 15).

@@ -1,0 +1,11 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+record IdempotencyKey {
+  1: value: uuid;
+}
+
+service Store {
+  @command
+  put(1: key: IdempotencyKey) -> boolean;
+}

@@ -1,4 +1,5 @@
-using Crossdock.Contracts.Messaging;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Eventing.Inbox;
 using Crossdock.Eventing.Outbox;
 using Crossdock.Infrastructure.ChangeLog;
@@ -533,7 +534,7 @@ public sealed class OutboxBehaviourTests
     internal static TestShipmentPlanned Shipment(Guid id) => new(
         id, new TestAddress("1 Dock Road", "Leeds"), null, null, null, [new TestLine("SKU-1", 2, null)], [], 1.5m, new DateTimeOffset(2026, 12, 7, 9, 0, 0, TimeSpan.Zero), TestShipMode.Ground);
 
-    public sealed record UnmappedEvent([property: Crossdock.Contracts.Wire.WireField(1)] Guid AggregateId) : IEvent
+    public sealed record UnmappedEvent([property: Crossdock.Wire.WireField(1)] Guid AggregateId) : IEvent
     {
         public static string WireName => "test.unmapped";
 

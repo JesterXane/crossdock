@@ -67,7 +67,7 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
     }
 
     /// <summary>Runs an exchange command in its own scope; throws when it fails.</summary>
-    public async Task<T> ExchangeAsync<T>(Func<ExchangeCommands, Task<Crossdock.Contracts.Result<T, ExchangeError>>> command)
+    public async Task<T> ExchangeAsync<T>(Func<ExchangeCommands, Task<Crossdock.Kernel.Result<T, ExchangeError>>> command)
         where T : notnull
     {
         await using var scope = _host.Services.CreateAsyncScope();
@@ -77,7 +77,7 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
     }
 
     /// <summary>Runs a consumer group command in its own scope; throws when it fails.</summary>
-    public async Task<T> GroupAsync<T>(Func<GroupCommands, Task<Crossdock.Contracts.Result<T, GroupError>>> command)
+    public async Task<T> GroupAsync<T>(Func<GroupCommands, Task<Crossdock.Kernel.Result<T, GroupError>>> command)
         where T : notnull
     {
         await using var scope = _host.Services.CreateAsyncScope();
@@ -87,7 +87,7 @@ internal sealed class BenchmarkBroker : IAsyncDisposable
     }
 
     /// <summary>Runs a dead-letter command in its own scope; throws when it fails.</summary>
-    public async Task<T> DeadLettersAsync<T>(Func<DeadLetterCommands, Task<Crossdock.Contracts.Result<T, DeadLetterError>>> command)
+    public async Task<T> DeadLettersAsync<T>(Func<DeadLetterCommands, Task<Crossdock.Kernel.Result<T, DeadLetterError>>> command)
         where T : notnull
     {
         await using var scope = _host.Services.CreateAsyncScope();

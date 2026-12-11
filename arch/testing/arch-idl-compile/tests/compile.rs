@@ -1,15 +1,17 @@
 //! Uses every type the generator wrote for `sample.cxi` and `sample_base.cxi`: values of each record and enum, the
-//! derives, the enum discriminants (the IDL's numbers), the cache-hint constants, and the service trait implemented and
-//! called through `dyn`.
+//! derives, the enum discriminants (the IDL's numbers), the cache-hint, command and IDL constants, and the service trait
+//! implemented and called through `dyn`.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
 
 use arch_idl_compile::{
-    AllScalars, Empty, ITEM_STORE_GET_MANY_CACHE_MAX_AGE_SECONDS,
-    ITEM_STORE_PING_CACHE_MAX_AGE_SECONDS, Item, ItemKind, ItemStore, Pair, SampleError,
-    SampleErrorCode,
+    AllScalars, ENABLED, Empty, GREETING, ITEM_STORE_DEFAULT_LIMIT,
+    ITEM_STORE_GET_MANY_CACHE_MAX_AGE_SECONDS, ITEM_STORE_PING_CACHE_MAX_AGE_SECONDS,
+    ITEM_STORE_PUT_IS_COMMAND, Item, ItemKind, ItemStore, MAX_ITEMS, MIN_TEMPERATURE, Pair,
+    SampleError, SampleErrorCode,
 };
+use contract_kernel::IdempotencyKey;
 use contract_sample_base::{Money, Page};
 use crossdb_types::num::Decimal;
 use crossdb_types::time::{Date, IntervalDs, Time, TimestampTz};
@@ -81,6 +83,20 @@ fn cache_hints_are_constants_in_seconds() {
     assert_eq!(ITEM_STORE_PING_CACHE_MAX_AGE_SECONDS, 86_400);
 }
 
+#[test]
+fn idl_constants_and_the_command_marker_are_typed_constants() {
+    let max: u16 = MAX_ITEMS;
+    let min: i8 = MIN_TEMPERATURE;
+    let greeting: &str = GREETING;
+    let enabled: bool = ENABLED;
+    let limit: i32 = ITEM_STORE_DEFAULT_LIMIT;
+    assert_eq!(
+        (max, min, greeting, enabled, limit),
+        (1000, -40, "hello \"world\"", true, 100)
+    );
+    const { assert!(ITEM_STORE_PUT_IS_COMMAND) };
+}
+
 /// An in-memory implementation of the generated trait.
 struct Store(Vec<Item>);
 
@@ -125,6 +141,16 @@ impl ItemStore for Store {
     fn ping(&self) -> Empty {
         Empty {}
     }
+
+    fn put(&self, key: IdempotencyKey, item: Item) -> Result<Item, SampleError> {
+        if key.value == Uuid([0; 16]) {
+            return Err(SampleError {
+                code: SampleErrorCode::Invalid,
+                message: "the nil key".into(),
+            });
+        }
+        Ok(item)
+    }
 }
 
 #[test]
@@ -149,4 +175,20 @@ fn the_service_trait_is_implementable_and_dyn_compatible() {
     assert_eq!((second.items.len(), second.next_cursor), (1, None));
     assert_eq!(store.pair("ab".into(), 3).first, money(302));
     assert_eq!(store.ping(), Empty {});
+    let key = IdempotencyKey {
+        value: Uuid([4; 16]),
+    };
+    assert_eq!(store.put(key.clone(), item(4)).unwrap().sku, "SKU-4");
+    assert_eq!(
+        store
+            .put(
+                IdempotencyKey {
+                    value: Uuid([0; 16])
+                },
+                item(4)
+            )
+            .unwrap_err()
+            .code,
+        SampleErrorCode::Invalid
+    );
 }

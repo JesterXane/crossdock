@@ -1,5 +1,5 @@
 using System.Text;
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Storage;
 

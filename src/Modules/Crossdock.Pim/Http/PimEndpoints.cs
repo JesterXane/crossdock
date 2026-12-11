@@ -1,9 +1,12 @@
 using System.Globalization;
-using Crossdock.Contracts.Pim;
+using Crossdock.Kernel;
+using Crossdock.Pim.Contracts;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Routing;
+using CatalogError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.CatalogErrorCode>;
+using ConversionError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.ConversionErrorCode>;
 
 namespace Crossdock.Pim.Http;
 
@@ -40,7 +43,7 @@ internal static class PimEndpoints
             .WithSummary("Converts a quantity between two pack levels of the item with this SKU.");
     }
 
-    private static async Task<Results<Ok<ItemPageDto>, ProblemHttpResult>> ListItems(
+    private static async Task<Results<Ok<Page<Item>>, ProblemHttpResult>> ListItems(
         IItemCatalog catalog, string? cursor, string? limit, CancellationToken cancellationToken)
     {
         var pageSize = IItemCatalog.DefaultPageSize;
@@ -48,21 +51,21 @@ internal static class PimEndpoints
             return Problem(StatusCodes.Status400BadRequest, nameof(CatalogErrorCode.InvalidLimit),
                 $"limit must be a whole number between 1 and {IItemCatalog.MaxPageSize}.");
 
-        var result = await catalog.ListAsync(cursor, pageSize, cancellationToken);
+        var result = await catalog.ListItemsAsync(cursor, pageSize, cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : Problem(result.Error);
     }
 
-    private static async Task<Results<Ok<ItemDto>, ProblemHttpResult>> GetItemById(
+    private static async Task<Results<Ok<Item>, ProblemHttpResult>> GetItemById(
         IItemCatalog catalog, string id, CancellationToken cancellationToken)
     {
         if (!Guid.TryParse(id, out var itemId))
             return Problem(StatusCodes.Status400BadRequest, InvalidItemId, $"'{id}' is not a valid item id.");
 
-        var result = await catalog.GetByIdAsync(itemId, cancellationToken);
+        var result = await catalog.GetByIdAsync(new ItemId(itemId), cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : Problem(result.Error);
     }
 
-    private static async Task<Results<Ok<ItemDto>, ProblemHttpResult>> GetItemBySku(
+    private static async Task<Results<Ok<Item>, ProblemHttpResult>> GetItemBySku(
         IItemCatalog catalog, string sku, CancellationToken cancellationToken)
     {
         var result = await catalog.GetBySkuAsync(sku, cancellationToken);
@@ -77,7 +80,7 @@ internal static class PimEndpoints
         if (!TryParseQuantity(qty, out var quantity))
             return QuantityProblem(qty);
 
-        var result = await catalog.ConvertAsync(itemId, quantity, from ?? "", to ?? "", cancellationToken);
+        var result = await catalog.ConvertAsync(new ItemId(itemId), quantity, from ?? "", to ?? "", cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : Problem(result.Error);
     }
 

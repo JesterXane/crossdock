@@ -4,13 +4,51 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arch_chassis::{Kind, Mode, Published, Role, ServiceDescriptor, Tier};
 
-use crate::discover::{Described, Lang, Project, Repo};
+use crate::discover::{Described, Project, Repo};
 use crate::{Finding, code};
 
-/// The libraries a service may use (CLAUDE.md rule 1).
-pub const SERVICE_LIBRARIES: [&str; 3] = ["contracts", "infrastructure", "eventing"];
-/// The libraries `eventing` may use (rule 1).
-pub const EVENTING_LIBRARIES: [&str; 2] = ["contracts", "infrastructure"];
+/// The kinds a descriptor of kind `user` may list under `libraries` (CLAUDE.md rule 1, ARCH 2; wiki
+/// ARCH-Service-Descriptor-Format, "Checks after parsing"). A service uses only the Kernel, Chassis libraries (every
+/// `library` until ARCH 4) and contract packages; a contract package only the Kernel and contract packages; a Chassis
+/// library only the Kernel and Chassis libraries; the Kernel nothing; a host anything.
+pub fn may_use(user: Kind) -> &'static [Kind] {
+    match user {
+        Kind::Service => &[Kind::Kernel, Kind::Library, Kind::Contracts],
+        Kind::Contracts => &[Kind::Kernel, Kind::Contracts],
+        Kind::Library => &[Kind::Kernel, Kind::Library],
+        Kind::Kernel => &[],
+        Kind::Host => &[Kind::Kernel, Kind::Library, Kind::Contracts, Kind::Service],
+    }
+}
+
+/// `may_use(user)` in words, for messages.
+fn may_use_text(user: Kind) -> String {
+    let words: Vec<&str> = may_use(user)
+        .iter()
+        .map(|k| match k {
+            Kind::Kernel => "the Kernel",
+            Kind::Library => "Chassis libraries",
+            Kind::Contracts => "contract packages",
+            Kind::Service => "services",
+            Kind::Host => "hosts",
+        })
+        .collect();
+    match words.as_slice() {
+        [] => "nothing".to_string(),
+        [one] => format!("only {one}"),
+        [rest @ .., last] => format!("only {} and {last}", rest.join(", ")),
+    }
+}
+
+/// `a` or `an`, then the kind.
+fn a_kind(k: Kind) -> String {
+    let s = k.as_str();
+    if s.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        format!("an {s}")
+    } else {
+        format!("a {s}")
+    }
+}
 
 /// How a descriptor is named in messages: a service with its context, so a dependency error names both contexts.
 pub fn label(d: &ServiceDescriptor) -> String {
@@ -18,6 +56,8 @@ pub fn label(d: &ServiceDescriptor) -> String {
         Role::Service(s) => format!("{} ({})", d.name.name, s.context),
         Role::Library => format!("library {}", d.name.name),
         Role::Host { .. } => format!("host {}", d.name.name),
+        Role::Contracts { context } => format!("contracts {} ({})", d.name.name, context.name),
+        Role::Kernel => "the Kernel".to_string(),
     }
 }
 
@@ -30,8 +70,9 @@ pub fn run(repo: &Repo) -> Vec<Finding> {
         references(d, &names, &mut out);
     }
     declared_equals_actual(repo, &names, &mut out);
-    rule_1(repo, &mut out);
+    rule_1(repo, &names, &mut out);
     cycles(&names, &mut out);
+    library_cycles(&names, &mut out);
     tiers(repo, &names, &mut out);
     out
 }
@@ -112,7 +153,7 @@ fn names<'a>(repo: &'a Repo, out: &mut Vec<Finding>) -> BTreeMap<&'a str, &'a De
 fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
     let me = label(&d.desc);
     let want = |r: &arch_chassis::Ref,
-                kind: Kind,
+                kinds: &[Kind],
                 place: &str,
                 out: &mut Vec<Finding>|
      -> Option<&Described> {
@@ -129,16 +170,18 @@ fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<F
                 ));
                 None
             }
-            Some(t) if t.desc.kind() != kind => {
+            Some(t) if !kinds.contains(&t.desc.kind()) => {
+                let wanted: Vec<String> = kinds.iter().map(|k| a_kind(*k)).collect();
                 out.push(Finding::new(
                     &d.file,
                     Some(r.pos),
                     code::WRONG_KIND,
                     format!(
-                        "{me} lists {} under {place}, which must name a {kind}; {} is a {} ({})",
+                        "{me} lists {} under {place}, which must name {}; {} is {} ({})",
                         r.name,
+                        wanted.join(" or "),
                         r.name,
-                        t.desc.kind(),
+                        a_kind(t.desc.kind()),
                         t.file
                     ),
                 ));
@@ -148,18 +191,26 @@ fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<F
         }
     };
     for l in &d.desc.libraries {
-        want(l, Kind::Library, "libraries", out);
+        want(
+            l,
+            &[Kind::Library, Kind::Contracts, Kind::Kernel],
+            "libraries",
+            out,
+        );
     }
     match &d.desc.role {
-        Role::Library => {}
+        Role::Library | Role::Kernel => {}
+        Role::Contracts { context } => {
+            want(context, &[Kind::Service], "context", out);
+        }
         Role::Host { services } => {
             for s in services {
-                want(s, Kind::Service, "services", out);
+                want(s, &[Kind::Service], "services", out);
             }
         }
         Role::Service(svc) => {
             for c in &svc.consumes {
-                let Some(up) = want(&c.from, Kind::Service, "consumes", out) else {
+                let Some(up) = want(&c.from, &[Kind::Service], "consumes", out) else {
                     continue;
                 };
                 let up_label = label(&up.desc);
@@ -239,20 +290,21 @@ fn declared_equals_actual(repo: &Repo, names: &BTreeMap<&str, &Described>, out: 
             if declared.contains_key(tn) {
                 continue;
             }
-            // A service referencing another service is a rule 1 finding; so is a C# service referencing a library
-            // outside rule 1's three (Rust services may use any library: JAM-668 decision 27).
-            let csharp = p.lang == Lang::CSharp;
-            if d.desc.kind() == Kind::Service
-                && (t.desc.kind() != Kind::Library || (csharp && !SERVICE_LIBRARIES.contains(&tn)))
-            {
+            // A reference rule 1 forbids is a rule 1 finding, not an undeclared one.
+            let kind = d.desc.kind();
+            if !may_use(kind).contains(&t.desc.kind()) {
                 out.push(Finding::new(
                     &r.file,
                     r.pos,
                     code::RULE_1,
                     format!(
-                        "{me} references {} ({}). Under CLAUDE.md rule 1 a module references Contracts, Infrastructure and Eventing only, and talks to other modules through contracts and events",
+                        "{me} references {} ({}). Under CLAUDE.md rule 1, {} uses {}",
                         label(&t.desc),
-                        t.file.trim_end_matches(arch_descriptor::FILE_NAME).trim_end_matches('/')
+                        t.file
+                            .trim_end_matches(arch_descriptor::FILE_NAME)
+                            .trim_end_matches('/'),
+                        a_kind(kind),
+                        may_use_text(kind)
                     ),
                 ));
                 continue;
@@ -294,42 +346,76 @@ fn declared_equals_actual(repo: &Repo, names: &BTreeMap<&str, &Described>, out: 
     }
 }
 
-/// CLAUDE.md rule 1 on the declared libraries of C# projects. Rule 1 is about the C# module graph; a Rust service
-/// may list any library (JAM-668 decision 27).
-fn rule_1(repo: &Repo, out: &mut Vec<Finding>) {
+/// CLAUDE.md rule 1 on every descriptor's declared `libraries` (ARCH 2): see [`may_use`].
+fn rule_1(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
     for d in &repo.descriptors {
-        let csharp = repo
-            .projects
-            .iter()
-            .any(|p| p.dir == d.dir && p.lang == Lang::CSharp);
-        if !csharp {
-            continue;
-        }
-        let allowed: &[&str] = match (&d.desc.role, d.desc.name.name.as_str()) {
-            (Role::Service(_), _) => &SERVICE_LIBRARIES,
-            (Role::Library, "eventing") => &EVENTING_LIBRARIES,
-            (Role::Library, "infrastructure") => &[],
-            _ => continue,
-        };
+        let kind = d.desc.kind();
         for l in &d.desc.libraries {
-            if !allowed.contains(&l.name.as_str()) {
-                let rule = if allowed.is_empty() {
-                    "Infrastructure references no project".to_string()
-                } else {
-                    format!("{} may use only {}", label(&d.desc), allowed.join(", "))
-                };
+            let Some(t) = names.get(l.name.as_str()) else {
+                continue;
+            };
+            if !may_use(kind).contains(&t.desc.kind()) {
                 out.push(Finding::new(
                     &d.file,
                     Some(l.pos),
                     code::RULE_1,
                     format!(
-                        "{} lists {} under libraries. Under CLAUDE.md rule 1, {rule}",
+                        "{} lists {} under libraries. Under CLAUDE.md rule 1, {} uses {}",
                         label(&d.desc),
-                        l.name
+                        label(&t.desc),
+                        a_kind(kind),
+                        may_use_text(kind)
                     ),
                 ));
             }
         }
+    }
+}
+
+/// No cycles between libraries, contract packages and the Kernel through `libraries`. One finding per cycle group,
+/// at the alphabetically first member's entry for the next member on the cycle.
+fn library_cycles(names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
+    let shared = |k: Kind| matches!(k, Kind::Library | Kind::Contracts | Kind::Kernel);
+    let mut graph: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (&n, d) in names {
+        if !shared(d.desc.kind()) {
+            continue;
+        }
+        let edges = graph.entry(n).or_default();
+        for l in &d.desc.libraries {
+            if names
+                .get(l.name.as_str())
+                .is_some_and(|t| shared(t.desc.kind()))
+            {
+                edges.push(l.name.as_str());
+            }
+        }
+    }
+    for group in strongly_connected(&graph) {
+        let first = group[0];
+        if group.len() == 1 && !graph[first].contains(&first) {
+            continue;
+        }
+        let members: BTreeSet<&str> = group.iter().copied().collect();
+        let path = cycle_path(&graph, first, &members);
+        let d = names[first];
+        let next = path.get(1).copied().unwrap_or(first);
+        let pos = d
+            .desc
+            .libraries
+            .iter()
+            .find(|l| l.name == next)
+            .map(|l| l.pos);
+        let shown: Vec<String> = path.iter().map(|n| label(&names[n].desc)).collect();
+        out.push(Finding::new(
+            &d.file,
+            pos,
+            code::CYCLE,
+            format!(
+                "libraries use each other in a cycle: {}",
+                shown.join(" -> ")
+            ),
+        ));
     }
 }
 

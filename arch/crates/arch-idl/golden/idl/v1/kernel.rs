@@ -15,3 +15,9 @@ pub struct Page<T> {
     pub items: ::std::vec::Vec<T>,
     pub next_cursor: ::core::option::Option<::std::string::String>,
 }
+
+/// The key that makes a command idempotent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdempotencyKey {
+    pub value: ::crossdb_types::uuid::Uuid,
+}

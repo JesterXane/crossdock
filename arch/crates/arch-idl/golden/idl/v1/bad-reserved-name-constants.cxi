@@ -1,0 +1,8 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+const limit: int32 = 1;
+
+record BadConstants {
+  1: value: int32;
+}

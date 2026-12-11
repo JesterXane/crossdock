@@ -59,14 +59,22 @@ fn crlf_and_lf_copies_of_the_sample_generate_the_same_code() {
     );
 }
 
-/// A scratch repository with `contracts/sample.cxi` and `contracts/sample_base.cxi`.
+/// A scratch repository with `contracts/sample.cxi`, `contracts/sample_base.cxi`, `contracts/kernel.cxi` and a
+/// `contracts/kernel.changes` for the golden Kernel's version.
 fn scratch(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("arch-idlgen-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("contracts")).unwrap();
-    for f in ["sample.cxi", "sample_base.cxi"] {
+    for f in ["sample.cxi", "sample_base.cxi", "kernel.cxi"] {
         fs::copy(dir().join(f), root.join("contracts").join(f)).unwrap();
     }
+    let kernel = arch_idl::read_case(&dir(), "kernel").unwrap();
+    let version = kernel.files[0].version_text();
+    fs::write(
+        root.join("contracts/kernel.changes"),
+        format!("## {version} (2026-12-11)\n\nThe golden Kernel.\n"),
+    )
+    .unwrap();
     root
 }
 
@@ -87,7 +95,23 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert_eq!(run(&["check", "--root", r]).0, 1, "nothing generated yet");
     let (code, out) = run(&["generate", "--root", r]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("2 package(s), 12 file(s) written"), "{out}");
+    assert!(out.contains("3 package(s), 18 file(s) written"), "{out}");
+    let (code, out) = run(&["check", "--root", r]);
+    assert_eq!(code, 1, "no snapshots yet: {out}");
+    assert!(
+        out.contains("package `sample` has no snapshot contracts/sample.api"),
+        "{out}"
+    );
+    let (code, out) = run(&["snapshot", "--root", r]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("3 snapshot(s) written, 0 unchanged, 0 refused"),
+        "{out}"
+    );
+    let (code, out) = run(&["check", "--root", r]);
+    assert_eq!(code, 0, "{out}");
+    // A package's C# reflection snapshot, contracts/<package>.cs.api, belongs to the .NET test, not to check.
+    fs::write(root.join("contracts/sample.cs.api"), "version 1.0.0\n").unwrap();
     let (code, out) = run(&["check", "--root", r]);
     assert_eq!(code, 0, "{out}");
     // The header names the source relative to the root.
@@ -97,7 +121,7 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert!(
         run(&["generate", "--root", r])
             .1
-            .contains("0 file(s) written, 12 unchanged")
+            .contains("0 file(s) written, 18 unchanged")
     );
     // CRLF in a checkout is not a difference.
     let lib = root.join("arch/contracts/sample/src/lib.rs");
@@ -124,6 +148,10 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     let (code, out) = run(&["check", "--root", r]);
     assert_eq!(code, 1);
     assert!(out.contains("src/Crossdock.Sample.Contracts/Sample.g.cs: generated from a package that no longer exists"), "{out}");
+    assert!(
+        out.contains("the snapshot contracts/sample.api has no package"),
+        "{out}"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -149,8 +177,91 @@ fn an_idl_error_is_reported_with_its_file_and_position() {
 }
 
 #[test]
+fn check_and_snapshot_hold_each_change_to_its_version_bump() {
+    let root = scratch("bump");
+    let r = root.to_str().unwrap();
+    run(&["generate", "--root", r]);
+    assert_eq!(run(&["snapshot", "--root", r]).0, 0);
+    let path = root.join("contracts/sample_base.cxi");
+    let base = fs::read_to_string(&path).unwrap();
+    let version = arch_idl::parse(base.as_bytes()).unwrap().version;
+    let [a, b, c]: [u64; 3] = version.map(|n| n.value().unwrap());
+    let edit = |from: &str, to: &str, v: [u64; 3]| {
+        assert!(base.contains(from), "{from}");
+        let text = base.replacen(from, to, 1).replacen(
+            &format!("{a}.{b}.{c};"),
+            &format!("{}.{}.{};", v[0], v[1], v[2]),
+            1,
+        );
+        fs::write(&path, text).unwrap();
+        run(&["generate", "--root", r]);
+        run(&["check", "--root", r])
+    };
+    let record = "record Money {";
+    let added = "record Extra {\n  1: x: int32;\n}\n\nrecord Money {";
+    // A new record without a bump fails, naming the bump and the change.
+    let (code, out) = edit(record, added, [a, b, c]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(&format!(
+            "need a minor bump to {a}.{}.0: `Extra` was added",
+            b + 1
+        )),
+        "{out}"
+    );
+    // The snapshot refuses it too, and leaves the old snapshot.
+    let before = fs::read_to_string(root.join("contracts/sample_base.api")).unwrap();
+    let (code, out) = run(&["snapshot", "--root", r]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("refused: package `sample_base`"), "{out}");
+    assert_eq!(
+        fs::read_to_string(root.join("contracts/sample_base.api")).unwrap(),
+        before
+    );
+    // A major bump is not the one a minor change needs.
+    assert_eq!(edit(record, added, [a + 1, 0, 0]).0, 1);
+    // The minor bump passes, and snapshot then records it.
+    let (code, out) = edit(record, added, [a, b + 1, 0]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(run(&["snapshot", "--root", r]).0, 0);
+    assert!(
+        fs::read_to_string(root.join("contracts/sample_base.api"))
+            .unwrap()
+            .contains("record Extra {")
+    );
+    // A version bumped with no change fails.
+    fs::write(
+        &path,
+        fs::read_to_string(&path).unwrap().replacen(
+            &format!("{a}.{}.0;", b + 1),
+            &format!("{a}.{}.1;", b + 1),
+            1,
+        ),
+    )
+    .unwrap();
+    run(&["generate", "--root", r]);
+    let (code, out) = run(&["check", "--root", r]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("nothing changed since its snapshot"), "{out}");
+    // The Kernel's change log must have a block for the Kernel's version.
+    fs::write(
+        root.join("contracts/kernel.changes"),
+        "## 0.0.1 (2026-12-11)\n\nOld.\n",
+    )
+    .unwrap();
+    let (_, out) = run(&["check", "--root", r]);
+    assert!(
+        out.contains("contracts/kernel.changes: has no block for the Kernel's version"),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn usage_errors_exit_2() {
     assert_eq!(run(&[]).0, 2);
     assert_eq!(run(&["build"]).0, 2);
     assert_eq!(run(&["check", "--bogus"]).0, 2);
+    assert_eq!(run(&["snapshot", "--out", "x"]).0, 2);
+    assert_eq!(run(&["snapshot", "--github"]).0, 2);
 }

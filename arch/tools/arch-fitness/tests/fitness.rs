@@ -52,7 +52,7 @@ fn clean_repo() -> Scratch {
     );
     s.write(
         "src/Crossdock.Contracts/service.cxd",
-        &library("contracts", &[]),
+        &format!("{HDR}kind: kernel\nname: kernel\n"),
     );
     s.write(
         "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
@@ -71,7 +71,7 @@ fn clean_repo() -> Scratch {
     );
     s.write(
         "src/Crossdock.Eventing/service.cxd",
-        &library("eventing", &["contracts", "infrastructure"]),
+        &library("eventing", &["kernel", "infrastructure"]),
     );
     s.write("src/Modules/A/A.csproj", &csproj(&[CONTRACTS]));
     s.write(
@@ -80,7 +80,7 @@ fn clean_repo() -> Scratch {
             "a",
             "Alpha",
             1,
-            &["contracts"],
+            &["kernel"],
             "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n",
         ),
     );
@@ -91,7 +91,7 @@ fn clean_repo() -> Scratch {
             "b",
             "Beta",
             3,
-            &["contracts"],
+            &["kernel"],
             "publishes:\n  - event: BEvent v1\n  - api: BApi v1 http\n",
         ),
     );
@@ -105,9 +105,7 @@ fn clean_repo() -> Scratch {
     );
     s.write(
         "src/Crossdock.App/service.cxd",
-        &format!(
-            "{HDR}kind: host\nname: app\nlibraries:\n  - contracts\nservices:\n  - a\n  - b\n"
-        ),
+        &format!("{HDR}kind: host\nname: app\nlibraries:\n  - kernel\nservices:\n  - a\n  - b\n"),
     );
     s
 }
@@ -168,7 +166,7 @@ fn a_declared_dependency_that_is_not_referenced_fails() {
             "a",
             "Alpha",
             1,
-            &["contracts", "eventing"],
+            &["kernel", "eventing"],
             "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n",
         ),
     );
@@ -196,24 +194,132 @@ fn a_module_referencing_another_module_breaks_rule_1_naming_both_contexts() {
     );
 }
 
-#[test]
-fn rule_1_limits_declared_libraries() {
-    let s = clean_repo();
+/// A contract package `a-contracts` of service `a` at `src/A.Contracts`, using `libs`, and `a`'s project and
+/// descriptor using it too.
+fn with_a_contracts(s: &Scratch, libs: &[&str], refs: &[&str]) {
+    let mut d = format!("{HDR}kind: contracts\nname: a-contracts\ncontext: a\n");
+    if !libs.is_empty() {
+        d.push_str("libraries:\n");
+        for l in libs {
+            d.push_str(&format!("  - {l}\n"));
+        }
+    }
+    s.write("src/A.Contracts/A.Contracts.csproj", &csproj(refs));
+    s.write("src/A.Contracts/service.cxd", &d);
     s.write(
-        "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
-        &csproj(&["../Crossdock.Contracts/Crossdock.Contracts.csproj"]),
+        "src/Modules/A/A.csproj",
+        &csproj(&[CONTRACTS, "../../A.Contracts/A.Contracts.csproj"]),
     );
     s.write(
-        "src/Crossdock.Infrastructure/service.cxd",
-        &library("infrastructure", &["contracts"]),
+        "src/Modules/A/service.cxd",
+        &service(
+            "a",
+            "Alpha",
+            1,
+            &["kernel", "a-contracts"],
+            "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n",
+        ),
+    );
+}
+
+#[test]
+fn services_use_contract_packages_and_contract_packages_use_the_kernel() {
+    let s = clean_repo();
+    with_a_contracts(&s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    // Another context's service may use a's contract package too.
+    s.write(
+        "src/Modules/B/B.csproj",
+        &csproj(&[CONTRACTS, "../../A.Contracts/A.Contracts.csproj"]),
+    );
+    s.write(
+        "src/Modules/B/service.cxd",
+        &service(
+            "b",
+            "Beta",
+            3,
+            &["kernel", "a-contracts"],
+            "publishes:\n  - event: BEvent v1\n  - api: BApi v1 http\n",
+        ),
+    );
+    assert_eq!(findings(&s), Vec::new());
+    let pages = arch_fitness::pages::render(&arch_fitness::check(&s.root).0);
+    let services = &pages[1].1;
+    assert!(
+        services.contains("| [a-contracts](#a-contracts) | contracts | Alpha ([a](#a)) | – |"),
+        "{services}"
+    );
+    assert!(
+        services.contains("- **Contract packages it owns:** [a-contracts](#a-contracts)"),
+        "{services}"
+    );
+}
+
+const CONTRACTS_FROM_SRC: &str = "../Crossdock.Contracts/Crossdock.Contracts.csproj";
+
+#[test]
+fn rule_1_limits_what_each_kind_uses() {
+    // A contract package may not use a Chassis library.
+    let s = clean_repo();
+    with_a_contracts(
+        &s,
+        &["kernel", "infrastructure"],
+        &[
+            CONTRACTS_FROM_SRC,
+            "../Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+        ],
     );
     let f = only(&s, code::RULE_1);
     assert!(
-        f.message.contains("Infrastructure references no project"),
+        f.message
+            .contains("contracts a-contracts (a) lists library infrastructure")
+            && f.message
+                .contains("a contracts uses only the Kernel and contract packages"),
         "{}",
         f.message
     );
 
+    // A Chassis library may not use a contract package.
+    let s = clean_repo();
+    with_a_contracts(&s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    s.write(
+        "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+        &csproj(&["../A.Contracts/A.Contracts.csproj"]),
+    );
+    s.write(
+        "src/Crossdock.Infrastructure/service.cxd",
+        &library("infrastructure", &["a-contracts"]),
+    );
+    let f = only(&s, code::RULE_1);
+    assert!(
+        f.message
+            .contains("a library uses only the Kernel and Chassis libraries"),
+        "{}",
+        f.message
+    );
+
+    // A reference rule 1 forbids is reported as rule 1 even when it is not declared.
+    let s = clean_repo();
+    with_a_contracts(&s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    s.write(
+        "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+        &csproj(&["../A.Contracts/A.Contracts.csproj"]),
+    );
+    let f = only(&s, code::RULE_1);
+    assert_eq!(
+        f.file,
+        "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj"
+    );
+
+    // The Kernel uses nothing: its descriptor has no `libraries` key, so a reference from its project is rule 1.
+    let s = clean_repo();
+    s.write(
+        "src/Crossdock.Contracts/Crossdock.Contracts.csproj",
+        &csproj(&["../Crossdock.Infrastructure/Crossdock.Infrastructure.csproj"]),
+    );
+    let f = only(&s, code::RULE_1);
+    assert!(f.message.contains("a kernel uses nothing"), "{}", f.message);
+
+    // A Chassis library may use another Chassis library and the Kernel; a service may use any Chassis library.
     let s = clean_repo();
     s.write("src/Lib/Lib.csproj", &csproj(&[]));
     s.write("src/Lib/service.cxd", &library("extra", &[]));
@@ -227,13 +333,45 @@ fn rule_1_limits_declared_libraries() {
             "a",
             "Alpha",
             1,
-            &["contracts", "extra"],
+            &["kernel", "extra"],
             "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n",
         ),
     );
-    let f = only(&s, code::RULE_1);
+    assert_eq!(findings(&s), Vec::new());
+}
+
+#[test]
+fn a_contract_package_names_a_service_as_its_context() {
+    let s = clean_repo();
+    with_a_contracts(&s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    s.replace(
+        "src/A.Contracts/service.cxd",
+        "context: a",
+        "context: eventing",
+    );
+    let f = only(&s, code::WRONG_KIND);
     assert!(
-        f.message.contains("contracts, infrastructure, eventing"),
+        f.message.contains("which must name a service"),
+        "{}",
+        f.message
+    );
+}
+
+#[test]
+fn a_cycle_through_libraries_fails() {
+    let s = clean_repo();
+    s.write(
+        "src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+        &csproj(&["../Crossdock.Eventing/Crossdock.Eventing.csproj"]),
+    );
+    s.write(
+        "src/Crossdock.Infrastructure/service.cxd",
+        &library("infrastructure", &["eventing"]),
+    );
+    let f = only(&s, code::CYCLE);
+    assert!(
+        f.message
+            .contains("library eventing -> library infrastructure -> library eventing"),
         "{}",
         f.message
     );
@@ -253,7 +391,7 @@ fn a_cycle_through_consumes_fails_naming_every_context() {
             "a",
             "Alpha",
             1,
-            &["contracts"],
+            &["kernel"],
             &format!(
                 "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n{}",
                 consume("b", "BEvent v1")
@@ -266,7 +404,7 @@ fn a_cycle_through_consumes_fails_naming_every_context() {
             "b",
             "Beta",
             3,
-            &["contracts"],
+            &["kernel"],
             &format!(
                 "publishes:\n  - event: BEvent v1\n  - api: BApi v1 http\n{}",
                 consume("a", "AEvent v1")
@@ -291,7 +429,7 @@ fn a_tier_1_sync_call_to_tier_3_fails() {
             "a",
             "Alpha",
             1,
-            &["contracts"],
+            &["kernel"],
             &format!("publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n{SYNC_B}"),
         ),
     );
@@ -310,7 +448,7 @@ fn a_tier_1_sync_call_to_tier_3_fails() {
             "a",
             "Alpha",
             2,
-            &["contracts"],
+            &["kernel"],
             &format!("publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n{SYNC_B}"),
         ),
     );
@@ -326,7 +464,7 @@ fn references_must_resolve_to_the_right_kind_and_published_contracts() {
             "a",
             "Alpha",
             2,
-            &["contracts"],
+            &["kernel"],
             &SYNC_B.replace("BApi v1", "BApi v2"),
         ),
     );
@@ -344,7 +482,7 @@ fn references_must_resolve_to_the_right_kind_and_published_contracts() {
             "a",
             "Alpha",
             2,
-            &["contracts"],
+            &["kernel"],
             &SYNC_B.replace("from: b", "from: nobody"),
         ),
     );
@@ -357,8 +495,8 @@ fn references_must_resolve_to_the_right_kind_and_published_contracts() {
             "a",
             "Alpha",
             2,
-            &["contracts"],
-            &SYNC_B.replace("from: b", "from: contracts"),
+            &["kernel"],
+            &SYNC_B.replace("from: b", "from: kernel"),
         ),
     );
     assert_eq!(codes(&s), [code::WRONG_KIND]);
@@ -369,7 +507,7 @@ fn names_are_unique() {
     let s = clean_repo();
     s.write(
         "src/Modules/B/service.cxd",
-        &service("a", "Beta", 3, &["contracts"], ""),
+        &service("a", "Beta", 3, &["kernel"], ""),
     );
     assert!(
         codes(&s).contains(&code::DUPLICATE_NAME),
@@ -384,7 +522,7 @@ fn every_project_has_one_descriptor_and_every_descriptor_one_project() {
     std::fs::remove_file(s.path("src/Modules/B/service.cxd")).unwrap();
     s.write(
         "src/Crossdock.App/service.cxd",
-        &format!("{HDR}kind: host\nname: app\nlibraries:\n  - contracts\nservices:\n  - a\n"),
+        &format!("{HDR}kind: host\nname: app\nlibraries:\n  - kernel\nservices:\n  - a\n"),
     );
     let f = findings(&s);
     assert_eq!(
@@ -574,13 +712,13 @@ fn pages_show_relationships_and_check_detects_stale_pages() {
             "a",
             "Alpha",
             2,
-            &["contracts"],
+            &["kernel"],
             &format!("publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n{SYNC_B}"),
         ),
     );
     s.write(
         "src/Modules/B/service.cxd",
-        &service("b", "Beta \"B\"", 3, &["contracts"], "publishes:\n  - event: BEvent v1\n  - api: BApi v1 http\nconsumes:\n  - from: a\n    mode: async\n    pattern: published-language\n    events: AEvent v1\n"),
+        &service("b", "Beta \"B\"", 3, &["kernel"], "publishes:\n  - event: BEvent v1\n  - api: BApi v1 http\nconsumes:\n  - from: a\n    mode: async\n    pattern: published-language\n    events: AEvent v1\n"),
     );
     s.write("docs/wiki/.keep", "");
     let root = s.root.to_string_lossy().into_owned();

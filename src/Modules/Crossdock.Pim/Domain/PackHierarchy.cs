@@ -1,5 +1,6 @@
-using Crossdock.Contracts;
-using Crossdock.Contracts.Pim;
+using Crossdock.Kernel;
+using Crossdock.Pim.Contracts;
+using ConversionError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.ConversionErrorCode>;
 
 namespace Crossdock.Pim.Domain;
 
@@ -163,7 +164,7 @@ internal static class PackConversion
             var remainder = remainderInBase / fromBase;
 
             return Result<ConversionResult, ConversionError>.Success(new ConversionResult(
-                itemId, sku, quantity, fromRole, toRole, converted, remainderInBase == 0, whole, remainder));
+                new ItemId(itemId), sku, quantity, fromRole, toRole, converted, remainderInBase == 0, whole, remainder));
         }
         catch (OverflowException)
         {

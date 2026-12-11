@@ -128,11 +128,11 @@ public static class MessagingModule
         services.AddSingleton<RequestCancellations>();
         services.AddSingleton<RequestReplyAudit>();
         services.AddSingleton<RequestReplyBroker>();
-        services.AddScoped<Crossdock.Contracts.Messaging.IRequester, Requester>();
+        services.AddScoped<Crossdock.Wire.Requests.IRequester, Requester>();
         services.AddScoped<RequestDeliveries>();
         services.AddSingleton<EventBus>();
-        services.AddSingleton<Crossdock.Contracts.Messaging.IEventPublisher>(sp => sp.GetRequiredService<EventBus>());
-        services.AddSingleton<Crossdock.Contracts.Messaging.IEventSubscriber>(sp => sp.GetRequiredService<EventBus>());
+        services.AddSingleton<Crossdock.Wire.Events.IEventPublisher>(sp => sp.GetRequiredService<EventBus>());
+        services.AddSingleton<Crossdock.Wire.Events.IEventSubscriber>(sp => sp.GetRequiredService<EventBus>());
 
         // Hosted services start in this order: the migration first, so the tables exist before anything reads them.
         services.AddHostedService<MessagingDatabaseMigrator>();

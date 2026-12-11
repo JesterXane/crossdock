@@ -1,4 +1,4 @@
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Exchanges.StoreOnce;
