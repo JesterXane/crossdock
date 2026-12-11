@@ -1,7 +1,8 @@
-//! [`PageCache`]: a small page cache and transaction table, the stand-in for DB 14's buffer manager (DB 17 decision
-//! 3). Every logged change goes through it: under one lock it appends the record, applies the change to the page in
-//! memory, marks the page dirty with the record's batch LSN, and updates the transaction table. A checkpoint's
-//! [`CheckpointSource::capture`] takes the same lock, so it sees each change either whole or not at all.
+//! [`PageCache`]: the committed page versions, the one writer's private pages and the transaction table, over DB 14's
+//! buffer pool (DB 14 decision 2). The pool holds every page's bytes under the byte budget; the cache holds what
+//! names them. Every logged change goes through the cache: under one lock it appends the record, applies the change to
+//! the page in the pool, marks the page dirty with the record's batch LSN, and updates the transaction table. A
+//! checkpoint's [`CheckpointSource::capture`] takes the same lock, so it sees each change either whole or not at all.
 //!
 //! **Committed page versions (DB 28a decisions 4 and 13).** Each page keeps its committed versions, oldest first,
 //! each tagged with the commit sequence number that published it. One transaction at a time may be the **writer**
@@ -13,64 +14,35 @@
 //! Without a writer, a change is applied in place to the current version (DB 17's behaviour, which recovery uses
 //! while nothing else runs). While a writer is registered, a change by any other transaction is refused.
 //!
-//! [`PageCache::flush`] writes only committed versions, through the page store, which keeps the WAL rule. A
-//! checkpoint lists the private pages too, with the batch LSN of the writer's first change to them (decision 15), so
-//! that redo replays the writer's records before undo removes them. The cache never evicts; DB 14 replaces it.
+//! Reads take the cache's lock only to name the version they need, then read it from the pool with the lock
+//! released, so a read that misses does not hold up the others (DB 14 decision 9). The pool writes back only
+//! committed current versions, through the page store, which keeps the WAL rule; it spills private pages and old
+//! versions. A checkpoint lists the private pages too, with the batch LSN of the writer's first change to them (DB 28a
+//! decision 15), so that redo replays the writer's records before undo removes them.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crossdb_page::row::RowPage;
-use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageError, PageId, PageStore};
+use crossdb_buffer::{BufferPool, Key, PageRef};
+use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore};
 use crossdb_wal::{Appended, Durability, PageChange, RecordBody, Wal};
 
 use crate::apply::{apply, page_lsn, set_lsn};
 use crate::error::RecoveryError;
 use crate::recover::Undone;
 
-struct Frame {
-    /// The committed versions, oldest first: the commit sequence number that published each, and its bytes (empty
-    /// for a page that does not exist). Never empty; the last is the current version. Not sealed: [`PageCache::flush`]
-    /// seals a copy.
-    versions: Vec<(u64, Arc<Vec<u8>>)>,
-    /// The batch LSN of the first committed change since the page was last written; `None` when it is clean.
-    rec_lsn: Option<u64>,
-}
-
-impl Frame {
-    fn current(&self) -> &Arc<Vec<u8>> {
-        &self.versions.last().expect("a frame has a version").1
-    }
-
-    /// The version a pin at commit sequence number `seq` sees: the newest at or below it.
-    fn at(&self, seq: u64) -> &Arc<Vec<u8>> {
-        &self
-            .versions
-            .iter()
-            .rev()
-            .find(|(s, _)| *s <= seq)
-            .or(self.versions.first())
-            .expect("a frame has a version")
-            .1
-    }
-}
-
-/// A private copy of a page that the writer changed.
-struct Private {
-    bytes: Vec<u8>,
-    /// The batch LSN of the writer's first change to the page.
-    rec_lsn: u64,
-}
-
-/// The one transaction whose changes go to private copies.
+/// The one transaction whose changes go to private copies: the pages it changed, each with the batch LSN of its
+/// first change to it. The bytes are in the pool, as [`Key::private`].
 struct Writer {
     txn: u64,
-    pages: BTreeMap<PageId, Private>,
+    pages: BTreeMap<PageId, u64>,
 }
 
 struct Inner {
-    pages: BTreeMap<PageId, Frame>,
+    /// Each known page's committed versions in the pool, oldest first, by the sequence number that published them.
+    /// Never empty; the last is the current version.
+    versions: BTreeMap<PageId, Vec<u64>>,
     txns: BTreeMap<u64, ActiveTxn>,
     /// The commit sequence number of the latest published commit.
     seq: u64,
@@ -82,43 +54,39 @@ struct Inner {
 }
 
 impl Inner {
-    /// Drops every version that no pin can see: per page, those older than the newest version at or below the oldest
-    /// pin (or the current sequence number when nothing is pinned).
-    fn collect(&mut self) {
-        let oldest = self.pins.keys().next().copied().unwrap_or(self.seq);
-        let mut single = Vec::new();
-        for id in &self.multi {
-            let f = self.pages.get_mut(id).expect("a page in multi is cached");
-            let keep = f
-                .versions
-                .iter()
-                .rposition(|(s, _)| *s <= oldest)
-                .unwrap_or(0);
-            f.versions.drain(..keep);
-            if f.versions.len() == 1 {
-                single.push(*id);
-            }
-        }
-        for id in single {
-            self.multi.remove(&id);
-        }
-    }
-
-    fn publish(&mut self, seq: u64, id: PageId, p: Private) {
-        let f = self.pages.get_mut(&id).expect("a private page is cached");
-        f.versions.push((seq, Arc::new(p.bytes)));
-        f.rec_lsn = Some(f.rec_lsn.map_or(p.rec_lsn, |r| r.min(p.rec_lsn)));
-        self.multi.insert(id);
-    }
-
     fn is_writer(&self, txn: u64) -> bool {
         self.writer.as_ref().is_some_and(|w| w.txn == txn)
     }
+
+    /// The current version of page `id`, made known to the pool first if the cache has not seen it: then the data
+    /// file holds its current version, which every pin sees.
+    fn current(&mut self, pool: &BufferPool, id: PageId) -> Key {
+        let seq = match self.versions.entry(id) {
+            Entry::Occupied(e) => *e.get().last().expect("a page has a version"),
+            Entry::Vacant(e) => *e.insert(vec![pool.declare(id)]).last().expect("one"),
+        };
+        Key::committed(id, seq)
+    }
+
+    /// The version of page `id` that a pin at sequence number `seq` sees: the newest at or below it, or the oldest
+    /// kept (a page the cache first saw after the pin was taken has not changed since).
+    fn at(&mut self, pool: &BufferPool, id: PageId, seq: u64) -> Key {
+        self.current(pool, id);
+        let vs = &self.versions[&id];
+        let v = vs
+            .iter()
+            .rev()
+            .find(|s| **s <= seq)
+            .or(vs.first())
+            .copied()
+            .expect("a page has a version");
+        Key::committed(id, v)
+    }
 }
 
-/// The pages of one data directory in memory, and the active transactions.
+/// The pages of one data directory, through the buffer pool, and the active transactions.
 pub struct PageCache {
-    store: Arc<PageStore>,
+    pool: Arc<BufferPool>,
     wal: Arc<Wal>,
     inner: Mutex<Inner>,
 }
@@ -127,15 +95,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn some(r: PageRef) -> Option<PageRef> {
+    (!r.is_empty()).then_some(r)
+}
+
 impl PageCache {
-    /// A cache over `store`, logging to `wal`. `store` should be opened with `wal` as its log, so writes keep the WAL
-    /// rule.
-    pub fn new(store: Arc<PageStore>, wal: Arc<Wal>) -> PageCache {
+    /// A cache over `pool`, logging to `wal`. The pool's page store should be opened with `wal` as its log, so writes
+    /// keep the WAL rule.
+    pub fn new(pool: Arc<BufferPool>, wal: Arc<Wal>) -> PageCache {
         PageCache {
-            store,
+            pool,
             wal,
             inner: Mutex::new(Inner {
-                pages: BTreeMap::new(),
+                versions: BTreeMap::new(),
                 txns: BTreeMap::new(),
                 seq: 0,
                 pins: BTreeMap::new(),
@@ -145,62 +117,60 @@ impl PageCache {
         }
     }
 
+    pub fn pool(&self) -> &Arc<BufferPool> {
+        &self.pool
+    }
+
     pub fn store(&self) -> &Arc<PageStore> {
-        &self.store
+        self.pool.store()
     }
 
     pub fn wal(&self) -> &Arc<Wal> {
         &self.wal
     }
 
-    /// Loads page `id` into the cache if it is not there: from the store, or empty when it was never written. A page
-    /// is loaded only before its first change in this cache, so what the store holds is its current committed
-    /// version, and what every pin sees.
-    fn load<'a>(&self, inner: &'a mut Inner, id: PageId) -> Result<&'a mut Frame, RecoveryError> {
-        match inner.pages.entry(id) {
-            Entry::Occupied(e) => Ok(e.into_mut()),
-            Entry::Vacant(e) => {
-                let bytes = match self.store.read(id) {
-                    Ok(b) => {
-                        RowPage::open(&b[..], id, 0)?;
-                        b
-                    }
-                    Err(PageError::NeverWritten { .. }) => Vec::new(),
-                    Err(err) => return Err(err.into()),
-                };
-                Ok(e.insert(Frame {
-                    versions: vec![(0, Arc::new(bytes))],
-                    rec_lsn: None,
-                }))
+    /// Reads the version `name` names, from the pool with the cache's lock released. A version can be dropped
+    /// between naming and reading (a commit replaced the current version that no pin needed); then it is named again.
+    fn read(
+        &self,
+        name: impl Fn(&mut Inner) -> Result<Key, RecoveryError>,
+    ) -> Result<PageRef, RecoveryError> {
+        loop {
+            let key = name(&mut lock(&self.inner))?;
+            if let Some(r) = self.pool.get(key)? {
+                return Ok(r);
             }
         }
     }
 
-    fn some(bytes: &[u8]) -> Option<Vec<u8>> {
-        (!bytes.is_empty()).then(|| bytes.to_vec())
+    /// The bytes of version `key`, which the cache's lock (held by the caller) keeps from being dropped.
+    fn get_locked(&self, key: Key) -> Result<PageRef, RecoveryError> {
+        self.pool.get(key)?.ok_or_else(|| {
+            RecoveryError::invalid(format!("page {} has no version {:?}", key.page, key.slot))
+        })
     }
 
-    /// Page `id`'s current committed version (its page LSN included, not sealed); `None` when it does not exist.
-    pub fn page(&self, id: PageId) -> Result<Option<Vec<u8>>, RecoveryError> {
-        let mut inner = lock(&self.inner);
-        let f = self.load(&mut inner, id)?;
-        Ok(Self::some(f.current()))
+    /// Page `id`'s current committed version (its page LSN included, not sealed), pinned; `None` when it does not
+    /// exist.
+    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, RecoveryError> {
+        self.read(|inner| Ok(inner.current(&self.pool, id)))
+            .map(some)
     }
 
     /// Page `id` as transaction `txn` sees it: its private copy when `txn` is the writer and changed the page, else
     /// the current committed version.
-    pub fn page_for(&self, txn: u64, id: PageId) -> Result<Option<Vec<u8>>, RecoveryError> {
-        let mut inner = lock(&self.inner);
-        if let Some(p) = inner
-            .writer
-            .as_ref()
-            .filter(|w| w.txn == txn)
-            .and_then(|w| w.pages.get(&id))
-        {
-            return Ok(Self::some(&p.bytes));
-        }
-        let f = self.load(&mut inner, id)?;
-        Ok(Self::some(f.current()))
+    pub fn page_for(&self, txn: u64, id: PageId) -> Result<Option<PageRef>, RecoveryError> {
+        self.read(|inner| {
+            if inner
+                .writer
+                .as_ref()
+                .is_some_and(|w| w.txn == txn && w.pages.contains_key(&id))
+            {
+                return Ok(Key::private(id, txn));
+            }
+            Ok(inner.current(&self.pool, id))
+        })
+        .map(some)
     }
 
     /// Pins the latest published commit and returns its sequence number: [`PageCache::page_at`] with it sees that
@@ -221,19 +191,20 @@ impl PageCache {
                 e.remove();
             }
         }
-        inner.collect();
+        self.collect(&mut inner);
     }
 
     /// Page `id` as of pinned sequence number `seq`; `None` when it did not exist then.
-    pub fn page_at(&self, seq: u64, id: PageId) -> Result<Option<Vec<u8>>, RecoveryError> {
-        let mut inner = lock(&self.inner);
-        if !inner.pins.contains_key(&seq) {
-            return Err(RecoveryError::invalid(format!(
-                "commit sequence number {seq} is not pinned"
-            )));
-        }
-        let f = self.load(&mut inner, id)?;
-        Ok(Self::some(f.at(seq)))
+    pub fn page_at(&self, seq: u64, id: PageId) -> Result<Option<PageRef>, RecoveryError> {
+        self.read(|inner| {
+            if !inner.pins.contains_key(&seq) {
+                return Err(RecoveryError::invalid(format!(
+                    "commit sequence number {seq} is not pinned"
+                )));
+            }
+            Ok(inner.at(&self.pool, id, seq))
+        })
+        .map(some)
     }
 
     /// The sequence number of the latest published commit.
@@ -241,12 +212,57 @@ impl PageCache {
         lock(&self.inner).seq
     }
 
-    /// How many versions page `id` holds in memory (0 when it is not cached).
+    /// How many committed versions of page `id` the cache keeps (0 when it has not seen the page).
     pub fn versions(&self, id: PageId) -> usize {
-        lock(&self.inner)
-            .pages
-            .get(&id)
-            .map_or(0, |f| f.versions.len())
+        lock(&self.inner).versions.get(&id).map_or(0, Vec::len)
+    }
+
+    /// Drops every version that no pin can see: per page, those older than the newest version at or below the oldest
+    /// pin (or the current sequence number when nothing is pinned).
+    fn collect(&self, inner: &mut Inner) {
+        let oldest = inner.pins.keys().next().copied().unwrap_or(inner.seq);
+        let mut single = Vec::new();
+        for id in &inner.multi {
+            let vs = inner
+                .versions
+                .get_mut(id)
+                .expect("a page in multi is known");
+            let keep = vs.iter().rposition(|s| *s <= oldest).unwrap_or(0);
+            for s in vs.drain(..keep) {
+                self.pool.remove(Key::committed(*id, s));
+            }
+            if vs.len() == 1 {
+                single.push(*id);
+            }
+        }
+        for id in single {
+            inner.multi.remove(&id);
+        }
+    }
+
+    /// Publishes the writer `txn`'s private copy of `id` as its version `seq`, dirty from `rec_lsn` (or earlier, if
+    /// the old current version was dirty). The old current version is kept only if a pin can see it.
+    fn publish(
+        &self,
+        inner: &mut Inner,
+        txn: u64,
+        seq: u64,
+        id: PageId,
+        rec_lsn: u64,
+    ) -> Result<(), RecoveryError> {
+        inner.current(&self.pool, id);
+        let old = *inner.versions[&id].last().expect("a page has a version");
+        let keep_old = inner.pins.range(old..).next().is_some();
+        self.pool.publish(id, txn, seq, rec_lsn, keep_old)?;
+        let vs = inner.versions.get_mut(&id).expect("made known above");
+        if !keep_old {
+            vs.pop();
+        }
+        vs.push(seq);
+        if vs.len() > 1 {
+            inner.multi.insert(id);
+        }
+        Ok(())
     }
 
     /// Makes `txn` (at least 1) the writer: from now on its changes go to private copies until it commits or ends.
@@ -345,15 +361,17 @@ impl PageCache {
                 w.txn
             )));
         }
-        let current = Arc::clone(self.load(inner, change.page)?.current());
-        let mut bytes = match inner
+        let current = inner.current(&self.pool, change.page);
+        let has_private = inner
             .writer
             .as_ref()
-            .and_then(|w| w.pages.get(&change.page))
-        {
-            Some(p) if private => p.bytes.clone(),
-            _ => current.to_vec(),
+            .is_some_and(|w| w.pages.contains_key(&change.page));
+        let from = if private && has_private {
+            Key::private(change.page, txn)
+        } else {
+            current
         };
+        let mut bytes = self.get_locked(from)?.to_vec();
         apply(change.page, &mut bytes, change).map_err(|reason| {
             RecoveryError::invalid(format!(
                 "the change does not apply to page {}: {reason}",
@@ -363,20 +381,11 @@ impl PageCache {
         let a = self.wal.append(txn, prev, &body)?;
         set_lsn(&mut bytes, a.lsn);
         if private {
+            self.pool.set(Key::private(change.page, txn), bytes, None)?;
             let w = inner.writer.as_mut().expect("checked above");
-            match w.pages.entry(change.page) {
-                Entry::Occupied(mut e) => e.get_mut().bytes = bytes,
-                Entry::Vacant(e) => {
-                    e.insert(Private {
-                        bytes,
-                        rec_lsn: a.batch,
-                    });
-                }
-            }
+            w.pages.entry(change.page).or_insert(a.batch);
         } else {
-            let f = inner.pages.get_mut(&change.page).expect("loaded above");
-            f.versions.last_mut().expect("a frame has a version").1 = Arc::new(bytes);
-            f.rec_lsn.get_or_insert(a.batch);
+            self.pool.set(current, bytes, Some(a.batch))?;
         }
         Ok(a)
     }
@@ -414,10 +423,11 @@ impl PageCache {
                 inner.seq += 1;
                 let seq = inner.seq;
                 pages = w.pages.len();
-                for (id, p) in w.pages {
-                    inner.publish(seq, id, p);
+                for (id, rec_lsn) in &w.pages {
+                    self.publish(&mut inner, txn, seq, *id, *rec_lsn)?;
                 }
-                inner.collect();
+                self.pool.end_txn(txn, [])?;
+                self.collect(&mut inner);
             }
             (lsn, pages)
         };
@@ -446,23 +456,7 @@ impl PageCache {
     /// Writes every dirty page's current committed version through the page store (sealed, the WAL rule kept) and
     /// marks them clean. The writer's private copies are never written (no-steal). Returns how many were written.
     pub fn flush(&self) -> Result<usize, RecoveryError> {
-        let mut inner = lock(&self.inner);
-        let mut sealed = Vec::new();
-        for (id, f) in &inner.pages {
-            if f.rec_lsn.is_some() && !f.current().is_empty() {
-                let mut b = f.current().to_vec();
-                RowPage::trusted(&mut b[..]).seal();
-                sealed.push((*id, b));
-            }
-        }
-        let pages: Vec<&[u8]> = sealed.iter().map(|(_, b)| &b[..]).collect();
-        self.store.write(&pages)?;
-        for (id, _) in &sealed {
-            if let Some(f) = inner.pages.get_mut(id) {
-                f.rec_lsn = None;
-            }
-        }
-        Ok(sealed.len())
+        Ok(self.pool.flush()?)
     }
 
     // Recovery's entry points.
@@ -485,8 +479,8 @@ impl PageCache {
         change: &PageChange,
     ) -> Result<bool, RecoveryError> {
         let mut inner = lock(&self.inner);
-        let f = self.load(&mut inner, change.page)?;
-        let current = f.current();
+        let key = inner.current(&self.pool, change.page);
+        let current = self.get_locked(key)?;
         if current.is_empty() && !matches!(change.op, crossdb_wal::RowOp::Format) {
             return Err(RecoveryError::LogGap {
                 lsn,
@@ -496,18 +490,18 @@ impl PageCache {
                 ),
             });
         }
-        if page_lsn(current) >= lsn {
+        if page_lsn(&current) >= lsn {
             return Ok(false);
         }
         let mut bytes = current.to_vec();
+        drop(current);
         apply(change.page, &mut bytes, change).map_err(|reason| RecoveryError::Apply {
             lsn,
             page: change.page,
             reason,
         })?;
         set_lsn(&mut bytes, lsn);
-        f.versions.last_mut().expect("a frame has a version").1 = Arc::new(bytes);
-        f.rec_lsn.get_or_insert(batch);
+        self.pool.set(key, bytes, Some(batch))?;
         Ok(true)
     }
 
@@ -566,19 +560,25 @@ impl PageCache {
         inner.txns.remove(&txn);
         if inner.is_writer(txn) {
             let w = inner.writer.take().expect("checked above");
-            let created: Vec<_> = w
-                .pages
-                .into_iter()
-                .filter(|(id, _)| inner.pages[id].current().is_empty())
-                .collect();
+            let mut created = Vec::new();
+            let mut dropped = Vec::new();
+            for (id, rec_lsn) in w.pages {
+                let key = inner.current(&self.pool, id);
+                if self.get_locked(key)?.is_empty() {
+                    created.push((id, rec_lsn));
+                } else {
+                    dropped.push(id);
+                }
+            }
             if !created.is_empty() {
                 inner.seq += 1;
                 let seq = inner.seq;
-                for (id, p) in created {
-                    inner.publish(seq, id, p);
+                for (id, rec_lsn) in created {
+                    self.publish(&mut inner, txn, seq, id, rec_lsn)?;
                 }
-                inner.collect();
             }
+            self.pool.end_txn(txn, dropped)?;
+            self.collect(&mut inner);
         }
         Ok(lsn)
     }
@@ -589,15 +589,11 @@ impl CheckpointSource for PageCache {
     /// each with the lower of its recovery LSNs (DB 28a decision 15).
     fn capture(&self) -> Capture {
         let inner = lock(&self.inner);
-        let mut pages: BTreeMap<PageId, u64> = inner
-            .pages
-            .iter()
-            .filter_map(|(id, f)| f.rec_lsn.map(|r| (*id, r)))
-            .collect();
+        let mut pages: BTreeMap<PageId, u64> = self.pool.dirty_pages().into_iter().collect();
         if let Some(w) = &inner.writer {
-            for (id, p) in &w.pages {
-                let r = pages.entry(*id).or_insert(p.rec_lsn);
-                *r = (*r).min(p.rec_lsn);
+            for (id, rec_lsn) in &w.pages {
+                let r = pages.entry(*id).or_insert(*rec_lsn);
+                *r = (*r).min(*rec_lsn);
             }
         }
         Capture {

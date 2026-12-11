@@ -360,6 +360,7 @@ version = "0.1.0"
 name = "crossdb-recovery"
 version = "0.1.0"
 dependencies = [
+ "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
@@ -371,6 +372,7 @@ dependencies = [
 name = "crossdb-recovery-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
@@ -428,6 +430,7 @@ version = "0.1.0"
 name = "crossdb-txn"
 version = "0.1.0"
 dependencies = [
+ "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",

@@ -74,6 +74,12 @@ impl From<PageError> for TxnError {
     }
 }
 
+impl From<crossdb_buffer::BufferError> for TxnError {
+    fn from(e: crossdb_buffer::BufferError) -> TxnError {
+        TxnError::Recovery(e.into())
+    }
+}
+
 impl Diagnostic for TxnError {
     fn code(&self) -> Code {
         match self {

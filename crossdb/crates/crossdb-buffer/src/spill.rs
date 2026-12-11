@@ -157,13 +157,7 @@ pub fn decode_header(bytes: &[u8]) -> Result<Header, FormatError> {
     }
     let owner = u64::from_le_bytes(bytes[40..48].try_into().expect("8 bytes"));
     if (kind == Kind::Versions) != (owner == 0) {
-        return Err(fail(
-            40,
-            "owner",
-            Problem::NotAllowed {
-                value: owner,
-            },
-        ));
+        return Err(fail(40, "owner", Problem::NotAllowed { value: owner }));
     }
     if let Some(i) = bytes[48..FIRST_PAGE_AT as usize]
         .iter()
