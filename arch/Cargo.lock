@@ -66,8 +66,11 @@ dependencies = [
 name = "arch-fuzz"
 version = "0.1.0"
 dependencies = [
+ "arch-artifact",
  "arch-descriptor",
  "arch-msbuild",
+ "arch-run",
+ "crossdb-prims",
 ]
 
 [[package]]
