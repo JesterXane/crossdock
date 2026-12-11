@@ -1,0 +1,13 @@
+crossdb-ir-text 1
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "grouping" INT64 not-null
+col #5 "total" INT128 null
+%1 = Scan table(pim.stock) cols(#1, #2, #3) keys((#1, #2))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+%2 = Aggregate %1 group(#2, #1) sets((#2, #1), (#2), ()) grouping(#4) aggs(#5 := sum(#3))
+  {keys: (#1, #2, #4); card: 1..inf; nonnull: #4; prov: #1 pim.stock, #2 pim.stock}
+%3 = Distinct %2 on(#2)
+  {keys: (#2); card: 1..inf; nonnull: #4; prov: #1 pim.stock, #2 pim.stock}
+return %3

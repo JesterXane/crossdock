@@ -190,6 +190,7 @@ dependencies = [
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
  "crossdb-io",
+ "crossdb-ir",
  "crossdb-page",
  "crossdb-prims",
  "crossdb-probe",

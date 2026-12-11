@@ -19,11 +19,11 @@ col #1 "id" UUID not-null base pim.product.id
 col #2 "sku" TEXT not-null collate "und" base pim.product.sku
 col #3 "name" TEXT not-null collate "und" base pim.product.name
 %1 = Scan table(pim.product) cols(#1, #2, #3) keys((#1), (#2))
-  {keys: (#1) (#2); card: 0..inf; prov: #1 pim.product, #2 pim.product, #3 pim.product}
+  {keys: (#1) (#2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.product, #2 pim.product, #3 pim.product}
 %2 = Filter %1 pred(eq(#2, $1))
-  {keys: (); card: 0..1; prov: #1 pim.product, #2 pim.product, #3 pim.product}
+  {keys: (); card: 0..1; nonnull: #1, #2, #3; prov: #1 pim.product, #2 pim.product, #3 pim.product}
 %3 = Project %2 out(#1, #3)
-  {keys: (); card: 0..1; prov: #1 pim.product, #3 pim.product}
+  {keys: (); card: 0..1; nonnull: #1, #3; prov: #1 pim.product, #3 pim.product}
 return %3
 ```
 
@@ -80,13 +80,14 @@ Every declared column must be defined by a node, and every node must be reachabl
 The line after a node may give its properties, starting with two spaces and `{`:
 
 ```
-  {keys: <keys>; fds: <fds>; order: <ordering>; card: <min>..<max>; prov: <provenance>; rowids: <tables>; outer: <cols>}
+  {keys: <keys>; fds: <fds>; order: <ordering>; card: <min>..<max>; nonnull: <cols>; prov: <provenance>; rowids: <tables>; outer: <cols>}
 ```
 
 - `keys`: the node's minimal keys, each `(#a, #b)`, separated by spaces, sorted. `()` is the empty key: at most one row.
 - `fds`: functional dependencies not implied by a key, each `(#a, …) -> (#b, …)`, one per left side, separated by `, `.
 - `order`: the output order the node guarantees, `#a asc nulls-last, …`.
 - `card`: the proven row-count bounds (DB 37 decision 8). `<max>` is a number or `inf`.
+- `nonnull`: the output columns proven never null at this node (DB 37 decision 25). A column's `col` line gives its nullability where a node defines it; above that, an outer join, a left `Apply`, a grouping set that leaves it out or `GapFill` can make it null, and a filter can prove it not null.
 - `prov`: row-id provenance per output column (DB 37 decision 16): `#a <table>|<table>, …`, the tables separated by `|`. A column that comes from no base table is left out.
 - `rowids`: the base tables whose row-id column is still an output, separated by `|`.
 - `outer`: the columns the node's subtree uses that no node in it produces. They are correlated references that an enclosing `Apply` provides.

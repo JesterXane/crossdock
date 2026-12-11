@@ -615,6 +615,28 @@ fn check_crossql_corpus(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
+/// crossdb-ir-text/1 (DB 37): every `.cxir` file reads, derives the properties its property lines state, and
+/// writes back to the same bytes.
+fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".cxir"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail(dir, "", 0, "directory", "no .cxir files"));
+    }
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| fail(dir, name, 0, "utf-8", e.to_string()))?;
+        crossdb_ir::text::read_canonical(text)
+            .map_err(|e| fail(dir, name, 0, "ir-text", e.to_string()))?;
+    }
+    Ok(names.len())
+}
+
 fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_sys::{DirectFile, OpenOptions};
     let expect: [(&str, usize, u64); 3] = [
@@ -1132,6 +1154,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "crossql-corpus",
         version: 1,
         check: check_crossql_corpus,
+    },
+    Golden {
+        id: "crossdb-ir-text",
+        version: 1,
+        check: check_ir_text,
     },
     Golden {
         id: "row-record",

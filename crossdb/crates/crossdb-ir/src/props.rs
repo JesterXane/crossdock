@@ -16,21 +16,33 @@ impl Card {
     /// `0..inf`.
     pub const ANY: Card = Card { min: 0, max: None };
     /// `0..0`.
-    pub const NONE: Card = Card { min: 0, max: Some(0) };
+    pub const NONE: Card = Card {
+        min: 0,
+        max: Some(0),
+    };
 
     /// Exactly `n` rows.
     pub fn exactly(n: u64) -> Card {
-        Card { min: n, max: Some(n) }
+        Card {
+            min: n,
+            max: Some(n),
+        }
     }
 
     /// The bounds with the minimum dropped to 0 (a filter may remove every row).
     pub fn at_most(self) -> Card {
-        Card { min: 0, max: self.max }
+        Card {
+            min: 0,
+            max: self.max,
+        }
     }
 
     /// The bounds of a product of two inputs.
     pub fn times(self, o: Card) -> Card {
-        Card { min: self.min.saturating_mul(o.min), max: mul_max(self.max, o.max) }
+        Card {
+            min: self.min.saturating_mul(o.min),
+            max: mul_max(self.max, o.max),
+        }
     }
 
     /// The bounds of the sum of two inputs.
@@ -46,7 +58,10 @@ impl Card {
 
     /// The bounds with the maximum lowered to `n`.
     pub fn cap(self, n: u64) -> Card {
-        Card { min: self.min.min(n), max: Some(self.max.map_or(n, |m| m.min(n))) }
+        Card {
+            min: self.min.min(n),
+            max: Some(self.max.map_or(n, |m| m.min(n))),
+        }
     }
 }
 
@@ -84,6 +99,9 @@ pub struct Props {
     /// Columns the node's subtree uses but no node in it produces: correlated references, which an enclosing
     /// `Apply` provides.
     pub outer: ColSet,
+    /// Output columns proven never null at this node (decision 25). A column's declared nullability holds
+    /// where it is defined; outer joins, grouping sets and gap filling can null it above that.
+    pub nonnull: ColSet,
 }
 
 impl Props {
@@ -138,11 +156,18 @@ pub fn normalize(outputs: &ColSet, keys: Vec<ColSet>, all_fds: &[Fd]) -> (Vec<Co
     }
     ks.sort();
     ks.dedup();
-    let minimal: Vec<ColSet> =
-        ks.iter().filter(|k| !ks.iter().any(|o| o != *k && o.is_subset(k))).cloned().collect();
+    let minimal: Vec<ColSet> = ks
+        .iter()
+        .filter(|k| !ks.iter().any(|o| o != *k && o.is_subset(k)))
+        .cloned()
+        .collect();
 
     // Dependencies: every left side within the outputs, with its closure.
-    let mut lhss: Vec<ColSet> = all_fds.iter().map(|f| f.lhs.clone()).filter(|l| l.is_subset(outputs)).collect();
+    let mut lhss: Vec<ColSet> = all_fds
+        .iter()
+        .map(|f| f.lhs.clone())
+        .filter(|l| l.is_subset(outputs))
+        .collect();
     lhss.sort();
     lhss.dedup();
     let mut fds = Vec::new();

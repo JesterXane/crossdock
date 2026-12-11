@@ -219,23 +219,83 @@ pub enum PathSelect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     // Relational.
-    Scan { table: QName, cols: Vec<ColId>, rowid: Option<ColId>, keys: Vec<ColSet>, fds: Vec<(ColSet, ColSet)> },
-    Values { cols: Vec<ColId>, rows: Vec<Vec<ExprId>> },
-    Filter { pred: ExprId },
-    Project { out: Vec<OutItem> },
-    Join { kind: JoinKind, on: Option<ExprId> },
-    Apply { kind: ApplyKind, params: Vec<ColId>, out: Option<ColId> },
-    Aggregate { group: Vec<ColId>, sets: Option<Vec<Vec<ColId>>>, grouping: Option<ColId>, aggs: Vec<AggCall> },
-    Window { funcs: Vec<WinCall> },
-    Sort { keys: Vec<SortKey> },
-    Limit { count: Option<ExprId>, offset: Option<ExprId>, ties: bool },
-    Distinct { on: Option<Vec<ColId>> },
-    SetOp { kind: SetKind, all: bool, map: Vec<SetMap> },
-    RecursiveUnion { all: bool, work: Vec<ColId>, map: Vec<SetMap>, search: Option<String>, cycle: Option<String> },
-    WorkTable { cols: Vec<ColId> },
-    Sample { method: SampleMethod, percent: ExprId, seed: Option<ExprId> },
-    Pivot { group: Vec<ColId>, pivot: ColId, cells: Vec<PivotCell> },
-    Unpivot { cols: Vec<ColId>, value: ColId, name: ColId, include_nulls: bool },
+    Scan {
+        table: QName,
+        cols: Vec<ColId>,
+        rowid: Option<ColId>,
+        keys: Vec<ColSet>,
+        fds: Vec<(ColSet, ColSet)>,
+    },
+    Values {
+        cols: Vec<ColId>,
+        rows: Vec<Vec<ExprId>>,
+    },
+    Filter {
+        pred: ExprId,
+    },
+    Project {
+        out: Vec<OutItem>,
+    },
+    Join {
+        kind: JoinKind,
+        on: Option<ExprId>,
+    },
+    Apply {
+        kind: ApplyKind,
+        params: Vec<ColId>,
+        out: Option<ColId>,
+    },
+    Aggregate {
+        group: Vec<ColId>,
+        sets: Option<Vec<Vec<ColId>>>,
+        grouping: Option<ColId>,
+        aggs: Vec<AggCall>,
+    },
+    Window {
+        funcs: Vec<WinCall>,
+    },
+    Sort {
+        keys: Vec<SortKey>,
+    },
+    Limit {
+        count: Option<ExprId>,
+        offset: Option<ExprId>,
+        ties: bool,
+    },
+    Distinct {
+        on: Option<Vec<ColId>>,
+    },
+    SetOp {
+        kind: SetKind,
+        all: bool,
+        map: Vec<SetMap>,
+    },
+    RecursiveUnion {
+        all: bool,
+        work: Vec<ColId>,
+        map: Vec<SetMap>,
+        search: Option<String>,
+        cycle: Option<String>,
+    },
+    WorkTable {
+        cols: Vec<ColId>,
+    },
+    Sample {
+        method: SampleMethod,
+        percent: ExprId,
+        seed: Option<ExprId>,
+    },
+    Pivot {
+        group: Vec<ColId>,
+        pivot: ColId,
+        cells: Vec<PivotCell>,
+    },
+    Unpivot {
+        cols: Vec<ColId>,
+        value: ColId,
+        name: ColId,
+        include_nulls: bool,
+    },
     MatchRecognize {
         partition: Vec<ColId>,
         order: Vec<SortKey>,
@@ -245,11 +305,30 @@ pub enum Op {
         pattern: String,
         define: Vec<(String, String)>,
     },
-    Assert { cond: ExprId, payload: Vec<ExprId> },
-    Choose { when: Vec<ExprId>, map: Vec<SetMap> },
+    Assert {
+        cond: ExprId,
+        payload: Vec<ExprId>,
+    },
+    Choose {
+        when: Vec<ExprId>,
+        map: Vec<SetMap>,
+    },
     // Graph.
-    Match { graph: QName, pattern: String, vars: Vec<(ColId, VarKind)>, mode: Option<PathMode>, optional: bool },
-    Expand { graph: QName, from: ColId, label: String, dir: Direction, to: ColId, via: Option<ColId> },
+    Match {
+        graph: QName,
+        pattern: String,
+        vars: Vec<(ColId, VarKind)>,
+        mode: Option<PathMode>,
+        optional: bool,
+    },
+    Expand {
+        graph: QName,
+        from: ColId,
+        label: String,
+        dir: Direction,
+        to: ColId,
+        via: Option<ColId>,
+    },
     PathSearch {
         graph: QName,
         from: ColId,
@@ -262,23 +341,93 @@ pub enum Op {
         to: ColId,
         path: ColId,
     },
-    WcojJoin { vars: Vec<ColId>, order: Vec<ColId> },
+    WcojJoin {
+        vars: Vec<ColId>,
+        order: Vec<ColId>,
+    },
     // Documents, hierarchies, search, time series.
-    DocNavigate { src: ColId, path: String, strict: bool, ty: Option<Type>, out: ColId },
-    Unnest { src: ExprId, elem: ColId, ordinality: Option<ColId>, outer: bool },
-    TreeDescendants { src: ColId, out: ColId, depth: Option<ColId>, max: Option<ExprId>, inclusive: bool },
-    TreeAncestors { src: ColId, out: ColId, depth: Option<ColId>, max: Option<ExprId>, inclusive: bool },
-    TopKByScore { score: ExprId, k: ExprId, out: ColId },
-    AsOf { at: ExprId },
-    TimeBucket { src: ColId, width: ExprId, origin: Option<ExprId>, out: ColId },
-    GapFill { bucket: ColId, from: ExprId, to: ExprId, width: ExprId, partition: Vec<ColId>, fill: Vec<(ColId, FillMode)> },
+    DocNavigate {
+        src: ColId,
+        path: String,
+        strict: bool,
+        ty: Option<Type>,
+        out: ColId,
+    },
+    Unnest {
+        src: ExprId,
+        elem: ColId,
+        ordinality: Option<ColId>,
+        outer: bool,
+    },
+    TreeDescendants {
+        src: ColId,
+        out: ColId,
+        depth: Option<ColId>,
+        max: Option<ExprId>,
+        inclusive: bool,
+    },
+    TreeAncestors {
+        src: ColId,
+        out: ColId,
+        depth: Option<ColId>,
+        max: Option<ExprId>,
+        inclusive: bool,
+    },
+    TopKByScore {
+        score: ExprId,
+        k: ExprId,
+        out: ColId,
+    },
+    AsOf {
+        at: ExprId,
+    },
+    TimeBucket {
+        src: ColId,
+        width: ExprId,
+        origin: Option<ExprId>,
+        out: ColId,
+    },
+    GapFill {
+        bucket: ColId,
+        from: ExprId,
+        to: ExprId,
+        width: ExprId,
+        partition: Vec<ColId>,
+        fill: Vec<(ColId, FillMode)>,
+    },
     // Data change.
-    Insert { table: QName, map: Vec<(ColId, String)>, returning: Vec<OutItem> },
-    Update { table: QName, rowid: ColId, set: Vec<(String, ExprId)>, returning: Vec<OutItem> },
-    Delete { table: QName, rowid: ColId, returning: Vec<OutItem> },
-    Merge { table: QName, rowid: ColId, on: ExprId, when: Vec<MergeWhen>, returning: Vec<OutItem> },
-    Truncate { tables: Vec<QName> },
-    Export { path: ExprId, format: String, compression: Option<String>, overwrite: bool },
+    Insert {
+        table: QName,
+        map: Vec<(ColId, String)>,
+        returning: Vec<OutItem>,
+    },
+    Update {
+        table: QName,
+        rowid: ColId,
+        set: Vec<(String, ExprId)>,
+        returning: Vec<OutItem>,
+    },
+    Delete {
+        table: QName,
+        rowid: ColId,
+        returning: Vec<OutItem>,
+    },
+    Merge {
+        table: QName,
+        rowid: ColId,
+        on: ExprId,
+        when: Vec<MergeWhen>,
+        returning: Vec<OutItem>,
+    },
+    Truncate {
+        tables: Vec<QName>,
+    },
+    Export {
+        path: ExprId,
+        format: String,
+        compression: Option<String>,
+        overwrite: bool,
+    },
     // Schema, transactions, sessions.
     CreateTable {
         table: QName,
@@ -289,16 +438,59 @@ pub enum Op {
         columns: Vec<String>,
         constraints: Vec<String>,
     },
-    AlterTable { table: QName, actions: Vec<String> },
-    DropTable { name: QName, if_exists: bool, cascade: bool },
-    DropIndex { name: QName, if_exists: bool, cascade: bool },
-    DropPropertyGraph { name: QName, if_exists: bool, cascade: bool },
-    DropSchema { name: QName, if_exists: bool, cascade: bool },
-    CreateIndex { name: QName, table: QName, keys: Vec<String>, unique: bool, include: Vec<String>, filter: Option<String> },
-    CreatePropertyGraph { name: QName, nodes: Vec<String>, edges: Vec<String> },
-    CreateSchema { name: QName, if_not_exists: bool },
-    Transaction { action: TxnAction, name: Option<String>, isolation: Option<String>, access: Option<Access>, chain: bool },
-    Session { action: SessionAction, item: Option<String>, value: Option<ExprId> },
+    AlterTable {
+        table: QName,
+        actions: Vec<String>,
+    },
+    DropTable {
+        name: QName,
+        if_exists: bool,
+        cascade: bool,
+    },
+    DropIndex {
+        name: QName,
+        if_exists: bool,
+        cascade: bool,
+    },
+    DropPropertyGraph {
+        name: QName,
+        if_exists: bool,
+        cascade: bool,
+    },
+    DropSchema {
+        name: QName,
+        if_exists: bool,
+        cascade: bool,
+    },
+    CreateIndex {
+        name: QName,
+        table: QName,
+        keys: Vec<String>,
+        unique: bool,
+        include: Vec<String>,
+        filter: Option<String>,
+    },
+    CreatePropertyGraph {
+        name: QName,
+        nodes: Vec<String>,
+        edges: Vec<String>,
+    },
+    CreateSchema {
+        name: QName,
+        if_not_exists: bool,
+    },
+    Transaction {
+        action: TxnAction,
+        name: Option<String>,
+        isolation: Option<String>,
+        access: Option<Access>,
+        chain: bool,
+    },
+    Session {
+        action: SessionAction,
+        item: Option<String>,
+        value: Option<ExprId>,
+    },
 }
 
 /// How many inputs an operator takes: `(min, max)`, `max` of `None` meaning any number.
@@ -430,7 +622,9 @@ impl Op {
             | Op::CreateSchema { .. }
             | Op::Transaction { .. }
             | Op::Session { .. } => (0, Some(0)),
-            Op::Join { .. } | Op::Apply { .. } | Op::RecursiveUnion { .. } | Op::Merge { .. } => (2, Some(2)),
+            Op::Join { .. } | Op::Apply { .. } | Op::RecursiveUnion { .. } | Op::Merge { .. } => {
+                (2, Some(2))
+            }
             Op::SetOp { .. } | Op::Choose { .. } | Op::WcojJoin { .. } => (2, None),
             Op::Match { .. } | Op::CreateTable { .. } => (0, Some(1)),
             _ => (1, Some(1)),
@@ -465,8 +659,12 @@ impl Op {
                 v.extend(via.iter().copied());
             }
             Op::PathSearch { to, path, .. } => v.extend([*to, *path]),
-            Op::DocNavigate { out, .. } | Op::TopKByScore { out, .. } | Op::TimeBucket { out, .. } => v.push(*out),
-            Op::Unnest { elem, ordinality, .. } => {
+            Op::DocNavigate { out, .. }
+            | Op::TopKByScore { out, .. }
+            | Op::TimeBucket { out, .. } => v.push(*out),
+            Op::Unnest {
+                elem, ordinality, ..
+            } => {
                 v.push(*elem);
                 v.extend(ordinality.iter().copied());
             }
@@ -477,7 +675,9 @@ impl Op {
             Op::Insert { returning, .. }
             | Op::Update { returning, .. }
             | Op::Delete { returning, .. }
-            | Op::Merge { returning, .. } => v.extend(returning.iter().filter(|o| o.expr.is_some()).map(|o| o.col)),
+            | Op::Merge { returning, .. } => {
+                v.extend(returning.iter().filter(|o| o.expr.is_some()).map(|o| o.col))
+            }
             _ => {}
         }
         v
@@ -490,7 +690,9 @@ impl Op {
         match self {
             Op::Project { out } => v.extend(out.iter().filter(|o| o.expr.is_none()).map(|o| o.col)),
             Op::Apply { params, .. } => v.extend(params.iter().copied()),
-            Op::Aggregate { group, sets, aggs, .. } => {
+            Op::Aggregate {
+                group, sets, aggs, ..
+            } => {
                 v.extend(group.iter().copied());
                 for s in sets.iter().flatten() {
                     v.extend(s.iter().copied());
@@ -518,7 +720,11 @@ impl Op {
                     v.extend(m.sources.iter().copied());
                 }
             }
-            Op::Pivot { group, pivot, cells } => {
+            Op::Pivot {
+                group,
+                pivot,
+                cells,
+            } => {
                 v.extend(group.iter().copied());
                 v.push(*pivot);
                 for c in cells {
@@ -526,7 +732,9 @@ impl Op {
                 }
             }
             Op::Unpivot { cols, .. } => v.extend(cols.iter().copied()),
-            Op::MatchRecognize { partition, order, .. } => {
+            Op::MatchRecognize {
+                partition, order, ..
+            } => {
                 v.extend(partition.iter().copied());
                 keys(&mut v, order);
             }
@@ -539,7 +747,12 @@ impl Op {
             | Op::TreeDescendants { src, .. }
             | Op::TreeAncestors { src, .. }
             | Op::TimeBucket { src, .. } => v.push(*src),
-            Op::GapFill { bucket, partition, fill, .. } => {
+            Op::GapFill {
+                bucket,
+                partition,
+                fill,
+                ..
+            } => {
                 v.push(*bucket);
                 v.extend(partition.iter().copied());
                 v.extend(fill.iter().map(|f| f.0));
@@ -548,7 +761,15 @@ impl Op {
                 v.extend(map.iter().map(|m| m.0));
                 v.extend(returning.iter().filter(|o| o.expr.is_none()).map(|o| o.col));
             }
-            Op::Update { rowid, returning, .. } | Op::Delete { rowid, returning, .. } | Op::Merge { rowid, returning, .. } => {
+            Op::Update {
+                rowid, returning, ..
+            }
+            | Op::Delete {
+                rowid, returning, ..
+            }
+            | Op::Merge {
+                rowid, returning, ..
+            } => {
                 v.push(*rowid);
                 v.extend(returning.iter().filter(|o| o.expr.is_none()).map(|o| o.col));
             }
@@ -604,25 +825,36 @@ impl Op {
             }
             Op::Choose { when, .. } => v.extend(when.iter().copied()),
             Op::Unnest { src, .. } => v.push(*src),
-            Op::TreeDescendants { max, .. } | Op::TreeAncestors { max, .. } => v.extend(max.iter().copied()),
+            Op::TreeDescendants { max, .. } | Op::TreeAncestors { max, .. } => {
+                v.extend(max.iter().copied())
+            }
             Op::TopKByScore { score, k, .. } => v.extend([*score, *k]),
             Op::AsOf { at } => v.push(*at),
             Op::TimeBucket { width, origin, .. } => {
                 v.push(*width);
                 v.extend(origin.iter().copied());
             }
-            Op::GapFill { from, to, width, .. } => v.extend([*from, *to, *width]),
+            Op::GapFill {
+                from, to, width, ..
+            } => v.extend([*from, *to, *width]),
             Op::Insert { returning, .. } | Op::Delete { returning, .. } => ret(&mut v, returning),
             Op::Update { set, returning, .. } => {
                 v.extend(set.iter().map(|s| s.1));
                 ret(&mut v, returning);
             }
-            Op::Merge { on, when, returning, .. } => {
+            Op::Merge {
+                on,
+                when,
+                returning,
+                ..
+            } => {
                 v.push(*on);
                 for w in when {
                     v.extend(w.cond.iter().copied());
                     match &w.action {
-                        MergeAction::Update(s) | MergeAction::Insert(s) => v.extend(s.iter().map(|x| x.1)),
+                        MergeAction::Update(s) | MergeAction::Insert(s) => {
+                            v.extend(s.iter().map(|x| x.1))
+                        }
                         MergeAction::Delete => {}
                     }
                 }

@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = Session action(set) item('DIALECT') value(lit(TEXT, 'TSQL'))
+  {card: 0..0}
+return %1

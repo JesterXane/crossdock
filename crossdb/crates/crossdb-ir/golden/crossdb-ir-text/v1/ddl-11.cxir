@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = CreateTable table(t) temporary on-commit(preserve) columns('k INT64 NOT NULL') constraints('PRIMARY KEY (k)')
+  {card: 0..0}
+return %1

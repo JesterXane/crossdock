@@ -1,0 +1,18 @@
+crossdb-ir-text 1
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "leeds" INT128 null
+col #5 "york" INT128 null
+col #6 "qty" INT128 null
+col #7 "site" TEXT not-null collate "und"
+col #8 "drops" INT64 not-null
+%1 = Scan table(pim.stock) cols(#1, #2, #3) keys((#1, #2))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+%2 = Pivot %1 group(#1) for(#2) cells((lit(TEXT, 'leeds'), #4 := sum(#3)), (lit(TEXT, 'york'), #5 := sum(#3)))
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.stock}
+%3 = Unpivot %2 cols(#4, #5) value(#6) name(#7) include-nulls
+  {card: 0..inf; nonnull: #1, #7; prov: #1 pim.stock}
+%4 = MatchRecognize %3 partition(#1) order(#7 asc nulls-last) measures(#8 := 'COUNT(d.*)') rows(one) skip('PAST LAST ROW') pattern('a d+') define(d := 'd.qty < PREV(d.qty)')
+  {card: 0..inf; nonnull: #1, #8; prov: #1 pim.stock}
+return %4

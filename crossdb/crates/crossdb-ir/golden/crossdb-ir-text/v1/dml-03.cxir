@@ -1,0 +1,12 @@
+crossdb-ir-text 1
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "rowid" INT64 not-null base pim.stock.rowid
+%1 = Scan table(pim.stock) cols(#1, #2, #3) rowid(#4) keys((#1, #2))
+  {keys: (#1, #2) (#4); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock, #4 pim.stock; rowids: pim.stock}
+%2 = Filter %1 pred(eq(#3, lit(INT64, 0)))
+  {keys: (#1, #2) (#4); fds: () -> (#3); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock, #4 pim.stock; rowids: pim.stock}
+%3 = Delete %2 table(pim.stock) rowid(#4) returning(#1, #2)
+  {card: 0..inf; nonnull: #1, #2; prov: #1 pim.stock, #2 pim.stock}
+return %3

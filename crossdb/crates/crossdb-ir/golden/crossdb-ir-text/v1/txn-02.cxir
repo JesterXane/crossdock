@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = Transaction action(rollback) name(before_import)
+  {card: 0..0}
+return %1

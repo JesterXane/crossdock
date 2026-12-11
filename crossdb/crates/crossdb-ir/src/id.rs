@@ -101,12 +101,24 @@ impl ColSet {
 
     /// The columns of `self` that are not in `other`.
     pub fn minus(&self, other: &ColSet) -> ColSet {
-        ColSet(self.0.iter().copied().filter(|c| !other.contains(*c)).collect())
+        ColSet(
+            self.0
+                .iter()
+                .copied()
+                .filter(|c| !other.contains(*c))
+                .collect(),
+        )
     }
 
     /// The columns of `self` that are also in `other`.
     pub fn intersect(&self, other: &ColSet) -> ColSet {
-        ColSet(self.0.iter().copied().filter(|c| other.contains(*c)).collect())
+        ColSet(
+            self.0
+                .iter()
+                .copied()
+                .filter(|c| other.contains(*c))
+                .collect(),
+        )
     }
 
     /// The columns, ascending.

@@ -5,8 +5,8 @@ use crate::expr::Expr;
 use crate::id::{ColId, ColSet, ExprId, NodeId};
 use crate::ir::Ir;
 use crate::op::{
-    AggCall, MergeAction, Op, OutItem, PathSelect, QName, SetMap, SortKey, WinCall, write_dquoted, write_ident,
-    write_squoted,
+    AggCall, MergeAction, Op, OutItem, PathSelect, QName, SetMap, SortKey, WinCall, write_dquoted,
+    write_ident, write_squoted,
 };
 use crate::props::Props;
 use crossdb_types::value::element_text;
@@ -21,7 +21,10 @@ impl Numbering {
     /// The canonical numbering: nodes in post-order from the returned nodes, each input before its consumer,
     /// shared nodes at their first visit; columns in the order their defining nodes print them.
     pub fn canonical(ir: &Ir) -> (Numbering, Vec<NodeId>) {
-        let mut n = Numbering { node: vec![0; ir.node_count()], col: vec![0; ir.col_count()] };
+        let mut n = Numbering {
+            node: vec![0; ir.node_count()],
+            col: vec![0; ir.col_count()],
+        };
         let mut order = Vec::new();
         for root in ir.returns().unwrap_or(&[]) {
             // Iterative post-order, so deep plans can't exhaust the stack.
@@ -67,16 +70,28 @@ pub(crate) struct Printer<'a> {
 
 pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
     let (num, order) = Numbering::canonical(ir);
-    let p = Printer { ir, num: &num, names: opts.names };
+    let p = Printer {
+        ir,
+        num: &num,
+        names: opts.names,
+    };
     let mut out = String::new();
     out.push_str(HEADER);
     out.push('\n');
     let mut params: Vec<_> = ir.params().collect();
-    params.sort_by(|a, b| param_order(&a.1.marker).cmp(&param_order(&b.1.marker)));
+    params.sort_by_key(|a| param_order(&a.1.marker));
     for (_, prm) in params {
-        out.push_str(&format!("param ${} {} {}\n", prm.marker, prm.ty, nullability(prm.nullable)));
+        out.push_str(&format!(
+            "param ${} {} {}\n",
+            prm.marker,
+            prm.ty,
+            nullability(prm.nullable)
+        ));
     }
-    let mut cols: Vec<ColId> = (0..ir.col_count() as u32).map(ColId).filter(|c| num.c(*c) != 0).collect();
+    let mut cols: Vec<ColId> = (0..ir.col_count() as u32)
+        .map(ColId)
+        .filter(|c| num.c(*c) != 0)
+        .collect();
     cols.sort_by_key(|c| num.c(*c));
     for c in cols {
         out.push_str(&p.col_line(c));
@@ -90,7 +105,12 @@ pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
             out.push('\n');
         }
     }
-    let rets: Vec<String> = ir.returns().unwrap_or(&[]).iter().map(|r| p.node_ref(*r)).collect();
+    let rets: Vec<String> = ir
+        .returns()
+        .unwrap_or(&[])
+        .iter()
+        .map(|r| p.node_ref(*r))
+        .collect();
     out.push_str(&format!("return {}\n", rets.join(", ")));
     out
 }
@@ -133,14 +153,23 @@ impl Printer<'_> {
     }
 
     fn cols(&self, cs: &[ColId]) -> String {
-        cs.iter().map(|c| self.col(*c)).collect::<Vec<_>>().join(", ")
+        cs.iter()
+            .map(|c| self.col(*c))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// A set, sorted by printed number.
     fn set(&self, s: &ColSet) -> String {
         let mut v: Vec<u32> = s.iter().map(|c| self.num.c(c)).collect();
         v.sort_unstable();
-        format!("({})", v.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))
+        format!(
+            "({})",
+            v.iter()
+                .map(|n| format!("#{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
 
     fn sorted_sets(&self, sets: &[ColSet]) -> Vec<String> {
@@ -163,7 +192,11 @@ impl Printer<'_> {
                     "{} {} {}",
                     self.col(k.col),
                     if k.desc { "desc" } else { "asc" },
-                    if k.nulls_first { "nulls-first" } else { "nulls-last" }
+                    if k.nulls_first {
+                        "nulls-first"
+                    } else {
+                        "nulls-last"
+                    }
                 )
             })
             .collect::<Vec<_>>()
@@ -183,7 +216,9 @@ impl Printer<'_> {
                 s.push('$');
                 s.push_str(&self.ir.param(*p).marker);
             }
-            Expr::Lit { ty, value: Some(v) } => s.push_str(&format!("lit({ty}, {})", element_text(Some(v)))),
+            Expr::Lit { ty, value: Some(v) } => {
+                s.push_str(&format!("lit({ty}, {})", element_text(Some(v))))
+            }
             Expr::Lit { ty, value: None } => s.push_str(&format!("null({ty})")),
             Expr::Call { func, ty, args } => {
                 s.push_str(&func.name());
@@ -204,7 +239,12 @@ impl Printer<'_> {
                 write_dquoted(s, collation);
                 s.push(')');
             }
-            Expr::Navigate { arg, path, strict, ty } => {
+            Expr::Navigate {
+                arg,
+                path,
+                strict,
+                ty,
+            } => {
                 s.push_str("navigate(");
                 self.expr_into(s, *arg);
                 s.push_str(", ");
@@ -237,7 +277,10 @@ impl Printer<'_> {
     }
 
     fn exprs(&self, es: &[ExprId]) -> String {
-        es.iter().map(|e| self.expr(*e)).collect::<Vec<_>>().join(", ")
+        es.iter()
+            .map(|e| self.expr(*e))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn out_items(&self, out: &[OutItem]) -> String {
@@ -270,7 +313,11 @@ impl Printer<'_> {
         let mut s = format!("{} := ", self.col(w.col));
         write_ident(&mut s, &w.func);
         self.args_into(&mut s, &w.args);
-        s.push_str(&format!(" over(partition({}) order({})", self.cols(&w.partition), self.sort_keys(&w.order)));
+        s.push_str(&format!(
+            " over(partition({}) order({})",
+            self.cols(&w.partition),
+            self.sort_keys(&w.order)
+        ));
         if let Some(f) = &w.frame {
             s.push_str(" frame(");
             write_squoted(&mut s, f);
@@ -332,7 +379,13 @@ impl Printer<'_> {
             }
         };
         match &node.op {
-            Op::Scan { table, cols, rowid, keys, fds } => {
+            Op::Scan {
+                table,
+                cols,
+                rowid,
+                keys,
+                fds,
+            } => {
                 field(&mut parts, "table", table.to_string());
                 field(&mut parts, "cols", self.cols(cols));
                 if let Some(r) = rowid {
@@ -342,14 +395,19 @@ impl Printer<'_> {
                     field(&mut parts, "keys", self.sorted_sets(keys).join(", "));
                 }
                 if !fds.is_empty() {
-                    let v: Vec<String> =
-                        fds.iter().map(|(l, r)| format!("{} -> {}", self.set(l), self.set(r))).collect();
+                    let v: Vec<String> = fds
+                        .iter()
+                        .map(|(l, r)| format!("{} -> {}", self.set(l), self.set(r)))
+                        .collect();
                     field(&mut parts, "fds", v.join(", "));
                 }
             }
             Op::Values { cols, rows } => {
                 field(&mut parts, "cols", self.cols(cols));
-                let v: Vec<String> = rows.iter().map(|r| format!("({})", self.exprs(r))).collect();
+                let v: Vec<String> = rows
+                    .iter()
+                    .map(|r| format!("({})", self.exprs(r)))
+                    .collect();
                 field(&mut parts, "rows", v.join(", "));
             }
             Op::Filter { pred } => field(&mut parts, "pred", self.expr(*pred)),
@@ -367,20 +425,45 @@ impl Printer<'_> {
                     field(&mut parts, "out", self.col(*o));
                 }
             }
-            Op::Aggregate { group, sets, grouping, aggs } => {
+            Op::Aggregate {
+                group,
+                sets,
+                grouping,
+                aggs,
+            } => {
                 field(&mut parts, "group", self.cols(group));
                 if let Some(sets) = sets {
-                    let v: Vec<String> = sets.iter().map(|s| format!("({})", self.cols(s))).collect();
+                    let v: Vec<String> =
+                        sets.iter().map(|s| format!("({})", self.cols(s))).collect();
                     field(&mut parts, "sets", v.join(", "));
                 }
                 if let Some(g) = grouping {
                     field(&mut parts, "grouping", self.col(*g));
                 }
-                field(&mut parts, "aggs", aggs.iter().map(|a| self.agg(a)).collect::<Vec<_>>().join(", "));
+                field(
+                    &mut parts,
+                    "aggs",
+                    aggs.iter()
+                        .map(|a| self.agg(a))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
             }
-            Op::Window { funcs } => field(&mut parts, "funcs", funcs.iter().map(|w| self.win(w)).collect::<Vec<_>>().join(", ")),
+            Op::Window { funcs } => field(
+                &mut parts,
+                "funcs",
+                funcs
+                    .iter()
+                    .map(|w| self.win(w))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
             Op::Sort { keys } => field(&mut parts, "keys", self.sort_keys(keys)),
-            Op::Limit { count, offset, ties } => {
+            Op::Limit {
+                count,
+                offset,
+                ties,
+            } => {
                 if let Some(c) = count {
                     field(&mut parts, "count", self.expr(*c));
                 }
@@ -399,7 +482,13 @@ impl Printer<'_> {
                 parts.push(if *all { "all" } else { "distinct" }.to_owned());
                 parts.push(format!("map({})", self.map(map)));
             }
-            Op::RecursiveUnion { all, work, map, search, cycle } => {
+            Op::RecursiveUnion {
+                all,
+                work,
+                map,
+                search,
+                cycle,
+            } => {
                 parts.push(if *all { "all" } else { "distinct" }.to_owned());
                 parts.push(format!("work({})", self.cols(work)));
                 parts.push(format!("map({})", self.map(map)));
@@ -411,37 +500,68 @@ impl Printer<'_> {
                 }
             }
             Op::WorkTable { cols } => field(&mut parts, "cols", self.cols(cols)),
-            Op::Sample { method, percent, seed } => {
+            Op::Sample {
+                method,
+                percent,
+                seed,
+            } => {
                 field(&mut parts, "method", method.word().to_owned());
                 field(&mut parts, "percent", self.expr(*percent));
                 if let Some(s) = seed {
                     field(&mut parts, "seed", self.expr(*s));
                 }
             }
-            Op::Pivot { group, pivot, cells } => {
+            Op::Pivot {
+                group,
+                pivot,
+                cells,
+            } => {
                 field(&mut parts, "group", self.cols(group));
                 field(&mut parts, "for", self.col(*pivot));
-                let v: Vec<String> =
-                    cells.iter().map(|c| format!("({}, {})", self.expr(c.value), self.agg(&c.agg))).collect();
+                let v: Vec<String> = cells
+                    .iter()
+                    .map(|c| format!("({}, {})", self.expr(c.value), self.agg(&c.agg)))
+                    .collect();
                 field(&mut parts, "cells", v.join(", "));
             }
-            Op::Unpivot { cols, value, name, include_nulls } => {
+            Op::Unpivot {
+                cols,
+                value,
+                name,
+                include_nulls,
+            } => {
                 field(&mut parts, "cols", self.cols(cols));
                 field(&mut parts, "value", self.col(*value));
                 field(&mut parts, "name", self.col(*name));
                 flag(&mut parts, *include_nulls, "include-nulls");
             }
-            Op::MatchRecognize { partition, order, measures, all_rows, skip, pattern, define } => {
+            Op::MatchRecognize {
+                partition,
+                order,
+                measures,
+                all_rows,
+                skip,
+                pattern,
+                define,
+            } => {
                 field(&mut parts, "partition", self.cols(partition));
                 field(&mut parts, "order", self.sort_keys(order));
-                let m: Vec<String> =
-                    measures.iter().map(|(c, t)| format!("{} := {}", self.col(*c), Self::squote(t))).collect();
+                let m: Vec<String> = measures
+                    .iter()
+                    .map(|(c, t)| format!("{} := {}", self.col(*c), Self::squote(t)))
+                    .collect();
                 field(&mut parts, "measures", m.join(", "));
-                field(&mut parts, "rows", if *all_rows { "all" } else { "one" }.to_owned());
+                field(
+                    &mut parts,
+                    "rows",
+                    if *all_rows { "all" } else { "one" }.to_owned(),
+                );
                 field(&mut parts, "skip", Self::squote(skip));
                 field(&mut parts, "pattern", Self::squote(pattern));
-                let d: Vec<String> =
-                    define.iter().map(|(n, t)| format!("{} := {}", Self::ident(n), Self::squote(t))).collect();
+                let d: Vec<String> = define
+                    .iter()
+                    .map(|(n, t)| format!("{} := {}", Self::ident(n), Self::squote(t)))
+                    .collect();
                 field(&mut parts, "define", d.join(", "));
             }
             Op::Assert { cond, payload } => {
@@ -454,29 +574,64 @@ impl Printer<'_> {
                 field(&mut parts, "when", self.exprs(when));
                 field(&mut parts, "map", self.map(map));
             }
-            Op::Match { graph, pattern, vars, mode, optional } => {
+            Op::Match {
+                graph,
+                pattern,
+                vars,
+                mode,
+                optional,
+            } => {
                 field(&mut parts, "graph", graph.to_string());
                 field(&mut parts, "pattern", Self::squote(pattern));
-                let v: Vec<String> = vars.iter().map(|(c, k)| format!("{} := {}", self.col(*c), k.word())).collect();
+                let v: Vec<String> = vars
+                    .iter()
+                    .map(|(c, k)| format!("{} := {}", self.col(*c), k.word()))
+                    .collect();
                 field(&mut parts, "vars", v.join(", "));
                 if let Some(m) = mode {
                     field(&mut parts, "mode", m.word().to_owned());
                 }
                 flag(&mut parts, *optional, "optional");
             }
-            Op::Expand { graph, from, label, dir, to, via } => {
+            Op::Expand {
+                graph,
+                from,
+                label,
+                dir,
+                to,
+                via,
+            } => {
                 field(&mut parts, "graph", graph.to_string());
                 field(&mut parts, "from", self.col(*from));
-                field(&mut parts, "edge", format!("{}, {}", Self::ident(label), dir.word()));
+                field(
+                    &mut parts,
+                    "edge",
+                    format!("{}, {}", Self::ident(label), dir.word()),
+                );
                 field(&mut parts, "to", self.col(*to));
                 if let Some(v) = via {
                     field(&mut parts, "via", self.col(*v));
                 }
             }
-            Op::PathSearch { graph, from, label, dir, min_hops, max_hops, mode, select, to, path } => {
+            Op::PathSearch {
+                graph,
+                from,
+                label,
+                dir,
+                min_hops,
+                max_hops,
+                mode,
+                select,
+                to,
+                path,
+            } => {
                 field(&mut parts, "graph", graph.to_string());
                 field(&mut parts, "from", self.col(*from));
-                field(&mut parts, "edge", format!("{}, {}", Self::ident(label), dir.word()));
+                field(
+                    &mut parts,
+                    "edge",
+                    format!("{}, {}", Self::ident(label), dir.word()),
+                );
                 let max = max_hops.map_or("inf".to_owned(), |m| m.to_string());
                 field(&mut parts, "hops", format!("{min_hops}..{max}"));
                 field(&mut parts, "mode", mode.word().to_owned());
@@ -496,7 +651,13 @@ impl Printer<'_> {
                 field(&mut parts, "vars", self.cols(vars));
                 field(&mut parts, "order", self.cols(order));
             }
-            Op::DocNavigate { src, path, strict, ty, out } => {
+            Op::DocNavigate {
+                src,
+                path,
+                strict,
+                ty,
+                out,
+            } => {
                 parts.push(format!("src({})", self.col(*src)));
                 parts.push(format!("path({})", Self::squote(path)));
                 parts.push(if *strict { "strict" } else { "lax" }.to_owned());
@@ -505,7 +666,12 @@ impl Printer<'_> {
                 }
                 parts.push(format!("out({})", self.col(*out)));
             }
-            Op::Unnest { src, elem, ordinality, outer } => {
+            Op::Unnest {
+                src,
+                elem,
+                ordinality,
+                outer,
+            } => {
                 field(&mut parts, "src", self.expr(*src));
                 field(&mut parts, "elem", self.col(*elem));
                 if let Some(o) = ordinality {
@@ -513,8 +679,20 @@ impl Printer<'_> {
                 }
                 flag(&mut parts, *outer, "outer");
             }
-            Op::TreeDescendants { src, out, depth, max, inclusive }
-            | Op::TreeAncestors { src, out, depth, max, inclusive } => {
+            Op::TreeDescendants {
+                src,
+                out,
+                depth,
+                max,
+                inclusive,
+            }
+            | Op::TreeAncestors {
+                src,
+                out,
+                depth,
+                max,
+                inclusive,
+            } => {
                 field(&mut parts, "src", self.col(*src));
                 field(&mut parts, "out", self.col(*out));
                 if let Some(d) = depth {
@@ -531,7 +709,12 @@ impl Printer<'_> {
                 field(&mut parts, "out", self.col(*out));
             }
             Op::AsOf { at } => field(&mut parts, "at", self.expr(*at)),
-            Op::TimeBucket { src, width, origin, out } => {
+            Op::TimeBucket {
+                src,
+                width,
+                origin,
+                out,
+            } => {
                 field(&mut parts, "src", self.col(*src));
                 field(&mut parts, "width", self.expr(*width));
                 if let Some(o) = origin {
@@ -539,7 +722,14 @@ impl Printer<'_> {
                 }
                 field(&mut parts, "out", self.col(*out));
             }
-            Op::GapFill { bucket, from, to, width, partition, fill } => {
+            Op::GapFill {
+                bucket,
+                from,
+                to,
+                width,
+                partition,
+                fill,
+            } => {
                 field(&mut parts, "bucket", self.col(*bucket));
                 field(&mut parts, "from", self.expr(*from));
                 field(&mut parts, "to", self.expr(*to));
@@ -547,18 +737,33 @@ impl Printer<'_> {
                 if !partition.is_empty() {
                     field(&mut parts, "partition", self.cols(partition));
                 }
-                let v: Vec<String> = fill.iter().map(|(c, m)| format!("{} {}", self.col(*c), m.word())).collect();
+                let v: Vec<String> = fill
+                    .iter()
+                    .map(|(c, m)| format!("{} {}", self.col(*c), m.word()))
+                    .collect();
                 field(&mut parts, "fill", v.join(", "));
             }
-            Op::Insert { table, map, returning } => {
+            Op::Insert {
+                table,
+                map,
+                returning,
+            } => {
                 field(&mut parts, "table", table.to_string());
-                let v: Vec<String> = map.iter().map(|(c, n)| format!("{} -> {}", self.col(*c), Self::ident(n))).collect();
+                let v: Vec<String> = map
+                    .iter()
+                    .map(|(c, n)| format!("{} -> {}", self.col(*c), Self::ident(n)))
+                    .collect();
                 field(&mut parts, "map", v.join(", "));
                 if !returning.is_empty() {
                     field(&mut parts, "returning", self.out_items(returning));
                 }
             }
-            Op::Update { table, rowid, set, returning } => {
+            Op::Update {
+                table,
+                rowid,
+                set,
+                returning,
+            } => {
                 field(&mut parts, "table", table.to_string());
                 field(&mut parts, "rowid", self.col(*rowid));
                 field(&mut parts, "set", self.named_exprs(set));
@@ -566,14 +771,24 @@ impl Printer<'_> {
                     field(&mut parts, "returning", self.out_items(returning));
                 }
             }
-            Op::Delete { table, rowid, returning } => {
+            Op::Delete {
+                table,
+                rowid,
+                returning,
+            } => {
                 field(&mut parts, "table", table.to_string());
                 field(&mut parts, "rowid", self.col(*rowid));
                 if !returning.is_empty() {
                     field(&mut parts, "returning", self.out_items(returning));
                 }
             }
-            Op::Merge { table, rowid, on, when, returning } => {
+            Op::Merge {
+                table,
+                rowid,
+                on,
+                when,
+                returning,
+            } => {
                 field(&mut parts, "table", table.to_string());
                 field(&mut parts, "rowid", self.col(*rowid));
                 field(&mut parts, "on", self.expr(*on));
@@ -586,9 +801,13 @@ impl Printer<'_> {
                         }
                         s.push_str(" then ");
                         match &w.action {
-                            MergeAction::Update(x) => s.push_str(&format!("update({})", self.named_exprs(x))),
+                            MergeAction::Update(x) => {
+                                s.push_str(&format!("update({})", self.named_exprs(x)))
+                            }
                             MergeAction::Delete => s.push_str("delete"),
-                            MergeAction::Insert(x) => s.push_str(&format!("insert({})", self.named_exprs(x))),
+                            MergeAction::Insert(x) => {
+                                s.push_str(&format!("insert({})", self.named_exprs(x)))
+                            }
                         }
                         s
                     })
@@ -599,7 +818,12 @@ impl Printer<'_> {
                 }
             }
             Op::Truncate { tables } => field(&mut parts, "tables", qnames(tables)),
-            Op::Export { path, format, compression, overwrite } => {
+            Op::Export {
+                path,
+                format,
+                compression,
+                overwrite,
+            } => {
                 field(&mut parts, "path", self.expr(*path));
                 field(&mut parts, "format", Self::ident(format));
                 if let Some(c) = compression {
@@ -607,7 +831,15 @@ impl Printer<'_> {
                 }
                 flag(&mut parts, *overwrite, "overwrite");
             }
-            Op::CreateTable { table, temporary, replace, if_not_exists, on_commit, columns, constraints } => {
+            Op::CreateTable {
+                table,
+                temporary,
+                replace,
+                if_not_exists,
+                on_commit,
+                columns,
+                constraints,
+            } => {
                 parts.push(format!("table({table})"));
                 flag(&mut parts, *temporary, "temporary");
                 flag(&mut parts, *replace, "replace");
@@ -622,15 +854,38 @@ impl Printer<'_> {
                 field(&mut parts, "table", table.to_string());
                 field(&mut parts, "actions", self.strings(actions));
             }
-            Op::DropTable { name, if_exists, cascade }
-            | Op::DropIndex { name, if_exists, cascade }
-            | Op::DropPropertyGraph { name, if_exists, cascade }
-            | Op::DropSchema { name, if_exists, cascade } => {
+            Op::DropTable {
+                name,
+                if_exists,
+                cascade,
+            }
+            | Op::DropIndex {
+                name,
+                if_exists,
+                cascade,
+            }
+            | Op::DropPropertyGraph {
+                name,
+                if_exists,
+                cascade,
+            }
+            | Op::DropSchema {
+                name,
+                if_exists,
+                cascade,
+            } => {
                 parts.push(format!("name({name})"));
                 flag(&mut parts, *if_exists, "if-exists");
                 parts.push(if *cascade { "cascade" } else { "restrict" }.to_owned());
             }
-            Op::CreateIndex { name, table, keys, unique, include, filter } => {
+            Op::CreateIndex {
+                name,
+                table,
+                keys,
+                unique,
+                include,
+                filter,
+            } => {
                 parts.push(format!("name({name})"));
                 parts.push(format!("table({table})"));
                 parts.push(format!("keys({})", self.strings(keys)));
@@ -647,11 +902,20 @@ impl Printer<'_> {
                 field(&mut parts, "nodes", self.strings(nodes));
                 field(&mut parts, "edges", self.strings(edges));
             }
-            Op::CreateSchema { name, if_not_exists } => {
+            Op::CreateSchema {
+                name,
+                if_not_exists,
+            } => {
                 parts.push(format!("name({name})"));
                 flag(&mut parts, *if_not_exists, "if-not-exists");
             }
-            Op::Transaction { action, name, isolation, access, chain } => {
+            Op::Transaction {
+                action,
+                name,
+                isolation,
+                access,
+                chain,
+            } => {
                 parts.push(format!("action({})", action.word()));
                 if let Some(n) = name {
                     parts.push(format!("name({})", Self::ident(n)));
@@ -664,7 +928,11 @@ impl Printer<'_> {
                 }
                 flag(&mut parts, *chain, "chain");
             }
-            Op::Session { action, item, value } => {
+            Op::Session {
+                action,
+                item,
+                value,
+            } => {
                 field(&mut parts, "action", action.word().to_owned());
                 if let Some(i) = item {
                     field(&mut parts, "item", Self::squote(i));
@@ -694,21 +962,43 @@ impl Printer<'_> {
                 })
                 .collect();
             v.sort();
-            fields.push(format!("fds: {}", v.into_iter().map(|x| x.1).collect::<Vec<_>>().join(", ")));
+            fields.push(format!(
+                "fds: {}",
+                v.into_iter().map(|x| x.1).collect::<Vec<_>>().join(", ")
+            ));
         }
         if !p.order.is_empty() {
             fields.push(format!("order: {}", self.sort_keys(&p.order)));
         }
         let max = p.card.max.map_or("inf".to_owned(), |m| m.to_string());
         fields.push(format!("card: {}..{max}", p.card.min));
+        if !p.nonnull.is_empty() {
+            let mut v: Vec<u32> = p.nonnull.iter().map(|c| self.num.c(c)).collect();
+            v.sort_unstable();
+            fields.push(format!(
+                "nonnull: {}",
+                v.iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         if !p.prov.is_empty() {
             let mut v: Vec<(u32, String)> = p
                 .prov
                 .iter()
-                .map(|(c, ts)| (self.num.c(*c), format!("{} {}", self.col(*c), qnames_bar(ts.iter()))))
+                .map(|(c, ts)| {
+                    (
+                        self.num.c(*c),
+                        format!("{} {}", self.col(*c), qnames_bar(ts.iter())),
+                    )
+                })
                 .collect();
             v.sort();
-            fields.push(format!("prov: {}", v.into_iter().map(|x| x.1).collect::<Vec<_>>().join(", ")));
+            fields.push(format!(
+                "prov: {}",
+                v.into_iter().map(|x| x.1).collect::<Vec<_>>().join(", ")
+            ));
         }
         if !p.rowids.is_empty() {
             fields.push(format!("rowids: {}", qnames_bar(p.rowids.iter())));
@@ -716,14 +1006,23 @@ impl Printer<'_> {
         if !p.outer.is_empty() {
             let mut v: Vec<u32> = p.outer.iter().map(|c| self.num.c(c)).collect();
             v.sort_unstable();
-            fields.push(format!("outer: {}", v.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")));
+            fields.push(format!(
+                "outer: {}",
+                v.iter()
+                    .map(|n| format!("#{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         format!("  {{{}}}", fields.join("; "))
     }
 }
 
 fn qnames(v: &[QName]) -> String {
-    v.iter().map(|q| q.to_string()).collect::<Vec<_>>().join(", ")
+    v.iter()
+        .map(|q| q.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn qnames_bar<'a>(v: impl Iterator<Item = &'a QName>) -> String {

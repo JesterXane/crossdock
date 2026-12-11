@@ -16,7 +16,12 @@ pub(crate) struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     pub fn new(s: &'a str, line: usize, col0: usize) -> Cursor<'a> {
-        Cursor { s, at: 0, line, col0 }
+        Cursor {
+            s,
+            at: 0,
+            line,
+            col0,
+        }
     }
 
     pub fn col(&self) -> usize {
@@ -28,7 +33,11 @@ impl<'a> Cursor<'a> {
     }
 
     pub fn error(&self, m: impl Into<String>) -> ReadError {
-        ReadError { line: self.line, col: self.col(), message: m.into() }
+        ReadError {
+            line: self.line,
+            col: self.col(),
+            message: m.into(),
+        }
     }
 
     pub fn rest(&self) -> &'a str {
@@ -53,11 +62,19 @@ impl<'a> Cursor<'a> {
     }
 
     pub fn expect(&mut self, t: &str) -> Result<(), ReadError> {
-        if self.eat(t) { Ok(()) } else { self.err(format!("expected `{t}`")) }
+        if self.eat(t) {
+            Ok(())
+        } else {
+            self.err(format!("expected `{t}`"))
+        }
     }
 
     pub fn end(&self) -> Result<(), ReadError> {
-        if self.at_end() { Ok(()) } else { self.err("unexpected text") }
+        if self.at_end() {
+            Ok(())
+        } else {
+            self.err("unexpected text")
+        }
     }
 
     /// A word: a letter or `_`, then letters, digits, `_`, `-` and `.`.
@@ -89,7 +106,9 @@ impl<'a> Cursor<'a> {
         if end == 0 || (end > 1 && r.starts_with('0')) {
             return self.err("expected a number");
         }
-        let n = r[..end].parse::<u64>().map_err(|_| self.error("number out of range"))?;
+        let n = r[..end]
+            .parse::<u64>()
+            .map_err(|_| self.error("number out of range"))?;
         self.at += end;
         Ok(n)
     }
@@ -114,7 +133,9 @@ impl<'a> Cursor<'a> {
         self.at += 1;
         let mut out = String::new();
         loop {
-            let Some(c) = self.peek() else { return self.err("unterminated string") };
+            let Some(c) = self.peek() else {
+                return self.err("unterminated string");
+            };
             self.at += c.len_utf8();
             if c == q {
                 if self.peek() == Some(q) {
@@ -144,7 +165,9 @@ impl<'a> Cursor<'a> {
             return Ok(s);
         }
         let r = self.rest();
-        let end = r.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).unwrap_or(r.len());
+        let end = r
+            .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(r.len());
         if end == 0 || r.starts_with(|c: char| c.is_ascii_digit()) {
             return self.err("expected an identifier");
         }
@@ -212,7 +235,12 @@ impl<'a> Cursor<'a> {
 
     /// A sub-cursor over `s[from..to]`.
     pub fn slice(&self, from: usize, to: usize) -> Cursor<'a> {
-        Cursor { s: &self.s[from..to], at: 0, line: self.line, col0: self.col0 + self.s[..from].chars().count() }
+        Cursor {
+            s: &self.s[from..to],
+            at: 0,
+            line: self.line,
+            col0: self.col0 + self.s[..from].chars().count(),
+        }
     }
 
     /// Items separated by `, ` up to the end, each read by `item`. An empty cursor is an empty list.

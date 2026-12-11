@@ -15,13 +15,22 @@ pub enum Expr {
     /// A constant: `lit(INT32, 42)`, or `null(INT64)` when the value is `None`.
     Lit { ty: Type, value: Option<Value> },
     /// A built-in operator or function. `ty` is the result type: `BOOLEAN` for predicates.
-    Call { func: Func, ty: Type, args: Vec<ExprId> },
+    Call {
+        func: Func,
+        ty: Type,
+        args: Vec<ExprId>,
+    },
     /// `cast(e, T)`.
     Cast { arg: ExprId, ty: Type },
     /// `collate(e, "name")`.
     Collate { arg: ExprId, collation: String },
     /// `navigate(e, 'path', lax|strict[, T])`: CrossQL's `NAVIGATE`. Without a type the result is `DOCUMENT`.
-    Navigate { arg: ExprId, path: String, strict: bool, ty: Option<Type> },
+    Navigate {
+        arg: ExprId,
+        path: String,
+        strict: bool,
+        ty: Option<Type>,
+    },
     /// `has(e, 'path')`: CrossQL's `HAS`.
     Has { arg: ExprId, path: String },
 }
@@ -65,6 +74,40 @@ pub enum Func {
 }
 
 impl Func {
+    /// Every function except `Named`, in declaration order.
+    pub const BUILT_IN: [Func; 30] = [
+        Func::And,
+        Func::Or,
+        Func::Not,
+        Func::Eq,
+        Func::Ne,
+        Func::Lt,
+        Func::Le,
+        Func::Gt,
+        Func::Ge,
+        Func::IsNull,
+        Func::IsNotNull,
+        Func::IsDistinct,
+        Func::IsNotDistinct,
+        Func::Like,
+        Func::Similar,
+        Func::InList,
+        Func::Between,
+        Func::IsDescendant,
+        Func::IsAncestor,
+        Func::Add,
+        Func::Sub,
+        Func::Mul,
+        Func::Div,
+        Func::Mod,
+        Func::Neg,
+        Func::Concat,
+        Func::Case,
+        Func::Coalesce,
+        Func::NullIf,
+        Func::Level,
+    ];
+
     /// The printed name.
     pub fn name(&self) -> String {
         let s = match self {
@@ -140,7 +183,9 @@ impl Func {
                 let rest = name.strip_prefix("fn.")?;
                 if rest.is_empty()
                     || !rest.starts_with(|c: char| c.is_ascii_lowercase())
-                    || !rest.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                    || !rest
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
                 {
                     return None;
                 }

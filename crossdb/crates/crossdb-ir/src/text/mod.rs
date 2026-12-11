@@ -24,7 +24,10 @@ pub struct WriteOptions {
 
 impl Default for WriteOptions {
     fn default() -> WriteOptions {
-        WriteOptions { names: true, props: true }
+        WriteOptions {
+            names: true,
+            props: true,
+        }
     }
 }
 

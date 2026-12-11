@@ -1,0 +1,28 @@
+crossdb-ir-text 1
+param $min INT64 not-null
+col #1 "id" UUID not-null base pim.product.id
+col #2 "product_id" UUID not-null base pim.stock.product_id
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "product_id" UUID not-null base pim.price.product_id
+col #5 "amount" DECIMAL(12, 2) not-null base pim.price.amount
+col #6 "max" DECIMAL(12, 2) null
+col #7 "max" DECIMAL(12, 2) null
+%1 = Scan table(pim.product) cols(#1) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+%2 = Scan table(pim.stock) cols(#2, #3)
+  {card: 0..inf; nonnull: #2, #3; prov: #2 pim.stock, #3 pim.stock}
+%3 = Filter %2 pred(and(eq(#2, #1), gt(#3, $min)))
+  {card: 0..inf; nonnull: #2, #3; prov: #2 pim.stock, #3 pim.stock; outer: #1}
+%4 = Apply %1 %3 kind(semi) params(#1)
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+%5 = Scan table(pim.price) cols(#4, #5)
+  {card: 0..inf; nonnull: #4, #5; prov: #4 pim.price, #5 pim.price}
+%6 = Filter %5 pred(eq(#4, #1))
+  {card: 0..inf; nonnull: #4, #5; prov: #4 pim.price, #5 pim.price; outer: #1}
+%7 = Aggregate %6 group() aggs(#6 := max(#5))
+  {keys: (); card: 1..1; outer: #1}
+%8 = Apply %4 %7 kind(scalar) params(#1) out(#7)
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+%9 = Project %8 out(#1, #7)
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+return %9

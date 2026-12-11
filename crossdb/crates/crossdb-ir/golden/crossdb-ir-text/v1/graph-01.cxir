@@ -1,0 +1,23 @@
+crossdb-ir-text 1
+col #1 "id" INT64 not-null base sales.orders.id
+col #2 "customer_id" INT64 not-null base sales.orders.customer_id
+col #3 "c" NODE not-null
+col #4 "w" NODE not-null
+col #5 "w" NODE not-null
+col #6 "e" EDGE not-null
+col #7 "r" NODE not-null
+col #8 "p" PATH not-null
+col #9 "x" NODE not-null
+%1 = Scan table(sales.orders) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 sales.orders, #2 sales.orders}
+%2 = Match %1 graph(supply) pattern('(c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)') vars(#3 := node, #4 := node) mode(walk)
+  {card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 sales.orders, #2 sales.orders}
+%3 = Expand %2 graph(supply) from(#3) edge("SHIPS_TO", out) to(#5) via(#6)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6; prov: #1 sales.orders, #2 sales.orders}
+%4 = PathSearch %3 graph(supply) from(#5) edge("ROUTE", any) hops(1..inf) mode(acyclic) select(shortest 1) to(#7) path(#8)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7, #8; prov: #1 sales.orders, #2 sales.orders}
+%5 = Match graph(supply) pattern('(x:Warehouse)') vars(#9 := node) optional
+  {card: 0..inf; nonnull: #9}
+%6 = WcojJoin %4 %5 vars(#7, #9) order(#7, #9)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7, #8, #9; prov: #1 sales.orders, #2 sales.orders}
+return %6

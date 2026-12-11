@@ -1,0 +1,10 @@
+crossdb-ir-text 1
+col #1 "id" UUID not-null base pim.product.id
+col #2 "sku" TEXT not-null collate "und" base pim.product.sku
+%1 = Scan table(pim.product) cols(#1, #2) keys((#1), (#2))
+  {keys: (#1) (#2); card: 0..inf; nonnull: #1, #2; prov: #1 pim.product, #2 pim.product}
+%2 = Filter %1 pred(like(#2, lit(TEXT, 'A%')))
+  {keys: (#1) (#2); card: 0..inf; nonnull: #1, #2; prov: #1 pim.product, #2 pim.product}
+%3 = CreateTable %2 table(a_products) replace columns() constraints()
+  {card: 0..0}
+return %3

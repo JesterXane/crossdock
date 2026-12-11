@@ -1,0 +1,18 @@
+crossdb-ir-text 1
+col #1 "id" INT64 not-null base sales.orders.id
+col #2 "doc" DOCUMENT not-null base sales.orders.doc
+col #3 "zip" TEXT null collate "und"
+col #4 "line" DOCUMENT null
+col #5 "n" INT64 null
+col #6 "sku" TEXT null collate "und"
+%1 = Scan table(sales.orders) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 sales.orders, #2 sales.orders}
+%2 = Filter %1 pred(has(#2, 'shipping[0].zip'))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 sales.orders, #2 sales.orders}
+%3 = DocNavigate %2 src(#2) path('shipping[0].zip') lax as(TEXT) out(#3)
+  {keys: (#1); fds: (#2) -> (#3); card: 0..inf; nonnull: #1, #2; prov: #1 sales.orders, #2 sales.orders}
+%4 = Unnest %3 src(navigate(#2, 'lines', strict)) elem(#4) ordinality(#5) outer
+  {keys: (#1, #5); fds: (#2) -> (#3); card: 0..inf; nonnull: #1, #2; prov: #1 sales.orders, #2 sales.orders}
+%5 = Project %4 out(#1, #3, #5, #6 := navigate(#4, 'sku', lax, TEXT))
+  {keys: (#1, #5); card: 0..inf; nonnull: #1; prov: #1 sales.orders}
+return %5

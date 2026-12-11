@@ -1,0 +1,15 @@
+crossdb-ir-text 1
+col #1 "a" NODE not-null
+col #2 "e" EDGE not-null
+col #3 "p" PATH not-null
+col #4 "b" NODE not-null
+col #5 "q" PATH not-null
+col #6 "c" NODE not-null
+col #7 "r" PATH not-null
+%1 = Match graph(supply) pattern('p = (a:Warehouse)-[e:ROUTE]->(:Warehouse)') vars(#1 := node, #2 := edge, #3 := path) mode(trail)
+  {card: 0..inf; nonnull: #1, #2, #3}
+%2 = PathSearch %1 graph(supply) from(#1) edge("ROUTE", in) hops(0..4) mode(simple) select(all) to(#4) path(#5)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5}
+%3 = PathSearch %2 graph(supply) from(#4) edge("ROUTE", out) hops(1..2) mode(walk) select(any) to(#6) path(#7)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7}
+return %3
