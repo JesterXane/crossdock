@@ -14,7 +14,7 @@ Rule 14 applies: this page is written before the code, the format is versioned, 
 
 ## Where the files are
 
-`<state>/instances/<instance>.cxs`, where `<instance>` is the instance ID as 32 lower-case hex digits. `<state>/instances/` has mode 0700 and is owned by root.
+`<state>/instances/<instance>.cxs`, where `<instance>` is the instance ID as 32 lower-case hex digits. `<state>/instances/` has mode 0700 and is owned by root. `serve` sets `<state>` itself and `<state>/roots/` to mode 0711, so an instance's unprivileged init can pass through them to mount its own root without listing them, and `<state>/logs/` to 0700 (JAM-727 decision 133).
 
 **Writing.** The runner writes the whole file again on every change of state: to `<instance>.cxs.tmp` in the same directory, `fsync`, rename over `<instance>.cxs`, then `fsync` the directory. A crash leaves either the old file or the new one, never a mix. A leftover `.tmp` file is deleted at start.
 

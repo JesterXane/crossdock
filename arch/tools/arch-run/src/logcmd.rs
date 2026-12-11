@@ -1,6 +1,6 @@
 //! `arch-run log` (JAM-727 decision 129): prints an instance's run logs from the node's state directory, the
 //! operator's way to read them until they are shipped to OBS (decision 16). It reads the files directly, so it needs
-//! no running runner; the state directory is root's (mode 0700).
+//! no running runner; the run logs are root's (`<state>/logs` has mode 0700, decision 133).
 //!
 //! ```text
 //! arch-run log --state D --id <32 hex> [--start N]

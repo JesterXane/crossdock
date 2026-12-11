@@ -499,6 +499,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The modes of the state directory and its parts (decision 133). Init runs as the instance's unprivileged host uid and
+/// must pass through `<state>/roots/` to mount its own root, so those two are traverse-only (0711: no listing); the
+/// state files and run logs are root's alone.
+pub const STATE_MODES: [(&str, u32); 4] = [
+    ("", 0o711),
+    ("roots", 0o711),
+    ("instances", 0o700),
+    ("logs", 0o700),
+];
+
+/// Makes the state directory's parts and sets their modes (decision 133).
+pub fn prepare_state(state: &Path) -> io::Result<()> {
+    for (sub, mode) in STATE_MODES {
+        let dir = state.join(sub);
+        fs::create_dir_all(&dir)?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
 fn check(what: &str, r: io::Result<()>) -> Result<(), String> {
     r.map_err(|e| format!("{what}: {e}"))
 }
@@ -512,11 +532,7 @@ impl Daemon {
         let trusted = keyfile::read_trusted(&cfg.trusted_keys).map_err(|e| e.to_string())?;
         let store = Store::open(&cfg.store).map_err(|e| format!("--store: {e}"))?;
         let source = Store::open(&cfg.source).map_err(|e| format!("--source: {e}"))?;
-        check("--state", fs::create_dir_all(&cfg.state))?;
-        check(
-            "--state",
-            fs::set_permissions(&cfg.state, fs::Permissions::from_mode(0o700)),
-        )?;
+        check("--state", prepare_state(&cfg.state))?;
         if !root::same_file_system(&cfg.store, &cfg.state).map_err(|e| e.to_string())? {
             return Err(format!(
                 "--store {} and --state {} are on different file systems: roots are built from hard links to the \
@@ -1466,6 +1482,27 @@ mod tests {
     const GOOD: &str = "--trusted-keys /etc/arch-run/trusted --store /var/lib/arch-run/store --source \
                         /var/lib/arch-run/source --state /var/lib/arch-run/state --instance-subnet 10.200.0.0/24 \
                         --first-uid 1000000 --max-instances 100 --socket /run/arch-run/api.sock";
+
+    #[test]
+    fn the_state_directory_is_traverse_only_and_its_files_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("arch-run-state-modes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("logs")).unwrap();
+        fs::set_permissions(dir.join("logs"), fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_state(&dir).unwrap();
+        let mode = |sub: &str| fs::metadata(dir.join(sub)).unwrap().permissions().mode() & 0o7777;
+        let got: Vec<u32> = ["", "roots", "instances", "logs"]
+            .iter()
+            .map(|s| mode(s))
+            .collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            got,
+            [0o711, 0o711, 0o700, 0o700],
+            "an existing directory is set too"
+        );
+    }
 
     #[test]
     fn the_flags_are_read_and_checked() {

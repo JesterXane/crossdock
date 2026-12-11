@@ -520,6 +520,20 @@ fn the_app_and_crossdb_server_start_from_signed_artifacts() {
         &env_path("ARCH_RUN_APP"),
     );
     let instances = node.cgroup().join("instances");
+    // Decision 133: init passes through <state> and roots/ to its root; state files and logs stay root's.
+    for (sub, mode) in [
+        ("", 0o711),
+        ("roots", 0o711),
+        ("instances", 0o700),
+        ("logs", 0o700),
+    ] {
+        let m = fs::metadata(node.dir.join("state").join(sub))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777;
+        assert_eq!(m, mode, "<state>/{sub} is {m:o}");
+    }
 
     // crossdb-server is still DB 1's empty main: it starts, exits 0, and its cgroup keeps its limits until remove.
     let server = [0x81; 16];
