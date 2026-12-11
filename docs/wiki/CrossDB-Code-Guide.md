@@ -2833,5 +2833,5 @@ Start with the trait `VersionStore` (`crates/crossdb-recovery/src/versions.rs:22
 ### 8. Exercises (with answers)
 
 1. Run `cargo run -p crossdb-mvcc-demo -- shell ../mdir`, then type `begin`, `insert a1`, `commit`, `snap`, `begin`, `replace 0 a2`, `commit`, `chain 0`, `read 0`, `read` and `quit`. *`chain 0` shows one version (a1), snapshot 0 reads a1 and a new reader reads a2.*
-2. In `publish` (`cache.rs:416`), replace `undo <= st.copy_threshold(id.size())` with `false`, then run `cargo test -p crossdb-txn --test mvcc snapshots_at`. *The test fails: every commit keeps a page copy, so there are page versions but no row versions.*
+2. In `publish` (`cache.rs:416`), add `&& false` to the condition `undo <= st.copy_threshold(id.size())`, then run `cargo test -p crossdb-txn --test mvcc snapshots_at`. *The test fails: every commit keeps a page copy, so the page has 4 versions where the test expects 1.*
 3. In `prune_chain` (`store.rs:111`), change `*p < v.seq` to `*p <= v.seq`, then run `cargo test -p crossdb-txn --test mvcc the_pruner`. *The test fails: the pruner frees 8 versions, not 9, because it keeps the newest one for the new snapshot, which reads the page itself.*

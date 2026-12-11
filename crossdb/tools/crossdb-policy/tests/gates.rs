@@ -535,7 +535,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 72 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 73 crates"), "{out}");
 
     let s = copy();
     s.append(
