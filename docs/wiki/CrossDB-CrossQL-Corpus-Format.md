@@ -175,9 +175,27 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 
 The reader handles hostile input: it never panics, it uses memory bounded by its input (values nest at most 64 deep), and it rejects every input it doesn't round-trip. Its fuzz target, `crossql-corpus` in `crossdb-fuzz`, will check exactly that: no panic, and read, write, read gives the same corpus. Planned: JAM-1003 adds it; until then `crossdb/formats.txt` names it `pending:JAM-1003` (DB 6 decision AL), and `crossdb-policy formats --release` fails.
 
+## Version 2
+
+`crossql-corpus/2` adds what the C ABI's conformance suite needs ([CrossDB-C-ABI, "Conformance"](CrossDB-C-ABI#conformance)). It was specified here before any code read or wrote it, and approved by the user on 2026-12-11 (JAM-754, DB 27 decisions 33 to 35). Everything not listed below is as in version 1. The reader reads both versions; each file is read by the version on its first line, and a version 1 file may not use version 2's additions.
+
+- **First line:** `crossql-corpus 2`.
+- **Golden directory:** `crossdb/testing/crossdb-crossql-corpus/golden/crossql-corpus/v2/`. Version 1's directory keeps the CrossQL corpus; version 2's holds the `abi` family. `check-corpus` checks each directory against its own version's family list.
+- **Families:** version 2 has one family, `abi`: cases that the C ABI drivers run.
+- **Header lines.** Two optional lines, in this order after `dialect` and before `given`:
+
+  | Line | Count | Content |
+  | -- | -- | -- |
+  | `language crossql` or `language command` | 0 or 1 | The statement language passed to `crossdb_prepare`. The default is `crossql`. A `command` case's query is one of the [built-in commands](CrossDB-C-ABI#built-in-commands); `dialect`, `given` and `equiv` are not allowed with it. |
+  | `connection <name>` | 0 or 1 | The connection the case runs on, an [id](#ids). The default is `main`. |
+
+- **Outcomes.** In `expect error <sqlstate> <code> <span>`, `<code>` may also be a code name from DB 11's registry (`crossdb/errors.txt`, for example `ConnectionPoisoned`), checked against that registry's SQLSTATE; and `<span>` may be `-` when the error has no span (every error that is not a CrossQL one).
+- **Typed values.** Version 2's [value notation](#value-notation) adds a typed literal for every DB 23 scalar type that version 1 writes only as a bare number: `INT8`, `INT16`, `INT32`, `INT64`, `INT128`, `INT256`, `UINT8` to `UINT256`, `FLOAT16`, `FLOAT32`, `FLOAT64`, `FLOAT128`, `FLOAT256`, `DECIMAL(<p>,<s>)` and `BOOLEAN`, followed by a text value that holds the value's [canonical text](CrossDB-Storage-Format#canonical-text) (DB 23), for example `INT128 '170141183460469231731687303715884105727'` or `DECIMAL(10,2) '12.50'`. A `param` value must be typed in an `abi` case, so that the drivers know the parameter's type. In a `row`, the drivers compare `INT128`, `INT256`, `UINT128`, `UINT256`, `FLOAT16`, `FLOAT128`, `FLOAT256` and `DECIMAL` values by their canonical text, through `crossdb_value_text`, and every other value natively (DB 27 decision 35).
+- **Robustness.** The version 2 reader has the same rules as version 1's. Its fuzz target is deferred with the C ABI's machinery to JAM-1011.
+
 ## Version history
 
 | Version | Since | Change |
 | -- | -- | -- |
 | 1 | DB 167 (JAM-894) | First version. |
-| 1 | DB 167 (JAM-894) | First version |
+| 2 | DB 27 (JAM-754) | `language` and `connection` headers, DB 11 code names and `-` spans in outcomes, typed number literals, and the `abi` family in its own directory. |
