@@ -26,10 +26,7 @@ fn the_rust_format_table_matches_the_registry() {
     ids.dedup();
     let mut known: Vec<&str> = FORMATS.to_vec();
     known.sort_unstable();
-    assert_eq!(
-        known, ids,
-        "crossdb-prims::format::FORMATS and formats.txt"
-    );
+    assert_eq!(known, ids, "crossdb-prims::format::FORMATS and formats.txt");
     assert_eq!(EPOCHS.last().map(|e| e.number), Some(CURRENT_EPOCH));
     for r in &registered {
         let writable = writable_version(CURRENT_EPOCH, &r.id);
