@@ -1,5 +1,5 @@
 //! `arch-run serve` end to end (JAM-727 decisions 124 and 125): the runner started by systemd as in production
-//! (`systemd-run` with `Delegate=yes`, `DelegateSubgroup=runner` and `KillMode=process`, decisions 59, 70 and 128) and
+//! (a unit with `Delegate=yes`, `DelegateSubgroup=runner` and `KillMode=process`, decisions 59, 70 and 128) and
 //! driven through its socket with the client's own requests. They need root on Linux and systemd, so they are
 //! ignored unless asked for:
 //!
@@ -13,8 +13,10 @@
 //! ```
 //!
 //! One at a time: every runner keeps its secrets in the fixed `/run/arch-run/secrets` (decision 77). Each test starts
-//! its own runner as the transient unit `arch-run-test-<name>`, with its own state, subnet and socket, and removes
-//! what it made, killing anything left in the unit's cgroup if a test failed half-way.
+//! its own runner as the unit `arch-run-test-<name>`, installed in `/run/systemd/system` as a runner is installed
+//! (decision 124 as amended: a transient unit cannot be started again while its instances keep it loaded), with its
+//! own state, subnet and socket, and removes what it made, killing anything left in the unit's cgroup if a test
+//! failed half-way.
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
@@ -164,33 +166,35 @@ impl Node {
         let _ = Command::new("systemctl")
             .args(["reset-failed", &node.unit])
             .output();
+        node.install_unit();
         node.start_serve();
         node
     }
 
-    /// Starts `serve` as a transient service, as its production unit does, and waits until it answers.
+    /// Where the test's unit file goes: systemd's runtime unit directory, gone at reboot.
+    fn unit_file(&self) -> PathBuf {
+        Path::new("/run/systemd/system").join(format!("{}.service", self.unit))
+    }
+    /// Installs the runner's unit (decision 124 as amended) and loads it.
+    fn install_unit(&self) {
+        let exec = std::iter::once(self.dir.join("arch-run").to_string_lossy().into_owned())
+            .chain(self.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        fs::write(
+            self.unit_file(),
+            format!(
+                "[Unit]\nDescription=arch-run serve test {}\n\n[Service]\nExecStart={exec}\nDelegate=yes\n\
+                 DelegateSubgroup=runner\nKillMode=process\n",
+                self.unit
+            ),
+        )
+        .unwrap();
+        run(Command::new("systemctl").arg("daemon-reload"));
+    }
+    /// Starts the runner's unit, as systemd starts an installed runner, and waits until it answers.
     fn start_serve(&self) {
-        run(Command::new("systemd-run")
-            .args(["--unit", &self.unit, "--quiet", "--collect"])
-            .args([
-                "-p",
-                "Delegate=yes",
-                "-p",
-                "DelegateSubgroup=runner",
-                "-p",
-                "KillMode=process",
-            ])
-            .arg(self.dir.join("arch-run"))
-            .args(&self.args));
-        self.wait_for_serve();
-    }
-    /// Starts the stopped unit again, as `systemctl start` brings back an installed runner: its instances keep the
-    /// transient unit loaded (`KillMode=process`), so `systemd-run` cannot create it a second time.
-    fn restart_serve(&self) {
         run(Command::new("systemctl").args(["start", &self.unit]));
-        self.wait_for_serve();
-    }
-    fn wait_for_serve(&self) {
         let until = Instant::now() + Duration::from_secs(30);
         while Instant::now() < until {
             if client::exchange(&self.socket, &Request::Status(None)).is_ok() {
@@ -428,6 +432,8 @@ impl Drop for Node {
         let _ = Command::new("systemctl")
             .args(["reset-failed", &self.unit])
             .output();
+        let _ = fs::remove_file(self.unit_file());
+        let _ = Command::new("systemctl").arg("daemon-reload").output();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -766,7 +772,7 @@ fn a_restarted_runner_reattaches_to_its_instances() {
         Path::new(&format!("/proc/{pid}")).exists(),
         "the instance survived its runner"
     );
-    node.restart_serve();
+    node.start_serve();
     let runner = fs::read_to_string(format!("/proc/{}/cgroup", node.main_pid())).unwrap();
     assert!(runner.trim_end().ends_with("/runner"), "{runner}");
     let s = node.status(id);
