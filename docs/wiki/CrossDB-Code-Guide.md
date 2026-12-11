@@ -2297,3 +2297,69 @@ Opening, `PageStore::open` (`:185`), runs `recover` (`:272`) before any read: ev
 1. Run `cargo run -p crossdb-page-demo`. *Step 3 prints `problem=misdirected found=16:0`, then `page.torn_repaired`, and the read succeeds.*
 2. In `PageStore::read` (`store.rs:349`), return the error instead of calling `repair_or_quarantine`, then run `cargo test -p crossdb-page --test store`. *`a_damaged_page_with_a_copy_in_the_ring_is_repaired_by_the_read` fails.*
 3. Remove the quarantine check in `ids` (`store.rs:467`) and run the same tests. *`a_damaged_page_with_no_copy_is_quarantined_until_released` fails: the write is no longer refused.*
+
+## DB 16: the write-ahead log and group commit
+
+DB 16 (JAM-743) is an MVP ticket (rule 22), so this section is short. The byte layouts are on [CrossDB Storage Format, "Write-ahead log (DB 16)"](CrossDB-Storage-Format#write-ahead-log-db-16); the pieces are on [CrossDB Architecture](CrossDB-Architecture#write-ahead-log-db-16).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-wal/src/format.rs`: `encode_record` (`:388`) and `decode_record` (`:565`) are one record; `seal_batch` (`:654`) and `check_batch` (`:726`) are one batch; `encode_control` (`:809`) and `decode_control` (`:837`) are the control file.
+
+One durable commit, `Wal::commit` (`crates/crossdb-wal/src/wal.rs:540`):
+
+1. `Inner::append` (`:1027`) checks the record, takes the state lock, encodes the commit record onto the open batch and returns its LSN: the open batch's LSN plus the bytes before it.
+2. `Inner::flush_past` (`:1057`) waits until the flushed LSN is past that LSN. If another thread is flushing, it waits on the condition variable. Otherwise it leads: it seals the open batch with the previous batch's checksum, starts a new open batch and releases the lock, so other threads keep appending.
+3. `write_batch` (`:1128`) writes the batch into its segment, or into two when it crosses a segment's end, and flushes each one. The leader then sets the flushed LSN and wakes every waiter; those it covered return.
+4. `after_flush` (`:1153`) tells the archive hook of each completed segment. When the batch is the first in a new segment, it moves the scan start (`write_control`, `:1001`), recycles what no hold keeps (`recycle`, `:921`) and checks the holds against the blocking limit (`check_blocking`, `:962`). Then it makes sure the next segment exists.
+
+Opening, `Wal::open` (`:308`), finds the segments and the control file, checks every segment header, then `recover` (`:673`) reads the batches from the scan start, cuts the log at the first one not accepted and zeroes the rest of its segment.
+
+The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`) runs before the doublewrite batch of every write and asks the log (`LogFlush`, `crates/crossdb-page/src/log.rs`) to flush past the highest page LSN.
+
+### 2. Designs and why
+
+- **Write-ahead logging.** A change is logged, and the log flushed, before the page it changes is written in place, so after a crash the log can redo what the pages lack and undo what they hold of transactions that did not commit. This is the WAL protocol of ARIES (Mohan et al., "ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging", ACM TODS 17(1), 1992, [doi:10.1145/128765.128770](https://doi.org/10.1145/128765.128770)). Redo and undo come with DB 17.
+- **The LSN is the byte offset.** A record is found from its LSN by arithmetic (segment, then offset), with no index. Batches start on 4096-byte boundaries so a batch is written in whole blocks.
+- **Group commit with a leader.** One flush makes every commit in the batch durable, so many threads committing at once share flushes (the demo's step 1 shows the count). The leader releases the lock before it writes, so the next batch fills while this one is flushed.
+- **A checksum chain.** Each batch names the previous batch's checksum. The old bytes left in a recycled segment, or a batch torn by a crash, cannot pass as the next batch: the scan stops there.
+- **Relaxed commits.** Like PostgreSQL's `synchronous_commit = off` ([Asynchronous Commit](https://www.postgresql.org/docs/current/wal-async-commit.html)), a relaxed commit returns before its record is flushed, and a timer (PostgreSQL's `wal_writer_delay`, 200 ms by default, [WAL configuration](https://www.postgresql.org/docs/current/runtime-config-wal.html)) flushes it later. Crossdock's modules use durable commits only.
+- **Recycling segments.** A segment no longer needed is renamed and its header rewritten instead of deleting it and creating a new one, so the log does not allocate a file while commits wait.
+
+### 3. Stack concepts
+
+- **`Condvar`.** Waiters sleep on a condition variable with the state lock released, and the leader wakes them all with `notify_all` after a flush. A woken thread checks its condition again, since wakeups can be spurious ([`std::sync::Condvar`](https://doc.rust-lang.org/std/sync/struct.Condvar.html)).
+- **`wait_timeout` for the timer.** The relaxed thread waits on a condition variable with a timeout, so `Drop` can stop it at once instead of waiting out a sleep ([`Condvar::wait_timeout`](https://doc.rust-lang.org/std/sync/struct.Condvar.html#method.wait_timeout)).
+- **Trait objects across crates.** `crossdb-page` cannot depend on `crossdb-wal` (the WAL depends on the page crate's tuple checks), so the store takes an `Arc<dyn LogFlush>` and `Wal` implements it.
+
+### 4. Change it yourself
+
+- **Add a record kind:** kind 5 is reserved for DB 17's checkpoint. Specify its body on the Storage Format page first (rule 14), add a `RecordBody` variant, its encoding in `encode_record` and its checks in `decode_record`, and add it to the golden example (`src/golden.rs`) as a new format version.
+- **Change a default:** `WalOptions::default` (`wal.rs:71`): the segment size, the relaxed delay and the blocking limit.
+- **Add a WAL event:** as for a page event: a variant in `crates/crossdb-sys/src/events.rs`, its severity in `diag.rs` and an entry in the console test's `events()`.
+
+### 5. Explain it
+
+**2 minutes:** "Every change is written to a log, and the log is flushed to disk before the changed page is. A commit is durable once its record is flushed. Many threads commit at once, so the first one that needs a flush writes everybody's records in one go, and the rest just wait for it. The log is split into 64 MiB files; old ones are reused once nothing needs them, and a reader such as a backup can hold them until it is done. If the machine dies in the middle of a write, the next open finds where the good log ends and cuts there."
+
+**10 minutes:** walk through the commit flow above, then the trade-offs: how group commit trades a little latency for far fewer flushes, why the checksum chain makes the end of the log unambiguous, and why a hold that never moves is a warning, not an error.
+
+### 6. Q&A drill
+
+- *What does a durable commit cost?* One flush of its batch, shared with every commit in the same batch. Benchmarks are deferred until after the MVP (rules 20 and 22).
+- *Can a crash lose a durable commit?* No: `commit` returns only after the flush that covers its record. A relaxed commit can be lost.
+- *What stops a segment from being recycled?* The scan start (later also DB 17's redo start) and every retention hold.
+
+### 7. Glossary
+
+- **LSN:** log sequence number, the byte offset of a record in the log's stream.
+- **Batch:** the unit the log writes and flushes: a header and the records of one group commit, padded to 4096 bytes.
+- **Scan start:** where opening starts reading; a batch's LSN, kept in the control file.
+- **Retention hold:** a named LSN before which the log must not be recycled.
+- **CLR:** a compensation log record, logged when a change is undone; its undo-next LSN says what to undo next.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-wal-demo`. *Step 1 prints 200 commits made durable in far fewer flushes.*
+2. In `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`), return `Ok(())` at once, then run `cargo test -p crossdb-wal --test wal the_wal_rule`. *The test fails: "the page write flushed the log first".*
+3. In `after_flush` (`wal.rs:1153`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: releasing the hold no longer frees any segment.*

@@ -58,6 +58,12 @@ cargo run -p crossdb-page-demo -- read <dir> <class> <index>       # DB 13 by ha
 cargo run -p crossdb-page-demo -- flip <dir> <class> <index> <byte>  # DB 13 by hand: flip one bit of a page on disk
 cargo run -p crossdb-page-demo -- tear <dir> <class> <index> <text>  # DB 13 by hand: write a new version torn in half; the next `read` repairs it
 cargo run -p crossdb-page-demo -- release <dir> <class> <index> <reason>  # DB 13 by hand: release a quarantined page so it can be written again
+cargo run -p crossdb-wal-demo                                      # the DB 16 demo: group commit across eight threads, the WAL rule, a relaxed commit, a torn tail cut, a retention hold, metrics
+cargo run -p crossdb-wal-demo -- commit <dir> <text> [relaxed]     # DB 16 by hand: log an insert of <text> in a new transaction and commit it (durable, or relaxed)
+cargo run -p crossdb-wal-demo -- dump <dir>                        # DB 16 by hand: open the log (the scan runs) and print its holds, segments and every record kept
+cargo run -p crossdb-wal-demo -- tear <dir>                        # DB 16 by hand: damage the last record on disk; the next open cuts the log before its batch
+cargo run -p crossdb-wal-demo -- hold <dir> <name>                 # DB 16 by hand: set a retention hold at the scan start
+cargo run -p crossdb-wal-demo -- release <dir> <name>              # DB 16 by hand: release a hold, so segments behind the scan start are recycled
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
