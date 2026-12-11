@@ -71,7 +71,7 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `contracts/*` (contract): the Rust crates generated from `../contracts/*.cxi` (`contract-kernel`, `contract-pim`). Never edit them by hand.
 - `testing/arch-idl-compile`, `arch-idl-compile-base`, `arch-idl-compile-kernel` (test): compile the golden generated Rust.
 - `testing/arch-bench` (test): benchmarks, run on GitHub only.
-- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo` (demo): the visual demos of ARCH 1, ARCH 7a and ARCH 2.
+- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo`, `arch-run-demo` (demo): the visual demos of ARCH 1, ARCH 7a, ARCH 2 and ARCH 59.
 
 Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
 
