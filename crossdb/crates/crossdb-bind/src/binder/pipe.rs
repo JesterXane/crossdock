@@ -291,6 +291,8 @@ impl Binder<'_> {
                         RelOp::Cte {
                             name: ident(&t.name),
                             recursive: false,
+                            search: None,
+                            cycle: None,
                         },
                         vec![r],
                         vec![],
@@ -967,6 +969,8 @@ impl Binder<'_> {
             RelOp::Cte {
                 name: name.clone(),
                 recursive: true,
+                search: None,
+                cycle: None,
             },
             vec![],
             vec![],

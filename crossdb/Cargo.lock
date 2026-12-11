@@ -278,6 +278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-lower"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-ir",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-md5"
 version = "0.1.0"
 

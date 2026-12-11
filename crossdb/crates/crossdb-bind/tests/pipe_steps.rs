@@ -1,5 +1,7 @@
 //! The bound structure of PIVOT and UNPIVOT that lowering reads (DB 37 decisions 26, 42 and 44).
 
+#![forbid(unsafe_code)]
+
 use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::{RelOp, RowsPerMatch, Statement, UnpivotGroup};

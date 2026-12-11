@@ -1,6 +1,8 @@
 //! The bound structure of graph patterns (DB 37 decisions 30 and 32 to 35): simplified path patterns rewritten
 //! into edges, search prefixes and their counts, and element filters.
 
+#![forbid(unsafe_code)]
+
 use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::{

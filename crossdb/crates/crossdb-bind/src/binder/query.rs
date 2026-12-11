@@ -9,8 +9,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Entry, Result, Scope, ident, name};
 use crate::bound::{
-    Action, Column, ExprId, ExprKind, JoinKind, JsonDetail, JsonTableColumn, JsonTableDetail,
-    ObjectRef, RelId, RelOp, SetKind,
+    Action, Column, CteCycle, CteSearch, ExprId, ExprKind, JoinKind, JsonDetail, JsonTableColumn,
+    JsonTableDetail, ObjectRef, RelId, RelOp, SetKind,
 };
 use crate::collation::Coll;
 use crate::error::Code;
@@ -250,6 +250,8 @@ impl Binder<'_> {
                 RelOp::Cte {
                     name: name.clone(),
                     recursive: true,
+                    search: None,
+                    cycle: None,
                 },
                 vec![],
                 vec![],
@@ -288,6 +290,7 @@ impl Binder<'_> {
                     all: matches!(quantifier, Some(ast::SetQuantifier::All)),
                     by_name: false,
                     outer: None,
+                    pairs: (0..ucols.len()).map(|i| (Some(i), Some(i))).collect(),
                 },
                 vec![l, r],
                 vec![],
@@ -328,6 +331,8 @@ impl Binder<'_> {
                 RelOp::Cte {
                     name: name.clone(),
                     recursive: false,
+                    search: None,
+                    cycle: None,
                 },
                 vec![r],
                 vec![],
@@ -336,20 +341,48 @@ impl Binder<'_> {
             )
         };
         if let Some(s) = &t.search {
+            let mut by = Vec::new();
             for b in &s.by {
-                self.cte_column(body, b)?;
+                by.push(self.cte_column(body, b)?);
             }
             let c = Self::column(Some(ident(&s.set)), Type::Int64, false);
             self.tree.rel_mut(body).columns.push(c);
+            if let RelOp::Cte { search, .. } = &mut self.tree.rel_mut(body).op {
+                *search = Some(CteSearch {
+                    depth_first: s.depth_first,
+                    by,
+                });
+            }
         }
         if let Some(c) = &t.cycle {
             let mut fields = Vec::new();
+            let mut by = Vec::new();
             for n in &c.columns {
                 let i = self.cte_column(body, n)?;
+                by.push(i);
                 let col = &self.tree.rel(body).columns[i];
                 fields.push((n.value.to_string(), col.ty.clone()));
             }
-            let set = Self::column(Some(ident(&c.set)), Type::Boolean, false);
+            // `TO v DEFAULT d`: the cycle column takes the values' common type (`BOOLEAN` without them).
+            let (mark, mark_ty) = match &c.values {
+                Some((v, d)) => {
+                    let lit_span = |l: &ast::Literal| {
+                        let (a, b) = (l.parts[0], l.parts[l.parts.len() - 1]);
+                        a.to(b)
+                    };
+                    let v = self.literal(v, lit_span(v))?;
+                    let d = self.literal(d, lit_span(d))?;
+                    let span = self.span_of(v).to(self.span_of(d));
+                    let (es, ty) = self.unify(&[v, d], span, true)?;
+                    let ty = ty.known().cloned().unwrap_or(Type::Text);
+                    (Some((es[0], es[1])), ty)
+                }
+                None => (None, Type::Boolean),
+            };
+            if let RelOp::Cte { cycle, .. } = &mut self.tree.rel_mut(body).op {
+                *cycle = Some(CteCycle { by, mark });
+            }
+            let set = Self::column(Some(ident(&c.set)), mark_ty, false);
             let using = Self::column(
                 Some(ident(&c.using)),
                 Type::Array(Box::new(Type::Row(fields))),
@@ -553,7 +586,7 @@ impl Binder<'_> {
             }
         }
         let mut cols = Vec::new();
-        for (i, j) in pairs {
+        for &(i, j) in &pairs {
             let c = match (i.map(|i| &lc[i]), j.map(|j| &rc[j])) {
                 (Some(a), Some(b)) => {
                     let ty = types::common(&a.ty, &b.ty).ok_or_else(|| {
@@ -614,6 +647,7 @@ impl Binder<'_> {
                 all,
                 by_name,
                 outer,
+                pairs,
             },
             vec![l, r],
             vec![],

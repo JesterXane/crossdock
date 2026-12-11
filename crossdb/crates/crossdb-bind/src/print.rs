@@ -39,7 +39,9 @@ pub fn column(c: &Column) -> String {
 fn op_name(op: &RelOp) -> String {
     match op {
         RelOp::Table(t) => format!("Table {}", t.name),
-        RelOp::Cte { name, recursive } => {
+        RelOp::Cte {
+            name, recursive, ..
+        } => {
             format!("Cte {name}{}", if *recursive { " RECURSIVE" } else { "" })
         }
         RelOp::Insert { table, .. } => format!("Insert {}", table.name),

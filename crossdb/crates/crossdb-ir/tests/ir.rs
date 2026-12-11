@@ -209,3 +209,17 @@ fn an_unpivot_group_fills_every_value_column() {
     let m = read_err(&label);
     assert!(m.contains("label is INT64"), "{m}");
 }
+
+#[test]
+fn a_join_of_two_inputs_with_the_same_column_is_refused() {
+    let shared = "col #1 \"id\" INT64 not-null base t.id\n\
+                  %1 = Scan table(t) cols(#1)\n";
+    let e = read_err(&format!("{shared}%2 = Join %1 %1 kind(cross)\nreturn %2\n"));
+    assert!(e.contains("two inputs output column #1"), "{e}");
+    // A set operation names its sources per input, so its inputs may share a column.
+    let col2 = "col #2 \"id\" INT64 not-null\n";
+    let src = format!(
+        "{H}col #1 \"id\" INT64 not-null base t.id\n{col2}%1 = Scan table(t) cols(#1)\n%2 = SetOp %1 %1 kind(union) all map((#1, #1) -> #2)\nreturn %2\n"
+    );
+    text::read(&src).unwrap_or_else(|e| panic!("{e}"));
+}

@@ -1,0 +1,25 @@
+[package]
+name = "crossdb-lower"
+description = "CrossDB query: lowers a DB 36 bound statement to DB 37's unified logical IR."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "query"
+
+[dependencies]
+# The bound statements it reads (DB 36). Query layer.
+crossdb-bind = { path = "../crossdb-bind" }
+# The IR it builds (DB 37). Query layer.
+crossdb-ir = { path = "../crossdb-ir" }
+# The literal decoder and the dialect (DB 37 decision 36). Query layer.
+crossdb-crossql = { path = "../crossdb-crossql" }
+# Types and values, for literals (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+# The catalog objects the bound tree holds. Catalog layer.
+crossdb-catalog = { path = "../crossdb-catalog" }
+
+[dev-dependencies]

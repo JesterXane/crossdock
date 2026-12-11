@@ -811,10 +811,24 @@ impl Printer<'_> {
                 parts.push(format!("work({})", self.cols(work)));
                 parts.push(format!("map({})", self.map(map)));
                 if let Some(s) = search {
-                    parts.push(format!("search({})", Self::squote(s)));
+                    parts.push(format!(
+                        "search({}, by({}), set({}))",
+                        if s.depth_first { "depth" } else { "breadth" },
+                        self.cols(&s.by),
+                        self.col(s.set)
+                    ));
                 }
                 if let Some(c) = cycle {
-                    parts.push(format!("cycle({})", Self::squote(c)));
+                    let mark = match c.mark {
+                        Some((v, d)) => format!(", mark({}, {})", self.expr(v), self.expr(d)),
+                        None => String::new(),
+                    };
+                    parts.push(format!(
+                        "cycle(by({}), set({}){mark}, using({}))",
+                        self.cols(&c.by),
+                        self.col(c.set),
+                        self.col(c.using)
+                    ));
                 }
             }
             Op::WorkTable { cols } => field(&mut parts, "cols", self.cols(cols)),

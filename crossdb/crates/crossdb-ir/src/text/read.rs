@@ -13,8 +13,8 @@ use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, JoinKind, JtCol, MatchMode,
     MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PatternMode, PivotCell, QName,
-    Quotes, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError,
-    TxnAction, UnpivotGroup, WinCall, Wrapper,
+    Quotes, RecCycle, RecSearch, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap,
+    SortKey, TableOnError, TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::parse_element;
@@ -647,6 +647,53 @@ impl Reader {
         Ok(id)
     }
 
+    /// `depth|breadth, by(#a, …), set(#s)`.
+    fn rec_search(&mut self, mut c: Cursor<'_>) -> Result<RecSearch, ReadError> {
+        let at = c;
+        let depth_first = match c.word()? {
+            "depth" => true,
+            "breadth" => false,
+            w => return at.err(format!("expected `depth` or `breadth`, not `{w}`")),
+        };
+        c.expect(", by")?;
+        let by = self.cols(c.group()?)?;
+        c.expect(", set")?;
+        let set = self.col_whole(c.group()?)?;
+        c.end()?;
+        Ok(RecSearch {
+            depth_first,
+            by,
+            set,
+        })
+    }
+
+    /// `by(#a, …), set(#c), mark(v, d)?, using(#p)`.
+    fn rec_cycle(&mut self, mut c: Cursor<'_>) -> Result<RecCycle, ReadError> {
+        c.expect("by")?;
+        let by = self.cols(c.group()?)?;
+        c.expect(", set")?;
+        let set = self.col_whole(c.group()?)?;
+        let mark = if c.eat(", mark") {
+            let mut g = c.group()?;
+            let v = self.expr(&mut g, 0)?;
+            g.expect(", ")?;
+            let d = self.expr(&mut g, 0)?;
+            g.end()?;
+            Some((v, d))
+        } else {
+            None
+        };
+        c.expect(", using")?;
+        let using = self.col_whole(c.group()?)?;
+        c.end()?;
+        Ok(RecCycle {
+            by,
+            set,
+            mark,
+            using,
+        })
+    }
+
     fn op(&mut self, name: &str, f: &mut Fields<'_>) -> Result<Op, ReadError> {
         Ok(match name {
             "Scan" => {
@@ -780,8 +827,8 @@ impl Reader {
                 let all = f.choice("all", "distinct")?;
                 let work = self.cols(f.req("work")?)?;
                 let map = self.map(f.req("map")?)?;
-                let search = f.opt("search").map(|c| self.string(c)).transpose()?;
-                let cycle = f.opt("cycle").map(|c| self.string(c)).transpose()?;
+                let search = f.opt("search").map(|c| self.rec_search(c)).transpose()?;
+                let cycle = f.opt("cycle").map(|c| self.rec_cycle(c)).transpose()?;
                 Op::RecursiveUnion {
                     all,
                     work,

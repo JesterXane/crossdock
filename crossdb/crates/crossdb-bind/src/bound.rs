@@ -572,16 +572,21 @@ pub enum RelOp {
         offset: bool,
         with_ties: bool,
     },
+    /// `pairs` gives each output column's position in the left and the right input; `None` where a `BY NAME`
+    /// union has no such column on that side.
     SetOp {
         kind: SetKind,
         all: bool,
         by_name: bool,
         outer: Option<String>,
+        pairs: Vec<(Option<usize>, Option<usize>)>,
     },
-    /// A common table expression's body, named.
+    /// A common table expression's body, named. `SEARCH` and `CYCLE` add their columns after the body's.
     Cte {
         name: Ident,
         recursive: bool,
+        search: Option<CteSearch>,
+        cycle: Option<CteCycle>,
     },
     /// A reference to a common table expression (its [`RelOp::Cte`] relation is the first input).
     CteRef,
@@ -670,6 +675,21 @@ pub enum RelOp {
     },
     /// A GQL `LET` or `FOR`: extends its input.
     Let,
+}
+
+/// `SEARCH DEPTH|BREADTH FIRST BY ... SET s` of `WITH RECURSIVE`: the order and the positions of its `BY` columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CteSearch {
+    pub depth_first: bool,
+    pub by: Vec<usize>,
+}
+
+/// `CYCLE ... SET c [TO v DEFAULT d] USING p` of `WITH RECURSIVE`: the positions of its columns, and its `TO` and
+/// `DEFAULT` values, of the cycle column's type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CteCycle {
+    pub by: Vec<usize>,
+    pub mark: Option<(ExprId, ExprId)>,
 }
 
 /// An `UNPIVOT` group: its input columns, and its label's text, decoded (DB 37 decision 44 for the default).

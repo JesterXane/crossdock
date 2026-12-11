@@ -1,0 +1,830 @@
+//! Queries and pipe steps (wiki: CrossDB-IR-Text-Format, "Lowering", "Queries").
+
+use crossdb_bind::bound::{
+    self, ExprId as BExpr, ExprKind, JoinKind as BJoin, Op as BOp, RelId, RelOp, SetKind as BSet,
+    SubqueryKind,
+};
+use crossdb_ir::expr::Arg;
+use crossdb_ir::op::{JoinKind, OutItem, RecCycle, RecSearch, SetKind, SetMap, WinCall};
+use crossdb_ir::{ColId, ColSet, Column, Expr, ExprId, Func, NodeId, Op};
+use crossdb_types::ty::Type;
+
+use crate::{Lowerer, Result, internal, qname};
+
+impl Lowerer<'_> {
+    pub fn root(&mut self, r: RelId) -> Result<NodeId> {
+        self.rel(r)
+    }
+
+    /// The node for bound relation `r`, lowered once.
+    pub fn rel(&mut self, r: RelId) -> Result<NodeId> {
+        if let Some(n) = self.nodes[r.0 as usize] {
+            return Ok(n);
+        }
+        let rel = self.st.tree.rel(r).clone();
+        let (node, cols) = self.lower_rel(r, &rel)?;
+        self.nodes[r.0 as usize] = Some(node);
+        self.cols[r.0 as usize] = Some(cols);
+        Ok(node)
+    }
+
+    /// The IR columns of a lowered relation.
+    pub fn cols_of(&self, r: RelId) -> Vec<ColId> {
+        self.cols[r.0 as usize].clone().unwrap_or_default()
+    }
+
+    fn lower_rel(&mut self, r: RelId, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        match &rel.op {
+            RelOp::Table(t) => self.scan(t, rel, None),
+            RelOp::OneRow => {
+                let n = self.node(
+                    Op::Values {
+                        cols: vec![],
+                        rows: vec![vec![]],
+                    },
+                    vec![],
+                    span,
+                )?;
+                Ok((n, vec![]))
+            }
+            RelOp::Values { rows } => self.values(rel, *rows),
+            RelOp::Filter => {
+                let mut input = self.rel(rel.inputs[0])?;
+                let cols = self.cols_of(rel.inputs[0]);
+                self.filter(rel.exprs[0], &mut input)?;
+                Ok((input, cols))
+            }
+            RelOp::Project { distinct } => {
+                let mut input = self.rel(rel.inputs[0])?;
+                let (n, cols) = self.project(&rel.exprs, rel, &mut input)?;
+                if *distinct {
+                    let d = self.node(Op::Distinct { on: None }, vec![n], span)?;
+                    return Ok((d, cols));
+                }
+                Ok((n, cols))
+            }
+            RelOp::Extend => self.extend(rel),
+            RelOp::Join { kind, lateral } => self.join(rel, *kind, *lateral),
+            RelOp::Aggregate { keys, sets } => self.aggregate(rel, *keys, sets),
+            RelOp::Sort(_) => self.sort(rel),
+            RelOp::Limit {
+                limit,
+                offset,
+                with_ties,
+            } => {
+                let input = self.rel(rel.inputs[0])?;
+                let cols = self.cols_of(rel.inputs[0]);
+                let mut es = rel.exprs.iter();
+                let count = match limit {
+                    true => Some(self.free_expr(*es.next().expect("a limit"))?),
+                    false => None,
+                };
+                let offset = match offset {
+                    true => Some(self.free_expr(*es.next().expect("an offset"))?),
+                    false => None,
+                };
+                let n = self.node(
+                    Op::Limit {
+                        count,
+                        offset,
+                        ties: *with_ties,
+                    },
+                    vec![input],
+                    span,
+                )?;
+                Ok((n, cols))
+            }
+            RelOp::SetOp {
+                kind, all, pairs, ..
+            } => self.setop(rel, *kind, *all, pairs),
+            RelOp::Cte {
+                recursive: false, ..
+            } => {
+                let n = self.rel(rel.inputs[0])?;
+                Ok((n, self.cols_of(rel.inputs[0])))
+            }
+            RelOp::CteRef => self.cte_ref(rel),
+            RelOp::Cte {
+                recursive: true, ..
+            } => self.recursive(r, rel),
+            RelOp::Unnest { ordinality, outer } => self.unnest(rel, *ordinality, *outer),
+            other => Err(internal(
+                span,
+                format!("lowering {} isn't built yet", op_word(other)),
+            )),
+        }
+    }
+
+    /// A reference to a `WITH` query: its shared node, the first time; after that the node through a `Project`
+    /// that defines fresh columns, so each reference's columns are its own (DB 37 decision 49).
+    fn cte_ref(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let cte = rel.inputs[0];
+        let n = self.rel(cte)?;
+        let cols = self.cols_of(cte);
+        if !std::mem::replace(&mut self.referenced[cte.0 as usize], true) {
+            return Ok((n, cols));
+        }
+        let mut out = Vec::new();
+        let mut fresh = Vec::new();
+        for (c, b) in cols.iter().zip(&rel.columns) {
+            let x = self
+                .ir
+                .add_expr(Expr::Col(*c))
+                .map_err(|e| self.ir_err(e, rel.span))?;
+            let f = self.new_col(b, rel.span)?;
+            fresh.push(f);
+            out.push(OutItem {
+                col: f,
+                expr: Some(x),
+            });
+        }
+        let p = self.node(Op::Project { out }, vec![n], rel.span)?;
+        Ok((p, fresh))
+    }
+
+    /// `WITH RECURSIVE`: the union under the query's `ORDER BY` and paging is a `RecursiveUnion`, and the
+    /// query's references to itself in the recursive part read its `WorkTable`.
+    fn recursive(&mut self, r: RelId, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        // The union: the body, or under the body's Sort and Limit.
+        let mut u = rel.inputs[0];
+        while let RelOp::Sort(_) | RelOp::Limit { .. } = self.st.tree.rel(u).op {
+            u = self.st.tree.rel(u).inputs[0];
+        }
+        let union = self.st.tree.rel(u).clone();
+        let RelOp::SetOp { all, pairs, .. } = &union.op else {
+            return Err(internal(span, "WITH RECURSIVE without a UNION"));
+        };
+        let (all, pairs) = (*all, pairs.clone());
+        let RelOp::Cte { search, cycle, .. } = &rel.op else {
+            unreachable!()
+        };
+        let anchor = self.rel(union.inputs[0])?;
+        let anchor_cols = self.cols_of(union.inputs[0]);
+        // The references to the query in the recursive part read the WorkTable.
+        let mut work = Vec::new();
+        for c in &union.columns {
+            work.push(self.new_col(c, span)?);
+        }
+        let wt = self.node(Op::WorkTable { cols: work.clone() }, vec![], span)?;
+        self.nodes[r.0 as usize] = Some(wt);
+        self.cols[r.0 as usize] = Some(work.clone());
+        let step = self.rel(union.inputs[1])?;
+        let step_cols = self.cols_of(union.inputs[1]);
+        // The step's references read the WorkTable; the query's own node is not referenced yet.
+        self.referenced[r.0 as usize] = false;
+        let mut targets = Vec::new();
+        let mut map = Vec::new();
+        for (c, p) in union.columns.iter().zip(&pairs) {
+            let (Some(a), Some(b)) = *p else {
+                return Err(internal(
+                    span,
+                    "a recursive union's column missing on one side",
+                ));
+            };
+            let t = self.new_col(c, span)?;
+            targets.push(t);
+            map.push(SetMap {
+                sources: vec![anchor_cols[a], step_cols[b]],
+                target: t,
+            });
+        }
+        // SEARCH and CYCLE define the query's columns after the union's (DB 37 decision 50).
+        let mut extra = rel.columns[union.columns.len()..].iter();
+        let mut next_col = |l: &mut Self| -> Result<ColId> {
+            let c = extra
+                .next()
+                .ok_or_else(|| internal(span, "a SEARCH or CYCLE column missing"))?;
+            l.new_col(c, span)
+        };
+        let search = match search {
+            Some(s) => Some(RecSearch {
+                depth_first: s.depth_first,
+                by: s.by.iter().map(|i| targets[*i]).collect(),
+                set: next_col(self)?,
+            }),
+            None => None,
+        };
+        let cycle = match cycle {
+            Some(c) => {
+                let set = next_col(self)?;
+                let using = next_col(self)?;
+                let mark = match c.mark {
+                    Some((v, d)) => Some((self.free_expr(v)?, self.free_expr(d)?)),
+                    None => None,
+                };
+                Some(RecCycle {
+                    by: c.by.iter().map(|i| targets[*i]).collect(),
+                    set,
+                    mark,
+                    using,
+                })
+            }
+            None => None,
+        };
+        let mut all_cols = targets;
+        all_cols.extend(search.iter().map(|s| s.set));
+        if let Some(c) = &cycle {
+            all_cols.extend([c.set, c.using]);
+        }
+        let ru = self.node(
+            Op::RecursiveUnion {
+                all,
+                work,
+                map,
+                search,
+                cycle,
+            },
+            vec![anchor, step],
+            span,
+        )?;
+        // The Sort and Limit above the union, if any, lower over the RecursiveUnion and pass its SEARCH and
+        // CYCLE columns on.
+        self.nodes[u.0 as usize] = Some(ru);
+        self.cols[u.0 as usize] = Some(all_cols);
+        let n = self.rel(rel.inputs[0])?;
+        Ok((n, self.cols_of(rel.inputs[0])))
+    }
+
+    /// A base table's `Scan`: its keys are the primary key and the unique and business keys whose columns are all
+    /// NOT NULL, its `fds` the declared functional dependencies (DB 37 decision 48). `rowid` adds the row id.
+    pub fn scan(
+        &mut self,
+        t: &crossdb_catalog::Table,
+        rel: &bound::Rel,
+        rowid: Option<&mut Option<ColId>>,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let table = qname(&t.name);
+        let mut cols = Vec::new();
+        for (c, b) in t.columns.iter().zip(&rel.columns) {
+            let id = self.col(
+                Column {
+                    name: b.name.as_ref().map(|n| n.text.clone()).unwrap_or_default(),
+                    ty: b.ty.clone(),
+                    nullable: c.nullable,
+                    collation: b
+                        .collation
+                        .as_ref()
+                        .and_then(|x| x.name())
+                        .map(str::to_owned),
+                    base: Some((table.clone(), c.name.text.clone())),
+                },
+                span,
+            )?;
+            cols.push(id);
+        }
+        let set = |idx: &[usize]| ColSet::from_cols(idx.iter().map(|i| cols[*i]));
+        let mut keys: Vec<ColSet> = Vec::new();
+        let mut push = |k: ColSet| {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        };
+        if let Some(pk) = &t.primary_key {
+            push(set(&pk.columns));
+        }
+        for k in t.unique.iter().chain(&t.rule5.business_keys) {
+            if k.columns.iter().all(|i| !t.columns[*i].nullable) {
+                push(set(&k.columns));
+            }
+        }
+        let fds = t
+            .rule5
+            .functional
+            .iter()
+            .map(|(a, b)| (set(a), set(b)))
+            .collect();
+        let rid = match rowid {
+            Some(slot) => {
+                let id = self.col(
+                    Column {
+                        name: "rowid".into(),
+                        ty: Type::Int64,
+                        nullable: false,
+                        collation: None,
+                        base: Some((table.clone(), "rowid".into())),
+                    },
+                    span,
+                )?;
+                *slot = Some(id);
+                Some(id)
+            }
+            None => None,
+        };
+        let n = self.node(
+            Op::Scan {
+                table,
+                cols: cols.clone(),
+                rowid: rid,
+                keys,
+                fds,
+            },
+            vec![],
+            span,
+        )?;
+        Ok((n, cols))
+    }
+
+    fn values(&mut self, rel: &bound::Rel, rows: usize) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let width = rel.columns.len();
+        let mut cols = Vec::new();
+        for c in &rel.columns {
+            cols.push(self.new_col(c, span)?);
+        }
+        let mut out = Vec::new();
+        for r in 0..rows {
+            let mut row = Vec::new();
+            for e in &rel.exprs[r * width..(r + 1) * width] {
+                row.push(self.free_expr(*e)?);
+            }
+            out.push(row);
+        }
+        let n = self.node(
+            Op::Values {
+                cols: cols.clone(),
+                rows: out,
+            },
+            vec![],
+            span,
+        )?;
+        Ok((n, cols))
+    }
+
+    /// `WHERE`: a top-level `EXISTS`, `NOT EXISTS` or `IN` conjunct is a `semi` or `anti` `Apply`; the other
+    /// conjuncts are one `Filter` above them.
+    pub fn filter(&mut self, pred: BExpr, input: &mut NodeId) -> Result<()> {
+        let span = self.bexpr(pred).span;
+        let mut conjuncts = Vec::new();
+        self.conjuncts(pred, &mut conjuncts);
+        let mut rest = Vec::new();
+        for c in conjuncts {
+            if !self.semi_join(c, input)? {
+                rest.push(c);
+            }
+        }
+        let mut preds = Vec::new();
+        for c in rest {
+            preds.push(self.expr(c, input)?);
+        }
+        let pred = match preds.len() {
+            0 => return Ok(()),
+            1 => preds[0],
+            _ => self.add(
+                Expr::Call {
+                    func: Func::And,
+                    ty: Type::Boolean,
+                    args: preds.into_iter().map(Arg::Expr).collect(),
+                },
+                pred,
+            )?,
+        };
+        *input = self.node(Op::Filter { pred }, vec![*input], span)?;
+        Ok(())
+    }
+
+    fn conjuncts(&self, e: BExpr, out: &mut Vec<BExpr>) {
+        match &self.bexpr(e).kind {
+            ExprKind::Op {
+                op: BOp::And,
+                args,
+                negated: false,
+            } => args.iter().for_each(|a| self.conjuncts(*a, out)),
+            _ => out.push(e),
+        }
+    }
+
+    /// A conjunct that is `EXISTS`, `NOT EXISTS` or `IN` as a `semi` or `anti` `Apply`; false for any other.
+    fn semi_join(&mut self, c: BExpr, input: &mut NodeId) -> Result<bool> {
+        use crossdb_ir::op::ApplyKind;
+        let span = self.bexpr(c).span;
+        let (kind, sub) = match &self.bexpr(c).kind {
+            ExprKind::Subquery { .. } => (ApplyKind::Semi, c),
+            ExprKind::Op {
+                op: BOp::Not,
+                args,
+                negated: false,
+            } if matches!(
+                self.bexpr(args[0]).kind,
+                ExprKind::Subquery {
+                    kind: SubqueryKind::Exists,
+                    ..
+                }
+            ) =>
+            {
+                (ApplyKind::Anti, args[0])
+            }
+            _ => return Ok(false),
+        };
+        let ExprKind::Subquery {
+            kind: sk,
+            rel,
+            operand,
+        } = self.bexpr(sub).kind.clone()
+        else {
+            return Ok(false);
+        };
+        let inner = match sk {
+            SubqueryKind::Exists => self.rel(rel)?,
+            SubqueryKind::In => {
+                let mut inner = self.rel(rel)?;
+                let c0 = *self
+                    .outputs(inner)
+                    .first()
+                    .ok_or_else(|| internal(span, "IN over no column"))?;
+                let x = operand.ok_or_else(|| internal(span, "IN with no operand"))?;
+                let lhs = self.expr(x, &mut inner)?;
+                let rhs = self.add(Expr::Col(c0), sub)?;
+                let pred = self.add(
+                    Expr::Call {
+                        func: Func::Eq,
+                        ty: Type::Boolean,
+                        args: vec![Arg::Expr(lhs), Arg::Expr(rhs)],
+                    },
+                    sub,
+                )?;
+                self.node(Op::Filter { pred }, vec![inner], span)?
+            }
+            _ => return Ok(false),
+        };
+        self.apply(kind, None, None, inner, input, span)?;
+        Ok(true)
+    }
+
+    /// The expressions as output columns: a column of the input that isn't listed yet passes through, anything
+    /// else is defined.
+    fn project(
+        &mut self,
+        exprs: &[BExpr],
+        rel: &bound::Rel,
+        input: &mut NodeId,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let order = self.ir.node(*input).props.order.clone();
+        let mut lowered = Vec::new();
+        for e in exprs {
+            lowered.push(self.expr(*e, input)?);
+        }
+        self.keep_order(order, input, rel.span)?;
+        self.project_lowered(lowered, &rel.columns, *input, rel.span)
+    }
+
+    /// Sorts `input` again by `order` when the window calls and subqueries lowered over it lost that order: a
+    /// `Window` or an `Apply` doesn't promise to keep it.
+    fn keep_order(
+        &mut self,
+        order: Vec<crossdb_ir::op::SortKey>,
+        input: &mut NodeId,
+        span: crate::Span,
+    ) -> Result<()> {
+        if !order.is_empty() && !self.ir.node(*input).props.order.starts_with(&order) {
+            *input = self.node(Op::Sort { keys: order }, vec![*input], span)?;
+        }
+        Ok(())
+    }
+
+    fn project_lowered(
+        &mut self,
+        lowered: Vec<ExprId>,
+        columns: &[bound::Column],
+        input: NodeId,
+        span: crate::Span,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let visible = ColSet::from_cols(self.outputs(input));
+        let mut out: Vec<OutItem> = Vec::new();
+        let mut cols = Vec::new();
+        for (i, x) in lowered.into_iter().enumerate() {
+            // A column passes through under its own name; an alias defines a new column (`#b := #a`), so the
+            // result's column names are the statement's.
+            let name = columns[i]
+                .name
+                .as_ref()
+                .map(|n| n.text.as_str())
+                .unwrap_or("");
+            let pass = match self.ir.expr(x) {
+                Expr::Col(c)
+                    if visible.contains(*c)
+                        && !out.iter().any(|o| o.col == *c)
+                        && self.ir.column(*c).name == name =>
+                {
+                    Some(*c)
+                }
+                _ => None,
+            };
+            let item = match pass {
+                Some(c) => OutItem { col: c, expr: None },
+                None => OutItem {
+                    col: self.new_col(&columns[i], span)?,
+                    expr: Some(x),
+                },
+            };
+            cols.push(item.col);
+            out.push(item);
+        }
+        let n = self.node(Op::Project { out }, vec![input], span)?;
+        Ok((n, cols))
+    }
+
+    /// `EXTEND`: the input's columns, then the expressions, as one `Project`.
+    fn extend(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let mut input = self.rel(rel.inputs[0])?;
+        let mut lowered = Vec::new();
+        for c in self.cols_of(rel.inputs[0]) {
+            lowered.push(
+                self.ir
+                    .add_expr(Expr::Col(c))
+                    .map_err(|e| self.ir_err(e, rel.span))?,
+            );
+        }
+        let order = self.ir.node(input).props.order.clone();
+        for e in &rel.exprs {
+            lowered.push(self.expr(*e, &mut input)?);
+        }
+        self.keep_order(order, &mut input, rel.span)?;
+        self.project_lowered(lowered, &rel.columns, input, rel.span)
+    }
+
+    /// A window call as its own `Window` over `input`; `input` is that `Window` afterwards.
+    pub fn window_call(&mut self, e: BExpr, input: &mut NodeId) -> Result<ColId> {
+        let x = self.bexpr(e).clone();
+        let ExprKind::Call {
+            function,
+            args,
+            over: Some(w),
+            ..
+        } = &x.kind
+        else {
+            return Err(internal(x.span, "a window call that isn't one"));
+        };
+        let mut a = Vec::new();
+        for y in args {
+            a.push(self.expr(*y, input)?);
+        }
+        let mut partition = Vec::new();
+        for p in &w.partition_by {
+            partition.push(self.as_column(*p, input)?);
+        }
+        let keys: Vec<&bound::SortKey> = w.order_by.iter().collect();
+        let order = self.sort_keys(&keys, input)?;
+        let col = self.temp_col(self.ty(e), x.nullable, x.span)?;
+        let call = WinCall {
+            col,
+            func: function.name.to_ascii_lowercase(),
+            args: a,
+            partition,
+            order,
+            frame: w.frame.clone(),
+        };
+        *input = self.node(Op::Window { funcs: vec![call] }, vec![*input], x.span)?;
+        Ok(col)
+    }
+
+    fn join(
+        &mut self,
+        rel: &bound::Rel,
+        kind: BJoin,
+        lateral: bool,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        use crossdb_ir::op::ApplyKind;
+        let span = rel.span;
+        let mut left = self.rel(rel.inputs[0])?;
+        let mut right = self.rel(rel.inputs[1])?;
+        let mut cols = self.cols_of(rel.inputs[0]);
+        cols.extend(self.cols_of(rel.inputs[1]));
+        if lateral {
+            if let Some(on) = rel.exprs.first() {
+                self.filter(*on, &mut right)?;
+            }
+            let k = match kind {
+                BJoin::Left => ApplyKind::Left,
+                BJoin::Inner | BJoin::Cross => ApplyKind::Inner,
+                _ => return Err(internal(span, "a LATERAL join is inner, cross or left")),
+            };
+            self.apply(k, None, None, right, &mut left, span)?;
+            return Ok((left, cols));
+        }
+        let k = match kind {
+            BJoin::Inner => JoinKind::Inner,
+            BJoin::Left => JoinKind::Left,
+            BJoin::Right => JoinKind::Right,
+            BJoin::Full => JoinKind::Full,
+            BJoin::Cross => JoinKind::Cross,
+        };
+        let on = match rel.exprs.first() {
+            Some(e) => Some(self.free_expr(*e)?),
+            None => None,
+        };
+        let k = if on.is_none() { JoinKind::Cross } else { k };
+        let n = self.node(Op::Join { kind: k, on }, vec![left, right], span)?;
+        Ok((n, cols))
+    }
+
+    fn aggregate(
+        &mut self,
+        rel: &bound::Rel,
+        keys: usize,
+        sets: &[Vec<usize>],
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let mut input = self.rel(rel.inputs[0])?;
+        let mut group = Vec::new();
+        for k in &rel.exprs[..keys] {
+            group.push(self.as_column(*k, &mut input)?);
+        }
+        let mut aggs = Vec::new();
+        let mut cols = group.clone();
+        for (i, e) in rel.exprs[keys..].iter().enumerate() {
+            let col = self.new_col(&rel.columns[keys + i], span)?;
+            aggs.push(self.agg_call(*e, col, &mut input)?);
+            cols.push(col);
+        }
+        let plain = sets.len() == 1 && sets[0].len() == keys;
+        let sets = (!plain).then(|| {
+            sets.iter()
+                .map(|s| s.iter().map(|i| group[*i]).collect())
+                .collect()
+        });
+        let n = self.node(
+            Op::Aggregate {
+                group,
+                sets,
+                grouping: None,
+                aggs,
+            },
+            vec![input],
+            span,
+        )?;
+        Ok((n, cols))
+    }
+
+    fn sort(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let RelOp::Sort(dirs) = &rel.op else {
+            unreachable!()
+        };
+        let mut input = self.rel(rel.inputs[0])?;
+        let cols = self.cols_of(rel.inputs[0]);
+        let keys: Vec<bound::SortKey> = rel
+            .exprs
+            .iter()
+            .zip(dirs)
+            .map(|(e, (asc, nf))| bound::SortKey {
+                expr: *e,
+                ascending: *asc,
+                nulls_first: *nf,
+            })
+            .collect();
+        let refs: Vec<&bound::SortKey> = keys.iter().collect();
+        let keys = self.sort_keys(&refs, &mut input)?;
+        let mut n = self.node(Op::Sort { keys }, vec![input], span)?;
+        if self.outputs(n) != cols {
+            let out = cols
+                .iter()
+                .map(|c| OutItem {
+                    col: *c,
+                    expr: None,
+                })
+                .collect();
+            n = self.node(Op::Project { out }, vec![n], span)?;
+        }
+        Ok((n, cols))
+    }
+
+    fn setop(
+        &mut self,
+        rel: &bound::Rel,
+        kind: BSet,
+        all: bool,
+        pairs: &[(Option<usize>, Option<usize>)],
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let mut targets = Vec::new();
+        for c in &rel.columns {
+            targets.push(self.new_col(c, span)?);
+        }
+        let mut inputs = Vec::new();
+        let mut sources: Vec<Vec<ColId>> = vec![Vec::new(); targets.len()];
+        for (side, r) in rel.inputs.iter().enumerate() {
+            let mut n = self.rel(*r)?;
+            let cols = self.cols_of(*r);
+            // Each side's columns, in output order, cast to the output type or null where the side has none.
+            let mut out = Vec::new();
+            let mut changed = false;
+            for (k, p) in pairs.iter().enumerate() {
+                let pos = if side == 0 { p.0 } else { p.1 };
+                let target = &rel.columns[k];
+                let item = match pos {
+                    Some(i) if self.ir.column(cols[i]).ty == target.ty => OutItem {
+                        col: cols[i],
+                        expr: None,
+                    },
+                    Some(i) => {
+                        changed = true;
+                        let a = self
+                            .ir
+                            .add_expr(Expr::Col(cols[i]))
+                            .map_err(|e| self.ir_err(e, span))?;
+                        let x = self
+                            .ir
+                            .add_expr(Expr::Cast {
+                                arg: a,
+                                ty: target.ty.clone(),
+                            })
+                            .map_err(|e| self.ir_err(e, span))?;
+                        OutItem {
+                            col: self.new_col(target, span)?,
+                            expr: Some(x),
+                        }
+                    }
+                    None => {
+                        changed = true;
+                        let x = self
+                            .ir
+                            .add_expr(Expr::Lit {
+                                ty: target.ty.clone(),
+                                value: None,
+                            })
+                            .map_err(|e| self.ir_err(e, span))?;
+                        OutItem {
+                            col: self.new_col(target, span)?,
+                            expr: Some(x),
+                        }
+                    }
+                };
+                sources[k].push(item.col);
+                out.push(item);
+            }
+            if changed || self.outputs(n) != out.iter().map(|o| o.col).collect::<Vec<_>>() {
+                n = self.node(Op::Project { out }, vec![n], span)?;
+            }
+            inputs.push(n);
+        }
+        let map = targets
+            .iter()
+            .zip(sources)
+            .map(|(t, s)| SetMap {
+                sources: s,
+                target: *t,
+            })
+            .collect();
+        let kind = match kind {
+            BSet::Union => SetKind::Union,
+            BSet::Intersect => SetKind::Intersect,
+            BSet::Except => SetKind::Except,
+        };
+        let n = self.node(Op::SetOp { kind, all, map }, inputs, span)?;
+        Ok((n, targets))
+    }
+
+    fn unnest(
+        &mut self,
+        rel: &bound::Rel,
+        ordinality: bool,
+        outer: bool,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let (mut input, mut cols) = match rel.inputs.first() {
+            Some(i) => (self.rel(*i)?, self.cols_of(*i)),
+            None => (
+                self.node(
+                    Op::Values {
+                        cols: vec![],
+                        rows: vec![vec![]],
+                    },
+                    vec![],
+                    span,
+                )?,
+                vec![],
+            ),
+        };
+        let base = cols.len();
+        let src = self.expr(rel.exprs[0], &mut input)?;
+        let elem = self.new_col(&rel.columns[base], span)?;
+        cols.push(elem);
+        let ord = if ordinality {
+            let c = self.new_col(&rel.columns[base + 1], span)?;
+            cols.push(c);
+            Some(c)
+        } else {
+            None
+        };
+        let n = self.node(
+            Op::Unnest {
+                src,
+                elem,
+                ordinality: ord,
+                outer,
+            },
+            vec![input],
+            span,
+        )?;
+        Ok((n, cols))
+    }
+}
+
+/// The bound operator's name, for messages.
+fn op_word(op: &RelOp) -> String {
+    let d = format!("{op:?}");
+    d.split([' ', '{', '(']).next().unwrap_or("").to_string()
+}

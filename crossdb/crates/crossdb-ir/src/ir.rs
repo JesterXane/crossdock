@@ -290,6 +290,20 @@ impl Ir {
                 return invalid(format!("unknown input {i}"));
             }
         }
+        // A node that sees its inputs' columns together never has two inputs that output the same column (DB 37
+        // decision 49). A set operation's map names its sources per input, so its inputs may share one.
+        let per_input = matches!(
+            op,
+            Op::SetOp { .. } | Op::RecursiveUnion { .. } | Op::Choose { .. }
+        );
+        let mut from_inputs = ColSet::new();
+        for i in inputs.iter().filter(|_| !per_input) {
+            let out = self.nodes[i.index()].props.output_set();
+            if let Some(c) = out.intersect(&from_inputs).iter().next() {
+                return invalid(format!("two inputs output column {c}"));
+            }
+            from_inputs = from_inputs.union(&out);
+        }
         let defined = self.defined_for(&op, &inputs);
         let mut seen = ColSet::new();
         for c in &defined {
@@ -612,8 +626,40 @@ impl Ir {
         if let Op::SetOp { map, .. } | Op::Choose { map, .. } = op {
             self.check_map(map, inputs.len())?;
         }
-        if let Op::RecursiveUnion { map, .. } = op {
+        if let Op::RecursiveUnion {
+            map, search, cycle, ..
+        } = op
+        {
             self.check_map(map, 2)?;
+            let targets = ColSet::from_cols(map.iter().map(|m| m.target));
+            let by_targets = |by: &[ColId]| {
+                if by.is_empty() || !by.iter().all(|c| targets.contains(*c)) {
+                    return invalid("search and cycle are by the RecursiveUnion's map targets");
+                }
+                Ok(())
+            };
+            if let Some(s) = search {
+                by_targets(&s.by)?;
+                if self.cols[s.set.index()].ty != Type::Int64 {
+                    return invalid("a search column is INT64");
+                }
+            }
+            if let Some(c) = cycle {
+                by_targets(&c.by)?;
+                match c.mark {
+                    Some((v, d)) => {
+                        self.want_col_type(c.set, v)?;
+                        self.want_col_type(c.set, d)?;
+                    }
+                    None if self.cols[c.set.index()].ty != Type::Boolean => {
+                        return invalid("a cycle column without mark(…) is BOOLEAN");
+                    }
+                    None => {}
+                }
+                if !matches!(self.cols[c.using.index()].ty, Type::Array(_)) {
+                    return invalid("a cycle path column is an ARRAY");
+                }
+            }
         }
         Ok(())
     }
@@ -1522,9 +1568,10 @@ impl Ir {
                 v.extend(aggs.iter().map(|a| a.col));
                 v
             }
-            Op::SetOp { map, .. } | Op::RecursiveUnion { map, .. } | Op::Choose { map, .. } => {
+            Op::SetOp { map, .. } | Op::Choose { map, .. } => {
                 map.iter().map(|m| m.target).collect()
             }
+            Op::RecursiveUnion { .. } => defined.to_vec(),
             Op::Pivot { group, cells, .. } => {
                 with(group.clone(), cells.iter().map(|c| c.agg.col).collect())
             }

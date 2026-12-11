@@ -131,6 +131,26 @@ pub struct UnpivotGroup {
     pub label: ExprId,
 }
 
+/// `RecursiveUnion`'s `SEARCH` (DB 37 decision 50): `search(depth|breadth, by(#a, …), set(#s))`. The node
+/// defines `set`, the `INT64` order of each row in the search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecSearch {
+    pub depth_first: bool,
+    pub by: Vec<ColId>,
+    pub set: ColId,
+}
+
+/// `RecursiveUnion`'s `CYCLE` (DB 37 decision 50): `cycle(by(#a, …), set(#c), mark(v, d)?, using(#p))`. The node
+/// defines `set`, the cycle mark (`v` on a row that closes a cycle, else `d`; `TRUE` and `FALSE` without `mark`),
+/// and `using`, the path of `by` values that reached the row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecCycle {
+    pub by: Vec<ColId>,
+    pub set: ColId,
+    pub mark: Option<(ExprId, ExprId)>,
+    pub using: ColId,
+}
+
 /// One `WHEN` clause of `Merge`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MergeWhen {
@@ -414,8 +434,8 @@ pub enum Op {
         all: bool,
         work: Vec<ColId>,
         map: Vec<SetMap>,
-        search: Option<String>,
-        cycle: Option<String>,
+        search: Option<RecSearch>,
+        cycle: Option<RecCycle>,
     },
     WorkTable {
         cols: Vec<ColId>,
@@ -811,8 +831,17 @@ impl Op {
                 v.extend(aggs.iter().map(|a| a.col));
             }
             Op::Window { funcs } => v.extend(funcs.iter().map(|w| w.col)),
-            Op::SetOp { map, .. } | Op::RecursiveUnion { map, .. } | Op::Choose { map, .. } => {
+            Op::SetOp { map, .. } | Op::Choose { map, .. } => {
                 v.extend(map.iter().map(|m| m.target))
+            }
+            Op::RecursiveUnion {
+                map, search, cycle, ..
+            } => {
+                v.extend(map.iter().map(|m| m.target));
+                v.extend(search.iter().map(|s| s.set));
+                if let Some(c) = cycle {
+                    v.extend([c.set, c.using]);
+                }
             }
             Op::Pivot { cells, .. } => v.extend(cells.iter().map(|c| c.agg.col)),
             Op::Unpivot { values, name, .. } => {
@@ -898,11 +927,19 @@ impl Op {
                     v.extend(m.sources.iter().copied());
                 }
             }
-            Op::RecursiveUnion { work, map, .. } => {
+            Op::RecursiveUnion {
+                work,
+                map,
+                search,
+                cycle,
+                ..
+            } => {
                 v.extend(work.iter().copied());
                 for m in map {
                     v.extend(m.sources.iter().copied());
                 }
+                search.iter().for_each(|s| v.extend(s.by.iter().copied()));
+                cycle.iter().for_each(|c| v.extend(c.by.iter().copied()));
             }
             Op::Pivot {
                 group,
@@ -981,6 +1018,12 @@ impl Op {
                 }
             }
             Op::Filter { pred } => v.push(*pred),
+            Op::RecursiveUnion {
+                cycle: Some(RecCycle {
+                    mark: Some((a, b)), ..
+                }),
+                ..
+            } => v.extend([*a, *b]),
             Op::Project { out } => ret(&mut v, out),
             Op::Join { on, .. } | Op::Apply { on, .. } => v.extend(on.iter().copied()),
             Op::Aggregate { aggs, .. } => {

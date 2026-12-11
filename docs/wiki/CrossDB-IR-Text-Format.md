@@ -222,7 +222,7 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `Limit` | 1 | `count(e)?`, `offset(e)?`, `ties` | passes |
 | `Distinct` | 1 | `on(#a, …)?` | passes |
 | `SetOp` | 2 or more | `kind(union|intersect|except)`, `all|distinct`, `map((#a, #b, …) -> #c, …)` | the `map` targets: one source column per input |
-| `RecursiveUnion` | 2 (anchor, step) | `all|distinct`, `work(#w, …)`, `map(…)`, `search('…')?`, `cycle('…')?` | the `map` targets. `work` names the columns of the `WorkTable` inside the step |
+| `RecursiveUnion` | 2 (anchor, step) | `all|distinct`, `work(#w, …)`, `map(…)`, `search(depth|breadth, by(#a, …), set(#s))?`, `cycle(by(#a, …), set(#c), mark(v, d)?, using(#p))?` | the `map` targets, then `#s`, then `#c` and `#p`. `work` names the columns of the `WorkTable` inside the step. `search` orders the rows depth or breadth first by `by` and numbers them in `#s` (`INT64`). `cycle` sets `#c` to `v` on a row whose `by` values are already on its path, else `d` (`TRUE` and `FALSE`, `BOOLEAN`, without `mark`), and `#p` (an `ARRAY` of `ROW`s) to that path; `by` names `map` targets (DB 37 decision 50) |
 | `WorkTable` | 0 | `cols(…)` | defines `cols`: the rows of the previous recursive step |
 | `Sample` | 1 | `method(bernoulli|system)`, `percent(e)`, `seed(e)?` | passes |
 | `Pivot` | 1 | `group(#a, …)`, `for(#p)`, `cells((e, #x := f(args) …), …)` | `group`, then each cell's column |
@@ -337,7 +337,7 @@ None of them outputs columns.
 
 - `SELECT` lowers bottom-up: `Scan` or `Values` for each source, `Join` for joins (a `LATERAL` join is an `Apply`), `Filter`, `Aggregate`, `Window`, `Project`, `Distinct`, `Sort`, then `Limit`.
 - `Aggregate` groups by columns. A grouping key that is an expression is computed by a `Project` under it. Window functions are computed by a `Window` node under the `Project` that uses them.
-- A `WITH` query is lowered once and shared by every reference (decision 4); `WITH RECURSIVE` lowers to `RecursiveUnion` with a `WorkTable`.
+- A `WITH` query is lowered once and shared by every reference (decision 4). Each reference after the first reads it through a `Project` that defines fresh columns (`#5 := #1`), so a self-join's two sides have their own columns (decision 49). `WITH RECURSIVE` lowers to `RecursiveUnion` with a `WorkTable`; the recursive part's references to the query read the `WorkTable`, and the query's `ORDER BY` and paging lower above the `RecursiveUnion`.
 - A subquery lowers to an `Apply` under the node whose expression holds it, and the expression names its output (decision 9). A scalar subquery is `scalar`. `EXISTS`, `NOT EXISTS` and `IN` that are top-level conjuncts of a `WHERE` are `semi` or `anti`; anywhere else, `EXISTS`, `IN`, `ANY` and `ALL` are `mark` (decision 38): `x IN q` and `x op ANY q` are `mark` with `on(op(x, #c))`, and `x op ALL q` is `not` of the `mark` with `on(not(op(x, #c)))`. `ARRAY(q)` is `scalar` over an `Aggregate` with `fn.array_agg`.
 - `PIVOT` lowers to `Pivot`. An aggregate inside an expression (`sum(qty) * 2`) fills its cell in a hidden column, and a `Project` above computes the expression (decision 43); a `FOR` expression that isn't a column is computed by a `Project` below. `UNPIVOT` lowers to one `Unpivot`; a group with no `AS` label is labelled with its columns' names joined by `_` as `TEXT` (`(jan_q, jan_amt)` gives `'jan_q_jan_amt'`, one column its own name), as BigQuery's [UNPIVOT operator](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unpivot_operator) does (decision 44).
 - Pipe steps lower to the operators they name; `IF` to `Choose`, `TEE` and `FORK` to several roots, `FINISH` to `Project out()`, `DESCRIBE` to `Values` (decision 29), and `ASSERT` to `Assert`.
@@ -364,6 +364,7 @@ A read error names the line, the column (counted in Unicode scalar values from 1
 - a wrong first line, a CR byte, or a missing final LF;
 - lines out of order, or a missing or second `return` line;
 - a reference to a node, column or parameter not defined above it; a column declared or defined twice; a column never defined; a node the `return` line doesn't reach;
+- two inputs that output the same column, in a node that sees its inputs' columns together (every node but `SetOp`, `RecursiveUnion` and `Choose`, whose `map` names each input's source) (decision 49);
 - an unknown operator; the wrong number of inputs; an unknown field, a field out of order, or a missing required field;
 - a call with the wrong number or types of arguments, or a computed column whose declared type differs from its expression's;
 - a column a node uses that neither its inputs nor an enclosing `Apply` provide; `Apply` `params` that aren't exactly the inner side's outer columns;

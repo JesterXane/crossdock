@@ -476,7 +476,7 @@ impl Binder<'_> {
         Type::parse(text).map_err(|e| self.type_error(span, format!("{text} isn't a type: {e}")))
     }
 
-    fn literal(&mut self, l: &ast::Literal, span: Span) -> Result<ExprId> {
+    pub(crate) fn literal(&mut self, l: &ast::Literal, span: Span) -> Result<ExprId> {
         let text = self.text(span).to_string();
         let (ty, nullable) = match l.kind {
             LiteralKind::String | LiteralKind::National | LiteralKind::Unicode => {
