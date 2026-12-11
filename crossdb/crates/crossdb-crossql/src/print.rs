@@ -477,6 +477,17 @@ impl<'a> Printer<'a> {
                 ]);
                 self.transaction_modes(m);
             }
+            StatementBody::SetSessionScanPolicy { forbid } => {
+                self.kws(&[Kw::Set, Kw::Session, Kw::Scan, Kw::Policy]);
+                self.kw(if *forbid { Kw::Forbid } else { Kw::Allow });
+            }
+            StatementBody::Explain { analyze, body, .. } => {
+                self.kw(Kw::Explain);
+                if *analyze {
+                    self.kw(Kw::Analyze);
+                }
+                self.body(body);
+            }
             StatementBody::SetTransaction(m) => {
                 self.kws(&[Kw::Set, Kw::Transaction]);
                 self.transaction_modes(m);
@@ -845,10 +856,18 @@ impl<'a> Printer<'a> {
                 self.w("->>");
                 self.paren_idents(to);
             }
-            Rule5Declaration::Path { name, columns } => {
+            Rule5Declaration::Path {
+                name,
+                columns,
+                allow_scan,
+            } => {
                 self.kw(Kw::Path);
                 self.ident(name);
                 self.paren_idents(columns);
+                if let Some(r) = allow_scan {
+                    self.kws(&[Kw::Allow, Kw::Scan]);
+                    self.literal(r);
+                }
             }
             Rule5Declaration::JoinDependency(components) => {
                 self.kws(&[Kw::Join, Kw::Dependency]);

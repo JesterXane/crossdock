@@ -126,6 +126,7 @@ StatementBody ::= Query
                 | SavepointStatement
                 | ReleaseStatement
                 | SessionStatement
+                | 'EXPLAIN' 'ANALYZE'? StatementBody
 
 /* == Queries == */
 
@@ -340,7 +341,7 @@ TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierL
 Rule5Declaration ::= 'BUSINESS' 'KEY' '(' IdentifierList ')'
                    | 'FUNCTIONAL' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' '(' IdentifierList ')'
                    | 'MULTIVALUED' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' ^'>' '(' IdentifierList ')'
-                   | 'PATH' Identifier '(' IdentifierList ')'
+                   | 'PATH' Identifier '(' IdentifierList ')' ('ALLOW' 'SCAN' CHARACTER_STRING)?
                    | 'JOIN' 'DEPENDENCY' '(' IdentifierList ')' (',' '(' IdentifierList ')')+
 ReferentialAction ::= 'ON' ('DELETE' | 'UPDATE') ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT'))
 DropBehavior ::= 'CASCADE' | 'RESTRICT'
@@ -419,6 +420,7 @@ SavepointStatement ::= 'SAVEPOINT' Identifier
 ReleaseStatement ::= 'RELEASE' 'SAVEPOINT'? Identifier
 /* `SET SESSION DIALECT` is always lexed with the CrossQL rules, so it works from any dialect. */
 SessionSettings ::= 'DIALECT' DialectName | 'CHARACTERISTICS' 'AS' 'TRANSACTION' TransactionModes
+                  | 'SCAN' 'POLICY' ('FORBID' | 'ALLOW')
 /* GQL session commands; several may follow each other without `;`. */
 SessionStatement ::= SessionCommand+
 SessionCommand ::= 'SESSION' ( 'SET' SessionSet | 'RESET' SessionReset? | 'CLOSE' )
@@ -718,21 +720,21 @@ Identifier ::= IDENTIFIER | DELIMITED_IDENTIFIER | UNICODE_DELIMITED_IDENTIFIER 
    A keyword is reserved unless this rule lists it. The list is the largest that keeps the grammar LL(1) with its
    exceptions: `check-grammar` checks that each word can be a name without a conflict and that no reserved word
    could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alphabetical order. */
-NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
-                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'ATOMIC' | 'BREADTH' | 'BUSINESS' | 'BY' | 'CHAIN'
+NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW' | 'ALTER' | 'ALWAYS'
+                  | 'ANALYZE' | 'ANCESTOR' | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'ATOMIC' | 'BREADTH' | 'BUSINESS' | 'BY' | 'CHAIN'
                   | 'CHARACTERISTICS' | 'CHECK' | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION'
                   | 'CONDITIONAL' | 'CONSTRAINT' | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT'
                   | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA' | 'DEFINE' | 'DEPENDENCY' | 'DEPTH' | 'DESCENDANT'
                   | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
-                  | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST'
-                  | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
+                  | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPLAIN' | 'EXPORT' | 'EXTEND'
+                  | 'FIRST' | 'FOLLOWING' | 'FORBID' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
                   | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED'
                   | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE'
                   | 'MULTIVALUED' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NULLABLE' | 'OMIT' | 'ONLY' | 'ORDINALITY'
                   | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER' | 'PARAMETERS' | 'PASSING'
-                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
+                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'POLICY' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
                   | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REASON' | 'REFERENCES' | 'RELATIONSHIPS'
-                  | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
+                  | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCAN' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
                   | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'

@@ -145,6 +145,7 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 | `dml` | `INSERT`, `UPDATE`, `DELETE`, `MERGE` |
 | `ddl` | `CREATE`, `ALTER` and `DROP` for tables, indexes and graphs |
 | `txn` | Transaction control |
+| `plan` | `EXPLAIN`, the scan policy and exempt query paths (DB 46) |
 | `pipe` | Pipe syntax: every pipe step |
 | `match` | CrossQL's `MATCH` step, `USE` and `OPTIONAL MATCH` |
 | `gql` | Plain GQL queries |

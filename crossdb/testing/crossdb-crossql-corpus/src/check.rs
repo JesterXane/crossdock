@@ -13,13 +13,14 @@ use crate::recognize::recognize;
 use crate::script::{self, Dialect};
 
 /// The corpus families, in the order of the format page's table.
-pub const FAMILIES: [&str; 16] = [
+pub const FAMILIES: [&str; 17] = [
     "lexical",
     "query",
     "expr",
     "dml",
     "ddl",
     "txn",
+    "plan",
     "pipe",
     "match",
     "gql",
@@ -291,12 +292,13 @@ fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Out
             },
         },
         // Later stages need a query the grammar accepts.
-        Stage::Bind | Stage::Lower | Stage::Run => accept(lexer, a, &c.query, d).map_err(|m| {
-            format!(
-                "{code} is a {} error, so the grammar must accept the query: {m}",
-                entry.stage.name()
-            )
-        }),
+        Stage::Bind | Stage::Lower | Stage::Plan | Stage::Run => accept(lexer, a, &c.query, d)
+            .map_err(|m| {
+                format!(
+                    "{code} is a {} error, so the grammar must accept the query: {m}",
+                    entry.stage.name()
+                )
+            }),
     })
 }
 

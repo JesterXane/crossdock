@@ -6,7 +6,8 @@
 # and never reused or renumbered once merged. SQLSTATEs are the values and condition names in PostgreSQL's
 # Appendix A (https://www.postgresql.org/docs/current/errcodes-appendix.html). Stages: lex (the lexical grammar
 # rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), lower (the
-# bound statement doesn't fit the logical IR's limits), run (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
+# bound statement doesn't fit the logical IR's limits), plan (access-path planning and the scan policy, DB 46),
+# run (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
 CQ-AUTH-0001 42501 bind - the session isn't allowed this access to the object
 CQ-COLL-0001 42P21 bind - the operands have different explicit collations
 CQ-COLL-0002 42P22 bind - the operands have different implicit collations: add COLLATE
@@ -63,6 +64,10 @@ CQ-PIPE-0005 42601 bind - FORK, FINISH, CREATE TABLE, INSERT and EXPORT DATA mus
 CQ-PIPE-0006 42601 bind - an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those
 CQ-PIPE-0007 0A000 bind - EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)
 CQ-PIPE-0008 42704 bind - no file format or compression codec has this name
+CQ-PLAN-0001 42Z01 plan relational SCAN POLICY FORBID refuses a full scan of a permanent table: add an index or an exempt path
+CQ-PLAN-0002 54001 plan - the statement's plan would have more than 1,000,000 nodes
+CQ-PLAN-0003 0A000 bind - EXPLAIN ANALYZE isn't available yet (DB 46b)
+CQ-PLAN-0004 42601 bind - EXPLAIN can't explain another EXPLAIN
 CQ-QRY-0001 42803 bind relational the column must be grouped or used in an aggregate
 CQ-QRY-0002 42601 bind relational the queries of a set operation have different numbers of columns
 CQ-QRY-0003 42P19 bind relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
