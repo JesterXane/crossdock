@@ -663,8 +663,9 @@ struct SeccompNotifSizes {
     seccomp_data: u16,
 }
 
-/// One stopped system call: the notification's ID, the caller's pid (as the listener's pid namespace sees it), the
-/// call's audit architecture and number.
+/// One stopped system call: the notification's ID, the ID of the thread that made the call (the kernel's
+/// `seccomp_notif.pid`: a thread ID, as the listener's pid namespace sees it, so it equals the process ID only on the
+/// process's main thread), the call's audit architecture and number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub id: u64,
@@ -1278,6 +1279,17 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_secs(30));
             let _ = kill(pid, SIGKILL);
         });
+        // If an assertion below fails, kill the child: it holds its own copy of the listener, so its stopped call
+        // would otherwise wait for good after this process exits.
+        struct KillOnPanic(i32);
+        impl Drop for KillOnPanic {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    let _ = kill(self.0, SIGKILL);
+                }
+            }
+        }
+        let _guard = KillOnPanic(pid);
         let mut lines = std::io::BufRead::lines(std::io::BufReader::new(r));
         let fd: RawFd = loop {
             let l = lines
@@ -1291,7 +1303,17 @@ mod tests {
         };
         let listener = Listener::new(child.get_fd(fd).unwrap()).unwrap();
         let n = listener.recv().unwrap().expect("a stopped call");
-        assert_eq!(n.pid as i32, child.pid());
+        // The harness runs the test on a thread of its own, so the stopped thread's ID is not the child's pid; its
+        // thread group is.
+        let status = std::fs::read_to_string(format!("/proc/{}/status", n.pid)).unwrap();
+        let tgid = status
+            .lines()
+            .find_map(|l| l.strip_prefix("Tgid:"))
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        assert_eq!(tgid, child.pid(), "the stopped call came from the child");
         #[cfg(target_arch = "x86_64")]
         assert_eq!((n.nr, n.arch), (39, 0xC000_003E));
         #[cfg(target_arch = "aarch64")]
@@ -1378,12 +1400,31 @@ mod tests {
 
     #[test]
     fn mount_flags_read_the_nosuid_nodev_noexec_bits_of_proc() {
-        // /proc is mounted nosuid, nodev and noexec on every Linux distribution and in WSL.
+        // Most systems mount /proc nosuid, nodev and noexec, but not all (some microVM guests mount it plain), so
+        // the expected bits come from the mount's options in /proc/self/mountinfo (proc(5): field 5 is the mount
+        // point, field 6 the per-mount options).
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let options = info
+            .lines()
+            .map(|l| l.split(' ').collect::<Vec<_>>())
+            .rfind(|f| f.len() > 5 && f[4] == "/proc")
+            .map(|f| f[5].to_owned())
+            .unwrap();
+        let mut expected = 0;
+        for (name, bit) in [
+            ("nosuid", MS_NOSUID),
+            ("nodev", MS_NODEV),
+            ("noexec", MS_NOEXEC),
+        ] {
+            if options.split(',').any(|o| o == name) {
+                expected |= bit;
+            }
+        }
         let f = mount_flags(Path::new("/proc")).unwrap();
         assert_eq!(
             f & (MS_NOSUID | MS_NODEV | MS_NOEXEC),
-            MS_NOSUID | MS_NODEV | MS_NOEXEC,
-            "{f:#x}"
+            expected,
+            "{f:#x}, mountinfo options {options}"
         );
         assert!(mount_flags(Path::new("/nonexistent/x")).is_err());
     }
