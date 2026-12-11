@@ -1,0 +1,21 @@
+crossdb-ir-text 1
+param $at TIMESTAMP WITH TIME ZONE not-null
+col #1 "id" INT64 not-null base pim.category.id
+col #2 "pos" HIERARCHY not-null base pim.category.pos
+col #3 "d" HIERARCHY not-null
+col #4 "lvl" INT32 not-null
+col #5 "a" HIERARCHY not-null
+col #6 "score" FLOAT64 not-null
+%1 = Scan table(pim.category) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%2 = AsOf %1 at($at)
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%3 = TreeDescendants %2 src(#2) out(#3) depth(#4) max(lit(INT32, 3)) inclusive
+  {keys: (#1, #3); fds: (#2, #3) -> (#4); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.category, #2 pim.category}
+%4 = Filter %3 pred(and(is_descendant(#3, #2), eq(level<INT32>(#3), #4)))
+  {keys: (#1, #3); fds: (#2, #3) -> (#4); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.category, #2 pim.category}
+%5 = TreeAncestors %4 src(#3) out(#5)
+  {keys: (#1, #3, #5); fds: (#2, #3) -> (#4); card: 0..inf; nonnull: #1, #2, #3, #4, #5; prov: #1 pim.category, #2 pim.category}
+%6 = TopKByScore %5 score(cast(#4, FLOAT64)) k(lit(INT64, 5)) out(#6)
+  {keys: (#1, #3, #5); fds: (#2, #3) -> (#4); card: 0..5; nonnull: #1, #2, #3, #4, #5, #6; prov: #1 pim.category, #2 pim.category}
+return %6

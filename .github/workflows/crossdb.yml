@@ -169,13 +169,16 @@ jobs:
       # DB 36 (JAM-763): check-binder runs the corpus through the binder (crossdb-bind): every bind error lands on
       # its code and exact span, every other case binds with its expected result columns; gen-functions --check
       # fails when the binder's overload table differs from grammar/functions-1.txt.
-      - name: CrossQL grammar, parser, binder, corpus and reference page
+      # DB 37 (JAM-764): check-lower lowers every bound case to the logical IR (crossdb-lower) and checks that its
+      # text reads back canonically.
+      - name: CrossQL grammar, parser, binder, lowering, corpus and reference page
         run: |
           cargo build -q --release -p crossdb-crossql-corpus --locked
           ./target/release/crossdb-crossql-corpus check-grammar
           ./target/release/crossdb-crossql-corpus check-parser
           ./target/release/crossdb-crossql-corpus check-corpus
           ./target/release/crossdb-crossql-corpus check-binder
+          ./target/release/crossdb-crossql-corpus check-lower
           ./target/release/crossdb-crossql-corpus gen-functions --check
           ./target/release/crossdb-crossql-corpus render-grammar --check
 
@@ -384,6 +387,13 @@ jobs:
       # refusal and the bind metrics through DB 11. It exits 1 if a scene does not behave as it should.
       - name: Binder demo
         run: cargo run -q --release -p crossdb-bind-demo --locked
+
+      # DB 37 (JAM-764): the IR demo: a query over tables and a property graph lowered to one logical IR, pipe
+      # queries that print the same IR as their nested SQL, the golden IR for every operator read back byte for
+      # byte, the corpus through lowering, and the lowering metrics through DB 11. It exits 1 if a scene does not
+      # behave as it should.
+      - name: IR demo
+        run: cargo run -q --release -p crossdb-ir-demo --locked
 
       # DB 24 (JAM-751): the Unicode demo's ten scenes against the pinned standards data: case rules, segmentation,
       # collation names, version flagging, identifiers, equality and normalization, language order, sort keys with the

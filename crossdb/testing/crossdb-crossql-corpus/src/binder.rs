@@ -25,8 +25,8 @@ use crate::script::Dialect;
 use crate::value::{Ident, Value};
 
 /// A frozen case whose expectation the binder overrides.
-struct Override {
-    case: &'static str,
+pub(crate) struct Override {
+    pub case: &'static str,
     /// The bind error code and span the binder reports instead.
     code: &'static str,
     span: &'static str,
@@ -34,7 +34,7 @@ struct Override {
     reason: &'static str,
 }
 
-const OVERRIDES: &[Override] = &[
+pub(crate) const OVERRIDES: &[Override] = &[
     Override {
         case: "expr-aggregates-with-modifiers",
         code: "CQ-QRY-0001",
@@ -59,7 +59,7 @@ fn same_name(a: &Ident, b: &str) -> bool {
     }
 }
 
-fn describe(e: &ScriptError, text: &str) -> String {
+pub(crate) fn describe(e: &ScriptError, text: &str) -> String {
     let at = LineIndex::new(text).format(e.span());
     match e {
         ScriptError::Parse(d) => format!("{} at {at}: {}", d.code.as_str(), d.message),
@@ -68,7 +68,7 @@ fn describe(e: &ScriptError, text: &str) -> String {
 }
 
 /// A parameter's type from its corpus value.
-fn param_type(v: &Value) -> Option<Type> {
+pub(crate) fn param_type(v: &Value) -> Option<Type> {
     Some(match v {
         Value::Null => return None,
         Value::Bool(_) => Type::Boolean,
@@ -160,7 +160,7 @@ fn result_matches(expected: &Expected, last: &Statement) -> Result<(), String> {
 }
 
 /// Binds the case's setups into a new catalog.
-fn catalog(c: &Case, setups: &[&Setup]) -> Result<MemoryCatalog, String> {
+pub(crate) fn catalog(c: &Case, setups: &[&Setup]) -> Result<MemoryCatalog, String> {
     let mut cat = MemoryCatalog::new();
     for g in &c.given {
         let Some(s) = setups.iter().find(|s| &s.id == g) else {
@@ -194,7 +194,7 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
         Expect::Error { code, span, .. } => match catalogue.get(code)?.stage {
             Stage::Lex | Stage::Parse => return None,
             Stage::Bind => Some((code.as_str(), span.to_string())),
-            Stage::Run => None,
+            Stage::Lower | Stage::Run => None,
         },
     };
     Some(bind(c, setups, d, bind_error))

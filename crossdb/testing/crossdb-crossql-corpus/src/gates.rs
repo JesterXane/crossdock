@@ -106,6 +106,25 @@ pub fn binder_summary(run: &Run) -> String {
     )
 }
 
+/// `check-lower`: every corpus case that binds, through lowering (DB 37). On failure, the problems.
+pub fn lower(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String>> {
+    let mut problems = Vec::new();
+    let run = crate::lower::against_lower(files, catalogue, &mut problems);
+    if problems.is_empty() {
+        Ok(run)
+    } else {
+        Err(problems)
+    }
+}
+
+/// The summary line `check-lower` prints.
+pub fn lower_summary(run: &Run) -> String {
+    format!(
+        "{} corpus cases lowered to IR that reads back canonically, or rejected with the expected lower code; {} not bound (lexer, parser, binder or DB 50)",
+        run.checked, run.skipped
+    )
+}
+
 /// `check-corpus`: file names and families, ids, references, spec anchors (against the pages in `wiki`) and error
 /// codes. On failure, the problems.
 pub fn corpus(files: &[Loaded], wiki: &Path, catalogue: &Catalogue) -> Result<usize, Vec<String>> {

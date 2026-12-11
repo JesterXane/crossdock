@@ -1,0 +1,38 @@
+crossql-corpus 1
+# String, binary and name escapes (DB 37 decisions 36, 40 and 41).
+
+case lexical-unicode-escapes
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT U&'d\0061t\+000061' AS s, U&'d!0061' UESCAPE '!' AS t
+====
+
+case lexical-unicode-escape-surrogate
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:8-1:19
+SELECT U&'a\D800b' AS s
+====
+
+case lexical-unicode-escape-character
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:8-1:25
+SELECT U&'a' UESCAPE '+' AS s
+====
+
+case lexical-unicode-name-escape
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:13-1:22
+SELECT 1 AS U&"\zzzz"
+====
+
+case lexical-binary-string
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+SELECT X'0F a1' AS b
+====
+
+case lexical-binary-odd-digits
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0010 1:8-1:14
+SELECT X'ABC' AS b
+====

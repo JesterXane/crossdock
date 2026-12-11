@@ -1,0 +1,95 @@
+crossql-corpus 1
+# Path patterns: simplified path patterns, search prefixes and their counts, union and quantifier rules
+# (DB 37 decisions 32 to 35, JAM-764).
+
+case match-simplified-equals-full
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+equiv gql-match-return
+expect valid
+USE supply
+MATCH (c:Customer)-/ SHIPS_TO /->(w:Warehouse)
+RETURN c.name AS name, w.city AS city
+ORDER BY name, city
+====
+
+case match-simplified-override-and-quantifier
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-/ (SHIPS_TO | <SHIPS_TO){1,2} /-(w)
+RETURN c.name AS name
+====
+
+case match-simplified-negated-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-/ !(SHIPS_TO | OWNS) /->(w)
+RETURN c.name AS name
+====
+
+case match-simplified-bad-override
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0007 2:22-2:32
+USE supply
+MATCH (c:Customer)-/ -SHIPS_TO> /->(w)
+RETURN c.name AS name
+====
+
+case match-simplified-bad-conjunction
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0007 2:22-2:38
+USE supply
+MATCH (c:Customer)-/ SHIPS_TO & <OWNS /->(w)
+RETURN c.name AS name
+====
+
+case match-union-mix
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0008 2:7-2:49
+USE supply
+MATCH (c)-[:SHIPS_TO]->(w) | (c)<-[]-(w) |+| (c)
+RETURN c.name AS name
+====
+
+case match-quantifier-bounds
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0008 2:19-2:38
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->{3,1}(w)
+RETURN c.name AS name
+====
+
+case match-shortest-without-count
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH SHORTEST (c:Customer)-[:SHIPS_TO]->{1,3}(w:Warehouse)
+RETURN c.name AS name
+====
+
+case match-path-count-parameter
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH ANY $k (c:Customer)-[:SHIPS_TO]->(w:Warehouse)
+RETURN c.name AS name
+====

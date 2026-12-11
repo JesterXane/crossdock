@@ -1,0 +1,14 @@
+crossdb-ir-text 1
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "rowid" INT64 not-null base pim.stock.rowid
+col #4 "product_id" UUID not-null base pim.incoming.product_id
+col #5 "site" TEXT not-null collate "und" base pim.incoming.site
+col #6 "qty" INT64 not-null base pim.incoming.qty
+%1 = Scan table(pim.stock) cols(#1, #2) rowid(#3) keys((#1, #2))
+  {keys: (#1, #2) (#3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock; rowids: pim.stock}
+%2 = Scan table(pim.incoming) cols(#4, #5, #6) keys((#4, #5))
+  {keys: (#4, #5); card: 0..inf; nonnull: #4, #5, #6; prov: #4 pim.incoming, #5 pim.incoming, #6 pim.incoming}
+%3 = Merge %1 %2 table(pim.stock) rowid(#3) on(and(eq(#1, #4), eq(#2, #5))) when(matched if(eq(#6, lit(INT64, 0))) then delete, matched then update(qty := #6), not-matched then insert(product_id := #4, site := #5, qty := #6))
+  {card: 0..0}
+return %3

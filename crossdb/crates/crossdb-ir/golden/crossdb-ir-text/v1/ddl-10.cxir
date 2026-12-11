@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = DropSchema name(pim) cascade
+  {card: 0..0}
+return %1

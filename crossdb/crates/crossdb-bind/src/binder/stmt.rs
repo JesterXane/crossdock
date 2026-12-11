@@ -7,11 +7,16 @@ use crossdb_catalog::{
     Label, Name, Property, PropertyGraph, Table,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
+use crossdb_crossql::keywords::Kw;
+use crossdb_crossql::print::Clause;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, Scope, ident, name};
-use crate::bound::{Action, Column, Ddl, ExprId, Kind, ObjectRef, RelId, RelOp};
+use crate::bound::{
+    Action, Column, Ddl, ExprId, Kind, MergeAction, MergeWhen, ObjectRef, RelId, RelOp,
+    SessionAction, SessionItem, SetItem, Transaction, TxnAction,
+};
 use crate::error::Code;
 use crate::types::{self, Ty};
 
@@ -224,7 +229,8 @@ impl Binder<'_> {
         set: &[ast::SetClause],
         exprs: &mut Vec<ExprId>,
         cols: &mut Vec<usize>,
-    ) -> Result<()> {
+    ) -> Result<Vec<SetItem>> {
+        let mut items = Vec::new();
         for s in set {
             match s {
                 ast::SetClause::Path { target, value } => {
@@ -237,16 +243,26 @@ impl Binder<'_> {
                     };
                     exprs.push(x);
                     cols.push(k);
+                    items.push(SetItem {
+                        columns: vec![k],
+                        path: target[1..].iter().map(|i| i.value.to_string()).collect(),
+                        value: x,
+                    });
                 }
                 ast::SetClause::Row { targets, value } => {
                     let ks = self.table_columns(t, targets)?;
                     let x = self.expr(*value, Cx::plain())?;
                     exprs.push(x);
-                    cols.extend(ks);
+                    cols.extend(ks.iter().copied());
+                    items.push(SetItem {
+                        columns: ks,
+                        path: vec![],
+                        value: x,
+                    });
                 }
             }
         }
-        Ok(())
+        Ok(items)
     }
 
     pub fn update(&mut self, u: &ast::Update, span: Span) -> Result<RelId> {
@@ -259,7 +275,7 @@ impl Binder<'_> {
             }
             let mut exprs = Vec::new();
             let mut cols = Vec::new();
-            b.set_clauses(&t, &u.set, &mut exprs, &mut cols)?;
+            let set = b.set_clauses(&t, &u.set, &mut exprs, &mut cols)?;
             b.need(
                 ObjectRef::Table(t.name.to_string()),
                 Action::Update,
@@ -271,7 +287,7 @@ impl Binder<'_> {
             Ok(b.rel(
                 RelOp::Update {
                     table: t.clone(),
-                    columns: cols,
+                    set,
                 },
                 vec![r],
                 exprs,
@@ -320,14 +336,20 @@ impl Binder<'_> {
                 span,
             );
             let mut exprs = Vec::new();
+            let mut whens = Vec::new();
             for w in &m.whens {
-                if let Some(a) = w.and {
-                    exprs.push(b.boolean(a, Cx::plain())?);
-                }
-                match &w.action {
+                let cond = match w.and {
+                    Some(a) => {
+                        let c = b.boolean(a, Cx::plain())?;
+                        exprs.push(c);
+                        Some(c)
+                    }
+                    None => None,
+                };
+                let action = match &w.action {
                     ast::MergeAction::Update(set) => {
                         let mut cols = Vec::new();
-                        b.set_clauses(&t, set, &mut exprs, &mut cols)?;
+                        let items = b.set_clauses(&t, set, &mut exprs, &mut cols)?;
                         b.need(
                             ObjectRef::Table(t.name.to_string()),
                             Action::Update,
@@ -336,6 +358,7 @@ impl Binder<'_> {
                                 .collect(),
                             span,
                         );
+                        MergeAction::Update(items)
                     }
                     ast::MergeAction::Delete => {
                         b.need(
@@ -344,6 +367,7 @@ impl Binder<'_> {
                             vec![],
                             span,
                         );
+                        MergeAction::Delete
                     }
                     ast::MergeAction::Insert { columns, values } => {
                         let targets: Vec<usize> = if columns.is_empty() {
@@ -351,6 +375,7 @@ impl Binder<'_> {
                         } else {
                             b.table_columns(&t, columns)?
                         };
+                        let mut bound = None;
                         if let Some(vs) = values {
                             if vs.len() != targets.len() {
                                 let s = b.ast.span(vs[0]).to(b.ast.span(*vs.last().expect("one")));
@@ -364,10 +389,14 @@ impl Binder<'_> {
                                     ),
                                 ));
                             }
+                            let mut xs = Vec::new();
                             for (v, k) in vs.iter().zip(&targets) {
                                 let x = b.expr(*v, Cx::plain())?;
-                                exprs.push(b.assign(x, &t.columns[*k].ty)?);
+                                let x = b.assign(x, &t.columns[*k].ty)?;
+                                exprs.push(x);
+                                xs.push(x);
                             }
+                            bound = Some(xs);
                         }
                         b.need(
                             ObjectRef::Table(t.name.to_string()),
@@ -378,11 +407,24 @@ impl Binder<'_> {
                                 .collect(),
                             span,
                         );
+                        MergeAction::Insert {
+                            columns: targets,
+                            values: bound,
+                        }
                     }
-                }
+                };
+                whens.push(MergeWhen {
+                    matched: w.matched,
+                    cond,
+                    action,
+                });
             }
             Ok(b.rel(
-                RelOp::Merge { table: t.clone() },
+                RelOp::Merge {
+                    table: t.clone(),
+                    on,
+                    whens,
+                },
                 vec![j],
                 exprs,
                 vec![],
@@ -399,8 +441,7 @@ impl Binder<'_> {
             vec![],
             n.span,
         );
-        let (r, _) = self.named_table(&t.name, n.span, None)?;
-        Ok(self.rel(RelOp::Delete { table: t }, vec![r], vec![], vec![], n.span))
+        Ok(self.rel(RelOp::Truncate { table: t }, vec![], vec![], vec![], n.span))
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -796,10 +837,13 @@ impl Binder<'_> {
             vec![],
             ct.name.span,
         );
+        let (columns, constraints) = self.table_elements(ct);
         Ok(Ddl::CreateTable {
             table: t,
             or_replace: ct.or_replace,
             if_not_exists: ct.if_not_exists,
+            columns,
+            constraints,
         })
     }
 
@@ -819,10 +863,13 @@ impl Binder<'_> {
             ct.name.span,
         );
         let n = t.name.last().clone();
+        let (columns, constraints) = self.table_elements(ct);
         self.created = Some(Ddl::CreateTable {
             table: t,
             or_replace: ct.or_replace,
             if_not_exists: ct.if_not_exists,
+            columns,
+            constraints,
         });
         Ok(self.rel(
             RelOp::CreateTableAs { name: n },
@@ -831,6 +878,26 @@ impl Binder<'_> {
             vec![],
             span,
         ))
+    }
+
+    /// A `CREATE TABLE`'s column definitions and table constraints as CrossQL text (DB 37 decision 55).
+    fn table_elements(&self, ct: &ast::CreateTable) -> (Vec<String>, Vec<String>) {
+        let mut columns = Vec::new();
+        let mut constraints = Vec::new();
+        for e in &ct.elements {
+            match e {
+                ast::TableElement::Column(c) => columns.push(self.clause(Clause::Column(*c))),
+                ast::TableElement::Constraint(c) => {
+                    constraints.push(self.clause(Clause::Constraint(*c)))
+                }
+            }
+        }
+        (columns, constraints)
+    }
+
+    /// A clause as the canonical CrossQL printer writes it.
+    fn clause(&self, c: Clause<'_>) -> String {
+        crossdb_crossql::print::clause(self.src, self.ast, c)
     }
 
     /// The kind of a query that ends in a pipe `CREATE TABLE`.
@@ -870,6 +937,11 @@ impl Binder<'_> {
                 columns,
             },
             if_not_exists: c.if_not_exists,
+            keys: c
+                .columns
+                .iter()
+                .map(|(n, asc)| self.clause(Clause::IndexKey(n, *asc)))
+                .collect(),
         })
     }
 
@@ -1146,6 +1218,16 @@ impl Binder<'_> {
                 edges,
             },
             if_not_exists: c.if_not_exists,
+            nodes: c
+                .vertices
+                .iter()
+                .map(|v| self.clause(Clause::VertexTable(v)))
+                .collect(),
+            edges: c
+                .edges
+                .iter()
+                .map(|e| self.clause(Clause::EdgeTable(e)))
+                .collect(),
         })
     }
 
@@ -1194,7 +1276,10 @@ impl Binder<'_> {
             vec![],
             n.span,
         );
-        Ok(Ddl::AlterGraph(g))
+        Ok(Ddl::AlterGraph {
+            graph: g,
+            actions: vec![self.clause(Clause::AlterGraph(action))],
+        })
     }
 
     pub fn alter_table(&mut self, n: &ast::Name, actions: &[ast::AlterTableAction]) -> Result<Ddl> {
@@ -1326,14 +1411,21 @@ impl Binder<'_> {
         Ok(Ddl::AlterTable {
             from: old.name.clone(),
             table: t,
+            actions: actions
+                .iter()
+                .map(|a| self.clause(Clause::AlterTable(a)))
+                .collect(),
         })
     }
 
     pub fn drop(&mut self, d: &ast::Drop, span: Span) -> Result<Ddl> {
         Ok(match d {
             ast::Drop::Table {
-                if_exists, name: n, ..
+                if_exists,
+                name: n,
+                behavior,
             } => {
+                let cascade = *behavior == Some(Kw::Cascade);
                 let nm = name(n);
                 match self.catalog.table(&nm) {
                     Some(t) => {
@@ -1346,11 +1438,13 @@ impl Binder<'_> {
                         Ddl::DropTable {
                             name: t.name.clone(),
                             if_exists: *if_exists,
+                            cascade,
                         }
                     }
                     None if *if_exists => Ddl::DropTable {
                         name: nm,
                         if_exists: true,
+                        cascade,
                     },
                     None => {
                         return Err(self.err(
@@ -1382,19 +1476,11 @@ impl Binder<'_> {
                 }
             }
             ast::Drop::PropertyGraph {
-                if_exists, name: r, ..
-            }
-            | ast::Drop::Graph { if_exists, name: r } => {
-                let (nm, s) = self.catalog_name(r);
-                if self.catalog.graph(&nm).is_none() && !*if_exists {
-                    return Err(self.err(Code::Graph0001, s, format!("no graph is named {nm}")));
-                }
-                self.need(ObjectRef::Graph(nm.to_string()), Action::Drop, vec![], s);
-                Ddl::DropGraph {
-                    name: nm,
-                    if_exists: *if_exists,
-                }
-            }
+                if_exists,
+                name: r,
+                behavior,
+            } => self.drop_graph(*if_exists, r, *behavior == Some(Kw::Cascade))?,
+            ast::Drop::Graph { if_exists, name: r } => self.drop_graph(*if_exists, r, false)?,
             ast::Drop::GraphType { .. } => {
                 return Err(self.err(
                     Code::Graph0003,
@@ -1402,34 +1488,134 @@ impl Binder<'_> {
                     "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables",
                 ));
             }
-            ast::Drop::Schema { .. } => Ddl::Schema,
+            ast::Drop::Schema { if_exists, path } => Ddl::DropSchema {
+                name: Name::new(path.iter().map(ident).collect()),
+                if_exists: *if_exists,
+                cascade: false,
+            },
+        })
+    }
+
+    fn drop_graph(&mut self, if_exists: bool, r: &ast::CatalogRef, cascade: bool) -> Result<Ddl> {
+        let (nm, s) = self.catalog_name(r);
+        if self.catalog.graph(&nm).is_none() && !if_exists {
+            return Err(self.err(Code::Graph0001, s, format!("no graph is named {nm}")));
+        }
+        self.need(ObjectRef::Graph(nm.to_string()), Action::Drop, vec![], s);
+        Ok(Ddl::DropGraph {
+            name: nm,
+            if_exists,
+            cascade,
         })
     }
 
     // -----------------------------------------------------------------------------------------------------------
     // Session
 
-    pub fn session_commands(&mut self, cmds: &[ast::SessionCommand]) -> Result<()> {
+    /// A transaction statement's detail (DB 37 decision 26). The last isolation and access mode written win.
+    pub fn transaction(
+        &self,
+        action: TxnAction,
+        name: Option<&ast::Ident>,
+        modes: &[ast::TransactionMode],
+        chain: bool,
+    ) -> Transaction {
+        let mut isolation = None;
+        let mut read_only = None;
+        for m in modes {
+            match m {
+                ast::TransactionMode::Isolation(k) => {
+                    isolation = Some(
+                        match k.text() {
+                            "UNCOMMITTED" => "READ UNCOMMITTED",
+                            "COMMITTED" => "READ COMMITTED",
+                            "REPEATABLE" => "REPEATABLE READ",
+                            _ => "SERIALIZABLE",
+                        }
+                        .to_owned(),
+                    )
+                }
+                ast::TransactionMode::ReadOnly => read_only = Some(true),
+                ast::TransactionMode::ReadWrite => read_only = Some(false),
+            }
+        }
+        Transaction {
+            action,
+            name: name.map(super::ident),
+            isolation,
+            read_only,
+            chain,
+        }
+    }
+
+    fn catalog_ref_text(&self, r: &ast::CatalogRef) -> String {
+        let span = match r {
+            ast::CatalogRef::Name(n) => n.span,
+            ast::CatalogRef::Path { span, .. } | ast::CatalogRef::Special { span, .. } => *span,
+        };
+        self.text(span).to_owned()
+    }
+
+    fn param_text(p: &ast::Param) -> String {
+        match p {
+            ast::Param::Named { name, substituted } => {
+                format!("{}{name}", if *substituted { "$$" } else { "$" })
+            }
+            ast::Param::Positional => "?".into(),
+        }
+    }
+
+    /// Binds GQL session commands, applying the session graph to the session, and returns each command's detail.
+    pub fn session_commands(&mut self, cmds: &[ast::SessionCommand]) -> Result<Vec<SessionItem>> {
+        let mut items = Vec::new();
         for c in cmds {
-            match c {
+            let item = |action, item: Option<String>| SessionItem {
+                action,
+                item,
+                value: None,
+                table: None,
+            };
+            let ine = |b: bool| if b { "IF NOT EXISTS " } else { "" };
+            items.push(match c {
                 ast::SessionCommand::Set(s) => match s {
                     ast::SessionSet::Graph {
-                        parameter: None,
+                        property,
+                        parameter,
                         graph,
-                        ..
                     } => {
                         let g = self.graph_ref(graph)?;
-                        self.session.graph = Some(g.name.clone());
+                        let word = if *property { "PROPERTY GRAPH" } else { "GRAPH" };
+                        let what = match parameter {
+                            None => {
+                                self.session.graph = Some(g.name.clone());
+                                format!("{word} {}", self.catalog_ref_text(graph))
+                            }
+                            Some((if_not_exists, p)) => format!(
+                                "{word} {}{} = {}",
+                                ine(*if_not_exists),
+                                Self::param_text(p),
+                                self.catalog_ref_text(graph)
+                            ),
+                        };
+                        item(SessionAction::Set, Some(what))
                     }
-                    ast::SessionSet::Graph {
-                        parameter: Some(_),
-                        graph,
-                        ..
+                    ast::SessionSet::Schema(r) => item(
+                        SessionAction::Set,
+                        Some(format!("SCHEMA {}", self.catalog_ref_text(r))),
+                    ),
+                    ast::SessionSet::TimeZone(l) => {
+                        let text: Vec<&str> = l.parts.iter().map(|p| self.text(*p)).collect();
+                        item(
+                            SessionAction::Set,
+                            Some(format!("TIME ZONE {}", text.join(" "))),
+                        )
+                    }
+                    ast::SessionSet::Value {
+                        if_not_exists,
+                        parameter,
+                        ty,
+                        value,
                     } => {
-                        self.graph_ref(graph)?;
-                    }
-                    ast::SessionSet::Schema(_) | ast::SessionSet::TimeZone(_) => {}
-                    ast::SessionSet::Value { ty, value, .. } => {
                         let x =
                             self.with_scope(Scope::default(), |b| b.expr(*value, Cx::plain()))?;
                         if let Some(t) = ty {
@@ -1438,9 +1624,33 @@ impl Binder<'_> {
                         } else if *self.ty(x) == Ty::Unknown {
                             self.set_type(x, &Type::Text);
                         }
+                        SessionItem {
+                            action: SessionAction::Set,
+                            item: Some(format!(
+                                "VALUE {}{}",
+                                ine(*if_not_exists),
+                                Self::param_text(parameter)
+                            )),
+                            value: Some(x),
+                            table: None,
+                        }
                     }
-                    ast::SessionSet::Table { body, .. } => {
-                        self.with_scope(Scope::default(), |b| b.gql_body(body))?;
+                    ast::SessionSet::Table {
+                        if_not_exists,
+                        parameter,
+                        body,
+                    } => {
+                        let r = self.with_scope(Scope::default(), |b| b.gql_body(body))?;
+                        SessionItem {
+                            action: SessionAction::Set,
+                            item: Some(format!(
+                                "TABLE {}{}",
+                                ine(*if_not_exists),
+                                Self::param_text(parameter)
+                            )),
+                            value: None,
+                            table: Some(r),
+                        }
                     }
                 },
                 ast::SessionCommand::Reset { words, parameter } => {
@@ -1453,11 +1663,21 @@ impl Binder<'_> {
                     if graph || all {
                         self.session.graph = None;
                     }
+                    let mut parts: Vec<String> =
+                        words.iter().map(|w| w.text().to_owned()).collect();
+                    parts.extend(parameter.iter().map(Self::param_text));
+                    item(
+                        SessionAction::Reset,
+                        (!parts.is_empty()).then(|| parts.join(" ")),
+                    )
                 }
-                ast::SessionCommand::Close => self.session.graph = None,
-            }
+                ast::SessionCommand::Close => {
+                    self.session.graph = None;
+                    item(SessionAction::Close, None)
+                }
+            });
         }
-        Ok(())
+        Ok(items)
     }
 }
 

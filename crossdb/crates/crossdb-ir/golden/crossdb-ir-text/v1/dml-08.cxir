@@ -1,0 +1,11 @@
+crossdb-ir-text 1
+col #1 "id" INT64 not-null base pim.note.id
+col #2 "doc" DOCUMENT not-null base pim.note.doc
+col #3 "rowid" INT64 not-null base pim.note.rowid
+%1 = Scan table(pim.note) cols(#1, #2) rowid(#3) keys((#1))
+  {keys: (#1) (#3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.note, #2 pim.note, #3 pim.note; rowids: pim.note}
+%2 = Filter %1 pred(eq(#1, cast(lit(INT32, 1), INT64)))
+  {keys: (); card: 0..1; nonnull: #1, #2, #3; prov: #1 pim.note, #2 pim.note, #3 pim.note; rowids: pim.note}
+%3 = Update %2 table(pim.note) rowid(#3) set(doc := doc_set<DOCUMENT>(#2, 'lines', 'qty', lit(INT32, 2)))
+  {card: 0..0}
+return %3

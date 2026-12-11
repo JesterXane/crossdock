@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph, Table};
+pub use crossdb_crossql::ast::EdgeDirection;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
@@ -83,8 +84,12 @@ pub enum Op {
     IsTrue,
     IsFalse,
     IsUnknown,
-    /// `IS [NOT] JSON [kind]`.
-    IsJson,
+    /// `IS [NOT] JSON [kind] [WITH UNIQUE KEYS]`: the kind word (`VALUE`, `ARRAY`, `OBJECT`, `SCALAR`), and whether
+    /// keys must be unique.
+    IsJson {
+        kind: Option<String>,
+        unique: bool,
+    },
     /// `IS [NOT] DISTINCT FROM`.
     IsDistinctFrom,
     /// `x IS [NOT] LABELED l`, `x : l`: the label expression as text.
@@ -107,10 +112,10 @@ pub enum Op {
     Like,
     SimilarTo,
     LikeRegex,
-    /// `d HAS path`.
-    Has(String),
-    /// `d NAVIGATE path [AS type]`.
-    Navigate(String),
+    /// `d HAS path`. The arguments are the document, then the path's expressions in order.
+    Has(DocPath),
+    /// `d NAVIGATE path [AS type]`. The arguments are as for `Has`.
+    Navigate(DocPath),
     /// `x.field`: a field of a row, record or document, or a graph element's property.
     Member(String),
     Subscript,
@@ -132,13 +137,208 @@ pub enum Op {
         operand: bool,
         else_: bool,
     },
-    /// A SQL/JSON function, by name.
-    Json(&'static str),
-    /// A typed literal (`DATE '...'`), by its type word.
-    Typed(String),
-    Interval,
+    /// A SQL/JSON function, by name, and its options. The arguments are: for `JSON_VALUE`, `JSON_QUERY` and
+    /// `JSON_EXISTS`, the context, the path, the `PASSING` values, then the `DEFAULT` expressions of `on_empty` and
+    /// `on_error`; for `JSON_OBJECT` and `JSON_OBJECTAGG`, keys and values in turn; for `JSON_ARRAYAGG`, the value,
+    /// then the `ORDER BY` keys; otherwise the values.
+    Json {
+        name: &'static str,
+        detail: Box<JsonDetail>,
+    },
+    /// A typed literal (`DATE '...'`): its type word and its string literal's source text, if written.
+    Typed {
+        word: String,
+        value: Option<String>,
+    },
+    /// `INTERVAL '...' qualifier`: the string literal's source text and the qualifier as written
+    /// (`DAY(2) TO SECOND(3)`).
+    Interval {
+        value: String,
+        qualifier: String,
+    },
     /// `DEFAULT` in an `INSERT` or `UPDATE`.
     Default,
+}
+
+/// A SQL/JSON `ON EMPTY` or `ON ERROR` behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonOn {
+    Error,
+    Null,
+    Default(ExprId),
+    EmptyArray,
+    EmptyObject,
+    True,
+    False,
+    Unknown,
+}
+
+/// A SQL/JSON function's options (DB 37 decision 26).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JsonDetail {
+    /// The arguments written with `FORMAT JSON`.
+    pub format_json: Vec<ExprId>,
+    /// The `PASSING` names, one per `PASSING` value.
+    pub passing: Vec<String>,
+    pub on_empty: Option<JsonOn>,
+    pub on_error: Option<JsonOn>,
+    /// `WITHOUT`, `CONDITIONAL` or `UNCONDITIONAL` (`WITH` alone) `WRAPPER`.
+    pub wrapper: Option<String>,
+    /// `KEEP QUOTES` (true) or `OMIT QUOTES`.
+    pub keep_quotes: Option<bool>,
+    /// `NULL ON NULL` (true) or `ABSENT ON NULL`.
+    pub null_on_null: Option<bool>,
+    /// `WITH UNIQUE KEYS` (true) or `WITHOUT UNIQUE KEYS`.
+    pub unique_keys: Option<bool>,
+    /// `JSON_ARRAYAGG`'s `ORDER BY`.
+    pub order_by: Vec<SortKey>,
+}
+
+/// A GQL data-change statement's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphAction {
+    Insert,
+    Set,
+    Remove,
+    Delete,
+}
+
+impl GraphAction {
+    /// The statement's keyword.
+    pub fn word(self) -> &'static str {
+        match self {
+            GraphAction::Insert => "INSERT",
+            GraphAction::Set => "SET",
+            GraphAction::Remove => "REMOVE",
+            GraphAction::Delete => "DELETE",
+        }
+    }
+}
+
+/// One inserted element (DB 37 decision 26). A variable already bound refers to that element; a new one
+/// names the inserted element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsertElement {
+    pub variable: Option<Ident>,
+    /// `None` for a node; `Right`, `Left` or `Undirected` for an edge.
+    pub direction: Option<EdgeDirection>,
+    pub labels: Vec<Ident>,
+    pub properties: Vec<(Ident, ExprId)>,
+}
+
+/// One item of a GQL data change (DB 37 decision 26). `var` is the element variable as an expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GraphItem {
+    /// A node, then edge and node in turn.
+    InsertPath(Vec<InsertElement>),
+    SetProperty {
+        var: ExprId,
+        property: Ident,
+        value: ExprId,
+    },
+    SetAll {
+        var: ExprId,
+        properties: Vec<(Ident, ExprId)>,
+    },
+    SetLabel {
+        var: ExprId,
+        label: Ident,
+    },
+    RemoveProperty {
+        var: ExprId,
+        property: Ident,
+    },
+    RemoveLabel {
+        var: ExprId,
+        label: Ident,
+    },
+    Delete(ExprId),
+}
+
+/// One `SET` clause (DB 37 decision 26): `columns` has one entry, with `path` naming the document
+/// members below it, or, for a row assignment `(a, b) = v`, several entries and an empty path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetItem {
+    pub columns: Vec<usize>,
+    pub path: Vec<String>,
+    pub value: ExprId,
+}
+
+/// One `MERGE` `WHEN` clause (DB 37 decision 26).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeWhen {
+    pub matched: bool,
+    pub cond: Option<ExprId>,
+    pub action: MergeAction,
+}
+
+/// What a `MERGE` clause does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeAction {
+    Update(Vec<SetItem>),
+    Delete,
+    /// The target columns, and the values (`None` for `DEFAULT VALUES`).
+    Insert {
+        columns: Vec<usize>,
+        values: Option<Vec<ExprId>>,
+    },
+}
+
+/// `JSON_TABLE`'s structure (DB 37 decision 26).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonTableDetail {
+    pub context: ExprId,
+    /// The context was written with `FORMAT JSON`.
+    pub format_json: bool,
+    /// The row path: a text literal or a parameter.
+    pub path: ExprId,
+    /// The `PASSING` names and values.
+    pub passing: Vec<(String, ExprId)>,
+    pub columns: Vec<JsonTableColumn>,
+    /// `ERROR ON ERROR` (true) or `EMPTY [ARRAY] ON ERROR`.
+    pub error_on_error: Option<bool>,
+}
+
+/// A `JSON_TABLE` column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonTableColumn {
+    /// `FOR ORDINALITY`.
+    Ordinality,
+    Regular {
+        path: Option<ExprId>,
+        exists: bool,
+        format_json: bool,
+        wrapper: Option<String>,
+        keep_quotes: Option<bool>,
+        on_empty: Option<JsonOn>,
+        on_error: Option<JsonOn>,
+    },
+    /// `NESTED PATH p COLUMNS (...)`.
+    Nested {
+        path: ExprId,
+        columns: Vec<JsonTableColumn>,
+    },
+}
+
+/// A document path (DB 37 decision 26): `LAX` or `STRICT`, and its steps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocPath {
+    pub strict: bool,
+    pub steps: Vec<DocStep>,
+}
+
+/// One step of a document path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocStep {
+    /// `.name`.
+    Member(String),
+    /// `.*`.
+    Wildcard,
+    /// `[*]` (`indexes` is `None`) or `[i, j TO k]`, with an optional `WHERE` filter over `@`.
+    Elements {
+        indexes: Option<Vec<(ExprId, Option<ExprId>)>>,
+        filter: Option<ExprId>,
+    },
 }
 
 /// How a subquery is used.
@@ -236,6 +436,103 @@ pub struct PatternElement {
     pub labels: Vec<String>,
     /// The element tables of the graph it may come from.
     pub tables: Vec<Ident>,
+    /// Its column in the match relation; an element that repeats a variable shares its column.
+    pub column: usize,
+    /// Its label expression, as written or as the simplified-path rewrite made it.
+    pub label_expr: Option<LabelTree>,
+    /// Its property-map equalities, then its `WHERE`, in order. They are also the relation's expressions.
+    pub filter: Vec<ExprId>,
+}
+
+/// A label expression (DB 37 decision 30).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LabelTree {
+    Name(Ident),
+    /// `%`.
+    Wildcard,
+    Not(Box<LabelTree>),
+    And(Vec<LabelTree>),
+    Or(Vec<LabelTree>),
+}
+
+/// A graph pattern's structure (DB 37 decision 30). Element and path variables are given by their index in
+/// [`RelOp::Match`]'s `elements` and by column.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GraphPattern {
+    pub match_mode: Option<MatchMode>,
+    pub paths: Vec<PathPattern>,
+    pub keep: Option<PathPrefix>,
+    /// The pattern's `WHERE`.
+    pub filter: Option<ExprId>,
+}
+
+/// `REPEATABLE ELEMENTS` or `DIFFERENT EDGES`, in any of their spellings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    RepeatableElements,
+    DifferentEdges,
+}
+
+/// One path pattern: its path variable's column, its prefix and its term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathPattern {
+    pub variable: Option<usize>,
+    pub prefix: Option<PathPrefix>,
+    pub term: PatternTerm,
+}
+
+/// A path search prefix and path mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathPrefix {
+    pub search: Option<PathSearch>,
+    pub mode: Option<PathMode>,
+}
+
+/// A path search. A count is an `INT64` literal or parameter. A count-less `SHORTEST` is `AllShortest` (DB 37
+/// decision 34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSearch {
+    All,
+    Any(Option<ExprId>),
+    AllShortest,
+    AnyShortest,
+    Shortest(ExprId),
+    ShortestGroups(ExprId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathMode {
+    Walk,
+    Trail,
+    Simple,
+    Acyclic,
+}
+
+/// A path pattern term. Simplified path patterns are already rewritten into edges (DB 37 decision 32).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternTerm {
+    /// A node, by its index in `elements`.
+    Node(usize),
+    /// An edge, by its index in `elements`, and its direction.
+    Edge(usize, EdgeDirection),
+    Concat(Vec<PatternTerm>),
+    /// `a | b`.
+    Union(Vec<PatternTerm>),
+    /// `a |+| b`.
+    Multiset(Vec<PatternTerm>),
+    /// The term is an `Edge` or a `Paren`; `max` of `None` is unbounded.
+    Quantified {
+        term: Box<PatternTerm>,
+        min: u64,
+        max: Option<u64>,
+    },
+    /// A parenthesized path: its subpath variable's column, mode, term and `WHERE`.
+    Paren {
+        variable: Option<usize>,
+        mode: Option<PathMode>,
+        term: Box<PatternTerm>,
+        filter: Option<ExprId>,
+    },
 }
 
 /// A relation operator and what it carries. Inputs and expressions are on the [`Rel`].
@@ -275,16 +572,21 @@ pub enum RelOp {
         offset: bool,
         with_ties: bool,
     },
+    /// `pairs` gives each output column's position in the left and the right input; `None` where a `BY NAME`
+    /// union has no such column on that side.
     SetOp {
         kind: SetKind,
         all: bool,
         by_name: bool,
         outer: Option<String>,
+        pairs: Vec<(Option<usize>, Option<usize>)>,
     },
-    /// A common table expression's body, named.
+    /// A common table expression's body, named. `SEARCH` and `CYCLE` add their columns after the body's.
     Cte {
         name: Ident,
         recursive: bool,
+        search: Option<CteSearch>,
+        cycle: Option<CteCycle>,
     },
     /// A reference to a common table expression (its [`RelOp::Cte`] relation is the first input).
     CteRef,
@@ -293,12 +595,15 @@ pub enum RelOp {
         ordinality: bool,
         outer: bool,
     },
-    JsonTable,
+    /// `JSON_TABLE`. The expressions are the context, the `PASSING` values, then the paths and `DEFAULT`
+    /// expressions the detail names. The output columns are the detail's ordinality and regular columns, in order.
+    JsonTable(Box<JsonTableDetail>),
     /// A graph pattern match: its graph, elements and whether it is optional. The input, if any, is the relation
     /// it is correlated with.
     Match {
         graph: Arc<PropertyGraph>,
         elements: Vec<PatternElement>,
+        pattern: Box<GraphPattern>,
         optional: bool,
     },
     /// `ANCESTORS OF` / `DESCENDANTS OF`.
@@ -307,11 +612,22 @@ pub enum RelOp {
         inclusive: bool,
         depth: bool,
     },
-    Pivot,
+    /// `PIVOT`. The expressions are the `aggs` aggregate expressions, the `FOR` expression, then the values;
+    /// `group` lists the input columns that pass through, in order.
+    Pivot {
+        aggs: usize,
+        group: Vec<usize>,
+    },
+    /// `UNPIVOT`: `kept` lists the input columns that pass through, in order; each group's input columns fill the
+    /// value columns, and its label goes in the name column.
     Unpivot {
         include_nulls: bool,
+        kept: Vec<usize>,
+        groups: Vec<UnpivotGroup>,
     },
-    MatchRecognize,
+    /// `MATCH_RECOGNIZE`. The expressions are the `PARTITION BY` keys, the `ORDER BY` keys, the `DEFINE`
+    /// conditions, then the `MEASURES`, as the detail counts them.
+    MatchRecognize(Box<MatchRecognizeDetail>),
     Sample {
         method: String,
     },
@@ -330,20 +646,32 @@ pub enum RelOp {
         table: Arc<Table>,
         columns: Vec<usize>,
     },
+    /// The `SET` clauses, in order; their values are also the node's expressions.
     Update {
         table: Arc<Table>,
-        columns: Vec<usize>,
+        set: Vec<SetItem>,
     },
     Delete {
         table: Arc<Table>,
     },
-    Merge {
+    /// `TRUNCATE`: every row of the table goes (DB 37 decision 54).
+    Truncate {
         table: Arc<Table>,
     },
-    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`).
+    /// The input is the full join of target and source on `on`; the `WHEN` clauses are in order.
+    Merge {
+        table: Arc<Table>,
+        on: ExprId,
+        whens: Vec<MergeWhen>,
+    },
+    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`). Every item's expressions are also the
+    /// node's expressions.
     GraphChange {
         graph: Arc<PropertyGraph>,
-        what: String,
+        action: GraphAction,
+        items: Vec<GraphItem>,
+        /// `DETACH DELETE` (true) or `NODETACH DELETE` (false); `None` otherwise.
+        detach: Option<bool>,
     },
     /// The pipe's `CREATE TABLE`: the input's rows go into the new table.
     CreateTableAs {
@@ -351,6 +679,58 @@ pub enum RelOp {
     },
     /// A GQL `LET` or `FOR`: extends its input.
     Let,
+}
+
+/// `SEARCH DEPTH|BREADTH FIRST BY ... SET s` of `WITH RECURSIVE`: the order and the positions of its `BY` columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CteSearch {
+    pub depth_first: bool,
+    pub by: Vec<usize>,
+}
+
+/// `CYCLE ... SET c [TO v DEFAULT d] USING p` of `WITH RECURSIVE`: the positions of its columns, and its `TO` and
+/// `DEFAULT` values, of the cycle column's type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CteCycle {
+    pub by: Vec<usize>,
+    pub mark: Option<(ExprId, ExprId)>,
+}
+
+/// An `UNPIVOT` group: its input columns, and its label's text, decoded (DB 37 decision 44 for the default).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnpivotGroup {
+    pub columns: Vec<usize>,
+    pub label: String,
+}
+
+/// What lowering needs of a `MATCH_RECOGNIZE` besides its expressions: the IR keeps the measures, the pattern and
+/// the conditions as their CrossQL text (wiki CrossDB-IR-Text-Format, `MatchRecognize`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchRecognizeDetail {
+    pub partition: usize,
+    /// Each `ORDER BY` key's (ascending, nulls first).
+    pub order: Vec<(bool, Option<bool>)>,
+    /// Each measure's text, in order.
+    pub measures: Vec<String>,
+    pub rows: RowsPerMatch,
+    /// `AFTER MATCH SKIP`'s words, `PAST LAST ROW` when absent.
+    pub skip: String,
+    /// `INITIAL` (false) or `SEEK` (true).
+    pub seek: Option<bool>,
+    pub pattern: String,
+    pub subsets: Vec<(String, Vec<String>)>,
+    /// Each pattern variable's name and condition text.
+    pub define: Vec<(String, String)>,
+}
+
+/// `ROWS PER MATCH`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsPerMatch {
+    One,
+    All,
+    AllShowEmpty,
+    AllOmitEmpty,
+    AllWithUnmatched,
 }
 
 /// A relation node.
@@ -439,25 +819,37 @@ pub enum Action {
     Drop,
 }
 
-/// What a schema statement does, ready for a catalog to apply (`crate::apply`).
+/// What a schema statement does, ready for a catalog to apply (`crate::apply`). Each also keeps its clauses as the
+/// canonical CrossQL printer writes them (`crossdb_crossql::print::clause`), which its IR operator holds (DB 37
+/// decision 55).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ddl {
     CreateTable {
         table: Table,
         or_replace: bool,
         if_not_exists: bool,
+        /// The column definitions as written, in order.
+        columns: Vec<String>,
+        /// The table constraints as written, in order.
+        constraints: Vec<String>,
     },
     AlterTable {
         from: crossdb_catalog::Name,
         table: Table,
+        /// The actions as written, in order.
+        actions: Vec<String>,
     },
     DropTable {
         name: crossdb_catalog::Name,
         if_exists: bool,
+        /// `CASCADE` (true) or `RESTRICT`, the default.
+        cascade: bool,
     },
     CreateIndex {
         index: crossdb_catalog::Index,
         if_not_exists: bool,
+        /// The key columns as written, each with its direction if given.
+        keys: Vec<String>,
     },
     DropIndex {
         name: crossdb_catalog::Name,
@@ -466,14 +858,76 @@ pub enum Ddl {
     CreateGraph {
         graph: PropertyGraph,
         if_not_exists: bool,
+        /// The vertex tables, then the edge tables, as written.
+        nodes: Vec<String>,
+        edges: Vec<String>,
     },
-    AlterGraph(PropertyGraph),
+    AlterGraph {
+        graph: PropertyGraph,
+        /// The action as written.
+        actions: Vec<String>,
+    },
     DropGraph {
         name: crossdb_catalog::Name,
         if_exists: bool,
+        cascade: bool,
     },
-    /// `CREATE SCHEMA` and `DROP SCHEMA`: schemas come with DB 25, so nothing to apply yet.
-    Schema,
+    /// `CREATE SCHEMA`: schemas come with DB 25, so nothing to apply yet.
+    CreateSchema {
+        name: crossdb_catalog::Name,
+        if_not_exists: bool,
+    },
+    /// `DROP SCHEMA`: nothing to apply yet.
+    DropSchema {
+        name: crossdb_catalog::Name,
+        if_exists: bool,
+        cascade: bool,
+    },
+}
+
+/// A transaction statement's action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnAction {
+    Start,
+    Commit,
+    Rollback,
+    Savepoint,
+    Release,
+    Set,
+}
+
+/// A transaction control statement (DB 37 decision 26): what it does and its modes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transaction {
+    pub action: TxnAction,
+    /// The savepoint, for `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT`.
+    pub name: Option<Ident>,
+    /// The isolation level as CrossQL writes it: `READ COMMITTED`, `SERIALIZABLE`, ...
+    pub isolation: Option<String>,
+    /// `READ ONLY` (true) or `READ WRITE` (false).
+    pub read_only: Option<bool>,
+    /// `AND CHAIN`.
+    pub chain: bool,
+}
+
+/// A session statement's action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction {
+    Set,
+    Reset,
+    Close,
+}
+
+/// One session command (DB 37 decision 26). A GQL session statement can hold several.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionItem {
+    pub action: SessionAction,
+    /// What is set or reset, in CrossQL's words: `GRAPH supply`, `TIME ZONE '+01:00'`, `VALUE $p`, ...
+    pub item: Option<String>,
+    /// The value a `SESSION SET VALUE` assigns.
+    pub value: Option<ExprId>,
+    /// The query a `SESSION SET TABLE` assigns.
+    pub table: Option<RelId>,
 }
 
 /// What kind of statement it is.
@@ -484,10 +938,10 @@ pub enum Kind {
     /// Data change.
     Change,
     Ddl(Box<Ddl>),
-    /// Transaction control: the statement's first words.
-    Transaction(String),
-    /// Session settings.
-    Session,
+    /// Transaction control.
+    Transaction(Transaction),
+    /// Session settings, one item per command.
+    Session(Vec<SessionItem>),
 }
 
 impl Kind {
