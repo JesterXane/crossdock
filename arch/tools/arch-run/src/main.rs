@@ -1,5 +1,5 @@
 //! The `arch-run` command (JAM-727): `serve` (the runner daemon), `record` (decision 104), the client commands
-//! (decision 103) and `init`, the init stage the runner starts in each instance's namespaces (decision 43).
+//! (decision 103), `log` (decision 129) and `init`, the init stage the runner starts in each instance's namespaces (decision 43).
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
@@ -18,6 +18,8 @@ fn usage() -> String {
     #[cfg(unix)]
     {
         u.push_str(arch_run::client::USAGE);
+        u.push('\n');
+        u.push_str(arch_run::logcmd::USAGE);
         u.push('\n');
     }
     #[cfg(not(unix))]
@@ -47,6 +49,8 @@ fn main() -> ExitCode {
         Some("serve") => done(arch_run::serve::run(rest)),
         #[cfg(target_os = "linux")]
         Some("record") => done(arch_run::recorder::run(rest)),
+        #[cfg(unix)]
+        Some("log") => done(arch_run::logcmd::run(rest)),
         #[cfg(unix)]
         Some(c) if arch_run::client::flags_of(c).is_some() => done(arch_run::client::run(c, rest)),
         _ => {

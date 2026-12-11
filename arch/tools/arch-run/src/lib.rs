@@ -20,6 +20,7 @@
 //! - [`spawn`] (Linux): starting an instance's init stage in its namespaces, cgroup and network, and stopping it.
 //! - [`slots`]: instance slots, host uid ranges, addresses and interface names.
 //! - [`runlog`]: the run log, format 1 (wiki ARCH-Run-Log-Format).
+//! - [`logcmd`]: `arch-run log`, which prints an instance's run logs (decision 129).
 //! - [`state`]: the per-instance state file, format 1 (wiki ARCH-Run-State-Format).
 #![forbid(unsafe_code)]
 
@@ -32,6 +33,7 @@ pub mod handoff;
 #[cfg(target_os = "linux")]
 pub mod init;
 pub mod iosupport;
+pub mod logcmd;
 pub mod metrics;
 pub mod record;
 #[cfg(target_os = "linux")]

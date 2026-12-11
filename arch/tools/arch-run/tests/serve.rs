@@ -644,6 +644,18 @@ fn the_last_lines_before_a_crash_are_in_the_run_log() {
     assert_eq!(out[999], "line 1000");
     assert_eq!(out[1000], "last words");
     assert_eq!(exit, Exit::Signal(6));
+    // The same, as an operator reads it (decision 129).
+    let printed = run(Command::new(node.dir.join("arch-run")).args([
+        "log",
+        "--state",
+        &node.dir.join("state").to_string_lossy(),
+        "--id",
+        &id_hex(&id),
+    ]));
+    assert!(
+        printed.contains("stdout  line 1000\nstdout  last words\nexit    signal 6\n"),
+        "{printed}"
+    );
     node.remove(id);
 }
 
