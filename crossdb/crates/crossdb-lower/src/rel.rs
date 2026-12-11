@@ -566,6 +566,11 @@ impl Lowerer<'_> {
             cols.push(item.col);
             out.push(item);
         }
+        // A projection that passes its input's columns through in order is the input: a pipe's `FROM` and
+        // `SELECT *` add none, so a pipe query prints as its SQL equivalent does (decision 21).
+        if out.iter().all(|o| o.expr.is_none()) && cols == self.outputs(input) {
+            return Ok((input, cols));
+        }
         let n = self.node(Op::Project { out }, vec![input], span)?;
         Ok((n, cols))
     }

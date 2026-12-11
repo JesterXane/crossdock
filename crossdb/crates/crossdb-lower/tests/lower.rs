@@ -127,7 +127,7 @@ fn search_and_cycle_define_their_columns() {
         out.contains("search(depth, by(#4), set(#5)) cycle(by(#4), set(#6), mark(lit(TEXT, 'Y'), lit(TEXT, 'N')), using(#7))"),
         "{out}"
     );
-    assert!(out.contains("= Project %6 out(#4, #5, #6, #7)"), "{out}");
+    assert!(out.contains("return %6"), "{out}");
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn pipe_steps_with_their_own_operators_lower() {
             "FROM item |> IF TRUE THEN (|> WHERE price > 1)",
             "= Choose ",
         ),
-        ("FROM item |> FINISH", "= Project %2 out()"),
+        ("FROM item |> FINISH", "= Project %1 out()"),
         (
             "FROM stock |> MATCH_RECOGNIZE (PARTITION BY site ORDER BY qty MEASURES COUNT(*) AS n \
              PATTERN (a b+) DEFINE b AS b.qty > PREV(b.qty))",
@@ -264,7 +264,7 @@ fn ddl_keeps_its_clauses_as_crossql() {
     );
     let out = lower("FROM item |> WHERE price > 5 |> CREATE TABLE dear");
     assert!(
-        out.contains("= CreateTable %3 table(dear) columns() constraints()"),
+        out.contains("= CreateTable %2 table(dear) columns() constraints()"),
         "{out}"
     );
     let out = lower("ALTER TABLE item ADD COLUMN weight BIGINT, RENAME COLUMN name TO title");
@@ -342,5 +342,51 @@ fn transactions_and_sessions_lower() {
 fn print() {
     for q in std::env::var("Q").unwrap().split(";;") {
         println!("-- {q}\n{}", lower(q));
+    }
+}
+
+/// The query's IR as text with every column name left out (decision 21's `--no-names`).
+fn lower_unnamed(query: &str) -> String {
+    let st = bind(query);
+    let ir =
+        crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap_or_else(|e| panic!("{query}: {e}"));
+    text::write(
+        &ir,
+        WriteOptions {
+            names: false,
+            ..WriteOptions::default()
+        },
+    )
+}
+
+#[test]
+fn pipe_queries_lower_to_the_same_bytes_as_their_sql() {
+    for (pipe, sql) in [
+        (
+            "FROM item |> WHERE price > 10 |> SELECT id, name",
+            "SELECT id, name FROM item WHERE price > 10",
+        ),
+        (
+            "FROM stock |> AGGREGATE SUM(qty) GROUP BY site",
+            "SELECT site, SUM(qty) FROM stock GROUP BY site",
+        ),
+        (
+            "FROM item |> ORDER BY price DESC |> LIMIT 5",
+            "SELECT * FROM item ORDER BY price DESC LIMIT 5",
+        ),
+        (
+            "FROM item |> SELECT DISTINCT name",
+            "SELECT DISTINCT name FROM item",
+        ),
+        (
+            "FROM item i |> JOIN stock s ON s.item_id = i.id |> SELECT i.name, s.qty",
+            "SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id",
+        ),
+        (
+            "FROM item |> EXTEND price * 2 AS twice |> SELECT id, twice",
+            "SELECT id, twice FROM (SELECT *, price * 2 AS twice FROM item) AS t",
+        ),
+    ] {
+        assert_eq!(lower_unnamed(pipe), lower_unnamed(sql), "{pipe}\n{sql}");
     }
 }
