@@ -1,7 +1,10 @@
 //! cgroup v2 limits for instances (JAM-727 decisions 13, 59, 60 and 61). cgroup v2 is a file system, so this module is
 //! plain file I/O: each setting is a file in a cgroup's directory (kernel documentation `admin-guide/cgroup-v2.rst`).
 //!
-//! The runner's subtree is the cgroup systemd delegated to its service (`Delegate=yes`, systemd.resource-control):
+//! The runner's subtree is the cgroup systemd delegated to its service (`Delegate=yes`, systemd.resource-control).
+//! The unit also sets `DelegateSubgroup=runner` (systemd 254 and later; decision 128), so systemd starts the runner in
+//! `runner/` every time: once controllers are enabled for the delegated cgroup's children, the kernel refuses processes
+//! in it, so a runner restarted beside surviving instances (`KillMode=process`) could not be placed there.
 //!
 //! ```text
 //! <delegated>/                cgroup.subtree_control = +cpu +io +memory +pids
@@ -44,6 +47,15 @@ pub fn own_path(proc_self_cgroup: &str) -> io::Result<String> {
         .ok_or_else(|| other("no cgroup v2 line (`0::/...`) in /proc/self/cgroup: is the unified hierarchy mounted?".into()))
 }
 
+/// The delegated cgroup for the runner's own cgroup path: its parent if the runner is already in `runner/`
+/// (`DelegateSubgroup=runner`, decision 128), else the path itself.
+pub fn delegated_root(own: &str) -> String {
+    match own.strip_suffix("/runner") {
+        Some(parent) if !parent.is_empty() => parent.to_string(),
+        _ => own.to_string(),
+    }
+}
+
 /// The runner's delegated subtree.
 #[derive(Debug)]
 pub struct Tree {
@@ -54,8 +66,9 @@ impl Tree {
     /// Takes over the delegated cgroup at `mount` + the `0::` path of `proc_self_cgroup`: moves every process in it
     /// into `runner/`, enables the controllers for the children, and makes `instances/`. Fails, so the runner stops,
     /// if a controller is not available there (decision 59).
+    /// A runner already in a leaf named `runner` (`DelegateSubgroup=runner`, decision 128) takes its parent.
     pub fn adopt(mount: &Path, proc_self_cgroup: &str) -> io::Result<Tree> {
-        let rel = own_path(proc_self_cgroup)?;
+        let rel = delegated_root(&own_path(proc_self_cgroup)?);
         let mut root = mount.to_path_buf();
         root.extend(rel.split('/').filter(|c| !c.is_empty()));
         Tree::adopt_at(root)
@@ -269,6 +282,15 @@ mod tests {
         assert!(own_path("1:name=systemd:/x\n").is_err());
         assert!(own_path("0::relative\n").is_err());
         assert!(own_path("0::/a/../b\n").is_err());
+    }
+
+    #[test]
+    fn a_runner_started_in_its_runner_leaf_takes_the_parent() {
+        let unit = "/system.slice/arch-run.service";
+        assert_eq!(delegated_root(&format!("{unit}/runner")), unit);
+        assert_eq!(delegated_root(unit), unit);
+        assert_eq!(delegated_root("/runner"), "/runner");
+        assert_eq!(delegated_root("/a/runners"), "/a/runners");
     }
 
     #[test]

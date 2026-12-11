@@ -121,6 +121,7 @@ name = "arch-run"
 version = "0.1.0"
 dependencies = [
  "arch-artifact",
+ "arch-descriptor",
  "crossdb-crypto",
  "crossdb-prims",
  "crossdb-sys",

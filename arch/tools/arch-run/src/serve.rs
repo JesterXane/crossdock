@@ -531,7 +531,7 @@ impl Daemon {
         let own = fs::read_to_string("/proc/self/cgroup")
             .map_err(|e| format!("/proc/self/cgroup: {e}"))?;
         let tree = Tree::adopt(Path::new(CGROUP_MOUNT), &own).map_err(|e| {
-            format!("take over the delegated cgroup (Delegate=yes, decision 59): {e}")
+            format!("take over the delegated cgroup (Delegate=yes and DelegateSubgroup=runner, decisions 59 and 128): {e}")
         })?;
         let devices = iosupport::devices_of(&[&cfg.store, &cfg.state])?;
         iosupport::check_tree(&iosupport::Roots::default(), &tree, &devices)?;

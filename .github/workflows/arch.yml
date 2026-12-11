@@ -15,10 +15,14 @@
 #   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
 #      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
 #   7. on x86_64 Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
-#   8. on Linux, runs the process runner's isolation tests as root (JAM-727 decision 21), last and in their own
-#      target directory, so no root-owned file is left where the steps before write;
+#   8. on Linux, removes every container runtime package (JAM-727 decision 25), then runs the process runner's
+#      isolation tests as root (JAM-727 decision 21), last and in their own target directory, so no root-owned file
+#      is left where the steps before write;
 #   9. on Linux, records the seccomp allow-lists with `arch-run record` as root (JAM-727 decisions 111 and 122) and
-#      uploads them as the workflow artifact seccomp-recorded-lists-<arch>, for review before they are committed.
+#      uploads them as the workflow artifact seccomp-recorded-lists-<arch>, for review before they are committed;
+#  10. on Linux, runs `arch-run serve` under systemd as root on the recorded binaries (JAM-727 decisions 124, 125
+#      and 128): the app and crossdb-server started, a tampered artifact refused, an OOM kill, a crash, stop and
+#      restart, a runner restart, and no container runtime on the machine.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -186,6 +190,17 @@ jobs:
           echo "$dev enable=1" | sudo tee /sys/fs/cgroup/io.cost.qos
           sudo cat /sys/fs/cgroup/io.cost.qos
 
+      # ARCH 59 (JAM-727 decision 25): no third-party container runtime on the machine. The runner image ships Docker,
+      # containerd, runc and podman packages; this throwaway machine loses them before any root test runs, and
+      # tests/serve.rs asserts none is on PATH or running.
+      - name: Remove the container runtimes (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo systemctl stop docker.socket docker.service containerd.service 2>/dev/null || true
+          pkgs=$(dpkg-query -W -f='${Package}\n' | grep -E '^(docker|containerd|moby|runc|crun|podman)' || true)
+          echo "removing: ${pkgs:-nothing}"
+          [ -z "$pkgs" ] || sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $pkgs
+
       # ARCH 59 (JAM-727 decision 21): the isolation tests start real instances (namespaces, a cgroup, a veth pair),
       # which needs root. The static probe they run is built first, as the runner user.
       - name: Isolation tests as root (Linux)
@@ -304,3 +319,17 @@ jobs:
           name: seccomp-recorded-lists-${{ matrix.arch }}
           path: /tmp/arch-record/lists/
           if-no-files-found: warn
+
+      # ARCH 59 (JAM-727 decisions 124, 125 and 128): `arch-run serve` started by systemd as in production
+      # (Delegate=yes, DelegateSubgroup=runner, KillMode=process) and driven through its socket, on the probe,
+      # crossdb-server and app the recording step built. One test at a time: the secrets directory is fixed.
+      - name: Runner tests under systemd (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-isolation
+        run: |
+          w=/tmp/arch-record
+          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
+            ARCH_RUN_PROBE="$w/probe/arch-run-probe" ARCH_RUN_SERVER="$w/server/crossdb-server" ARCH_RUN_APP="$w/app" \
+            cargo test -p arch-run --test serve --locked -- --ignored --test-threads 1
