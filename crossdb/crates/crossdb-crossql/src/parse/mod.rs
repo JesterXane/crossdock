@@ -1043,6 +1043,17 @@ impl<'s> Parser<'s> {
                 Ok(StatementBody::Release(self.ident()?))
             }
             Tok::Kw(Kw::Session) => self.session_statement(),
+            Tok::Kw(Kw::Explain) => {
+                let start = self.bump().start;
+                let analyze = self.eat_kw(Kw::Analyze);
+                let span = self.since(start);
+                let body = Box::new(self.statement_body(next)?);
+                Ok(StatementBody::Explain {
+                    analyze,
+                    span,
+                    body,
+                })
+            }
             _ => {
                 for k in [
                     Kw::Insert,
@@ -1060,6 +1071,7 @@ impl<'s> Parser<'s> {
                     Kw::Savepoint,
                     Kw::Release,
                     Kw::Session,
+                    Kw::Explain,
                 ] {
                     self.note(Exp::Kw(k));
                 }

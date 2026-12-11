@@ -97,6 +97,7 @@ cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapsh
 - `demos/orm-schema-demo` (demo): ORM 2's visual demo (parse, located errors, round trip) and `check <file.cxs>`.
 - `crates/orm-compile` (compile): the schema compiler: rule 5 and rule 6 checks, the intermediate model and the CrossQL DDL (wiki ORM-Schema-Format, "Compilation"), with golden files. `ORM_GOLDEN_WRITE=1 cargo test -p orm-compile` writes missing expected files for review.
 - `demos/orm-compile-demo` (demo): ORM 3's visual demo (the modules compiled, one refusal per check, the DDL) and `check <file.cxs> [--ddl]`.
+- `testing/orm-plan-paths` (test): DB 46's (JAM-773) query-path test. It compiles `messaging.cxs`, binds its DDL into a CrossDB catalog and plans each declared path's lookup under `SCAN POLICY FORBID`: every one is an index access, and removing a path's index makes its lookup a refused full scan (`CQ-PLAN-0001`).
 
 Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
 

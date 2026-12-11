@@ -551,6 +551,7 @@ pub const FORMATS: &[&str] = &[
     "spill",
     "crossdb-ir-text",
     "version-record",
+    "crossdb-plan",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -587,6 +588,7 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("spill", 1),
         ("crossdb-ir-text", 1),
         ("version-record", 1),
+        ("crossdb-plan", 1),
     ],
 }];
 

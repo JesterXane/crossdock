@@ -693,9 +693,17 @@ impl Parser<'_> {
             }
             Kw::Path => {
                 let name = self.ident()?;
+                let columns = self.paren_ident_list()?;
+                let allow_scan = if self.eat_kw(Kw::Allow) {
+                    self.expect_kw(Kw::Scan)?;
+                    Some(self.character_string()?)
+                } else {
+                    None
+                };
                 Rule5Declaration::Path {
                     name,
-                    columns: self.paren_ident_list()?,
+                    columns,
+                    allow_scan,
                 }
             }
             _ => {

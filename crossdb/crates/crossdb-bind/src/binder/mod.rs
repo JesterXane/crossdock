@@ -26,7 +26,7 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use crate::bound::{
-    Action, Column, ExprId, Kind, Model, ObjectRef, Param, Privilege, Rel, RelId, RelOp,
+    Action, Column, Explain, ExprId, Kind, Model, ObjectRef, Param, Privilege, Rel, RelId, RelOp,
     SessionAction, SessionItem, Statement, Tree, TxnAction,
 };
 use crate::error::{BindError, Code};
@@ -34,11 +34,23 @@ use crate::types::Ty;
 
 pub type Result<T> = std::result::Result<T, BindError>;
 
-/// What a session keeps between statements: its dialect and graph.
+/// What a session keeps between statements: its dialect, graph and scan policy.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
     /// `SESSION SET GRAPH g`: the graph a `MATCH` with no `ON` or `USE` reads.
     pub graph: Option<Name>,
+    /// `SET SESSION SCAN POLICY` (DB 46): `FORBID` unless the session set `ALLOW`.
+    pub scan_policy: ScanPolicy,
+}
+
+/// The session's scan policy (DB 46 decision 6; wiki CrossDB-CrossQL-Reference, "Scan policy").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanPolicy {
+    /// A full scan of a permanent table with no exempt path is refused (`CQ-PLAN-0001`).
+    #[default]
+    Forbid,
+    /// Full scans run.
+    Allow,
 }
 
 /// One column the current query can name.
@@ -384,7 +396,42 @@ pub fn bind_statement(
     if let Some(h) = &root_stmt.header {
         b.header(h)?;
     }
-    let (kind, root) = b.statement(&root_stmt.body, st.span)?;
+    let (explain, body) = match &root_stmt.body {
+        ast::StatementBody::Explain {
+            analyze,
+            span,
+            body,
+        } => {
+            if let ast::StatementBody::Explain { span: inner, .. } = &**body {
+                return Err(b.err(
+                    Code::Plan0004,
+                    *inner,
+                    "EXPLAIN can't explain another EXPLAIN: remove one",
+                ));
+            }
+            if *analyze {
+                return Err(b.err(
+                    Code::Plan0003,
+                    *span,
+                    "EXPLAIN ANALYZE isn't available yet (DB 46b): use EXPLAIN",
+                ));
+            }
+            (
+                Some(Explain {
+                    analyze: false,
+                    span: *span,
+                }),
+                &**body,
+            )
+        }
+        body => (None, body),
+    };
+    // An explained statement doesn't change the session (DB 46 decision 18).
+    let saved = explain.map(|_| b.session.clone());
+    let (kind, root) = b.statement(body, st.span)?;
+    if let Some(s) = saved {
+        *b.session = s;
+    }
     // Parameters that never met a context.
     for i in 0..b.tree.exprs.len() {
         if let crate::bound::ExprKind::Param(p) = b.tree.exprs[i].kind
@@ -423,6 +470,7 @@ pub fn bind_statement(
         params: b.params,
         privileges: b.privileges.into_keys().collect(),
         span: st.span,
+        explain,
     })
 }
 
@@ -601,6 +649,36 @@ impl Binder<'_> {
                     }]),
                     None,
                 )
+            }
+            S::SetSessionScanPolicy { forbid } => {
+                self.session.scan_policy = if *forbid {
+                    ScanPolicy::Forbid
+                } else {
+                    ScanPolicy::Allow
+                };
+                (
+                    Kind::Session(vec![SessionItem {
+                        action: SessionAction::Set,
+                        item: Some(
+                            if *forbid {
+                                "SCAN POLICY FORBID"
+                            } else {
+                                "SCAN POLICY ALLOW"
+                            }
+                            .into(),
+                        ),
+                        value: None,
+                        table: None,
+                    }]),
+                    None,
+                )
+            }
+            S::Explain { span, .. } => {
+                return Err(self.err(
+                    Code::Plan0004,
+                    *span,
+                    "EXPLAIN is only valid at the start of a statement",
+                ));
             }
             S::Session(cmds) => (Kind::Session(self.session_commands(cmds)?), None),
         })

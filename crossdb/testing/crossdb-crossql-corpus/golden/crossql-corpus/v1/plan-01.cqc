@@ -1,0 +1,67 @@
+crossql-corpus 1
+# EXPLAIN, the scan policy and exempt query paths (DB 46, JAM-773).
+
+case plan-explain-select
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN SELECT status FROM orders WHERE id = 10231
+====
+
+case plan-explain-change
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN UPDATE orders SET status = 'open' WHERE id = 10231
+====
+
+case plan-explain-match
+spec CrossDB-CrossQL-Reference#explain
+given supply-tables
+given supply-graph
+expect valid
+EXPLAIN USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse) WHERE c.id = 'C-88' RETURN w.city
+====
+
+case plan-explain-schema-statement
+spec CrossDB-CrossQL-Reference#explain
+expect valid
+EXPLAIN CREATE TABLE shelf (id BIGINT PRIMARY KEY, title TEXT NOT NULL)
+====
+
+case plan-explain-analyze-not-yet
+spec CrossDB-CrossQL-Reference#explain
+expect error 0A000 CQ-PLAN-0003 1:1-1:16
+EXPLAIN ANALYZE SELECT 1
+====
+
+case plan-explain-explain
+spec CrossDB-CrossQL-Reference#explain
+expect error 42601 CQ-PLAN-0004 1:9-1:16
+EXPLAIN EXPLAIN SELECT 1
+====
+
+case plan-scan-policy
+spec CrossDB-CrossQL-Reference#scan-policy
+expect valid
+SET SESSION SCAN POLICY ALLOW;
+SET SESSION SCAN POLICY FORBID
+====
+
+case plan-path-allow-scan
+spec CrossDB-CrossQL-Reference#scan-policy
+expect valid
+CREATE TABLE fsync_policy (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  PATH by_code (code),
+  CONSTRAINT all_codes PATH every_code (code) ALLOW SCAN 'a lookup table of four rows'
+)
+====
+
+case plan-words-are-names
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+CREATE TABLE explain (scan BIGINT PRIMARY KEY, policy TEXT, allow TEXT, forbid TEXT, analyze TEXT);
+SELECT scan, policy, allow, forbid, analyze FROM explain
+====

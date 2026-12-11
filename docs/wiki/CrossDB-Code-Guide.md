@@ -1779,7 +1779,7 @@ demos/crossdb-crossql-demo/   the visual demo: the gates pass, then three breaka
    - a bind or run error needs a query the grammar accepts, since those errors happen later.
 
 `check-corpus` is `gates::corpus` (`src/gates.rs:73`) → `check::structure` (`src/check.rs:92`). It checks:
-- file names and the 16 families;
+- file names and the 17 families;
 - unique ids;
 - that `given` names a setup anywhere in the corpus;
 - that `equiv` names an earlier valid case;

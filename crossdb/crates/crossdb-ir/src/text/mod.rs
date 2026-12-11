@@ -47,6 +47,32 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// Prints expressions of one IR in the text format's expression syntax, except that a stored column is printed as
+/// its base table and column (`stock.item_id`) and every other column as its canonical `#n`. DB 46's plan rows use
+/// it for their `predicate` column (wiki CrossDB-Plan-Format, "Predicates"). The IR must have its return set.
+pub struct NamedExprWriter<'a> {
+    ir: &'a Ir,
+    num: write::Numbering,
+}
+
+impl<'a> NamedExprWriter<'a> {
+    pub fn new(ir: &'a Ir) -> NamedExprWriter<'a> {
+        let (num, _) = write::Numbering::canonical(ir);
+        NamedExprWriter { ir, num }
+    }
+
+    /// One expression.
+    pub fn expr(&self, e: crate::id::ExprId) -> String {
+        write::Printer {
+            ir: self.ir,
+            num: &self.num,
+            names: true,
+            base_names: true,
+        }
+        .expr(e)
+    }
+}
+
 /// Prints the IR in canonical form. The IR must have its return set.
 pub fn write(ir: &Ir, opts: WriteOptions) -> String {
     write::write(ir, opts)

@@ -1,0 +1,363 @@
+//! The plan as `crossdb-plan/1` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
+//! format, restricted as the wiki page says (decision 27).
+
+use std::fmt;
+
+use crossdb_ir::text::NamedExprWriter;
+use crossdb_ir::{ExprId, Ir, NodeId, Op};
+
+use crate::plan::{Plan, PlanOp};
+
+/// The format's first line in a golden file.
+pub const HEADER: &str = "crossdb-plan 1";
+
+/// The twelve columns, in order.
+pub const COLUMNS: [&str; 12] = [
+    "node",
+    "parent",
+    "operator",
+    "object",
+    "access",
+    "index",
+    "seek_columns",
+    "predicate",
+    "scan_check",
+    "exemption",
+    "estimate_rows",
+    "actual_rows",
+];
+
+/// The `access` column's domain.
+const ACCESS: [&str; 3] = ["full-scan", "index-seek", "index-range"];
+/// The `scan_check` column's domain.
+const SCAN_CHECK: [&str; 4] = ["indexed", "not-checked", "exempt", "refused"];
+
+/// One row of `crossdb-plan/1`: one plan node.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PlanRow {
+    pub node: i32,
+    pub parent: Option<i32>,
+    pub operator: String,
+    pub object: Option<String>,
+    pub access: Option<String>,
+    pub index: Option<String>,
+    pub seek_columns: Option<String>,
+    pub predicate: Option<String>,
+    pub scan_check: Option<String>,
+    pub exemption: Option<String>,
+    /// Reserved for DB 46a; always `None` in version 1.
+    pub estimate_rows: Option<i64>,
+    /// Reserved for DB 46b; always `None` in version 1.
+    pub actual_rows: Option<i64>,
+}
+
+fn qname(q: &crossdb_ir::op::QName) -> String {
+    q.0.join(".")
+}
+
+/// The object an IR operator names (wiki CrossDB-Plan-Format, "Names").
+fn object(op: &Op) -> Option<String> {
+    Some(match op {
+        Op::Scan { table, .. }
+        | Op::Insert { table, .. }
+        | Op::Update { table, .. }
+        | Op::Delete { table, .. }
+        | Op::Merge { table, .. }
+        | Op::CreateTable { table, .. }
+        | Op::AlterTable { table, .. } => qname(table),
+        Op::Match { graph, .. } | Op::GraphChange { graph, .. } => qname(graph),
+        Op::DropTable { name, .. }
+        | Op::DropIndex { name, .. }
+        | Op::DropPropertyGraph { name, .. }
+        | Op::DropSchema { name, .. }
+        | Op::CreateIndex { name, .. }
+        | Op::CreatePropertyGraph { name, .. }
+        | Op::AlterPropertyGraph { name, .. }
+        | Op::CreateSchema { name, .. } => qname(name),
+        _ => return None,
+    })
+}
+
+/// The conjuncts as one expression: the conjunct alone, or `and(…)` of several.
+fn joined(w: &NamedExprWriter, es: &[ExprId]) -> Option<String> {
+    match es {
+        [] => None,
+        [e] => Some(w.expr(*e)),
+        _ => Some(format!(
+            "and({})",
+            es.iter().map(|e| w.expr(*e)).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+impl Plan {
+    /// The plan's rows, in pre-order from the roots (decision 30).
+    pub fn rows(&self, ir: &Ir) -> Vec<PlanRow> {
+        let w = NamedExprWriter::new(ir);
+        let order = self.preorder();
+        let mut number = vec![0i32; self.node_count()];
+        for (i, id) in order.iter().enumerate() {
+            number[id.index()] = i as i32 + 1;
+        }
+        let mut parent = vec![None; self.node_count()];
+        for (id, n) in self.nodes() {
+            for i in &n.inputs {
+                parent[i.index()] = Some(number[id.index()]);
+            }
+        }
+        let node_pred = |n: NodeId| -> Option<String> {
+            match &ir.node(n).op {
+                Op::Filter { pred } => Some(w.expr(*pred)),
+                Op::Join { on: Some(e), .. } => Some(w.expr(*e)),
+                _ => None,
+            }
+        };
+        order
+            .iter()
+            .map(|id| {
+                let n = self.node(*id);
+                let mut row = PlanRow {
+                    node: number[id.index()],
+                    parent: parent[id.index()],
+                    ..PlanRow::default()
+                };
+                match &n.op {
+                    PlanOp::Logical(x) => {
+                        row.operator = ir.node(*x).op.name().to_owned();
+                        row.object = object(&ir.node(*x).op);
+                        row.predicate = node_pred(*x);
+                    }
+                    PlanOp::IndexNestedLoopJoin { ir: x, .. } => {
+                        row.operator = "IndexNestedLoopJoin".into();
+                        row.predicate = node_pred(*x);
+                    }
+                    PlanOp::Scan { access, .. } | PlanOp::ElementScan { access, .. } => {
+                        row.operator = match n.op {
+                            PlanOp::Scan { .. } => "Scan",
+                            _ => "ElementScan",
+                        }
+                        .into();
+                        row.object = Some(access.table.join("."));
+                        row.access = Some(access.method.name().into());
+                        row.index = access.index.clone();
+                        if access.index.is_some() {
+                            row.seek_columns = Some(access.seek_names.join(", "));
+                        }
+                        row.predicate = joined(&w, &access.predicate);
+                        row.scan_check = Some(access.check.name().into());
+                        row.exemption = access.exemption.as_ref().map(|(p, r)| format!("{p}: {r}"));
+                    }
+                }
+                row
+            })
+            .collect()
+    }
+}
+
+fn escape(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+}
+
+fn field(out: &mut String, v: Option<&str>) {
+    match v {
+        None => out.push_str("\\N"),
+        Some(s) => escape(out, s),
+    }
+}
+
+/// The rows in text form: a header line, then one line per row, each ending with LF.
+pub fn write_rows(rows: &[PlanRow]) -> String {
+    let mut out = COLUMNS.join("\t");
+    out.push('\n');
+    for r in rows {
+        let ints = [Some(r.node.to_string()), r.parent.map(|p| p.to_string())];
+        let texts = [
+            Some(&r.operator),
+            r.object.as_ref(),
+            r.access.as_ref(),
+            r.index.as_ref(),
+            r.seek_columns.as_ref(),
+            r.predicate.as_ref(),
+            r.scan_check.as_ref(),
+            r.exemption.as_ref(),
+        ];
+        let tail = [
+            r.estimate_rows.map(|n| n.to_string()),
+            r.actual_rows.map(|n| n.to_string()),
+        ];
+        let mut fields: Vec<Option<String>> = ints.to_vec();
+        fields.extend(texts.iter().map(|t| t.cloned()));
+        fields.extend(tail);
+        for (i, f) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push('\t');
+            }
+            field(&mut out, f.as_deref());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Why rows text didn't read: its line and column (from 1) and what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowsError {
+    pub line: usize,
+    pub col: usize,
+    pub message: String,
+}
+
+impl fmt::Display for RowsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.line, self.col, self.message)
+    }
+}
+
+impl std::error::Error for RowsError {}
+
+fn unescape(s: &str, line: usize, col0: usize) -> Result<Option<String>, RowsError> {
+    if s == "\\N" {
+        return Ok(None);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().enumerate();
+    while let Some((i, c)) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let err = |m: &str| RowsError {
+            line,
+            col: col0 + i,
+            message: m.into(),
+        };
+        match chars.next() {
+            Some((_, '\\')) => out.push('\\'),
+            Some((_, 't')) => out.push('\t'),
+            Some((_, 'n')) => out.push('\n'),
+            Some((_, 'r')) => out.push('\r'),
+            Some((_, 'N')) => return Err(err("\\N is only valid as a whole field")),
+            Some((_, x)) => return Err(err(&format!("unknown escape \\{x}"))),
+            None => return Err(err("a field ends with a lone backslash")),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn int<T: std::str::FromStr>(
+    v: Option<String>,
+    line: usize,
+    col: usize,
+) -> Result<Option<T>, RowsError> {
+    let Some(s) = v else { return Ok(None) };
+    let canonical = {
+        let d = s.strip_prefix('-').unwrap_or(&s);
+        !d.is_empty()
+            && d.bytes().all(|b| b.is_ascii_digit())
+            && (d == "0" || !d.starts_with('0'))
+            && s != "-0"
+    };
+    if !canonical {
+        return Err(RowsError {
+            line,
+            col,
+            message: format!("`{s}` isn't a number in canonical decimal form"),
+        });
+    }
+    s.parse::<T>().map(Some).map_err(|_| RowsError {
+        line,
+        col,
+        message: format!("`{s}` doesn't fit the column's type"),
+    })
+}
+
+/// Reads rows text: the header, then the rows. Every rule of the wiki page's "Text form" is checked.
+pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
+    let at = |line: usize, col: usize, m: String| RowsError {
+        line,
+        col,
+        message: m,
+    };
+    if text.contains('\r') {
+        let line = text[..text.find('\r').unwrap_or(0)].matches('\n').count() + 1;
+        return Err(at(line, 1, "a line ends with CR".into()));
+    }
+    if !text.ends_with('\n') {
+        return Err(at(
+            text.lines().count().max(1),
+            1,
+            "the last line has no LF".into(),
+        ));
+    }
+    let mut lines = text[..text.len() - 1].split('\n').enumerate();
+    match lines.next() {
+        Some((_, h)) if h == COLUMNS.join("\t") => {}
+        _ => {
+            return Err(at(
+                1,
+                1,
+                "the header isn't the twelve column names separated by tabs".into(),
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for (i, l) in lines {
+        let line = i + 1;
+        let parts: Vec<&str> = l.split('\t').collect();
+        if parts.len() != COLUMNS.len() {
+            return Err(at(
+                line,
+                1,
+                format!("{} fields, not {}", parts.len(), COLUMNS.len()),
+            ));
+        }
+        let mut col = 1;
+        let mut vals = Vec::with_capacity(parts.len());
+        let mut cols = Vec::with_capacity(parts.len());
+        for p in &parts {
+            vals.push(unescape(p, line, col)?);
+            cols.push(col);
+            col += p.chars().count() + 1;
+        }
+        let mut v = vals.into_iter();
+        let mut next = || v.next().expect("twelve fields");
+        let node = int::<i32>(next(), line, cols[0])?
+            .ok_or_else(|| at(line, cols[0], "node is never null".into()))?;
+        let parent = int::<i32>(next(), line, cols[1])?;
+        let operator = next().ok_or_else(|| at(line, cols[2], "operator is never null".into()))?;
+        let row = PlanRow {
+            node,
+            parent,
+            operator,
+            object: next(),
+            access: next(),
+            index: next(),
+            seek_columns: next(),
+            predicate: next(),
+            scan_check: next(),
+            exemption: next(),
+            estimate_rows: int::<i64>(next(), line, cols[10])?,
+            actual_rows: int::<i64>(next(), line, cols[11])?,
+        };
+        if let Some(a) = &row.access
+            && !ACCESS.contains(&a.as_str())
+        {
+            return Err(at(line, cols[4], format!("`{a}` isn't an access")));
+        }
+        if let Some(s) = &row.scan_check
+            && !SCAN_CHECK.contains(&s.as_str())
+        {
+            return Err(at(line, cols[8], format!("`{s}` isn't a scan check")));
+        }
+        out.push(row);
+    }
+    Ok(out)
+}

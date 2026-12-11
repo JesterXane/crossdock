@@ -21,6 +21,8 @@ pub enum Stage {
     Bind,
     /// While lowering the bound statement to the logical IR.
     Lower,
+    /// While choosing access paths and checking the scan policy (DB 46).
+    Plan,
     /// While running.
     Run,
 }
@@ -32,6 +34,7 @@ impl Stage {
             Stage::Parse => "parse",
             Stage::Bind => "bind",
             Stage::Lower => "lower",
+            Stage::Plan => "plan",
             Stage::Run => "run",
         }
     }
@@ -42,6 +45,7 @@ impl Stage {
             Stage::Parse,
             Stage::Bind,
             Stage::Lower,
+            Stage::Plan,
             Stage::Run,
         ]
         .into_iter()

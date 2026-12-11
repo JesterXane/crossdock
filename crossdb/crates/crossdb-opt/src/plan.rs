@@ -1,0 +1,170 @@
+//! The physical plan arena (DB 46 decision 17): a tree of plan nodes, each pointing at the IR node it implements.
+//! The IR and its text format stay unchanged; DB 41 lowers from this tree, and [`crate::rows`] prints it as
+//! `crossdb-plan/1` rows (wiki CrossDB-Plan-Format).
+//!
+//! The plan is a tree, not the IR's DAG: an IR node shared by two parents (a `WITH` query referenced twice) is
+//! planned once per parent, each copy with the predicates that reach it there (decision 32).
+
+use crossdb_ir::{ColId, ExprId, NodeId};
+
+/// A plan node's id: its index in [`Plan::nodes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlanId(pub(crate) u32);
+
+impl PlanId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// How a table is read (wiki CrossDB-Plan-Format, "Access").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    FullScan,
+    IndexSeek,
+    IndexRange,
+}
+
+impl Method {
+    /// The `access` column's value.
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::FullScan => "full-scan",
+            Method::IndexSeek => "index-seek",
+            Method::IndexRange => "index-range",
+        }
+    }
+}
+
+/// What `SCAN POLICY FORBID` does with an access (wiki CrossDB-Plan-Format, "Scan check"; decision 28).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanCheck {
+    Indexed,
+    NotChecked,
+    Exempt,
+    Refused,
+}
+
+impl ScanCheck {
+    /// The `scan_check` column's value.
+    pub fn name(self) -> &'static str {
+        match self {
+            ScanCheck::Indexed => "indexed",
+            ScanCheck::NotChecked => "not-checked",
+            ScanCheck::Exempt => "exempt",
+            ScanCheck::Refused => "refused",
+        }
+    }
+}
+
+/// One read of one table: the access path the planner chose (wiki CrossDB-CrossQL-Reference, "Access paths").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The table, as its name parts.
+    pub table: Vec<String>,
+    pub method: Method,
+    /// The index or key read: its name, or `PRIMARY KEY` / `UNIQUE (a, b)` for an unnamed key (decision 25).
+    pub index: Option<String>,
+    /// The table positions of the index columns used, in index order; for a range, the last one has the range.
+    pub seek_columns: Vec<usize>,
+    /// Their names, in the same order.
+    pub seek_names: Vec<String>,
+    /// The conjuncts the seek or range applies (decision 29).
+    pub predicate: Vec<ExprId>,
+    pub check: ScanCheck,
+    /// For [`ScanCheck::Exempt`]: the exempt path's name and its reason.
+    pub exemption: Option<(String, String)>,
+    /// The equality columns the read has, by name in table order: what CQ-PLAN-0001 says an index needs.
+    pub equality_names: Vec<String>,
+}
+
+/// What a plan node does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanOp {
+    /// An IR node kept as it is: its row is named by the IR operator.
+    Logical(NodeId),
+    /// An IR `Scan`, with its access path.
+    Scan { ir: NodeId, access: Access },
+    /// An IR `Join` whose inner input is read through an index seek on the other input's columns.
+    IndexNestedLoopJoin {
+        ir: NodeId,
+        /// The inner input's position among the node's inputs (0 or 1).
+        inner: usize,
+    },
+    /// One read of one element table by a `Match` (decision 26). It has no inputs.
+    ElementScan {
+        /// The `Match` node.
+        ir: NodeId,
+        /// The pattern element's column.
+        element: ColId,
+        access: Access,
+    },
+}
+
+/// One plan node: what it does and its inputs, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanNode {
+    pub op: PlanOp,
+    pub inputs: Vec<PlanId>,
+}
+
+impl PlanNode {
+    /// The node's access path, for a `Scan` or `ElementScan`.
+    pub fn access(&self) -> Option<&Access> {
+        match &self.op {
+            PlanOp::Scan { access, .. } | PlanOp::ElementScan { access, .. } => Some(access),
+            _ => None,
+        }
+    }
+}
+
+/// The physical plan of one statement.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub(crate) nodes: Vec<PlanNode>,
+    pub(crate) roots: Vec<PlanId>,
+}
+
+impl Plan {
+    pub fn node(&self, id: PlanId) -> &PlanNode {
+        &self.nodes[id.index()]
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = (PlanId, &PlanNode)> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (PlanId(i as u32), n))
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The roots, in result order.
+    pub fn roots(&self) -> &[PlanId] {
+        &self.roots
+    }
+
+    /// Every access path, in pre-order from the roots.
+    pub fn accesses(&self) -> Vec<&Access> {
+        let mut out = Vec::new();
+        for id in self.preorder() {
+            if let Some(a) = self.node(id).access() {
+                out.push(a);
+            }
+        }
+        out
+    }
+
+    /// Every node in depth-first pre-order from the roots, inputs in order (decision 30).
+    pub fn preorder(&self) -> Vec<PlanId> {
+        let mut out = Vec::with_capacity(self.nodes.len());
+        let mut stack: Vec<PlanId> = self.roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            stack.extend(self.node(id).inputs.iter().rev());
+        }
+        out
+    }
+}

@@ -711,6 +711,14 @@ impl Parser<'_> {
             *next = Some(dialect);
             return Ok(StatementBody::SetSessionDialect { dialect, version });
         }
+        if self.eat_kw(Kw::Scan) {
+            self.expect_kw(Kw::Policy)?;
+            if self.eat_kw(Kw::Forbid) {
+                return Ok(StatementBody::SetSessionScanPolicy { forbid: true });
+            }
+            self.expect_kw(Kw::Allow)?;
+            return Ok(StatementBody::SetSessionScanPolicy { forbid: false });
+        }
         self.expect_kw(Kw::Characteristics)?;
         self.expect_kw(Kw::As)?;
         self.expect_kw(Kw::Transaction)?;
