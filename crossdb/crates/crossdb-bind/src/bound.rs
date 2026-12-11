@@ -819,25 +819,37 @@ pub enum Action {
     Drop,
 }
 
-/// What a schema statement does, ready for a catalog to apply (`crate::apply`).
+/// What a schema statement does, ready for a catalog to apply (`crate::apply`). Each also keeps its clauses as the
+/// canonical CrossQL printer writes them (`crossdb_crossql::print::clause`), which its IR operator holds (DB 37
+/// decision 55).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ddl {
     CreateTable {
         table: Table,
         or_replace: bool,
         if_not_exists: bool,
+        /// The column definitions as written, in order.
+        columns: Vec<String>,
+        /// The table constraints as written, in order.
+        constraints: Vec<String>,
     },
     AlterTable {
         from: crossdb_catalog::Name,
         table: Table,
+        /// The actions as written, in order.
+        actions: Vec<String>,
     },
     DropTable {
         name: crossdb_catalog::Name,
         if_exists: bool,
+        /// `CASCADE` (true) or `RESTRICT`, the default.
+        cascade: bool,
     },
     CreateIndex {
         index: crossdb_catalog::Index,
         if_not_exists: bool,
+        /// The key columns as written, each with its direction if given.
+        keys: Vec<String>,
     },
     DropIndex {
         name: crossdb_catalog::Name,
@@ -846,14 +858,31 @@ pub enum Ddl {
     CreateGraph {
         graph: PropertyGraph,
         if_not_exists: bool,
+        /// The vertex tables, then the edge tables, as written.
+        nodes: Vec<String>,
+        edges: Vec<String>,
     },
-    AlterGraph(PropertyGraph),
+    AlterGraph {
+        graph: PropertyGraph,
+        /// The action as written.
+        actions: Vec<String>,
+    },
     DropGraph {
         name: crossdb_catalog::Name,
         if_exists: bool,
+        cascade: bool,
     },
-    /// `CREATE SCHEMA` and `DROP SCHEMA`: schemas come with DB 25, so nothing to apply yet.
-    Schema,
+    /// `CREATE SCHEMA`: schemas come with DB 25, so nothing to apply yet.
+    CreateSchema {
+        name: crossdb_catalog::Name,
+        if_not_exists: bool,
+    },
+    /// `DROP SCHEMA`: nothing to apply yet.
+    DropSchema {
+        name: crossdb_catalog::Name,
+        if_exists: bool,
+        cascade: bool,
+    },
 }
 
 /// A transaction statement's action.

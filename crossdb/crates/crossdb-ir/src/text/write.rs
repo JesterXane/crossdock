@@ -1266,6 +1266,7 @@ impl Printer<'_> {
                 table,
                 keys,
                 unique,
+                if_not_exists,
                 include,
                 filter,
             } => {
@@ -1273,6 +1274,7 @@ impl Printer<'_> {
                 parts.push(format!("table({table})"));
                 parts.push(format!("keys({})", self.strings(keys)));
                 flag(&mut parts, *unique, "unique");
+                flag(&mut parts, *if_not_exists, "if-not-exists");
                 if !include.is_empty() {
                     parts.push(format!("include({})", self.strings(include)));
                 }
@@ -1280,10 +1282,20 @@ impl Printer<'_> {
                     parts.push(format!("where({})", Self::squote(w)));
                 }
             }
-            Op::CreatePropertyGraph { name, nodes, edges } => {
+            Op::CreatePropertyGraph {
+                name,
+                if_not_exists,
+                nodes,
+                edges,
+            } => {
                 field(&mut parts, "name", name.to_string());
+                flag(&mut parts, *if_not_exists, "if-not-exists");
                 field(&mut parts, "nodes", self.strings(nodes));
                 field(&mut parts, "edges", self.strings(edges));
+            }
+            Op::AlterPropertyGraph { name, actions } => {
+                field(&mut parts, "name", name.to_string());
+                field(&mut parts, "actions", self.strings(actions));
             }
             Op::CreateSchema {
                 name,

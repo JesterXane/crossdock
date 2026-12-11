@@ -7,6 +7,8 @@ use crossdb_catalog::{
     Label, Name, Property, PropertyGraph, Table,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
+use crossdb_crossql::keywords::Kw;
+use crossdb_crossql::print::Clause;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
@@ -835,10 +837,13 @@ impl Binder<'_> {
             vec![],
             ct.name.span,
         );
+        let (columns, constraints) = self.table_elements(ct);
         Ok(Ddl::CreateTable {
             table: t,
             or_replace: ct.or_replace,
             if_not_exists: ct.if_not_exists,
+            columns,
+            constraints,
         })
     }
 
@@ -858,10 +863,13 @@ impl Binder<'_> {
             ct.name.span,
         );
         let n = t.name.last().clone();
+        let (columns, constraints) = self.table_elements(ct);
         self.created = Some(Ddl::CreateTable {
             table: t,
             or_replace: ct.or_replace,
             if_not_exists: ct.if_not_exists,
+            columns,
+            constraints,
         });
         Ok(self.rel(
             RelOp::CreateTableAs { name: n },
@@ -870,6 +878,26 @@ impl Binder<'_> {
             vec![],
             span,
         ))
+    }
+
+    /// A `CREATE TABLE`'s column definitions and table constraints as CrossQL text (DB 37 decision 55).
+    fn table_elements(&self, ct: &ast::CreateTable) -> (Vec<String>, Vec<String>) {
+        let mut columns = Vec::new();
+        let mut constraints = Vec::new();
+        for e in &ct.elements {
+            match e {
+                ast::TableElement::Column(c) => columns.push(self.clause(Clause::Column(*c))),
+                ast::TableElement::Constraint(c) => {
+                    constraints.push(self.clause(Clause::Constraint(*c)))
+                }
+            }
+        }
+        (columns, constraints)
+    }
+
+    /// A clause as the canonical CrossQL printer writes it.
+    fn clause(&self, c: Clause<'_>) -> String {
+        crossdb_crossql::print::clause(self.src, self.ast, c)
     }
 
     /// The kind of a query that ends in a pipe `CREATE TABLE`.
@@ -909,6 +937,11 @@ impl Binder<'_> {
                 columns,
             },
             if_not_exists: c.if_not_exists,
+            keys: c
+                .columns
+                .iter()
+                .map(|(n, asc)| self.clause(Clause::IndexKey(n, *asc)))
+                .collect(),
         })
     }
 
@@ -1185,6 +1218,16 @@ impl Binder<'_> {
                 edges,
             },
             if_not_exists: c.if_not_exists,
+            nodes: c
+                .vertices
+                .iter()
+                .map(|v| self.clause(Clause::VertexTable(v)))
+                .collect(),
+            edges: c
+                .edges
+                .iter()
+                .map(|e| self.clause(Clause::EdgeTable(e)))
+                .collect(),
         })
     }
 
@@ -1233,7 +1276,10 @@ impl Binder<'_> {
             vec![],
             n.span,
         );
-        Ok(Ddl::AlterGraph(g))
+        Ok(Ddl::AlterGraph {
+            graph: g,
+            actions: vec![self.clause(Clause::AlterGraph(action))],
+        })
     }
 
     pub fn alter_table(&mut self, n: &ast::Name, actions: &[ast::AlterTableAction]) -> Result<Ddl> {
@@ -1365,14 +1411,21 @@ impl Binder<'_> {
         Ok(Ddl::AlterTable {
             from: old.name.clone(),
             table: t,
+            actions: actions
+                .iter()
+                .map(|a| self.clause(Clause::AlterTable(a)))
+                .collect(),
         })
     }
 
     pub fn drop(&mut self, d: &ast::Drop, span: Span) -> Result<Ddl> {
         Ok(match d {
             ast::Drop::Table {
-                if_exists, name: n, ..
+                if_exists,
+                name: n,
+                behavior,
             } => {
+                let cascade = *behavior == Some(Kw::Cascade);
                 let nm = name(n);
                 match self.catalog.table(&nm) {
                     Some(t) => {
@@ -1385,11 +1438,13 @@ impl Binder<'_> {
                         Ddl::DropTable {
                             name: t.name.clone(),
                             if_exists: *if_exists,
+                            cascade,
                         }
                     }
                     None if *if_exists => Ddl::DropTable {
                         name: nm,
                         if_exists: true,
+                        cascade,
                     },
                     None => {
                         return Err(self.err(
@@ -1421,19 +1476,11 @@ impl Binder<'_> {
                 }
             }
             ast::Drop::PropertyGraph {
-                if_exists, name: r, ..
-            }
-            | ast::Drop::Graph { if_exists, name: r } => {
-                let (nm, s) = self.catalog_name(r);
-                if self.catalog.graph(&nm).is_none() && !*if_exists {
-                    return Err(self.err(Code::Graph0001, s, format!("no graph is named {nm}")));
-                }
-                self.need(ObjectRef::Graph(nm.to_string()), Action::Drop, vec![], s);
-                Ddl::DropGraph {
-                    name: nm,
-                    if_exists: *if_exists,
-                }
-            }
+                if_exists,
+                name: r,
+                behavior,
+            } => self.drop_graph(*if_exists, r, *behavior == Some(Kw::Cascade))?,
+            ast::Drop::Graph { if_exists, name: r } => self.drop_graph(*if_exists, r, false)?,
             ast::Drop::GraphType { .. } => {
                 return Err(self.err(
                     Code::Graph0003,
@@ -1441,7 +1488,24 @@ impl Binder<'_> {
                     "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables",
                 ));
             }
-            ast::Drop::Schema { .. } => Ddl::Schema,
+            ast::Drop::Schema { if_exists, path } => Ddl::DropSchema {
+                name: Name::new(path.iter().map(ident).collect()),
+                if_exists: *if_exists,
+                cascade: false,
+            },
+        })
+    }
+
+    fn drop_graph(&mut self, if_exists: bool, r: &ast::CatalogRef, cascade: bool) -> Result<Ddl> {
+        let (nm, s) = self.catalog_name(r);
+        if self.catalog.graph(&nm).is_none() && !if_exists {
+            return Err(self.err(Code::Graph0001, s, format!("no graph is named {nm}")));
+        }
+        self.need(ObjectRef::Graph(nm.to_string()), Action::Drop, vec![], s);
+        Ok(Ddl::DropGraph {
+            name: nm,
+            if_exists,
+            cascade,
         })
     }
 

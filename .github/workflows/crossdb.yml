@@ -168,13 +168,16 @@ jobs:
       # DB 36 (JAM-763): check-binder runs the corpus through the binder (crossdb-bind): every bind error lands on
       # its code and exact span, every other case binds with its expected result columns; gen-functions --check
       # fails when the binder's overload table differs from grammar/functions-1.txt.
-      - name: CrossQL grammar, parser, binder, corpus and reference page
+      # DB 37 (JAM-764): check-lower lowers every bound case to the logical IR (crossdb-lower) and checks that its
+      # text reads back canonically.
+      - name: CrossQL grammar, parser, binder, lowering, corpus and reference page
         run: |
           cargo build -q --release -p crossdb-crossql-corpus --locked
           ./target/release/crossdb-crossql-corpus check-grammar
           ./target/release/crossdb-crossql-corpus check-parser
           ./target/release/crossdb-crossql-corpus check-corpus
           ./target/release/crossdb-crossql-corpus check-binder
+          ./target/release/crossdb-crossql-corpus check-lower
           ./target/release/crossdb-crossql-corpus gen-functions --check
           ./target/release/crossdb-crossql-corpus render-grammar --check
 

@@ -313,11 +313,12 @@ Every statement lowers into the IR (DB 37 decision 10).
 | `CreateTable` | 0, or 1 for a pipe `CREATE TABLE` (its rows fill the table) | `table(t)`, `temporary`, `replace`, `if-not-exists`, `on-commit(preserve|delete)?`, `columns('…', …)`, `constraints('…', …)` |
 | `AlterTable` | 0 | `table(t)`, `actions('…', …)` |
 | `DropTable`, `DropIndex`, `DropPropertyGraph`, `DropSchema` | 0 | `name(n)`, `if-exists`, `cascade|restrict` |
-| `CreateIndex` | 0 | `name(n)`, `table(t)`, `keys('…', …)`, `unique`, `include('…', …)?`, `where('…')?` |
-| `CreatePropertyGraph` | 0 | `name(g)`, `nodes('…', …)`, `edges('…', …)` |
+| `CreateIndex` | 0 | `name(n)`, `table(t)`, `keys('…', …)`, `unique`, `if-not-exists`, `include('…', …)?`, `where('…')?` |
+| `CreatePropertyGraph` | 0 | `name(g)`, `if-not-exists`, `nodes('…', …)`, `edges('…', …)` |
+| `AlterPropertyGraph` | 0 | `name(g)`, `actions('…', …)` (DB 37 decision 56) |
 | `CreateSchema` | 0 | `name(s)`, `if-not-exists` |
 | `Transaction` | 0 | `action(start|commit|rollback|savepoint|release|set)`, `name(n)?`, `isolation('…')?`, `access(read-only|read-write)?`, `chain` |
-| `Session` | 0 | `action(set|reset|close)`, `item('…')?`, `value(e)?` |
+| `Session` | 0, or 1 for `SESSION SET TABLE` (its rows are the parameter's value, DB 37 decision 57) | `action(set|reset|close)`, `item('…')?`, `value(e)?` |
 
 None of them outputs columns.
 
@@ -345,15 +346,15 @@ None of them outputs columns.
 
 **Graphs and documents**
 
-- A graph pattern lowers to one `Match` (decision 15), its element filters, path filters and `WHERE` as the bound tree holds them (decision 30). A `Match` with an input is correlated through it.
+- A graph pattern lowers to one `Match` (decision 15), its element filters, path filters and `WHERE` as the bound tree holds them (decision 30). An element's property-map equalities and `WHERE` join into one `and(…)` filter. A `Match` with an input is correlated through it; an uncorrelated one keeps the one-row `Values` input the binder gives it.
 - `JSON_TABLE` lowers to `JsonTable`; one whose context reads another source's columns is the inner side of an `Apply`.
-- GQL writes lower to `GraphChange` (decision 28).
+- GQL writes lower to `GraphChange` (decision 28). An inserted element whose variable the input binds refers to that column; any other defines a new column, which later mentions in the same `INSERT` share. `DELETE` without `DETACH` is `NODETACH`.
 
 **Data change, schema and sessions**
 
 - `INSERT` lowers to `Insert` over its rows; `UPDATE` and `DELETE` to `Update` and `Delete` over a `Scan` with its `rowid`; `MERGE` to `Merge` over the target's `Scan` and the source; `TRUNCATE` to `Truncate` (decision 54). `SET doc.a.b = v` sets `doc := doc_set(doc, 'a', 'b', v)` (decision 52). `SET (a, b) = (x, y)` sets each column to its element; another row value is computed once by a `scalar` `Apply`, and each column takes `member<T>(#row, 'field')` of it (decision 53).
 - In a NAVIGATE filter, `@` is `DOCUMENT`; where the binder gave it another type, lowering casts it: `cast(@, TEXT)` (decision 51). A join whose right side reads the left side's columns (`FROM t, JSON_TABLE(t.doc …)`) is an `Apply`, `LATERAL` or not.
-- DDL lowers to its operator, with its CrossQL text clauses printed from the catalog objects DB 36 built. Transaction and session statements lower to `Transaction` and `Session`, one node per session item.
+- DDL lowers to its operator. The binder records each clause (column definition, table constraint, `ALTER` action, index key, element table) as the canonical CrossQL printer (`crossdb_crossql::print::clause`) writes it, and the operator keeps that text (decision 55). A drop without `CASCADE` is `restrict`. `ALTER PROPERTY GRAPH` lowers to `AlterPropertyGraph` (decision 56). A pipe `CREATE TABLE` takes its input. Transaction and session statements lower to `Transaction` and `Session`, one node per session item; `SESSION SET TABLE`'s query is its `Session`'s input (decision 57).
 
 **Errors**
 

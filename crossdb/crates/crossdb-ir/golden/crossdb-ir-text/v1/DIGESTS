@@ -51,3 +51,7 @@ relational-09.cxir len=1069 xxh64=042bfd4f110bb31f
 relational-13.cxir len=741 xxh64=ba48468340744004
 relational-06.cxir len=1390 xxh64=ad5b479d3313806c
 dml-08.cxir len=635 xxh64=e7ebcbfa2c378ca1
+ddl-12.cxir len=140 xxh64=82fcb5370fb0aa19
+ddl-13.cxir len=141 xxh64=2d293149319592a1
+ddl-14.cxir len=151 xxh64=0244638a6cee7a59
+session-04.cxir len=254 xxh64=bad66bd001ded0ad

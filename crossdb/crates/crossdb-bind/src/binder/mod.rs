@@ -482,14 +482,23 @@ impl Binder<'_> {
                     "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables",
                 ));
             }
-            S::CreateSchema { .. } => {
+            S::CreateSchema {
+                if_not_exists,
+                path,
+            } => {
                 self.need(
                     ObjectRef::Schema(String::new()),
                     Action::Create,
                     vec![],
                     span,
                 );
-                (Kind::ddl(crate::bound::Ddl::Schema), None)
+                (
+                    Kind::ddl(crate::bound::Ddl::CreateSchema {
+                        name: crossdb_catalog::Name::new(path.iter().map(ident).collect()),
+                        if_not_exists: *if_not_exists,
+                    }),
+                    None,
+                )
             }
             S::AlterTable { name, actions } => (Kind::ddl(self.alter_table(name, actions)?), None),
             S::AlterPropertyGraph { name, action } => {

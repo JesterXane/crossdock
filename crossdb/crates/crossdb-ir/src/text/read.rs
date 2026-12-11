@@ -1348,6 +1348,7 @@ impl Reader {
                 let table = qname_whole(f.req("table")?)?;
                 let keys = self.strings(f.req("keys")?)?;
                 let unique = f.flag("unique");
+                let if_not_exists = f.flag("if-not-exists");
                 let include = f
                     .opt("include")
                     .map(|c| self.strings(c))
@@ -1359,17 +1360,27 @@ impl Reader {
                     table,
                     keys,
                     unique,
+                    if_not_exists,
                     include,
                     filter,
                 }
             }
             "CreatePropertyGraph" => {
                 let name_q = qname_whole(f.req("name")?)?;
+                let if_not_exists = f.flag("if-not-exists");
                 let nodes = self.strings(f.req("nodes")?)?;
                 Op::CreatePropertyGraph {
                     name: name_q,
+                    if_not_exists,
                     nodes,
                     edges: self.strings(f.req("edges")?)?,
+                }
+            }
+            "AlterPropertyGraph" => {
+                let name_q = qname_whole(f.req("name")?)?;
+                Op::AlterPropertyGraph {
+                    name: name_q,
+                    actions: self.strings(f.req("actions")?)?,
                 }
             }
             "CreateSchema" => {

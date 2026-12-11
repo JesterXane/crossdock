@@ -254,6 +254,90 @@ fn graph_changes_lower() {
 }
 
 #[test]
+fn ddl_keeps_its_clauses_as_crossql() {
+    let out = lower(
+        "CREATE TEMPORARY TABLE scratch (k BIGINT NOT NULL, note TEXT, PRIMARY KEY (k)) ON COMMIT DELETE ROWS",
+    );
+    assert!(
+        out.contains("%1 = CreateTable table(scratch) temporary on-commit(delete) columns('k BIGINT NOT NULL', 'note TEXT') constraints('PRIMARY KEY (k)')"),
+        "{out}"
+    );
+    let out = lower("FROM item |> WHERE price > 5 |> CREATE TABLE dear");
+    assert!(
+        out.contains("= CreateTable %3 table(dear) columns() constraints()"),
+        "{out}"
+    );
+    let out = lower("ALTER TABLE item ADD COLUMN weight BIGINT, RENAME COLUMN name TO title");
+    assert!(out.contains("AlterTable table(item) actions('ADD COLUMN weight BIGINT', 'RENAME COLUMN name TO title')"), "{out}");
+    let out = lower("CREATE UNIQUE INDEX IF NOT EXISTS item_price ON item (price DESC, id)");
+    assert!(
+        out.contains(
+            "CreateIndex name(item_price) table(item) keys('price DESC', 'id') unique if-not-exists"
+        ),
+        "{out}"
+    );
+    let out = lower("DROP TABLE IF EXISTS stock CASCADE");
+    assert!(
+        out.contains("DropTable name(stock) if-exists cascade"),
+        "{out}"
+    );
+    let out = lower("DROP INDEX ships_to_customer");
+    assert!(
+        out.contains("DropIndex name(ships_to_customer) restrict"),
+        "{out}"
+    );
+    let out = lower("ALTER PROPERTY GRAPH supply DROP EDGE TABLES (ships_to) CASCADE");
+    assert!(
+        out.contains(
+            "AlterPropertyGraph name(supply) actions('DROP EDGE TABLES (ships_to) CASCADE')"
+        ),
+        "{out}"
+    );
+    let out = lower("DROP PROPERTY GRAPH supply");
+    assert!(
+        out.contains("DropPropertyGraph name(supply) restrict"),
+        "{out}"
+    );
+    let out = lower(
+        "CREATE PROPERTY GRAPH IF NOT EXISTS g2 NODE TABLES (customers KEY (id) LABEL Customer)",
+    );
+    assert!(out.contains("CreatePropertyGraph name(g2) if-not-exists nodes('customers KEY (id) LABEL Customer') edges()"), "{out}");
+    let out = lower("CREATE SCHEMA IF NOT EXISTS /sales");
+    assert!(
+        out.contains("CreateSchema name(sales) if-not-exists"),
+        "{out}"
+    );
+    let out = lower("DROP SCHEMA /sales");
+    assert!(out.contains("DropSchema name(sales) restrict"), "{out}");
+}
+
+#[test]
+fn transactions_and_sessions_lower() {
+    let out = lower("START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE");
+    assert!(
+        out.contains("Transaction action(start) isolation('SERIALIZABLE') access(read-write)"),
+        "{out}"
+    );
+    let out = lower("COMMIT AND CHAIN");
+    assert!(out.contains("Transaction action(commit) chain"), "{out}");
+    let out = lower("SAVEPOINT before_import");
+    assert!(
+        out.contains("Transaction action(savepoint) name(before_import)"),
+        "{out}"
+    );
+    let out = lower("SESSION SET GRAPH supply");
+    assert!(
+        out.contains("Session action(set) item('GRAPH supply')"),
+        "{out}"
+    );
+    let out =
+        lower("SESSION SET TABLE $cheap = { USE supply MATCH (c:Customer) RETURN c.name AS name }");
+    assert!(out.contains("= Session %"), "{out}");
+    let out = lower("SESSION CLOSE");
+    assert!(out.contains("Session action(close)"), "{out}");
+}
+
+#[test]
 #[ignore]
 fn print() {
     for q in std::env::var("Q").unwrap().split(";;") {

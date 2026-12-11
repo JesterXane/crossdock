@@ -646,13 +646,19 @@ pub enum Op {
         table: QName,
         keys: Vec<String>,
         unique: bool,
+        if_not_exists: bool,
         include: Vec<String>,
         filter: Option<String>,
     },
     CreatePropertyGraph {
         name: QName,
+        if_not_exists: bool,
         nodes: Vec<String>,
         edges: Vec<String>,
+    },
+    AlterPropertyGraph {
+        name: QName,
+        actions: Vec<String>,
     },
     CreateSchema {
         name: QName,
@@ -727,6 +733,7 @@ impl Op {
             Op::DropSchema { .. } => "DropSchema",
             Op::CreateIndex { .. } => "CreateIndex",
             Op::CreatePropertyGraph { .. } => "CreatePropertyGraph",
+            Op::AlterPropertyGraph { .. } => "AlterPropertyGraph",
             Op::CreateSchema { .. } => "CreateSchema",
             Op::Transaction { .. } => "Transaction",
             Op::Session { .. } => "Session",
@@ -734,7 +741,7 @@ impl Op {
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 51] = [
+    pub const NAMES: [&'static str; 52] = [
         "Scan",
         "Values",
         "Filter",
@@ -783,6 +790,7 @@ impl Op {
         "DropSchema",
         "CreateIndex",
         "CreatePropertyGraph",
+        "AlterPropertyGraph",
         "CreateSchema",
         "Transaction",
         "Session",
@@ -803,14 +811,14 @@ impl Op {
             | Op::DropSchema { .. }
             | Op::CreateIndex { .. }
             | Op::CreatePropertyGraph { .. }
+            | Op::AlterPropertyGraph { .. }
             | Op::CreateSchema { .. }
-            | Op::Transaction { .. }
-            | Op::Session { .. } => (0, Some(0)),
+            | Op::Transaction { .. } => (0, Some(0)),
             Op::Join { .. } | Op::Apply { .. } | Op::RecursiveUnion { .. } | Op::Merge { .. } => {
                 (2, Some(2))
             }
             Op::SetOp { .. } | Op::Choose { .. } | Op::WcojJoin { .. } => (2, None),
-            Op::Match { .. } | Op::CreateTable { .. } => (0, Some(1)),
+            Op::Match { .. } | Op::CreateTable { .. } | Op::Session { .. } => (0, Some(1)),
             _ => (1, Some(1)),
         }
     }
