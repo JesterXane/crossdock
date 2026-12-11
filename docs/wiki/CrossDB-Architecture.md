@@ -39,7 +39,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
@@ -420,16 +420,21 @@ DB 36 (JAM-763) built semantic analysis for CrossQL 1: `crossdb-bind`, a `query`
 
 ## The logical IR (DB 37)
 
-DB 37 (JAM-764) builds the IR that every CrossQL statement lowers to, in `crossdb-ir`, a `query`-layer crate that depends only on `crossdb-types`. Its text form is [crossdb-ir-text/1](CrossDB-IR-Text-Format). Lowering from DB 36's bound tree (`crossdb-lower`) is in progress.
+DB 37 (JAM-764) builds the IR that every CrossQL statement lowers to, in `crossdb-ir`, a `query`-layer crate that depends only on `crossdb-types`. Its text form is [crossdb-ir-text/1](CrossDB-IR-Text-Format). `crossdb-lower`, also a `query`-layer crate, lowers each DB 36 bound statement to one IR, by the rules in [Lowering](CrossDB-IR-Text-Format#lowering).
 
 | Piece | Where | What it does | Tested by |
 | -- | -- | -- | -- |
 | Arena | `crossdb/crates/crossdb-ir/src/ir.rs` | One statement's nodes, expressions, columns and parameters, addressed by `u32` ids (`%n`, `#n`, `$p`). `add_expr` checks argument types and a nesting limit of 256 (`IrError::TooDeep`); `add_node` checks arity, fields and that each column is defined once, then derives the node's properties | `tests/ir.rs` |
-| Operators | `src/op.rs` | The 51 operators in five groups (relational; graph; documents, hierarchies, search and time series; data change; schema, transactions and sessions), listed in the [operator catalogue](CrossDB-IR-Text-Format#operator-catalogue) | the golden files |
-| Expressions | `src/expr.rs` | Columns, parameters, typed literals, calls of the 71 built-in functions or of a named function (`fn.<name>`), casts, collations, `navigate` and `has` with structured paths, and `@`. Each function's `signature` lists its value and modifier slots (words, names, types, option groups), and `Func::check_args` checks a call against it (decision 27) | the golden files; `tests/text.rs` |
+| Operators | `src/op.rs` | The 52 operators in five groups (relational; graph; documents, hierarchies, search and time series; data change; schema, transactions and sessions), listed in the [operator catalogue](CrossDB-IR-Text-Format#operator-catalogue) | the golden files |
+| Expressions | `src/expr.rs` | Columns, parameters, typed literals, calls of the 72 built-in functions or of a named function (`fn.<name>`), casts, collations, `navigate` and `has` with structured paths, and `@`. Each function's `signature` lists its value and modifier slots (words, names, types, option groups), and `Func::check_args` checks a call against it (decision 27) | the golden files; `tests/text.rs` |
 | Graph patterns and changes | `src/graph.rs` | `Match`'s structured path patterns in GQL's notation (decision 30) and `GraphChange`'s items (decision 28). A pattern element or an inserted element that names a column of the node's input refers to it; any other defines a column (`Ir::defined_cols`) | the golden files; `tests/text.rs` |
 | Properties | `src/props.rs`, `Ir::derive` in `src/ir.rs` | Derived when a node is added (decision 7), never stored as facts: see below | the golden files' property lines; `tests/ir.rs` |
 | Text format | `src/text/` | The canonical writer (post-order numbering from the return line), the reader with located errors, and `read_canonical` | `tests/text.rs`; `crossdb-golden` |
+| Lowering: queries | `crossdb/crates/crossdb-lower/src/rel.rs`, `src/expr.rs`, `src/steps.rs` | Each bound relation lowers once (`Lowerer::rel`), so a `WITH` query is shared; expressions, literals and subqueries (`Apply`); the relational operators, recursive `WITH` with `SEARCH` and `CYCLE`, and the pipe steps (decisions 21 and 39–54) | `crossdb-lower/tests/lower.rs`; `check-lower` |
+| Lowering: graphs and data change | `src/graph.rs`, `src/change.rs` | `Match` with its structured pattern, `GraphChange`; `Insert`, `Update`, `Delete`, `Merge` and `Truncate` over the target's `Scan` | the same |
+| Lowering: schema, transactions and sessions | `src/schema.rs` | The DDL operators with the clause text the binder recorded (decision 55), `AlterPropertyGraph` (56), `Transaction`, and one `Session` per item, with `SET TABLE`'s query as its input (57) | the same |
+| Lowering metrics (rule 8) | `src/metrics.rs` | `lower_observed`: `crossql.lower.duration`, `crossql.lower.nodes` and `crossql.lower.columns` histograms by `kind` and `model` (the model families the IR uses, decision 58), and `crossql.lower.errors` by `code`, `sqlstate` and `kind`, in a DB 11 metrics registry | `tests/metrics.rs` |
+| `check-lower` | `crossdb/testing/crossdb-crossql-corpus/src/lower.rs` | Every corpus case that binds is lowered, and its IR text must read back canonically; a case that expects a lowering error gets its code. CI runs it | CI |
 
 ### Property derivation
 

@@ -360,6 +360,11 @@ impl Ir {
         &self.exprs[e.index()]
     }
 
+    /// Every expression, in the order added.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.exprs.iter()
+    }
+
     /// A column's description.
     pub fn column(&self, c: ColId) -> &Column {
         &self.cols[c.index()]

@@ -21,5 +21,7 @@ crossdb-crossql = { path = "../crossdb-crossql" }
 crossdb-types = { path = "../crossdb-types" }
 # The catalog objects the bound tree holds. Catalog layer.
 crossdb-catalog = { path = "../crossdb-catalog" }
+# DB 11's metrics registry, for the lowering metrics (DB 37 decisions 17 and 58). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
 
 [dev-dependencies]

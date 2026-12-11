@@ -4,7 +4,8 @@
 //! - [`rel`]: queries and pipe steps;
 //! - [`change`]: data change;
 //! - [`graph`]: graph pattern matching and graph data change;
-//! - [`schema`]: DDL, transaction and session statements.
+//! - [`schema`]: DDL, transaction and session statements;
+//! - [`metrics`]: the lowering metrics (rule 8).
 //!
 //! Every bound relation lowers once ([`Lowerer::rel`] keeps the node it built), so a `WITH` query is shared by its
 //! references (DB 37 decision 4). A bound relation's output columns map to IR columns; a node that passes its
@@ -15,6 +16,7 @@
 mod change;
 mod expr;
 mod graph;
+pub mod metrics;
 mod rel;
 mod schema;
 mod steps;
