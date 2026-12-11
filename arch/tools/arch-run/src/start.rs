@@ -81,7 +81,7 @@ pub struct StartError {
 }
 
 impl StartError {
-    fn new(code: &'static str, message: impl Into<String>) -> StartError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> StartError {
         StartError {
             code,
             message: message.into(),

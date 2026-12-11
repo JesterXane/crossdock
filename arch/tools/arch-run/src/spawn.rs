@@ -280,7 +280,7 @@ fn exited_within(init: &Child, limit: Duration) -> io::Result<bool> {
 
 /// Freezes the cgroup, SIGKILLs every process in it but init, and thaws it (decision 82). Freezing first means no
 /// process can fork a new one between reading the list and the kills.
-fn kill_all_but_init(init: u32, cg: &Cgroup) -> io::Result<()> {
+pub fn kill_all_but_init(init: u32, cg: &Cgroup) -> io::Result<()> {
     cg.set_frozen(true)?;
     let end = Instant::now() + INIT_AFTER_KILL;
     while !cg.frozen()? && Instant::now() < end {
