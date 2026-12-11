@@ -247,6 +247,7 @@ dependencies = [
  "crossdb-diag-store",
  "crossdb-io",
  "crossdb-ir",
+ "crossdb-opt",
  "crossdb-page",
  "crossdb-prims",
  "crossdb-probe",

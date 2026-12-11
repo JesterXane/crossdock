@@ -1,0 +1,23 @@
+crossdb-plan 1
+-- setup
+CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE warehouses (id TEXT PRIMARY KEY, city TEXT NOT NULL);
+CREATE TABLE ships_to (id BIGINT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers (id),
+  warehouse_id TEXT NOT NULL REFERENCES warehouses (id));
+CREATE INDEX ships_to_customer ON ships_to (customer_id);
+CREATE INDEX ships_to_warehouse ON ships_to (warehouse_id);
+CREATE PROPERTY GRAPH supply
+  NODE TABLES (customers KEY (id) LABEL Customer PROPERTIES (id, name),
+    warehouses KEY (id) LABEL Warehouse PROPERTIES (id, city))
+  EDGE TABLES (ships_to KEY (id) SOURCE KEY (customer_id) REFERENCES customers (id)
+    DESTINATION KEY (warehouse_id) REFERENCES warehouses (id) LABEL SHIPS_TO);
+-- statement
+EXPLAIN USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse WHERE w.id = 'w1') RETURN c.name
+-- rows
+node	parent	operator	object	access	index	seek_columns	predicate	scan_check	exemption	estimate_rows	actual_rows
+1	\N	Project	\N	\N	\N	\N	\N	\N	\N	\N	\N
+2	1	Match	supply	\N	\N	\N	\N	\N	\N	\N	\N
+3	2	Values	\N	\N	\N	\N	\N	\N	\N	\N	\N
+4	2	ElementScan	warehouses	index-seek	PRIMARY KEY	id	eq(member<TEXT>(#3, 'id'), lit(TEXT, 'w1'))	indexed	\N	\N	\N
+5	2	ElementScan	ships_to	index-seek	ships_to_warehouse	warehouse_id	\N	indexed	\N	\N	\N
+6	2	ElementScan	customers	index-seek	PRIMARY KEY	id	\N	indexed	\N	\N	\N

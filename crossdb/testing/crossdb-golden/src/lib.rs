@@ -637,6 +637,53 @@ fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
+/// crossdb-plan/1 (DB 46): every `.cxplan` file has its header and markers, and its rows read and write back to
+/// the same bytes. crossdb-opt's own golden test also plans each file's statement and compares the rows.
+fn check_plan(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".cxplan"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail(dir, "", 0, "directory", "no .cxplan files"));
+    }
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| fail(dir, name, 0, "utf-8", e.to_string()))?;
+        let Some(rest) = text.strip_prefix("crossdb-plan 1\n-- setup\n") else {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "header",
+                "not `crossdb-plan 1` then `-- setup`",
+            ));
+        };
+        let Some((_, rest)) = rest.split_once("\n-- statement\n") else {
+            return Err(fail(dir, name, 0, "statement", "no `-- statement` line"));
+        };
+        let Some((_, rows)) = rest.split_once("\n-- rows\n") else {
+            return Err(fail(dir, name, 0, "rows", "no `-- rows` line"));
+        };
+        let at = text.len() - rows.len();
+        let read = crossdb_opt::read_rows(rows)
+            .map_err(|e| fail(dir, name, at as u64, "rows", e.to_string()))?;
+        if crossdb_opt::write_rows(&read) != rows {
+            return Err(fail(
+                dir,
+                name,
+                at as u64,
+                "rows",
+                "doesn't write back to the same bytes",
+            ));
+        }
+    }
+    Ok(names.len())
+}
+
 fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_sys::{DirectFile, OpenOptions};
     let expect: [(&str, usize, u64); 3] = [
@@ -1192,6 +1239,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "crossdb-ir-text",
         version: 1,
         check: check_ir_text,
+    },
+    Golden {
+        id: "crossdb-plan",
+        version: 1,
+        check: check_plan,
     },
     Golden {
         id: "row-record",

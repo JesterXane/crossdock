@@ -143,7 +143,7 @@ crossdb-plan 1
 
 ## Robustness (rule 19)
 
-The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain.
+The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain. `crossdb-golden` reads every golden file's rows and checks that they write back to the same bytes. Its fuzz target lands in DB 46c (JAM-1058), deferred until the MVP ships; until then `crossdb/formats.txt` names it `pending:JAM-1058`.
 
 ## Version history
 
