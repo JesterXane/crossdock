@@ -1,0 +1,13 @@
+format 1
+
+/// An exempt path, and a column named allow after a path (ORM 4).
+schema s
+
+table code {
+  id    int32  key
+  kind  text
+  // reference data, read whole
+  path by_kind (kind) allow scan "four rows of reference data, read whole"
+  path by_id (id)
+  allow text
+}

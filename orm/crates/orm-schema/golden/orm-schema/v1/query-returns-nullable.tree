@@ -1,0 +1,16 @@
+format 1
+doc "A query that returns tracked entities, with a nullable parameter (ORM 4)."
+schema s @4:8
+  table item @6:7
+    column id @7:3 type uuid @7:10
+      key
+    column sku @8:3 type text @8:10
+      unique
+    column since @9:3 type date @9:10 nullable
+      reason "only some items have a start date"
+  doc "Items by SKU, with an optional start date."
+  query item_by_sku @14:7
+    param sku @14:19 text
+    param since @14:29 date nullable
+    returns item @14:50
+    text @14:57 "\n  FROM item\n  |> WHERE sku = $sku AND (since >= $since OR $since IS NULL)\n"

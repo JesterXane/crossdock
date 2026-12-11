@@ -129,3 +129,17 @@ bad-token-check-unquoted.error len=11 xxh64=9f55d2972b06e2d5
 check-constraint.cxs len=207 xxh64=6feb39b2bc149d2c
 check-constraint.print len=210 xxh64=4538484835c9fc61
 check-constraint.tree len=320 xxh64=d246722686ffa344
+bad-duplicate-name-param.cxs len=79 xxh64=7bf48450b645b4e3
+bad-duplicate-name-param.error len=20 xxh64=4b61cfb4e8f12580
+bad-syntax-allow-scan-empty.cxs len=70 xxh64=e67ec51ec3ba2093
+bad-syntax-allow-scan-empty.error len=12 xxh64=9420e185b0694a88
+bad-syntax-allow-scan-reason.cxs len=67 xxh64=a7c32816525143c1
+bad-syntax-allow-scan-reason.error len=11 xxh64=cc241258cd32e16b
+bad-unknown-table-returns.cxs len=80 xxh64=79eab9e0fa274d09
+bad-unknown-table-returns.error len=19 xxh64=5a3e9945c761f7a4
+path-allow-scan.cxs len=272 xxh64=da571d0f6f019003
+path-allow-scan.print len=276 xxh64=aaf992a7943d224f
+path-allow-scan.tree len=395 xxh64=40003c8942ca0480
+query-returns-nullable.cxs len=398 xxh64=c6d9e7731dff69db
+query-returns-nullable.print len=400 xxh64=69838b2c130e5458
+query-returns-nullable.tree len=572 xxh64=31f70f78a4d8c3dc

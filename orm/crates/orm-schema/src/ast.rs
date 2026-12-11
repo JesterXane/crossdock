@@ -144,11 +144,13 @@ pub enum Member {
         name: Name,
         expr: QueryText,
     },
-    /// `path name (a, b)`.
+    /// `path name (a, b) [allow scan "reason"]`.
     Path {
         comments: Vec<String>,
         name: Name,
         columns: Vec<Name>,
+        /// The scan exemption's reason (ORM 4, JAM-961 decision 12).
+        allow_scan: Option<String>,
     },
 }
 
@@ -278,6 +280,8 @@ pub struct Query {
     pub lead: Lead,
     pub name: Name,
     pub params: Vec<Param>,
+    /// `returns t`: rows are tracked entities of `t` (ORM 4, JAM-961 decision 5).
+    pub returns: Option<Name>,
     pub text: QueryText,
 }
 
@@ -285,6 +289,8 @@ pub struct Query {
 pub struct Param {
     pub name: Name,
     pub ty: Type,
+    /// `type?`: the parameter accepts NULL (ORM 4, JAM-961 decision 6).
+    pub nullable: bool,
 }
 
 /// CrossQL or predicate text, byte for byte, and where its opening backtick is.

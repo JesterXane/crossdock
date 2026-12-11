@@ -60,6 +60,9 @@ pub fn check(s: &Schema) -> Result<(), Error> {
                         return Err(dup(&p.name, "parameter"));
                     }
                 }
+                if let Some(t) = &q.returns {
+                    find(t)?;
+                }
             }
             Decl::Policy(p) => policy(p, &find)?,
         }
