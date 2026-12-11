@@ -64,6 +64,12 @@ cargo run -p crossdb-wal-demo -- dump <dir>                        # DB 16 by ha
 cargo run -p crossdb-wal-demo -- tear <dir>                        # DB 16 by hand: damage the last record on disk; the next open cuts the log before its batch
 cargo run -p crossdb-wal-demo -- hold <dir> <name>                 # DB 16 by hand: set a retention hold at the scan start
 cargo run -p crossdb-wal-demo -- release <dir> <name>              # DB 16 by hand: release a hold, so segments behind the scan start are recycled
+cargo run -p crossdb-recovery-demo                                 # the DB 17 demo: a writer killed with a loser open and a checkpoint taken; recovery's three phases; every acknowledged order back; metrics
+cargo run -p crossdb-recovery-demo -- write <dir> <count>          # DB 17 by hand: commit <count> orders, then shut down cleanly (a checkpoint)
+cargo run -p crossdb-recovery-demo -- kill-during <dir>            # DB 17 by hand: run the demo's writer on <dir> and kill it with a transaction open
+cargo run -p crossdb-recovery-demo -- checkpoint <dir>             # DB 17 by hand: take a checkpoint on request
+cargo run -p crossdb-recovery-demo -- recover <dir>                # DB 17 by hand: recover <dir> and print the report (LSNs, winners, losers, counts, phase times)
+cargo run -p crossdb-recovery-demo -- dump <dir>                   # DB 17 by hand: print the rows and the log from the latest checkpoint
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline

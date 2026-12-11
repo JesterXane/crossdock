@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
+_Last updated: 2026-12-11, during JAM-744 (DB 17, recovery and checkpoints)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -46,6 +46,8 @@ crossdb/
   demos/crossdb-lock-demo  the DB 17a visual demo (built)
   demos/crossdb-parse-demo  the DB 35 visual demo: four scenes and a REPL (built)
   demos/crossdb-page-demo  the DB 13 visual demo (built)
+  demos/crossdb-wal-demo  the DB 16 visual demo (built)
+  demos/crossdb-recovery-demo  the DB 17 visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -2387,22 +2389,22 @@ DB 16 (JAM-743) is an MVP ticket (rule 22), so this section is short. The byte l
 
 ### 1. Code map and flow
 
-Start with `crates/crossdb-wal/src/format.rs`: `encode_record` (`:388`) and `decode_record` (`:565`) are one record; `seal_batch` (`:654`) and `check_batch` (`:726`) are one batch; `encode_control` (`:809`) and `decode_control` (`:837`) are the control file.
+Start with `crates/crossdb-wal/src/format.rs`: `encode_record` (`:443`) and `decode_record` (`:746`) are one record; `seal_batch` (`:867`) and `check_batch` (`:940`) are one batch; `encode_control` (`:1026`) and `decode_control` (`:1071`) are the control file.
 
-One durable commit, `Wal::commit` (`crates/crossdb-wal/src/wal.rs:540`):
+One durable commit, `Wal::commit` (`crates/crossdb-wal/src/wal.rs:633`):
 
-1. `Inner::append` (`:1027`) checks the record, takes the state lock, encodes the commit record onto the open batch and returns its LSN: the open batch's LSN plus the bytes before it.
-2. `Inner::flush_past` (`:1057`) waits until the flushed LSN is past that LSN. If another thread is flushing, it waits on the condition variable. Otherwise it leads: it seals the open batch with the previous batch's checksum, starts a new open batch and releases the lock, so other threads keep appending.
-3. `write_batch` (`:1128`) writes the batch into its segment, or into two when it crosses a segment's end, and flushes each one. The leader then sets the flushed LSN and wakes every waiter; those it covered return.
-4. `after_flush` (`:1153`) tells the archive hook of each completed segment. When the batch is the first in a new segment, it moves the scan start (`write_control`, `:1001`), recycles what no hold keeps (`recycle`, `:921`) and checks the holds against the blocking limit (`check_blocking`, `:962`). Then it makes sure the next segment exists.
+1. `Inner::append` (`:1180`) checks the record, takes the state lock, encodes the commit record onto the open batch and returns its LSN: the open batch's LSN plus the bytes before it.
+2. `Inner::flush_past` (`:1276`) waits until the flushed LSN is past that LSN. If another thread is flushing, it waits on the condition variable. Otherwise it leads: it seals the open batch with the previous batch's checksum, starts a new open batch and releases the lock, so other threads keep appending.
+3. `write_batch` (`:1347`) writes the batch into its segment, or into two when it crosses a segment's end, and flushes each one. The leader then sets the flushed LSN and wakes every waiter; those it covered return.
+4. `after_flush` (`:1372`) tells the archive hook of each completed segment. When the batch is the first in a new segment, it moves the scan start (`write_control`, `:1142`), recycles what no hold keeps (`recycle`, `:1062`) and checks the holds against the blocking limit (`check_blocking`, `:1103`). Then it makes sure the next segment exists.
 
-Opening, `Wal::open` (`:308`), finds the segments and the control file, checks every segment header, then `recover` (`:673`) reads the batches from the scan start, cuts the log at the first one not accepted and zeroes the rest of its segment.
+Opening, `Wal::open` (`:346`), finds the segments and the control file, checks every segment header, then `recover` (`:775`) reads the batches from the scan start, cuts the log at the first one not accepted and zeroes the rest of its segment.
 
 The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`) runs before the doublewrite batch of every write and asks the log (`LogFlush`, `crates/crossdb-page/src/log.rs`) to flush past the highest page LSN.
 
 ### 2. Designs and why
 
-- **Write-ahead logging.** A change is logged, and the log flushed, before the page it changes is written in place, so after a crash the log can redo what the pages lack and undo what they hold of transactions that did not commit. This is the WAL protocol of ARIES (Mohan et al., "ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging", ACM TODS 17(1), 1992, [doi:10.1145/128765.128770](https://doi.org/10.1145/128765.128770)). Redo and undo come with DB 17.
+- **Write-ahead logging.** A change is logged, and the log flushed, before the page it changes is written in place, so after a crash the log can redo what the pages lack and undo what they hold of transactions that did not commit. This is the WAL protocol of ARIES (Mohan et al., "ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging", ACM TODS 17(1), 1992, [doi:10.1145/128765.128770](https://doi.org/10.1145/128765.128770)). Redo and undo came with DB 17 ([its chapter](#db-17-recovery-and-checkpoints)).
 - **The LSN is the byte offset.** A record is found from its LSN by arithmetic (segment, then offset), with no index. Batches start on 4096-byte boundaries so a batch is written in whole blocks.
 - **Group commit with a leader.** One flush makes every commit in the batch durable, so many threads committing at once share flushes (the demo's step 1 shows the count). The leader releases the lock before it writes, so the next batch fills while this one is flushed.
 - **A checksum chain.** Each batch names the previous batch's checksum. The old bytes left in a recycled segment, or a batch torn by a crash, cannot pass as the next batch: the scan stops there.
@@ -2417,7 +2419,7 @@ The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-p
 
 ### 4. Change it yourself
 
-- **Add a record kind:** kind 5 is reserved for DB 17's checkpoint. Specify its body on the Storage Format page first (rule 14), add a `RecordBody` variant, its encoding in `encode_record` and its checks in `decode_record`, and add it to the golden example (`src/golden.rs`) as a new format version.
+- **Add a record kind:** kinds 1 to 5 are taken (5 is DB 17's checkpoint). Specify its body on the Storage Format page first (rule 14), add a `RecordBody` variant, its encoding in `encode_record` and its checks in `decode_record`, and add it to the golden example (`src/golden.rs`) as a new format version.
 - **Change a default:** `WalOptions::default` (`wal.rs:71`): the segment size, the relaxed delay and the blocking limit.
 - **Add a WAL event:** as for a page event: a variant in `crates/crossdb-sys/src/events.rs`, its severity in `diag.rs` and an entry in the console test's `events()`.
 
@@ -2431,7 +2433,7 @@ The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-p
 
 - *What does a durable commit cost?* One flush of its batch, shared with every commit in the same batch. Benchmarks are deferred until after the MVP (rules 20 and 22).
 - *Can a crash lose a durable commit?* No: `commit` returns only after the flush that covers its record. A relaxed commit can be lost.
-- *What stops a segment from being recycled?* The scan start (later also DB 17's redo start) and every retention hold.
+- *What stops a segment from being recycled?* The scan start, every retention hold and, from DB 17, what the latest checkpoint keeps.
 
 ### 7. Glossary
 
@@ -2445,4 +2447,66 @@ The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-p
 
 1. Run `cargo run -p crossdb-wal-demo`. *Step 1 prints 200 commits made durable in far fewer flushes.*
 2. In `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`), return `Ok(())` at once, then run `cargo test -p crossdb-wal --test wal the_wal_rule`. *The test fails: "the page write flushed the log first".*
-3. In `Inner::release_hold` (`wal.rs:1263`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: after the release every segment is still there, so the segment count does not drop.*
+3. In `Inner::release_hold` (`wal.rs:1482`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: after the release every segment is still there, so the segment count does not drop.*
+
+## DB 17: recovery and checkpoints
+
+DB 17 (JAM-744) makes a crash lose nothing that was acknowledged. After a crash, recovery replays the log of DB 16 onto the pages of DB 13: it redoes what the pages lack and undoes what transactions that never committed left behind. Checkpoints bound how much log recovery reads. This is an MVP ticket under rule 22, so this chapter is short. The crash harness, simulation and the fuzz targets of the new formats wait for JAM-1035; the benchmarks wait for the final phase (rule 20).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-recovery/src/recover.rs`: `recover` (`:147`) is the whole algorithm in three loops.
+
+1. **Analysis.** `Wal::latest_checkpoint` (`crates/crossdb-wal/src/wal.rs:617`) returns the checkpoint the control file names. Its active transactions and dirty pages seed two tables. The loop reads from the checkpoint's begin LSN (or the scan start when there is none): a commit or abort removes the transaction, a change or CLR adds or updates it, and a page seen for the first time is dirty from that record's batch LSN (`LogReader::batch`, `wal.rs:1574`).
+2. **Redo.** It reads from the lowest recovery LSN and hands each change or CLR whose page is dirty to `PageCache::redo` (`crates/crossdb-recovery/src/cache.rs:217`), which applies it only when the page's LSN is below the record's LSN, and sets the page's LSN to it.
+3. **Undo.** Every loser goes into one max-heap keyed by its undo-next LSN. Each step (`undo_step`, `recover.rs:79`) reads one record with `Wal::read_at`, applies its inverse (`apply::inverse`, `apply.rs:48`) and logs a CLR (`PageCache::compensate`, `cache.rs:249`). A transaction whose undo-next reaches 0 gets its abort record (`PageCache::abort`, `cache.rs:289`).
+4. A checkpoint ends recovery (`checkpoint::take`, `checkpoint.rs:87`), so the next crash starts from here.
+
+A checkpoint: `take` asks the log for the begin LSN (`Wal::checkpoint_begin`, `wal.rs:599`), captures the two tables (`PageCache::capture`, `cache.rs:303`, through `CheckpointSource` in `crates/crossdb-page/src/checkpoint.rs`), and writes them (`Wal::write_checkpoint`, `wal.rs:607`): append, flush, then the control file. `Checkpointer::run` (`checkpoint.rs:174`) does the same from a thread, by time or by log size.
+
+A live change: `PageCache::change` (`cache.rs:95`) appends the record, applies it, marks the page dirty and updates the transaction table under one lock. `PageCache::rollback` (`cache.rs:169`) runs undo for one transaction.
+
+### 2. Designs and why
+
+- **ARIES.** Analysis, then redo of all history (winners and losers alike), then undo of the losers, with a compensation log record (CLR) for each undone change (Mohan et al., "ARIES", ACM TODS 17(1), 1992, [doi:10.1145/128765.128770](https://doi.org/10.1145/128765.128770)). Redoing everything first puts every page back exactly as it was at the crash, so undo works on a known state.
+- **CLRs make undo restartable.** A CLR's undo-next LSN points past the change it undid. If recovery itself crashes, the next run redoes the CLRs and continues from there; no change is undone twice. `kill.rs` kills a recovery during undo to prove it.
+- **Fuzzy checkpoints.** Transactions keep running while a checkpoint is taken. The begin LSN is noted first, so anything logged after it is read again by analysis; the tables are captured under the cache's lock, so each change is in them whole or not at all.
+- **Batch LSNs where reading starts** (decision 18). A checkpoint's begin LSN and every recovery LSN are batch LSNs, because the log can only be read, checked, from the start of a batch. A page's own LSN stays the LSN of the last record applied to it, so redo still decides record by record; the few records before the change that a batch start adds are skipped by that check.
+- **The page cache is a stand-in.** `PageCache` never evicts. It is the smallest thing that keeps the WAL rule and gives checkpoints a consistent capture; DB 14's buffer manager replaces it (decision 3).
+
+### 3. Stack concepts
+
+- **`BinaryHeap` for global undo.** Rust's [`BinaryHeap`](https://doc.rust-lang.org/std/collections/struct.BinaryHeap.html) is a max-heap, so popping `(undo_next, txn)` always undoes the newest record of any loser next: the log is read backwards once, not once per loser.
+- **Killing a child process.** `kill.rs` re-runs its own test binary as a child (`--exact child --ignored`) and kills it with [`Child::kill`](https://doc.rust-lang.org/std/process/struct.Child.html#method.kill) (`SIGKILL` on Unix), so no destructor or flush runs: as close to a power cut as a process can get without a VM.
+- **A trait to cross a layer.** `crossdb-page` holds `CheckpointSource`, so the checkpointer works with any page cache, and DB 14 can implement it without depending on `crossdb-recovery`.
+
+### 4. Change it yourself
+
+- **Change the checkpoint defaults:** `CheckpointOptions::default` (`checkpoint.rs`): 5 minutes and 1 GiB, after PostgreSQL's `checkpoint_timeout` and `max_wal_size`.
+- **Add a page operation:** add the change to `apply` and its inverse to `inverse` (`apply.rs`); give it a golden example as a new `wal-segment` version (rule 14).
+- **Add a recovery metric:** a field in `Stats` (`stats.rs`), registered in `stats`, updated from `recover`.
+
+### 5. Explain it
+
+**2 minutes:** "The log has every change. After a crash we read it from the last checkpoint: first to learn which transactions were still open and which pages might be stale, then to replay every change the pages missed, then to roll back the open transactions, logging each rollback step so a second crash can pick up where we stopped. A checkpoint every few minutes notes what was open and what was dirty, so recovery reads minutes of log, not all of it."
+
+**10 minutes:** walk through the three loops of `recover`, then the fuzzy checkpoint: why the begin LSN comes first, why the capture takes the cache's lock, and why the control file is written only after the checkpoint record is flushed.
+
+### 6. Q&A drill
+
+- *Can a crash lose an acknowledged commit?* No: `kill.rs` kills a writer after commits, mid-batch, during a checkpoint, during undo and during redo, and every acknowledged commit is read back.
+- *What if recovery crashes?* The next recovery redoes its CLRs and carries on: `kill.rs` checks that the CLRs of both runs add up to the loser's 12,000 changes.
+- *How much log does recovery read?* From the oldest of the checkpoint's begin LSN and its lowest recovery LSN to the end, plus, for undo, back to the oldest loser's first record.
+
+### 7. Glossary
+
+- **Winner / loser:** a transaction with / without a commit record in the log at the crash.
+- **Recovery LSN:** for a dirty page, the batch LSN of its first change since it was last written; redo starts at the lowest.
+- **Begin LSN:** where a checkpoint's analysis starts: the log's open batch when the checkpoint began.
+- **Undo-next LSN:** the next record of a transaction to undo; 0 when nothing is left.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-recovery-demo`. *Step 2 prints the loser's CLRs; step 3 reads back every acknowledged order.*
+2. In `PageCache::redo` (`cache.rs:217`), remove the `page_lsn(&f.bytes) >= lsn` check, then run `cargo test -p crossdb-recovery --test recovery pages_written_before`. *The test fails: a page already written is redone.*
+3. In `recover`, skip `cache.abort(txn)`, then run `cargo test -p crossdb-recovery --test recovery committed_changes`. *The test fails: the loser has no abort record, so it is a loser again at the next open.*
