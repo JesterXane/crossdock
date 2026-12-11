@@ -102,6 +102,8 @@ dependencies = [
  "crossdb-bind",
  "crossdb-catalog",
  "crossdb-crossql",
+ "crossdb-ir",
+ "crossdb-lower",
  "crossdb-types",
 ]
 

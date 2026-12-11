@@ -182,6 +182,7 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `json_serialize`, `json_scalar` | one |
 | `json_parse` | text, then the word `unique` |
 | `default` | none: a column's default in `Insert`, `Update` and `Merge` |
+| `doc_set` | a document; one or more member names; the new value. The document with the member at that path replaced, or added: `UPDATE t SET doc.a.b = v` (DB 37 decision 52) |
 | `fn.<name>` | a built-in function of `grammar/functions-1.txt` (DB 36 decision 11) |
 
 `passing('<name>', e)` repeats once per `PASSING` item. The aggregates `json_objectagg` (key, value, then `null_on_null` or `absent_on_null`, then `unique`) and `json_arrayagg` (a value, then `null_on_null` or `absent_on_null`) appear only in `Aggregate`'s `aggs`, with any `ORDER BY` as their `order(…)`.
@@ -350,7 +351,8 @@ None of them outputs columns.
 
 **Data change, schema and sessions**
 
-- `INSERT` lowers to `Insert` over its rows; `UPDATE` and `DELETE` to `Update` and `Delete` over a `Scan` with its `rowid`; `MERGE` to `Merge` over the target's `Scan` and the source.
+- `INSERT` lowers to `Insert` over its rows; `UPDATE` and `DELETE` to `Update` and `Delete` over a `Scan` with its `rowid`; `MERGE` to `Merge` over the target's `Scan` and the source; `TRUNCATE` to `Truncate` (decision 54). `SET doc.a.b = v` sets `doc := doc_set(doc, 'a', 'b', v)` (decision 52). `SET (a, b) = (x, y)` sets each column to its element; another row value is computed once by a `scalar` `Apply`, and each column takes `member<T>(#row, 'field')` of it (decision 53).
+- In a NAVIGATE filter, `@` is `DOCUMENT`; where the binder gave it another type, lowering casts it: `cast(@, TEXT)` (decision 51). A join whose right side reads the left side's columns (`FROM t, JSON_TABLE(t.doc …)`) is an `Apply`, `LATERAL` or not.
 - DDL lowers to its operator, with its CrossQL text clauses printed from the catalog objects DB 36 built. Transaction and session statements lower to `Transaction` and `Session`, one node per session item.
 
 **Errors**

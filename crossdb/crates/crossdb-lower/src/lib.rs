@@ -15,6 +15,7 @@ mod change;
 mod expr;
 mod rel;
 mod schema;
+mod steps;
 
 use std::fmt;
 
@@ -55,6 +56,7 @@ pub fn lower(st: &Statement, dialect: Dialect) -> Result<Ir> {
         nodes: vec![None; st.tree.rels.len()],
         referenced: vec![false; st.tree.rels.len()],
         params: Vec::new(),
+        agg_cols: Vec::new(),
     };
     l.params()?;
     let roots = match &st.kind {
@@ -90,6 +92,8 @@ pub(crate) struct Lowerer<'a> {
     pub referenced: Vec<bool>,
     /// The IR parameter of each bound parameter.
     pub params: Vec<ParamId>,
+    /// Aggregate calls that a `Pivot` cell already computes, and the column that holds each (decision 43).
+    pub agg_cols: Vec<(bound::ExprId, ColId)>,
 }
 
 impl<'a> Lowerer<'a> {

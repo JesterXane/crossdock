@@ -109,6 +109,38 @@ impl Lowerer<'_> {
                 recursive: true, ..
             } => self.recursive(r, rel),
             RelOp::Unnest { ordinality, outer } => self.unnest(rel, *ordinality, *outer),
+            RelOp::Let => self.extend(rel),
+            RelOp::Pivot { aggs, group } => self.pivot(rel, *aggs, group),
+            RelOp::Unpivot {
+                include_nulls,
+                kept,
+                groups,
+            } => self.unpivot(rel, *include_nulls, kept, groups),
+            RelOp::MatchRecognize(d) => self.match_recognize(rel, d),
+            RelOp::Hierarchy {
+                ancestors,
+                inclusive,
+                depth,
+            } => self.hierarchy(rel, *ancestors, *inclusive, *depth),
+            RelOp::Sample { method } => self.sample(rel, method),
+            RelOp::Assert => self.assert(rel),
+            RelOp::Describe => self.describe(rel),
+            RelOp::Tee => {
+                let n = self.rel(rel.inputs[0])?;
+                Ok((n, self.cols_of(rel.inputs[0])))
+            }
+            RelOp::Finish => {
+                let n = self.rel(rel.inputs[0])?;
+                let p = self.node(Op::Project { out: vec![] }, vec![n], span)?;
+                Ok((p, vec![]))
+            }
+            RelOp::If => self.choose(rel),
+            RelOp::JsonTable(d) => self.json_table(rel, d),
+            RelOp::Insert { table, columns } => self.insert(rel, table, columns),
+            RelOp::Update { table, set } => self.update(rel, table, set),
+            RelOp::Delete { table } => self.delete(rel, table),
+            RelOp::Truncate { table } => self.truncate(rel, table),
+            RelOp::Merge { table, on, whens } => self.merge(rel, table, *on, whens),
             other => Err(internal(
                 span,
                 format!("lowering {} isn't built yet", op_word(other)),
@@ -592,7 +624,16 @@ impl Lowerer<'_> {
         let mut right = self.rel(rel.inputs[1])?;
         let mut cols = self.cols_of(rel.inputs[0]);
         cols.extend(self.cols_of(rel.inputs[1]));
-        if lateral {
+        // A right side that reads the left side's columns (`JSON_TABLE(t.doc …)`, `UNNEST(t.tags)`) is lateral
+        // whether or not `LATERAL` is written.
+        let reads_left = !self
+            .ir
+            .node(right)
+            .props
+            .outer
+            .intersect(&ColSet::from_cols(self.outputs(left)))
+            .is_empty();
+        if lateral || reads_left {
             if let Some(on) = rel.exprs.first() {
                 self.filter(*on, &mut right)?;
             }
@@ -698,6 +739,37 @@ impl Lowerer<'_> {
         all: bool,
         pairs: &[(Option<usize>, Option<usize>)],
     ) -> Result<(NodeId, Vec<ColId>)> {
+        let (inputs, targets, map) = self.aligned(rel, &|side, k| {
+            if side == 0 { pairs[k].0 } else { pairs[k].1 }
+        })?;
+        let kind = match kind {
+            BSet::Union => SetKind::Union,
+            BSet::Intersect => SetKind::Intersect,
+            BSet::Except => SetKind::Except,
+        };
+        let n = self.node(Op::SetOp { kind, all, map }, inputs, rel.span)?;
+        Ok((n, targets))
+    }
+
+    /// The pipe's `IF`: a `Choose` over its branches, the last one the `ELSE`.
+    fn choose(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {
+        let mut when = Vec::new();
+        for c in &rel.exprs {
+            when.push(self.free_expr(*c)?);
+        }
+        let (inputs, targets, map) = self.aligned(rel, &|_, k| Some(k))?;
+        let n = self.node(Op::Choose { when, map }, inputs, rel.span)?;
+        Ok((n, targets))
+    }
+
+    /// The inputs of a set operation or `Choose`, each with its columns in output order: `pick(input, k)` is the
+    /// position of output column `k` in that input, or none for a null. A column of another type is cast, through a
+    /// `Project`. Gives the inputs, the output columns and the map.
+    fn aligned(
+        &mut self,
+        rel: &bound::Rel,
+        pick: &dyn Fn(usize, usize) -> Option<usize>,
+    ) -> Result<(Vec<NodeId>, Vec<ColId>, Vec<SetMap>)> {
         let span = rel.span;
         let mut targets = Vec::new();
         for c in &rel.columns {
@@ -708,30 +780,24 @@ impl Lowerer<'_> {
         for (side, r) in rel.inputs.iter().enumerate() {
             let mut n = self.rel(*r)?;
             let cols = self.cols_of(*r);
-            // Each side's columns, in output order, cast to the output type or null where the side has none.
             let mut out = Vec::new();
             let mut changed = false;
-            for (k, p) in pairs.iter().enumerate() {
-                let pos = if side == 0 { p.0 } else { p.1 };
-                let target = &rel.columns[k];
-                let item = match pos {
+            for (k, target) in rel.columns.iter().enumerate() {
+                let item = match pick(side, k) {
                     Some(i) if self.ir.column(cols[i]).ty == target.ty => OutItem {
                         col: cols[i],
                         expr: None,
                     },
                     Some(i) => {
                         changed = true;
-                        let a = self
-                            .ir
-                            .add_expr(Expr::Col(cols[i]))
-                            .map_err(|e| self.ir_err(e, span))?;
-                        let x = self
-                            .ir
-                            .add_expr(Expr::Cast {
+                        let a = self.ir_expr(Expr::Col(cols[i]), span)?;
+                        let x = self.ir_expr(
+                            Expr::Cast {
                                 arg: a,
                                 ty: target.ty.clone(),
-                            })
-                            .map_err(|e| self.ir_err(e, span))?;
+                            },
+                            span,
+                        )?;
                         OutItem {
                             col: self.new_col(target, span)?,
                             expr: Some(x),
@@ -739,13 +805,13 @@ impl Lowerer<'_> {
                     }
                     None => {
                         changed = true;
-                        let x = self
-                            .ir
-                            .add_expr(Expr::Lit {
+                        let x = self.ir_expr(
+                            Expr::Lit {
                                 ty: target.ty.clone(),
                                 value: None,
-                            })
-                            .map_err(|e| self.ir_err(e, span))?;
+                            },
+                            span,
+                        )?;
                         OutItem {
                             col: self.new_col(target, span)?,
                             expr: Some(x),
@@ -768,13 +834,12 @@ impl Lowerer<'_> {
                 target: *t,
             })
             .collect();
-        let kind = match kind {
-            BSet::Union => SetKind::Union,
-            BSet::Intersect => SetKind::Intersect,
-            BSet::Except => SetKind::Except,
-        };
-        let n = self.node(Op::SetOp { kind, all, map }, inputs, span)?;
-        Ok((n, targets))
+        Ok((inputs, targets, map))
+    }
+
+    /// Adds an IR expression that has no bound expression.
+    pub fn ir_expr(&mut self, e: Expr, span: crate::Span) -> Result<ExprId> {
+        self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))
     }
 
     fn unnest(

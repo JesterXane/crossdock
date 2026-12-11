@@ -12,6 +12,7 @@ use crossdb_ir::text::{self, WriteOptions};
 
 const SETUP: &str = "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
 CREATE TABLE stock (item_id BIGINT NOT NULL, site TEXT NOT NULL, qty BIGINT NOT NULL, PRIMARY KEY (item_id, site));
+CREATE TABLE note (id BIGINT PRIMARY KEY, doc DOCUMENT NOT NULL);
 ";
 
 fn bind(query: &str) -> Statement {
@@ -116,6 +117,94 @@ fn search_and_cycle_define_their_columns() {
         "{out}"
     );
     assert!(out.contains("= Project %6 out(#4, #5, #6, #7)"), "{out}");
+}
+
+#[test]
+fn data_change_reads_its_target_with_the_row_id() {
+    let out = lower("DELETE FROM item WHERE price > 3");
+    assert!(
+        out.contains("= Scan table(item) cols(#1, #2, #3, #4) rowid(#5)"),
+        "{out}"
+    );
+    assert!(out.contains("= Delete %2 table(item) rowid(#5)"), "{out}");
+    let out = lower("UPDATE item SET (name, price) = ('a', 2) WHERE id = 1");
+    assert!(
+        out.contains("set(name := lit(TEXT, 'a'), price := cast(lit(INT32, 2), INT64))"),
+        "{out}"
+    );
+    let out = lower(
+        "MERGE INTO item i USING stock s ON i.id = s.item_id WHEN MATCHED THEN UPDATE SET price = s.qty \
+         WHEN NOT MATCHED THEN INSERT (id, sku, price) VALUES (s.item_id, s.site, s.qty)",
+    );
+    assert!(
+        out.contains("= Merge %1 %2 table(item) rowid(#5) on(eq(#1, #6))"),
+        "{out}"
+    );
+    assert!(lower("TRUNCATE item").contains("%1 = Truncate tables(item)"));
+    let out = lower("INSERT INTO item (id, sku, price) VALUES (1, 'a', DEFAULT)");
+    assert!(
+        out.contains("default<INT64>()") && out.contains("map(#1 -> id, #2 -> sku, #3 -> price)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_document_path_update_is_doc_set() {
+    let out = lower("UPDATE note SET doc.a.b = 'x'");
+    assert!(
+        out.contains("set(doc := doc_set<DOCUMENT>(#2, 'a', 'b', "),
+        "{out}"
+    );
+}
+
+#[test]
+fn pipe_steps_with_their_own_operators_lower() {
+    for (q, op) in [
+        (
+            "FROM stock |> PIVOT (SUM(qty) FOR site IN ('leeds', 'york'))",
+            "= Pivot ",
+        ),
+        (
+            "FROM stock |> PIVOT (SUM(qty) * 2 AS d FOR site IN ('leeds'))",
+            "= Pivot ",
+        ),
+        (
+            "FROM item |> SELECT id, sku, name |> UNPIVOT (v FOR k IN (sku, name))",
+            "= Unpivot ",
+        ),
+        (
+            "SELECT id FROM item TABLESAMPLE BERNOULLI (50) REPEATABLE (7)",
+            "= Sample ",
+        ),
+        (
+            "FROM item |> ASSERT id > 0, 'ids are positive'",
+            "= Assert ",
+        ),
+        ("FROM item |> DESCRIBE", "= Values "),
+        (
+            "FROM item |> IF TRUE THEN (|> WHERE price > 1)",
+            "= Choose ",
+        ),
+        ("FROM item |> FINISH", "= Project %2 out()"),
+        (
+            "FROM stock |> MATCH_RECOGNIZE (PARTITION BY site ORDER BY qty MEASURES COUNT(*) AS n \
+             PATTERN (a b+) DEFINE b AS b.qty > PREV(b.qty))",
+            "= MatchRecognize ",
+        ),
+        (
+            "SELECT j.n FROM note, JSON_TABLE(note.doc, '$.lines[*]' COLUMNS (n FOR ORDINALITY)) AS j",
+            "kind(inner) params(#2)",
+        ),
+    ] {
+        let out = lower(q);
+        assert!(out.contains(op), "{q}:\n{out}");
+    }
+}
+
+#[test]
+fn a_navigate_filter_casts_the_current_element() {
+    let out = lower("SELECT doc HAS tags[* WHERE @ = 'red'] FROM note");
+    assert!(out.contains("cast(@, TEXT)"), "{out}");
 }
 
 #[test]

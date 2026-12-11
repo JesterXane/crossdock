@@ -22,3 +22,7 @@ crossdb-types = { path = "../../crates/crossdb-types" }
 crossdb-bind = { path = "../../crates/crossdb-bind" }
 # The in-memory catalog the corpus setups are bound into (DB 36). Catalog layer.
 crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+# The lowering that check-lower runs the bound corpus through (DB 37). Query layer.
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+# The IR text that check-lower reads back (DB 37). Query layer.
+crossdb-ir = { path = "../../crates/crossdb-ir" }

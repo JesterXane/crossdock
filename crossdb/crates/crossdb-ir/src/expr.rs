@@ -278,6 +278,8 @@ funcs! {
     JsonParse = "json_parse", false, [V, OptW(&["unique"])];
     /// A column's default in `Insert`, `Update` and `Merge`.
     Default = "default", false, [];
+    /// The document with the member at the names replaced by the value (DB 37 decision 52).
+    DocSet = "doc_set", false, [V, N, Rep(&[N]), V];
 }
 
 impl Func {

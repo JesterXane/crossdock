@@ -47,6 +47,7 @@ fn op_name(op: &RelOp) -> String {
         RelOp::Insert { table, .. } => format!("Insert {}", table.name),
         RelOp::Update { table, .. } => format!("Update {}", table.name),
         RelOp::Delete { table } => format!("Delete {}", table.name),
+        RelOp::Truncate { table } => format!("Truncate {}", table.name),
         RelOp::Merge { table, .. } => format!("Merge {}", table.name),
         RelOp::Match {
             graph, optional, ..

@@ -439,8 +439,7 @@ impl Binder<'_> {
             vec![],
             n.span,
         );
-        let (r, _) = self.named_table(&t.name, n.span, None)?;
-        Ok(self.rel(RelOp::Delete { table: t }, vec![r], vec![], vec![], n.span))
+        Ok(self.rel(RelOp::Truncate { table: t }, vec![], vec![], vec![], n.span))
     }
 
     // -----------------------------------------------------------------------------------------------------------

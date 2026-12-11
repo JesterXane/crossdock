@@ -59,6 +59,9 @@ impl Lowerer<'_> {
     /// Lowers `e`, an expression over `input`'s rows. A subquery inside it becomes an `Apply` over `input`, and
     /// `input` is that `Apply` afterwards.
     pub fn expr_opt(&mut self, e: BExpr, input: &mut Option<NodeId>) -> Result<ExprId> {
+        if let Some(&(_, c)) = self.agg_cols.iter().find(|a| a.0 == e) {
+            return self.add(Expr::Col(c), e);
+        }
         let x = self.bexpr(e).clone();
         let ty = self.ty(e);
         match &x.kind {
@@ -74,7 +77,15 @@ impl Lowerer<'_> {
                 let c = self.rel_col(*rel, *index, x.span)?;
                 self.add(Expr::Col(c), e)
             }
-            ExprKind::Current => self.add(Expr::Current, e),
+            ExprKind::Current => {
+                // `@` is the current element, a DOCUMENT; where the binder gave it another type, a cast.
+                let c = self.add(Expr::Current, e)?;
+                if ty == Type::Document {
+                    Ok(c)
+                } else {
+                    self.add(Expr::Cast { arg: c, ty }, e)
+                }
+            }
             ExprKind::Cast { expr, .. } => {
                 let a = self.expr_opt(*expr, input)?;
                 self.add(Expr::Cast { arg: a, ty }, e)
@@ -377,6 +388,21 @@ impl Lowerer<'_> {
         self.call(Func::Case, ty, a, e)
     }
 
+    /// A path index, as the IR's `INT64`.
+    fn index(&mut self, x: BExpr, input: &mut Option<NodeId>) -> Result<ExprId> {
+        let i = self.expr_opt(x, input)?;
+        if self.ir.expr_type(i) == Type::Int64 {
+            return Ok(i);
+        }
+        self.add(
+            Expr::Cast {
+                arg: i,
+                ty: Type::Int64,
+            },
+            x,
+        )
+    }
+
     fn path(&mut self, p: &DocPath, input: &mut Option<NodeId>) -> Result<Vec<PathStep>> {
         let mut out = Vec::new();
         for s in &p.steps {
@@ -389,9 +415,9 @@ impl Lowerer<'_> {
                         Some(v) => {
                             let mut xs = Vec::new();
                             for (a, b) in v {
-                                let a = self.expr_opt(*a, input)?;
+                                let a = self.index(*a, input)?;
                                 let b = match b {
-                                    Some(b) => Some(self.expr_opt(*b, input)?),
+                                    Some(b) => Some(self.index(*b, input)?),
                                     None => None,
                                 };
                                 xs.push((a, b));

@@ -654,6 +654,10 @@ pub enum RelOp {
     Delete {
         table: Arc<Table>,
     },
+    /// `TRUNCATE`: every row of the table goes (DB 37 decision 54).
+    Truncate {
+        table: Arc<Table>,
+    },
     /// The input is the full join of target and source on `on`; the `WHEN` clauses are in order.
     Merge {
         table: Arc<Table>,
