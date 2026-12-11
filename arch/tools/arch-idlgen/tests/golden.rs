@@ -110,6 +110,10 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     );
     let (code, out) = run(&["check", "--root", r]);
     assert_eq!(code, 0, "{out}");
+    // A package's C# reflection snapshot, contracts/<package>.cs.api, belongs to the .NET test, not to check.
+    fs::write(root.join("contracts/sample.cs.api"), "version 1.0.0\n").unwrap();
+    let (code, out) = run(&["check", "--root", r]);
+    assert_eq!(code, 0, "{out}");
     // The header names the source relative to the root.
     let cs = fs::read_to_string(root.join("src/Crossdock.Sample.Contracts/Sample.g.cs")).unwrap();
     assert!(cs.contains("from contracts/sample.cxi"), "{cs}");

@@ -278,7 +278,7 @@ pub enum Pattern {
     Conformist,
     /// The two contexts plan and change together.
     Partnership,
-    /// A documented shared language, such as the contracts in `Crossdock.Contracts`.
+    /// A documented shared language, such as a context's contract package (`Crossdock.Pim.Contracts`).
     PublishedLanguage,
 }
 

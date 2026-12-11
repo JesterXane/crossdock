@@ -1,0 +1,16 @@
+[package]
+name = "arch-contracts-demo"
+description = "The ARCH 2 visual demo: the Kernel and PIM contract packages generated, a version bump enforced, the Kernel kept stable, rule 1 by kind, and one batch call for 200 SKUs (JAM-669)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-fitness = { path = "../../tools/arch-fitness" }
+arch-idlgen = { path = "../../tools/arch-idlgen" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

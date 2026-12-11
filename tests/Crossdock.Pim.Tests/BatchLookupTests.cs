@@ -2,6 +2,7 @@ using System.Data.Common;
 using Crossdock.Pim.Contracts;
 using Crossdock.Pim.Data.Seed;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Xunit.Abstractions;
 
 namespace Crossdock.Pim.Tests;
 
@@ -10,7 +11,7 @@ namespace Crossdock.Pim.Tests;
 /// seven SQL queries as a call for one SKU, the items query and one per child table, counted by an EF Core command
 /// interceptor. The 200 SKUs are the 20 seeded items and 180 SKUs that match no item.
 /// </summary>
-public class BatchLookupTests
+public class BatchLookupTests(ITestOutputHelper output)
 {
     [Fact]
     public async Task Two_hundred_SKUs_take_one_call_and_the_same_seven_queries_as_one_SKU()
@@ -24,6 +25,9 @@ public class BatchLookupTests
 
         var one = await CountAsync(host, counter, c => c.GetManyBySkuAsync([seeded[0]]));
         var many = await CountAsync(host, counter, c => c.GetManyBySkuAsync(skus));
+
+        output.WriteLine($"1 SKU: 1 call, {one.Queries} SQL queries, {one.Batch.Items.Count} item found");
+        output.WriteLine($"200 SKUs: 1 call, {many.Queries} SQL queries, {many.Batch.Items.Count} items found, {many.Batch.Missing.Count} missing");
 
         Assert.Equal(7, one.Queries);
         Assert.Equal(7, many.Queries);

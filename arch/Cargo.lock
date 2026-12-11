@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-contracts-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-fitness",
+ "arch-idlgen",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-descriptor"
 version = "0.1.0"
 dependencies = [

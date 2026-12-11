@@ -12,6 +12,10 @@ use arch_idl::{File, Model};
 /// The snapshot's file extension: `contracts/<package>.api`.
 pub const EXTENSION: &str = "api";
 
+/// The extension of a package's C# reflection snapshot, `contracts/<package>.cs.api` (ARCH 2 decision 26). The .NET
+/// snapshot test owns those files, so the stale-snapshot check skips them.
+pub const CS_EXTENSION: &str = "cs.api";
+
 /// The Kernel's change log, in the contracts folder.
 pub const KERNEL_CHANGES: &str = "kernel.changes";
 
@@ -179,6 +183,7 @@ fn stale(contracts: &Path, model: &Model) -> Vec<Problem> {
     names.sort();
     for name in names {
         if let Some(stem) = name.strip_suffix(&format!(".{EXTENSION}"))
+            && !name.ends_with(&format!(".{CS_EXTENSION}"))
             && model.package(stem).is_none()
         {
             out.push(Problem::StaleSnapshot { file: name });
