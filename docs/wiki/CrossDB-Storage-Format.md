@@ -785,7 +785,7 @@ A transaction's first record begins it; there is no begin record (decision 14).
 | 2 | commit | none: the transaction committed |
 | 3 | abort | none: the transaction's rollback is complete (every change undone by a CLR) |
 | 4 | compensation (CLR) | `u64` undo-next LSN (the next record of the transaction still to undo; 0 when none is left), then a change body: the change that undid one earlier change. A CLR is redone, never undone |
-| 5 | checkpoint | a [checkpoint body](#checkpoint-records-db-17) (DB 17), in `wal-segment/2` segments only. Its transaction ID and previous LSN are 0 |
+| 5 | checkpoint | a [checkpoint body](#checkpoint-records-db-17) (DB 17), only in a batch that starts in a `wal-segment/2` segment (decision 17). Its transaction ID and previous LSN are 0 |
 
 **Change bodies.** A change is logical within its page (decision 13): it names the page and an operation of the page's type, carrying the bytes both to redo it and to undo it (decision 4). There are no full-page images: torn pages are the [doublewrite file](#the-doublewrite-file-doublewrite1)'s job (decision 5).
 
@@ -819,7 +819,7 @@ Redoing any change also sets the page's LSN to the record's LSN. Compaction insi
 
 Approved by the user on 2026-12-11 (DB 17, JAM-744, decision 16; rule 14). Checkpoint records are written in [`wal-segment/2`](#segment-files) segments (decision 15). A **fuzzy checkpoint** (DB 17 decisions 3 and 4) is taken while transactions keep running. It notes the log's current end as its **begin LSN** (no record is written for the start), captures the active transactions and the dirty page table, writes one kind-5 record with them, flushes it, and then stores that record's LSN in the [control file](#the-control-file-wal-control2) as the latest checkpoint.
 
-The record's header has transaction ID 0 and previous LSN 0: a checkpoint belongs to no transaction. Its body:
+The record's header has transaction ID 0 and previous LSN 0: a checkpoint belongs to no transaction. It is valid only in a batch that starts in a `wal-segment/2` segment (decision 17, approved by the user on 2026-12-11). Every segment created or recycled from DB 17 on is version 2; when a log written before DB 17 is opened, its last, partly written segment is still version 1, and the writer takes no checkpoint until the log's end is in a version 2 segment. Until then, recovery reads from the scan start. Its body:
 
 | Bytes (from the body's start) | Field | Value |
 | -- | -- | -- |
@@ -908,7 +908,7 @@ A hold **keeps** the whole segments from its own LSN up to the oldest of the sca
 2. Read batches from the scan start, in order. A batch is accepted if its LSN is its position, its length fits, its checksum matches, its previous checksum is the checksum of the batch accepted before it, its padding is zero, and every record in it is valid ([Reading a record](#opening-and-reading-the-log), below).
 3. The first batch that is not accepted is the **end of the log** (the torn tail, if a crash cut a write short). Zero the rest of its segment and flush it. The next batch is written there, naming the last accepted batch's checksum.
 
-**Reading a record** checks: the kind is 1 to 4, or 5 in a `wal-segment/2` segment ([Reading a checkpoint record](#checkpoint-records-db-17)); the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW`, the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), each tuple's own header is valid ([ROW pages](#row-pages-page-row1)) and the record's length is exact. A reader rejects a record with the field and its byte offset, and never panics.
+**Reading a record** checks: the kind is 1 to 4, or 5 in a batch that starts in a `wal-segment/2` segment ([Reading a checkpoint record](#checkpoint-records-db-17)); the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW`, the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), each tuple's own header is valid ([ROW pages](#row-pages-page-row1)) and the record's length is exact. A reader rejects a record with the field and its byte offset, and never panics.
 
 A **log reader** starts at any batch's LSN (the scan start, a hold's batch, or later a checkpoint) and returns the records in order, checking each batch as above. Undo follows a transaction's previous-LSN chain backward and reads each record directly by its LSN; those bytes are before the flushed LSN and were checked when they were read forward or written. The decoders' fuzz targets are machinery, in JAM-1034 (rule 22).
 
