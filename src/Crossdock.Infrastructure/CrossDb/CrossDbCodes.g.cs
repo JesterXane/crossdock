@@ -38,6 +38,8 @@ public static class CrossDbCodes
     public const string UnitNotQuarantined = "UnitNotQuarantined";
     /// <summary>The retention hold named for moving or release does not exist. (55000.)</summary>
     public const string WalHoldUnknown = "WalHoldUnknown";
+    /// <summary>Another write transaction held the writer's turn past the deadline; the transaction did not start. (55P03, transient.)</summary>
+    public const string WriterBusy = "WriterBusy";
     /// <summary>The operation was canceled before it finished. (57014.)</summary>
     public const string OperationCanceled = "OperationCanceled";
     /// <summary>The engine is shutting down and refused the operation. (57P01.)</summary>
@@ -64,6 +66,8 @@ public static class CrossDbCodes
     public const string StorageProbeMismatch = "StorageProbeMismatch";
     /// <summary>A telemetry exporter could not write or send its signals. (58030, transient.)</summary>
     public const string TelemetryExportFailed = "TelemetryExportFailed";
+    /// <summary>A read transaction outlived the snapshot age limit; its snapshot was released. (72000, transient.)</summary>
+    public const string SnapshotTooOld = "SnapshotTooOld";
     /// <summary>A condition that should be impossible happened; it is a CrossDB bug. (XX000.)</summary>
     public const string InternalError = "InternalError";
     /// <summary>A page with a log sequence number was written to a page store opened without a write-ahead log. (XX000.)</summary>
@@ -117,6 +121,7 @@ public static class CrossDbCodes
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
         [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
         [WalHoldUnknown] = new("WalHoldUnknown", "55000", false, "The retention hold named for moving or release does not exist."),
+        [WriterBusy] = new("WriterBusy", "55P03", true, "Another write transaction held the writer's turn past the deadline; the transaction did not start."),
         [OperationCanceled] = new("OperationCanceled", "57014", false, "The operation was canceled before it finished."),
         [Shutdown] = new("Shutdown", "57P01", false, "The engine is shutting down and refused the operation."),
         [IoError] = new("IoError", "58030", false, "The operating system reported an I/O error."),
@@ -130,6 +135,7 @@ public static class CrossDbCodes
         [StorageProbeFailed] = new("StorageProbeFailed", "58000", false, "A step of the durability self-test's probe failed."),
         [StorageProbeMismatch] = new("StorageProbeMismatch", "58000", false, "A page the self-test wrote and flushed read back different."),
         [TelemetryExportFailed] = new("TelemetryExportFailed", "58030", true, "A telemetry exporter could not write or send its signals."),
+        [SnapshotTooOld] = new("SnapshotTooOld", "72000", true, "A read transaction outlived the snapshot age limit; its snapshot was released."),
         [InternalError] = new("InternalError", "XX000", false, "A condition that should be impossible happened; it is a CrossDB bug."),
         [PageLogMissing] = new("PageLogMissing", "XX000", false, "A page with a log sequence number was written to a page store opened without a write-ahead log."),
         [PageChecksumMismatch] = new("PageChecksumMismatch", "XX001", false, "A page's stored checksum does not match its bytes; the page is quarantined."),
@@ -161,6 +167,7 @@ public static class CrossDbCodes
         "55" => new CrossDbObjectStateException(code, message, traceId, inner),
         "57" => new CrossDbInterventionException(code, message, traceId, inner),
         "58" => new CrossDbSystemException(code, message, traceId, inner),
+        "72" => new CrossDbSnapshotException(code, message, traceId, inner),
         "XX" => new CrossDbInternalException(code, message, traceId, inner),
         _ => new CrossDbException(code, message, traceId, inner),
     };
@@ -200,6 +207,10 @@ public sealed class CrossDbInterventionException(CrossDbCode code, string messag
 
 /// <summary>A CrossDB error in SQLSTATE class 58 (System error (outside CrossDB)).</summary>
 public sealed class CrossDbSystemException(CrossDbCode code, string message, string? traceId, Exception? inner)
+    : CrossDbException(code, message, traceId, inner);
+
+/// <summary>A CrossDB error in SQLSTATE class 72 (Snapshot failure).</summary>
+public sealed class CrossDbSnapshotException(CrossDbCode code, string message, string? traceId, Exception? inner)
     : CrossDbException(code, message, traceId, inner);
 
 /// <summary>A CrossDB error in SQLSTATE class XX (Internal error and data corruption).</summary>

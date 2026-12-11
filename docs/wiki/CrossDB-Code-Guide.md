@@ -2458,13 +2458,13 @@ DB 17 (JAM-744) makes a crash lose nothing that was acknowledged. After a crash,
 Start with `crates/crossdb-recovery/src/recover.rs`: `recover` (`:147`) is the whole algorithm in three loops.
 
 1. **Analysis.** `Wal::latest_checkpoint` (`crates/crossdb-wal/src/wal.rs:617`) returns the checkpoint the control file names. Its active transactions and dirty pages seed two tables. The loop reads from the checkpoint's begin LSN (or the scan start when there is none): a commit or abort removes the transaction, a change or CLR adds or updates it, and a page seen for the first time is dirty from that record's batch LSN (`LogReader::batch`, `wal.rs:1574`).
-2. **Redo.** It reads from the lowest recovery LSN and hands each change or CLR whose page is dirty to `PageCache::redo` (`crates/crossdb-recovery/src/cache.rs:217`), which applies it only when the page's LSN is below the record's LSN, and sets the page's LSN to it.
-3. **Undo.** Every loser goes into one max-heap keyed by its undo-next LSN. Each step (`undo_step`, `recover.rs:79`) reads one record with `Wal::read_at`, applies its inverse (`apply::inverse`, `apply.rs:48`) and logs a CLR (`PageCache::compensate`, `cache.rs:249`). A transaction whose undo-next reaches 0 gets its abort record (`PageCache::abort`, `cache.rs:289`).
+2. **Redo.** It reads from the lowest recovery LSN and hands each change or CLR whose page is dirty to `PageCache::redo` (`crates/crossdb-recovery/src/cache.rs:481`), which applies it only when the page's LSN is below the record's LSN, and sets the page's LSN to it.
+3. **Undo.** Every loser goes into one max-heap keyed by its undo-next LSN. Each step (`undo_step`, `recover.rs:79`) reads one record with `Wal::read_at`, applies its inverse (`apply::inverse`, `apply.rs:48`) and logs a CLR (`PageCache::compensate`, `cache.rs:516`). A transaction whose undo-next reaches 0 gets its abort record (`PageCache::abort`, `cache.rs:558`).
 4. A checkpoint ends recovery (`checkpoint::take`, `checkpoint.rs:87`), so the next crash starts from here.
 
-A checkpoint: `take` asks the log for the begin LSN (`Wal::checkpoint_begin`, `wal.rs:599`), captures the two tables (`PageCache::capture`, `cache.rs:303`, through `CheckpointSource` in `crates/crossdb-page/src/checkpoint.rs`), and writes them (`Wal::write_checkpoint`, `wal.rs:607`): append, flush, then the control file. `Checkpointer::run` (`checkpoint.rs:174`) does the same from a thread, by time or by log size.
+A checkpoint: `take` asks the log for the begin LSN (`Wal::checkpoint_begin`, `wal.rs:599`), captures the two tables (`PageCache::capture`, `cache.rs:590`, through `CheckpointSource` in `crates/crossdb-page/src/checkpoint.rs`), and writes them (`Wal::write_checkpoint`, `wal.rs:607`): append, flush, then the control file. `Checkpointer::run` (`checkpoint.rs:174`) does the same from a thread, by time or by log size.
 
-A live change: `PageCache::change` (`cache.rs:95`) appends the record, applies it, marks the page dirty and updates the transaction table under one lock. `PageCache::rollback` (`cache.rs:169`) runs undo for one transaction.
+A live change: `PageCache::change` (`cache.rs:304`) appends the record, applies it, marks the page dirty and updates the transaction table under one lock. `PageCache::rollback` (`cache.rs:432`) runs undo for one transaction.
 
 ### 2. Designs and why
 
@@ -2508,5 +2508,67 @@ A live change: `PageCache::change` (`cache.rs:95`) appends the record, applies i
 ### 8. Exercises (with answers)
 
 1. Run `cargo run -p crossdb-recovery-demo`. *Step 2 prints the loser's CLRs; step 3 reads back every acknowledged order.*
-2. In `PageCache::redo` (`cache.rs:217`), remove the `page_lsn(&f.bytes) >= lsn` check, then run `cargo test -p crossdb-recovery --test recovery pages_written_before`. *The test fails: a page already written is redone.*
+2. In `PageCache::redo` (`cache.rs:481`), remove the `page_lsn(current) >= lsn` check (`cache.rs:499`), then run `cargo test -p crossdb-recovery --test recovery pages_written_before`. *The test fails: a page already written is redone.*
 3. In `recover`, skip `cache.abort(txn)`, then run `cargo test -p crossdb-recovery --test recovery committed_changes`. *The test fails: the loser has no abort record, so it is a loser again at the next open.*
+
+## DB 28a: single-writer transactions
+
+DB 28a (JAM-1004) puts transactions on top of DB 17's page cache: one writer at a time, readers alongside it, each reader on a snapshot of the latest commit when it began. It adds no on-disk format. This is an MVP ticket under rule 22, so this chapter is short; the benchmarks wait for the final phase (rule 20), and MVCC with many writers is DB 28.
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-txn/src/engine.rs`, then the versions in `crates/crossdb-recovery/src/cache.rs`.
+
+1. **Open.** `Engine::open` (`engine.rs:139`) opens the log and the page store, runs DB 17's `recover`, and starts the checkpointer.
+2. **A write.** `Engine::begin_write` (`engine.rs:282`) takes the writer's turn from `WriterQueue::acquire` (`queue.rs:40`), picks the ID (the log's next LSN + 1) and registers the writer with `PageCache::begin_private` (`cache.rs:254`). `WriteTxn::insert` (`engine.rs:405`) reads the page as the writer sees it, picks the lowest dead slot or a new one, and calls `PageCache::change` (`cache.rs:304`). `PageCache::logged` (`cache.rs:333`) applies the change to the writer's private copy of the page, appends the record, and keeps the copy with the batch LSN of the writer's first change to that page.
+3. **A commit.** `WriteTxn::commit_with` (`engine.rs:455`) calls `PageCache::commit_pages` (`cache.rs:395`), which, under the cache's lock, appends the commit record, increments the commit sequence number and publishes every private page as a new version (`Inner::publish`, `cache.rs:107`). Then, for a durable commit, it waits for the flush.
+4. **A read.** `Engine::begin_read` (`engine.rs:212`) pins the current sequence number (`PageCache::pin`, `cache.rs:208`). `ReadTxn::page` checks the age limit (`ReadTxn::check`, `engine.rs:329`), then reads with `PageCache::page_at` (`cache.rs:228`): per page, the newest version at or below the pin. Dropping the `ReadTxn` unpins (`cache.rs:216`), and `Inner::collect` (`cache.rs:87`) drops the versions nothing can see any more.
+5. **A rollback.** `WriteTxn::rollback` or `Drop` (`engine.rs:534`) runs `WriteTxn::undo` (`engine.rs:505`): DB 17's `rollback` writes a CLR per change to the private copies, then `PageCache::abort` (`cache.rs:558`) writes the abort record and drops the copies.
+6. **A checkpoint** captures the committed dirty pages and the writer's private pages (`cache.rs:590`).
+
+### 2. Designs and why
+
+- **Committed page versions, no-steal** (decision 4). The writer never changes a page anyone else can see: it changes a copy. Readers therefore never see a partial write and never wait. The rejected options were SQLite-style page versions kept in the WAL and an LMDB-style copy-on-write B+tree. Both change how pages reach disk; this design keeps DB 16's and DB 17's on-disk formats as they are.
+- **One lock publishes a whole commit.** The commit record and the new versions appear under the same lock, and a reader's pin is a single number. So a snapshot holds either all of a commit's pages or none of them. `readers_on_other_threads_never_see_a_partial_commit` checks this on four threads.
+- **Rollback still writes CLRs.** Dropping the copies would be enough in memory. But recovery repeats history: it redoes the writer's records from the log, so it needs the CLRs and the abort record to undo them again (DB 17 decision 9).
+- **Private pages are in the checkpoint** (decision 15). Say a checkpoint begins after the writer's first change and leaves the private page out. Redo would then skip that change, and undo would try to remove a row that is not on the page. `a_checkpoint_lists_the_writers_private_pages_and_recovery_undoes_them` covers this.
+- **IDs from the log's end** (decision 14). With one writer, every transaction that logs anything moves the log forward, so the next LSN + 1 is always new. That holds across restarts too, with no counter stored anywhere. Two transactions that log nothing can share an ID, but such a transaction never reaches the log.
+- **Borrowed transactions.** `ReadTxn<'e>` and `WriteTxn<'e>` borrow the `Engine`, so `close(self)` cannot compile while one is still alive.
+
+### 3. Stack concepts
+
+- **`Arc<Vec<u8>>` versions.** A published version is shared, never changed. Readers clone the `Arc` instead of the bytes ([`Arc`](https://doc.rust-lang.org/std/sync/struct.Arc.html)).
+- **`Condvar::wait_timeout` for the queue.** Each waiter sleeps on one [`Condvar`](https://doc.rust-lang.org/std/sync/struct.Condvar.html) with what is left of its deadline. It goes only when its ticket is at the front of the `VecDeque` and nobody holds the turn. A waiter that times out leaves the queue and wakes the others, so the next in line can go.
+- **`Drop` for rollback.** [`Drop`](https://doc.rust-lang.org/std/ops/trait.Drop.html) runs when a `WriteTxn` goes out of scope, so an early return or a `?` rolls the transaction back and frees the writer's turn.
+- **Lifetimes as a shutdown check.** `close(self)` takes the engine by value, and the borrow checker refuses that while a borrowed transaction exists ([The Rust Book, ch. 10.3](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
+
+### 4. Change it yourself
+
+- **Change the defaults:** `EngineOptions::default` (`engine.rs`): `writer_wait` 5 seconds, `snapshot_age` 15 minutes.
+- **Add a row operation:** add the method to `WriteTxn` with the `RowOp` it logs. A new `RowOp` needs `apply` and `inverse` (`crossdb-recovery/src/apply.rs`) and a new `wal-segment` version (rule 14).
+- **Add a transaction metric:** a field in `Stats` (`crossdb-txn/src/stats.rs`), updated in `engine.rs`.
+
+### 5. Explain it
+
+**2 minutes:** "One writer at a time. The writer changes private copies of pages, so nobody else sees half a transaction. Commit writes the commit record and swaps in all the new page versions at once. A reader remembers which commit was latest when it started and keeps reading those versions, however many commits come after. Rollback logs its undo steps, so a crash replays it correctly. A second writer waits its turn for up to 5 seconds, then gets a retryable WriterBusy error."
+
+**10 minutes:** walk through `logged`, `commit_pages` and `page_at`. Then explain why the CLRs stay, why the checkpoint lists private pages, and how old versions are dropped once the oldest pin moves on.
+
+### 6. Q&A drill
+
+- *Can a reader see half a commit?* No. A commit's pages are published under one lock as one sequence number, and a reader sees per page the newest version at or below its pin.
+- *Why not just drop the copies on rollback?* Recovery would redo the writer's logged changes after a crash, and without CLRs it could not tell they were undone.
+- *What holds memory?* Old versions, while a reader pins them. The age limit (15 minutes) bounds that, and each commit releases idle readers past it.
+
+### 7. Glossary
+
+- **Commit sequence number:** counts published commits; a reader's snapshot is one of them.
+- **Pin:** a reader's hold on a sequence number, so the versions it can see are kept.
+- **Private copy:** the writer's copy of a page, which only it sees until its commit.
+- **No-steal:** uncommitted changes are never written to the data files.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-txn-demo -- shell ../tdir`, then type `begin`, `insert hi`, `snap`, `commit`, `read 0`, `read` and `quit`. *Snapshot 0 shows no rows; a new reader shows `hi`.*
+2. In `Inner::collect` (`cache.rs:87`), use `self.seq` instead of the oldest pin, then run `cargo test -p crossdb-txn --test txn a_reader_keeps`. *The test fails: an old reader's version is dropped while it still reads.*
+3. In `PageCache::capture` (`cache.rs:590`), skip the writer's pages, then run `cargo test -p crossdb-txn --test txn a_checkpoint_lists`. *The test fails on the capture's page list.*
