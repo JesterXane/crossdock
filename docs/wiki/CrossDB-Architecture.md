@@ -399,6 +399,30 @@ DB 35 (JAM-762) built the engine's reader for CrossQL 1 in `crossdb-crossql`, a 
 
 Code that calls the parser runs it on a thread with at least 4 MiB of stack, which the 256-level limit needs.
 
+## The logical IR (DB 37)
+
+DB 37 (JAM-764) builds the IR that every CrossQL statement lowers to, in `crossdb-ir`, a `query`-layer crate that depends only on `crossdb-types`. Its text form is [crossdb-ir-text/1](CrossDB-IR-Text-Format). Lowering from DB 36's bound tree (`crossdb-lower`) is planned: it waits for DB 36 (JAM-763).
+
+| Piece | Where | What it does | Tested by |
+| -- | -- | -- | -- |
+| Arena | `crossdb/crates/crossdb-ir/src/ir.rs` | One statement's nodes, expressions, columns and parameters, addressed by `u32` ids (`%n`, `#n`, `$p`). `add_expr` checks argument types and a nesting limit of 256 (`IrError::TooDeep`); `add_node` checks arity, fields and that each column is defined once, then derives the node's properties | `tests/ir.rs` |
+| Operators | `src/op.rs` | The 49 operators in five groups (relational; graph; documents, hierarchies, search and time series; data change; schema, transactions and sessions), listed in the [operator catalogue](CrossDB-IR-Text-Format#operator-catalogue) | the golden files |
+| Expressions | `src/expr.rs` | Columns, parameters, typed literals, calls of the 30 built-in functions or of a named function (`fn.<name>`), casts, collations, `navigate` and `has` | the golden files |
+| Properties | `src/props.rs`, `Ir::derive` in `src/ir.rs` | Derived when a node is added (decision 7), never stored as facts: see below | the golden files' property lines; `tests/ir.rs` |
+| Text format | `src/text/` | The canonical writer (post-order numbering from the return line), the reader with located errors, and `read_canonical` | `tests/text.rs`; `crossdb-golden` |
+
+### Property derivation
+
+Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` (`crossdb/crates/crossdb-ir/src/ir.rs`).
+
+- **Keys** are minimal: after each rule, `props::normalize` drops keys that are supersets of others and reduces each key through the functional-dependency closure. The empty key `()` means at most one row, and caps the cardinality at 1. `Scan` takes the catalog's keys and its row id; `Values` with at most one row has `()`; `Aggregate` is keyed by its group columns (plus the grouping column with grouping sets); `Distinct` by its `on` columns or all outputs; a join by each pair of keys, and by one side's keys alone when the predicate's equalities cover a key of the other side (inner, and the preserved side of an outer join); a tree traversal by each input key plus the output position; `Unnest` with ordinality by each input key plus the ordinality column.
+- **Functional dependencies** not implied by a key: from the catalog (`Scan`); from equalities in a filter or join predicate (`#a = #b` both ways; a column equal to a constant or parameter depends on nothing); from each computed column to the columns it reads (`Project`); from group columns to aggregates; from a source column to `DocNavigate`'s and `TimeBucket`'s output; from a tree traversal's two positions to its depth. `GapFill` keeps none.
+- **Order**: set by `Sort`, kept by operators that pass rows through in order, and cut to the prefix that is still in the outputs.
+- **Cardinality** is a proven range `min..max` (decision 8): `Values` gives its row count; a filter lowers the minimum to 0; a literal `Limit` caps the maximum, or with `ties` only lowers the minimum; `Aggregate` without groups gives exactly 1; joins multiply; an `Insert` outputs as many rows as its input; data change without `RETURNING`, and the schema, transaction and session operators, have `0..0`.
+- **Nonnull** (decision 25): a column's declared nullability holds where a node defines it. Above that, a column passed through keeps its input's fact, except on the padded side of an outer join or a left `Apply`, for a group column a grouping set leaves out, and through `GapFill` (only the bucket and partition columns stay). A filter, or the predicate of an inner or semi join, adds the columns whose direct comparison or `is_not_null` test rejects nulls.
+- **Provenance** (decision 16): the base tables each output column may come from, kept while the column passes through; **row ids**: the tables whose row-id column is still an output.
+- **Outer columns**: the columns a subtree uses that no node in it produces. An `Apply` must list exactly its inner side's references to its outer side as `params`, and a returned node may have none.
+
 ## Errors, diagnostics and telemetry (DB 11)
 
 DB 11 (JAM-738) gives the engine one error model and its own telemetry, std-only. Two crates carry it, so every engine crate can use it without a cycle:
