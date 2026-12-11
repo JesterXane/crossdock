@@ -386,29 +386,29 @@ The planner reads each `Scan` node, and each element table a graph `Match` reads
 
 **Conjuncts.** The predicates that can restrict a read are split at `and` into conjuncts. A conjunct reaches a `Scan` from:
 
-- a `Filter` above it, through any number of `Filter` and `Project` nodes, through either input of an inner or cross `Join`, through the left input of a `Left`, `Semi` or `Anti` join, and through the right input of a `Right` join;
-- the `on` of an inner or cross `Join` above it on the same path, and the `on` of a `Left` (`Right`) join to its right (left) input.
+- a `Filter` above it, through any number of `Filter` and `Project` nodes, through either input of an inner or cross `Join`, through the left input of a `Left`, `Semi` or `Anti` join, the right input of a `Right` join, the left input of an `Apply`, and the input of a `Match` that isn't optional;
+- the `on` of an inner or cross `Join` above it on the same path, and the `on` of a `Left`, `Semi` or `Anti` (`Right`) join to its right (left) input.
 
-No conjunct passes a `Limit`, `Sample`, `Aggregate`, `Window`, `Distinct`, set operation, `Apply`'s left input, or the null-supplying side of an outer join from above, because restricting the read there would change the result.
+A conjunct passes into an input only when every column it names is an output of that input or a known column (below), so it never passes a `Project` that renames or computes the column. No conjunct passes a `Limit`, `Sample`, `Aggregate`, `Window`, `Distinct`, `Sort`, set operation, the right input of an `Apply`, or the null-supplying side of an outer join from above, because restricting the read there could change the result.
 
 **Usable conjuncts.** A conjunct is usable for a read of table `t` when it is one of:
 
 - `eq(c, v)` or `eq(v, c)`: an **equality**;
 - `lt`, `le`, `gt` or `ge` between `c` and `v`, in either order, or `between(c, v1, v2)`: a **range**;
 
-where `c` is a column of this read of `t`, and `v` is a **value known before the read**: a constant, a parameter, a column the read doesn't produce, or `cast(…)` of one of these. Any other form, such as a function of `c`, `or`, `in`, `like` or `collate`, is not usable; it is still evaluated, by its `Filter`. A `v` that names columns of another input of a join makes the read a **lookup**: the join becomes an `IndexNestedLoopJoin` with this read as its inner side. A `v` that names an `Apply`'s outer columns makes the read a lookup per outer row.
+where `c` is a column of this read of `t`, and `v` is a **value known before the read**: a constant, a parameter, a **known column**, or `cast(…)` of one of these. The known columns are the outputs of an `Apply`'s left input (for reads in its right input), of a `Match`'s input (for its element tables), and of the outer input of a join planned as an index nested-loop join (for its inner input). Any other form, such as a function of `c`, `or`, `in`, `like` or `collate`, is not usable; it is still evaluated, by its `Filter`. A `v` that names columns of another input of a join makes the read a **lookup**: the join becomes an `IndexNestedLoopJoin` with this read as its inner side. A `v` that names an `Apply`'s outer columns makes the read a lookup per outer row.
 
 **Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
 
-**Joins.** For a `Join`, the planner first tries the right input as the inner side, then, for an inner or cross join, the left input. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
+**Joins.** For a `Join`, the planner considers the right input as the inner side, then, for an inner or cross join, the left input. A side can be the inner side when its read would be a lookup on the other input's columns. Of the sides that can, the planner takes the first whose outer input isn't a full scan, or else the first. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
 
 **Graphs.** A `Match` reads its pattern's elements in order, and each element's element tables are planned like tables (DB 46 decision 15). A label expression selects the element tables whose labels satisfy it; an element with no label reads every node table or every edge table.
 
 - The **first node** of each path pattern is read with the conjuncts of its element filter and the `Match`'s filter, where a property is its element table's column (`member<T>(n, 'p')` with `p` mapped to a column) and a value known before the read may also name the `Match`'s input columns.
 - An **edge** after a node is a lookup on its endpoint columns for that node: the source columns for `-[ ]->`, the destination columns for `<-[ ]-`, and both, as two `ElementScan` rows, for an edge searched in either direction.
-- A **node** after an edge is a lookup on the vertex table's referenced columns (its key).
+- A **node** after an edge, or after another node, is a lookup on its element table's key columns.
 - If the first node gets no seek but the last node of the path does, the path is read from its last element back to its first instead.
-- An alternation's branches are each read from the element before them; a quantified edge is read like an edge, once per hop.
+- An alternation's branches are each read from the element before them, and the element after an alternation is read as if it followed the alternation's first branch. A quantified edge is read like an edge, once per hop; a parenthesized pattern's filter joins the `Match`'s filter.
 
 Document paths, hierarchy steps, `JSON_TABLE` and `UNNEST` work on the rows their input gives, so they read through their input's access paths.
 

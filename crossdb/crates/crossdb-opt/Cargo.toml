@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-opt"
-description = "CrossDB query: rewrites, statistics, cost model and join enumeration (planned: DB 38 to DB 40)."
+description = "CrossDB query: the access-path planner, EXPLAIN rows and the scan policy (DB 46); planned: rewrites, statistics, cost model and join enumeration (DB 38 to DB 40)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,18 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "query"
+
+[dependencies]
+# The logical IR it plans (DB 37). Query layer.
+crossdb-ir = { path = "../crossdb-ir" }
+# The catalog's tables, keys, indexes, query paths and graphs. Catalog layer.
+crossdb-catalog = { path = "../crossdb-catalog" }
+# Bound statements (EXPLAIN) and the session's scan policy (DB 36, DB 46). Query layer.
+crossdb-bind = { path = "../crossdb-bind" }
+# DB 11's metrics registry, for the planning metrics (DB 46 decision 12). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
+
+[dev-dependencies]
+# Binding and lowering the golden files' statements.
+crossdb-crossql = { path = "../crossdb-crossql" }
+crossdb-lower = { path = "../crossdb-lower" }

@@ -340,6 +340,14 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-opt"
 version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-lower",
+]
 
 [[package]]
 name = "crossdb-page"
