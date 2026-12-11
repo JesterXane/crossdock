@@ -35,21 +35,32 @@ impl PathMode {
     }
 }
 
-/// A GQL path search prefix.
+/// A GQL path search prefix. A count is an `INT64` literal or a parameter (DB 37 decision 35).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Search {
     /// `all`.
     All,
     /// `any` or `any k`.
-    Any(Option<u64>),
+    Any(Option<ExprId>),
     /// `all-shortest`.
     AllShortest,
     /// `any-shortest`.
     AnyShortest,
     /// `shortest k`.
-    Shortest(u64),
+    Shortest(ExprId),
     /// `shortest k groups`.
-    ShortestGroups(u64),
+    ShortestGroups(ExprId),
+}
+
+impl PathPrefix {
+    /// The search's count expression, if it has one.
+    pub fn count(&self) -> Option<ExprId> {
+        match self.search {
+            Some(Search::Any(k)) => k,
+            Some(Search::Shortest(k) | Search::ShortestGroups(k)) => Some(k),
+            _ => None,
+        }
+    }
 }
 
 /// A path pattern prefix: a search, a path mode, or both. At least one is present.

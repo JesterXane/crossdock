@@ -319,7 +319,8 @@ impl JtCol {
 pub enum PathSelect {
     All,
     Any,
-    Shortest(u32),
+    /// `shortest k`, `k` a count as in a path prefix.
+    Shortest(ExprId),
 }
 
 /// One IR operator and its fields. The node's inputs are kept beside it in the arena.
@@ -971,13 +972,22 @@ impl Op {
             Op::Choose { when, .. } => v.extend(when.iter().copied()),
             Op::Unnest { src, .. } => v.push(*src),
             Op::Match {
-                pattern, filter, ..
+                pattern,
+                keep,
+                filter,
+                ..
             } => {
                 for p in pattern {
+                    v.extend(p.prefix.and_then(|x| x.count()));
                     p.term.exprs(&mut v);
                 }
+                v.extend(keep.and_then(|x| x.count()));
                 v.extend(filter.iter().copied());
             }
+            Op::PathSearch {
+                select: PathSelect::Shortest(k),
+                ..
+            } => v.push(*k),
             Op::DocNavigate { path, .. } => path.iter().for_each(|s| s.exprs(&mut v)),
             Op::JsonTable {
                 ctx,

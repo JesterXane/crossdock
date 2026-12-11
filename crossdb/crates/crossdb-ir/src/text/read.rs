@@ -900,7 +900,8 @@ impl Reader {
                 let keep = f
                     .opt("keep")
                     .map(|mut c| {
-                        let p = path_prefix(&mut c)?
+                        let p = self
+                            .path_prefix(&mut c)?
                             .ok_or_else(|| c.error("expected a path prefix"))?;
                         c.end()?;
                         Ok(p)
@@ -958,8 +959,7 @@ impl Reader {
                     "any" => PathSelect::Any,
                     "shortest" => {
                         s.expect(" ")?;
-                        let k = s.number()?;
-                        PathSelect::Shortest(u32::try_from(k).map_err(|_| s.error("out of range"))?)
+                        PathSelect::Shortest(self.expr(&mut s, 0)?)
                     }
                     _ => return s.err("expected `all`, `any` or `shortest k`"),
                 };
@@ -1498,6 +1498,58 @@ impl Reader {
     }
 
     /// `[#p = ][prefix ]term`.
+    /// A path prefix, or `None` when the next word isn't one.
+    fn path_prefix(&mut self, c: &mut Cursor<'_>) -> Result<Option<PathPrefix>, ReadError> {
+        let mut probe = *c;
+        let Ok(w) = probe.word() else {
+            return Ok(None);
+        };
+        let search = match w {
+            "all" => Some(Search::All),
+            "any" => {
+                let mut q = probe;
+                if q.eat(" ") && (q.rest().starts_with('$') || q.rest().starts_with("lit(")) {
+                    probe = q;
+                    Some(Search::Any(Some(self.expr(&mut probe, 0)?)))
+                } else {
+                    Some(Search::Any(None))
+                }
+            }
+            "all-shortest" => Some(Search::AllShortest),
+            "any-shortest" => Some(Search::AnyShortest),
+            "shortest" => {
+                probe.expect(" ")?;
+                let k = self.expr(&mut probe, 0)?;
+                if probe.eat(" groups") {
+                    Some(Search::ShortestGroups(k))
+                } else {
+                    Some(Search::Shortest(k))
+                }
+            }
+            _ => None,
+        };
+        let mode = match search {
+            None => match PathMode::from_word(w) {
+                Some(m) => Some(m),
+                None => return Ok(None),
+            },
+            Some(_) => {
+                let mut q = probe;
+                if q.eat(" ")
+                    && let Ok(m) = q.word()
+                    && let Some(m) = PathMode::from_word(m)
+                {
+                    probe = q;
+                    Some(m)
+                } else {
+                    None
+                }
+            }
+        };
+        *c = probe;
+        Ok(Some(PathPrefix { search, mode }))
+    }
+
     fn path_pattern(&mut self, c: &mut Cursor<'_>) -> Result<PathPattern, ReadError> {
         let mut var = None;
         let mut probe = *c;
@@ -1509,7 +1561,7 @@ impl Reader {
             }
         }
         let prefix = if c.peek().is_some_and(|x| x.is_ascii_lowercase()) {
-            let p = path_prefix(c)?;
+            let p = self.path_prefix(c)?;
             c.expect(" ")?;
             p
         } else {
@@ -1828,61 +1880,6 @@ impl Reader {
             }
         })
     }
-}
-
-/// A path prefix, or `None` when the next word isn't one.
-fn path_prefix(c: &mut Cursor<'_>) -> Result<Option<PathPrefix>, ReadError> {
-    let mut probe = *c;
-    let Ok(w) = probe.word() else {
-        return Ok(None);
-    };
-    let count = |p: &mut Cursor<'_>| -> Result<u64, ReadError> {
-        p.expect(" ")?;
-        p.number()
-    };
-    let search = match w {
-        "all" => Some(Search::All),
-        "any" => {
-            let mut q = probe;
-            if q.eat(" ") && q.peek().is_some_and(|x| x.is_ascii_digit()) {
-                probe.at += 1;
-                Some(Search::Any(Some(probe.number()?)))
-            } else {
-                Some(Search::Any(None))
-            }
-        }
-        "all-shortest" => Some(Search::AllShortest),
-        "any-shortest" => Some(Search::AnyShortest),
-        "shortest" => {
-            let k = count(&mut probe)?;
-            if probe.eat(" groups") {
-                Some(Search::ShortestGroups(k))
-            } else {
-                Some(Search::Shortest(k))
-            }
-        }
-        _ => None,
-    };
-    let mode = match search {
-        None => match PathMode::from_word(w) {
-            Some(m) => Some(m),
-            None => return Ok(None),
-        },
-        Some(_) => {
-            let mut q = probe;
-            if q.eat(" ")
-                && let Ok(m) = q.word()
-                && let Some(m) = PathMode::from_word(m)
-            {
-                probe = q;
-                Some(m)
-            } else {
-                None
-            }
-        }
-    };
-    *c = probe;
-    Ok(Some(PathPrefix { search, mode }))
 }
 
 /// A label expression: `|` binds loosest, then `&`, then `!`.

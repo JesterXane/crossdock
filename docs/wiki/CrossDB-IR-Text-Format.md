@@ -239,7 +239,7 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | -- | -- | -- | -- |
 | `Match` | 0 or 1 | `graph(g)`, `pattern(<path pattern>, …)`, `keep(<prefix>)?`, `match-mode(repeatable-elements|different-edges)?`, `where(e)?`, `optional` | the input's columns, then each element and path variable the pattern defines, in pattern order |
 | `Expand` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `to(#m)`, `via(#e)?` | passes; defines `to`, `via` |
-| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `hops(min..max)` (`max` a number or `inf`), `mode(walk|trail|acyclic|simple)`, `select(all|any|shortest k)`, `to(#m)`, `path(#p)` | passes; defines `to`, `path` |
+| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `hops(min..max)` (`max` a number or `inf`), `mode(walk|trail|acyclic|simple)`, `select(all|any|shortest k)` (`k` a count, as in patterns), `to(#m)`, `path(#p)` | passes; defines `to`, `path` |
 | `WcojJoin` | 2 or more | `vars(#a, …)`, `order(#a, …)` | every input's columns, each once |
 
 Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into the others.
@@ -249,7 +249,7 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 | Form | Text |
 | -- | -- |
 | Path pattern | `[#p = ][<prefix> ]<term>` |
-| Prefix | `all`, `any`, `any k`, `all-shortest`, `any-shortest`, `shortest k`, `shortest k groups`, each optionally followed by a path mode `walk`, `trail`, `simple` or `acyclic`; or a path mode alone |
+| Prefix | `all`, `any`, `any k`, `all-shortest`, `any-shortest`, `shortest k`, `shortest k groups`, each optionally followed by a path mode `walk`, `trail`, `simple` or `acyclic`; or a path mode alone. A count `k` is an `INT64` literal or a parameter (DB 37 decision 35): `any lit(INT64, 2)`, `shortest $k groups` |
 | Node | `(#v[ :<labels>][ where(e)])` |
 | Edge | `-[#v[ :<labels>][ where(e)]]->`, with GQL's seven directions: `-[ ]->`, `<-[ ]-`, `~[ ]~`, `<-[ ]->`, `<~[ ]~`, `~[ ]~>`, `-[ ]-` |
 | Concatenation | terms with nothing between them: `(#1)-[#2]->(#3)` |
@@ -257,6 +257,7 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 | Quantified | `<edge>{m,n}` or `<parenthesized>{m,n}`, with `n` a number or `inf`, as GQL allows; `*`, `+` and `?` are `{0,inf}`, `{1,inf}` and `{0,1}` |
 | Parenthesized | `[#p = ](<prefix-mode> <term>[ where(e)])` |
 
+- A count literal is at least 0. A parameter count is `INT64`, and a negative value is an error when the statement runs.
 - Every element defines a column, named or not, so `Match` outputs one per element; inside a quantifier the column is a group variable, typed `NODE ARRAY` or `EDGE ARRAY` as DB 36 types it.
 - **Labels** use GQL's label expressions: names, `%`, `!x`, `x&y`, `x|y`, and parentheses, printed with the fewest parentheses that keep the meaning (`!` binds tightest, then `&`, then `|`).
 - A property map `{p: e}` lowers to `eq(member<T>(#v, 'p'), e)` in that element's `where`. An element's own `WHERE` stays on the element, since inside a quantifier it holds per iteration; the pattern's final `WHERE` is the `Match`'s `where`.

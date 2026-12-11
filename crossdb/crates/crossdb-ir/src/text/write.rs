@@ -364,17 +364,17 @@ impl Printer<'_> {
         }
     }
 
-    fn prefix(p: &PathPrefix) -> String {
+    fn prefix(&self, p: &PathPrefix) -> String {
         let mut v = Vec::new();
         match p.search {
             None => {}
             Some(Search::All) => v.push("all".to_owned()),
             Some(Search::Any(None)) => v.push("any".to_owned()),
-            Some(Search::Any(Some(k))) => v.push(format!("any {k}")),
+            Some(Search::Any(Some(k))) => v.push(format!("any {}", self.expr(k))),
             Some(Search::AllShortest) => v.push("all-shortest".to_owned()),
             Some(Search::AnyShortest) => v.push("any-shortest".to_owned()),
-            Some(Search::Shortest(k)) => v.push(format!("shortest {k}")),
-            Some(Search::ShortestGroups(k)) => v.push(format!("shortest {k} groups")),
+            Some(Search::Shortest(k)) => v.push(format!("shortest {}", self.expr(k))),
+            Some(Search::ShortestGroups(k)) => v.push(format!("shortest {} groups", self.expr(k))),
         }
         if let Some(m) = p.mode {
             v.push(m.word().to_owned());
@@ -388,7 +388,7 @@ impl Printer<'_> {
             s.push_str(&format!("{} = ", self.col(v)));
         }
         if let Some(x) = &p.prefix {
-            s.push_str(&Self::prefix(x));
+            s.push_str(&self.prefix(x));
             s.push(' ');
         }
         self.term_into(&mut s, &p.term);
@@ -891,7 +891,7 @@ impl Printer<'_> {
                 let v: Vec<String> = pattern.iter().map(|p| self.pattern(p)).collect();
                 field(&mut parts, "pattern", v.join(", "));
                 if let Some(k) = keep {
-                    field(&mut parts, "keep", Self::prefix(k));
+                    field(&mut parts, "keep", self.prefix(k));
                 }
                 if let Some(m) = match_mode {
                     field(&mut parts, "match-mode", m.word().to_owned());
@@ -949,7 +949,7 @@ impl Printer<'_> {
                     match select {
                         PathSelect::All => "all".to_owned(),
                         PathSelect::Any => "any".to_owned(),
-                        PathSelect::Shortest(k) => format!("shortest {k}"),
+                        PathSelect::Shortest(k) => format!("shortest {}", self.expr(*k)),
                     },
                 );
                 field(&mut parts, "to", self.col(*to));

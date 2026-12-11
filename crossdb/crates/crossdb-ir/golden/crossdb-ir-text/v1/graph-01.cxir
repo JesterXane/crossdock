@@ -15,7 +15,7 @@ col #10 "x" NODE null
   {card: 0..inf; nonnull: #1, #2, #3, #4, #5; prov: #1 sales.orders, #2 sales.orders}
 %3 = Expand %2 graph(supply) from(#3) edge("SHIPS_TO", out) to(#6) via(#7)
   {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7; prov: #1 sales.orders, #2 sales.orders}
-%4 = PathSearch %3 graph(supply) from(#6) edge("ROUTE", any) hops(1..inf) mode(acyclic) select(shortest 1) to(#8) path(#9)
+%4 = PathSearch %3 graph(supply) from(#6) edge("ROUTE", any) hops(1..inf) mode(acyclic) select(shortest lit(INT64, 1)) to(#8) path(#9)
   {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7, #8, #9; prov: #1 sales.orders, #2 sales.orders}
 %5 = Match graph(supply) pattern((#10 :"Warehouse")) optional
   {card: 0..inf}

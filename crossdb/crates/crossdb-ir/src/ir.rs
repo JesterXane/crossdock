@@ -5,7 +5,7 @@
 use crate::expr::{Expr, Func, PathStep, values};
 use crate::graph::GraphAction;
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
-use crate::op::{ApplyKind, Behavior, JoinKind, JtCol, Op, QName, SetMap};
+use crate::op::{ApplyKind, Behavior, JoinKind, JtCol, Op, PathSelect, QName, SetMap};
 use crate::props::{Card, Fd, Props, closure, normalize};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
@@ -423,6 +423,18 @@ impl Ir {
         }
     }
 
+    /// A path count: an `INT64` literal at least 0, or an `INT64` parameter (DB 37 decision 35).
+    fn check_count(&self, e: ExprId) -> Result<(), IrError> {
+        match &self.exprs[e.index()] {
+            Expr::Lit {
+                ty: Type::Int64,
+                value: Some(Value::Int64(k)),
+            } if *k >= 0 => Ok(()),
+            Expr::Param(p) if self.params[p.index()].ty == Type::Int64 => Ok(()),
+            _ => invalid("a path count is an INT64 literal at least 0 or an INT64 parameter"),
+        }
+    }
+
     fn check_fields(&self, op: &Op, inputs: &[NodeId]) -> Result<(), IrError> {
         let want_bool = |e: ExprId, what: &str| -> Result<(), IrError> {
             let t = self.expr_type(e);
@@ -456,6 +468,9 @@ impl Ir {
                     {
                         return invalid("a path prefix has a search or a mode");
                     }
+                    if let Some(k) = p.prefix.and_then(|x| x.count()) {
+                        self.check_count(k)?;
+                    }
                     let mut es = Vec::new();
                     p.term.exprs(&mut es);
                     for e in es {
@@ -465,10 +480,17 @@ impl Ir {
                 if keep.is_some_and(|x| x.search.is_none() && x.mode.is_none()) {
                     return invalid("a path prefix has a search or a mode");
                 }
+                if let Some(k) = keep.and_then(|x| x.count()) {
+                    self.check_count(k)?;
+                }
                 if let Some(f) = filter {
                     want_bool(*f, "where")?;
                 }
             }
+            Op::PathSearch {
+                select: PathSelect::Shortest(k),
+                ..
+            } => self.check_count(*k)?,
             Op::DocNavigate { src, path, .. } => {
                 let t = &self.cols[src.index()].ty;
                 if !matches!(t, Type::Document | Type::Json) {

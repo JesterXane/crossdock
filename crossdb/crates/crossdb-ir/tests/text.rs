@@ -307,6 +307,15 @@ fn revised_forms_are_checked() {
             "%1 = Match graph(g) pattern((#2)) keep(fastest)\n",
             "path prefix",
         ),
+        // A path count is an INT64 literal at least 0, or an INT64 parameter (decision 35).
+        (
+            "%1 = Match graph(g) pattern(any lit(INT64, -1) (#2))\n",
+            "path count",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2)) keep(shortest lit(INT32, 2))\n",
+            "path count",
+        ),
     ];
     for (i, (line, needle)) in graph.iter().enumerate() {
         let src = format!("{head}{line}return %1\n");
