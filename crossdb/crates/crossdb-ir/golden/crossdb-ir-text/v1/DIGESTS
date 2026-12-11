@@ -15,9 +15,6 @@ dml-03.cxir len=793 xxh64=4e99bc81dc766a41
 dml-04.cxir len=984 xxh64=cae1418198648011
 dml-05.cxir len=87 xxh64=1227146ea202352f
 dml-06.cxir len=299 xxh64=0ef0ea75d0788039
-graph-01.cxir len=1319 xxh64=dcd1f3efa1a4929a
-graph-02.cxir len=695 xxh64=e5122d11fb098431
-model-01.cxir len=1033 xxh64=c1583b67ae57eba3
 model-02.cxir len=1304 xxh64=953607249f4f2911
 model-03.cxir len=744 xxh64=0d52e4483a245a23
 model-04.cxir len=878 xxh64=1e6abd268772dce7
@@ -41,3 +38,13 @@ txn-03.cxir len=81 xxh64=8c850a7e57b513b1
 txn-04.cxir len=98 xxh64=a173c47435f37cff
 txn-05.cxir len=96 xxh64=c407a388f51c0b4d
 txn-06.cxir len=90 xxh64=bb51e5ea482f7bfa
+dml-07.cxir len=1022 xxh64=c8b1bde7e75096ff
+expr-01.cxir len=1252 xxh64=e68967992ed8cfd6
+expr-02.cxir len=2677 xxh64=22363ea00b0ebf1c
+expr-03.cxir len=694 xxh64=0ef269c7f798c822
+graph-03.cxir len=1123 xxh64=ef4f148da5ed2dfa
+model-05.cxir len=691 xxh64=61874a1c0b6637c3
+model-06.cxir len=578 xxh64=141f15169bb4d2dd
+graph-01.cxir len=1346 xxh64=0a7ecfd532d2c090
+graph-02.cxir len=718 xxh64=78d908787a007bf1
+model-01.cxir len=1061 xxh64=5fbc8e35ce75adec

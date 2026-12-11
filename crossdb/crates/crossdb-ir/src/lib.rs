@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod expr;
+pub mod graph;
 pub mod id;
 pub mod ir;
 pub mod op;

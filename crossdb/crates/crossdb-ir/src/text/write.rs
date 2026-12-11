@@ -1,12 +1,15 @@
 //! The canonical writer.
 
 use super::{HEADER, WriteOptions};
-use crate::expr::Expr;
+use crate::expr::{Arg, Expr, PathStep};
+use crate::graph::{
+    GraphItem, InsertElement, LabelExpr, PathPattern, PathPrefix, PathTerm, Search,
+};
 use crate::id::{ColId, ColSet, ExprId, NodeId};
 use crate::ir::Ir;
 use crate::op::{
-    AggCall, MergeAction, Op, OutItem, PathSelect, QName, SetMap, SortKey, WinCall, write_dquoted,
-    write_ident, write_squoted,
+    AggCall, Behavior, JtCol, MergeAction, Op, OutItem, PathSelect, QName, SetMap, SortKey,
+    WinCall, write_dquoted, write_ident, write_squoted,
 };
 use crate::props::Props;
 use crossdb_types::value::element_text;
@@ -48,7 +51,7 @@ impl Numbering {
         }
         let mut next_col = 0u32;
         for id in &order {
-            for c in ir.node(*id).op.defined_cols() {
+            for c in ir.defined_cols(*id) {
                 next_col += 1;
                 n.col[c.index()] = next_col;
             }
@@ -241,39 +244,341 @@ impl Printer<'_> {
             }
             Expr::Navigate {
                 arg,
-                path,
                 strict,
+                path,
                 ty,
             } => {
-                s.push_str("navigate(");
-                self.expr_into(s, *arg);
-                s.push_str(", ");
-                write_squoted(s, path);
-                s.push_str(if *strict { ", strict" } else { ", lax" });
-                if let Some(t) = ty {
-                    s.push_str(&format!(", {t}"));
-                }
-                s.push(')');
+                s.push_str(&format!("navigate<{ty}>("));
+                self.path_call_into(s, *arg, *strict, path);
             }
-            Expr::Has { arg, path } => {
+            Expr::Has { arg, strict, path } => {
                 s.push_str("has(");
-                self.expr_into(s, *arg);
-                s.push_str(", ");
-                write_squoted(s, path);
-                s.push(')');
+                self.path_call_into(s, *arg, *strict, path);
+            }
+            Expr::Current => s.push('@'),
+        }
+    }
+
+    fn path_call_into(&self, s: &mut String, arg: ExprId, strict: bool, path: &[PathStep]) {
+        self.expr_into(s, arg);
+        s.push_str(if strict { ", strict, " } else { ", lax, " });
+        self.path_into(s, path);
+        s.push(')');
+    }
+
+    /// A document path: its steps with no spaces between them.
+    pub fn path_into(&self, s: &mut String, path: &[PathStep]) {
+        for step in path {
+            match step {
+                PathStep::Member(n) => {
+                    s.push('.');
+                    write_ident(s, n);
+                }
+                PathStep::AnyMember => s.push_str(".*"),
+                PathStep::Elements { indexes, filter } => {
+                    s.push('[');
+                    match indexes {
+                        None => s.push('*'),
+                        Some(ix) => {
+                            for (i, (a, b)) in ix.iter().enumerate() {
+                                if i > 0 {
+                                    s.push_str(", ");
+                                }
+                                self.expr_into(s, *a);
+                                if let Some(b) = b {
+                                    s.push_str(" to ");
+                                    self.expr_into(s, *b);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(f) = filter {
+                        s.push_str(" where ");
+                        self.expr_into(s, *f);
+                    }
+                    s.push(']');
+                }
             }
         }
     }
 
-    fn args_into(&self, s: &mut String, args: &[ExprId]) {
+    fn arg_into(&self, s: &mut String, a: &Arg) {
+        match a {
+            Arg::Expr(e) => self.expr_into(s, *e),
+            Arg::Word(w) => s.push_str(w),
+            Arg::Name(n) => write_squoted(s, n),
+            Arg::Type(t) => s.push_str(&t.to_string()),
+            Arg::Group(n, xs) => {
+                s.push_str(n);
+                self.args_into(s, xs);
+            }
+        }
+    }
+
+    fn args_into(&self, s: &mut String, args: &[Arg]) {
         s.push('(');
         for (i, a) in args.iter().enumerate() {
             if i > 0 {
                 s.push_str(", ");
             }
-            self.expr_into(s, *a);
+            self.arg_into(s, a);
         }
         s.push(')');
+    }
+
+    fn expr_args_into(&self, s: &mut String, args: &[ExprId]) {
+        s.push('(');
+        s.push_str(&self.exprs(args));
+        s.push(')');
+    }
+
+    fn labels_into(s: &mut String, l: &LabelExpr, ctx: u8) {
+        let prec = match l {
+            LabelExpr::Or(_) => 1,
+            LabelExpr::And(_) => 2,
+            LabelExpr::Not(_) => 3,
+            _ => 4,
+        };
+        if prec < ctx {
+            s.push('(');
+        }
+        match l {
+            LabelExpr::Name(n) => write_ident(s, n),
+            LabelExpr::Wildcard => s.push('%'),
+            LabelExpr::Not(x) => {
+                s.push('!');
+                Self::labels_into(s, x, 3);
+            }
+            LabelExpr::And(xs) | LabelExpr::Or(xs) => {
+                let sep = if prec == 1 { "|" } else { "&" };
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(sep);
+                    }
+                    Self::labels_into(s, x, prec);
+                }
+            }
+        }
+        if prec < ctx {
+            s.push(')');
+        }
+    }
+
+    fn prefix(p: &PathPrefix) -> String {
+        let mut v = Vec::new();
+        match p.search {
+            None => {}
+            Some(Search::All) => v.push("all".to_owned()),
+            Some(Search::Any(None)) => v.push("any".to_owned()),
+            Some(Search::Any(Some(k))) => v.push(format!("any {k}")),
+            Some(Search::AllShortest) => v.push("all-shortest".to_owned()),
+            Some(Search::AnyShortest) => v.push("any-shortest".to_owned()),
+            Some(Search::Shortest(k)) => v.push(format!("shortest {k}")),
+            Some(Search::ShortestGroups(k)) => v.push(format!("shortest {k} groups")),
+        }
+        if let Some(m) = p.mode {
+            v.push(m.word().to_owned());
+        }
+        v.join(" ")
+    }
+
+    fn pattern(&self, p: &PathPattern) -> String {
+        let mut s = String::new();
+        if let Some(v) = p.var {
+            s.push_str(&format!("{} = ", self.col(v)));
+        }
+        if let Some(x) = &p.prefix {
+            s.push_str(&Self::prefix(x));
+            s.push(' ');
+        }
+        self.term_into(&mut s, &p.term);
+        s
+    }
+
+    fn element_body(
+        &self,
+        s: &mut String,
+        col: crate::id::ColId,
+        labels: &Option<LabelExpr>,
+        filter: Option<ExprId>,
+    ) {
+        s.push_str(&self.col(col));
+        if let Some(l) = labels {
+            s.push_str(" :");
+            Self::labels_into(s, l, 0);
+        }
+        if let Some(f) = filter {
+            s.push_str(" where(");
+            self.expr_into(s, f);
+            s.push(')');
+        }
+    }
+
+    fn term_into(&self, s: &mut String, t: &PathTerm) {
+        match t {
+            PathTerm::Node(e) => {
+                s.push('(');
+                self.element_body(s, e.col, &e.labels, e.filter);
+                s.push(')');
+            }
+            PathTerm::Edge(e, dir) => {
+                let (a, b) = dir.delims();
+                s.push_str(a);
+                self.element_body(s, e.col, &e.labels, e.filter);
+                s.push_str(b);
+            }
+            PathTerm::Concat(ts) => ts.iter().for_each(|x| self.term_into(s, x)),
+            PathTerm::Union(ts) | PathTerm::Multiset(ts) => {
+                let sep = if matches!(t, PathTerm::Union(_)) {
+                    " | "
+                } else {
+                    " |+| "
+                };
+                for (i, x) in ts.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(sep);
+                    }
+                    self.term_into(s, x);
+                }
+            }
+            PathTerm::Quantified { term, min, max } => {
+                self.term_into(s, term);
+                let max = max.map_or("inf".to_owned(), |m| m.to_string());
+                s.push_str(&format!("{{{min},{max}}}"));
+            }
+            PathTerm::Paren {
+                var,
+                mode,
+                term,
+                filter,
+            } => {
+                if let Some(v) = var {
+                    s.push_str(&format!("{} = ", self.col(*v)));
+                }
+                s.push('(');
+                if let Some(m) = mode {
+                    s.push_str(m.word());
+                    s.push(' ');
+                }
+                self.term_into(s, term);
+                if let Some(f) = filter {
+                    s.push_str(" where(");
+                    self.expr_into(s, *f);
+                    s.push(')');
+                }
+                s.push(')');
+            }
+        }
+    }
+
+    fn prop_map(&self, props: &[(String, ExprId)]) -> String {
+        format!("{{{}}}", self.named_exprs(props))
+    }
+
+    fn insert_element(&self, e: &InsertElement) -> String {
+        let mut s = String::new();
+        let (a, b) = match e.dir {
+            None => ("(", ")"),
+            Some(d) => d.delims(),
+        };
+        s.push_str(a);
+        s.push_str(&self.col(e.col));
+        if !e.labels.is_empty() {
+            s.push_str(" :");
+            let ls: Vec<String> = e.labels.iter().map(|l| Self::ident(l)).collect();
+            s.push_str(&ls.join("&"));
+        }
+        if !e.props.is_empty() {
+            s.push(' ');
+            s.push_str(&self.prop_map(&e.props));
+        }
+        s.push_str(b);
+        s
+    }
+
+    fn graph_item(&self, i: &GraphItem) -> String {
+        match i {
+            GraphItem::InsertPath(es) => es.iter().map(|e| self.insert_element(e)).collect(),
+            GraphItem::SetProperty { var, prop, value } => {
+                format!(
+                    "{}.{} := {}",
+                    self.col(*var),
+                    Self::ident(prop),
+                    self.expr(*value)
+                )
+            }
+            GraphItem::SetAll { var, props } => {
+                format!("{} := {}", self.col(*var), self.prop_map(props))
+            }
+            GraphItem::SetLabel { var, label } | GraphItem::RemoveLabel { var, label } => {
+                format!("{} :{}", self.col(*var), Self::ident(label))
+            }
+            GraphItem::RemoveProperty { var, prop } => {
+                format!("{}.{}", self.col(*var), Self::ident(prop))
+            }
+            GraphItem::Delete(e) => self.expr(*e),
+        }
+    }
+
+    fn behavior(&self, b: &Behavior) -> String {
+        match b {
+            Behavior::Default(e) => format!("default, {}", self.expr(*e)),
+            _ => b.word().to_owned(),
+        }
+    }
+
+    fn jt_col(&self, c: &JtCol) -> String {
+        match c {
+            JtCol::Ordinality(c) => format!("{} ordinality", self.col(*c)),
+            JtCol::Regular {
+                col,
+                path,
+                exists,
+                format_json,
+                wrapper,
+                quotes,
+                on_empty,
+                on_error,
+            } => {
+                let mut v = vec![self.col(*col)];
+                if let Some(p) = path {
+                    v.push(format!("path({})", self.expr(*p)));
+                }
+                if *exists {
+                    v.push("exists".to_owned());
+                }
+                if *format_json {
+                    v.push("format-json".to_owned());
+                }
+                if let Some(w) = wrapper {
+                    v.push(format!("wrapper({})", w.word()));
+                }
+                if let Some(q) = quotes {
+                    v.push(format!("quotes({})", q.word()));
+                }
+                if let Some(b) = on_empty {
+                    v.push(format!("on-empty({})", self.behavior(b)));
+                }
+                if let Some(b) = on_error {
+                    v.push(format!("on-error({})", self.behavior(b)));
+                }
+                v.join(" ")
+            }
+            JtCol::Nested { path, cols } => {
+                format!(
+                    "nested(path({}) cols({}))",
+                    self.expr(*path),
+                    self.jt_cols(cols)
+                )
+            }
+        }
+    }
+
+    fn jt_cols(&self, cs: &[JtCol]) -> String {
+        cs.iter()
+            .map(|c| self.jt_col(c))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn exprs(&self, es: &[ExprId]) -> String {
@@ -312,7 +617,7 @@ impl Printer<'_> {
     fn win(&self, w: &WinCall) -> String {
         let mut s = format!("{} := ", self.col(w.col));
         write_ident(&mut s, &w.func);
-        self.args_into(&mut s, &w.args);
+        self.expr_args_into(&mut s, &w.args);
         s.push_str(&format!(
             " over(partition({}) order({})",
             self.cols(&w.partition),
@@ -577,19 +882,22 @@ impl Printer<'_> {
             Op::Match {
                 graph,
                 pattern,
-                vars,
-                mode,
+                keep,
+                match_mode,
+                filter,
                 optional,
             } => {
                 field(&mut parts, "graph", graph.to_string());
-                field(&mut parts, "pattern", Self::squote(pattern));
-                let v: Vec<String> = vars
-                    .iter()
-                    .map(|(c, k)| format!("{} := {}", self.col(*c), k.word()))
-                    .collect();
-                field(&mut parts, "vars", v.join(", "));
-                if let Some(m) = mode {
-                    field(&mut parts, "mode", m.word().to_owned());
+                let v: Vec<String> = pattern.iter().map(|p| self.pattern(p)).collect();
+                field(&mut parts, "pattern", v.join(", "));
+                if let Some(k) = keep {
+                    field(&mut parts, "keep", Self::prefix(k));
+                }
+                if let Some(m) = match_mode {
+                    field(&mut parts, "match-mode", m.word().to_owned());
+                }
+                if let Some(f) = filter {
+                    field(&mut parts, "where", self.expr(*f));
                 }
                 flag(&mut parts, *optional, "optional");
             }
@@ -653,18 +961,39 @@ impl Printer<'_> {
             }
             Op::DocNavigate {
                 src,
-                path,
                 strict,
-                ty,
+                path,
                 out,
             } => {
                 parts.push(format!("src({})", self.col(*src)));
-                parts.push(format!("path({})", Self::squote(path)));
                 parts.push(if *strict { "strict" } else { "lax" }.to_owned());
-                if let Some(t) = ty {
-                    parts.push(format!("as({t})"));
-                }
+                let mut p = String::new();
+                self.path_into(&mut p, path);
+                parts.push(format!("path({p})"));
                 parts.push(format!("out({})", self.col(*out)));
+            }
+            Op::JsonTable {
+                ctx,
+                format_json,
+                path,
+                passing,
+                cols,
+                on_error,
+            } => {
+                field(&mut parts, "ctx", self.expr(*ctx));
+                flag(&mut parts, *format_json, "format-json");
+                field(&mut parts, "path", self.expr(*path));
+                if !passing.is_empty() {
+                    let v: Vec<String> = passing
+                        .iter()
+                        .map(|(n, e)| format!("{} := {}", Self::squote(n), self.expr(*e)))
+                        .collect();
+                    field(&mut parts, "passing", v.join(", "));
+                }
+                field(&mut parts, "cols", self.jt_cols(cols));
+                if let Some(o) = on_error {
+                    field(&mut parts, "on-error", o.word().to_owned());
+                }
             }
             Op::Unnest {
                 src,
@@ -816,6 +1145,18 @@ impl Printer<'_> {
                 if !returning.is_empty() {
                     field(&mut parts, "returning", self.out_items(returning));
                 }
+            }
+            Op::GraphChange {
+                graph,
+                action,
+                items,
+                detach,
+            } => {
+                field(&mut parts, "graph", graph.to_string());
+                field(&mut parts, "action", action.word().to_owned());
+                let v: Vec<String> = items.iter().map(|i| self.graph_item(i)).collect();
+                field(&mut parts, "items", v.join(", "));
+                flag(&mut parts, *detach, "detach");
             }
             Op::Truncate { tables } => field(&mut parts, "tables", qnames(tables)),
             Op::Export {

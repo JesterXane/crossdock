@@ -53,7 +53,7 @@ fn expressions_deeper_than_the_limit_are_refused() {
             .add_expr(Expr::Call {
                 func: Func::Not,
                 ty: Type::Boolean,
-                args: vec![e],
+                args: vec![crossdb_ir::expr::Arg::Expr(e)],
             })
             .unwrap();
     }
@@ -61,7 +61,7 @@ fn expressions_deeper_than_the_limit_are_refused() {
         ir.add_expr(Expr::Call {
             func: Func::Not,
             ty: Type::Boolean,
-            args: vec![e]
+            args: vec![crossdb_ir::expr::Arg::Expr(e)]
         }),
         Err(IrError::TooDeep)
     );

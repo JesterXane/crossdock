@@ -1,8 +1,9 @@
 //! The operators (wiki CrossDB-IR-Text-Format, "Operator catalogue"). Each node holds one [`Op`] and its input
 //! node ids; the op's fields refer to columns and expressions by id.
 
+use crate::expr::{Arg, PathStep};
+use crate::graph::{GraphAction, GraphItem, PathMode, PathPattern, PathPrefix};
 use crate::id::{ColId, ColSet, ExprId};
-use crossdb_types::ty::Type;
 use std::fmt;
 
 /// A qualified name: a table, index, graph or schema. Printed with `.` between parts; a part that isn't a plain
@@ -90,7 +91,8 @@ pub struct OutItem {
 pub struct AggCall {
     pub col: ColId,
     pub func: String,
-    pub args: Vec<ExprId>,
+    /// Values, then modifiers such as `json_objectagg`'s `absent_on_null` and `unique`.
+    pub args: Vec<Arg>,
     pub distinct: bool,
     pub filter: Option<ExprId>,
     pub order: Vec<SortKey>,
@@ -175,12 +177,20 @@ word_enum!(
     SampleMethod { Bernoulli = "bernoulli", System = "system" }
 );
 word_enum!(
-    /// What a `Match` variable binds.
-    VarKind { Node = "node", Edge = "edge", Path = "path" }
+    /// `Match`'s `match-mode`.
+    MatchMode { RepeatableElements = "repeatable-elements", DifferentEdges = "different-edges" }
 );
 word_enum!(
-    /// A GQL path mode.
-    PathMode { Walk = "walk", Trail = "trail", Acyclic = "acyclic", Simple = "simple" }
+    /// A `JsonTable` column's `wrapper`.
+    Wrapper { Without = "without", Conditional = "conditional", Unconditional = "unconditional" }
+);
+word_enum!(
+    /// A `JsonTable` column's `quotes`.
+    Quotes { Keep = "keep", Omit = "omit" }
+);
+word_enum!(
+    /// `JsonTable`'s `on-error`.
+    TableOnError { Error = "error", Empty = "empty" }
 );
 word_enum!(
     /// An edge direction in `Expand` and `PathSearch`.
@@ -206,6 +216,103 @@ word_enum!(
     /// `Session`'s `action`.
     SessionAction { Set = "set", Reset = "reset", Close = "close" }
 );
+
+/// A `JsonTable` column's `on-empty` or `on-error`: words, and an expression after `default`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Behavior {
+    Error,
+    Null,
+    Default(ExprId),
+    EmptyArray,
+    EmptyObject,
+    True,
+    False,
+    Unknown,
+}
+
+impl Behavior {
+    /// The printed word; `default` is followed by its expression.
+    pub fn word(self) -> &'static str {
+        match self {
+            Behavior::Error => "error",
+            Behavior::Null => "null",
+            Behavior::Default(_) => "default",
+            Behavior::EmptyArray => "empty_array",
+            Behavior::EmptyObject => "empty_object",
+            Behavior::True => "true",
+            Behavior::False => "false",
+            Behavior::Unknown => "unknown",
+        }
+    }
+
+    /// The behavior a word means, other than `default`.
+    pub fn from_word(w: &str) -> Option<Behavior> {
+        Some(match w {
+            "error" => Behavior::Error,
+            "null" => Behavior::Null,
+            "empty_array" => Behavior::EmptyArray,
+            "empty_object" => Behavior::EmptyObject,
+            "true" => Behavior::True,
+            "false" => Behavior::False,
+            "unknown" => Behavior::Unknown,
+            _ => return None,
+        })
+    }
+}
+
+/// A `JsonTable` column.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JtCol {
+    /// `#a ordinality`.
+    Ordinality(ColId),
+    /// `#a path(e)? exists format-json wrapper(…)? quotes(…)? on-empty(…)? on-error(…)?`.
+    Regular {
+        col: ColId,
+        path: Option<ExprId>,
+        exists: bool,
+        format_json: bool,
+        wrapper: Option<Wrapper>,
+        quotes: Option<Quotes>,
+        on_empty: Option<Behavior>,
+        on_error: Option<Behavior>,
+    },
+    /// `nested(path(e) cols(…))`.
+    Nested { path: ExprId, cols: Vec<JtCol> },
+}
+
+impl JtCol {
+    /// The columns defined, in printed order.
+    pub fn cols(&self, out: &mut Vec<ColId>) {
+        match self {
+            JtCol::Ordinality(c) | JtCol::Regular { col: c, .. } => out.push(*c),
+            JtCol::Nested { cols, .. } => cols.iter().for_each(|c| c.cols(out)),
+        }
+    }
+
+    /// The expressions held, in printed order.
+    pub fn exprs(&self, out: &mut Vec<ExprId>) {
+        match self {
+            JtCol::Ordinality(_) => {}
+            JtCol::Regular {
+                path,
+                on_empty,
+                on_error,
+                ..
+            } => {
+                out.extend(*path);
+                for b in [on_empty, on_error].into_iter().flatten() {
+                    if let Behavior::Default(e) = b {
+                        out.push(*e);
+                    }
+                }
+            }
+            JtCol::Nested { path, cols } => {
+                out.push(*path);
+                cols.iter().for_each(|c| c.exprs(out));
+            }
+        }
+    }
+}
 
 /// `PathSearch`'s `select`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -316,9 +423,10 @@ pub enum Op {
     // Graph.
     Match {
         graph: QName,
-        pattern: String,
-        vars: Vec<(ColId, VarKind)>,
-        mode: Option<PathMode>,
+        pattern: Vec<PathPattern>,
+        keep: Option<PathPrefix>,
+        match_mode: Option<MatchMode>,
+        filter: Option<ExprId>,
         optional: bool,
     },
     Expand {
@@ -348,10 +456,17 @@ pub enum Op {
     // Documents, hierarchies, search, time series.
     DocNavigate {
         src: ColId,
-        path: String,
         strict: bool,
-        ty: Option<Type>,
+        path: Vec<PathStep>,
         out: ColId,
+    },
+    JsonTable {
+        ctx: ExprId,
+        format_json: bool,
+        path: ExprId,
+        passing: Vec<(String, ExprId)>,
+        cols: Vec<JtCol>,
+        on_error: Option<TableOnError>,
     },
     Unnest {
         src: ExprId,
@@ -418,6 +533,12 @@ pub enum Op {
         on: ExprId,
         when: Vec<MergeWhen>,
         returning: Vec<OutItem>,
+    },
+    GraphChange {
+        graph: QName,
+        action: GraphAction,
+        items: Vec<GraphItem>,
+        detach: bool,
     },
     Truncate {
         tables: Vec<QName>,
@@ -525,6 +646,7 @@ impl Op {
             Op::PathSearch { .. } => "PathSearch",
             Op::WcojJoin { .. } => "WcojJoin",
             Op::DocNavigate { .. } => "DocNavigate",
+            Op::JsonTable { .. } => "JsonTable",
             Op::Unnest { .. } => "Unnest",
             Op::TreeDescendants { .. } => "TreeDescendants",
             Op::TreeAncestors { .. } => "TreeAncestors",
@@ -536,6 +658,7 @@ impl Op {
             Op::Update { .. } => "Update",
             Op::Delete { .. } => "Delete",
             Op::Merge { .. } => "Merge",
+            Op::GraphChange { .. } => "GraphChange",
             Op::Truncate { .. } => "Truncate",
             Op::Export { .. } => "Export",
             Op::CreateTable { .. } => "CreateTable",
@@ -553,7 +676,7 @@ impl Op {
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 49] = [
+    pub const NAMES: [&'static str; 51] = [
         "Scan",
         "Values",
         "Filter",
@@ -579,6 +702,7 @@ impl Op {
         "PathSearch",
         "WcojJoin",
         "DocNavigate",
+        "JsonTable",
         "Unnest",
         "TreeDescendants",
         "TreeAncestors",
@@ -590,6 +714,7 @@ impl Op {
         "Update",
         "Delete",
         "Merge",
+        "GraphChange",
         "Truncate",
         "Export",
         "CreateTable",
@@ -610,6 +735,7 @@ impl Op {
         match self {
             Op::Scan { .. }
             | Op::Values { .. }
+            | Op::JsonTable { .. }
             | Op::WorkTable { .. }
             | Op::Truncate { .. }
             | Op::AlterTable { .. }
@@ -653,7 +779,24 @@ impl Op {
             Op::Pivot { cells, .. } => v.extend(cells.iter().map(|c| c.agg.col)),
             Op::Unpivot { value, name, .. } => v.extend([*value, *name]),
             Op::MatchRecognize { measures, .. } => v.extend(measures.iter().map(|m| m.0)),
-            Op::Match { vars, .. } => v.extend(vars.iter().map(|m| m.0)),
+            // Every column the pattern names; the arena leaves out those the input already outputs.
+            Op::Match { pattern, .. } => {
+                for p in pattern {
+                    v.extend(p.var);
+                    p.term.cols(&mut v);
+                }
+                dedup(&mut v);
+            }
+            Op::JsonTable { cols, .. } => cols.iter().for_each(|c| c.cols(&mut v)),
+            // The inserted elements; the arena leaves out those the input already outputs.
+            Op::GraphChange {
+                action: GraphAction::Insert,
+                items,
+                ..
+            } => {
+                items.iter().for_each(|i| i.cols(&mut v));
+                dedup(&mut v);
+            }
             Op::Expand { to, via, .. } => {
                 v.push(*to);
                 v.extend(via.iter().copied());
@@ -739,6 +882,8 @@ impl Op {
                 keys(&mut v, order);
             }
             Op::Expand { from, .. } | Op::PathSearch { from, .. } => v.push(*from),
+            Op::Match { .. } => v = self.defined_cols(),
+            Op::GraphChange { items, .. } => items.iter().for_each(|i| i.cols(&mut v)),
             Op::WcojJoin { vars, order } => {
                 v.extend(vars.iter().copied());
                 v.extend(order.iter().copied());
@@ -782,7 +927,7 @@ impl Op {
     pub fn exprs(&self) -> Vec<ExprId> {
         let mut v = Vec::new();
         let agg = |v: &mut Vec<ExprId>, a: &AggCall| {
-            v.extend(a.args.iter().copied());
+            a.args.iter().for_each(|x| x.exprs(v));
             v.extend(a.filter.iter().copied());
         };
         let ret = |v: &mut Vec<ExprId>, r: &[OutItem]| v.extend(r.iter().filter_map(|o| o.expr));
@@ -825,6 +970,27 @@ impl Op {
             }
             Op::Choose { when, .. } => v.extend(when.iter().copied()),
             Op::Unnest { src, .. } => v.push(*src),
+            Op::Match {
+                pattern, filter, ..
+            } => {
+                for p in pattern {
+                    p.term.exprs(&mut v);
+                }
+                v.extend(filter.iter().copied());
+            }
+            Op::DocNavigate { path, .. } => path.iter().for_each(|s| s.exprs(&mut v)),
+            Op::JsonTable {
+                ctx,
+                path,
+                passing,
+                cols,
+                ..
+            } => {
+                v.extend([*ctx, *path]);
+                v.extend(passing.iter().map(|p| p.1));
+                cols.iter().for_each(|c| c.exprs(&mut v));
+            }
+            Op::GraphChange { items, .. } => items.iter().for_each(|i| i.exprs(&mut v)),
             Op::TreeDescendants { max, .. } | Op::TreeAncestors { max, .. } => {
                 v.extend(max.iter().copied())
             }
@@ -866,4 +1032,13 @@ impl Op {
         }
         v
     }
+}
+
+fn dedup(v: &mut Vec<ColId>) {
+    let mut seen = ColSet::new();
+    v.retain(|c| {
+        let new = !seen.contains(*c);
+        seen.insert(*c);
+        new
+    });
 }

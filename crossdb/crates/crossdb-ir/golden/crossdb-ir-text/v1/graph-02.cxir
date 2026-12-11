@@ -1,15 +1,16 @@
 crossdb-ir-text 1
-col #1 "a" NODE not-null
-col #2 "e" EDGE not-null
-col #3 "p" PATH not-null
-col #4 "b" NODE not-null
-col #5 "q" PATH not-null
-col #6 "c" NODE not-null
-col #7 "r" PATH not-null
-%1 = Match graph(supply) pattern('p = (a:Warehouse)-[e:ROUTE]->(:Warehouse)') vars(#1 := node, #2 := edge, #3 := path) mode(trail)
-  {card: 0..inf; nonnull: #1, #2, #3}
-%2 = PathSearch %1 graph(supply) from(#1) edge("ROUTE", in) hops(0..4) mode(simple) select(all) to(#4) path(#5)
-  {card: 0..inf; nonnull: #1, #2, #3, #4, #5}
-%3 = PathSearch %2 graph(supply) from(#4) edge("ROUTE", out) hops(1..2) mode(walk) select(any) to(#6) path(#7)
-  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7}
+col #1 "p" PATH not-null
+col #2 "a" NODE not-null
+col #3 "e" EDGE not-null
+col #4 "" NODE not-null
+col #5 "b" NODE not-null
+col #6 "q" PATH not-null
+col #7 "c" NODE not-null
+col #8 "r" PATH not-null
+%1 = Match graph(supply) pattern(#1 = trail (#2 :"Warehouse")-[#3 :"ROUTE"]->(#4 :"Warehouse")) keep(shortest 3 walk)
+  {card: 0..inf; nonnull: #1, #2, #3, #4}
+%2 = PathSearch %1 graph(supply) from(#2) edge("ROUTE", in) hops(0..4) mode(simple) select(all) to(#5) path(#6)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6}
+%3 = PathSearch %2 graph(supply) from(#5) edge("ROUTE", out) hops(1..2) mode(walk) select(any) to(#7) path(#8)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7, #8}
 return %3

@@ -3,13 +3,18 @@
 use super::cursor::Cursor;
 use super::write::{Numbering, Printer};
 use super::{HEADER, ReadError};
-use crate::expr::{Expr, Func};
+use crate::expr::{Arg, Expr, Func, PathStep};
+use crate::graph::{
+    EdgeDir, Element, GraphAction, GraphItem, InsertElement, LabelExpr, PathMode, PathPattern,
+    PathPrefix, PathTerm, Search,
+};
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
 use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
-    Access, AggCall, ApplyKind, Direction, FillMode, JoinKind, MergeAction, MergeWhen, OnCommit,
-    Op, OutItem, PathMode, PathSelect, PivotCell, QName, SampleMethod, SessionAction, SetKind,
-    SetMap, SortKey, TxnAction, VarKind, WinCall,
+    Access, AggCall, ApplyKind, Behavior, Direction, FillMode, JoinKind, JtCol, MatchMode,
+    MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PivotCell, QName, Quotes,
+    SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction, WinCall,
+    Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::parse_element;
@@ -29,6 +34,8 @@ struct Reader {
     cols: HashMap<u64, ColId>,
     nodes: HashMap<u64, NodeId>,
     num: Numbering,
+    /// How many path filters enclose the expression being read: `@` is allowed only inside one.
+    in_filter: usize,
 }
 
 pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
@@ -66,6 +73,7 @@ pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
             node: Vec::new(),
             col: Vec::new(),
         },
+        in_filter: 0,
     };
     let mut section = Section::Params;
     let mut last_node: Option<(NodeId, usize)> = None;
@@ -426,6 +434,13 @@ impl Reader {
         let at = *c;
         let e = match c.peek() {
             Some('#') => Expr::Col(self.col(c)?),
+            Some('@') => {
+                if self.in_filter == 0 {
+                    return c.err("`@` is the current element, only inside a path filter");
+                }
+                c.at += 1;
+                Expr::Current
+            }
             Some('$') => {
                 c.at += 1;
                 let r = c.rest();
@@ -481,38 +496,23 @@ impl Reader {
                         Expr::Collate { arg, collation }
                     }
                     "navigate" => {
+                        c.expect("<")?;
+                        let t = c.raw_until(&['>'])?;
+                        c.expect(">")?;
+                        let ty = parse_type(&t)?;
                         let mut g = c.group()?;
-                        let arg = self.expr(&mut g, depth + 1)?;
-                        g.expect(", ")?;
-                        let path = g.squoted()?;
-                        g.expect(", ")?;
-                        let strict = match g.word()? {
-                            "lax" => false,
-                            "strict" => true,
-                            _ => return g.err("expected `lax` or `strict`"),
-                        };
-                        let ty = if g.eat(", ") {
-                            Some(parse_type(&g.slice(g.at, g.s.len()))?)
-                        } else {
-                            None
-                        };
-                        if ty.is_none() {
-                            g.end()?;
-                        }
+                        let (arg, strict, path) = self.path_args(&mut g, depth)?;
                         Expr::Navigate {
                             arg,
-                            path,
                             strict,
+                            path,
                             ty,
                         }
                     }
                     "has" => {
                         let mut g = c.group()?;
-                        let arg = self.expr(&mut g, depth + 1)?;
-                        g.expect(", ")?;
-                        let path = g.squoted()?;
-                        g.end()?;
-                        Expr::Has { arg, path }
+                        let (arg, strict, path) = self.path_args(&mut g, depth)?;
+                        Expr::Has { arg, strict, path }
                     }
                     _ => {
                         let func = Func::from_name(w)
@@ -526,7 +526,8 @@ impl Reader {
                             parse_type(&t)?
                         };
                         let mut g = c.group()?;
-                        let args = g.list(|x| self.expr(x, depth + 1))?;
+                        let groups = func.group_names();
+                        let args = g.list(|x| self.arg(x, &groups, depth + 1))?;
                         Expr::Call { func, ty, args }
                     }
                 }
@@ -552,7 +553,7 @@ impl Reader {
         x.expect(" := ")?;
         let func = x.ident()?;
         let mut g = x.group()?;
-        let args = g.list(|y| self.expr(y, 0))?;
+        let args = g.list(|y| self.arg(y, &[], 0))?;
         let distinct = x.eat(" distinct");
         let filter = if x.eat(" filter") {
             let g = x.group()?;
@@ -894,24 +895,28 @@ impl Reader {
             }
             "Match" => {
                 let graph = qname_whole(f.req("graph")?)?;
-                let pattern = self.string(f.req("pattern")?)?;
-                let mut vc = f.req("vars")?;
-                let vars = vc.list(|x| {
-                    let c = self.col(x)?;
-                    x.expect(" := ")?;
-                    let at = *x;
-                    let w = x.word()?;
-                    Ok((c, flag_word(&at, w, VarKind::from_word, "variable kind")?))
-                })?;
-                let mode = f
-                    .opt("mode")
-                    .map(|c| self.word_of(c, PathMode::from_word, "path mode"))
+                let mut pc = f.req("pattern")?;
+                let pattern = pc.list(|x| self.path_pattern(x))?;
+                let keep = f
+                    .opt("keep")
+                    .map(|mut c| {
+                        let p = path_prefix(&mut c)?
+                            .ok_or_else(|| c.error("expected a path prefix"))?;
+                        c.end()?;
+                        Ok(p)
+                    })
                     .transpose()?;
+                let match_mode = f
+                    .opt("match-mode")
+                    .map(|c| self.word_of(c, MatchMode::from_word, "match mode"))
+                    .transpose()?;
+                let filter = f.opt("where").map(|c| self.expr_whole(c)).transpose()?;
                 Op::Match {
                     graph,
                     pattern,
-                    vars,
-                    mode,
+                    keep,
+                    match_mode,
+                    filter,
                     optional: f.flag("optional"),
                 }
             }
@@ -983,16 +988,43 @@ impl Reader {
             }
             "DocNavigate" => {
                 let src = self.col_whole(f.req("src")?)?;
-                let path = self.string(f.req("path")?)?;
                 let strict = f.choice("strict", "lax")?;
-                let ty = f.opt("as").map(|c| parse_type(&c)).transpose()?;
+                let mut pc = f.req("path")?;
+                let path = self.path(&mut pc, 0)?;
+                pc.end()?;
                 let out = self.col_whole(f.req("out")?)?;
                 Op::DocNavigate {
                     src,
-                    path,
                     strict,
-                    ty,
+                    path,
                     out,
+                }
+            }
+            "JsonTable" => {
+                let ctx = self.expr_whole(f.req("ctx")?)?;
+                let format_json = f.flag("format-json");
+                let path = self.expr_whole(f.req("path")?)?;
+                let passing = match f.opt("passing") {
+                    Some(mut c) => c.list(|x| {
+                        let n = x.squoted()?;
+                        x.expect(" := ")?;
+                        Ok((n, self.expr(x, 0)?))
+                    })?,
+                    None => Vec::new(),
+                };
+                let mut cc = f.req("cols")?;
+                let cols = cc.list(|x| self.jt_col(x, 0))?;
+                let on_error = f
+                    .opt("on-error")
+                    .map(|c| self.word_of(c, TableOnError::from_word, "JsonTable on-error"))
+                    .transpose()?;
+                Op::JsonTable {
+                    ctx,
+                    format_json,
+                    path,
+                    passing,
+                    cols,
+                    on_error,
                 }
             }
             "Unnest" => {
@@ -1172,6 +1204,19 @@ impl Reader {
                     returning,
                 }
             }
+            "GraphChange" => {
+                let graph = qname_whole(f.req("graph")?)?;
+                let action =
+                    self.word_of(f.req("action")?, GraphAction::from_word, "graph action")?;
+                let mut ic = f.req("items")?;
+                let items = ic.list(|x| self.graph_item(x, action))?;
+                Op::GraphChange {
+                    graph,
+                    action,
+                    items,
+                    detach: f.flag("detach"),
+                }
+            }
             "Truncate" => {
                 let mut c = f.req("tables")?;
                 Op::Truncate {
@@ -1340,4 +1385,582 @@ fn edge(mut c: Cursor<'_>) -> Result<(String, Direction), ReadError> {
     let w = c.word()?;
     c.end()?;
     Ok((label, flag_word(&at, w, Direction::from_word, "direction")?))
+}
+
+/// The deepest nesting of path patterns, label expressions and `JsonTable` columns the reader accepts.
+const MAX_NEST: usize = 64;
+
+impl Reader {
+    /// One argument of a call: an expression, a word, a name, a type or an option group.
+    fn arg(&mut self, x: &mut Cursor<'_>, groups: &[&str], depth: usize) -> Result<Arg, ReadError> {
+        match x.peek() {
+            Some('\'') => return Ok(Arg::Name(x.squoted()?)),
+            Some(c) if c.is_ascii_uppercase() => {
+                let t = parse_type(x)?;
+                x.at = x.s.len();
+                return Ok(Arg::Type(t));
+            }
+            Some(c) if c.is_ascii_lowercase() || c == '_' => {
+                let mut probe = *x;
+                let w = probe.word()?;
+                match probe.peek() {
+                    Some('(') if groups.contains(&w) => {
+                        let mut g = probe.group()?;
+                        let items = g.list(|y| self.arg(y, &[], depth))?;
+                        *x = probe;
+                        return Ok(Arg::Group(w.to_owned(), items));
+                    }
+                    Some('(' | '<') => {}
+                    _ if w.contains('.') => {}
+                    _ => {
+                        *x = probe;
+                        return Ok(Arg::Word(w.to_owned()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(Arg::Expr(self.expr(x, depth)?))
+    }
+
+    /// `d, lax|strict, <path>` inside `navigate<T>(…)` and `has(…)`.
+    fn path_args(
+        &mut self,
+        g: &mut Cursor<'_>,
+        depth: usize,
+    ) -> Result<(ExprId, bool, Vec<PathStep>), ReadError> {
+        let arg = self.expr(g, depth + 1)?;
+        g.expect(", ")?;
+        let strict = match g.word()? {
+            "lax" => false,
+            "strict" => true,
+            _ => return g.err("expected `lax` or `strict`"),
+        };
+        g.expect(", ")?;
+        let path = self.path(g, depth + 1)?;
+        g.end()?;
+        Ok((arg, strict, path))
+    }
+
+    /// A document path: steps with no spaces between them, at least one.
+    fn path(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<Vec<PathStep>, ReadError> {
+        let mut steps = Vec::new();
+        while let Some(ch) = c.peek() {
+            match ch {
+                '.' => {
+                    c.at += 1;
+                    if c.eat("*") {
+                        steps.push(PathStep::AnyMember);
+                    } else {
+                        steps.push(PathStep::Member(c.ident()?));
+                    }
+                }
+                '[' => {
+                    c.at += 1;
+                    let mut b = c.raw_until(&[']'])?;
+                    c.expect("]")?;
+                    let indexes = if b.eat("*") {
+                        None
+                    } else {
+                        let mut v = Vec::new();
+                        loop {
+                            let a = self.expr(&mut b, depth + 1)?;
+                            let to = if b.eat(" to ") {
+                                Some(self.expr(&mut b, depth + 1)?)
+                            } else {
+                                None
+                            };
+                            v.push((a, to));
+                            if !b.eat(", ") {
+                                break;
+                            }
+                        }
+                        Some(v)
+                    };
+                    let filter = if b.eat(" where ") {
+                        self.in_filter += 1;
+                        let e = self.expr(&mut b, depth + 1);
+                        self.in_filter -= 1;
+                        Some(e?)
+                    } else {
+                        None
+                    };
+                    b.end()?;
+                    steps.push(PathStep::Elements { indexes, filter });
+                }
+                _ => break,
+            }
+        }
+        if steps.is_empty() {
+            return c.err("expected a path: `.name`, `.*` or `[…]`");
+        }
+        Ok(steps)
+    }
+
+    /// `[#p = ][prefix ]term`.
+    fn path_pattern(&mut self, c: &mut Cursor<'_>) -> Result<PathPattern, ReadError> {
+        let mut var = None;
+        let mut probe = *c;
+        if probe.peek() == Some('#') {
+            let v = self.col(&mut probe)?;
+            if probe.eat(" = ") {
+                var = Some(v);
+                *c = probe;
+            }
+        }
+        let prefix = if c.peek().is_some_and(|x| x.is_ascii_lowercase()) {
+            let p = path_prefix(c)?;
+            c.expect(" ")?;
+            p
+        } else {
+            None
+        };
+        let term = self.term(c, 0)?;
+        Ok(PathPattern { var, prefix, term })
+    }
+
+    /// Alternation: `a | b` or `a |+| b`.
+    fn term(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<PathTerm, ReadError> {
+        if depth >= MAX_NEST {
+            return c.err("path patterns nest too deep");
+        }
+        let first = self.concat(c, depth)?;
+        let mut items = vec![first];
+        let mut multiset = None;
+        loop {
+            let at = *c;
+            let m = if c.eat(" |+| ") {
+                true
+            } else if c.eat(" | ") {
+                false
+            } else {
+                break;
+            };
+            if multiset.is_some_and(|x| x != m) {
+                return at.err("`|` and `|+|` don't mix without parentheses");
+            }
+            multiset = Some(m);
+            items.push(self.concat(c, depth)?);
+        }
+        Ok(match multiset {
+            None => items.pop().unwrap_or(PathTerm::Concat(Vec::new())),
+            Some(false) => PathTerm::Union(items),
+            Some(true) => PathTerm::Multiset(items),
+        })
+    }
+
+    fn concat(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<PathTerm, ReadError> {
+        let mut items = vec![self.quantified(c, depth)?];
+        while matches!(c.peek(), Some('(' | '-' | '<' | '~' | '#')) {
+            items.push(self.quantified(c, depth)?);
+        }
+        Ok(if items.len() == 1 {
+            items.pop().unwrap_or(PathTerm::Concat(Vec::new()))
+        } else {
+            PathTerm::Concat(items)
+        })
+    }
+
+    fn quantified(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<PathTerm, ReadError> {
+        let t = self.primary(c, depth)?;
+        if !c.eat("{") {
+            return Ok(t);
+        }
+        let min = c.number()?;
+        c.expect(",")?;
+        let max = if c.eat("inf") {
+            None
+        } else {
+            Some(c.number()?)
+        };
+        c.expect("}")?;
+        Ok(PathTerm::Quantified {
+            term: Box::new(t),
+            min,
+            max,
+        })
+    }
+
+    fn primary(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<PathTerm, ReadError> {
+        if c.peek() == Some('#') {
+            let var = self.col(c)?;
+            c.expect(" = ")?;
+            return self.paren(c, Some(var), depth);
+        }
+        if c.rest().starts_with("(#") {
+            let mut probe = *c;
+            probe.at += 1;
+            self.col(&mut probe)?;
+            if probe.rest().starts_with(" = ") {
+                return self.paren(c, None, depth);
+            }
+            c.at += 1;
+            let mut inner = c.raw_until(&[')'])?;
+            c.expect(")")?;
+            let e = self.element(&mut inner, depth)?;
+            return Ok(PathTerm::Node(e));
+        }
+        if c.peek() == Some('(') {
+            return self.paren(c, None, depth);
+        }
+        let (mut inner, dir) = edge_parts(c)?;
+        let e = self.element(&mut inner, depth)?;
+        Ok(PathTerm::Edge(e, dir))
+    }
+
+    /// `([mode ]term[ where(e)])`, after any `#p = `.
+    fn paren(
+        &mut self,
+        c: &mut Cursor<'_>,
+        var: Option<ColId>,
+        depth: usize,
+    ) -> Result<PathTerm, ReadError> {
+        let mut g = c.group()?;
+        let mut mode = None;
+        let mut probe = g;
+        if let Ok(w) = probe.word()
+            && let Some(m) = PathMode::from_word(w)
+            && probe.eat(" ")
+        {
+            mode = Some(m);
+            g = probe;
+        }
+        let term = self.term(&mut g, depth + 1)?;
+        let filter = if g.eat(" where") {
+            let w = g.group()?;
+            Some(self.expr_whole(w)?)
+        } else {
+            None
+        };
+        g.end()?;
+        Ok(PathTerm::Paren {
+            var,
+            mode,
+            term: Box::new(term),
+            filter,
+        })
+    }
+
+    /// `#v[ :labels][ where(e)]`, the inside of a node or edge.
+    fn element(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<Element, ReadError> {
+        let col = self.col(c)?;
+        let labels = if c.eat(" :") {
+            Some(label_expr(c, depth)?)
+        } else {
+            None
+        };
+        let filter = if c.eat(" where") {
+            let w = c.group()?;
+            Some(self.expr_whole(w)?)
+        } else {
+            None
+        };
+        c.end()?;
+        Ok(Element {
+            col,
+            labels,
+            filter,
+        })
+    }
+
+    fn jt_col(&mut self, x: &mut Cursor<'_>, depth: usize) -> Result<JtCol, ReadError> {
+        if depth >= MAX_NEST {
+            return x.err("JsonTable columns nest too deep");
+        }
+        if x.eat("nested") {
+            let mut g = x.group()?;
+            g.expect("path")?;
+            let pg = g.group()?;
+            let path = self.expr_whole(pg)?;
+            g.expect(" cols")?;
+            let mut cg = g.group()?;
+            let cols = cg.list(|y| self.jt_col(y, depth + 1))?;
+            g.end()?;
+            return Ok(JtCol::Nested { path, cols });
+        }
+        let col = self.col(x)?;
+        if x.eat(" ordinality") {
+            return Ok(JtCol::Ordinality(col));
+        }
+        let path = if x.eat(" path") {
+            let g = x.group()?;
+            Some(self.expr_whole(g)?)
+        } else {
+            None
+        };
+        let exists = x.eat(" exists");
+        let format_json = x.eat(" format-json");
+        let wrapper = if x.eat(" wrapper") {
+            Some(self.word_of(x.group()?, Wrapper::from_word, "wrapper")?)
+        } else {
+            None
+        };
+        let quotes = if x.eat(" quotes") {
+            Some(self.word_of(x.group()?, Quotes::from_word, "quotes behavior")?)
+        } else {
+            None
+        };
+        let on_empty = if x.eat(" on-empty") {
+            Some(self.behavior(x.group()?)?)
+        } else {
+            None
+        };
+        let on_error = if x.eat(" on-error") {
+            Some(self.behavior(x.group()?)?)
+        } else {
+            None
+        };
+        Ok(JtCol::Regular {
+            col,
+            path,
+            exists,
+            format_json,
+            wrapper,
+            quotes,
+            on_empty,
+            on_error,
+        })
+    }
+
+    fn behavior(&mut self, mut c: Cursor<'_>) -> Result<Behavior, ReadError> {
+        let at = c;
+        let w = c.word()?;
+        if w == "default" {
+            c.expect(", ")?;
+            let e = self.expr(&mut c, 0)?;
+            c.end()?;
+            return Ok(Behavior::Default(e));
+        }
+        c.end()?;
+        flag_word(&at, w, Behavior::from_word, "behavior")
+    }
+
+    fn prop_map(&mut self, c: &mut Cursor<'_>) -> Result<Vec<(String, ExprId)>, ReadError> {
+        c.expect("{")?;
+        let inner = c.raw_until(&['}'])?;
+        c.expect("}")?;
+        self.named_exprs(inner)
+    }
+
+    fn insert_element(
+        &mut self,
+        c: &mut Cursor<'_>,
+        edge: bool,
+    ) -> Result<InsertElement, ReadError> {
+        let (mut inner, dir) = if edge {
+            let (inner, dir) = edge_parts(c)?;
+            (inner, Some(dir))
+        } else {
+            c.expect("(")?;
+            let inner = c.raw_until(&[')'])?;
+            c.expect(")")?;
+            (inner, None)
+        };
+        let col = self.col(&mut inner)?;
+        let mut labels = Vec::new();
+        if inner.eat(" :") {
+            labels.push(inner.ident()?);
+            while inner.eat("&") {
+                labels.push(inner.ident()?);
+            }
+        }
+        let props = if inner.eat(" ") {
+            self.prop_map(&mut inner)?
+        } else {
+            Vec::new()
+        };
+        inner.end()?;
+        Ok(InsertElement {
+            col,
+            dir,
+            labels,
+            props,
+        })
+    }
+
+    fn graph_item(
+        &mut self,
+        x: &mut Cursor<'_>,
+        action: GraphAction,
+    ) -> Result<GraphItem, ReadError> {
+        Ok(match action {
+            GraphAction::Insert => {
+                let mut es = vec![self.insert_element(x, false)?];
+                while !x.at_end() {
+                    es.push(self.insert_element(x, true)?);
+                    es.push(self.insert_element(x, false)?);
+                }
+                GraphItem::InsertPath(es)
+            }
+            GraphAction::Delete => GraphItem::Delete(self.expr(x, 0)?),
+            GraphAction::Set | GraphAction::Remove => {
+                let var = self.col(x)?;
+                let set = action == GraphAction::Set;
+                if x.rest().starts_with(" := ") && !set {
+                    return x.err("expected `.property` or ` :Label`");
+                } else if x.eat(" := ") {
+                    GraphItem::SetAll {
+                        var,
+                        props: self.prop_map(x)?,
+                    }
+                } else if x.eat(" :") {
+                    let label = x.ident()?;
+                    if set {
+                        GraphItem::SetLabel { var, label }
+                    } else {
+                        GraphItem::RemoveLabel { var, label }
+                    }
+                } else if x.eat(".") {
+                    let prop = x.ident()?;
+                    if set {
+                        x.expect(" := ")?;
+                        GraphItem::SetProperty {
+                            var,
+                            prop,
+                            value: self.expr(x, 0)?,
+                        }
+                    } else {
+                        GraphItem::RemoveProperty { var, prop }
+                    }
+                } else {
+                    return x.err("expected `.property`, ` :Label` or ` := {…}`");
+                }
+            }
+        })
+    }
+}
+
+/// A path prefix, or `None` when the next word isn't one.
+fn path_prefix(c: &mut Cursor<'_>) -> Result<Option<PathPrefix>, ReadError> {
+    let mut probe = *c;
+    let Ok(w) = probe.word() else {
+        return Ok(None);
+    };
+    let count = |p: &mut Cursor<'_>| -> Result<u64, ReadError> {
+        p.expect(" ")?;
+        p.number()
+    };
+    let search = match w {
+        "all" => Some(Search::All),
+        "any" => {
+            let mut q = probe;
+            if q.eat(" ") && q.peek().is_some_and(|x| x.is_ascii_digit()) {
+                probe.at += 1;
+                Some(Search::Any(Some(probe.number()?)))
+            } else {
+                Some(Search::Any(None))
+            }
+        }
+        "all-shortest" => Some(Search::AllShortest),
+        "any-shortest" => Some(Search::AnyShortest),
+        "shortest" => {
+            let k = count(&mut probe)?;
+            if probe.eat(" groups") {
+                Some(Search::ShortestGroups(k))
+            } else {
+                Some(Search::Shortest(k))
+            }
+        }
+        _ => None,
+    };
+    let mode = match search {
+        None => match PathMode::from_word(w) {
+            Some(m) => Some(m),
+            None => return Ok(None),
+        },
+        Some(_) => {
+            let mut q = probe;
+            if q.eat(" ")
+                && let Ok(m) = q.word()
+                && let Some(m) = PathMode::from_word(m)
+            {
+                probe = q;
+                Some(m)
+            } else {
+                None
+            }
+        }
+    };
+    *c = probe;
+    Ok(Some(PathPrefix { search, mode }))
+}
+
+/// A label expression: `|` binds loosest, then `&`, then `!`.
+fn label_expr(c: &mut Cursor<'_>, depth: usize) -> Result<LabelExpr, ReadError> {
+    if depth >= MAX_NEST {
+        return c.err("label expressions nest too deep");
+    }
+    let mut items = Vec::new();
+    loop {
+        match label_and(c, depth)? {
+            LabelExpr::Or(xs) => items.extend(xs),
+            x => items.push(x),
+        }
+        if !c.eat("|") {
+            break;
+        }
+    }
+    Ok(if items.len() == 1 {
+        items.pop().unwrap_or(LabelExpr::Wildcard)
+    } else {
+        LabelExpr::Or(items)
+    })
+}
+
+fn label_and(c: &mut Cursor<'_>, depth: usize) -> Result<LabelExpr, ReadError> {
+    let mut items = Vec::new();
+    loop {
+        match label_not(c, depth)? {
+            LabelExpr::And(xs) => items.extend(xs),
+            x => items.push(x),
+        }
+        if !c.eat("&") {
+            break;
+        }
+    }
+    Ok(if items.len() == 1 {
+        items.pop().unwrap_or(LabelExpr::Wildcard)
+    } else {
+        LabelExpr::And(items)
+    })
+}
+
+fn label_not(c: &mut Cursor<'_>, depth: usize) -> Result<LabelExpr, ReadError> {
+    if depth >= MAX_NEST {
+        return c.err("label expressions nest too deep");
+    }
+    if c.eat("!") {
+        return Ok(LabelExpr::Not(Box::new(label_not(c, depth + 1)?)));
+    }
+    if c.eat("%") {
+        return Ok(LabelExpr::Wildcard);
+    }
+    if c.eat("(") {
+        let mut inner = c.raw_until(&[')'])?;
+        c.expect(")")?;
+        let e = label_expr(&mut inner, depth + 1)?;
+        inner.end()?;
+        return Ok(e);
+    }
+    Ok(LabelExpr::Name(c.ident()?))
+}
+
+/// An edge's delimiters, longest closing first: the cursor over its filler, and its direction.
+fn edge_parts<'a>(c: &mut Cursor<'a>) -> Result<(Cursor<'a>, EdgeDir), ReadError> {
+    let at = *c;
+    let opening = ["<-[", "<~[", "-[", "~["];
+    let Some(open) = opening.into_iter().find(|o| c.rest().starts_with(o)) else {
+        return at.err("expected a node `(…)`, an edge or a parenthesized pattern");
+    };
+    c.at += open.len();
+    let inner = c.raw_until(&[']'])?;
+    let close_at = *c;
+    let dir = EdgeDir::ALL
+        .into_iter()
+        .filter(|d| d.delims().0 == open)
+        .filter(|d| c.rest().starts_with(d.delims().1))
+        .max_by_key(|d| d.delims().1.len())
+        .ok_or_else(|| close_at.error("expected the end of the edge, such as `]->`"))?;
+    c.at += dir.delims().1.len();
+    Ok((inner, dir))
 }

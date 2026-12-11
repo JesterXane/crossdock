@@ -239,3 +239,107 @@ fn renumbered_input_is_not_canonical() {
     let e = text::read_canonical(&swapped).unwrap_err();
     assert!(e.message.contains("not in canonical form"), "{e}");
 }
+
+/// The revised forms (DB 37 decisions 26 to 30) are checked when read: each case is one line 3 that fails.
+#[test]
+fn revised_forms_are_checked() {
+    let head = "crossdb-ir-text 1\ncol #1 \"d\" DOCUMENT not-null\ncol #2 \"n\" NODE not-null\ncol #3 \"m\" NODE not-null\n\
+                col #4 \"e\" EDGE not-null\ncol #5 \"x\" TEXT null\n";
+    let doc = "%1 = Values cols(#1) rows((cast(lit(TEXT, '{}'), DOCUMENT)))\n";
+    let cases: &[(&str, &str)] = &[
+        // `@` only inside a path filter.
+        (
+            "%2 = Filter %1 pred(is_json(@, object))\n",
+            "only inside a path filter",
+        ),
+        // A function's signature: a word where a value belongs, and an unknown word.
+        (
+            "%2 = Filter %1 pred(is_json(#1, objects))\n",
+            "one of the words",
+        ),
+        (
+            "%2 = Project %1 out(#5 := extract<TEXT>(#1, year))\n",
+            "one of the words",
+        ),
+        (
+            "%2 = Project %1 out(#5 := trim<TEXT>(both, #1, lit(TEXT, ' '), lit(TEXT, 'x')))\n",
+            "unexpected argument",
+        ),
+        // A path has a step, and its filter is BOOLEAN.
+        ("%2 = Filter %1 pred(has(#1, lax, ))\n", "expected a path"),
+        (
+            "%2 = Filter %1 pred(has(#1, lax, .a[* where @]))\n",
+            "BOOLEAN",
+        ),
+        (
+            "%2 = Filter %1 pred(has(#1, lax, .a[lit(INT32, 1)]))\n",
+            "INT64",
+        ),
+    ];
+    for (i, (line, needle)) in cases.iter().enumerate() {
+        let src = format!("{head}{doc}{line}return %2\n");
+        let (l, _, msg) = read_err(&src);
+        assert_eq!(l, 8, "case {i}: {msg}");
+        assert!(msg.contains(needle), "case {i}: {msg}");
+    }
+    let graph: &[(&str, &str)] = &[
+        (
+            "%1 = Match graph(g) pattern((#2) | (#3) |+| (#2))\n",
+            "don't mix",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2){1,2})\n",
+            "quantifier goes on an edge",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2)-[#4]->{3,1}(#3))\n",
+            "max below min",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2)-[#4]=>(#3))\n",
+            "end of the edge",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2 where(lit(INT64, 1))))\n",
+            "not BOOLEAN",
+        ),
+        (
+            "%1 = Match graph(g) pattern((#2)) keep(fastest)\n",
+            "path prefix",
+        ),
+    ];
+    for (i, (line, needle)) in graph.iter().enumerate() {
+        let src = format!("{head}{line}return %1\n");
+        let (l, _, msg) = read_err(&src);
+        assert_eq!(l, 7, "graph case {i}: {msg}");
+        assert!(msg.contains(needle), "graph case {i}: {msg}");
+    }
+    let changes: &[(&str, &str)] = &[
+        (
+            "%2 = GraphChange %1 graph(g) action(set) items(#2.p := lit(INT64, 1)) detach\n",
+            "detach goes only with delete",
+        ),
+        (
+            "%2 = GraphChange %1 graph(g) action(insert) items((#3)<-[#4]->(#2))\n",
+            "an inserted edge",
+        ),
+        (
+            "%2 = GraphChange %1 graph(g) action(remove) items(#2 := {})\n",
+            "expected `.property`",
+        ),
+    ];
+    for (i, (line, needle)) in changes.iter().enumerate() {
+        let src = format!("{head}%1 = Match graph(g) pattern((#2))\n{line}return %2\n");
+        let (l, _, msg) = read_err(&src);
+        assert_eq!(l, 8, "change case {i}: {msg}");
+        assert!(msg.contains(needle), "change case {i}: {msg}");
+    }
+    let table =
+        "%1 = JsonTable ctx(lit(JSON, '{}')) path(lit(TEXT, '$')) cols(#5 exists on-empty(null))\n";
+    let (l, _, msg) = read_err(&format!("{head}{table}return %1\n"));
+    assert_eq!(
+        (l, msg.contains("exists column takes only on-error")),
+        (7, true),
+        "{msg}"
+    );
+}

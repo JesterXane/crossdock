@@ -2,9 +2,10 @@
 //! and refer to each other by 32-bit ids. Nodes are immutable once added; their properties are derived when they
 //! are added (decision 7).
 
-use crate::expr::{Expr, Func};
+use crate::expr::{Expr, Func, PathStep, values};
+use crate::graph::GraphAction;
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
-use crate::op::{ApplyKind, JoinKind, Op, QName, SetMap};
+use crate::op::{ApplyKind, Behavior, JoinKind, JtCol, Op, QName, SetMap};
 use crate::props::{Card, Fd, Props, closure, normalize};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
@@ -152,31 +153,32 @@ impl Ir {
     }
 
     fn check_types(&self, e: &Expr) -> Result<(), IrError> {
-        let Expr::Call { func, ty, args } = e else {
-            if let Expr::Navigate { arg, .. } | Expr::Has { arg, .. } = e {
+        let (func, ty, args) = match e {
+            Expr::Call { func, ty, args } => (func, ty, args),
+            Expr::Navigate { arg, path, .. } | Expr::Has { arg, path, .. } => {
                 let t = self.expr_type(*arg);
                 if !matches!(t, Type::Document | Type::Json) {
                     return invalid(format!("a path needs a DOCUMENT or JSON value, not {t}"));
                 }
+                return self.check_path(path);
             }
-            return Ok(());
+            _ => return Ok(()),
         };
-        let (min, max) = func.arity();
-        if args.len() < min || max.is_some_and(|m| args.len() > m) {
-            return invalid(format!(
-                "{} takes {min}{} arguments, not {}",
-                func.name(),
-                arity_tail(max),
-                args.len()
-            ));
-        }
+        func.check_args(args).map_err(IrError::Invalid)?;
         if func.is_predicate() && *ty != Type::Boolean {
             return invalid(format!("{} returns BOOLEAN", func.name()));
         }
-        let types: Vec<Type> = args.iter().map(|a| self.expr_type(*a)).collect();
+        let vals = values(args);
+        let types: Vec<Type> = vals.iter().map(|a| self.expr_type(*a)).collect();
         let all_same = |ts: &[Type]| ts.windows(2).all(|w| w[0] == w[1]);
         match func {
-            Func::And | Func::Or | Func::Not => {
+            Func::And
+            | Func::Or
+            | Func::Xor
+            | Func::Not
+            | Func::IsTrue
+            | Func::IsFalse
+            | Func::IsUnknown => {
                 if let Some(t) = types.iter().find(|t| **t != Type::Boolean) {
                     return invalid(format!("{} needs BOOLEAN arguments, not {t}", func.name()));
                 }
@@ -190,7 +192,8 @@ impl Ir {
             | Func::IsDistinct
             | Func::IsNotDistinct
             | Func::InList
-            | Func::Between => {
+            | Func::Between
+            | Func::BetweenSymmetric => {
                 if !all_same(&types) {
                     return invalid(format!(
                         "{} compares values of one type: {}",
@@ -209,7 +212,7 @@ impl Ir {
                 }
             }
             Func::Case => {
-                let n = args.len();
+                let n = vals.len();
                 for (i, t) in types.iter().enumerate() {
                     let is_cond = i % 2 == 0 && i + 1 < n;
                     let want = if is_cond { &Type::Boolean } else { ty };
@@ -221,6 +224,51 @@ impl Ir {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A document path's indexes are `INT64` and its filters `BOOLEAN`.
+    fn check_path(&self, path: &[PathStep]) -> Result<(), IrError> {
+        if path.is_empty() {
+            return invalid("a path has at least one step");
+        }
+        for step in path {
+            if let PathStep::Elements { indexes, filter } = step {
+                for (a, b) in indexes.iter().flatten() {
+                    for e in std::iter::once(a).chain(b) {
+                        let t = self.expr_type(*e);
+                        if t != Type::Int64 {
+                            return invalid(format!("a path index is INT64, not {t}"));
+                        }
+                    }
+                }
+                if let Some(f) = filter {
+                    let t = self.expr_type(*f);
+                    if t != Type::Boolean {
+                        return invalid(format!("a path filter is BOOLEAN, not {t}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The columns a node defines: its operator's, less those a `Match` pattern or a graph insert takes from
+    /// the input.
+    fn defined_for(&self, op: &Op, inputs: &[NodeId]) -> Vec<ColId> {
+        let mut v = op.defined_cols();
+        if matches!(op, Op::Match { .. } | Op::GraphChange { .. })
+            && let Some(i) = inputs.first()
+        {
+            let visible = self.nodes[i.index()].props.output_set();
+            v.retain(|c| !visible.contains(*c));
+        }
+        v
+    }
+
+    /// The columns a node defines, in printed order.
+    pub fn defined_cols(&self, n: NodeId) -> Vec<ColId> {
+        let node = &self.nodes[n.index()];
+        self.defined_for(&node.op, &node.inputs)
     }
 
     /// Adds a node: checks its inputs, fields and column scopes, then derives its properties.
@@ -240,7 +288,7 @@ impl Ir {
                 return invalid(format!("unknown input {i}"));
             }
         }
-        let defined = op.defined_cols();
+        let defined = self.defined_for(&op, &inputs);
         let mut seen = ColSet::new();
         for c in &defined {
             self.col(*c)?;
@@ -250,7 +298,7 @@ impl Ir {
             seen.insert(*c);
         }
         self.check_fields(&op, &inputs)?;
-        let props = self.derive(&op, &inputs)?;
+        let props = self.derive(&op, &inputs, &defined)?;
         for c in &defined {
             self.defined_by[c.index()] = Some(NodeId(id));
         }
@@ -337,8 +385,9 @@ impl Ir {
             Expr::Param(p) => self.params[p.index()].ty.clone(),
             Expr::Lit { ty, .. } | Expr::Call { ty, .. } | Expr::Cast { ty, .. } => ty.clone(),
             Expr::Collate { arg, .. } => self.expr_type(*arg),
-            Expr::Navigate { ty, .. } => ty.clone().unwrap_or(Type::Document),
+            Expr::Navigate { ty, .. } => ty.clone(),
             Expr::Has { .. } => Type::Boolean,
+            Expr::Current => Type::Document,
         }
     }
 
@@ -391,6 +440,63 @@ impl Ir {
                 (_, Some(e)) => want_bool(*e, "on")?,
             },
             Op::Assert { cond, .. } => want_bool(*cond, "cond")?,
+            Op::Match {
+                pattern,
+                keep,
+                filter,
+                ..
+            } => {
+                if pattern.is_empty() {
+                    return invalid("Match needs a pattern");
+                }
+                for p in pattern {
+                    p.term.check().map_err(IrError::Invalid)?;
+                    if p.prefix
+                        .is_some_and(|x| x.search.is_none() && x.mode.is_none())
+                    {
+                        return invalid("a path prefix has a search or a mode");
+                    }
+                    let mut es = Vec::new();
+                    p.term.exprs(&mut es);
+                    for e in es {
+                        want_bool(e, "where")?;
+                    }
+                }
+                if keep.is_some_and(|x| x.search.is_none() && x.mode.is_none()) {
+                    return invalid("a path prefix has a search or a mode");
+                }
+                if let Some(f) = filter {
+                    want_bool(*f, "where")?;
+                }
+            }
+            Op::DocNavigate { src, path, .. } => {
+                let t = &self.cols[src.index()].ty;
+                if !matches!(t, Type::Document | Type::Json) {
+                    return invalid(format!("a path needs a DOCUMENT or JSON value, not {t}"));
+                }
+                self.check_path(path)?;
+            }
+            Op::JsonTable { cols, .. } => self.check_jt_cols(cols)?,
+            Op::GraphChange {
+                action,
+                items,
+                detach,
+                ..
+            } => {
+                if *detach && *action != GraphAction::Delete {
+                    return invalid("detach goes only with delete");
+                }
+                for i in items {
+                    if i.action() != *action {
+                        return invalid(format!(
+                            "a {} GraphChange holds only {} items",
+                            action.word(),
+                            action.word()
+                        ));
+                    }
+                    i.check().map_err(IrError::Invalid)?;
+                }
+            }
             Op::Merge { on, returning, .. } => {
                 want_bool(*on, "on")?;
                 for o in returning {
@@ -451,6 +557,49 @@ impl Ir {
         Ok(())
     }
 
+    fn check_jt_cols(&self, cols: &[JtCol]) -> Result<(), IrError> {
+        for c in cols {
+            match c {
+                JtCol::Ordinality(_) => {}
+                JtCol::Nested { cols, .. } => self.check_jt_cols(cols)?,
+                JtCol::Regular {
+                    col,
+                    exists,
+                    on_empty,
+                    on_error,
+                    wrapper,
+                    quotes,
+                    format_json,
+                    ..
+                } => {
+                    if *exists
+                        && (on_empty.is_some()
+                            || wrapper.is_some()
+                            || quotes.is_some()
+                            || *format_json)
+                    {
+                        return invalid("an exists column takes only on-error");
+                    }
+                    for b in [on_empty, on_error].into_iter().flatten() {
+                        let ok = match b {
+                            Behavior::True | Behavior::False | Behavior::Unknown => *exists,
+                            Behavior::Error => true,
+                            Behavior::Null | Behavior::Default(_) => !*exists,
+                            Behavior::EmptyArray | Behavior::EmptyObject => *format_json,
+                        };
+                        if !ok {
+                            return invalid(format!("a JsonTable column can't take {}", b.word()));
+                        }
+                        if let Behavior::Default(e) = b {
+                            self.want_col_type(*col, *e)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_map(&self, map: &[SetMap], n: usize) -> Result<(), IrError> {
         for m in map {
             if m.sources.len() != n {
@@ -469,7 +618,7 @@ impl Ir {
     }
 
     /// Derives a new node's properties, and checks that every column it uses is in scope.
-    fn derive(&self, op: &Op, inputs: &[NodeId]) -> Result<Props, IrError> {
+    fn derive(&self, op: &Op, inputs: &[NodeId], defined_list: &[ColId]) -> Result<Props, IrError> {
         let ins: Vec<&Props> = inputs
             .iter()
             .map(|i| &self.nodes[i.index()].props)
@@ -480,7 +629,7 @@ impl Ir {
 
         // Columns the node uses: from its fields and its expressions. Those its inputs don't output are outer
         // references, unless the node defines them.
-        let defined = ColSet::from_cols(op.defined_cols());
+        let defined = ColSet::from_cols(defined_list.iter().copied());
         let mut used = ColSet::from_cols(op.used_cols());
         for e in op.exprs() {
             used = used.union(&self.expr_cols(e));
@@ -517,7 +666,7 @@ impl Ir {
             outer = outer.minus(&ColSet::from_cols(work.iter().copied()));
         }
 
-        let outputs = self.outputs(op, &ins);
+        let outputs = self.outputs(op, &ins, defined_list);
         let pass = |i: usize| ins[i].clone();
         let mut p = match op {
             Op::Scan {
@@ -839,6 +988,8 @@ impl Ir {
                 };
                 p
             }
+            Op::JsonTable { .. } => blank(&outputs, Card::ANY),
+            Op::GraphChange { .. } => pass(0),
             Op::Expand { .. } | Op::PathSearch { .. } => {
                 let mut p = pass(0);
                 p.keys = Vec::new();
@@ -1090,6 +1241,7 @@ impl Ir {
             let Expr::Call { func, args, .. } = &self.exprs[e.index()] else {
                 continue;
             };
+            let args = values(args);
             let strict: &[ExprId] = match func {
                 Func::And => {
                     stack.extend(args.iter().copied());
@@ -1106,7 +1258,7 @@ impl Ir {
                 | Func::Between
                 | Func::IsDescendant
                 | Func::IsAncestor
-                | Func::IsNotNull => args,
+                | Func::IsNotNull => &args,
                 // `x IN (1, NULL)` is true for x = 1: only the tested value must be non-null.
                 Func::InList => &args[..1],
                 _ => &[],
@@ -1234,6 +1386,7 @@ impl Ir {
         let mut stack = vec![pred];
         while let Some(e) = stack.pop() {
             if let Expr::Call { func, args, .. } = &self.exprs[e.index()] {
+                let args = values(args);
                 match func {
                     Func::And => stack.extend(args.iter().copied()),
                     Func::Eq | Func::IsNotDistinct => {
@@ -1268,7 +1421,7 @@ impl Ir {
     }
 
     /// The columns a node outputs, in order.
-    fn outputs(&self, op: &Op, ins: &[&Props]) -> Vec<ColId> {
+    fn outputs(&self, op: &Op, ins: &[&Props], defined: &[ColId]) -> Vec<ColId> {
         let input = |i: usize| ins[i].outputs.clone();
         let with = |mut v: Vec<ColId>, extra: Vec<ColId>| {
             v.extend(extra);
@@ -1330,8 +1483,10 @@ impl Ir {
             }
             Op::Match { .. } => {
                 let base = if ins.is_empty() { Vec::new() } else { input(0) };
-                with(base, op.defined_cols())
+                with(base, defined.to_vec())
             }
+            Op::JsonTable { .. } => defined.to_vec(),
+            Op::GraphChange { .. } => with(input(0), defined.to_vec()),
             Op::WcojJoin { .. } => {
                 let mut v = Vec::new();
                 for x in ins {
@@ -1351,7 +1506,7 @@ impl Ir {
             | Op::TreeDescendants { .. }
             | Op::TreeAncestors { .. }
             | Op::TopKByScore { .. }
-            | Op::TimeBucket { .. } => with(input(0), op.defined_cols()),
+            | Op::TimeBucket { .. } => with(input(0), defined.to_vec()),
             Op::Filter { .. }
             | Op::Sort { .. }
             | Op::Limit { .. }
@@ -1457,12 +1612,16 @@ fn cols_text(s: &ColSet) -> String {
 /// The child expressions of an expression.
 pub fn expr_children(e: &Expr) -> Vec<ExprId> {
     match e {
-        Expr::Call { args, .. } => args.clone(),
-        Expr::Cast { arg, .. }
-        | Expr::Collate { arg, .. }
-        | Expr::Navigate { arg, .. }
-        | Expr::Has { arg, .. } => {
-            vec![*arg]
+        Expr::Call { args, .. } => {
+            let mut v = Vec::new();
+            args.iter().for_each(|a| a.exprs(&mut v));
+            v
+        }
+        Expr::Cast { arg, .. } | Expr::Collate { arg, .. } => vec![*arg],
+        Expr::Navigate { arg, path, .. } | Expr::Has { arg, path, .. } => {
+            let mut v = vec![*arg];
+            path.iter().for_each(|s| s.exprs(&mut v));
+            v
         }
         _ => Vec::new(),
     }

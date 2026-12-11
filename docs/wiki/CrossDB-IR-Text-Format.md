@@ -257,7 +257,7 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 | Quantified | `<edge>{m,n}` or `<parenthesized>{m,n}`, with `n` a number or `inf`, as GQL allows; `*`, `+` and `?` are `{0,inf}`, `{1,inf}` and `{0,1}` |
 | Parenthesized | `[#p = ](<prefix-mode> <term>[ where(e)])` |
 
-- Every element defines a column, named or not, so `Match` outputs one per element; inside a quantifier the column is a group variable (a `LIST` of nodes or edges).
+- Every element defines a column, named or not, so `Match` outputs one per element; inside a quantifier the column is a group variable, typed `NODE ARRAY` or `EDGE ARRAY` as DB 36 types it.
 - **Labels** use GQL's label expressions: names, `%`, `!x`, `x&y`, `x|y`, and parentheses, printed with the fewest parentheses that keep the meaning (`!` binds tightest, then `&`, then `|`).
 - A property map `{p: e}` lowers to `eq(member<T>(#v, 'p'), e)` in that element's `where`. An element's own `WHERE` stays on the element, since inside a quantifier it holds per iteration; the pattern's final `WHERE` is the `Match`'s `where`.
 - An element with no variable in CrossQL still gets a column; one that repeats a variable of the same pattern or of the input refers to that column instead of defining one.
@@ -275,7 +275,7 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 | `TimeBucket` | 1 | `src(#t)`, `width(e)`, `origin(e)?`, `out(#b)` | passes; defines `out` |
 | `GapFill` | 1 | `bucket(#b)`, `from(e)`, `to(e)`, `width(e)`, `partition(…)?`, `fill(#a locf|null, …)` | passes |
 
-A `JsonTable` column is `#a ordinality`; or `#a path(e)?` followed by the flags and groups `exists`, `format-json`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on-empty(…)`, `on-error(…)`; or `nested(path(e) cols(…))`. A regular column's type is its `col` line's.
+A `JsonTable` column is `#a ordinality`; or `#a path(e)?` followed by the flags and groups `exists`, `format-json`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on-empty(…)`, `on-error(…)`; or `nested(path(e) cols(…))`. A regular column's type is its `col` line's. `on-empty(…)` and `on-error(…)` hold `error`, `null`, or `default, e` (an expression of the column's type); with `format-json` also `empty_array` or `empty_object`; and for an `exists` column, which takes only `on-error`, `error`, `true`, `false` or `unknown`. For example `#2 path(lit(TEXT, '$.sku')) on-empty(default, lit(TEXT, 'none')) on-error(error)`.
 
 `navigate` and `has` stay expressions wherever CrossQL writes them; `DocNavigate` is the operator the optimizer extracts when one path is computed once and reused (DB 37 decision 23).
 
