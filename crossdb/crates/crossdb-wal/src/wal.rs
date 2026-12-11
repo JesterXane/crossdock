@@ -550,6 +550,11 @@ impl Wal {
         })
     }
 
+    /// The data directory the log is in; its event sink receives the log's events.
+    pub fn storage(&self) -> &Storage {
+        &self.inner.storage
+    }
+
     /// What opening found.
     pub fn opened(&self) -> &Opened {
         &self.inner.opened
@@ -704,6 +709,7 @@ impl Wal {
             next: from,
             prev: None,
             pending: VecDeque::new(),
+            batch: from,
             done: false,
         })
     }
@@ -1550,7 +1556,10 @@ pub struct LogReader<'a> {
     inner: &'a Inner,
     next: u64,
     prev: Option<u64>,
-    pending: VecDeque<Record>,
+    /// Records read but not yet returned, each with its batch's LSN.
+    pending: VecDeque<(u64, Record)>,
+    /// The batch LSN of the record returned last.
+    batch: u64,
     done: bool,
 }
 
@@ -1559,6 +1568,12 @@ impl LogReader<'_> {
     pub fn position(&self) -> u64 {
         self.next
     }
+
+    /// The LSN of the batch that holds the record returned last (DB 17 decision 18): a page changed by it is dirty
+    /// from this batch on.
+    pub fn batch(&self) -> u64 {
+        self.batch
+    }
 }
 
 impl Iterator for LogReader<'_> {
@@ -1566,7 +1581,8 @@ impl Iterator for LogReader<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(r) = self.pending.pop_front() {
+            if let Some((batch, r)) = self.pending.pop_front() {
+                self.batch = batch;
                 return Some(Ok(r));
             }
             if self.done || self.next >= lock(&self.inner.state).flushed {
@@ -1578,8 +1594,9 @@ impl Iterator for LogReader<'_> {
             {
                 Ok(Some((h, records))) => {
                     self.prev = Some(h.checksum);
+                    let batch = self.next;
                     self.next += padded(h.len);
-                    self.pending.extend(records);
+                    self.pending.extend(records.into_iter().map(|r| (batch, r)));
                 }
                 Ok(None) => {
                     self.done = true;
