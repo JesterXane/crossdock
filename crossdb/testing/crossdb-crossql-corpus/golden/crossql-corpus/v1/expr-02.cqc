@@ -1,0 +1,24 @@
+crossql-corpus 1
+# Aggregates with a window function, corrected (DB 36, JAM-763): expr-01's expr-aggregates-with-modifiers reads
+# ungrouped columns in its window, which ISO SQL rejects.
+
+case expr-aggregates-with-window
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given customer-orders
+expect valid
+SELECT COUNT(DISTINCT customer_id) AS customers,
+       SUM(total) FILTER (WHERE status = 'late') AS late_total,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY total) AS median,
+       STRING_AGG(status, ',' ORDER BY id) AS statuses,
+       FIRST_VALUE(MAX(total)) IGNORE NULLS OVER (ORDER BY MIN(id)) AS first_total
+FROM customer_orders
+====
+
+case expr-window-reads-ungrouped-column
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given customer-orders
+expect error 42803 CQ-QRY-0001 2:20-2:25
+SELECT COUNT(*) AS n,
+       FIRST_VALUE(total) OVER (ORDER BY id) AS first_total
+FROM customer_orders
+====

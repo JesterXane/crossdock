@@ -1,0 +1,23 @@
+[package]
+name = "crossdb-bind"
+description = "CrossDB query: the CrossQL 1 binder and semantic analysis: name resolution, types, collations, functions and privileges, into a bound tree (DB 36)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "query"
+
+[dependencies]
+# The parsed statements the binder reads (DB 35). Query layer.
+crossdb-crossql = { path = "../crossdb-crossql" }
+# Types (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+# Collation names (DB 24). Platform layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
+# The catalog interface (DB 36, user decision 6). Catalog layer.
+crossdb-catalog = { path = "../crossdb-catalog" }
+# DB 11's metrics registry, for the bind metrics (user decision 16). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }

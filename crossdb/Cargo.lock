@@ -36,6 +36,17 @@ name = "crossdb-bench-format"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-bind"
+version = "0.1.0"
+dependencies = [
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
 name = "crossdb-buffer"
 version = "0.1.0"
 
@@ -76,7 +87,10 @@ dependencies = [
 name = "crossdb-crossql-corpus"
 version = "0.1.0"
 dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
  "crossdb-crossql",
+ "crossdb-types",
 ]
 
 [[package]]

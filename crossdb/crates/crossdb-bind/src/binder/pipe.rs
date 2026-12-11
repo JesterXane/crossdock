@@ -1,0 +1,1006 @@
+//! Pipe steps: each step reads only its input's columns (`CQ-PIPE-0002`), and terminal steps come last.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crossdb_catalog::{Ident, PropertyGraph};
+use crossdb_crossql::ast::{self, PipeStep};
+use crossdb_crossql::span::Span;
+use crossdb_types::ty::Type;
+
+use super::{Binder, Cte, Cx, Result, Scope, ident, name};
+use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::error::Code;
+use crate::types::{self, Ty};
+
+impl Binder<'_> {
+    /// Applies `steps` to `input`. `top`: the statement's own pipeline, where terminal steps are allowed last.
+    pub fn pipes(
+        &mut self,
+        input: RelId,
+        steps: &[ast::Id<PipeStep>],
+        top: bool,
+        graph: Option<Arc<PropertyGraph>>,
+    ) -> Result<RelId> {
+        let mut graph = graph;
+        let mut rel = input;
+        let mut pushed = 0;
+        let mut out = Ok(());
+        for (i, s) in steps.iter().enumerate() {
+            let last = i + 1 == steps.len();
+            let terminal = matches!(
+                self.ast[*s],
+                PipeStep::Fork(_)
+                    | PipeStep::Finish
+                    | PipeStep::CreateTable(_)
+                    | PipeStep::InsertInto { .. }
+                    | PipeStep::ExportData { .. }
+            );
+            if terminal && !(last && top && self.depth == 0) {
+                let span = self.step_span(*s);
+                let word = self
+                    .text(span)
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                out = Err(self.err(
+                    Code::Pipe0005,
+                    span,
+                    format!("{word} must be the last step of the statement, outside subqueries"),
+                ));
+                break;
+            }
+            match self.step(rel, *s, &mut graph, &mut pushed) {
+                Ok(r) => rel = r,
+                Err(e) => {
+                    out = Err(e);
+                    break;
+                }
+            }
+        }
+        for _ in 0..pushed {
+            self.ctes.pop();
+        }
+        out.map(|()| rel)
+    }
+
+    /// The step's span without its leading `|>` and whitespace.
+    fn step_span(&self, id: ast::Id<PipeStep>) -> Span {
+        let span = self.ast.span(id);
+        let text = self.text(span);
+        let rest = text.strip_prefix("|>").unwrap_or(text);
+        let skip = text.len() - rest.trim_start().len();
+        Span {
+            start: span.start + skip as u32,
+            end: span.end,
+        }
+    }
+
+    /// Runs `f` in a pipe scope over `rel`'s columns.
+    fn in_step<T>(&mut self, rel: RelId, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let s = self.pipe_scope(rel);
+        self.with_scope(s, f)
+    }
+
+    /// The input's column `name`, or `CQ-PIPE-0002`.
+    fn input_column(&self, rel: RelId, n: &ast::Ident) -> Result<usize> {
+        let i = ident(n);
+        let hits: Vec<usize> = self
+            .columns(rel)
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.name.as_ref().is_some_and(|x| x.matches(&i)))
+            .map(|(k, _)| k)
+            .collect();
+        match hits[..] {
+            [k] => Ok(k),
+            [] => Err(self.err(
+                Code::Pipe0002,
+                n.span,
+                format!("the step's input has no column {i}"),
+            )),
+            _ => Err(self.err(
+                Code::Name0003,
+                n.span,
+                format!("{i} matches more than one column: qualify it"),
+            )),
+        }
+    }
+
+    /// A projection of `rel` through `items` (expression, column).
+    fn project(
+        &mut self,
+        rel: RelId,
+        items: Vec<(ExprId, Column)>,
+        distinct: bool,
+        span: Span,
+    ) -> RelId {
+        let (exprs, cols): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        self.rel(RelOp::Project { distinct }, vec![rel], exprs, cols, span)
+    }
+
+    /// Every column of `rel` as a projection item.
+    fn passthrough(&mut self, rel: RelId, span: Span) -> Vec<(ExprId, Column)> {
+        (0..self.columns(rel).len())
+            .map(|i| (self.output_ref(rel, i, span), self.columns(rel)[i].clone()))
+            .collect()
+    }
+
+    fn step(
+        &mut self,
+        rel: RelId,
+        id: ast::Id<PipeStep>,
+        graph: &mut Option<Arc<PropertyGraph>>,
+        pushed: &mut usize,
+    ) -> Result<RelId> {
+        let ast = self.ast;
+        let span = self.step_span(id);
+        let windows = Cx {
+            windows: true,
+            ..Cx::plain()
+        };
+        match &ast[id] {
+            PipeStep::Select { quantifier, items: list } => self.in_step(rel, |b| {
+                // Bound item by item, to keep `q.field`'s range variable `q` on its output column.
+                let mut items = Vec::new();
+                let mut qualifiers = Vec::new();
+                for it in list {
+                    let bound = b.select_items(std::slice::from_ref(it), windows)?;
+                    let q = match it {
+                        ast::SelectItem::Expr { expr, alias: None } => match &b.ast[*expr] {
+                            ast::Expr::Member { base, .. } => match &b.ast[*base] {
+                                ast::Expr::Name(q) => Some(ident(q)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    qualifiers.extend(std::iter::repeat_n(q, bound.len()));
+                    items.extend(bound);
+                }
+                let mut cols = b.item_columns(&items);
+                for (c, q) in cols.iter_mut().zip(qualifiers) {
+                    if c.qualifier.is_none() {
+                        c.qualifier = q;
+                    }
+                }
+                // A plain input column keeps its range variable, so later steps can still write `o.id`.
+                for ((e, _), c) in items.iter().zip(cols.iter_mut()) {
+                    if let ExprKind::Column { levels: 0, rel: r, index } = b.tree.expr(*e).kind
+                        && r == rel
+                        && c.name == b.columns(rel)[index].name
+                    {
+                        c.qualifier = b.columns(rel)[index].qualifier.clone();
+                    }
+                }
+                let distinct = matches!(quantifier, Some(ast::SetQuantifier::Distinct));
+                Ok(b.project(rel, items.into_iter().map(|i| i.0).zip(cols).collect(), distinct, span))
+            }),
+            PipeStep::Extend(items) => self.in_step(rel, |b| {
+                let items = b.select_items(items, windows)?;
+                let mut cols = b.columns(rel).to_vec();
+                cols.extend(b.item_columns(&items));
+                Ok(b.rel(RelOp::Extend, vec![rel], items.into_iter().map(|i| i.0).collect(), cols, span))
+            }),
+            PipeStep::Set(list) => self.in_step(rel, |b| {
+                let mut items = b.passthrough(rel, span);
+                for (n, e) in list {
+                    let k = b.input_column(rel, n)?;
+                    let x = b.expr(*e, windows)?;
+                    let t = items[k].1.ty.clone();
+                    let x = b.coerce(x, &t).unwrap_or(x);
+                    let mut col = b.column_of(x, items[k].1.name.clone());
+                    col.qualifier = items[k].1.qualifier.clone();
+                    items[k] = (x, col);
+                }
+                Ok(b.project(rel, items, false, span))
+            }),
+            PipeStep::Drop(names) => {
+                let mut gone = BTreeSet::new();
+                for n in names {
+                    gone.insert(self.input_column(rel, n)?);
+                }
+                let items = self.passthrough(rel, span).into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, x)| x).collect();
+                Ok(self.project(rel, items, false, span))
+            }
+            PipeStep::Rename(pairs) => {
+                let mut items = self.passthrough(rel, span);
+                for (from, to) in pairs {
+                    let k = self.input_column(rel, from)?;
+                    items[k].1.name = Some(ident(to));
+                }
+                Ok(self.project(rel, items, false, span))
+            }
+            PipeStep::As(a) => {
+                let q = ident(a);
+                let mut items = self.passthrough(rel, span);
+                for (_, c) in &mut items {
+                    c.qualifier = Some(q.clone());
+                }
+                Ok(self.project(rel, items, false, span))
+            }
+            PipeStep::Where(e) => {
+                let c = self.in_step(rel, |b| b.boolean(*e, windows))?;
+                Ok(self.filter(rel, c))
+            }
+            PipeStep::Aggregate { items, group_by, and_order } => {
+                self.in_step(rel, |b| b.pipe_aggregate(rel, items, group_by, *and_order, span))
+            }
+            PipeStep::Distinct => {
+                let items = self.passthrough(rel, span);
+                Ok(self.project(rel, items, true, span))
+            }
+            PipeStep::Join { kind, natural, table, spec, .. } => self.in_step(rel, |b| {
+                let mid = b.scope().entries.len();
+                let r = b.table_ref(*table)?;
+                let kind = match kind {
+                    ast::JoinKind::Inner => JoinKind::Inner,
+                    ast::JoinKind::Left => JoinKind::Left,
+                    ast::JoinKind::Right => JoinKind::Right,
+                    ast::JoinKind::Full => JoinKind::Full,
+                    ast::JoinKind::Cross => JoinKind::Cross,
+                };
+                let lateral = matches!(b.ast[*table], ast::TableRef::Derived { lateral: true, .. });
+                let j = b.join_tail(rel, r, kind, lateral, *natural, spec.as_ref(), 0, mid, span)?;
+                Ok(b.expose(j, span))
+            }),
+            PipeStep::SetOperation(op) => {
+                let kind = match op.op {
+                    ast::SetOp::Union => SetKind::Union,
+                    ast::SetOp::Except => SetKind::Except,
+                    ast::SetOp::Intersect => SetKind::Intersect,
+                };
+                let all = op.quantifier == ast::SetQuantifier::All;
+                let outer = op.outer.map(|k| k.text().to_string());
+                let mut l = rel;
+                for q in &op.queries {
+                    let r = self.subquery(*q)?;
+                    l = self.set_operation(kind, all, op.corresponding.as_ref(), outer.clone(), l, r, span, span, Code::Pipe0003)?;
+                }
+                Ok(l)
+            }
+            PipeStep::OrderBy(specs) => {
+                let keys = self.in_step(rel, |b| {
+                    let mut keys = Vec::new();
+                    for s in specs {
+                        let e = b.expr(s.expr, windows)?;
+                        b.sortable(e)?;
+                        keys.push((e, s.ascending.unwrap_or(true), s.nulls_first));
+                    }
+                    Ok(keys)
+                })?;
+                Ok(self.sort(rel, keys))
+            }
+            PipeStep::Limit { limit, offset } => self.in_step(rel, |b| b.limit(rel, Some(*limit), *offset, false)),
+            PipeStep::TableSample(s) => self.in_step(rel, |b| b.sample(rel, s)),
+            PipeStep::With(tables) => {
+                self.ctes.push(Vec::new());
+                *pushed += 1;
+                for t in tables {
+                    let r = self.subquery(t.query)?;
+                    let cols = self.renamed(r, &t.columns)?;
+                    let c = self.rel(
+                        RelOp::Cte {
+                            name: ident(&t.name),
+                            recursive: false,
+                        },
+                        vec![r],
+                        vec![],
+                        cols,
+                        self.ast.span(t.query),
+                    );
+                    self.ctes.last_mut().expect("pushed").push(Cte { name: ident(&t.name), rel: c });
+                }
+                Ok(rel)
+            }
+            PipeStep::Pivot { aggregates, for_, values, alias } => {
+                self.in_step(rel, |b| b.pivot(rel, aggregates, *for_, values, alias.as_ref(), span))
+            }
+            PipeStep::Unpivot { include_nulls, columns, name: n, sources, alias } => {
+                self.unpivot(rel, include_nulls.unwrap_or(false), columns, n, sources, alias.as_ref(), span)
+            }
+            PipeStep::MatchRecognize { spec, alias } => {
+                self.in_step(rel, |b| b.match_recognize(rel, spec, alias.as_ref(), span))
+            }
+            PipeStep::Match { optional, graph: on, pattern } => {
+                let g = match on {
+                    Some(r) => self.graph_ref(r)?,
+                    None => match graph {
+                        Some(g) => g.clone(),
+                        None => self.default_graph(span)?,
+                    },
+                };
+                self.in_step(rel, |b| b.pattern_rel(&g, *pattern, Some(rel), *optional, span))
+            }
+            PipeStep::Use(r) => {
+                *graph = Some(self.graph_ref(r)?);
+                Ok(rel)
+            }
+            PipeStep::Unnest { outer, expr, alias, ordinality } => self.in_step(rel, |b| {
+                let x = b.expr(*expr, Cx::plain())?;
+                let elem = match b.ty(x).clone() {
+                    Ty::Known(Type::Array(t) | Type::Multiset(t)) => *t,
+                    Ty::Known(Type::Document | Type::Json) => Type::Document,
+                    t => {
+                        return Err(b.err(Code::Type0001, b.span_of(x), format!("UNNEST needs an array or a document, found {}", t.name())));
+                    }
+                };
+                let mut cols = b.columns(rel).to_vec();
+                cols.push(Self::column(Some(ident(alias)), elem, true));
+                if let Some(o) = ordinality {
+                    cols.push(Self::column(Some(ident(o)), Type::Int64, false));
+                }
+                Ok(b.rel(
+                    RelOp::Unnest {
+                        ordinality: ordinality.is_some(),
+                        outer: *outer,
+                    },
+                    vec![rel],
+                    vec![x],
+                    cols,
+                    span,
+                ))
+            }),
+            PipeStep::Hierarchy { ancestors, of, inclusive, alias, depth_alias, max_depth } => {
+                self.in_step(rel, |b| {
+                    let x = b.expr(*of, Cx::plain())?;
+                    b.hierarchy_operand(x)?;
+                    let mut exprs = vec![x];
+                    if let Some(m) = max_depth {
+                        exprs.push(b.integer(*m, Cx::plain())?);
+                    }
+                    let mut cols = b.columns(rel).to_vec();
+                    cols.push(Self::column(Some(ident(alias)), Type::Hierarchy, false));
+                    if let Some(d) = depth_alias {
+                        cols.push(Self::column(Some(ident(d)), Type::Int32, false));
+                    }
+                    Ok(b.rel(
+                        RelOp::Hierarchy {
+                            ancestors: *ancestors,
+                            inclusive: *inclusive,
+                            depth: depth_alias.is_some(),
+                        },
+                        vec![rel],
+                        exprs,
+                        cols,
+                        span,
+                    ))
+                })
+            }
+            PipeStep::RecursiveUnion { quantifier, by_name, body, alias } => {
+                self.recursive_union(rel, *quantifier, *by_name, body, alias.as_ref(), graph.clone(), span)
+            }
+            PipeStep::Assert(es) => self.in_step(rel, |b| {
+                let mut exprs = vec![b.boolean(es[0], Cx::plain())?];
+                for e in &es[1..] {
+                    let x = b.expr(*e, Cx::plain())?;
+                    if *b.ty(x) == Ty::Unknown {
+                        b.set_type(x, &Type::Text);
+                    }
+                    exprs.push(x);
+                }
+                let cols = b.columns(rel).to_vec();
+                Ok(b.rel(RelOp::Assert, vec![rel], exprs, cols, span))
+            }),
+            PipeStep::Describe => {
+                let cols = vec![
+                    Self::column(Some(Ident::new("position")), Type::Int32, false),
+                    Self::column(Some(Ident::new("name")), Type::Text, true),
+                    Self::column(Some(Ident::new("type")), Type::Text, false),
+                    Self::column(Some(Ident::new("model")), Type::Document, true),
+                ];
+                Ok(self.rel(RelOp::Describe, vec![rel], vec![], cols, span))
+            }
+            PipeStep::If { branches, else_ } => {
+                let mut conds = Vec::new();
+                let mut outs = Vec::new();
+                for (c, steps) in branches {
+                    conds.push(self.constant_condition(*c)?);
+                    outs.push(self.pipes(rel, steps, false, graph.clone())?);
+                }
+                outs.push(match else_ {
+                    Some(steps) => self.pipes(rel, steps, false, graph.clone())?,
+                    None => rel,
+                });
+                let cols = self.branch_columns(&outs, span)?;
+                Ok(self.rel(RelOp::If, outs, conds, cols, span))
+            }
+            PipeStep::Tee(branches) => {
+                if branches.is_empty() {
+                    self.results.push(rel);
+                }
+                for steps in branches {
+                    let r = self.pipes(rel, steps, false, graph.clone())?;
+                    self.results.push(r);
+                }
+                let cols = self.columns(rel).to_vec();
+                Ok(self.rel(RelOp::Tee, vec![rel], vec![], cols, span))
+            }
+            PipeStep::Fork(branches) => {
+                let mut outs = Vec::new();
+                for steps in branches {
+                    outs.push(self.pipes(rel, steps, false, graph.clone())?);
+                }
+                Ok(self.rel(RelOp::Fork, outs, vec![], vec![], span))
+            }
+            PipeStep::Finish => Ok(self.rel(RelOp::Finish, vec![rel], vec![], vec![], span)),
+            PipeStep::CreateTable(c) => self.pipe_create_table(rel, *c, span),
+            PipeStep::InsertInto { table, columns } => self.insert_rows(rel, &name(table), table.span, columns, span, span),
+            PipeStep::ExportData { .. } => Err(self.err(
+                Code::Pipe0007,
+                span,
+                "EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85), which aren't built yet",
+            )),
+        }
+    }
+
+    /// The output columns of `IF` branches: each must return the same number of columns, of common types.
+    fn branch_columns(&self, outs: &[RelId], span: Span) -> Result<Vec<Column>> {
+        let mut cols = self.columns(outs[0]).to_vec();
+        for o in &outs[1..] {
+            let oc = self.columns(*o);
+            if oc.len() != cols.len() {
+                return Err(self.err(
+                    Code::Type0001,
+                    span,
+                    format!(
+                        "the IF branches return {} and {} columns",
+                        cols.len(),
+                        oc.len()
+                    ),
+                ));
+            }
+            for (c, d) in cols.iter_mut().zip(oc) {
+                c.ty = types::common(&c.ty, &d.ty).ok_or_else(|| {
+                    self.err(
+                        Code::Type0001,
+                        span,
+                        format!("the IF branches return {} and {}", c.ty.name(), d.ty.name()),
+                    )
+                })?;
+                c.nullable |= d.nullable;
+            }
+        }
+        Ok(cols)
+    }
+
+    /// An `IF` condition: `TRUE`, `FALSE`, a `BOOLEAN` parameter, or `NOT` of one of those (`CQ-PIPE-0006`).
+    fn constant_condition(&mut self, c: ast::Id<ast::Expr>) -> Result<ExprId> {
+        fn constant(ast: &ast::Ast, e: ast::Id<ast::Expr>) -> bool {
+            match &ast[e] {
+                ast::Expr::Literal(l) => {
+                    matches!(l.kind, ast::LiteralKind::True | ast::LiteralKind::False)
+                }
+                ast::Expr::Param(_) => true,
+                ast::Expr::Unary {
+                    op: ast::UnaryOp::Not,
+                    operand,
+                } => constant(ast, *operand),
+                ast::Expr::Parenthesized(l) if l.len() == 1 => constant(ast, l[0]),
+                _ => false,
+            }
+        }
+        let span = self.ast.span(c);
+        if !constant(self.ast, c) {
+            return Err(self.err(
+                Code::Pipe0006,
+                span,
+                "an IF condition must be TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those",
+            ));
+        }
+        self.with_scope(Scope::default(), |b| b.boolean(c, Cx::plain()))
+    }
+
+    fn pipe_aggregate(
+        &mut self,
+        rel: RelId,
+        items: &[ast::AggregateItem],
+        group_by: &[ast::AggregateItem],
+        and_order: bool,
+        span: Span,
+    ) -> Result<RelId> {
+        let saved = std::mem::take(&mut self.aggregates);
+        let mut keys = Vec::new();
+        let mut key_names = Vec::new();
+        let mut sort = Vec::new();
+        for g in group_by {
+            let x = self.expr(g.expr, Cx::plain())?;
+            if *self.ty(x) == Ty::Unknown {
+                self.set_type(x, &Type::Text);
+            }
+            if and_order || g.ascending.is_some() || g.nulls_first.is_some() {
+                self.sortable(x)?;
+                sort.push((keys.len(), g.ascending.unwrap_or(true), g.nulls_first));
+            }
+            keys.push(x);
+            key_names.push(
+                g.alias
+                    .as_ref()
+                    .map(ident)
+                    .or_else(|| self.derived_name(g.expr)),
+            );
+        }
+        let mut bound = Vec::new();
+        for it in items {
+            let x = self.expr(
+                it.expr,
+                Cx {
+                    aggregates: true,
+                    ..Cx::plain()
+                },
+            )?;
+            bound.push((
+                x,
+                it.alias
+                    .as_ref()
+                    .map(ident)
+                    .or_else(|| self.derived_name(it.expr)),
+            ));
+        }
+        let aggs = std::mem::replace(&mut self.aggregates, saved);
+        let agg = self.aggregate(rel, &keys, &aggs, vec![(0..keys.len()).collect()], span);
+        let mut out = Vec::new();
+        for (i, n) in key_names.into_iter().enumerate() {
+            let e = self.output_ref(agg, i, span);
+            let mut c = self.column_of(e, n);
+            c.nullable = self.tree.expr(keys[i]).nullable;
+            out.push((e, c));
+        }
+        let mut item_sort = Vec::new();
+        for (k, ((x, n), it)) in bound.into_iter().zip(items).enumerate() {
+            let e = self.regroup(x, &keys, &aggs, agg, Code::Pipe0001)?;
+            if it.ascending.is_some() || it.nulls_first.is_some() {
+                self.sortable(e)?;
+                item_sort.push((out.len(), it.ascending.unwrap_or(true), it.nulls_first));
+            }
+            let c = self.column_of(e, n);
+            out.push((e, c));
+            let _ = k;
+        }
+        let p = self.project(agg, out, false, span);
+        // GoogleSQL orders by the GROUP BY keys first, then by the aggregate items marked ASC or DESC.
+        let keys: Vec<_> = sort
+            .into_iter()
+            .chain(item_sort)
+            .map(|(i, asc, nf)| (self.output_ref(p, i, span), asc, nf))
+            .collect();
+        Ok(if keys.is_empty() {
+            p
+        } else {
+            self.sort(p, keys)
+        })
+    }
+
+    /// The input columns an expression reads (column references of this level into `rel`).
+    fn read_columns(&self, e: ExprId, rel: RelId, out: &mut BTreeSet<usize>) {
+        let x = self.tree.expr(e);
+        match &x.kind {
+            ExprKind::Column {
+                levels: 0,
+                rel: r,
+                index,
+            } if *r == rel => {
+                out.insert(*index);
+            }
+            ExprKind::Op { args, .. } => args.iter().for_each(|a| self.read_columns(*a, rel, out)),
+            ExprKind::Call { args, filter, .. } => {
+                args.iter().for_each(|a| self.read_columns(*a, rel, out));
+                if let Some(f) = filter {
+                    self.read_columns(*f, rel, out);
+                }
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Collate(expr) => {
+                self.read_columns(*expr, rel, out)
+            }
+            _ => {}
+        }
+    }
+
+    fn pivot(
+        &mut self,
+        rel: RelId,
+        aggregates: &[(ast::Id<ast::Expr>, Option<ast::Ident>)],
+        for_: ast::Id<ast::Expr>,
+        values: &[(ast::Id<ast::Expr>, Option<ast::Ident>)],
+        alias: Option<&ast::Alias>,
+        span: Span,
+    ) -> Result<RelId> {
+        let saved = std::mem::take(&mut self.aggregates);
+        let mut aggs = Vec::new();
+        for (a, n) in aggregates {
+            let before = self.aggregates.len();
+            let x = self.expr(
+                *a,
+                Cx {
+                    aggregates: true,
+                    ..Cx::plain()
+                },
+            )?;
+            if self.aggregates.len() == before {
+                return Err(self.err(
+                    Code::Qry0001,
+                    self.ast.span(*a),
+                    "PIVOT needs an aggregate function",
+                ));
+            }
+            aggs.push((x, n.as_ref().map(ident)));
+        }
+        self.aggregates = saved;
+        let f = self.expr(for_, Cx::plain())?;
+        let mut vs = vec![f];
+        for (v, _) in values {
+            vs.push(self.expr(*v, Cx::plain())?);
+        }
+        let (vs, _) = self.unify(&vs, span, true)?;
+        let mut used = BTreeSet::new();
+        for (a, _) in &aggs {
+            self.read_columns(*a, rel, &mut used);
+        }
+        self.read_columns(vs[0], rel, &mut used);
+        let mut cols: Vec<Column> = self
+            .columns(rel)
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !used.contains(i))
+            .map(|(_, c)| c.clone())
+            .collect();
+        for (k, (v, vn)) in values.iter().enumerate() {
+            let vname = vn.as_ref().map(ident).unwrap_or_else(|| {
+                Ident::new(self.text(self.ast.span(*v)).trim_matches('\'').to_string())
+            });
+            for (a, an) in &aggs {
+                let n = if aggs.len() == 1 {
+                    vname.clone()
+                } else {
+                    let an = an
+                        .clone()
+                        .unwrap_or_else(|| Ident::new(format!("agg{}", k + 1)));
+                    Ident::new(format!("{}_{}", an.text, vname.text))
+                };
+                let mut c = self.column_of(*a, Some(n));
+                c.nullable = true;
+                cols.push(c);
+            }
+        }
+        if let Some(a) = alias {
+            let q = ident(&a.name);
+            for c in &mut cols {
+                c.qualifier = Some(q.clone());
+            }
+        }
+        let exprs = aggs.iter().map(|a| a.0).chain(vs).collect();
+        Ok(self.rel(RelOp::Pivot, vec![rel], exprs, cols, span))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn unpivot(
+        &mut self,
+        rel: RelId,
+        include_nulls: bool,
+        columns: &[ast::Ident],
+        n: &ast::Ident,
+        sources: &[ast::UnpivotSource],
+        alias: Option<&ast::Alias>,
+        span: Span,
+    ) -> Result<RelId> {
+        let mut used = BTreeSet::new();
+        let mut value_types: Vec<Option<Type>> = vec![None; columns.len()];
+        let mut label_ty = None;
+        for s in sources {
+            if s.columns.len() != columns.len() {
+                let sp = s.columns[0].span.to(s.columns.last().expect("one").span);
+                return Err(self.err(
+                    Code::Type0001,
+                    sp,
+                    format!(
+                        "UNPIVOT has {} value columns, and this group has {}",
+                        columns.len(),
+                        s.columns.len()
+                    ),
+                ));
+            }
+            for (k, c) in s.columns.iter().enumerate() {
+                let i = self.input_column(rel, c)?;
+                used.insert(i);
+                let t = self.columns(rel)[i].ty.clone();
+                value_types[k] = Some(match value_types[k].take() {
+                    None => t,
+                    Some(p) => types::common(&p, &t).ok_or_else(|| {
+                        self.err(
+                            Code::Type0001,
+                            c.span,
+                            format!("UNPIVOT's columns are {} and {}", p.name(), t.name()),
+                        )
+                    })?,
+                });
+            }
+            let lt = match &s.label {
+                None => Type::Text,
+                Some(l) => match l.kind {
+                    ast::LiteralKind::Exact | ast::LiteralKind::Approximate => {
+                        let sp = l.parts[0].to(*l.parts.last().expect("one part"));
+                        types::literal(self.text(sp)).unwrap_or(Type::Text)
+                    }
+                    _ => Type::Text,
+                },
+            };
+            label_ty = Some(match label_ty {
+                None => lt,
+                Some(p) => types::common(&p, &lt).unwrap_or(Type::Text),
+            });
+        }
+        let mut cols: Vec<Column> = self
+            .columns(rel)
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !used.contains(i))
+            .map(|(_, c)| c.clone())
+            .collect();
+        cols.push(Self::column(
+            Some(ident(n)),
+            label_ty.unwrap_or(Type::Text),
+            false,
+        ));
+        for (c, t) in columns.iter().zip(value_types) {
+            cols.push(Self::column(
+                Some(ident(c)),
+                t.unwrap_or(Type::Text),
+                include_nulls,
+            ));
+        }
+        if let Some(a) = alias {
+            let q = ident(&a.name);
+            for c in &mut cols {
+                c.qualifier = Some(q.clone());
+            }
+        }
+        Ok(self.rel(
+            RelOp::Unpivot { include_nulls },
+            vec![rel],
+            vec![],
+            cols,
+            span,
+        ))
+    }
+
+    fn match_recognize(
+        &mut self,
+        rel: RelId,
+        spec: &ast::RowPatternRecognition,
+        alias: Option<&ast::Alias>,
+        span: Span,
+    ) -> Result<RelId> {
+        let mut exprs = Vec::new();
+        let mut partition = Vec::new();
+        for p in &spec.partition_by {
+            let x = self.expr(*p, Cx::plain())?;
+            partition.push(x);
+            exprs.push(x);
+        }
+        for s in &spec.order_by {
+            let x = self.expr(s.expr, Cx::plain())?;
+            self.sortable(x)?;
+            exprs.push(x);
+        }
+        // The pattern variables qualify the input's columns in MEASURES and DEFINE.
+        let mut vars: Vec<Ident> = Vec::new();
+        fn collect(p: &ast::RowPattern, out: &mut Vec<Ident>) {
+            for alt in &p.alternatives {
+                for it in alt {
+                    match it {
+                        ast::RowPatternItem::Variable(v) => {
+                            let v = ident(v);
+                            if !out.iter().any(|x| x.matches(&v)) {
+                                out.push(v);
+                            }
+                        }
+                        ast::RowPatternItem::Group(Some(g)) | ast::RowPatternItem::Exclusion(g) => {
+                            collect(g, out)
+                        }
+                        ast::RowPatternItem::Permute(gs) => gs.iter().for_each(|g| collect(g, out)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        collect(&spec.pattern, &mut vars);
+        for (s, _) in &spec.subsets {
+            vars.push(ident(s));
+        }
+        let base = self.entries(rel, None, None);
+        for v in &vars {
+            for e in &base {
+                let mut e = e.clone();
+                e.qualifier = Some(v.clone());
+                e.hidden = true;
+                self.scope_mut().entries.push(e);
+            }
+        }
+        let cx = Cx {
+            rowpattern: true,
+            aggregates: true,
+            ..Cx::plain()
+        };
+        let saved = std::mem::take(&mut self.aggregates);
+        for (_, e) in &spec.define {
+            exprs.push(self.boolean(*e, cx)?);
+        }
+        let mut cols: Vec<Column> = match spec.rows_per_match {
+            Some(ast::RowsPerMatch::All(_)) => self.columns(rel).to_vec(),
+            _ => partition
+                .iter()
+                .map(|p| self.column_of(*p, self.name_of(*p)))
+                .collect(),
+        };
+        for (m, n) in &spec.measures {
+            let x = self.expr(*m, cx)?;
+            if *self.ty(x) == Ty::Unknown {
+                self.set_type(x, &Type::Text);
+            }
+            exprs.push(x);
+            cols.push(self.column_of(x, Some(ident(n))));
+        }
+        self.aggregates = saved;
+        if let Some(a) = alias {
+            let q = ident(&a.name);
+            for c in &mut cols {
+                c.qualifier = Some(q.clone());
+            }
+        }
+        Ok(self.rel(RelOp::MatchRecognize, vec![rel], exprs, cols, span))
+    }
+
+    /// A column reference's column name.
+    pub fn name_of(&self, e: ExprId) -> Option<Ident> {
+        match self.tree.expr(e).kind {
+            ExprKind::Column { rel, index, .. } => self.columns(rel)[index].name.clone(),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recursive_union(
+        &mut self,
+        rel: RelId,
+        quantifier: ast::SetQuantifier,
+        by_name: bool,
+        body: &ast::RecursiveBody,
+        alias: Option<&ast::Ident>,
+        graph: Option<Arc<PropertyGraph>>,
+        span: Span,
+    ) -> Result<RelId> {
+        let name = alias.map(ident).unwrap_or_else(|| Ident::new(""));
+        let mut cols = self.columns(rel).to_vec();
+        for c in &mut cols {
+            c.qualifier = None;
+        }
+        let placeholder = self.rel(
+            RelOp::Cte {
+                name: name.clone(),
+                recursive: true,
+            },
+            vec![],
+            vec![],
+            cols.clone(),
+            span,
+        );
+        self.ctes.push(vec![Cte {
+            name: name.clone(),
+            rel: placeholder,
+        }]);
+        let r = match body {
+            ast::RecursiveBody::Query(q) => self.subquery(*q),
+            ast::RecursiveBody::Steps(steps) => {
+                let mut qcols = cols.clone();
+                for c in &mut qcols {
+                    c.qualifier = alias.map(ident);
+                }
+                let working = self.rel(RelOp::CteRef, vec![placeholder], vec![], qcols, span);
+                self.pipes(working, steps, false, graph)
+            }
+        };
+        self.ctes.pop();
+        let r = r?;
+        let corr = by_name.then(|| ast::Corresponding::ByName { on: Vec::new() });
+        let u = self.set_operation(
+            SetKind::Union,
+            quantifier == ast::SetQuantifier::All,
+            corr.as_ref(),
+            None,
+            rel,
+            r,
+            span,
+            span,
+            Code::Pipe0003,
+        )?;
+        let mut ucols = self.columns(u).to_vec();
+        if let Some(a) = alias {
+            for c in &mut ucols {
+                c.qualifier = Some(ident(a));
+            }
+        }
+        let p = self.tree.rel_mut(placeholder);
+        p.inputs = vec![u];
+        p.columns = ucols;
+        Ok(placeholder)
+    }
+
+    /// The pipe's `INSERT INTO t (cols)`, and SQL's `INSERT`: `rows` go into `table`.
+    pub fn insert_rows(
+        &mut self,
+        rows: RelId,
+        table: &crossdb_catalog::Name,
+        table_span: Span,
+        columns: &[ast::Ident],
+        span: Span,
+        arity_span: Span,
+    ) -> Result<RelId> {
+        let t = self.catalog.table(table).ok_or_else(|| {
+            self.err(
+                Code::Name0001,
+                table_span,
+                format!("no table is named {table}"),
+            )
+        })?;
+        let mut targets = Vec::new();
+        if columns.is_empty() {
+            targets = (0..t.columns.len()).collect();
+        } else {
+            for c in columns {
+                let i = t.column(&ident(c)).ok_or_else(|| {
+                    self.err(
+                        Code::Name0002,
+                        c.span,
+                        format!("{} has no column {}", t.name, ident(c)),
+                    )
+                })?;
+                targets.push(i);
+            }
+        }
+        let n = self.columns(rows).len();
+        if n != targets.len() {
+            return Err(self.err(
+                Code::Dml0001,
+                arity_span,
+                format!("INSERT has {n} values for {} target columns", targets.len()),
+            ));
+        }
+        for (k, i) in targets.iter().enumerate() {
+            let from = self.columns(rows)[k].ty.clone();
+            let to = &t.columns[*i].ty;
+            if from != *to && !types::assignable(&from, to) {
+                return Err(self.err(
+                    Code::Type0001,
+                    arity_span,
+                    format!(
+                        "column {} is {}, and the value is {}",
+                        t.columns[*i].name,
+                        to.name(),
+                        from.name()
+                    ),
+                ));
+            }
+        }
+        self.need(
+            ObjectRef::Table(t.name.to_string()),
+            Action::Insert,
+            targets
+                .iter()
+                .map(|i| t.columns[*i].name.text.clone())
+                .collect(),
+            span,
+        );
+        Ok(self.rel(
+            RelOp::Insert {
+                table: t,
+                columns: targets,
+            },
+            vec![rows],
+            vec![],
+            vec![],
+            span,
+        ))
+    }
+}

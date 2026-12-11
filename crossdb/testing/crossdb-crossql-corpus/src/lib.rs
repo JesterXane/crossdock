@@ -10,15 +10,20 @@
 //!   CrossDB-CrossQL-Corpus-Format), and [`json`] validates the JSON texts of its `DOCUMENT` values.
 //! - [`check`] runs the corpus checks, with the error [`catalogue`] and the wiki's heading [`anchors`].
 //! - [`gates`] runs the three CI gates on text in memory.
-//! - [`render`] writes the grammar, its exceptions, the reserved words and the error catalogue into the wiki.
+//! - [`render`] writes the grammar, its exceptions, the reserved words, the error catalogue and the function table
+//!   into the wiki.
+//! - [`functions`] reads the built-in function list and writes the binder's overload table (DB 36).
+//! - [`binder`] runs the corpus through the binder (`crossdb-bind`, DB 36).
 #![forbid(unsafe_code)]
 
 pub mod analysis;
 pub mod anchors;
+pub mod binder;
 pub mod catalogue;
 pub mod check;
 pub mod corpus;
 pub mod ebnf;
+pub mod functions;
 pub mod gates;
 pub mod json;
 pub mod keywords;
@@ -48,6 +53,16 @@ pub fn grammar_path() -> PathBuf {
 /// The error catalogue.
 pub fn errors_path() -> PathBuf {
     workspace_root().join("crates/crossdb-crossql/grammar/errors-1.txt")
+}
+
+/// The built-in function list (DB 36).
+pub fn functions_path() -> PathBuf {
+    workspace_root().join("crates/crossdb-crossql/grammar/functions-1.txt")
+}
+
+/// The binder's overload table, generated from [`functions_path`] by `gen-functions`.
+pub fn functions_table_path() -> PathBuf {
+    workspace_root().join("crates/crossdb-bind/src/functions_table.rs")
 }
 
 /// The wiki source, `docs/wiki` in the repository.

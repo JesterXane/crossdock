@@ -15,3 +15,5 @@ query-01.cqc len=6815 xxh64=f8f50630750c8565
 result-01.cqc len=1794 xxh64=cba36132a5ae31b4
 txn-01.cqc len=1559 xxh64=7eb25d464eef7334
 ddl-02.cqc len=2224 xxh64=25e793c3b3ab8a0c
+ddl-03.cqc len=875 xxh64=092d8960ec0c5eae
+expr-02.cqc len=917 xxh64=848787d02c46d08c

@@ -78,7 +78,9 @@ impl MemoryCatalog {
 
     /// Renames the table `from` (temporary first, as lookups do) to `to`, and every index on it.
     pub fn rename_table(&mut self, from: &Name, to: Name) -> Result<(), CatalogError> {
-        let t = self.table(from).ok_or_else(|| CatalogError::Missing(from.clone()))?;
+        let t = self
+            .table(from)
+            .ok_or_else(|| CatalogError::Missing(from.clone()))?;
         if self.table(&to).is_some_and(|x| x.temporary == t.temporary) {
             return Err(CatalogError::Exists(to));
         }
@@ -232,7 +234,10 @@ mod tests {
             columns: vec![(0, true)],
         };
         c.create_index(ix.clone()).unwrap();
-        assert_eq!(c.create_index(ix), Err(CatalogError::Exists(Name::simple("orders_id"))));
+        assert_eq!(
+            c.create_index(ix),
+            Err(CatalogError::Exists(Name::simple("orders_id")))
+        );
         c.rename_table(&Name::simple("orders"), Name::simple("sales"))
             .unwrap();
         assert_eq!(c.indexes_on(&Name::simple("sales")).len(), 1);

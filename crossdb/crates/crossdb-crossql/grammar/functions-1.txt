@@ -12,7 +12,8 @@
 #   numeric (an integer, DECIMAL or float type), integer (an integer type), element (NODE or EDGE).
 #   A last parameter ending in `...` may repeat (one or more times).
 # - within: the type of the one WITHIN GROUP (ORDER BY ...) expression of an ordered-set aggregate.
-# - result: a canonical type name; T; T ARRAY; or a rule: sum or avg (user decision 25: integers up to 64 bits sum
+# - result: a canonical type name; T (with no T parameter: the type of the first numeric or integer argument);
+#   T ARRAY; or a rule: sum or avg (user decision 25: integers up to 64 bits sum
 #   to INT128, 128- and 256-bit integers to INT256, DECIMAL(p,s) to DECIMAL(38,s), floats to FLOAT64; the average of
 #   integers and floats is FLOAT64, of DECIMAL(p,s) DECIMAL(38,max(s,6))).
 # - source: where the function is specified. Each id is one of these:

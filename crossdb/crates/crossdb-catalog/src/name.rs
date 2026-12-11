@@ -86,7 +86,11 @@ impl Name {
     /// Whether `self` and `other` have the same number of parts and each pair matches.
     pub fn matches(&self, other: &Name) -> bool {
         self.parts.len() == other.parts.len()
-            && self.parts.iter().zip(&other.parts).all(|(a, b)| a.matches(b))
+            && self
+                .parts
+                .iter()
+                .zip(&other.parts)
+                .all(|(a, b)| a.matches(b))
     }
 
     /// The last part.
