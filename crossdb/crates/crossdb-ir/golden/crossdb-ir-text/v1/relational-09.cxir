@@ -11,7 +11,7 @@ col #8 "drops" INT64 not-null
   {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
 %2 = Pivot %1 group(#1) for(#2) cells((lit(TEXT, 'leeds'), #4 := sum(#3)), (lit(TEXT, 'york'), #5 := sum(#3)))
   {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.stock}
-%3 = Unpivot %2 cols(#4, #5) value(#6) name(#7) include-nulls
+%3 = Unpivot %2 groups((#4) lit(TEXT, 'leeds'), (#5) lit(TEXT, 'york')) values(#6) name(#7) include-nulls
   {card: 0..inf; nonnull: #1, #7; prov: #1 pim.stock}
 %4 = MatchRecognize %3 partition(#1) order(#7 asc nulls-last) measures(#8 := 'COUNT(d.*)') rows(one) skip('PAST LAST ROW') pattern('a d+') define(d := 'd.qty < PREV(d.qty)')
   {card: 0..inf; nonnull: #1, #8; prov: #1 pim.stock}

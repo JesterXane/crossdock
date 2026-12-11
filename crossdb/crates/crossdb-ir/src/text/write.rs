@@ -843,13 +843,17 @@ impl Printer<'_> {
                 field(&mut parts, "cells", v.join(", "));
             }
             Op::Unpivot {
-                cols,
-                value,
+                groups,
+                values,
                 name,
                 include_nulls,
             } => {
-                field(&mut parts, "cols", self.cols(cols));
-                field(&mut parts, "value", self.col(*value));
+                let g: Vec<String> = groups
+                    .iter()
+                    .map(|g| format!("({}) {}", self.cols(&g.cols), self.expr(g.label)))
+                    .collect();
+                field(&mut parts, "groups", g.join(", "));
+                field(&mut parts, "values", self.cols(values));
                 field(&mut parts, "name", self.col(*name));
                 flag(&mut parts, *include_nulls, "include-nulls");
             }

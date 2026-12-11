@@ -124,6 +124,13 @@ pub struct PivotCell {
     pub agg: AggCall,
 }
 
+/// An `Unpivot` group: the input columns that fill the value columns, and the label of its rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnpivotGroup {
+    pub cols: Vec<ColId>,
+    pub label: ExprId,
+}
+
 /// One `WHEN` clause of `Merge`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MergeWhen {
@@ -400,9 +407,11 @@ pub enum Op {
         pivot: ColId,
         cells: Vec<PivotCell>,
     },
+    /// Each input row gives one row per group: the group's label in `name`, its columns' values in `values`
+    /// (DB 37 decision 42).
     Unpivot {
-        cols: Vec<ColId>,
-        value: ColId,
+        groups: Vec<UnpivotGroup>,
+        values: Vec<ColId>,
         name: ColId,
         include_nulls: bool,
     },
@@ -780,7 +789,10 @@ impl Op {
                 v.extend(map.iter().map(|m| m.target))
             }
             Op::Pivot { cells, .. } => v.extend(cells.iter().map(|c| c.agg.col)),
-            Op::Unpivot { value, name, .. } => v.extend([*value, *name]),
+            Op::Unpivot { values, name, .. } => {
+                v.extend(values.iter().copied());
+                v.push(*name);
+            }
             Op::MatchRecognize { measures, .. } => v.extend(measures.iter().map(|m| m.0)),
             // Every column the pattern names; the arena leaves out those the input already outputs.
             Op::Match { pattern, .. } => {
@@ -877,7 +889,9 @@ impl Op {
                     keys(&mut v, &c.agg.order);
                 }
             }
-            Op::Unpivot { cols, .. } => v.extend(cols.iter().copied()),
+            Op::Unpivot { groups, .. } => {
+                groups.iter().for_each(|g| v.extend(g.cols.iter().copied()))
+            }
             Op::MatchRecognize {
                 partition, order, ..
             } => {
@@ -967,6 +981,7 @@ impl Op {
                     agg(&mut v, &c.agg);
                 }
             }
+            Op::Unpivot { groups, .. } => v.extend(groups.iter().map(|g| g.label)),
             Op::Assert { cond, payload } => {
                 v.push(*cond);
                 v.extend(payload.iter().copied());

@@ -26,7 +26,6 @@ relational-05.cxir len=1092 xxh64=2f2eb73b9a3fb0c3
 relational-06.cxir len=1202 xxh64=c8ac497b30b812be
 relational-07.cxir len=1355 xxh64=094839477c285c7c
 relational-08.cxir len=777 xxh64=53bb92cd7a04b690
-relational-09.cxir len=1025 xxh64=778d2045707d521d
 relational-10.cxir len=1186 xxh64=fdb828ce81a596fd
 relational-11.cxir len=2033 xxh64=819d712dfcae752f
 session-01.cxir len=109 xxh64=b8d0a78375144a0e
@@ -49,3 +48,4 @@ graph-01.cxir len=1358 xxh64=a2ee93c02895d23d
 graph-02.cxir len=730 xxh64=07cdd1383557ce8c
 graph-03.cxir len=1160 xxh64=d82fd00532e00ffe
 relational-12.cxir len=971 xxh64=6d60c28460ace7e1
+relational-09.cxir len=1069 xxh64=042bfd4f110bb31f

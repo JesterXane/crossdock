@@ -452,6 +452,32 @@ impl Ir {
                 (_, Some(e)) => want_bool(*e, "on")?,
             },
             Op::Assert { cond, .. } => want_bool(*cond, "cond")?,
+            Op::Unpivot {
+                groups,
+                values,
+                name,
+                ..
+            } => {
+                if groups.is_empty() || values.is_empty() {
+                    return invalid("an Unpivot needs a group and a value column");
+                }
+                let name_ty = &self.col(*name)?.ty;
+                for g in groups {
+                    if g.cols.len() != values.len() {
+                        return invalid(format!(
+                            "an Unpivot group has {} columns, and values has {}",
+                            g.cols.len(),
+                            values.len()
+                        ));
+                    }
+                    let t = self.expr_type(g.label);
+                    if &t != name_ty {
+                        return invalid(format!(
+                            "an Unpivot label is {t}, and its name column is {name_ty}"
+                        ));
+                    }
+                }
+            }
             Op::Match {
                 pattern,
                 keep,
@@ -956,22 +982,22 @@ impl Ir {
                 p
             }
             Op::Unpivot {
-                cols,
+                groups,
                 include_nulls,
                 ..
             } => {
                 let mut p = pass(0);
-                let removed = ColSet::from_cols(cols.iter().copied());
+                let removed = ColSet::from_cols(groups.iter().flat_map(|g| g.cols.iter().copied()));
                 p.prov.retain(|x| !removed.contains(x.0));
                 p.keys = Vec::new();
                 p.order = Vec::new();
                 p.card = Card {
                     min: if *include_nulls {
-                        p.card.min.saturating_mul(cols.len() as u64)
+                        p.card.min.saturating_mul(groups.len() as u64)
                     } else {
                         0
                     },
-                    max: mul_max_n(p.card.max, cols.len() as u64),
+                    max: mul_max_n(p.card.max, groups.len() as u64),
                 };
                 p
             }
@@ -1493,14 +1519,18 @@ impl Ir {
                 with(group.clone(), cells.iter().map(|c| c.agg.col).collect())
             }
             Op::Unpivot {
-                cols, value, name, ..
+                groups,
+                values,
+                name,
+                ..
             } => {
-                let removed = ColSet::from_cols(cols.iter().copied());
+                let removed = ColSet::from_cols(groups.iter().flat_map(|g| g.cols.iter().copied()));
                 let mut v: Vec<ColId> = input(0)
                     .into_iter()
                     .filter(|c| !removed.contains(*c))
                     .collect();
-                v.extend([*name, *value]);
+                v.push(*name);
+                v.extend(values.iter().copied());
                 v
             }
             Op::MatchRecognize {

@@ -13,8 +13,8 @@ use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, JoinKind, JtCol, MatchMode,
     MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PivotCell, QName, Quotes,
-    SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction, WinCall,
-    Wrapper,
+    SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction, UnpivotGroup,
+    WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::parse_element;
@@ -823,12 +823,19 @@ impl Reader {
                 }
             }
             "Unpivot" => {
-                let cols = self.cols(f.req("cols")?)?;
-                let value = self.col_whole(f.req("value")?)?;
+                let mut gc = f.req("groups")?;
+                let groups = gc.list(|x| {
+                    let inner = x.group()?;
+                    let cols = self.cols(inner)?;
+                    x.expect(" ")?;
+                    let label = self.expr(x, 0)?;
+                    Ok(UnpivotGroup { cols, label })
+                })?;
+                let values = self.cols(f.req("values")?)?;
                 let name = self.col_whole(f.req("name")?)?;
                 Op::Unpivot {
-                    cols,
-                    value,
+                    groups,
+                    values,
                     name,
                     include_nulls: f.flag("include-nulls"),
                 }

@@ -185,3 +185,27 @@ fn a_mark_apply_adds_a_nullable_boolean_and_keeps_the_outer_rows() {
     let m = read_err(not_bool);
     assert!(m.contains("BOOLEAN"), "{m}");
 }
+
+#[test]
+fn an_unpivot_group_fills_every_value_column() {
+    let base = "col #1 \"id\" INT64 not-null\ncol #2 \"jan_q\" INT64 null\ncol #3 \"jan_amt\" INT64 null\n\
+                col #4 \"feb_q\" INT64 null\ncol #5 \"feb_amt\" INT64 null\n\
+                col #6 \"q\" INT64 null\ncol #7 \"amt\" INT64 null\ncol #8 \"month\" TEXT not-null\n\
+                %1 = Values cols(#1, #2, #3, #4, #5) rows((lit(INT64, 1), lit(INT64, 2), lit(INT64, 3), lit(INT64, 4), lit(INT64, 5)))\n";
+    let ok = format!(
+        "{base}%2 = Unpivot %1 groups((#2, #3) lit(TEXT, 'Jan'), (#4, #5) lit(TEXT, 'Feb')) values(#6, #7) name(#8) include-nulls\nreturn %2\n"
+    );
+    let props = props_of(&ok, 2);
+    assert!(props.contains("card: 2..2"), "{props}");
+    assert_eq!(nonnull(&props), "#1, #8");
+    let short = format!(
+        "{base}%2 = Unpivot %1 groups((#2) lit(TEXT, 'Jan'), (#4, #5) lit(TEXT, 'Feb')) values(#6, #7) name(#8)\nreturn %2\n"
+    );
+    let m = read_err(&short);
+    assert!(m.contains("group has 1 columns"), "{m}");
+    let label = format!(
+        "{base}%2 = Unpivot %1 groups((#2, #3) lit(INT64, 1), (#4, #5) lit(INT64, 2)) values(#6, #7) name(#8)\nreturn %2\n"
+    );
+    let m = read_err(&label);
+    assert!(m.contains("label is INT64"), "{m}");
+}

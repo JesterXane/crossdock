@@ -226,7 +226,7 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `WorkTable` | 0 | `cols(…)` | defines `cols`: the rows of the previous recursive step |
 | `Sample` | 1 | `method(bernoulli|system)`, `percent(e)`, `seed(e)?` | passes |
 | `Pivot` | 1 | `group(#a, …)`, `for(#p)`, `cells((e, #x := f(args) …), …)` | `group`, then each cell's column |
-| `Unpivot` | 1 | `cols(#a, …)`, `value(#v)`, `name(#n)`, `include-nulls` | the input's other columns, then `name`, `value` |
+| `Unpivot` | 1 | `groups((#a, …) e, …)`, `values(#v, …)`, `name(#n)`, `include-nulls` | the input's other columns, then `name`, then `values`. Each input row gives one row per group, in order: the group's label `e` in `name` and its columns in `values`. Every group has as many columns as `values`, and every label has `name`'s type. Without `include-nulls`, a row whose `values` are all null is dropped (DB 37 decision 42) |
 | `MatchRecognize` | 1 | `partition(…)`, `order(…)`, `measures(#x := '…', …)`, `rows(one|all)`, `skip('…')`, `pattern('…')`, `define(v := '…', …)` | `partition` (one row per match) or the input (all rows), then `measures` |
 | `Assert` | 1 | `cond(e)`, `payload(e, …)?` | passes |
 | `Choose` | 2 or more | `when(e, …)`, `map(…)` | the `map` targets. One condition per input, or one fewer (the last input is the else). Lowers the pipe `IF` |
@@ -337,6 +337,7 @@ None of them outputs columns.
 - `Aggregate` groups by columns. A grouping key that is an expression is computed by a `Project` under it. Window functions are computed by a `Window` node under the `Project` that uses them.
 - A `WITH` query is lowered once and shared by every reference (decision 4); `WITH RECURSIVE` lowers to `RecursiveUnion` with a `WorkTable`.
 - A subquery lowers to an `Apply` under the node whose expression holds it, and the expression names its output (decision 9). A scalar subquery is `scalar`. `EXISTS`, `NOT EXISTS` and `IN` that are top-level conjuncts of a `WHERE` are `semi` or `anti`; anywhere else, `EXISTS`, `IN`, `ANY` and `ALL` are `mark` (decision 38): `x IN q` and `x op ANY q` are `mark` with `on(op(x, #c))`, and `x op ALL q` is `not` of the `mark` with `on(not(op(x, #c)))`. `ARRAY(q)` is `scalar` over an `Aggregate` with `fn.array_agg`.
+- `PIVOT` lowers to `Pivot`. An aggregate inside an expression (`sum(qty) * 2`) fills its cell in a hidden column, and a `Project` above computes the expression (decision 43); a `FOR` expression that isn't a column is computed by a `Project` below. `UNPIVOT` lowers to one `Unpivot`; a group with no `AS` label is labelled with its columns' names joined by `_` as `TEXT` (`(jan_q, jan_amt)` gives `'jan_q_jan_amt'`, one column its own name), as BigQuery's [UNPIVOT operator](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unpivot_operator) does (decision 44).
 - Pipe steps lower to the operators they name; `IF` to `Choose`, `TEE` and `FORK` to several roots, `FINISH` to `Project out()`, `DESCRIBE` to `Values` (decision 29), and `ASSERT` to `Assert`.
 
 **Graphs and documents**
