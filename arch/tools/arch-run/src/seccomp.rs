@@ -45,7 +45,8 @@ pub enum Arch {
     Aarch64,
 }
 
-/// Every architecture the runner filters for; the allow-lists must name only calls every one of them has (decision 74).
+/// Every architecture the runner filters for. Each has its own allow-list per runtime profile, naming only calls its
+/// own table has (decisions 74 and 122).
 pub const ARCHES: [Arch; 2] = [Arch::X86_64, Arch::Aarch64];
 
 impl Arch {
@@ -55,6 +56,14 @@ impl Arch {
         match self {
             Arch::X86_64 => 0xC000_003E,
             Arch::Aarch64 => 0xC000_00B7,
+        }
+    }
+
+    /// The name in file names and messages, as the kernel's tables spell it: `x86_64` or `aarch64`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Arch::X86_64 => "x86_64",
+            Arch::Aarch64 => "aarch64",
         }
     }
 

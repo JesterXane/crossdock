@@ -105,7 +105,7 @@ pub struct Started {
     pub log: PathBuf,
 }
 
-/// The allow-list profile of a runtime: its file is `seccomp/<profile>.list` (decision 100).
+/// The allow-list profile of a runtime: its files are `seccomp/<profile>.<arch>.list` (decisions 100 and 122).
 pub fn profile(r: Runtime) -> &'static str {
     match r {
         Runtime::DotnetSelfContained => "dotnet-self-contained",
@@ -113,11 +113,21 @@ pub fn profile(r: Runtime) -> &'static str {
     }
 }
 
-/// The checked-in allow-list of a runtime, compiled in (decisions 73 and 74).
-pub fn allow_list(r: Runtime) -> Vec<String> {
-    seccomp::parse_list(match r {
-        Runtime::DotnetSelfContained => include_str!("../seccomp/dotnet-self-contained.list"),
-        Runtime::StaticNative => include_str!("../seccomp/static-native.list"),
+/// The checked-in allow-list of a runtime on an architecture, compiled in (decisions 73, 74 and 122).
+pub fn allow_list(r: Runtime, arch: Arch) -> Vec<String> {
+    seccomp::parse_list(match (r, arch) {
+        (Runtime::DotnetSelfContained, Arch::X86_64) => {
+            include_str!("../seccomp/dotnet-self-contained.x86_64.list")
+        }
+        (Runtime::DotnetSelfContained, Arch::Aarch64) => {
+            include_str!("../seccomp/dotnet-self-contained.aarch64.list")
+        }
+        (Runtime::StaticNative, Arch::X86_64) => {
+            include_str!("../seccomp/static-native.x86_64.list")
+        }
+        (Runtime::StaticNative, Arch::Aarch64) => {
+            include_str!("../seccomp/static-native.aarch64.list")
+        }
     })
 }
 
@@ -135,13 +145,15 @@ pub fn recording_filter() -> Vec<Insn> {
 /// The enforcing filter for a manifest on this machine's architecture.
 pub fn enforcing_filter(m: &Manifest) -> Result<Vec<Insn>, String> {
     let arch = Arch::native().ok_or("this architecture has no system call table")?;
-    let list = allow_list(m.runtime);
+    let list = allow_list(m.runtime, arch);
     if list.is_empty() {
         return Err(format!(
-            "the {} allow-list (seccomp/{}.list) has no calls yet: record it with `arch-run record` and review it \
-             (decision 98)",
+            "the {} allow-list for {} (seccomp/{}.{}.list) has no calls yet: record it with `arch-run record` on \
+             that architecture and review it (decision 98)",
             profile(m.runtime),
-            profile(m.runtime)
+            arch.name(),
+            profile(m.runtime),
+            arch.name()
         ));
     }
     seccomp::compile(
@@ -305,12 +317,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_listed_name_exists_on_both_architectures() {
+    fn every_listed_name_exists_in_its_architectures_table() {
         for r in [Runtime::DotnetSelfContained, Runtime::StaticNative] {
-            let list = allow_list(r);
             for arch in seccomp::ARCHES {
+                let list = allow_list(r, arch);
                 if let Err(e) = seccomp::compile(arch, list.iter().map(String::as_str)) {
-                    panic!("{}: {e}", profile(r));
+                    panic!("{}.{}: {e}", profile(r), arch.name());
                 }
             }
         }

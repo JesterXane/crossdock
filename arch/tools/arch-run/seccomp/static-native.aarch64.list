@@ -1,0 +1,5 @@
+# The system calls a static-native instance may make on aarch64 (JAM-727 decisions 15, 73, 74, 100 and
+# 122): one name per line, each in seccomp/aarch64.tbl. A manifest may add calls with a reason (field 18).
+#
+# Not recorded yet. Until it is, the runner refuses to start a static-native instance on aarch64 rather than
+# run it unfiltered. CI's ARCH job records it on its aarch64 leg; a person reviews it before it is copied here.

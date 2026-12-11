@@ -22,9 +22,11 @@ pub fn names(arch: Arch, numbers: impl IntoIterator<Item = u32>) -> BTreeSet<Str
 /// The text of the new file: a header comment, then one name per line.
 pub fn file_text(kind: &str, arch: Arch, names: &BTreeSet<String>) -> String {
     let mut s = format!(
-        "# System calls seen by arch-run record for runtime kind {kind} on {arch:?} ({} names).\n\
-         # Review before copying into the checked-in list (JAM-727 decision 98).\n",
-        names.len()
+        "# System calls seen by arch-run record for runtime kind {kind} on {} ({} names).\n\
+         # Review before copying into seccomp/{kind}.{}.list (JAM-727 decisions 98 and 122).\n",
+        arch.name(),
+        names.len(),
+        arch.name()
     );
     for n in names {
         s.push_str(n);

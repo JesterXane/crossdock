@@ -312,7 +312,7 @@ fn record_one(
         .map_err(|e| format!("--out {}: {e}", out.display()))?;
     print!(
         "{}",
-        record::report(&record::diff(&names, &start::allow_list(runtime)))
+        record::report(&record::diff(&names, &start::allow_list(runtime, arch)))
     );
     println!(
         "{} names written to {}; {foreign} calls in another architecture's mode not kept; entry exit: {exit:?}; run log \

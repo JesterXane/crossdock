@@ -1,6 +1,7 @@
 # ARCH: the Rust workspace in arch/ (ARCH 1, JAM-668). A reusable workflow, called from ci.yml; the required check
 # "Build and test" needs it, so branch protection does not change. Runs on x86_64 Linux and on Windows (JAM-668
-# decision 28), so path and line-ending handling is tested on both.
+# decision 28), so path and line-ending handling is tested on both, and on aarch64 Linux (JAM-727 decision 122), so the
+# process runner's seccomp allow-lists are recorded on both architectures it filters for.
 #
 #   1. installs the pinned toolchain with a pinned rustup-init, checked against its SHA-256;
 #   2. compiles crossdb-policy with plain rustc and runs the std-only, layering and unsafe gates and the format gate
@@ -9,14 +10,15 @@
 #   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
 #   4. runs the tests: the parsers, the golden files, 20,000 fuzz inputs per target, and arch-fitness on this
 #      repository;
-#   5. on Linux, lints the workspace for the static musl target and checks arch-artifact links statically (ARCH 59);
+#   5. on Linux, lints the workspace for the leg's static musl target and checks arch-artifact links statically
+#      (ARCH 59);
 #   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
 #      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
-#   7. on Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
+#   7. on x86_64 Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
 #   8. on Linux, runs the process runner's isolation tests as root (JAM-727 decision 21), last and in their own
 #      target directory, so no root-owned file is left where the steps before write;
-#   9. on Linux, records the seccomp allow-lists with `arch-run record` as root (JAM-727 decision 111) and uploads
-#      them as the workflow artifact seccomp-recorded-lists, for review before they are committed.
+#   9. on Linux, records the seccomp allow-lists with `arch-run record` as root (JAM-727 decisions 111 and 122) and
+#      uploads them as the workflow artifact seccomp-recorded-lists-<arch>, for review before they are committed.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -39,6 +41,16 @@ jobs:
             rustup-target: x86_64-unknown-linux-gnu
             rustup-init: rustup-init
             rustup-sha256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+            arch: x86_64
+            musl: x86_64-unknown-linux-musl
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rustup-target: aarch64-unknown-linux-gnu
+            rustup-init: rustup-init
+            rustup-sha256: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+            arch: aarch64
+            musl: aarch64-unknown-linux-musl
+            rid: linux-arm64
           - os: windows-latest
             rustup-target: x86_64-pc-windows-msvc
             rustup-init: rustup-init.exe
@@ -102,14 +114,16 @@ jobs:
         run: cargo test --workspace --locked
 
       # ARCH 59 (JAM-727): the runner and arch-artifact ship as static binaries linked against musl. The target comes
-      # from the pinned toolchain; only the Linux leg adds it.
+      # from the pinned toolchain; only the Linux legs add it, each for its own architecture.
       - name: Static musl build (Linux)
         if: runner.os == 'Linux'
+        env:
+          MUSL: ${{ matrix.musl }}
         run: |
-          rustup target add x86_64-unknown-linux-musl
-          cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings
-          cargo build -p arch-artifact --release --locked --target x86_64-unknown-linux-musl
-          file target/x86_64-unknown-linux-musl/release/arch-artifact | tee /dev/stderr | grep -q "static"
+          rustup target add "$MUSL"
+          cargo clippy --workspace --all-targets --locked --target "$MUSL" -- -D warnings
+          cargo build -p arch-artifact --release --locked --target "$MUSL"
+          file "target/$MUSL/release/arch-artifact" | tee /dev/stderr | grep -q "static"
 
       - name: Architecture fitness functions (CLAUDE.md rule 1)
         run: cargo run -q -p arch-fitness --locked -- check --root .. --github
@@ -125,8 +139,9 @@ jobs:
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
+      # Also used by the allow-list recording on both Linux legs, which publishes Crossdock.App.
       - name: Set up .NET (ARCH 2 demo)
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -177,24 +192,28 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-isolation
+          MUSL: ${{ matrix.musl }}
         run: |
-          cargo build -q -p arch-run-probe --locked --target x86_64-unknown-linux-musl
+          cargo build -q -p arch-run-probe --locked --target "$MUSL"
           sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
             "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
-            ARCH_RUN_PROBE="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/debug/arch-run-probe" \
+            ARCH_RUN_PROBE="$CARGO_TARGET_DIR/$MUSL/debug/arch-run-probe" \
             cargo test -p arch-run --test isolation --locked -- --ignored --test-threads 1
 
-      # ARCH 59 (JAM-727 decisions 111, 116 and 117): records the system calls each runtime's instances make, with
-      # `arch-run record` as root, and uploads the lists for review. They are committed by hand to
-      # tools/arch-run/seccomp/ once reviewed; this step never writes them. static-native.list holds crossdb-server's
-      # calls only; the probe's are recorded so the isolation tests can name its extra calls in their manifests
-      # (decision 117). The app is built with the pinned system libraries (dotnet-runtime-libs.sh), serves two HTTP
+      # ARCH 59 (JAM-727 decisions 111, 116, 117 and 122): records the system calls each runtime's instances make on
+      # this leg's architecture, with `arch-run record` as root, and uploads the lists for review. They are committed by
+      # hand to tools/arch-run/seccomp/<profile>.<arch>.list once reviewed; this step never writes them. The
+      # static-native lists hold crossdb-server's calls only; the probe's are recorded so the isolation tests can name
+      # its extra calls in their manifests (decision 117). The app is built with the pinned system libraries (dotnet-runtime-libs.sh), serves two HTTP
       # requests, then gets SIGINT, so its shutdown is recorded too. Runs even if the isolation tests failed.
       - name: Record the seccomp allow-lists (Linux)
         if: runner.os == 'Linux' && !cancelled()
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-record
           DOTNET_NOLOGO: "1"
+          ARCH: ${{ matrix.arch }}
+          MUSL: ${{ matrix.musl }}
+          RID: ${{ matrix.rid }}
         run: |
           set -euo pipefail
           t=$CARGO_TARGET_DIR
@@ -202,14 +221,14 @@ jobs:
           sudo rm -rf "$w"
           mkdir -m 755 "$w" "$w/probe" "$w/server" "$w/lists"
           cargo build -q -p arch-run -p arch-artifact --locked
-          cargo build -q -p arch-run-probe --locked --target x86_64-unknown-linux-musl
-          (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target x86_64-unknown-linux-musl)
-          dotnet publish ../src/Crossdock.App -c Release -r linux-x64 --self-contained -o "$w/app" -v quiet
-          tools/arch-run/dotnet-runtime-libs.sh "$w/app"
+          cargo build -q -p arch-run-probe --locked --target "$MUSL"
+          (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target "$MUSL")
+          dotnet publish ../src/Crossdock.App -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
+          tools/arch-run/dotnet-runtime-libs.sh --arch "$ARCH" "$w/app"
           # A binary every instance's user can reach, as in the isolation tests.
           install -m 555 "$t/debug/arch-run" "$w/arch-run"
-          install -m 555 "$t/x86_64-unknown-linux-musl/debug/arch-run-probe" "$w/probe/arch-run-probe"
-          install -m 555 "$t/x86_64-unknown-linux-musl/release/crossdb-server" "$w/server/crossdb-server"
+          install -m 555 "$t/$MUSL/debug/arch-run-probe" "$w/probe/arch-run-probe"
+          install -m 555 "$t/$MUSL/release/crossdb-server" "$w/server/crossdb-server"
           cat > "$w/probe.cxd" <<'EOF'
           format: 3
           kind: service
@@ -282,6 +301,6 @@ jobs:
         if: runner.os == 'Linux' && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: seccomp-recorded-lists
+          name: seccomp-recorded-lists-${{ matrix.arch }}
           path: /tmp/arch-record/lists/
           if-no-files-found: warn

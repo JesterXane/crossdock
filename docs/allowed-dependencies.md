@@ -8,7 +8,9 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
 - For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
-- In a `dotnet-self-contained` artifact (ARCH 59, JAM-727 decisions 112, 113 and 115, user-approved 2026-12-11), the shared libraries a self-contained .NET publish loads from the system, and their licence notices, from five pinned Ubuntu 24.04 packages (decision 118 added the fifth). `arch/tools/arch-run/dotnet-runtime-libs.sh` downloads them from `http://archive.ubuntu.com/ubuntu/`, checks each SHA-256 and copies only the libraries listed:
+- In a `dotnet-self-contained` artifact (ARCH 59, JAM-727 decisions 112, 113, 115 and 123, user-approved 2026-12-11), the shared libraries a self-contained .NET publish loads from the system, and their licence notices, from five pinned Ubuntu 24.04 packages per architecture (decision 118 added the fifth). `arch/tools/arch-run/dotnet-runtime-libs.sh --arch x86_64|aarch64` downloads them, checks each SHA-256 and copies only the libraries listed, with the program interpreter at the path the apphost names.
+
+  x86_64 (amd64), from `http://archive.ubuntu.com/ubuntu/`; interpreter at `lib64/ld-linux-x86-64.so.2`:
 
   | Package (path in the archive) | SHA-256 | Libraries copied | Licence |
   | -- | -- | -- | -- |
@@ -17,6 +19,16 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
   | `pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0` | `libstdc++.so.6` | GNU GPL 3 with the GCC Runtime Library Exception 3.1 |
   | `pool/main/i/icu/libicu74_74.2-1ubuntu3.3_amd64.deb` | `8f7ffb2b03dbad52edd6244b80ea17a08c6ac72852a0755c799cfa0ad29548d0` | `libicuuc.so.74`, `libicui18n.so.74`, `libicudata.so.74` | The ICU licence, MIT-style (the package's `copyright` file: `License: MIT`, Copyright Unicode, Inc.) |
   | `pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `b95c172411a7fdae70307cf33a9f5320ba5e056b556454543dd5b679d5ce1c4f` | None: only its `copyright` file, the notice of `libgcc-s1` and `libstdc++6` | As above |
+
+  aarch64 (arm64), the same versions from `http://ports.ubuntu.com/ubuntu-ports/` (decision 123); interpreter at `lib/ld-linux-aarch64.so.1`; same libraries and licences:
+
+  | Package (path in the archive) | SHA-256 |
+  | -- | -- |
+  | `pool/main/g/glibc/libc6_2.39-0ubuntu8.13_arm64.deb` | `c8440b6380f1a4a541cab5f7b9beac779f8d60a783aa2f93e54e217da6d6f1b8` |
+  | `pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `5b191f79ad985a9a653dbba45214619f729f9178a9bdf92f7c68db06c50d070b` |
+  | `pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `f84a05ac45a6884109b6527e911081a38263b89e042fc94a338cf975f61a330c` |
+  | `pool/main/i/icu/libicu74_74.2-1ubuntu3.3_arm64.deb` | `a5abce487148a526b674ada9f9e01506055d5f66ff3dcc540cb0c507d8cd1b73` |
+  | `pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `bddbe21061fdc73a23e7de79ece91693bf61aa22d634d1c69c5048385c114968` |
 
   Each copy carries its licence notices (decision 118): the script copies the `copyright` files of `libc6`, `gcc-14-base` and `libicu74` to `usr/share/doc/<package>/copyright` in the artifact.
 

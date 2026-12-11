@@ -73,7 +73,7 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `testing/arch-bench` (test): benchmarks, run on GitHub only.
 - `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo` (demo): the visual demos of ARCH 1, ARCH 7a and ARCH 2.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
