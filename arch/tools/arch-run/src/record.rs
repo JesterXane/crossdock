@@ -73,35 +73,6 @@ pub fn report(d: &Diff) -> String {
     s
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_become_sorted_unique_names_and_unknown_ones_stay_visible() {
-        let n = names(Arch::X86_64, [1, 0, 1, 59, 9999]);
-        assert_eq!(
-            n.into_iter().collect::<Vec<_>>(),
-            ["#9999", "execve", "read", "write"]
-        );
-    }
-
-    #[test]
-    fn the_diff_names_what_was_added_and_what_was_never_seen() {
-        let rec: BTreeSet<String> = ["read", "write", "openat"].map(String::from).into();
-        let list = ["read", "close"].map(String::from);
-        let d = diff(&rec, &list);
-        assert_eq!(d.added, ["openat", "write"]);
-        assert_eq!(d.missing, ["close"]);
-        assert_eq!(
-            report(&d),
-            "+ openat\n+ write\n- close\n2 added, 1 missing against the checked-in list\n"
-        );
-        let text = file_text("static-native", Arch::X86_64, &rec);
-        assert!(text.ends_with("openat\nread\nwrite\n") && text.contains("3 names"));
-    }
-}
-
 /// What `/proc/<pid>/fd/<n>` reads as for a seccomp listener (the kernel names its anonymous inode
 /// `seccomp notify`, `kernel/seccomp.c`).
 pub const LISTENER_LINK: &str = "anon_inode:seccomp notify";
@@ -147,7 +118,7 @@ pub fn collect(
     Ok((seen, foreign))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod runtime_tests {
     use super::*;
 
@@ -163,5 +134,34 @@ mod runtime_tests {
         assert_eq!(listener_fd(&root, 42).unwrap(), Some(7));
         assert!(listener_fd(&root, 43).is_err(), "no such process");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_become_sorted_unique_names_and_unknown_ones_stay_visible() {
+        let n = names(Arch::X86_64, [1, 0, 1, 59, 9999]);
+        assert_eq!(
+            n.into_iter().collect::<Vec<_>>(),
+            ["#9999", "execve", "read", "write"]
+        );
+    }
+
+    #[test]
+    fn the_diff_names_what_was_added_and_what_was_never_seen() {
+        let rec: BTreeSet<String> = ["read", "write", "openat"].map(String::from).into();
+        let list = ["read", "close"].map(String::from);
+        let d = diff(&rec, &list);
+        assert_eq!(d.added, ["openat", "write"]);
+        assert_eq!(d.missing, ["close"]);
+        assert_eq!(
+            report(&d),
+            "+ openat\n+ write\n- close\n2 added, 1 missing against the checked-in list\n"
+        );
+        let text = file_text("static-native", Arch::X86_64, &rec);
+        assert!(text.ends_with("openat\nread\nwrite\n") && text.contains("3 names"));
     }
 }

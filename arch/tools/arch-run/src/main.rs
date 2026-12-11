@@ -20,9 +20,12 @@ fn usage() -> String {
         u.push_str(arch_run::client::USAGE);
         u.push('\n');
     }
+    #[cfg(not(unix))]
+    u.push_str("  arch-run runs on Linux only\n");
     u
 }
 
+#[cfg(unix)]
 fn done(r: Result<(), String>) -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -35,6 +38,7 @@ fn done(r: Result<(), String>) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(unix)]
     let rest = args.get(1..).unwrap_or(&[]);
     match args.first().map(String::as_str) {
         #[cfg(target_os = "linux")]
