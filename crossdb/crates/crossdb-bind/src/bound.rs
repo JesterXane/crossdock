@@ -620,7 +620,9 @@ pub enum RelOp {
         kept: Vec<usize>,
         groups: Vec<UnpivotGroup>,
     },
-    MatchRecognize,
+    /// `MATCH_RECOGNIZE`. The expressions are the `PARTITION BY` keys, the `ORDER BY` keys, the `DEFINE`
+    /// conditions, then the `MEASURES`, as the detail counts them.
+    MatchRecognize(Box<MatchRecognizeDetail>),
     Sample {
         method: String,
     },
@@ -675,6 +677,36 @@ pub enum RelOp {
 pub struct UnpivotGroup {
     pub columns: Vec<usize>,
     pub label: String,
+}
+
+/// What lowering needs of a `MATCH_RECOGNIZE` besides its expressions: the IR keeps the measures, the pattern and
+/// the conditions as their CrossQL text (wiki CrossDB-IR-Text-Format, `MatchRecognize`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchRecognizeDetail {
+    pub partition: usize,
+    /// Each `ORDER BY` key's (ascending, nulls first).
+    pub order: Vec<(bool, Option<bool>)>,
+    /// Each measure's text, in order.
+    pub measures: Vec<String>,
+    pub rows: RowsPerMatch,
+    /// `AFTER MATCH SKIP`'s words, `PAST LAST ROW` when absent.
+    pub skip: String,
+    /// `INITIAL` (false) or `SEEK` (true).
+    pub seek: Option<bool>,
+    pub pattern: String,
+    pub subsets: Vec<(String, Vec<String>)>,
+    /// Each pattern variable's name and condition text.
+    pub define: Vec<(String, String)>,
+}
+
+/// `ROWS PER MATCH`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsPerMatch {
+    One,
+    All,
+    AllShowEmpty,
+    AllOmitEmpty,
+    AllWithUnmatched,
 }
 
 /// A relation node.

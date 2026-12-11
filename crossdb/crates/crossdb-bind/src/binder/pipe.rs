@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph};
 use crossdb_crossql::ast::{self, PipeStep};
+use crossdb_crossql::keywords::Kw;
 use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::literal;
 use crossdb_crossql::span::Span;
@@ -12,7 +13,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Result, Scope, ident, name};
 use crate::bound::{
-    Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind, UnpivotGroup,
+    Action, Column, ExprId, ExprKind, JoinKind, MatchRecognizeDetail, ObjectRef, RelId, RelOp,
+    RowsPerMatch, SetKind, UnpivotGroup,
 };
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -818,10 +820,12 @@ impl Binder<'_> {
             partition.push(x);
             exprs.push(x);
         }
+        let mut order = Vec::new();
         for s in &spec.order_by {
             let x = self.expr(s.expr, Cx::plain())?;
             self.sortable(x)?;
             exprs.push(x);
+            order.push((s.ascending.unwrap_or(true), s.nulls_first));
         }
         // The pattern variables qualify the input's columns in MEASURES and DEFINE.
         let mut vars: Vec<Ident> = Vec::new();
@@ -863,8 +867,10 @@ impl Binder<'_> {
             ..Cx::plain()
         };
         let saved = std::mem::take(&mut self.aggregates);
-        for (_, e) in &spec.define {
+        let mut define = Vec::new();
+        for (v, e) in &spec.define {
             exprs.push(self.boolean(*e, cx)?);
+            define.push((ident(v).text, self.text(self.ast.span(*e)).to_string()));
         }
         let mut cols: Vec<Column> = match spec.rows_per_match {
             Some(ast::RowsPerMatch::All(_)) => self.columns(rel).to_vec(),
@@ -873,7 +879,9 @@ impl Binder<'_> {
                 .map(|p| self.column_of(*p, self.name_of(*p)))
                 .collect(),
         };
+        let mut measures = Vec::new();
         for (m, n) in &spec.measures {
+            measures.push(self.text(self.ast.span(*m)).to_string());
             let x = self.expr(*m, cx)?;
             if *self.ty(x) == Ty::Unknown {
                 self.set_type(x, &Type::Text);
@@ -888,7 +896,47 @@ impl Binder<'_> {
                 c.qualifier = Some(q.clone());
             }
         }
-        Ok(self.rel(RelOp::MatchRecognize, vec![rel], exprs, cols, span))
+        let rows = match spec.rows_per_match {
+            None | Some(ast::RowsPerMatch::One) => RowsPerMatch::One,
+            Some(ast::RowsPerMatch::All(None)) => RowsPerMatch::All,
+            Some(ast::RowsPerMatch::All(Some(Kw::Show))) => RowsPerMatch::AllShowEmpty,
+            Some(ast::RowsPerMatch::All(Some(Kw::Omit))) => RowsPerMatch::AllOmitEmpty,
+            Some(ast::RowsPerMatch::All(Some(_))) => RowsPerMatch::AllWithUnmatched,
+        };
+        let skip = match &spec.after_match {
+            None | Some(ast::AfterMatchSkip::PastLastRow) => "PAST LAST ROW".to_string(),
+            Some(ast::AfterMatchSkip::ToNextRow) => "TO NEXT ROW".to_string(),
+            Some(ast::AfterMatchSkip::To { position, variable }) => {
+                let v = ident(variable).text;
+                match position {
+                    Some(Kw::First) => format!("TO FIRST {v}"),
+                    Some(_) => format!("TO LAST {v}"),
+                    None => format!("TO {v}"),
+                }
+            }
+        };
+        let detail = MatchRecognizeDetail {
+            partition: partition.len(),
+            order,
+            measures,
+            rows,
+            skip,
+            seek: spec.mode.map(|k| k == Kw::Seek),
+            pattern: self.text(spec.pattern.span).to_string(),
+            subsets: spec
+                .subsets
+                .iter()
+                .map(|(n, vs)| (ident(n).text, vs.iter().map(|v| ident(v).text).collect()))
+                .collect(),
+            define,
+        };
+        Ok(self.rel(
+            RelOp::MatchRecognize(Box::new(detail)),
+            vec![rel],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     /// A column reference's column name.
