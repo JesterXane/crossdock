@@ -98,6 +98,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "contract-kernel"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "contract-pim"
+version = "0.1.0"
+dependencies = [
+ "contract-kernel",
+ "crossdb-types",
+]
+
+[[package]]
 name = "contract-sample-base"
 version = "0.1.0"
 dependencies = [

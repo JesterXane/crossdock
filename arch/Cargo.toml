@@ -14,7 +14,7 @@
 [workspace]
 resolver = "3"
 # ARCH 2 adds "contracts/*" with the first generated package: Cargo rejects a member glob that matches nothing.
-members = ["crates/*", "testing/*", "tools/*", "demos/*"]
+members = ["contracts/*", "crates/*", "testing/*", "tools/*", "demos/*"]
 
 [workspace.package]
 version = "0.1.0"
