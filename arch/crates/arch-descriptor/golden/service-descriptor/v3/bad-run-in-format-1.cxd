@@ -1,0 +1,8 @@
+format: 1
+kind: host
+name: app
+owner: o
+services:
+  - pim
+run:
+  runtime: static-native

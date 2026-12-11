@@ -1,0 +1,16 @@
+# The system calls a static-native instance may make on x86_64 (JAM-727 decisions 15, 73, 74, 100 and
+# 122): one name per line, each in seccomp/x86_64.tbl. A manifest may add calls with a reason (field 18).
+#
+# Recorded with `arch-run record` by CI's ARCH job (run 48802738669, commit f807f0c) from crossdb-server,
+# which is still DB 1's empty main; DB 52 records it again. Reviewed and approved by the user (decisions
+# 117 and 119).
+arch_prctl
+execve
+exit_group
+mmap
+mprotect
+poll
+rt_sigaction
+rt_sigprocmask
+set_tid_address
+sigaltstack

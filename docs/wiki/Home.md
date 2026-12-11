@@ -27,6 +27,10 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
 - [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
 - [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format): the `service.cxd` format every project declares itself in, and the checks `arch-fitness` runs on it
+- [ARCH Artifact Format](ARCH-Artifact-Format): the signed `.cxa` file the process runner starts (manifest, files by SHA-512, Ed25519 signature), the signing key file and the node's content-addressed store
+- [ARCH Run API Format](ARCH-Run-API-Format): the messages the node agent and the `arch-run` command send the process runner over its local socket, and the events it streams back
+- [ARCH Run Log Format](ARCH-Run-Log-Format): the file the process runner writes each instance's output to, line by line, byte for byte, synced before an exit is reported
+- [ARCH Run State Format](ARCH-Run-State-Format): the file the process runner keeps per instance so its instances survive a restart of the runner, and how it reattaches to them
 - [ARCH Contract IDL Format](ARCH-Contract-IDL-Format): the `.cxi` format contract packages are written in, and the C# and Rust `arch-idlgen` generates from it
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [ORM Schema Format](ORM-Schema-Format): the schema language every module's `.cxs` file is written in (format 1): its grammar, types, policies, errors and canonical form

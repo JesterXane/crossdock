@@ -5,7 +5,7 @@
 //!   one found walking up from the project's folder, here up to the repository root (MSBuild stops at the first one
 //!   it finds; <https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory>). `arch-msbuild`
 //!   reads them and fails closed on anything it does not evaluate.
-//! - Rust: every package of the Cargo workspaces `arch/`, `msg/` and `orm/` whose layer the workspace lists in
+//! - Rust: every package of the Cargo workspaces `arch/`, `msg/`, `orm/` and `crossdb/` whose layer the workspace lists in
 //!   `[workspace.metadata.arch] deployable-layers`. Its references are its `path` dependencies. Manifests are read
 //!   with `crossdb-policy`'s TOML reader and workspace loader.
 //!
@@ -23,7 +23,8 @@ use crossdb_policy::workspace::{self as cargo_ws, normalize};
 use crate::{Finding, Pos, code};
 
 /// The Cargo workspaces that may hold deployable Rust packages, relative to the repository root.
-pub const RUST_WORKSPACES: [&str; 3] = ["arch", "msg", "orm"];
+/// `crossdb` was added in JAM-727 (ARCH 59, decision 36); its packages name their layer in `[package.metadata.crossdb]`.
+pub const RUST_WORKSPACES: [&str; 4] = ["arch", "msg", "orm", "crossdb"];
 
 /// The keys `[workspace.metadata.arch]` may hold.
 pub const ARCH_KEYS: [&str; 1] = ["deployable-layers"];
@@ -435,7 +436,13 @@ fn deployable_layers(
         ));
         return out;
     };
-    let own = ws.policy.layers.clone().unwrap_or_default();
+    // A workspace without its own layer list (crossdb/) has CrossDB's engine layers.
+    let own: Vec<String> = ws.policy.layers.clone().unwrap_or_else(|| {
+        crossdb_policy::layering::ENGINE_LAYERS
+            .iter()
+            .map(|l| (*l).to_string())
+            .collect()
+    });
     for n in names {
         if own.iter().any(|l| l == n) {
             out.insert(n.to_string());
@@ -445,7 +452,7 @@ fn deployable_layers(
                 line(e.line),
                 code::PROJECT_FILE,
                 format!(
-                    "[workspace.metadata.arch] deployable-layers: \"{n}\" is not one of the workspace's own layers in [workspace.metadata.policy] layers ({})",
+                    "[workspace.metadata.arch] deployable-layers: \"{n}\" is not one of the workspace's own layers ({})",
                     own.join(", ")
                 ),
             ));

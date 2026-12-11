@@ -1,4 +1,4 @@
-//! The writer: a model back to format-1 text, in the key order of the wiki page's example. Parsing what it writes
+//! The writer: a model back to format 1 or 3 text, in the key order of the wiki page's example. Parsing what it writes
 //! gives the same model apart from positions; the fuzz target checks that for every input the parser accepts.
 
 use arch_chassis::{Fallback, Mode, Published, Role, ServiceDescriptor};
@@ -11,6 +11,10 @@ fn text(s: &str) -> String {
         || s.starts_with(' ')
         || s.ends_with(' ')
         || s.contains(" #")
+        // In a list item, `key: value` or `key:` would read back as a mapping, and a leading `-` as a nested item.
+        || s.contains(": ")
+        || s.ends_with(':')
+        || s.starts_with('-')
         || s.contains('\t')
         || s.contains(['\n', '\r']);
     if needs_quotes {
@@ -112,5 +116,55 @@ pub fn write(d: &ServiceDescriptor) -> String {
             }
         }
     }
+    if let Some(r) = &d.run {
+        l("run:".into());
+        l(format!("  runtime: {}", r.runtime.as_str()));
+        l(format!("  entry: {}", r.entry));
+        if !r.args.is_empty() {
+            l("  args:".into());
+            for a in &r.args {
+                l(format!("    - {}", text(a)));
+            }
+        }
+        if !r.env.is_empty() {
+            l("  env:".into());
+            for (n, v) in &r.env {
+                l(format!("    - {}", text(&format!("{n}={v}"))));
+            }
+        }
+        l("  cpu:".into());
+        l(format!("    weight: {}", r.cpu_weight));
+        if let Some(q) = r.cpu_quota {
+            l(format!("    quota: {}ms", q.0));
+        }
+        l(format!("    period: {}ms", r.cpu_period.0));
+        l(format!("  memory: {}", size(r.memory_bytes)));
+        l(format!("  io-weight: {}", r.io_weight));
+        l(format!("  pids: {}", r.pids));
+        if !r.ports.is_empty() {
+            l("  ports:".into());
+            for (p, n) in &r.ports {
+                l(format!("    - {} {n}", p.as_str()));
+            }
+        }
+        l(format!("  identity: {}", r.identity));
+        if !r.syscalls.is_empty() {
+            l("  syscalls:".into());
+            for (n, why) in &r.syscalls {
+                l(format!("    - name: {n}"));
+                l(format!("      reason: {}", text(why)));
+            }
+        }
+    }
     o
+}
+
+/// A byte count in the largest binary unit that divides it exactly (it is always a whole number of KiB).
+fn size(bytes: u64) -> String {
+    for (unit, shift) in [("TiB", 40), ("GiB", 30), ("MiB", 20)] {
+        if bytes.is_multiple_of(1 << shift) {
+            return format!("{}{unit}", bytes >> shift);
+        }
+    }
+    format!("{}KiB", bytes >> 10)
 }

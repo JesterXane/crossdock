@@ -1,0 +1,15 @@
+# The system calls a static-native instance may make on aarch64 (JAM-727 decisions 15, 73, 74, 100 and
+# 122): one name per line, each in seccomp/aarch64.tbl. A manifest may add calls with a reason (field 18).
+#
+# Recorded with `arch-run record` by CI's ARCH job on its aarch64 leg (run 48806257149, commit b602c38)
+# from crossdb-server, which is still DB 1's empty main; DB 52 records it again. Reviewed and approved by
+# the user (decision 126).
+execve
+exit_group
+mmap
+mprotect
+ppoll
+rt_sigaction
+rt_sigprocmask
+set_tid_address
+sigaltstack

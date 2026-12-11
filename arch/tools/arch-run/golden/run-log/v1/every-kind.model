@@ -1,0 +1,10 @@
+instance 11111111111111111111111111111111
+start 1
+unit orders
+release 2026.12.09-1
+node node-1.crossdock
+1 stdout 68656c6c6f
+2 stderr 6f6f7073
+3 dropped 7
+4 exit code 0
+torn-tail 0

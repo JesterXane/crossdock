@@ -6,4 +6,10 @@
 # Paths are relative to arch/. The fuzz target is in arch-fuzz (testing/arch-fuzz/src/targets).
 
 service-descriptor 1 arch-descriptor ARCH-Service-Descriptor-Format crates/arch-descriptor/golden/service-descriptor/v1 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-descriptor/src/lib.rs,crates/arch-descriptor/src/schema.rs,crates/arch-descriptor/src/values.rs service-descriptor
+artifact 1 arch-artifact ARCH-Artifact-Format crates/arch-artifact/golden/artifact/v1 crates/arch-artifact/src/manifest.rs,crates/arch-artifact/src/signed.rs pending:JAM-1010
+service-descriptor 2 skipped a frozen format 1 golden file pins format 2 as unsupported (JAM-727 decision 38)
+service-descriptor 3 arch-descriptor ARCH-Service-Descriptor-Format#schema-format-3 crates/arch-descriptor/golden/service-descriptor/v3 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-descriptor/src/lib.rs,crates/arch-descriptor/src/schema.rs,crates/arch-descriptor/src/values.rs service-descriptor
+run-api 1 arch-run ARCH-Run-API-Format tools/arch-run/golden/run-api/v1 tools/arch-run/src/api.rs pending:JAM-1010
+run-log 1 arch-run ARCH-Run-Log-Format tools/arch-run/golden/run-log/v1 tools/arch-run/src/runlog.rs pending:JAM-1010
+run-state 1 arch-run ARCH-Run-State-Format tools/arch-run/golden/run-state/v1 tools/arch-run/src/state.rs pending:JAM-1010
 contract-idl 1 arch-idl ARCH-Contract-IDL-Format crates/arch-idl/golden/idl/v1 crates/arch-idl/src/lib.rs,crates/arch-idl/src/lex.rs,crates/arch-idl/src/parse.rs,crates/arch-idl/src/ast.rs,crates/arch-idl/src/check.rs,crates/arch-idl/src/canonical.rs,crates/arch-idl/src/names.rs,tools/arch-idlgen/src/cs.rs,tools/arch-idlgen/src/rs.rs,tools/arch-idlgen/src/project.rs pending:JAM-1032

@@ -1,5 +1,7 @@
-# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
-format: 1
+# Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+# The run: section is JAM-727 decision 114. Configuration keys are upper case because format 3's environment names
+# are A-Z, 0-9 and _; .NET reads configuration keys case-insensitively.
+format: 3
 kind: host
 name: app
 owner: crossdock-core
@@ -15,3 +17,20 @@ services:
   - pim
   - simulation
   - warehouse
+
+run:
+  runtime: dotnet-self-contained
+  entry: Crossdock.App
+  env:
+    - ASPNETCORE_HTTP_PORTS=8080
+    - CONNECTIONSTRINGS__CROSSDOCK=Data Source=/data/crossdock.db
+    - MESSAGING__DATADIRECTORY=/data/messaging
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 1GiB
+  io-weight: 100
+  pids: 256
+  ports:
+    - tcp 8080
+  identity: app.crossdock

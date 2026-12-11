@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "platform"
+
+[dependencies]
+# The OS random source for key generation (DB 102's plan: seeds come through our own OS bindings).
+crossdb-sys = { path = "../crossdb-sys" }

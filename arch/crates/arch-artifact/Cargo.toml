@@ -1,0 +1,19 @@
+[package]
+name = "arch-artifact"
+description = "The artifact format (format 1) for the process runner: signed manifests and the content-addressed file store (ARCH 59, JAM-727)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "catalog"
+
+[dependencies]
+crossdb-crypto = { path = "../../../crossdb/crates/crossdb-crypto" }
+# sync_dir, so a blob's rename is durable (wiki "Store layout").
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
+# A service descriptor's run: section is the build's spec (decisions 34 and 41).
+arch-chassis = { path = "../arch-chassis" }
+arch-descriptor = { path = "../arch-descriptor" }

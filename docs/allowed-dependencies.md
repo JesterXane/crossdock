@@ -8,6 +8,30 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
 - For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
+- In a `dotnet-self-contained` artifact (ARCH 59, JAM-727 decisions 112, 113, 115 and 123, user-approved 2026-12-11), the shared libraries a self-contained .NET publish loads from the system, and their licence notices, from five pinned Ubuntu 24.04 packages per architecture (decision 118 added the fifth). `arch/tools/arch-run/dotnet-runtime-libs.sh --arch x86_64|aarch64` downloads them, checks each SHA-256 and copies only the libraries listed, with the program interpreter at the path the apphost names.
+
+  x86_64 (amd64), from `http://archive.ubuntu.com/ubuntu/`; interpreter at `lib64/ld-linux-x86-64.so.2`:
+
+  | Package (path in the archive) | SHA-256 | Libraries copied | Licence |
+  | -- | -- | -- | -- |
+  | `pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb` | `e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f` | `ld-linux-x86-64.so.2`, `libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1` | GNU LGPL 2.1 or later (the package's `copyright` file) |
+  | `pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `aa7fadbe33b78bcf99885318040601c550c208929565b179891d9a3cc2aa68cd` | `libgcc_s.so.1` | GNU GPL 3 with the GCC Runtime Library Exception 3.1 (the `gcc-14-base` package's `copyright` file; https://www.gnu.org/licenses/gcc-exception-3.1.html) |
+  | `pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0` | `libstdc++.so.6` | GNU GPL 3 with the GCC Runtime Library Exception 3.1 |
+  | `pool/main/i/icu/libicu74_74.2-1ubuntu3.3_amd64.deb` | `8f7ffb2b03dbad52edd6244b80ea17a08c6ac72852a0755c799cfa0ad29548d0` | `libicuuc.so.74`, `libicui18n.so.74`, `libicudata.so.74` | The ICU licence, MIT-style (the package's `copyright` file: `License: MIT`, Copyright Unicode, Inc.) |
+  | `pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `b95c172411a7fdae70307cf33a9f5320ba5e056b556454543dd5b679d5ce1c4f` | None: only its `copyright` file, the notice of `libgcc-s1` and `libstdc++6` | As above |
+
+  aarch64 (arm64), the same versions from `http://ports.ubuntu.com/ubuntu-ports/` (decision 123); interpreter at `lib/ld-linux-aarch64.so.1`; same libraries and licences:
+
+  | Package (path in the archive) | SHA-256 |
+  | -- | -- |
+  | `pool/main/g/glibc/libc6_2.39-0ubuntu8.13_arm64.deb` | `c8440b6380f1a4a541cab5f7b9beac779f8d60a783aa2f93e54e217da6d6f1b8` |
+  | `pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `5b191f79ad985a9a653dbba45214619f729f9178a9bdf92f7c68db06c50d070b` |
+  | `pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `f84a05ac45a6884109b6527e911081a38263b89e042fc94a338cf975f61a330c` |
+  | `pool/main/i/icu/libicu74_74.2-1ubuntu3.3_arm64.deb` | `a5abce487148a526b674ada9f9e01506055d5f66ff3dcc540cb0c507d8cd1b73` |
+  | `pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.1_arm64.deb` | `bddbe21061fdc73a23e7de79ece91693bf61aa22d634d1c69c5048385c114968` |
+
+  Each copy carries its licence notices (decision 118): the script copies the `copyright` files of `libc6`, `gcc-14-base` and `libicu74` to `usr/share/doc/<package>/copyright` in the artifact.
+
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
 ## Build, test and CI tools (never ship)
@@ -68,5 +92,8 @@ It never ships, and nothing in `src/` or `crossdb/` references it.
 
 Published standards data and public benchmark datasets may be used as data, with their licences recorded.
 
-- **Standards data:** the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (for spike JAM-942's corpus, the `common/main` files of every locale CLDR rates "modern"; user-approved 2026-12-09) (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); ICU's collation test file (`icu4c/source/test/testdata/collationtest.txt` at tag `release-79.1`, Unicode License v3), test-only, pinned in `crossdb/data/icu/` (user-approved 2026-12-10, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
+- **Standards data:** NIST's CAVP SHA-512 response files (SHAVS; FIPS 180-4 conformance), RFC 8032's Ed25519 test vectors (section 7.1) and Project Wycheproof's Ed25519 vectors (Apache 2.0), for `crossdb-crypto` (ARCH 59, JAM-727, user-approved 2026-12-09); the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (for spike JAM-942's corpus, the `common/main` files of every locale CLDR rates "modern"; user-approved 2026-12-09) (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); ICU's collation test file (`icu4c/source/test/testdata/collationtest.txt` at tag `release-79.1`, Unicode License v3), test-only, pinned in `crossdb/data/icu/` (user-approved 2026-12-10, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
+- **Linux system call tables:** the system call names and numbers of two Ubuntu 24.04 packages of the Linux 6.8 UAPI headers (GPL-2.0 WITH Linux-syscall-note), generated into `arch/tools/arch-run/seccomp/`; the packages themselves are not kept in the repo or shipped (ARCH 59, JAM-727, user-approved 2026-12-09):
+  - x86_64 (`x86_64.tbl`, decision 81): `linux-libc-dev` 6.8.0-155.155, `<asm/unistd_64.h>`, from http://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-libc-dev_6.8.0-155.155_amd64.deb (SHA-256 `e262d0bc15e79084d4d2b4f56bb208716f2cc4d4361309d9a6ea7d6a01f00a40`, as listed in the archive's package index).
+  - aarch64 (`aarch64.tbl`, decision 78): `linux-libc-dev-arm64-cross` 6.8.0-25.25cross1, `<asm/unistd.h>`, from http://archive.ubuntu.com/ubuntu/pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb (SHA-256 `6a5a00b8ba8de66862e05493def87a5cbbb23b949601e45a5e3cbde56505cb6b`).
 - **Benchmark datasets:** IMDB / Join Order Benchmark, ANN, TREC, FSST and ALP, UBL and cXML, OGC samples.

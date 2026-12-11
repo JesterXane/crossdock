@@ -1,0 +1,12 @@
+id 11111111111111111111111111111111
+unit orders
+release r1
+slot 0
+uid-base 100000
+address 10.200.0.1
+start 1
+restarts 0
+state stopping
+init-pid 4242
+exit none
+oom-kills 0

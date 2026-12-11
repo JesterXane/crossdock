@@ -44,16 +44,26 @@ cargo fmt --all --check
 cargo run -p crossdb-testreport -- run -- cargo test --workspace --all-features --locked
 ```
 
+On x86_64 Linux, CI also checks the static musl build (ARCH 59, JAM-727; add the target once with `rustup target add x86_64-unknown-linux-musl`):
+
+```
+cargo clippy -p crossdb-sys -p crossdb-server --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings
+cargo test -p crossdb-sys --locked --target x86_64-unknown-linux-musl
+cargo build -p crossdb-server --release --locked --target x86_64-unknown-linux-musl
+```
+
 For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Never run Miri locally (rule 21); it runs nightly on GitHub.
 
 ## arch/
 
-`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < checks; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none.
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
 
 - `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
 - `crates/arch-chassis` (model): the `ServiceDescriptor` model.
-- `crates/arch-descriptor` (catalog): the `service.cxd` parser (format 1, wiki ARCH-Service-Descriptor-Format), with golden files.
+- `crates/arch-descriptor` (catalog): the `service.cxd` parser (formats 1 and 3, wiki ARCH-Service-Descriptor-Format), with golden files.
+- `crates/arch-artifact` (catalog): the signed artifact format (wiki ARCH-Artifact-Format), the content-addressed store, and the `arch-artifact` binary (`keygen`, `build`, `show`, `verify`).
 - `crates/arch-msbuild` (catalog): reads `.csproj` project references through an XML subset reader that fails closed.
+- `tools/arch-run` (node): the process runner (ARCH 59) and its local API (format 1, wiki ARCH-Run-API-Format), with golden files. Node infrastructure started by systemd, so it has no `service.cxd`.
 - `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map and Services pages.
 - `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
 - `crates/arch-idl` (catalog): the contract IDL (`.cxi`, format 1, wiki ARCH-Contract-IDL-Format): parser, checks, the snapshot printer and the version-bump grader (`api`), with golden files.
@@ -61,9 +71,9 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `contracts/*` (contract): the Rust crates generated from `../contracts/*.cxi` (`contract-kernel`, `contract-pim`). Never edit them by hand.
 - `testing/arch-idl-compile`, `arch-idl-compile-base`, `arch-idl-compile-kernel` (test): compile the golden generated Rust.
 - `testing/arch-bench` (test): benchmarks, run on GitHub only.
-- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo` (demo): the visual demos of ARCH 1, ARCH 7a and ARCH 2.
+- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo`, `arch-run-demo` (demo): the visual demos of ARCH 1, ARCH 7a, ARCH 2 and ARCH 59.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
@@ -98,6 +108,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all --check
 cargo test --workspace --locked
 ```
+
+On Linux, CI also lints the workspace for the static musl target: `cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings`.
 
 ## Rules
 

@@ -1,0 +1,5 @@
+event
+seq 9
+id 22222222222222222222222222222222
+start-failed start-failed
+message pivot_root: EINVAL

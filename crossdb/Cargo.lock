@@ -135,6 +135,9 @@ dependencies = [
 [[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
+dependencies = [
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-dfs"
