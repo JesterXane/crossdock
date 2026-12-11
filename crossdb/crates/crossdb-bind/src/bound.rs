@@ -436,6 +436,103 @@ pub struct PatternElement {
     pub labels: Vec<String>,
     /// The element tables of the graph it may come from.
     pub tables: Vec<Ident>,
+    /// Its column in the match relation; an element that repeats a variable shares its column.
+    pub column: usize,
+    /// Its label expression, as written or as the simplified-path rewrite made it.
+    pub label_expr: Option<LabelTree>,
+    /// Its property-map equalities, then its `WHERE`, in order. They are also the relation's expressions.
+    pub filter: Vec<ExprId>,
+}
+
+/// A label expression (DB 37 decision 30).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LabelTree {
+    Name(Ident),
+    /// `%`.
+    Wildcard,
+    Not(Box<LabelTree>),
+    And(Vec<LabelTree>),
+    Or(Vec<LabelTree>),
+}
+
+/// A graph pattern's structure (DB 37 decision 30). Element and path variables are given by their index in
+/// [`RelOp::Match`]'s `elements` and by column.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GraphPattern {
+    pub match_mode: Option<MatchMode>,
+    pub paths: Vec<PathPattern>,
+    pub keep: Option<PathPrefix>,
+    /// The pattern's `WHERE`.
+    pub filter: Option<ExprId>,
+}
+
+/// `REPEATABLE ELEMENTS` or `DIFFERENT EDGES`, in any of their spellings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    RepeatableElements,
+    DifferentEdges,
+}
+
+/// One path pattern: its path variable's column, its prefix and its term.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathPattern {
+    pub variable: Option<usize>,
+    pub prefix: Option<PathPrefix>,
+    pub term: PatternTerm,
+}
+
+/// A path search prefix and path mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathPrefix {
+    pub search: Option<PathSearch>,
+    pub mode: Option<PathMode>,
+}
+
+/// A path search. A count is an `INT64` literal or parameter. A count-less `SHORTEST` is `AllShortest` (DB 37
+/// decision 34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSearch {
+    All,
+    Any(Option<ExprId>),
+    AllShortest,
+    AnyShortest,
+    Shortest(ExprId),
+    ShortestGroups(ExprId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathMode {
+    Walk,
+    Trail,
+    Simple,
+    Acyclic,
+}
+
+/// A path pattern term. Simplified path patterns are already rewritten into edges (DB 37 decision 32).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternTerm {
+    /// A node, by its index in `elements`.
+    Node(usize),
+    /// An edge, by its index in `elements`, and its direction.
+    Edge(usize, EdgeDirection),
+    Concat(Vec<PatternTerm>),
+    /// `a | b`.
+    Union(Vec<PatternTerm>),
+    /// `a |+| b`.
+    Multiset(Vec<PatternTerm>),
+    /// The term is an `Edge` or a `Paren`; `max` of `None` is unbounded.
+    Quantified {
+        term: Box<PatternTerm>,
+        min: u64,
+        max: Option<u64>,
+    },
+    /// A parenthesized path: its subpath variable's column, mode, term and `WHERE`.
+    Paren {
+        variable: Option<usize>,
+        mode: Option<PathMode>,
+        term: Box<PatternTerm>,
+        filter: Option<ExprId>,
+    },
 }
 
 /// A relation operator and what it carries. Inputs and expressions are on the [`Rel`].
@@ -501,6 +598,7 @@ pub enum RelOp {
     Match {
         graph: Arc<PropertyGraph>,
         elements: Vec<PatternElement>,
+        pattern: Box<GraphPattern>,
         optional: bool,
     },
     /// `ANCESTORS OF` / `DESCENDANTS OF`.

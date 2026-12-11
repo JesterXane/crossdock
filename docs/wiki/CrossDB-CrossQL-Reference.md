@@ -225,6 +225,22 @@ FROM orders AS o
 - `MATCH ON graph` names the graph for one step. `|> USE graph` sets the graph for the steps after it. `ON` wins over `USE`. With neither, the session graph is used, and with no session graph the step is `CQ-GRAPH-0002`.
 - A pattern variable can't have the name of an input column or alias that the step can see (`CQ-GRAPH-0005`). Names are never shadowed silently.
 
+### Path patterns
+
+The pattern grammar is GQL's ([Graph patterns](#grammar-graph-patterns)). These rules are CrossQL's own where the grammar accepts more than one reading (DB 37 decisions 32 to 34). They follow GQL where GQL is known to agree, but they are not verified against the ISO/IEC 39075 text.
+
+- **Search prefixes.** `ALL`, `ANY`, `ANY k`, `ALL SHORTEST`, `ANY SHORTEST`, `SHORTEST k` and `SHORTEST k GROUPS` keep GQL's meaning. A count `k` is a number or a parameter; a negative parameter value is an error when the statement runs. `SHORTEST` and `SHORTEST GROUP` with no count both mean `ALL SHORTEST`: every path of the least length for each pair of endpoints. So the result never depends on an arbitrary choice among paths of equal length.
+- **Union and multiset alternation.** `a | b` is a path union and `a |+| b` a multiset alternation. One list can't mix them: `a | b |+| c` is `CQ-SYN-0008`, and parentheses say which is meant, as in `(a | b) |+| c`.
+- **Quantifiers.** `*`, `+` and `?` are `{0,}`, `{1,}` and `{0,1}`, and `{,m}` is `{0,m}`. A lower bound above the upper bound is `CQ-GRAPH-0008`. A quantified node pattern, `(n){2}`, repeats the node as a parenthesized path of one node.
+- **Simplified path patterns.** `-/ A B /->` is shorthand for full edge patterns. The binder rewrites it as follows, with `D` the direction of its delimiters: `-/ /->` right, `<-/ /-` left, `~/ /~` undirected, `<-/ /->` left or right, `<~/ /~` left or undirected, `~/ /~>` undirected or right, and `-/ /-` any direction:
+  - A label `L` becomes the edge pattern `-[:L]->` in direction `D`, with no variable; `!L` becomes an edge labeled `!L`.
+  - A direction override changes `D` for the item it marks: `<x` left, `x>` right, `~x` undirected, `<x>` left or right, `<~x` left or undirected, `~x>` undirected or right, `-x` any direction. `-x>` and `<~x>` are `CQ-GRAPH-0007`.
+  - Items in a row become edges in a row, as in a full pattern: `-/ A B /->` is `-[:A]->-[:B]->`.
+  - `|` and `|+|` become a path union and a multiset alternation, under the rule above.
+  - `x&y` becomes one edge whose label expression is `x&y`. Each operand is a label or a negated label, with no override and no quantifier; any other operand is `CQ-GRAPH-0007`.
+  - `(c)` becomes the parenthesized path `(…)` of `c`'s rewrite. `!(c)` is allowed when `c` rewrites to one edge, or to a union of single edges in one direction; it becomes one edge whose label is `!` of their labels joined by `|`. Any other `!(c)` is `CQ-GRAPH-0007`.
+  - A quantifier stays on the rewritten edge or parenthesized path: `-/ A{1,3} /->` is `-[:A]->{1,3}`.
+
 GQL's write statements (`INSERT`, `SET`, `REMOVE`, `DELETE` on nodes and edges) are accepted. They become inserts, updates and deletes on the tables the graph maps, with the same validation as SQL data change. A write the mapping can't express is a bind error.
 
 ## Documents
@@ -502,6 +518,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0004` | `42804` | bind | graph | a variable bound to a node is used as an edge, or the other way round |
 | `CQ-GRAPH-0005` | `42712` | bind | graph | a MATCH pattern variable has the name of a column or alias visible to the step |
 | `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
+| `CQ-GRAPH-0007` | `42601` | bind | graph | a simplified path pattern has a form with no rewrite into edge patterns |
+| `CQ-GRAPH-0008` | `42601` | bind | graph | a graph quantifier's lower bound is greater than its upper bound |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
@@ -546,6 +564,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
 | `CQ-SYN-0007` | `54001` | parse | - | the statement nests more than 256 levels deep |
+| `CQ-SYN-0008` | `42601` | bind | - | a path pattern mixes \| and \|+\| without parentheses |
 | `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
 | `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
 | `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
@@ -682,6 +701,9 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | `EXPORT DATA` is rejected until DB 85 and DB 127 | `CQ-PIPE-0007` |
 | Adjacent string literals are separated by a line break | `CQ-SYN-0005` |
 | A `MATCH_RECOGNIZE` quantifier follows a pattern primary | `CQ-SYN-0006` |
+| A path pattern doesn't mix `\|` and `\|+\|` without parentheses | `CQ-SYN-0008` |
+| A simplified path pattern has a rewrite into edge patterns ([Path patterns](#path-patterns)) | `CQ-GRAPH-0007` |
+| A graph quantifier's lower bound is at most its upper bound | `CQ-GRAPH-0008` |
 | `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
 | Under `DIALECT GQL`, `"x"` is a string or a name by position (see [Name resolution](#name-resolution)) | none |
 
@@ -1233,7 +1255,7 @@ ElementFiller ::= Identifier? NodeFillerAfterVariable
 LabelExpression ::= LabelTerm ('|' LabelTerm)*
 LabelTerm ::= LabelFactor ('&' LabelFactor)*
 LabelFactor ::= '!' LabelFactor | Identifier | '%' | '(' LabelExpression ')'
-/* Simplified path patterns, `-/ :A :B /->`. */
+/* Simplified path patterns, `-/ A B /->`. */
 SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*
 SimplifiedTerm ::= SimplifiedConjunction+
 SimplifiedConjunction ::= SimplifiedTertiary GraphQuantifier? ('&' SimplifiedTertiary GraphQuantifier?)*

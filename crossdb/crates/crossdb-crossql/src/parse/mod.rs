@@ -1236,8 +1236,8 @@ fn unicode_unquote(text: &str) -> String {
     out
 }
 
-/// A parameter from its token text.
-pub(crate) fn param_of(text: &str) -> Param {
+/// A parameter from its token text (`$name`, `$1`, `$$name`).
+pub fn param_of(text: &str) -> Param {
     let rest = &text[1..];
     let (substituted, rest) = match rest.strip_prefix('$') {
         Some(r) => (true, r),

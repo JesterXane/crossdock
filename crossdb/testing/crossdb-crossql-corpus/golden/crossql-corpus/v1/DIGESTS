@@ -19,3 +19,4 @@ ddl-03.cqc len=875 xxh64=092d8960ec0c5eae
 expr-02.cqc len=1809 xxh64=810f730c3829d51b
 query-02.cqc len=457 xxh64=d4aff9422e2eea0e
 gql-02.cqc len=283 xxh64=2fed099f2d55801c
+match-02.cqc len=2301 xxh64=4fd46bc3d4505e22

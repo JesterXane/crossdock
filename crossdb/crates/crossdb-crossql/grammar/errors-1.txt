@@ -37,6 +37,8 @@ CQ-GRAPH-0003 0A000 bind graph GQL catalog statements aren't supported: use CREA
 CQ-GRAPH-0004 42804 bind graph a variable bound to a node is used as an edge, or the other way round
 CQ-GRAPH-0005 42712 bind graph a MATCH pattern variable has the name of a column or alias visible to the step
 CQ-GRAPH-0006 42704 bind graph no element table of the graph has this label
+CQ-GRAPH-0007 42601 bind graph a simplified path pattern has a form with no rewrite into edge patterns
+CQ-GRAPH-0008 42601 bind graph a graph quantifier's lower bound is greater than its upper bound
 CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
@@ -81,6 +83,7 @@ CQ-SYN-0004 42601 parse - a reserved word can't be a name unless it is quoted
 CQ-SYN-0005 42601 bind - adjacent string literals must be separated by a line break
 CQ-SYN-0006 42601 bind - a MATCH_RECOGNIZE quantifier must follow a pattern primary
 CQ-SYN-0007 54001 parse - the statement nests more than 256 levels deep
+CQ-SYN-0008 42601 bind - a path pattern mixes | and |+| without parentheses
 CQ-TXN-0001 25001 run - a transaction is already active
 CQ-TXN-0002 25P01 run - no transaction is active
 CQ-TXN-0003 3B001 run - no savepoint has this name

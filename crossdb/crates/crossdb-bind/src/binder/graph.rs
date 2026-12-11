@@ -3,14 +3,16 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{ElementTable, Ident, PropertyGraph};
-use crossdb_crossql::ast::{self, GqlPart, LabelExpr, PathExpr};
+use crossdb_crossql::ast::{self, GqlPart, LabelExpr, PathExpr, Simplified};
+use crossdb_crossql::keywords::Kw;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Entry, Result, Scope, ident};
 use crate::bound::{
-    Column, ExprId, GraphAction, GraphItem, InsertElement, Kind, Model, Op, PatternElement, RelId,
-    RelOp, SetKind,
+    Column, EdgeDirection, ExprId, ExprKind, GraphAction, GraphItem, GraphPattern, InsertElement,
+    Kind, LabelTree, MatchMode, Model, Op, PathMode, PathPattern, PathPrefix, PathSearch,
+    PatternElement, PatternTerm, RelId, RelOp, SetKind,
 };
 use crate::error::Code;
 use crate::types::Ty;
@@ -22,10 +24,90 @@ struct Element {
     /// Inside a quantified path: the variable is a list (a group variable).
     group: bool,
     labels: Vec<String>,
+    label_tree: Option<LabelTree>,
     tables: Vec<usize>,
     filler: Option<ast::ElementFiller>,
     /// Its column in the match relation.
     column: usize,
+}
+
+/// A pattern term while its pattern is bound: paths by their index in the path list, and parenthesized `WHERE`s
+/// not yet bound.
+enum Term {
+    Node(usize),
+    Edge(usize, EdgeDirection),
+    Concat(Vec<Term>),
+    Union(Vec<Term>),
+    Multiset(Vec<Term>),
+    Quantified(Box<Term>, u64, Option<u64>),
+    Paren {
+        path: Option<usize>,
+        mode: Option<PathMode>,
+        term: Box<Term>,
+        where_: Option<ast::Id<ast::Expr>>,
+    },
+}
+
+impl Term {
+    /// A quantifier goes on an edge or a parenthesized path; anything else is wrapped in parentheses.
+    fn quantifiable(self) -> Term {
+        match self {
+            Term::Edge(..) | Term::Paren { .. } => self,
+            t => Term::Paren {
+                path: None,
+                mode: None,
+                term: Box::new(t),
+                where_: None,
+            },
+        }
+    }
+
+    /// Joins terms in a row, flattening nested rows.
+    fn concat(ts: Vec<Term>) -> Term {
+        let mut out = Vec::new();
+        for t in ts {
+            match t {
+                Term::Concat(xs) => out.extend(xs),
+                t => out.push(t),
+            }
+        }
+        if out.len() == 1 {
+            out.pop().expect("one")
+        } else {
+            Term::Concat(out)
+        }
+    }
+}
+
+/// A path mode keyword.
+fn path_mode(k: Kw) -> Option<PathMode> {
+    match k {
+        Kw::Walk => Some(PathMode::Walk),
+        Kw::Trail => Some(PathMode::Trail),
+        Kw::Simple => Some(PathMode::Simple),
+        Kw::Acyclic => Some(PathMode::Acyclic),
+        _ => None,
+    }
+}
+
+/// A simplified path's direction override (DB 37 decision 32): `None` for the two forms with no rewrite.
+fn override_direction(
+    prefix: Option<EdgeDirection>,
+    right: bool,
+    outer: EdgeDirection,
+) -> Option<EdgeDirection> {
+    use EdgeDirection as D;
+    match (prefix, right) {
+        (None, false) => Some(outer),
+        (None, true) => Some(D::Right),
+        (Some(D::Left), false) => Some(D::Left),
+        (Some(D::Left), true) => Some(D::LeftOrRight),
+        (Some(D::Undirected), false) => Some(D::Undirected),
+        (Some(D::Undirected), true) => Some(D::UndirectedOrRight),
+        (Some(D::LeftOrUndirected), false) => Some(D::LeftOrUndirected),
+        (Some(D::Any), false) => Some(D::Any),
+        _ => None,
+    }
 }
 
 impl Binder<'_> {
@@ -52,6 +134,270 @@ impl Binder<'_> {
         }
     }
 
+    /// A label expression as a tree.
+    fn label_tree(&self, le: ast::Id<LabelExpr>) -> LabelTree {
+        match &self.ast[le] {
+            LabelExpr::Name(n) => LabelTree::Name(ident(n)),
+            LabelExpr::Wildcard => LabelTree::Wildcard,
+            LabelExpr::Not(x) => LabelTree::Not(Box::new(self.label_tree(*x))),
+            LabelExpr::And(xs) => LabelTree::And(xs.iter().map(|x| self.label_tree(*x)).collect()),
+            LabelExpr::Or(xs) => LabelTree::Or(xs.iter().map(|x| self.label_tree(*x)).collect()),
+        }
+    }
+
+    /// Whether element table `t` satisfies label tree `lt` (an unknown label matches nothing, decision 30).
+    fn tree_matches(lt: &LabelTree, t: &ElementTable) -> bool {
+        match lt {
+            LabelTree::Name(n) => t.has_label(n),
+            LabelTree::Wildcard => true,
+            LabelTree::Not(x) => !Self::tree_matches(x, t),
+            LabelTree::And(xs) => xs.iter().all(|x| Self::tree_matches(x, t)),
+            LabelTree::Or(xs) => xs.iter().any(|x| Self::tree_matches(x, t)),
+        }
+    }
+
+    /// Adds an element to `out`, with the element tables its labels allow, and returns its index.
+    fn push_element(
+        g: &PropertyGraph,
+        out: &mut Vec<Element>,
+        filler: Option<&ast::ElementFiller>,
+        label_tree: Option<LabelTree>,
+        labels: Vec<String>,
+        edge: bool,
+        group: bool,
+    ) -> usize {
+        let list = if edge { &g.edges } else { &g.vertices };
+        let tables = (0..list.len())
+            .filter(|&i| {
+                label_tree
+                    .as_ref()
+                    .is_none_or(|l| Self::tree_matches(l, &list[i]))
+            })
+            .collect();
+        out.push(Element {
+            variable: filler.and_then(|f| f.variable.as_ref()).map(ident),
+            edge,
+            group,
+            labels,
+            label_tree,
+            tables,
+            filler: filler.cloned(),
+            column: 0,
+        });
+        out.len() - 1
+    }
+
+    /// A graph quantifier's bounds: `CQ-GRAPH-0008` when the lower is above the upper.
+    fn quantifier_bounds(
+        &self,
+        q: &ast::GraphQuantifier,
+        span: Span,
+    ) -> Result<(u64, Option<u64>)> {
+        let (min, max) = match q {
+            ast::GraphQuantifier::Star => (0, None),
+            ast::GraphQuantifier::Plus => (1, None),
+            ast::GraphQuantifier::Question => (0, Some(1)),
+            ast::GraphQuantifier::Bounds { min, comma, max } => {
+                let lo = match min {
+                    Some(s) => self.bound_number(*s)?,
+                    None => 0,
+                };
+                let hi = match (max, comma) {
+                    (Some(s), _) => Some(self.bound_number(*s)?),
+                    (None, true) => None,
+                    (None, false) => Some(lo),
+                };
+                (lo, hi)
+            }
+        };
+        if max.is_some_and(|m| m < min) {
+            return Err(self.err(
+                Code::Graph0008,
+                span,
+                format!("the quantifier's lower bound {min} is greater than its upper bound"),
+            ));
+        }
+        Ok((min, max))
+    }
+
+    fn bound_number(&self, s: Span) -> Result<u64> {
+        self.text(s).replace('_', "").parse::<u64>().map_err(|_| {
+            self.err(
+                Code::Run0002,
+                s,
+                format!(
+                    "the number {} is out of range for a quantifier bound",
+                    self.text(s)
+                ),
+            )
+        })
+    }
+
+    /// The `|` and `|+|` of one list: `CQ-SYN-0008` when they are mixed (DB 37 decision 33).
+    fn union_of(&self, terms: Vec<Term>, multiset: &[bool], span: Span) -> Result<Term> {
+        if multiset.iter().any(|m| *m) && multiset.iter().any(|m| !*m) {
+            return Err(self.err(
+                Code::Syn0008,
+                span,
+                "a path pattern mixes | and |+| without parentheses: add parentheses",
+            ));
+        }
+        Ok(if multiset.first().copied().unwrap_or(false) {
+            Term::Multiset(terms)
+        } else {
+            Term::Union(terms)
+        })
+    }
+
+    /// Rewrites a simplified path pattern into edge patterns (DB 37 decision 32; wiki CrossDB-CrossQL-Reference,
+    /// "Path patterns").
+    fn simplified(
+        &self,
+        g: &PropertyGraph,
+        x: ast::Id<Simplified>,
+        dir: EdgeDirection,
+        group: bool,
+        out: &mut Vec<Element>,
+    ) -> Result<Term> {
+        let span = self.ast.span(x);
+        let no_rewrite = |why: &str| {
+            self.err(
+                Code::Graph0007,
+                span,
+                format!("this simplified path pattern has no rewrite into edge patterns: {why}"),
+            )
+        };
+        match &self.ast[x] {
+            Simplified::Union { terms, multiset } => {
+                let mut ts = Vec::new();
+                for t in terms {
+                    ts.push(self.simplified(g, *t, dir, group, out)?);
+                }
+                self.union_of(ts, multiset, span)
+            }
+            Simplified::Concat(xs) => {
+                let mut ts = Vec::new();
+                for t in xs {
+                    ts.push(self.simplified(g, *t, dir, group, out)?);
+                }
+                Ok(Term::concat(ts))
+            }
+            Simplified::Conjunction(xs) => {
+                let mut parts = Vec::new();
+                for t in xs {
+                    match &self.ast[*t] {
+                        Simplified::Tertiary {
+                            prefix: None,
+                            negated,
+                            label: Some(l),
+                            group: None,
+                            right: false,
+                        } => {
+                            let n = LabelTree::Name(ident(l));
+                            parts.push(if *negated {
+                                LabelTree::Not(Box::new(n))
+                            } else {
+                                n
+                            });
+                        }
+                        _ => {
+                            return Err(no_rewrite(
+                                "each operand of & is a label or !label, with no direction or quantifier",
+                            ));
+                        }
+                    }
+                }
+                let k = Self::push_element(
+                    g,
+                    out,
+                    None,
+                    Some(LabelTree::And(parts)),
+                    vec![],
+                    true,
+                    group,
+                );
+                Ok(Term::Edge(k, dir))
+            }
+            Simplified::Quantified { inner, quantifier } => {
+                let (min, max) = self.quantifier_bounds(quantifier, span)?;
+                let t = self.simplified(g, *inner, dir, true, out)?;
+                Ok(Term::Quantified(Box::new(t.quantifiable()), min, max))
+            }
+            Simplified::Tertiary {
+                prefix,
+                negated,
+                label,
+                group: inner,
+                right,
+            } => {
+                let d = override_direction(*prefix, *right, dir)
+                    .ok_or_else(|| no_rewrite("-x> and <~x> aren't direction overrides"))?;
+                if let Some(l) = label {
+                    let n = LabelTree::Name(ident(l));
+                    let (tree, labels) = if *negated {
+                        (LabelTree::Not(Box::new(n)), vec![])
+                    } else {
+                        (n, vec![l.value.to_string()])
+                    };
+                    let k = Self::push_element(g, out, None, Some(tree), labels, true, group);
+                    return Ok(Term::Edge(k, d));
+                }
+                let inner = inner.expect("a tertiary has a label or a group");
+                let start = out.len();
+                let t = self.simplified(g, inner, d, group, out)?;
+                if !*negated {
+                    return Ok(Term::Paren {
+                        path: None,
+                        mode: None,
+                        term: Box::new(t),
+                        where_: None,
+                    });
+                }
+                // `!(c)`: one edge, or a union of single edges in one direction.
+                let edges: Vec<(usize, EdgeDirection)> = match &t {
+                    Term::Edge(k, d) => vec![(*k, *d)],
+                    Term::Union(ts) if ts.iter().all(|x| matches!(x, Term::Edge(..))) => ts
+                        .iter()
+                        .map(|x| match x {
+                            Term::Edge(k, d) => (*k, *d),
+                            _ => unreachable!("checked"),
+                        })
+                        .collect(),
+                    _ => return Err(no_rewrite("! applies to one edge or a | of single edges")),
+                };
+                let d0 = edges[0].1;
+                if edges.iter().any(|e| e.1 != d0) {
+                    return Err(no_rewrite("the edges under ! go in one direction"));
+                }
+                let mut trees: Vec<LabelTree> = edges
+                    .iter()
+                    .map(|(k, _)| {
+                        out[*k]
+                            .label_tree
+                            .clone()
+                            .expect("a rewritten edge has labels")
+                    })
+                    .collect();
+                out.truncate(start);
+                let under = if trees.len() == 1 {
+                    trees.pop().expect("one")
+                } else {
+                    LabelTree::Or(trees)
+                };
+                let k = Self::push_element(
+                    g,
+                    out,
+                    None,
+                    Some(LabelTree::Not(Box::new(under))),
+                    vec![],
+                    true,
+                    group,
+                );
+                Ok(Term::Edge(k, d0))
+            }
+        }
+    }
+
     /// The labels a result column carries: the label when the pattern names exactly one.
     fn model_labels(&self, le: Option<ast::Id<LabelExpr>>) -> Vec<String> {
         match le.map(|l| &self.ast[l]) {
@@ -60,7 +406,7 @@ impl Binder<'_> {
         }
     }
 
-    /// Collects a path expression's elements in order.
+    /// Collects a path expression's elements in order, and returns its term.
     fn elements(
         &self,
         g: &PropertyGraph,
@@ -68,43 +414,166 @@ impl Binder<'_> {
         group: bool,
         out: &mut Vec<Element>,
         paths: &mut Vec<(Ident, Vec<usize>, Span)>,
-    ) {
+    ) -> Result<Term> {
         let start = out.len();
-        let push =
-            |b: &Self, out: &mut Vec<Element>, filler: Option<&ast::ElementFiller>, edge: bool| {
-                let list = if edge { &g.edges } else { &g.vertices };
-                let le = filler.and_then(|f| f.labels);
-                let tables = (0..list.len())
-                    .filter(|&i| le.is_none_or(|l| b.label_matches(l, &list[i])))
-                    .collect();
-                out.push(Element {
-                    variable: filler.and_then(|f| f.variable.as_ref()).map(ident),
+        let filler_element =
+            |b: &Self, out: &mut Vec<Element>, f: Option<&ast::ElementFiller>, edge: bool| {
+                let le = f.and_then(|f| f.labels);
+                Self::push_element(
+                    g,
+                    out,
+                    f,
+                    le.map(|l| b.label_tree(l)),
+                    b.model_labels(le),
                     edge,
                     group,
-                    labels: b.model_labels(le),
-                    tables,
-                    filler: filler.cloned(),
-                    column: 0,
-                });
+                )
             };
-        match &self.ast[p] {
-            PathExpr::Union { terms, .. } => terms
-                .iter()
-                .for_each(|t| self.elements(g, *t, group, out, paths)),
-            PathExpr::Concat(xs) => xs
-                .iter()
-                .for_each(|t| self.elements(g, *t, group, out, paths)),
-            PathExpr::Quantified { inner, .. } => self.elements(g, *inner, true, out, paths),
-            PathExpr::Node(f) => push(self, out, Some(f), false),
-            PathExpr::Edge { filler, .. } => push(self, out, filler.as_ref(), true),
-            PathExpr::SimplifiedEdge { .. } => push(self, out, None, true),
-            PathExpr::Parenthesized { variable, expr, .. } => {
-                self.elements(g, *expr, group, out, paths);
-                if let Some(v) = variable {
+        let span = self.ast.span(p);
+        Ok(match &self.ast[p] {
+            PathExpr::Union { terms, multiset } => {
+                let mut ts = Vec::new();
+                for t in terms {
+                    ts.push(self.elements(g, *t, group, out, paths)?);
+                }
+                self.union_of(ts, multiset, span)?
+            }
+            PathExpr::Concat(xs) => {
+                let mut ts = Vec::new();
+                for t in xs {
+                    ts.push(self.elements(g, *t, group, out, paths)?);
+                }
+                Term::concat(ts)
+            }
+            PathExpr::Quantified { inner, quantifier } => {
+                let (min, max) = self.quantifier_bounds(quantifier, span)?;
+                let t = self.elements(g, *inner, true, out, paths)?;
+                Term::Quantified(Box::new(t.quantifiable()), min, max)
+            }
+            PathExpr::Node(f) => Term::Node(filler_element(self, out, Some(f), false)),
+            PathExpr::Edge { direction, filler } => {
+                Term::Edge(filler_element(self, out, filler.as_ref(), true), *direction)
+            }
+            PathExpr::SimplifiedEdge {
+                direction,
+                contents,
+            } => self.simplified(g, *contents, *direction, group, out)?,
+            PathExpr::Parenthesized {
+                variable,
+                mode,
+                expr,
+                where_,
+            } => {
+                let t = self.elements(g, *expr, group, out, paths)?;
+                let path = variable.as_ref().map(|v| {
                     paths.push((ident(v), (start..out.len()).collect(), v.span));
+                    paths.len() - 1
+                });
+                Term::Paren {
+                    path,
+                    mode: mode.and_then(|(m, _)| path_mode(m)),
+                    term: Box::new(t),
+                    where_: *where_,
                 }
             }
+        })
+    }
+
+    /// A path count: a number (an `INT64` literal) or a parameter (an `INT64` parameter), DB 37 decision 35.
+    fn path_count(&mut self, span: Span) -> Result<ExprId> {
+        let text = self.text(span).to_string();
+        if text.starts_with('$') || text == "?" {
+            let p = if text == "?" {
+                ast::Param::Positional
+            } else {
+                crossdb_crossql::parse::param_of(&text)
+            };
+            let i = self.param(&p, span)?;
+            let ty = self.params[i].ty.clone();
+            let e = self.mk(ExprKind::Param(i), ty, true, span);
+            return self.coerce(e, &Type::Int64);
         }
+        if text.replace('_', "").parse::<i64>().is_err() {
+            return Err(self.err(
+                Code::Run0002,
+                span,
+                format!("the path count {text} is out of range for INT64"),
+            ));
+        }
+        Ok(self.mk(ExprKind::Literal(text), Ty::Known(Type::Int64), false, span))
+    }
+
+    /// A path prefix (DB 37 decision 34: a count-less `SHORTEST` is `ALL SHORTEST`).
+    fn path_prefix(&mut self, p: &ast::PathPrefix) -> Result<PathPrefix> {
+        let count = match p.count {
+            Some(c) => Some(self.path_count(c)?),
+            None => None,
+        };
+        let search = match p.search {
+            None => None,
+            Some(Kw::All) if p.shortest => Some(PathSearch::AllShortest),
+            Some(Kw::All) => Some(PathSearch::All),
+            Some(Kw::Any) if p.shortest => Some(PathSearch::AnyShortest),
+            Some(Kw::Any) => Some(PathSearch::Any(count)),
+            Some(_) => Some(match (count, p.groups) {
+                (None, _) => PathSearch::AllShortest,
+                (Some(k), false) => PathSearch::Shortest(k),
+                (Some(k), true) => PathSearch::ShortestGroups(k),
+            }),
+        };
+        Ok(PathPrefix {
+            search,
+            mode: p.mode.and_then(path_mode),
+        })
+    }
+
+    /// Binds a term's parenthesized `WHERE`s, inner ones first, and gives paths their columns.
+    fn finish_term(
+        &mut self,
+        t: Term,
+        path_base: usize,
+        conds: &mut Vec<ExprId>,
+    ) -> Result<PatternTerm> {
+        let all =
+            |b: &mut Self, ts: Vec<Term>, conds: &mut Vec<ExprId>| -> Result<Vec<PatternTerm>> {
+                ts.into_iter()
+                    .map(|t| b.finish_term(t, path_base, conds))
+                    .collect()
+            };
+        Ok(match t {
+            Term::Node(k) => PatternTerm::Node(k),
+            Term::Edge(k, d) => PatternTerm::Edge(k, d),
+            Term::Concat(ts) => PatternTerm::Concat(all(self, ts, conds)?),
+            Term::Union(ts) => PatternTerm::Union(all(self, ts, conds)?),
+            Term::Multiset(ts) => PatternTerm::Multiset(all(self, ts, conds)?),
+            Term::Quantified(t, min, max) => PatternTerm::Quantified {
+                term: Box::new(self.finish_term(*t, path_base, conds)?),
+                min,
+                max,
+            },
+            Term::Paren {
+                path,
+                mode,
+                term,
+                where_,
+            } => {
+                let term = Box::new(self.finish_term(*term, path_base, conds)?);
+                let filter = match where_ {
+                    Some(w) => {
+                        let c = self.boolean(w, Cx::plain())?;
+                        conds.push(c);
+                        Some(c)
+                    }
+                    None => None,
+                };
+                PatternTerm::Paren {
+                    variable: path.map(|i| path_base + i),
+                    mode,
+                    term,
+                    filter,
+                }
+            }
+        })
     }
 
     /// Binds a graph pattern over `g`, correlated with `input` when given. Its variables join the current scope;
@@ -124,6 +593,7 @@ impl Binder<'_> {
             RelOp::Match {
                 graph: g.clone(),
                 elements: Vec::new(),
+                pattern: Box::default(),
                 optional,
             },
             input.into_iter().collect(),
@@ -133,13 +603,16 @@ impl Binder<'_> {
         );
         let mut elements: Vec<Element> = Vec::new();
         let mut paths: Vec<(Ident, Vec<usize>, Span)> = Vec::new();
+        let mut terms = Vec::new();
         for pp in &gp.paths {
             let p = &ast[*pp];
             let start = elements.len();
-            self.elements(g, p.expr, false, &mut elements, &mut paths);
-            if let Some(v) = &p.variable {
+            let t = self.elements(g, p.expr, false, &mut elements, &mut paths)?;
+            let path = p.variable.as_ref().map(|v| {
                 paths.push((ident(v), (start..elements.len()).collect(), v.span));
-            }
+                paths.len() - 1
+            });
+            terms.push((path, t));
         }
         let gname = g.name.to_string();
         // Variables: a repeated name is the same element; a name the step can already see is CQ-GRAPH-0005, unless
@@ -245,6 +718,7 @@ impl Binder<'_> {
             bound.push((v.clone(), k));
             cols.push(col);
         }
+        let path_base = cols.len();
         for (v, members, vspan) in &paths {
             if bound.iter().any(|(n, _)| n.matches(v)) {
                 return Err(self.err(
@@ -304,34 +778,62 @@ impl Binder<'_> {
         }
         // Element filters: property maps and WHERE, then the pattern's WHERE.
         let mut conds = Vec::new();
+        let mut filters = Vec::new();
         for el in &elements {
-            let Some(f) = el.filler.clone() else {
-                continue;
-            };
-            let c = el.column;
-            let base = self.output_ref(m, c, span);
-            if let Some(props) = &f.properties {
-                for (p, v) in props {
-                    let prop = self.element_property(base, g, &el.tables, el.edge, p)?;
-                    let val = self.expr(*v, Cx::plain())?;
-                    let pspan = p.span.to(self.span_of(val));
-                    let (es, _) = self.unify(&[prop, val], pspan, true)?;
-                    conds.push(self.op(Op::Eq, es, Ty::Known(Type::Boolean), pspan));
+            let mut mine = Vec::new();
+            if let Some(f) = el.filler.clone() {
+                let c = el.column;
+                let base = self.output_ref(m, c, span);
+                if let Some(props) = &f.properties {
+                    for (p, v) in props {
+                        let prop = self.element_property(base, g, &el.tables, el.edge, p)?;
+                        let val = self.expr(*v, Cx::plain())?;
+                        let pspan = p.span.to(self.span_of(val));
+                        let (es, _) = self.unify(&[prop, val], pspan, true)?;
+                        mine.push(self.op(Op::Eq, es, Ty::Known(Type::Boolean), pspan));
+                    }
+                }
+                if let Some(w) = f.where_ {
+                    mine.push(self.boolean(w, Cx::plain())?);
                 }
             }
-            if let Some(w) = f.where_ {
-                conds.push(self.boolean(w, Cx::plain())?);
-            }
+            conds.extend(mine.iter().copied());
+            filters.push(mine);
         }
-        for pp in &gp.paths {
-            self.path_filters(ast[*pp].expr, &mut conds)?;
+        let mut pattern = GraphPattern {
+            match_mode: gp.match_mode.map(|(k, _)| {
+                if k == Kw::Repeatable {
+                    MatchMode::RepeatableElements
+                } else {
+                    MatchMode::DifferentEdges
+                }
+            }),
+            ..GraphPattern::default()
+        };
+        for (pp, (path, t)) in gp.paths.iter().zip(terms) {
+            let term = self.finish_term(t, path_base, &mut conds)?;
+            let prefix = match &ast[*pp].prefix {
+                Some(x) => Some(self.path_prefix(x)?),
+                None => None,
+            };
+            pattern.paths.push(PathPattern {
+                variable: path.map(|i| path_base + i),
+                prefix,
+                term,
+            });
+        }
+        if let Some(k) = &gp.keep {
+            pattern.keep = Some(self.path_prefix(k)?);
         }
         if let Some(w) = gp.where_ {
-            conds.push(self.boolean(w, Cx::plain())?);
+            let c = self.boolean(w, Cx::plain())?;
+            conds.push(c);
+            pattern.filter = Some(c);
         }
         let list = elements
             .iter()
-            .map(|e| PatternElement {
+            .zip(filters)
+            .map(|(e, filter)| PatternElement {
                 variable: e.variable.clone(),
                 edge: e.edge,
                 labels: e.labels.clone(),
@@ -346,35 +848,23 @@ impl Binder<'_> {
                         }
                     })
                     .collect(),
+                column: e.column,
+                label_expr: e.label_tree.clone(),
+                filter,
             })
             .collect();
         let r = self.tree.rel_mut(m);
         r.exprs = conds;
-        if let RelOp::Match { elements, .. } = &mut r.op {
+        if let RelOp::Match {
+            elements,
+            pattern: p,
+            ..
+        } = &mut r.op
+        {
             *elements = list;
+            **p = pattern;
         }
         Ok(m)
-    }
-
-    /// The `WHERE` of parenthesized path patterns.
-    fn path_filters(&mut self, p: ast::Id<PathExpr>, conds: &mut Vec<ExprId>) -> Result<()> {
-        let ast = self.ast;
-        match &ast[p] {
-            PathExpr::Union { terms: xs, .. } | PathExpr::Concat(xs) => {
-                for x in xs {
-                    self.path_filters(*x, conds)?;
-                }
-            }
-            PathExpr::Quantified { inner, .. } => self.path_filters(*inner, conds)?,
-            PathExpr::Parenthesized { expr, where_, .. } => {
-                self.path_filters(*expr, conds)?;
-                if let Some(w) = where_ {
-                    conds.push(self.boolean(*w, Cx::plain())?);
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     fn kind_clash(&self, v: &Ident, was_edge: bool, span: Span) -> crate::error::BindError {
