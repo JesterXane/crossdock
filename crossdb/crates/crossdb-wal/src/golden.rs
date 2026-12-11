@@ -5,6 +5,10 @@
 //! - `wal-segment/1`: two segments of a log with the smallest segment size (64 KiB), holding batches with every
 //!   record kind and `ROW` operation, a batch that spans from the first segment into the second, and padding.
 //! - `wal-control/1`: a control file with no holds, and one with two holds.
+//! - `wal-segment/2` (DB 17): the same two segments' records, with two checkpoint records: one with no transactions
+//!   or pages, and one taken with two transactions active (one rolling back) and two dirty pages.
+//! - `wal-control/2` (DB 17): a control file with no checkpoint and no holds, and one with a checkpoint LSN and two
+//!   holds.
 
 use std::collections::BTreeMap;
 
@@ -13,15 +17,17 @@ use crossdb_page::row::HAS_OLDER_VERSIONS;
 use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
-    BATCH_HEADER_LEN, Control, Hold, MIN_SEGMENT_SIZE, PageChange, Record, RecordBody, RowOp,
-    SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
-    encode_control, encode_record, encode_segment_header, padded, record_len, seal_batch,
-    segment_name,
+    BATCH_HEADER_LEN, Checkpoint, CheckpointTxn, Control, DirtyPage, Hold, MIN_SEGMENT_SIZE,
+    PageChange, Record, RecordBody, RowOp, SEGMENT_DATA_AT, SegmentHeader, check_batch,
+    decode_control, decode_segment_header, encode_control_version, encode_record,
+    encode_segment_header, padded, record_len, seal_batch, segment_name,
 };
 
 /// What a log's segment files hold: the log's ID, its segment size and its batches in order, each with its records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentsExample {
+    /// The segment format version: 1, or 2 from DB 17.
+    pub version: u16,
     pub log_id: u64,
     pub segment_size: u64,
     pub batches: Vec<Vec<Record>>,
@@ -76,6 +82,7 @@ pub fn build_segments(e: &SegmentsExample) -> Vec<(String, Vec<u8>)> {
                 start,
                 size,
                 log_id: e.log_id,
+                version: e.version,
             });
             file.extend_from_slice(&stream[start as usize..(start + size) as usize]);
             (segment_name(start), file)
@@ -128,6 +135,16 @@ pub fn summarize_segments(
                 Problem::NotAllowed { value: h.size },
             ));
         }
+        if h.version != f.version {
+            return Err(header_error(
+                i,
+                28,
+                "file version",
+                Problem::NotAllowed {
+                    value: h.version.into(),
+                },
+            ));
+        }
         if h.log_id != f.log_id {
             return Err(header_error(
                 i,
@@ -160,6 +177,7 @@ pub fn summarize_segments(
     }
     let Some(first) = first else {
         return Ok(SegmentsExample {
+            version: 0,
             log_id: 0,
             segment_size: MIN_SEGMENT_SIZE,
             batches: Vec::new(),
@@ -174,8 +192,10 @@ pub fn summarize_segments(
         if stream[at..at + BATCH_HEADER_LEN].iter().all(|&b| b == 0) {
             break;
         }
-        let (h, records) =
-            check_batch(&stream[at..], lsn, Some(prev)).map_err(|e| in_file(files, size, e))?;
+        // Every segment of an example has one version, so a batch starts in a version 2 segment exactly when the
+        // first one is.
+        let (h, records) = check_batch(&stream[at..], lsn, Some(prev), first.version >= 2)
+            .map_err(|e| in_file(files, size, e))?;
         prev = h.checksum;
         batches.push(records);
         lsn += padded(h.len);
@@ -195,6 +215,7 @@ pub fn summarize_segments(
         ));
     }
     Ok(SegmentsExample {
+        version: first.version,
         log_id: first.log_id,
         segment_size: size,
         batches,
@@ -232,6 +253,25 @@ impl Layout {
             body,
         });
         lsn
+    }
+
+    /// Adds a checkpoint record (transaction 0, previous LSN 0) to the open batch and returns its LSN.
+    fn add_checkpoint(&mut self, c: Checkpoint) -> u64 {
+        let lsn = self.lsn + BATCH_HEADER_LEN as u64 + self.open.iter().map(|r| r.len).sum::<u64>();
+        let body = RecordBody::Checkpoint(c);
+        self.open.push(Record {
+            lsn,
+            len: record_len(&body) as u64,
+            txn: 0,
+            prev_lsn: 0,
+            body,
+        });
+        lsn
+    }
+
+    /// The LSN of the open batch.
+    fn batch(&self) -> u64 {
+        self.lsn
     }
 
     fn end_batch(&mut self) {
@@ -275,6 +315,22 @@ fn body(len: usize, seed: u8) -> Vec<u8> {
 /// 3. Transaction 5 inserts a 60,000-byte tuple: the batch starts at LSN 8192 and ends in the second segment.
 /// 4. Transaction 5 commits.
 pub fn segments_example() -> SegmentsExample {
+    segments_example_in(1)
+}
+
+/// The `wal-segment/2` example (DB 17): the records of [`segments_example`], plus two checkpoint records.
+///
+/// - At the end of batch 1, a checkpoint with begin LSN 0 and no transactions or pages.
+/// - In batch 2, after transaction 2's first CLR, a checkpoint with begin LSN 4096: transaction 2 rolling back
+///   (undo-next: its replace) and transaction 4 active; pages 3 and 4 dirty, page 3 since batch 1 (LSN 0) and page 4
+///   since batch 2 (LSN 4096).
+pub fn segments_example_v2() -> SegmentsExample {
+    segments_example_in(2)
+}
+
+fn segments_example_in(version: u16) -> SegmentsExample {
+    let v2 = version >= 2;
+    let page = |index| PageId::new(16, index).expect("a valid example ID");
     let mut l = Layout::new();
     l.add(1, change(3, 0, RowOp::Format));
     l.add(
@@ -288,6 +344,9 @@ pub fn segments_example() -> SegmentsExample {
         ),
     );
     l.add(1, RecordBody::Commit);
+    if v2 {
+        l.add_checkpoint(Checkpoint::default());
+    }
     l.end_batch();
 
     let old = tuple(0, b"order 1001");
@@ -316,8 +375,8 @@ pub fn segments_example() -> SegmentsExample {
     );
     l.add(2, change(3, 1, RowOp::Delete { old: gone.clone() }));
     l.add(3, RecordBody::Commit);
-    l.add(4, change(4, 1, RowOp::Insert { new: tuple(0, b"") }));
-    l.add(
+    let t4 = l.add(4, change(4, 1, RowOp::Insert { new: tuple(0, b"") }));
+    let clr = l.add(
         2,
         RecordBody::Clr {
             undo_next: replaced,
@@ -328,6 +387,36 @@ pub fn segments_example() -> SegmentsExample {
             },
         },
     );
+    if v2 {
+        let begin = l.batch();
+        l.add_checkpoint(Checkpoint {
+            begin_lsn: begin,
+            txns: vec![
+                CheckpointTxn {
+                    txn: 2,
+                    first_lsn: replaced,
+                    last_lsn: clr,
+                    undo_next: replaced,
+                },
+                CheckpointTxn {
+                    txn: 4,
+                    first_lsn: t4,
+                    last_lsn: t4,
+                    undo_next: t4,
+                },
+            ],
+            pages: vec![
+                DirtyPage {
+                    page: page(3),
+                    rec_lsn: 0,
+                },
+                DirtyPage {
+                    page: page(4),
+                    rec_lsn: begin,
+                },
+            ],
+        });
+    }
     l.add(
         2,
         RecordBody::Clr {
@@ -358,6 +447,7 @@ pub fn segments_example() -> SegmentsExample {
     l.add(5, RecordBody::Commit);
     l.end_batch();
     SegmentsExample {
+        version,
         log_id: 0x0123_4567_89ab_cdef,
         segment_size: MIN_SEGMENT_SIZE,
         batches: l.batches,
@@ -373,6 +463,7 @@ pub fn control_examples() -> Vec<(&'static str, Control)> {
                 log_id: 0x0123_4567_89ab_cdef,
                 segment_size: MIN_SEGMENT_SIZE,
                 scan_start: 0,
+                checkpoint: 0,
                 holds: Vec::new(),
             },
         ),
@@ -383,6 +474,7 @@ pub fn control_examples() -> Vec<(&'static str, Control)> {
                 log_id: 0x0123_4567_89ab_cdef,
                 segment_size: MIN_SEGMENT_SIZE,
                 scan_start: 69_632,
+                checkpoint: 0,
                 holds: vec![
                     Hold {
                         name: "backup.nightly".to_string(),
@@ -398,9 +490,19 @@ pub fn control_examples() -> Vec<(&'static str, Control)> {
     ]
 }
 
-/// Builds a control file's bytes.
-pub fn build_control(c: &Control) -> Vec<u8> {
-    encode_control(c)
+/// The `wal-control/2` examples (DB 17), by file name: no checkpoint and no holds; and the latest checkpoint at
+/// LSN 4616 (the second checkpoint record of [`segments_example_v2`]) with two holds.
+pub fn control_examples_v2() -> Vec<(&'static str, Control)> {
+    let mut v1 = control_examples();
+    let (_, mut two) = v1.pop().expect("two examples");
+    let (_, none) = v1.pop().expect("two examples");
+    two.checkpoint = 4616;
+    vec![("no-checkpoint.walctl", none), ("checkpoint.walctl", two)]
+}
+
+/// Builds a control file's bytes in `version` (1 or 2).
+pub fn build_control(c: &Control, version: u16) -> Vec<u8> {
+    encode_control_version(c, version)
 }
 
 /// Decodes a control file.

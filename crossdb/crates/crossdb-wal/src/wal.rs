@@ -32,8 +32,9 @@ use crossdb_sys::{Create, FileIo, OpenOptions};
 
 use crate::error::WalError;
 use crate::format::{
-    self, BATCH_HEADER_LEN, BLOCK, Control, Hold, MAX_HOLDS, RECORD_HEADER_LEN, Record, RecordBody,
-    SEGMENT_DATA_AT, SegmentHeader, padded, segment_name, segment_start,
+    self, BATCH_HEADER_LEN, BLOCK, Checkpoint, Control, Hold, MAX_HOLDS, RECORD_HEADER_LEN, Record,
+    RecordBody, SEGMENT_DATA_AT, SEGMENT_VERSION, SegmentHeader, padded, segment_name,
+    segment_start,
 };
 
 /// The log's folder in the data directory.
@@ -111,6 +112,16 @@ pub struct Opened {
     pub cut: Option<FormatError>,
     /// Segments whose header was rewritten because a crash interrupted their recycling.
     pub spares: Vec<String>,
+    /// The latest checkpoint record's LSN from the control file, checked; 0 when there is none (DB 17).
+    pub checkpoint: u64,
+}
+
+/// A record just appended: its LSN and the LSN of the batch that holds it (DB 17 decision 18). A page changed by the
+/// record takes the batch LSN as its recovery LSN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Appended {
+    pub lsn: u64,
+    pub batch: u64,
 }
 
 struct State {
@@ -143,6 +154,33 @@ struct Ctl {
     holds: BTreeMap<String, u64>,
     /// Holds over the `hold_blocking` limit, warned of once (decision 32).
     warned: BTreeSet<String>,
+    /// What the latest checkpoint keeps (DB 17 decision 6): the oldest of its begin LSN, its lowest recovery LSN and
+    /// its oldest active transaction's first LSN. `None` without a checkpoint.
+    keep: Option<u64>,
+}
+
+/// A segment file and its format version (1 or 2): a checkpoint record is valid only in a batch that starts in a
+/// version 2 segment (DB 17 decision 17).
+struct Segment {
+    file: DurableFile,
+    version: u16,
+}
+
+impl Segment {
+    fn new(file: DurableFile) -> Segment {
+        Segment {
+            file,
+            version: SEGMENT_VERSION,
+        }
+    }
+}
+
+impl std::ops::Deref for Segment {
+    type Target = DurableFile;
+
+    fn deref(&self) -> &DurableFile {
+        &self.file
+    }
 }
 
 #[derive(Default)]
@@ -244,7 +282,7 @@ struct Inner {
     options: WalOptions,
     state: Mutex<State>,
     cv: Condvar,
-    files: Mutex<BTreeMap<u64, DurableFile>>,
+    files: Mutex<BTreeMap<u64, Segment>>,
     ctl: Mutex<Ctl>,
     stats: Arc<Stats>,
     commit_duration: Option<Arc<Histogram>>,
@@ -351,6 +389,7 @@ impl Wal {
                 log_id: new_log_id(),
                 segment_size: size,
                 scan_start: 0,
+                checkpoint: 0,
                 holds: Vec::new(),
             };
             write_whole(&storage, CONTROL_FILE, &format::encode_control(&control))?;
@@ -383,7 +422,7 @@ impl Wal {
                         },
                     ),
                 );
-                files.insert(start, file);
+                files.insert(start, Segment::new(file));
                 continue;
             }
             file.read_exact_at(&mut header, 0)?;
@@ -415,13 +454,24 @@ impl Wal {
                     }
                     rewrite_header(&file, start, seg, control.log_id)?;
                     spares.push(name.clone());
+                    files.insert(start, Segment::new(file));
+                    continue;
                 }
-                Ok(_) => {}
+                Ok(h) => {
+                    files.insert(
+                        start,
+                        Segment {
+                            file,
+                            version: h.version,
+                        },
+                    );
+                    continue;
+                }
                 Err(e) => {
                     bad.insert(start, WalError::format(path(name), e));
                 }
             }
-            files.insert(start, file);
+            files.insert(start, Segment::new(file));
         }
 
         let inner = Inner {
@@ -450,6 +500,7 @@ impl Wal {
                     .collect(),
                 control,
                 warned: BTreeSet::new(),
+                keep: None,
             }),
             stats: Arc::new(Stats::default()),
             commit_duration: telemetry.map(|t| {
@@ -477,6 +528,7 @@ impl Wal {
                 end: 0,
                 cut: None,
                 spares,
+                checkpoint: 0,
             },
         };
         let mut inner = inner;
@@ -530,16 +582,52 @@ impl Wal {
     }
 
     /// Appends a record of transaction `txn` (at least 1) whose previous record is at `prev_lsn` (0 for its first) to
-    /// the open batch, and returns its LSN. Nothing is flushed. A change's tuples are checked first.
-    pub fn append(&self, txn: u64, prev_lsn: u64, body: &RecordBody) -> Result<u64, WalError> {
+    /// the open batch, and returns its LSN and its batch's LSN. Nothing is flushed. A change's tuples are checked
+    /// first. A checkpoint record is refused: [`Wal::write_checkpoint`] writes it.
+    pub fn append(&self, txn: u64, prev_lsn: u64, body: &RecordBody) -> Result<Appended, WalError> {
         self.inner.append(txn, prev_lsn, body)
+    }
+
+    /// The begin LSN of a checkpoint starting now (DB 17 decisions 3 and 18): the LSN of the open batch, which holds
+    /// the log's end. `None` while that batch is in a `wal-segment/1` segment, where a checkpoint is not allowed
+    /// (decision 17): the checkpoint waits. The caller captures its tables after this call.
+    pub fn checkpoint_begin(&self) -> Option<u64> {
+        let open = lock(&self.inner.state).open_start;
+        (self.inner.version_at(open) >= 2).then_some(open)
+    }
+
+    /// Writes checkpoint `c` (DB 17): appends its record, flushes it, then writes the control file with its LSN, and
+    /// recycles the segments nothing keeps any more. Returns the record's LSN. `c.begin_lsn` must come from
+    /// [`Wal::checkpoint_begin`]; the record must land in a batch that starts in a `wal-segment/2` segment.
+    pub fn write_checkpoint(&self, c: &Checkpoint) -> Result<u64, WalError> {
+        self.inner.write_checkpoint(c)
+    }
+
+    /// The latest checkpoint record's LSN, as in the control file; 0 when there is none.
+    pub fn checkpoint_lsn(&self) -> u64 {
+        lock(&self.inner.ctl).control.checkpoint
+    }
+
+    /// The latest checkpoint, read from the log; `None` when there is none.
+    pub fn latest_checkpoint(&self) -> Result<Option<(u64, Checkpoint)>, WalError> {
+        let lsn = self.checkpoint_lsn();
+        if lsn == 0 {
+            return Ok(None);
+        }
+        match self.inner.read_at(lsn)?.body {
+            RecordBody::Checkpoint(c) => Ok(Some((lsn, c))),
+            _ => Err(WalError::CheckpointMissing {
+                lsn,
+                reason: "the record there is not a checkpoint".into(),
+            }),
+        }
     }
 
     /// Appends transaction `txn`'s commit record and, for [`Durability::Durable`], waits until it is flushed (group
     /// commit). Returns the commit record's LSN.
     pub fn commit(&self, txn: u64, prev_lsn: u64, durability: Durability) -> Result<u64, WalError> {
         let started = Instant::now();
-        let lsn = self.inner.append(txn, prev_lsn, &RecordBody::Commit)?;
+        let lsn = self.inner.append(txn, prev_lsn, &RecordBody::Commit)?.lsn;
         match durability {
             Durability::Durable => {
                 self.inner.flush_past(lsn)?;
@@ -558,7 +646,7 @@ impl Wal {
     /// Appends transaction `txn`'s abort record: its rollback is complete. It is not flushed: a crash before it is
     /// only undoes the transaction again.
     pub fn abort(&self, txn: u64, prev_lsn: u64) -> Result<u64, WalError> {
-        self.inner.append(txn, prev_lsn, &RecordBody::Abort)
+        Ok(self.inner.append(txn, prev_lsn, &RecordBody::Abort)?.lsn)
     }
 
     /// The position just past the last durable batch.
@@ -654,6 +742,7 @@ fn rewrite_header(file: &DurableFile, start: u64, size: u64, log_id: u64) -> Res
         start,
         size,
         log_id,
+        version: SEGMENT_VERSION,
     });
     file.write_all_at(&header, 0)?;
     file.sync_data()?;
@@ -667,6 +756,13 @@ impl Inner {
 
     fn emit(&self, event: Event) {
         self.storage.events().emit(&event);
+    }
+
+    /// The format version of the segment holding `lsn`; a segment not yet created will be the newest version.
+    fn version_at(&self, lsn: u64) -> u16 {
+        lock(&self.files)
+            .get(&self.seg_of(lsn))
+            .map_or(SEGMENT_VERSION, |s| s.version)
     }
 
     /// The scan at open (decision 19), then the next segment and a recycling pass.
@@ -728,10 +824,11 @@ impl Inner {
             if start <= self.seg_of(end) {
                 return Err(e);
             }
-            let files = lock(&self.files);
-            if let Some(f) = files.get(&start) {
+            let mut files = lock(&self.files);
+            if let Some(f) = files.get_mut(&start) {
                 f.set_len(SEGMENT_DATA_AT + self.seg)?;
                 rewrite_header(f, start, self.seg, self.log_id)?;
+                f.version = SEGMENT_VERSION;
                 self.opened.spares.push(segment_name(start));
             }
         }
@@ -747,6 +844,28 @@ impl Inner {
         self.opened.batches = batches;
         self.opened.end = end;
         self.opened.cut = cut;
+        let checkpoint = lock(&self.ctl).control.checkpoint;
+        if checkpoint != 0 {
+            let missing = |reason: String| WalError::CheckpointMissing {
+                lsn: checkpoint,
+                reason,
+            };
+            let c = match self.read_at(checkpoint) {
+                Ok(Record {
+                    body: RecordBody::Checkpoint(c),
+                    ..
+                }) => c,
+                Ok(r) => {
+                    return Err(missing(format!(
+                        "the record there is a {} record",
+                        r.body.kind_name()
+                    )));
+                }
+                Err(e) => return Err(missing(e.to_string())),
+            };
+            lock(&self.ctl).keep = Some(Self::keeps(&c));
+            self.opened.checkpoint = checkpoint;
+        }
         {
             let mut ctl = lock(&self.ctl);
             self.recycle(&mut ctl, end)?;
@@ -826,8 +945,9 @@ impl Inner {
         }
         let mut bytes = vec![0u8; total as usize];
         self.read_stream(lsn, &mut bytes)?;
-        let (h, records) =
-            format::check_batch(&bytes, lsn, prev).map_err(|e| WalError::format(&file, e))?;
+        let checkpoints = self.version_at(lsn) >= 2;
+        let (h, records) = format::check_batch(&bytes, lsn, prev, checkpoints)
+            .map_err(|e| WalError::format(&file, e))?;
         Ok(Some((h, records)))
     }
 
@@ -862,7 +982,7 @@ impl Inner {
     /// Creates segment `start` at its full length (`.new`, allocate, flush, rename; decision 8).
     fn create_segment(
         &self,
-        files: &mut BTreeMap<u64, DurableFile>,
+        files: &mut BTreeMap<u64, Segment>,
         start: u64,
     ) -> Result<(), WalError> {
         let name = segment_name(start);
@@ -876,6 +996,7 @@ impl Inner {
                 start,
                 size: self.seg,
                 log_id: self.log_id,
+                version: SEGMENT_VERSION,
             });
             f.allocate(0, SEGMENT_DATA_AT + self.seg)?;
             f.set_len(SEGMENT_DATA_AT + self.seg)?;
@@ -883,7 +1004,7 @@ impl Inner {
             f.sync_all()?;
         }
         self.storage.rename_in(DIR, &temp, &name)?;
-        files.insert(start, open_existing(&self.storage, &name)?);
+        files.insert(start, Segment::new(open_existing(&self.storage, &name)?));
         self.stats
             .segments
             .store(files.len() as u64, Ordering::Relaxed);
@@ -905,15 +1026,29 @@ impl Inner {
         Ok(())
     }
 
-    /// The oldest LSN the log must keep: the scan start or the oldest hold on disk.
+    /// The oldest LSN the log must keep: the scan start, the oldest hold on disk, or what the latest checkpoint keeps
+    /// (DB 17 decision 6).
     fn floor(ctl: &Ctl) -> u64 {
         ctl.control
             .holds
             .iter()
             .map(|h| h.lsn)
             .chain([ctl.control.scan_start])
+            .chain(ctl.keep)
             .min()
             .unwrap_or(0)
+    }
+
+    /// What checkpoint `c` keeps: the oldest of its begin LSN, its lowest recovery LSN and its oldest active
+    /// transaction's first LSN.
+    fn keeps(c: &Checkpoint) -> u64 {
+        c.pages
+            .iter()
+            .map(|p| p.rec_lsn)
+            .chain(c.txns.iter().map(|t| t.first_lsn))
+            .chain([c.begin_lsn])
+            .min()
+            .unwrap_or(c.begin_lsn)
     }
 
     /// Recycles or deletes every segment wholly before the floor (decision 31): renamed to the next future segment
@@ -940,7 +1075,7 @@ impl Inner {
                 self.storage.rename_in(DIR, &name, &to)?;
                 let f = open_existing(&self.storage, &to)?;
                 rewrite_header(&f, new, self.seg, self.log_id)?;
-                files.insert(new, f);
+                files.insert(new, Segment::new(f));
                 self.emit(Event::WalSegmentRecycled { from: name, to });
             } else {
                 drop(file);
@@ -997,12 +1132,24 @@ impl Inner {
         }
     }
 
-    /// Writes the control file with the scan start `scan_start` and the in-memory holds.
+    /// Writes the control file with the scan start `scan_start`, the latest checkpoint and the in-memory holds.
     fn write_control(&self, ctl: &mut Ctl, scan_start: u64) -> Result<(), WalError> {
+        let checkpoint = ctl.control.checkpoint;
+        self.write_control_with(ctl, scan_start, checkpoint)
+    }
+
+    /// Writes the control file (`wal-control/2`) with the scan start, checkpoint LSN `checkpoint` and the holds.
+    fn write_control_with(
+        &self,
+        ctl: &mut Ctl,
+        scan_start: u64,
+        checkpoint: u64,
+    ) -> Result<(), WalError> {
         let control = Control {
             log_id: self.log_id,
             segment_size: self.seg,
             scan_start,
+            checkpoint,
             holds: ctl
                 .holds
                 .iter()
@@ -1024,7 +1171,12 @@ impl Inner {
         Ok(())
     }
 
-    fn append(&self, txn: u64, prev_lsn: u64, body: &RecordBody) -> Result<u64, WalError> {
+    fn append(&self, txn: u64, prev_lsn: u64, body: &RecordBody) -> Result<Appended, WalError> {
+        if matches!(body, RecordBody::Checkpoint(_)) {
+            return Err(WalError::invalid(
+                "a checkpoint record is written by write_checkpoint, not appended",
+            ));
+        }
         if txn == 0 {
             return Err(WalError::invalid(
                 "transaction ID 0: transaction IDs start at 1",
@@ -1051,6 +1203,67 @@ impl Inner {
         if matches!(body, RecordBody::Commit) {
             st.open_commits += 1;
         }
+        Ok(Appended {
+            lsn,
+            batch: st.open_start,
+        })
+    }
+
+    fn write_checkpoint(&self, c: &Checkpoint) -> Result<u64, WalError> {
+        if !c.begin_lsn.is_multiple_of(BLOCK) {
+            return Err(WalError::invalid(format!(
+                "begin LSN {:#x} is not a batch's",
+                c.begin_lsn
+            )));
+        }
+        if let Some(p) = c.pages.iter().find(|p| !p.rec_lsn.is_multiple_of(BLOCK)) {
+            return Err(WalError::invalid(format!(
+                "recovery LSN {:#x} of page {:?} is not a batch's",
+                p.rec_lsn, p.page
+            )));
+        }
+        if let Some(t) = c
+            .txns
+            .iter()
+            .find(|t| t.txn == 0 || t.first_lsn > t.last_lsn || t.undo_next > t.last_lsn)
+        {
+            return Err(WalError::invalid(format!(
+                "transaction entry {t:?} is not valid"
+            )));
+        }
+        let lsn = {
+            let mut st = lock(&self.state);
+            if let Some(reason) = &st.failed {
+                return Err(WalError::Failed {
+                    reason: reason.clone(),
+                });
+            }
+            if self.version_at(st.open_start) < 2 {
+                return Err(WalError::invalid(format!(
+                    "the open batch at {:#x} is in a wal-segment/1 segment, where a checkpoint is not allowed",
+                    st.open_start
+                )));
+            }
+            let lsn = st.next_lsn();
+            if c.begin_lsn >= lsn {
+                return Err(WalError::invalid(format!(
+                    "begin LSN {:#x} is not before the checkpoint record ({lsn:#x})",
+                    c.begin_lsn
+                )));
+            }
+            format::encode_record(&mut st.open, 0, 0, &RecordBody::Checkpoint(c.clone()));
+            st.open_count += 1;
+            lsn
+        };
+        self.flush_past(lsn)?;
+        // The control file names the checkpoint only once its record is durable.
+        let mut ctl = lock(&self.ctl);
+        let scan = ctl.control.scan_start;
+        self.write_control_with(&mut ctl, scan, lsn)?;
+        ctl.keep = Some(Self::keeps(c));
+        let end = lock(&self.state).open_start;
+        self.recycle(&mut ctl, end)?;
+        self.check_blocking(&mut ctl);
         Ok(lsn)
     }
 
@@ -1298,8 +1511,15 @@ impl Inner {
             }
             if let Some((base, bytes)) = memory {
                 let off = (lsn - base) as usize;
-                return format::decode_record(&bytes[off..], lsn, (bytes.len() - off) as u64)
-                    .map_err(|e| WalError::format("open batch", e));
+                // The batch starts a header's length before `base` for the open batch, at `base` when in flight.
+                let checkpoints = self.version_at(base) >= 2;
+                return format::decode_record(
+                    &bytes[off..],
+                    lsn,
+                    (bytes.len() - off) as u64,
+                    checkpoints,
+                )
+                .map_err(|e| WalError::format("open batch", e));
             }
             st.flushed
         };
@@ -1317,7 +1537,10 @@ impl Inner {
             .map_err(|e| WalError::format(&file, e))?;
         let mut bytes = vec![0u8; len as usize];
         self.read_stream(lsn, &mut bytes)?;
-        format::decode_record(&bytes, lsn, len).map_err(|e| WalError::format(&file, e))
+        // A record in a version 1 segment is in a batch that starts in one; a version 2 segment's records may belong
+        // to a batch that started in the version 1 segment before it, which only a forward read can tell.
+        let checkpoints = self.version_at(lsn) >= 2;
+        format::decode_record(&bytes, lsn, len, checkpoints).map_err(|e| WalError::format(&file, e))
     }
 }
 

@@ -1,5 +1,6 @@
-//! The write-ahead log's formats, `wal-segment/1` and `wal-control/1` (wiki: CrossDB-Storage-Format, "Write-ahead log
-//! (DB 16)"): the segment header, batches, records, change bodies and the control file. Every decoder returns a
+//! The write-ahead log's formats, `wal-segment/1` and `/2` and `wal-control/1` and `/2` (wiki: CrossDB-Storage-Format,
+//! "Write-ahead log (DB 16)"): the segment header, batches, records, change bodies, checkpoint bodies (DB 17) and the
+//! control file. Every decoder returns a
 //! [`FormatError`] naming the field and its byte offset, and never panics. In batches and records the offset is the
 //! LSN: the byte's position in the log's stream.
 
@@ -12,10 +13,19 @@ use crossdb_prims::xxhash::xxh3_64;
 pub const SEGMENT_MAGIC: &[u8; 8] = b"CDBWAL01";
 /// The magic of the control file.
 pub const CONTROL_MAGIC: &[u8; 8] = b"CDBWCTL1";
-/// The file version of `wal-segment/1`.
-pub const SEGMENT_VERSION: u16 = 1;
-/// The file version of `wal-control/1`.
-pub const CONTROL_VERSION: u16 = 1;
+/// The newest segment file version, `wal-segment/2` (DB 17 decision 15): the one this binary writes. Version 1 is
+/// still read; a checkpoint record is valid only in a batch that starts in a version 2 segment (decision 17).
+pub const SEGMENT_VERSION: u16 = 2;
+/// The newest control file version, `wal-control/2` (DB 17 decision 10): the one this binary writes. Version 1 is
+/// still read, as "no checkpoint".
+pub const CONTROL_VERSION: u16 = 2;
+/// The control file's fixed part in version 1 and version 2.
+const CONTROL_FIXED_V1: usize = 64;
+const CONTROL_FIXED_V2: usize = 80;
+/// A checkpoint body's fixed part, one transaction entry and one dirty-page entry (DB 17).
+pub const CHECKPOINT_FIXED_LEN: usize = 16;
+pub const CHECKPOINT_TXN_LEN: usize = 32;
+pub const CHECKPOINT_PAGE_LEN: usize = 16;
 /// The checksum of both files' headers.
 pub const HEADER_CHECKSUM: Checksum = Checksum::Crc32c;
 /// The segment header's length in its file prefix.
@@ -144,6 +154,8 @@ pub struct SegmentHeader {
     pub start: u64,
     pub size: u64,
     pub log_id: u64,
+    /// The file version: 1 or 2 ([`SEGMENT_VERSION`]).
+    pub version: u16,
 }
 
 fn check_size(size: u64, base: u64, at: usize) -> Result<(), FormatError> {
@@ -173,13 +185,14 @@ fn check_size(size: u64, base: u64, at: usize) -> Result<(), FormatError> {
 pub fn encode_segment_header(h: &SegmentHeader) -> Vec<u8> {
     assert!(h.size >= MIN_SEGMENT_SIZE && h.size.is_power_of_two());
     assert!(h.start.is_multiple_of(h.size));
+    assert!((1..=SEGMENT_VERSION).contains(&h.version));
     let mut out = vec![0u8; SEGMENT_DATA_AT as usize];
     put_u64(&mut out, 32, h.start);
     put_u64(&mut out, 40, h.size);
     put_u64(&mut out, 48, h.log_id);
     FilePrefix {
         magic: *SEGMENT_MAGIC,
-        version: SEGMENT_VERSION,
+        version: h.version,
         header_len: SEGMENT_HEADER_LEN,
         write_epoch: CURRENT_EPOCH,
     }
@@ -187,16 +200,17 @@ pub fn encode_segment_header(h: &SegmentHeader) -> Vec<u8> {
     out
 }
 
-fn check_prefix(bytes: &[u8], magic: &[u8; 8], version: u16) -> Result<FilePrefix, FormatError> {
+/// Reads a file prefix whose version is 1 to `newest`.
+fn check_prefix(bytes: &[u8], magic: &[u8; 8], newest: u16) -> Result<FilePrefix, FormatError> {
     let prefix = FilePrefix::read(bytes, magic, HEADER_CHECKSUM, 0)?;
-    if prefix.version != version {
+    if !(1..=newest).contains(&prefix.version) {
         return Err(fail(
             0,
             16,
             "file version",
             Problem::UnknownVersion {
                 version: prefix.version.into(),
-                newest: version.into(),
+                newest: newest.into(),
             },
         ));
     }
@@ -222,6 +236,7 @@ pub fn decode_segment_header(bytes: &[u8]) -> Result<SegmentHeader, FormatError>
         start: u64_at(bytes, 32),
         size: u64_at(bytes, 40),
         log_id: u64_at(bytes, 48),
+        version: prefix.version,
     };
     check_size(h.size, 0, 40)?;
     if !h.start.is_multiple_of(h.size) {
@@ -311,6 +326,39 @@ pub enum RecordBody {
     /// Kind 4: a compensation record (CLR): `change` undid one earlier change; `undo_next` is the next record of the
     /// transaction still to undo (0 when none is left).
     Clr { undo_next: u64, change: PageChange },
+    /// Kind 5 (DB 17): a checkpoint. Its record has transaction ID 0 and previous LSN 0.
+    Checkpoint(Checkpoint),
+}
+
+/// One active transaction in a checkpoint (DB 17 decisions 4 and 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CheckpointTxn {
+    pub txn: u64,
+    /// Its first record.
+    pub first_lsn: u64,
+    /// Its latest record.
+    pub last_lsn: u64,
+    /// The next of its records still to undo: the last LSN, or, while it rolls back, its latest CLR's undo-next LSN.
+    pub undo_next: u64,
+}
+
+/// One dirty page in a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DirtyPage {
+    pub page: PageId,
+    /// The LSN of the batch that holds the page's first change since it was last written (decision 18).
+    pub rec_lsn: u64,
+}
+
+/// A checkpoint body (wiki: "Checkpoint records (DB 17)").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Checkpoint {
+    /// The LSN of the batch open when the checkpoint began (decision 18).
+    pub begin_lsn: u64,
+    /// Sorted by transaction ID.
+    pub txns: Vec<CheckpointTxn>,
+    /// Sorted by page ID.
+    pub pages: Vec<DirtyPage>,
 }
 
 impl RecordBody {
@@ -320,6 +368,7 @@ impl RecordBody {
             RecordBody::Commit => 2,
             RecordBody::Abort => 3,
             RecordBody::Clr { .. } => 4,
+            RecordBody::Checkpoint(_) => 5,
         }
     }
 
@@ -329,6 +378,7 @@ impl RecordBody {
             RecordBody::Commit => "commit",
             RecordBody::Abort => "abort",
             RecordBody::Clr { .. } => "clr",
+            RecordBody::Checkpoint(_) => "checkpoint",
         }
     }
 
@@ -336,7 +386,7 @@ impl RecordBody {
     pub fn change(&self) -> Option<&PageChange> {
         match self {
             RecordBody::Change(c) | RecordBody::Clr { change: c, .. } => Some(c),
-            RecordBody::Commit | RecordBody::Abort => None,
+            RecordBody::Commit | RecordBody::Abort | RecordBody::Checkpoint(_) => None,
         }
     }
 }
@@ -364,6 +414,11 @@ pub fn record_len(body: &RecordBody) -> usize {
             RecordBody::Change(c) => change_len(c),
             RecordBody::Commit | RecordBody::Abort => 0,
             RecordBody::Clr { change, .. } => 8 + change_len(change),
+            RecordBody::Checkpoint(c) => {
+                CHECKPOINT_FIXED_LEN
+                    + CHECKPOINT_TXN_LEN * c.txns.len()
+                    + CHECKPOINT_PAGE_LEN * c.pages.len()
+            }
         }
 }
 
@@ -384,9 +439,13 @@ fn encode_change(out: &mut Vec<u8>, c: &PageChange) {
 }
 
 /// Appends a record to `out`, which must end on a multiple of 8. Tuples are assumed valid; [`check_change`] checks
-/// one before it is logged.
+/// one before it is logged. A checkpoint is written with transaction ID 0 and previous LSN 0, whatever is passed.
 pub fn encode_record(out: &mut Vec<u8>, txn: u64, prev_lsn: u64, body: &RecordBody) {
     debug_assert!(out.len().is_multiple_of(8));
+    let (txn, prev_lsn) = match body {
+        RecordBody::Checkpoint(_) => (0, 0),
+        _ => (txn, prev_lsn),
+    };
     let start = out.len();
     let len = record_len(body);
     out.resize(start + RECORD_HEADER_LEN, 0);
@@ -405,6 +464,7 @@ pub fn encode_record(out: &mut Vec<u8>, txn: u64, prev_lsn: u64, body: &RecordBo
             out.extend_from_slice(&undo_next.to_le_bytes());
             encode_change(out, change);
         }
+        RecordBody::Checkpoint(c) => encode_checkpoint(out, c),
     }
     debug_assert_eq!(out.len() - start, len);
 }
@@ -522,6 +582,126 @@ fn decode_change(b: &[u8], base: u64) -> Result<PageChange, FormatError> {
     Ok(PageChange { page, slot, op })
 }
 
+fn encode_checkpoint(out: &mut Vec<u8>, c: &Checkpoint) {
+    out.extend_from_slice(&c.begin_lsn.to_le_bytes());
+    out.extend_from_slice(&(c.txns.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(c.pages.len() as u32).to_le_bytes());
+    let mut txns = c.txns.clone();
+    txns.sort();
+    for t in &txns {
+        for v in [t.txn, t.first_lsn, t.last_lsn, t.undo_next] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let mut pages = c.pages.clone();
+    pages.sort();
+    for p in &pages {
+        out.extend_from_slice(&p.page.raw().to_le_bytes());
+        out.extend_from_slice(&p.rec_lsn.to_le_bytes());
+    }
+}
+
+/// Decodes a checkpoint body: exactly `b`, which starts at LSN `base`; `lsn` is its record's LSN.
+fn decode_checkpoint(b: &[u8], base: u64, lsn: u64) -> Result<Checkpoint, FormatError> {
+    need(b, CHECKPOINT_FIXED_LEN, base, "checkpoint body")?;
+    let begin_lsn = u64_at(b, 0);
+    if !begin_lsn.is_multiple_of(BLOCK) || begin_lsn >= lsn {
+        return Err(fail(
+            base,
+            0,
+            "begin LSN",
+            Problem::NotAllowed { value: begin_lsn },
+        ));
+    }
+    let t = u32_at(b, 8) as usize;
+    let p = u32_at(b, 12) as usize;
+    let computed = (CHECKPOINT_FIXED_LEN as u64)
+        + (CHECKPOINT_TXN_LEN as u64) * t as u64
+        + (CHECKPOINT_PAGE_LEN as u64) * p as u64;
+    if b.len() as u64 != computed {
+        return Err(fail(
+            base,
+            8,
+            "checkpoint length",
+            Problem::LengthMismatch {
+                stored: b.len() as u64,
+                computed,
+            },
+        ));
+    }
+    let mut txns: Vec<CheckpointTxn> = Vec::with_capacity(t);
+    for i in 0..t {
+        let at = CHECKPOINT_FIXED_LEN + i * CHECKPOINT_TXN_LEN;
+        let e = CheckpointTxn {
+            txn: u64_at(b, at),
+            first_lsn: u64_at(b, at + 8),
+            last_lsn: u64_at(b, at + 16),
+            undo_next: u64_at(b, at + 24),
+        };
+        if e.txn == 0 || txns.last().is_some_and(|prev| prev.txn >= e.txn) {
+            return Err(fail(
+                base,
+                at,
+                "checkpoint transaction ID",
+                Problem::NotAllowed { value: e.txn },
+            ));
+        }
+        if e.first_lsn > e.last_lsn {
+            return Err(fail(
+                base,
+                at + 8,
+                "first LSN",
+                Problem::NotAllowed { value: e.first_lsn },
+            ));
+        }
+        if e.undo_next > e.last_lsn {
+            return Err(fail(
+                base,
+                at + 24,
+                "undo-next LSN",
+                Problem::NotAllowed { value: e.undo_next },
+            ));
+        }
+        txns.push(e);
+    }
+    let mut pages: Vec<DirtyPage> = Vec::with_capacity(p);
+    for i in 0..p {
+        let at = CHECKPOINT_FIXED_LEN + t * CHECKPOINT_TXN_LEN + i * CHECKPOINT_PAGE_LEN;
+        let raw = u64_at(b, at);
+        let Some(page) = PageId::from_raw(raw) else {
+            return Err(fail(
+                base,
+                at,
+                "page ID",
+                Problem::NotAllowed { value: raw },
+            ));
+        };
+        if pages.last().is_some_and(|prev| prev.page >= page) {
+            return Err(fail(
+                base,
+                at,
+                "dirty page order",
+                Problem::NotAllowed { value: raw },
+            ));
+        }
+        let rec_lsn = u64_at(b, at + 8);
+        if !rec_lsn.is_multiple_of(BLOCK) {
+            return Err(fail(
+                base,
+                at + 8,
+                "recovery LSN",
+                Problem::NotAllowed { value: rec_lsn },
+            ));
+        }
+        pages.push(DirtyPage { page, rec_lsn });
+    }
+    Ok(Checkpoint {
+        begin_lsn,
+        txns,
+        pages,
+    })
+}
+
 /// The length a record's header gives, after checking the header's length field: `b` holds at least the record
 /// header, at LSN `lsn`; `room` is how many bytes the record may use (the rest of its batch).
 pub fn record_header_len(b: &[u8], lsn: u64, room: u64) -> Result<u64, FormatError> {
@@ -561,14 +741,20 @@ pub fn record_header_len(b: &[u8], lsn: u64, room: u64) -> Result<u64, FormatErr
 }
 
 /// Decodes the record at LSN `lsn`: `b` starts with it and holds at least its whole length; `room` is how many bytes
-/// it may use (the rest of its batch).
-pub fn decode_record(b: &[u8], lsn: u64, room: u64) -> Result<Record, FormatError> {
+/// it may use (the rest of its batch). `checkpoints` says whether its batch starts in a `wal-segment/2` segment,
+/// where a checkpoint record (kind 5) is valid (DB 17 decision 17).
+pub fn decode_record(
+    b: &[u8],
+    lsn: u64,
+    room: u64,
+    checkpoints: bool,
+) -> Result<Record, FormatError> {
     let len = record_header_len(b, lsn, room)?;
     need(b, len as usize, lsn, "record")?;
     let b = &b[..len as usize];
     let kind = b[0];
-    if !(1..=4).contains(&kind) {
-        // Kind 5 (checkpoint) is reserved for DB 17: a version 1 reader rejects it.
+    if !(1..=4).contains(&kind) && !(checkpoints && kind == 5) {
+        // Kind 5 (checkpoint) is valid only in a batch that starts in a `wal-segment/2` segment.
         return Err(fail(
             lsn,
             0,
@@ -589,6 +775,34 @@ pub fn decode_record(b: &[u8], lsn: u64, room: u64) -> Result<Record, FormatErro
     }
     zero(b, 2, 8, lsn, "reserved")?;
     let txn = u64_at(b, 16);
+    let prev_lsn = u64_at(b, 24);
+    if kind == 5 {
+        // A checkpoint belongs to no transaction.
+        if txn != 0 {
+            return Err(fail(
+                lsn,
+                16,
+                "transaction ID",
+                Problem::NotAllowed { value: txn },
+            ));
+        }
+        if prev_lsn != 0 {
+            return Err(fail(
+                lsn,
+                24,
+                "previous LSN",
+                Problem::NotAllowed { value: prev_lsn },
+            ));
+        }
+        let body = decode_checkpoint(&b[RECORD_HEADER_LEN..], lsn + RECORD_HEADER_LEN as u64, lsn)?;
+        return Ok(Record {
+            lsn,
+            len,
+            txn,
+            prev_lsn,
+            body: RecordBody::Checkpoint(body),
+        });
+    }
     if txn == 0 {
         return Err(fail(
             lsn,
@@ -600,7 +814,6 @@ pub fn decode_record(b: &[u8], lsn: u64, room: u64) -> Result<Record, FormatErro
             },
         ));
     }
-    let prev_lsn = u64_at(b, 24);
     let body_at = RECORD_HEADER_LEN;
     let body = match kind {
         1 => RecordBody::Change(decode_change(&b[body_at..], lsn + body_at as u64)?),
@@ -722,11 +935,13 @@ pub fn decode_batch_header(b: &[u8], lsn: u64, room: u64) -> Result<BatchHeader,
 
 /// Checks a whole batch at LSN `lsn`: `b` holds it with its padding (a multiple of 4096 bytes). `prev` is the
 /// checksum of the batch accepted before it, or `None` when it is the first read (the scan start or a reader's
-/// start), whose previous checksum cannot be checked. Returns its header and records.
+/// start), whose previous checksum cannot be checked. `checkpoints` says whether the batch starts in a
+/// `wal-segment/2` segment (decision 17). Returns its header and records.
 pub fn check_batch(
     b: &[u8],
     lsn: u64,
     prev: Option<u64>,
+    checkpoints: bool,
 ) -> Result<(BatchHeader, Vec<Record>), FormatError> {
     let h = decode_batch_header(b, lsn, b.len() as u64)?;
     let len = h.len as usize;
@@ -761,7 +976,7 @@ pub fn check_batch(
     let mut records = Vec::with_capacity(h.count as usize);
     let mut at = BATCH_HEADER_LEN;
     for _ in 0..h.count {
-        let r = decode_record(&b[at..len], lsn + at as u64, (len - at) as u64)?;
+        let r = decode_record(&b[at..len], lsn + at as u64, (len - at) as u64, checkpoints)?;
         at += r.len as usize;
         records.push(r);
     }
@@ -801,31 +1016,50 @@ pub struct Control {
     pub segment_size: u64,
     /// The LSN of a batch from which the log can be read to its end; 0 for a new log.
     pub scan_start: u64,
+    /// The LSN of the latest complete checkpoint record; 0 when there is none (always 0 in version 1).
+    pub checkpoint: u64,
     /// Sorted by name.
     pub holds: Vec<Hold>,
 }
 
-/// The control file's bytes.
+/// The control file's bytes, in the newest version ([`CONTROL_VERSION`]).
 pub fn encode_control(c: &Control) -> Vec<u8> {
+    encode_control_version(c, CONTROL_VERSION)
+}
+
+/// The control file's bytes in `version` (1 or 2). Version 1 has no checkpoint field, so `c.checkpoint` must be 0;
+/// it is written only for golden files and tests.
+pub fn encode_control_version(c: &Control, version: u16) -> Vec<u8> {
     assert!(c.holds.len() <= MAX_HOLDS);
-    let len = 64 + HOLD_LEN * c.holds.len();
+    let fixed = match version {
+        1 => {
+            assert_eq!(c.checkpoint, 0, "wal-control/1 has no checkpoint");
+            CONTROL_FIXED_V1
+        }
+        2 => CONTROL_FIXED_V2,
+        _ => panic!("no wal-control/{version}"),
+    };
+    let len = fixed + HOLD_LEN * c.holds.len();
     let mut out = vec![0u8; len];
     put_u64(&mut out, 32, c.log_id);
     put_u64(&mut out, 40, c.segment_size);
     put_u64(&mut out, 48, c.scan_start);
     put_u32(&mut out, 56, c.holds.len() as u32);
+    if version == 2 {
+        put_u64(&mut out, 64, c.checkpoint);
+    }
     let mut holds = c.holds.clone();
     holds.sort_by(|a, b| a.name.cmp(&b.name));
     for (i, h) in holds.iter().enumerate() {
         assert!(valid_hold_name(&h.name));
-        let at = 64 + i * HOLD_LEN;
+        let at = fixed + i * HOLD_LEN;
         put_u64(&mut out, at, h.lsn);
         out[at + 8] = h.name.len() as u8;
         out[at + 16..at + 16 + h.name.len()].copy_from_slice(h.name.as_bytes());
     }
     FilePrefix {
         magic: *CONTROL_MAGIC,
-        version: CONTROL_VERSION,
+        version,
         header_len: len as u16,
         write_epoch: CURRENT_EPOCH,
     }
@@ -833,10 +1067,15 @@ pub fn encode_control(c: &Control) -> Vec<u8> {
     out
 }
 
-/// Checks and decodes the control file.
+/// Checks and decodes the control file, version 1 or 2. Version 1 reads as "no checkpoint".
 pub fn decode_control(bytes: &[u8]) -> Result<Control, FormatError> {
     let prefix = check_prefix(bytes, CONTROL_MAGIC, CONTROL_VERSION)?;
-    need(bytes, 64, 0, "control header")?;
+    let fixed = if prefix.version == 1 {
+        CONTROL_FIXED_V1
+    } else {
+        CONTROL_FIXED_V2
+    };
+    need(bytes, fixed, 0, "control header")?;
     let count = u32_at(bytes, 56) as usize;
     if count > MAX_HOLDS {
         return Err(fail(
@@ -848,7 +1087,7 @@ pub fn decode_control(bytes: &[u8]) -> Result<Control, FormatError> {
             },
         ));
     }
-    let len = 64 + HOLD_LEN * count;
+    let len = fixed + HOLD_LEN * count;
     if usize::from(prefix.header_len) != len {
         return Err(fail(
             0,
@@ -874,9 +1113,15 @@ pub fn decode_control(bytes: &[u8]) -> Result<Control, FormatError> {
     let segment_size = u64_at(bytes, 40);
     check_size(segment_size, 0, 40)?;
     zero(bytes, 60, 64, 0, "reserved")?;
+    let checkpoint = if prefix.version == 1 {
+        0
+    } else {
+        zero(bytes, 72, 80, 0, "reserved")?;
+        u64_at(bytes, 64)
+    };
     let mut holds: Vec<Hold> = Vec::with_capacity(count);
     for i in 0..count {
-        let at = 64 + i * HOLD_LEN;
+        let at = fixed + i * HOLD_LEN;
         let name_len = bytes[at + 8] as usize;
         if !(1..=MAX_HOLD_NAME).contains(&name_len) {
             return Err(fail(
@@ -929,6 +1174,7 @@ pub fn decode_control(bytes: &[u8]) -> Result<Control, FormatError> {
         log_id: u64_at(bytes, 32),
         segment_size,
         scan_start: u64_at(bytes, 48),
+        checkpoint,
         holds,
     })
 }
@@ -1003,7 +1249,7 @@ mod tests {
             let b = encode(&body);
             assert_eq!(b.len(), record_len(&body));
             assert!(b.len().is_multiple_of(8), "{body:?}");
-            let r = decode_record(&b, 8192, b.len() as u64).unwrap();
+            let r = decode_record(&b, 8192, b.len() as u64, false).unwrap();
             assert_eq!(
                 (r.lsn, r.len, r.txn, r.prev_lsn, &r.body),
                 (8192, b.len() as u64, 7, 4136, &body)
@@ -1018,7 +1264,7 @@ mod tests {
     fn field(body: &RecordBody, change: impl Fn(&mut Vec<u8>)) -> (u64, &'static str) {
         let mut b = encode(body);
         change(&mut b);
-        let e = decode_record(&b, 0, b.len() as u64).unwrap_err();
+        let e = decode_record(&b, 0, b.len() as u64, true).unwrap_err();
         (e.offset, e.field)
     }
 
@@ -1027,7 +1273,14 @@ mod tests {
         let insert = &bodies()[1];
         let commit = &RecordBody::Commit;
         assert_eq!(field(commit, |b| b[0] = 0), (0, "record kind"));
-        assert_eq!(field(commit, |b| b[0] = 5), (0, "record kind"));
+        assert_eq!(field(commit, |b| b[0] = 6), (0, "record kind"));
+        // Kind 5 outside a version 2 segment's batch.
+        let mut five = encode(commit);
+        five[0] = 5;
+        assert_eq!(
+            decode_record(&five, 0, 32, false).unwrap_err().field,
+            "record kind"
+        );
         assert_eq!(field(commit, |b| b[1] = 2), (1, "record version"));
         assert_eq!(field(commit, |b| b[5] = 1), (5, "reserved"));
         assert_eq!(field(commit, |b| b[16..24].fill(0)), (16, "transaction ID"));
@@ -1052,7 +1305,7 @@ mod tests {
         let mut long = encode(commit);
         long[8] = 40;
         long.extend_from_slice(&[0; 8]);
-        let e = decode_record(&long, 0, 40).unwrap_err();
+        let e = decode_record(&long, 0, 40, false).unwrap_err();
         assert_eq!((e.offset, e.field), (8, "record length"));
     }
 
@@ -1082,13 +1335,13 @@ mod tests {
     fn a_batch_checks_its_checksum_chain_padding_and_records() {
         let (b, sum) = batch(8192, 77, &bodies());
         assert_eq!(b.len() % 4096, 0);
-        let (h, records) = check_batch(&b, 8192, Some(77)).unwrap();
+        let (h, records) = check_batch(&b, 8192, Some(77), false).unwrap();
         assert_eq!((h.checksum, h.count, records.len()), (sum, 7, 7));
         assert_eq!(records[0].lsn, 8192 + 40);
         // The first batch read has no previous checksum to check.
-        assert!(check_batch(&b, 8192, None).is_ok());
+        assert!(check_batch(&b, 8192, None, false).is_ok());
         let err = |b: &[u8], lsn, prev| {
-            let e = check_batch(b, lsn, prev).unwrap_err();
+            let e = check_batch(b, lsn, prev, false).unwrap_err();
             (e.offset, e.field)
         };
         assert_eq!(err(&b, 4096, Some(77)), (4096 + 8, "batch LSN"));
@@ -1117,8 +1370,15 @@ mod tests {
             start: 3 << 16,
             size: 1 << 16,
             log_id: 0xfeed,
+            version: 2,
         };
         let b = encode_segment_header(&h);
+        // Version 1 is still read, and written for the golden files.
+        let v1 = SegmentHeader { version: 1, ..h };
+        assert_eq!(
+            decode_segment_header(&encode_segment_header(&v1)).unwrap(),
+            v1
+        );
         assert_eq!(b.len(), 4096);
         assert_eq!(&b[..8], b"CDBWAL01");
         assert_eq!(decode_segment_header(&b).unwrap(), h);
@@ -1157,6 +1417,7 @@ mod tests {
             log_id: 42,
             segment_size: 1 << 26,
             scan_start: 1 << 26,
+            checkpoint: (1 << 26) + 4136,
             holds: vec![
                 Hold {
                     name: "cdc.orders".into(),
@@ -1169,14 +1430,24 @@ mod tests {
             ],
         };
         let b = encode_control(&c);
-        assert_eq!(b.len(), 64 + 160);
+        assert_eq!(b.len(), 80 + 160);
+        assert_eq!(u16::from_le_bytes([b[16], b[17]]), 2);
         let d = decode_control(&b).unwrap();
         assert_eq!(d.holds[0].name, "backup-1");
         assert_eq!(d.holds[1].name, "cdc.orders");
         assert_eq!(
-            (d.log_id, d.segment_size, d.scan_start),
-            (42, 1 << 26, 1 << 26)
+            (d.log_id, d.segment_size, d.scan_start, d.checkpoint),
+            (42, 1 << 26, 1 << 26, (1 << 26) + 4136)
         );
+        // Version 1: no checkpoint field, holds from byte 64; it reads as "no checkpoint".
+        let v1 = Control {
+            checkpoint: 0,
+            ..c.clone()
+        };
+        let b1 = encode_control_version(&v1, 1);
+        assert_eq!(b1.len(), 64 + 160);
+        assert_eq!(decode_control(&b1).unwrap().checkpoint, 0);
+        assert_eq!(decode_control(&b1).unwrap().holds, d.holds);
         let resealed = |f: &dyn Fn(&mut Vec<u8>)| {
             let mut b = b.clone();
             f(&mut b);
@@ -1187,20 +1458,120 @@ mod tests {
         // Swap the two names: no longer sorted.
         assert_eq!(
             resealed(&|b| {
-                let (a, c) = (b[80..144].to_vec(), b[160..224].to_vec());
-                b[80..144].copy_from_slice(&c);
-                b[160..224].copy_from_slice(&a);
-                b[72] = 10;
-                b[152] = 8;
+                let (a, c) = (b[96..160].to_vec(), b[176..240].to_vec());
+                b[96..160].copy_from_slice(&c);
+                b[176..240].copy_from_slice(&a);
+                b[88] = 10;
+                b[168] = 8;
             }),
-            (64 + 80 + 16, "hold order")
+            (80 + 80 + 16, "hold order")
         );
-        assert_eq!(resealed(&|b| b[80] = b' '), (80, "hold name"));
-        assert_eq!(resealed(&|b| b[72] = 0), (72, "hold name length"));
+        assert_eq!(resealed(&|b| b[96] = b' '), (96, "hold name"));
+        assert_eq!(resealed(&|b| b[88] = 0), (88, "hold name length"));
         assert_eq!(resealed(&|b| b[56] = 65), (56, "hold count"));
+        assert_eq!(resealed(&|b| b[75] = 1), (75, "reserved"));
+        // An unknown version.
+        assert_eq!(resealed(&|b| b[16] = 3), (16, "file version"));
         assert!(valid_hold_name("cdc.orders_v2-a"));
         assert!(!valid_hold_name(""));
         assert!(!valid_hold_name("a b"));
         assert!(!valid_hold_name(&"x".repeat(65)));
+    }
+
+    fn checkpoint() -> Checkpoint {
+        Checkpoint {
+            begin_lsn: 8192,
+            txns: vec![
+                CheckpointTxn {
+                    txn: 4,
+                    first_lsn: 4136,
+                    last_lsn: 8232,
+                    undo_next: 8232,
+                },
+                CheckpointTxn {
+                    txn: 9,
+                    first_lsn: 8272,
+                    last_lsn: 8400,
+                    undo_next: 8272,
+                },
+            ],
+            pages: vec![
+                DirtyPage {
+                    page: PageId::new(16, 3).unwrap(),
+                    rec_lsn: 4096,
+                },
+                DirtyPage {
+                    page: PageId::new(17, 0).unwrap(),
+                    rec_lsn: 8192,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_round_trips_with_transaction_0_in_a_version_2_batch_only() {
+        let body = RecordBody::Checkpoint(checkpoint());
+        let mut b = Vec::new();
+        // The transaction and previous LSN passed are ignored: a checkpoint belongs to no transaction.
+        encode_record(&mut b, 7, 99, &body);
+        assert_eq!(b.len(), 32 + 16 + 2 * 32 + 2 * 16);
+        assert_eq!(b.len(), record_len(&body));
+        assert_eq!(&b[16..32], &[0u8; 16]);
+        let r = decode_record(&b, 12288, b.len() as u64, true).unwrap();
+        assert_eq!((r.txn, r.prev_lsn, &r.body), (0, 0, &body));
+        assert_eq!(r.body.kind_name(), "checkpoint");
+        // In a batch that starts in a version 1 segment, kind 5 is rejected (decision 17).
+        let e = decode_record(&b, 12288, b.len() as u64, false).unwrap_err();
+        assert_eq!((e.offset, e.field), (12288, "record kind"));
+        // Entries are written sorted, whatever order they were given in.
+        let mut shuffled = checkpoint();
+        shuffled.txns.reverse();
+        shuffled.pages.reverse();
+        let mut b2 = Vec::new();
+        encode_record(&mut b2, 0, 0, &RecordBody::Checkpoint(shuffled));
+        assert_eq!(b2, b);
+        // An empty checkpoint: no transactions, no pages.
+        let empty = RecordBody::Checkpoint(Checkpoint {
+            begin_lsn: 0,
+            ..Checkpoint::default()
+        });
+        let mut b3 = Vec::new();
+        encode_record(&mut b3, 0, 0, &empty);
+        assert_eq!(decode_record(&b3, 40, 48, true).unwrap().body, empty);
+    }
+
+    #[test]
+    fn a_reader_rejects_each_broken_checkpoint_field_with_its_offset() {
+        let body = RecordBody::Checkpoint(checkpoint());
+        let err = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut b = Vec::new();
+            encode_record(&mut b, 0, 0, &body);
+            f(&mut b);
+            let e = decode_record(&b, 12288, b.len() as u64, true).unwrap_err();
+            (e.offset - 12288, e.field)
+        };
+        let put =
+            |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        assert_eq!(err(&|b| b[16] = 1), (16, "transaction ID"));
+        assert_eq!(err(&|b| b[24] = 8), (24, "previous LSN"));
+        // The begin LSN: a batch LSN below the record's.
+        assert_eq!(err(&|b| put(b, 32, 8200)), (32, "begin LSN"));
+        assert_eq!(err(&|b| put(b, 32, 12288)), (32, "begin LSN"));
+        assert_eq!(err(&|b| b[40] = 3), (40, "checkpoint length"));
+        // Transactions: sorted, unique, at least 1; first <= last; undo-next <= last.
+        assert_eq!(err(&|b| put(b, 48, 0)), (48, "checkpoint transaction ID"));
+        assert_eq!(err(&|b| put(b, 80, 4)), (80, "checkpoint transaction ID"));
+        assert_eq!(err(&|b| put(b, 56, 9000)), (56, "first LSN"));
+        assert_eq!(err(&|b| put(b, 72, 9000)), (72, "undo-next LSN"));
+        // Pages: valid IDs, sorted, unique; recovery LSNs are batch LSNs.
+        assert_eq!(err(&|b| b[112 + 7] = 0xf8), (112, "page ID"));
+        assert_eq!(
+            err(&|b| {
+                let first = b[112..120].to_vec();
+                b[128..136].copy_from_slice(&first);
+            }),
+            (128, "dirty page order")
+        );
+        assert_eq!(err(&|b| put(b, 120, 4100)), (120, "recovery LSN"));
     }
 }

@@ -120,3 +120,5 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `TelemetryFileCorrupt` | `XX001` | no | JAM-738 | An OTLP telemetry file failed a check before its last complete record. |
 | `WalForeignSegment` | `XX001` | no | JAM-743 | A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file. |
 | `WalControlMissing` | `XX001` | no | JAM-743 | Write-ahead log segments exist but the log's control file does not. |
+| `CheckpointMissing` | `XX001` | no | JAM-744 | The write-ahead log's control file names a checkpoint record that the log does not hold or that is not valid. |
+| `RecoveryLogGap` | `XX001` | no | JAM-744 | Recovery needs a part of the write-ahead log that is no longer kept. |
