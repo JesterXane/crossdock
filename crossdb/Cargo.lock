@@ -419,6 +419,26 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-txn"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-recovery",
+ "crossdb-sys",
+ "crossdb-wal",
+]
+
+[[package]]
+name = "crossdb-txn-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-txn",
+ "crossdb-wal",
+]
 
 [[package]]
 name = "crossdb-types"

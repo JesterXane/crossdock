@@ -36,6 +36,8 @@ pub enum Code {
     UnitNotQuarantined,
     /// The retention hold named for moving or release does not exist. (55000.)
     WalHoldUnknown,
+    /// Another write transaction held the writer's turn past the deadline; the transaction did not start. (55P03, transient.)
+    WriterBusy,
     /// The operation was canceled before it finished. (57014.)
     OperationCanceled,
     /// The engine is shutting down and refused the operation. (57P01.)
@@ -62,6 +64,8 @@ pub enum Code {
     StorageProbeMismatch,
     /// A telemetry exporter could not write or send its signals. (58030, transient.)
     TelemetryExportFailed,
+    /// A read transaction outlived the snapshot age limit; its snapshot was released. (72000, transient.)
+    SnapshotTooOld,
     /// A condition that should be impossible happened; it is a CrossDB bug. (XX000.)
     InternalError,
     /// A page with a log sequence number was written to a page store opened without a write-ahead log. (XX000.)
@@ -116,6 +120,7 @@ impl Code {
         Code::DirectoryInUse,
         Code::UnitNotQuarantined,
         Code::WalHoldUnknown,
+        Code::WriterBusy,
         Code::OperationCanceled,
         Code::Shutdown,
         Code::IoError,
@@ -129,6 +134,7 @@ impl Code {
         Code::StorageProbeFailed,
         Code::StorageProbeMismatch,
         Code::TelemetryExportFailed,
+        Code::SnapshotTooOld,
         Code::InternalError,
         Code::PageLogMissing,
         Code::PageChecksumMismatch,
@@ -166,6 +172,7 @@ impl Code {
             Code::DirectoryInUse => "DirectoryInUse",
             Code::UnitNotQuarantined => "UnitNotQuarantined",
             Code::WalHoldUnknown => "WalHoldUnknown",
+            Code::WriterBusy => "WriterBusy",
             Code::OperationCanceled => "OperationCanceled",
             Code::Shutdown => "Shutdown",
             Code::IoError => "IoError",
@@ -179,6 +186,7 @@ impl Code {
             Code::StorageProbeFailed => "StorageProbeFailed",
             Code::StorageProbeMismatch => "StorageProbeMismatch",
             Code::TelemetryExportFailed => "TelemetryExportFailed",
+            Code::SnapshotTooOld => "SnapshotTooOld",
             Code::InternalError => "InternalError",
             Code::PageLogMissing => "PageLogMissing",
             Code::PageChecksumMismatch => "PageChecksumMismatch",
@@ -217,6 +225,7 @@ impl Code {
             Code::DirectoryInUse => "55006",
             Code::UnitNotQuarantined => "55000",
             Code::WalHoldUnknown => "55000",
+            Code::WriterBusy => "55P03",
             Code::OperationCanceled => "57014",
             Code::Shutdown => "57P01",
             Code::IoError => "58030",
@@ -230,6 +239,7 @@ impl Code {
             Code::StorageProbeFailed => "58000",
             Code::StorageProbeMismatch => "58000",
             Code::TelemetryExportFailed => "58030",
+            Code::SnapshotTooOld => "72000",
             Code::InternalError => "XX000",
             Code::PageLogMissing => "XX000",
             Code::PageChecksumMismatch => "XX001",
@@ -268,6 +278,7 @@ impl Code {
             Code::DirectoryInUse => false,
             Code::UnitNotQuarantined => false,
             Code::WalHoldUnknown => false,
+            Code::WriterBusy => true,
             Code::OperationCanceled => false,
             Code::Shutdown => false,
             Code::IoError => false,
@@ -281,6 +292,7 @@ impl Code {
             Code::StorageProbeFailed => false,
             Code::StorageProbeMismatch => false,
             Code::TelemetryExportFailed => true,
+            Code::SnapshotTooOld => true,
             Code::InternalError => false,
             Code::PageLogMissing => false,
             Code::PageChecksumMismatch => false,
@@ -319,6 +331,7 @@ impl Code {
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
             Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
             Code::WalHoldUnknown => "The retention hold named for moving or release does not exist.",
+            Code::WriterBusy => "Another write transaction held the writer's turn past the deadline; the transaction did not start.",
             Code::OperationCanceled => "The operation was canceled before it finished.",
             Code::Shutdown => "The engine is shutting down and refused the operation.",
             Code::IoError => "The operating system reported an I/O error.",
@@ -332,6 +345,7 @@ impl Code {
             Code::StorageProbeFailed => "A step of the durability self-test's probe failed.",
             Code::StorageProbeMismatch => "A page the self-test wrote and flushed read back different.",
             Code::TelemetryExportFailed => "A telemetry exporter could not write or send its signals.",
+            Code::SnapshotTooOld => "A read transaction outlived the snapshot age limit; its snapshot was released.",
             Code::InternalError => "A condition that should be impossible happened; it is a CrossDB bug.",
             Code::PageLogMissing => "A page with a log sequence number was written to a page store opened without a write-ahead log.",
             Code::PageChecksumMismatch => "A page's stored checksum does not match its bytes; the page is quarantined.",
