@@ -1,0 +1,19 @@
+# Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+# The run: values are placeholders for DB 1's empty shell (JAM-727 decision 40); DB 52 (JAM-779) sets the real ones.
+format: 3
+kind: service
+name: crossdb-server
+context: Storage
+owner: crossdb
+tier: 1
+
+run:
+  runtime: static-native
+  entry: crossdb-server
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 256MiB
+  io-weight: 100
+  pids: 64
+  identity: crossdb-server.crossdock

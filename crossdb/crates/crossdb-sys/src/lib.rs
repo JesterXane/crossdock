@@ -27,12 +27,19 @@
 //! - [`clock`]: the CPU's own counter (x86_64 `RDTSC`, aarch64 `CNTVCT_EL0`) and whether it is invariant.
 //! - [`machine`]: memory, cores, OS build and CPU times, and raising the process's priority.
 //!
+//! Added by ARCH 59 (JAM-727) for the process runner:
+//!
+//! - [`isolation`] (Linux): starting a process in new namespaces through `clone3`, waiting on its pidfd, and the
+//!   mount, user-ID, capability, seccomp and signal calls of its init stage.
+//!
 //! Added by DB 17a (JAM-953) for the data-directory lock:
 //!
 //! - [`lock`]: process-exclusive file locks (Linux open file description locks, Windows `LockFileEx`) and the host
 //!   name.
 //!
-//! Supported targets: x86_64 and aarch64 Linux with glibc, and x86_64 Windows. Anything else fails to compile.
+//! Supported targets: x86_64 and aarch64 Linux with glibc or musl, and x86_64 Windows. Anything else fails to compile.
+//! musl was added by ARCH 59 (JAM-727) for static binaries: its `off_t` is always 64 bits, so where glibc has a
+//! `*64` large-file name, musl's plain name is the same call (`linux.rs` links it with `link_name`).
 //!
 //! **Flushes are never retried.** On Linux, after `fsync` or `fdatasync` reports an error the kernel may already have
 //! dropped the dirty pages, so a retry can "succeed" with the data lost (`fsync(2)`; the PostgreSQL "fsyncgate"
@@ -42,13 +49,13 @@
 #[cfg(not(any(
     all(
         target_os = "linux",
-        target_env = "gnu",
+        any(target_env = "gnu", target_env = "musl"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(windows, target_arch = "x86_64"),
 )))]
 compile_error!(
-    "crossdb-sys supports x86_64 and aarch64 Linux (glibc) and x86_64 Windows only (DB 2, JAM-729)"
+    "crossdb-sys supports x86_64 and aarch64 Linux (glibc or musl) and x86_64 Windows only (DB 2, JAM-729; musl: JAM-727)"
 );
 
 #[cfg(target_os = "linux")]
@@ -71,6 +78,8 @@ pub mod fs;
 pub mod iobuf;
 #[cfg(windows)]
 pub mod iocp;
+#[cfg(target_os = "linux")]
+pub mod isolation;
 pub mod lock;
 pub mod machine;
 mod mapping;

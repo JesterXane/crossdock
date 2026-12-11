@@ -10,6 +10,9 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
 - `icu/79.1/`: Unicode License v3, `icu/79.1/LICENSE`, the `LICENSE` file of the ICU repository at tag `release-79.1`.
 - `tz/2026f/`: public domain, `tz/2026f/LICENSE` ("all files in the tz code and data (including this LICENSE file) are in the public domain"; the BSD-licensed files it names are not pinned).
+- `nist-cavp/`: works of the U.S. Government, published by NIST; under 17 U.S.C. 105 they are not subject to copyright in the United States (NIST's copyright statement: https://www.nist.gov/oism/copyrights). No licence file is needed.
+- `rfc/rfc8032.txt`: the text of RFC 8032, kept whole and unchanged, under the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info), which allow copying an RFC in its entirety.
+- `wycheproof/`: Apache License 2.0, `wycheproof/LICENSE`, the `LICENSE` file of the Wycheproof repository at the pinned commit.
 
 ## Unicode 18.0.0
 
@@ -221,3 +224,29 @@ Released 2026-10-22 (GitHub release `release-79.1` of https://github.com/unicode
 | -- | --: | -- |
 | `icu/79.1/LICENSE` | 27718 | `e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d` |
 | `icu/79.1/collationtest.txt` | 45308 | `5bb56ba843a54ed559008cc9254009bc0b61261ee183edc1af994626794458d6` |
+## NIST CAVP: SHA-512
+
+The SHA-512 response files of NIST's Secure Hash Algorithm Validation System (SHAVS), the official conformance vectors for FIPS 180-4 (CLAUDE.md rule 19). Added by ARCH 59 (JAM-727, user-approved 2026-12-09) for `crossdb-crypto`'s SHA-512. Source: `shabytetestvectors.zip` (SHA-256 `929ef80b7b3418aca026643f6f248815913b60e01741a44bba9e118067f4c9b8`) from https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/shs/shabytetestvectors.zip, linked from https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing. The three files are extracted from it unchanged. Fetched 2026-12-09.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `nist-cavp/shs/SHA512LongMsg.rsp` | 1687845 | `b1f3f05d5c209777954d49521d7ea1349447c36a0c52849e044bc397a27dd410` |
+| `nist-cavp/shs/SHA512Monte.rsp` | 15215 | `8ca78659286c2f01667a98fc7accd32fc171ae7b24ac00f1a8ce6b77770247fa` |
+| `nist-cavp/shs/SHA512ShortMsg.rsp` | 36800 | `e53a36c03609e5a3e3cc4b6e117a499db7864c23ec825c6cec99503a45f40764` |
+
+## RFC 8032
+
+The text of RFC 8032, "Edwards-Curve Digital Signature Algorithm (EdDSA)", whose section 7.1 holds the Ed25519 test vectors (CLAUDE.md rule 19). `crossdb-crypto`'s `tests/ed25519_rfc8032.rs` reads them from this text. Added by ARCH 59 (JAM-727, user-approved 2026-12-09). Source: https://www.rfc-editor.org/rfc/rfc8032.txt. Fetched 2026-12-09.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `rfc/rfc8032.txt` | 103210 | `ed63657ff389301282b169b0abde9b5dd2c7e4d524fdfa5da6ff3094fc93c4c3` |
+
+## Project Wycheproof: Ed25519
+
+`testvectors_v1/ed25519_test.json` and `LICENSE` from https://github.com/C2SP/wycheproof at commit `c0cfeee0654850a5f407628a00381e6e685227cd`: 210 verification cases (117 valid, 64 invalid, 29 acceptable). Added by ARCH 59 (JAM-727, user-approved 2026-12-09). Fetched 2026-12-09.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `wycheproof/LICENSE` | 11357 | `58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd` |
+| `wycheproof/ed25519_test.json` | 172628 | `ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3` |

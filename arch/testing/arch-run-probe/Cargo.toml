@@ -1,0 +1,11 @@
+[package]
+name = "arch-run-probe"
+description = "A static test program the process runner starts in its isolation tests and demo: prints, sleeps, allocates, crashes and reports what it can see, on request (ARCH 59, JAM-727 decision 19)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"

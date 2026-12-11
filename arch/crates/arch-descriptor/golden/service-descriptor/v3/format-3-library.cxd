@@ -1,0 +1,4 @@
+format: 3
+kind: library
+name: crossdb-wire
+owner: crossdb

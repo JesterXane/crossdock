@@ -548,6 +548,7 @@ pub const FORMATS: &[&str] = &[
     "uca-sortkey",
     "wal-segment",
     "wal-control",
+    "spill",
     "crossdb-ir-text",
 ];
 
@@ -582,6 +583,7 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2.
         ("wal-segment", 2),
         ("wal-control", 2),
+        ("spill", 1),
         ("crossdb-ir-text", 1),
     ],
 }];

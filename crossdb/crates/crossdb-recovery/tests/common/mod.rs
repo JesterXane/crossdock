@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::row::RowPage;
@@ -52,7 +53,8 @@ pub fn open_raw(dir: &Path) -> Db {
     );
     let log: Arc<dyn LogFlush> = wal.clone();
     let (store, _) = PageStore::open(storage, None, Some(log)).unwrap();
-    let cache = Arc::new(PageCache::new(Arc::new(store), wal.clone()));
+    let pool = BufferPool::new(Arc::new(store), BufferOptions::default(), None).unwrap();
+    let cache = Arc::new(PageCache::new(pool, wal.clone()));
     Db { wal, cache, sink }
 }
 

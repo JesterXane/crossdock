@@ -99,6 +99,10 @@ impl Event {
             | Event::CollationIndexStale { .. } => Severity::Warn,
             // DB 16: one retention hold keeps too much of the log.
             Event::WalHoldBlocking { .. } => Severity::Warn,
+            // DB 28a: the caller got a transient error (WriterBusy, SnapshotTooOld); nothing was lost.
+            Event::TxnBusy { .. } | Event::TxnSnapshotTooOld { .. } => Severity::Warn,
+            // DB 14: a page found no room in the buffer pool (OutOfMemory).
+            Event::BufferFull { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -118,7 +122,10 @@ impl Event {
             | Event::RecoveryStarted { .. }
             | Event::RecoveryFinished { .. }
             | Event::RecoveryLoserUndone { .. }
-            | Event::CheckpointTaken { .. } => Severity::Info,
+            | Event::CheckpointTaken { .. }
+            | Event::TxnCommit { .. }
+            | Event::TxnRollback { .. }
+            | Event::BufferSpill { .. } => Severity::Info,
         }
     }
 
@@ -338,6 +345,32 @@ mod tests {
                 trigger: "recovery",
                 txns: 0,
                 pages: 3,
+            },
+            Event::TxnCommit {
+                txn: 24705,
+                lsn: 28672,
+                pages: 2,
+                durability: "durable",
+            },
+            Event::TxnRollback {
+                txn: 28801,
+                clrs: 2,
+                abort_lsn: 32768,
+            },
+            Event::TxnBusy { waited_ms: 5000 },
+            Event::TxnSnapshotTooOld {
+                age_ms: 900_001,
+                limit_ms: 900_000,
+            },
+            Event::BufferSpill {
+                txn: 4097,
+                class: 16,
+                file: "txn-4097.16".to_string(),
+            },
+            Event::BufferFull {
+                needed: 65536,
+                budget: 262_144,
+                pinned: 262_144,
             },
         ]
     }

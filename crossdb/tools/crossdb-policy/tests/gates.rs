@@ -49,8 +49,8 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 36 engine crates (crossdb-lower, DB 37), 13 test crates, 5 tools and 18 demos (crossdb-ir-demo, DB 37).
-    assert_eq!(report.crates, 72);
+    // 36 engine crates (crossdb-lower, DB 37), 13 test crates, 5 tools and 20 demos (crossdb-ir-demo, DB 37).
+    assert_eq!(report.crates, 74);
     assert!(report.source_files >= 41);
 }
 
@@ -244,17 +244,17 @@ fn a_missing_lock_file_fails() {
 fn a_lower_layer_depending_on_a_higher_one_fails() {
     let s = copy();
     s.append(
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
-    let line = line_of(&s, "crates/crossdb-buffer/Cargo.toml", "crossdb-exec");
+    let line = line_of(&s, "crates/crossdb-access/Cargo.toml", "crossdb-exec");
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         Some(line),
         &[
-            "crossdb-buffer (storage, layer 1) depends on crossdb-exec (query, layer 4) in [dependencies]",
+            "crossdb-access (storage, layer 1) depends on crossdb-exec (query, layer 4) in [dependencies]",
             "platform < storage < transactions",
         ],
     );
@@ -313,16 +313,16 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     assert!(report.is_clean(), "{:#?}", report.findings);
 
     s.append(
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         None,
         &[
-            "crossdb-buffer (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
+            "crossdb-access (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
             "on test crates only under [dev-dependencies]",
         ],
     );
@@ -367,13 +367,13 @@ fn a_layer_violation_through_workspace_dependencies_fails() {
         "\n[workspace.dependencies]\ncrossdb-raft = { path = \"crates/crossdb-raft\" }\n",
     );
     s.append(
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         "\n[dependencies]\ncrossdb-raft = { workspace = true }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-buffer/Cargo.toml",
+        "crates/crossdb-access/Cargo.toml",
         None,
         &["depends on crossdb-raft (distribution, layer 6)"],
     );
@@ -535,7 +535,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 72 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 74 crates"), "{out}");
 
     let s = copy();
     s.append(

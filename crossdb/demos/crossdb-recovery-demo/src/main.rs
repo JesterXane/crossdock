@@ -24,6 +24,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 
+use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::telemetry::Config;
@@ -112,7 +113,8 @@ fn open(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Result<(Db, RecoveryR
     )?);
     let log: Arc<dyn LogFlush> = wal.clone();
     let (store, _) = PageStore::open(storage, telemetry, Some(log))?;
-    let cache = Arc::new(PageCache::new(Arc::new(store), wal.clone()));
+    let pool = BufferPool::new(Arc::new(store), BufferOptions::default(), telemetry)?;
+    let cache = Arc::new(PageCache::new(pool, wal.clone()));
     let report = recover(&wal, &cache, telemetry)?;
     Ok((Db { wal, cache }, report))
 }

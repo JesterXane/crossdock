@@ -1,0 +1,27 @@
+format 3
+kind service
+name crossdb-server @3:7
+owner crossdb
+context "Storage"
+tier 1
+run runtime static-native
+run entry "bin/srv+v2@x"
+run arg 0 ""
+run arg 1 "--tag #1"
+run arg 2 "say \"hi\" \\ there"
+run arg 3 "plain words"
+run arg 4 "key: value"
+run arg 5 "-x"
+run arg 6 "ends:"
+run env EMPTY ""
+run env B_2 "\"x\""
+run env HASH "a #b"
+run cpu weight 50 period 100ms quota none
+run memory 1073741824 bytes
+run io-weight 200
+run pids 64
+run port udp 53
+run port tcp 53
+run identity dns.crossdock
+run syscall setsockopt "Tunes the socket # buffers"
+run syscall bind "Binds port 53"

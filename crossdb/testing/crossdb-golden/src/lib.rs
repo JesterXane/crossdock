@@ -866,6 +866,28 @@ fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(1)
 }
 
+/// Every `spill/1` example decodes to its summary, each listed slot for the page it was written for (wiki:
+/// CrossDB-Storage-Format, "Spill files (DB 14)").
+fn check_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_buffer::golden::{spill_examples, summarize_spill};
+    let examples = spill_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let slots: Vec<_> = expected.slots.iter().map(|(n, p)| (*n, p.id)).collect();
+        let found = summarize_spill(&bytes, &slots).map_err(|e| page_fail(dir, name, e))?;
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "spill file",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
 /// (DB 16)" and "Checkpoint records (DB 17)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -1230,6 +1252,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "wal-control",
         version: 2,
         check: check_wal_control,
+    },
+    Golden {
+        id: "spill",
+        version: 1,
+        check: check_spill,
     },
 ];
 

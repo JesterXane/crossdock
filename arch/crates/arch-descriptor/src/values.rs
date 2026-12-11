@@ -1,7 +1,7 @@
 //! The format's value types (wiki: ARCH-Service-Descriptor-Format, "Value types"). Every number is parsed as an
 //! integer with its range checked as it is read, so nothing overflows and no floating point is involved.
 
-use arch_chassis::{Millis, Percent, Percentile, Tier, Versioned};
+use arch_chassis::{Millis, Percent, Percentile, PortProtocol, Tier, Versioned};
 use decl_lex::Text;
 
 /// `[A-Za-z][A-Za-z0-9_-]*`.
@@ -30,6 +30,77 @@ fn integer(s: &str, max: u64) -> Option<u64> {
         }
     }
     Some(n)
+}
+
+/// A decimal integer with no leading zero, from `lo` to `hi` (format 3).
+pub fn integer_in(s: &str, lo: u64, hi: u64) -> Option<u64> {
+    integer(s, hi).filter(|&n| n >= lo)
+}
+
+/// An integer and a binary unit (IEC 80000-13): a byte count that is a whole number of 4096-byte pages and at most
+/// 2^64 - 4096.
+pub fn size(s: &str) -> Option<u64> {
+    let (digits, shift) = [("KiB", 10), ("MiB", 20), ("GiB", 30), ("TiB", 40)]
+        .into_iter()
+        .find_map(|(unit, shift)| s.strip_suffix(unit).map(|d| (d, shift)))?;
+    let n = integer(digits, u64::MAX >> shift)?;
+    let bytes = n << shift;
+    (bytes > 0 && bytes.is_multiple_of(4096)).then_some(bytes)
+}
+
+/// `tcp` or `udp`, one space, a port from 1 to 65535.
+pub fn port(s: &str) -> Option<(PortProtocol, u16)> {
+    let (proto, n) = s.split_once(' ')?;
+    let proto = match proto {
+        "tcp" => PortProtocol::Tcp,
+        "udp" => PortProtocol::Udp,
+        _ => return None,
+    };
+    Some((proto, u16::try_from(integer_in(n, 1, 65535)?).ok()?))
+}
+
+/// Printable ASCII (0x20 to 0x7E), `min` to `max` bytes.
+pub fn argument(s: &str, min: usize, max: usize) -> Option<&str> {
+    ((min..=max).contains(&s.len()) && s.bytes().all(|b| (0x20..=0x7e).contains(&b))).then_some(s)
+}
+
+/// `NAME=value`: a name of A-Z, 0-9 and _, 1 to 128 bytes, not starting with a digit; a value of 0 to 4096
+/// printable ASCII bytes.
+pub fn env_entry(s: &str) -> Option<(&str, &str)> {
+    let (n, v) = s.split_once('=')?;
+    let name_ok = (1..=128).contains(&n.len())
+        && !n.as_bytes()[0].is_ascii_digit()
+        && n.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    (name_ok && argument(v, 0, 4096).is_some()).then_some((n, v))
+}
+
+/// 1 to 253 bytes of a-z, 0-9, '.' and '-'.
+pub fn is_identity(s: &str) -> bool {
+    (1..=253).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+}
+
+/// 1 to 64 bytes of a-z, 0-9 and _.
+pub fn is_syscall(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The artifact path rules (wiki ARCH-Artifact-Format, "Files"): 1 to 4096 bytes of components joined by '/', each
+/// 1 to 255 bytes of A-Z, a-z, 0-9, '.', '_', '-', '+' and '@', none '.' or '..'.
+pub fn is_artifact_path(p: &str) -> bool {
+    (1..=4096).contains(&p.len())
+        && p.split('/').all(|c| {
+            (1..=255).contains(&c.len())
+                && c != "."
+                && c != ".."
+                && c.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+' | b'@')
+                })
+        })
 }
 
 /// The value of a typed (unquoted) entry: quoted text is never a word, number or name.

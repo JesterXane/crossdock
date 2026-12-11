@@ -1,0 +1,23 @@
+format: 3
+kind: service
+name: crossdb-server
+context: Storage
+owner: crossdb
+tier: 1
+run:
+  runtime: static-native
+  entry: bin/srv
+  env:
+    - A=1
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 4096
+  io-weight: 100
+  pids: 64
+  ports:
+    - tcp 80
+  identity: srv
+  syscalls:
+    - name: bind
+      reason: Binds its port

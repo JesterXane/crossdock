@@ -111,6 +111,7 @@ Every engine PR that adds or changes a format:
 `crossdb-policy formats` enforces what a machine can check (`.github/workflows/crossdb.yml`). It fails:
 
 - a registry line that doesn't parse, or that names a crate, wiki page, golden directory or source file that doesn't exist;
+- a format whose registered and skipped versions do not run from 1 without gaps, or a version that is both registered and skipped;
 - a golden directory with no `DIGESTS`, a `DIGESTS` line that doesn't match its file, or a file the `DIGESTS` file doesn't list;
 - a golden directory, `golden/<id>/v<N>/` anywhere in the workspace, that no registry line names;
 - when run with `--base <commit>`: any change to or deletion of a committed golden file since that commit (a move that keeps the bytes is allowed);
@@ -123,6 +124,8 @@ The pull request template (`.github/pull_request_template.md`) carries the same 
 The registry's source is `crossdb/formats.txt`, one format version per line, and `crossdb-policy` checks it. Each line has seven fields: the format ID, the version, the owning crate, the wiki page (with an optional anchor), the golden directory, the source files that define its bytes, and the format's **fuzz target** in crossdb-fuzz's registry. The fuzz target is required for every format, with no opt-out (rule 13; approved by the user on 2026-12-08 in DB 6). DB 6 (JAM-733) added the check that each named target exists: `crossdb-policy formats` looks for the target's module file (`probe-journal` is `probe_journal.rs`) and its `TARGET` in `ALL` in the folder `[workspace.metadata.policy] fuzz-targets` names (default `testing/crossdb-fuzz/src/targets`).
 
 The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear machinery ticket that will add the target (decision AL in DB 6, approved by the user on 2026-12-09). The per-PR `crossdb-policy formats` accepts a pending target and prints each pending format with its ticket (`PENDING <id>/<version> fuzz target: JAM-N`; with `--github`, also a warning annotation on the run). It still fails on a named target whose file or `ALL` entry is missing. `crossdb-policy formats --release` fails while any format is pending: it runs every night in `crossdb-fuzz-nightly.yml` and before the MVP is declared done. Anything after `pending:` other than `JAM-` and digits is a syntax error. This table shows the same lines.
+
+A version number that will never exist is declared on a **skip line** instead (user-approved 2026-12-09, JAM-727): `<id> <version> skipped <reason>`, where the reason is one or more words saying why. A format's registered and skipped versions together must run from 1 without gaps, so a number can only be left out on purpose. A skipped version has no golden directory. The only skip line today is `service-descriptor 2` in `arch/formats.txt`: a frozen format 1 golden file pins `format: 2` as unsupported, so the descriptor's `run:` format is 3 (wiki ARCH-Service-Descriptor-Format).
 
 | Format | Crate | Specification | Golden or reference files (under `crossdb/`) | Fuzz target |
 | -- | -- | -- | -- | -- |
@@ -152,11 +155,14 @@ The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear m
 | `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
 | `wal-segment/1` | crossdb-wal | [Write-ahead log](#write-ahead-log-db-16) | `crates/crossdb-wal/golden/wal-segment/v1/` | `pending:JAM-1034` (DB 16 decision 1: the targets land in JAM-1034) |
 | `wal-control/1` | crossdb-wal | [The control file](#the-control-file-wal-control1) | `crates/crossdb-wal/golden/wal-control/v1/` | `pending:JAM-1034` (DB 16 decision 1: the targets land in JAM-1034) |
+| `wal-segment/2` | crossdb-wal | [Checkpoint records](#checkpoint-records-db-17) | `crates/crossdb-wal/golden/wal-segment/v2/` | `pending:JAM-1035` (DB 17: the targets land in JAM-1035) |
+| `wal-control/2` | crossdb-wal | [The control file](#the-control-file-wal-control2) | `crates/crossdb-wal/golden/wal-control/v2/` | `pending:JAM-1035` (DB 17: the targets land in JAM-1035) |
+| `spill/1` | crossdb-buffer | [Spill file](#spill-file-spill1) | `crates/crossdb-buffer/golden/spill/v1/` | `pending:JAM-1043` (DB 14 decision 18: the target lands in DB 14a, JAM-1043) |
 | `crossdb-ir-text/1` | crossdb-ir | [CrossDB IR Text Format](CrossDB-IR-Text-Format) | `crates/crossdb-ir/golden/crossdb-ir-text/v1/` | `pending:JAM-1039` (DB 37 decision 24: the target lands in JAM-1039) |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Seven file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -164,7 +170,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039.
 
 ## Primitive format IDs
 
@@ -927,3 +933,45 @@ Under `crossdb/crates/crossdb-wal/golden/`:
 | `wal-control/v2/` | DB 17: a control file with no checkpoint and no holds; one with a checkpoint LSN and two holds |
 
 `crossdb-golden` decodes each one and compares it with the examples in `crossdb-wal`, and the writer's tests check it still writes the same bytes.
+
+## Spill files (DB 14)
+
+The buffer manager (DB 14) keeps pages in memory under a byte budget. Two kinds of page may not be written to the data files when the budget is full, so they go to **spill files** instead:
+
+- **private pages**: the pages that the one write transaction changed and has not committed. Under no-steal (DB 28a) they never reach the data files before the commit. The WAL already holds their changes, so a spill file is not needed for recovery;
+- **old versions**: committed versions of a page that are older than its current version and still needed by a reader's snapshot (DB 28a). The data file holds only the current version.
+
+A spill file is scratch space for one open engine. It is never read after the engine closes or crashes: the whole `spill/` directory is emptied when the data directory is opened and when it is closed. Because it is still an on-disk format, it is specified, versioned and has golden files (rule 14; DB 14 decision 10, approved by the user on 2026-12-11).
+
+### Spill file (`spill/1`)
+
+Spill files are in the `spill/` subdirectory of the data directory, which DB 17a's directory lock covers. There is one file per owner and size class:
+
+| File | Kind | Owner | Holds |
+| -- | -- | -- | -- |
+| `spill/txn-<t>.<n>` | 1 | `t`, the write transaction's ID | that transaction's private pages of size class `n` |
+| `spill/versions.<n>` | 2 | 0 | old versions of pages of size class `n` |
+
+`<t>` and `<n>` are written in decimal, for example `spill/txn-4097.16`. A transaction's file is deleted when it commits or rolls back.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBSPIL1`, checksum `crc32c/1`, file version 1, header length 48 ([File prefix](#file-prefix)) |
+| 32 | size class | `u8`, `n`, the same as in the file's name |
+| 33 | kind | `u8`: 1 for private pages, 2 for old versions |
+| 34..40 | reserved | zero |
+| 40..48 | owner | `u64`: the transaction ID for kind 1; 0 for kind 2 |
+| 48..4096 | padding | zero |
+| 4096 + i × 2^n.. | slot `i` | `2^n` bytes |
+
+As in a [data file](#data-files-data-file1), the header is padded to 4 KiB, so every slot starts on a 4 KiB boundary.
+
+**Slots.** Each slot holds one page exactly as it would be written in place: a sealed page of its page type (for version 1, [`page-row/1`](#row-pages-page-row1)), with its page ID and page LSN. A page that does not exist (a version from before the page was formatted) is never spilled. Which slot holds which page and version is kept in memory only; the file has no index. A freed slot is reused by the next spill to that file. A slot that was never written reads as zeros.
+
+**Reading a slot back** runs the checks in [Reading a page](#reading-a-page) for the page ID the slot was written for: the page prefix, the checksum, the page ID and the size class. A failed check fails the operation that read it with the page's error. A spill file has no doublewrite copy and no quarantine: it is not kept, so there is nothing to repair.
+
+**Creating a file.** A spill file is created directly, not through `<name>.new`: a file torn by a crash is deleted with the rest of `spill/` at the next open. The header is written when the file is created; the file is not flushed, because it is never read after a crash.
+
+### Golden files
+
+Under `crossdb/crates/crossdb-buffer/golden/spill/v1/`: a kind-1 file of class 16 (owner 4097) holding two private pages, and a kind-2 file of class 16 holding two versions of the same page. `crossdb-golden` decodes each one and compares it with the examples in `crossdb-buffer`, and the writer's tests check it still writes the same bytes.

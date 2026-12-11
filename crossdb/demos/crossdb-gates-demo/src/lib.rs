@@ -46,11 +46,11 @@ pub const SCENARIOS: [Scenario; 5] = [
     Scenario {
         title: "3. A PR adds a layer violation",
         change: &[
-            "crates/crossdb-buffer/Cargo.toml  + [dependencies] crossdb-exec (storage -> query)",
+            "crates/crossdb-access/Cargo.toml  + [dependencies] crossdb-exec (storage -> query)",
         ],
         apply: |s| {
             s.append(
-                "crates/crossdb-buffer/Cargo.toml",
+                "crates/crossdb-access/Cargo.toml",
                 "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
             );
         },

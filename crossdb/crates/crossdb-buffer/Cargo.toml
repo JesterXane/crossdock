@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-buffer"
-description = "CrossDB storage: buffer manager (planned: DB 14)."
+description = "CrossDB storage: the buffer manager: buffer pool, write-back and spill files (DB 14)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,15 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "storage"
+
+[dependencies]
+# DB 11's error model and telemetry hub (error codes, metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# Files and the data directory (DB 2, DB 17a).
+crossdb-io = { path = "../crossdb-io" }
+# Pages, `ROW` pages and the page store (DB 13).
+crossdb-page = { path = "../crossdb-page" }
+# The file prefix and its checksum (DB 10).
+crossdb-prims = { path = "../crossdb-prims" }
+# Files and events.
+crossdb-sys = { path = "../crossdb-sys" }

@@ -1,0 +1,16 @@
+format: 3
+kind: service
+name: crossdb-server
+context: Storage
+owner: crossdb
+tier: 1
+run:
+  runtime: static-native
+  entry: crossdb-server
+  cpu:
+    weight: 1
+    period: 1ms
+  memory: 4KiB
+  io-weight: 1
+  pids: 1
+  identity: crossdb-server.crossdock

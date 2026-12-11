@@ -1,0 +1,6 @@
+status 5
+entry 11111111111111111111111111111111 crossdb-server r1 running pid 4242 exit none restarts 2 oom-kills 1 memory 268435456 cpu-us 1500000
+entry 22222222222222222222222222222222 crossdb-server r1 exited pid 0 exit signal 9 restarts 2 oom-kills 1 memory 268435456 cpu-us 1500000
+entry 33333333333333333333333333333333 crossdb-server r1 exited pid 0 exit code 255 restarts 2 oom-kills 1 memory 268435456 cpu-us 1500000
+entry 44444444444444444444444444444444 crossdb-server r1 starting pid 7 exit none restarts 2 oom-kills 1 memory 268435456 cpu-us 1500000
+entry 55555555555555555555555555555555 crossdb-server r1 stopping pid 8 exit none restarts 2 oom-kills 1 memory 268435456 cpu-us 1500000

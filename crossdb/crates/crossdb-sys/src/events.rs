@@ -374,6 +374,32 @@ pub enum Event {
         txns: u64,
         pages: u64,
     },
+    /// DB 28a: write transaction `txn` committed: its commit record is at `lsn` (0 when it changed nothing and wrote
+    /// no record), it published `pages` pages, and `durability` is `durable` or `relaxed`.
+    TxnCommit {
+        txn: u64,
+        lsn: u64,
+        pages: u64,
+        durability: &'static str,
+    },
+    /// DB 28a: write transaction `txn` rolled back: `clrs` compensation records, then its abort record at
+    /// `abort_lsn` (0 when it changed nothing and wrote no record).
+    TxnRollback { txn: u64, clrs: u64, abort_lsn: u64 },
+    /// DB 28a: a write transaction waited `waited_ms` milliseconds for the writer's turn and gave up (`WriterBusy`).
+    TxnBusy { waited_ms: u64 },
+    /// DB 28a: a read transaction `age_ms` milliseconds old passed the age limit of `limit_ms` and its snapshot was
+    /// released (`SnapshotTooOld`).
+    TxnSnapshotTooOld { age_ms: u64, limit_ms: u64 },
+    /// DB 14: write transaction `txn` spilled its first private page of size class `class` to `file` in `spill/`:
+    /// its changes no longer fit the buffer pool's budget.
+    BufferSpill { txn: u64, class: u8, file: String },
+    /// DB 14: a page of `needed` bytes found no room: every frame that could be evicted is pinned, `pinned` bytes of
+    /// the `budget` (`OutOfMemory`).
+    BufferFull {
+        needed: u64,
+        budget: u64,
+        pinned: u64,
+    },
 }
 
 impl Event {
@@ -412,6 +438,12 @@ impl Event {
             Event::RecoveryFinished { .. } => "recovery.finished",
             Event::RecoveryLoserUndone { .. } => "recovery.loser_undone",
             Event::CheckpointTaken { .. } => "checkpoint.taken",
+            Event::TxnCommit { .. } => "txn.commit",
+            Event::TxnRollback { .. } => "txn.rollback",
+            Event::TxnBusy { .. } => "txn.busy",
+            Event::TxnSnapshotTooOld { .. } => "txn.snapshot_too_old",
+            Event::BufferSpill { .. } => "buffer.spill",
+            Event::BufferFull { .. } => "buffer.full",
         }
     }
 
@@ -762,6 +794,45 @@ impl Event {
                 f.push(("trigger", trigger.to_string()));
                 f.push(("txns", txns.to_string()));
                 f.push(("pages", pages.to_string()));
+            }
+            Event::TxnCommit {
+                txn,
+                lsn,
+                pages,
+                durability,
+            } => {
+                f.push(("txn", txn.to_string()));
+                f.push(("lsn", lsn.to_string()));
+                f.push(("pages", pages.to_string()));
+                f.push(("durability", durability.to_string()));
+            }
+            Event::TxnRollback {
+                txn,
+                clrs,
+                abort_lsn,
+            } => {
+                f.push(("txn", txn.to_string()));
+                f.push(("clrs", clrs.to_string()));
+                f.push(("abort_lsn", abort_lsn.to_string()));
+            }
+            Event::TxnBusy { waited_ms } => f.push(("waited_ms", waited_ms.to_string())),
+            Event::TxnSnapshotTooOld { age_ms, limit_ms } => {
+                f.push(("age_ms", age_ms.to_string()));
+                f.push(("limit_ms", limit_ms.to_string()));
+            }
+            Event::BufferSpill { txn, class, file } => {
+                f.push(("txn", txn.to_string()));
+                f.push(("class", class.to_string()));
+                f.push(("file", file.clone()));
+            }
+            Event::BufferFull {
+                needed,
+                budget,
+                pinned,
+            } => {
+                f.push(("needed", needed.to_string()));
+                f.push(("budget", budget.to_string()));
+                f.push(("pinned", pinned.to_string()));
             }
         }
         f
