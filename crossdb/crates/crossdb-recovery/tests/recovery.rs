@@ -129,7 +129,8 @@ fn a_runtime_rollback_undoes_insert_replace_and_delete_with_clrs() {
                 op: RowOp::Replace {
                     old: tuple(b"a"),
                     new: tuple(b"a, replaced"),
-                },
+                }
+                .into(),
             },
         )
         .unwrap();
@@ -139,7 +140,7 @@ fn a_runtime_rollback_undoes_insert_replace_and_delete_with_clrs() {
             PageChange {
                 page: page(0),
                 slot: 1,
-                op: RowOp::Delete { old: tuple(b"b") },
+                op: RowOp::Delete { old: tuple(b"b") }.into(),
             },
         )
         .unwrap();
@@ -174,7 +175,7 @@ fn a_change_that_does_not_apply_is_refused_and_not_logged() {
             PageChange {
                 page: page(0),
                 slot: 0,
-                op: RowOp::Insert { new: tuple(b"x") },
+                op: RowOp::Insert { new: tuple(b"x") }.into(),
             },
         )
         .unwrap_err();
@@ -244,7 +245,7 @@ fn a_change_to_a_page_with_no_format_record_is_a_log_gap() {
             &RecordBody::Change(PageChange {
                 page: page(5),
                 slot: 0,
-                op: RowOp::Insert { new: tuple(b"x") },
+                op: RowOp::Insert { new: tuple(b"x") }.into(),
             }),
         )
         .unwrap();
@@ -400,7 +401,7 @@ fn a_writers_changes_stay_private_until_commit_and_pins_keep_old_versions() {
     let other = PageChange {
         page: page(0),
         slot: 1,
-        op: RowOp::Insert { new: tuple(b"x") },
+        op: RowOp::Insert { new: tuple(b"x") }.into(),
     };
     assert!(db.cache.change(3, other.clone()).is_err());
     db.cache.change(2, other).unwrap();

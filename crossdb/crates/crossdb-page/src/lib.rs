@@ -23,6 +23,18 @@ pub mod log;
 pub mod row;
 pub mod store;
 
+/// Checks every rule of page `expected`'s format, whatever its type (`ROW` or `BTREE`), read from byte `base` of its
+/// file (wiki: CrossDB-Storage-Format, "Reading a page"). Returns its header.
+pub fn check_page(bytes: &[u8], expected: PageId, base: u64) -> Result<PageHeader, PageError> {
+    let header = header::read_header(bytes, expected, base)?;
+    match header.page_type {
+        PageType::Row => RowPage::open(bytes, expected, base).map(|_| header),
+        PageType::Btree => BtreePage::open(bytes, expected, base).map(|_| header),
+        // `read_header` refuses every type this binary cannot read.
+        other => unreachable!("an unreadable page type {other:?}"),
+    }
+}
+
 pub use btree::{BtreePage, LeafKind, NodeError, NodeKind, NodeSpec};
 pub use checkpoint::{ActiveTxn, Capture, CheckpointSource};
 pub use error::PageError;

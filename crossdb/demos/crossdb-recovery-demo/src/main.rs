@@ -170,7 +170,7 @@ fn format_pages(cache: &PageCache) -> Result<()> {
             PageChange {
                 page: page(p),
                 slot: 0,
-                op: RowOp::Format,
+                op: RowOp::Format.into(),
             },
         )?;
     }
@@ -191,7 +191,8 @@ fn insert(cache: &PageCache, txn: u64, index: u64, text: &str) -> Result<()> {
             slot,
             op: RowOp::Insert {
                 new: tuple(text.as_bytes()),
-            },
+            }
+            .into(),
         },
     )?;
     Ok(())

@@ -33,7 +33,7 @@ use crossdb_page::{LogFlush, PageId, PageStore, RowPage};
 use crossdb_sys::events::{Event, EventSink};
 use crossdb_wal::format::{self, MIN_SEGMENT_SIZE, SEGMENT_DATA_AT};
 use crossdb_wal::wal::DIR;
-use crossdb_wal::{Durability, PageChange, Record, RecordBody, RowOp, Wal, WalOptions};
+use crossdb_wal::{Durability, PageChange, PageOp, Record, RecordBody, RowOp, Wal, WalOptions};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
@@ -161,7 +161,7 @@ fn insert(index: u64, slot: u32, body: &[u8]) -> Result<RecordBody> {
     Ok(RecordBody::Change(PageChange {
         page: PageId::new(16, index).ok_or("page index too large")?,
         slot,
-        op: RowOp::Insert { new: tuple(body) },
+        op: RowOp::Insert { new: tuple(body) }.into(),
     }))
 }
 
@@ -169,7 +169,7 @@ fn show(r: &Record) -> String {
     let what = match &r.body {
         RecordBody::Change(c) | RecordBody::Clr { change: c, .. } => {
             let text = match &c.op {
-                RowOp::Insert { new } | RowOp::Replace { new, .. } => {
+                PageOp::Row(RowOp::Insert { new } | RowOp::Replace { new, .. }) => {
                     format!(" {:?}", String::from_utf8_lossy(&new[8..]))
                 }
                 _ => String::new(),

@@ -941,16 +941,17 @@ fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
-/// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
-/// (DB 16)" and "Checkpoint records (DB 17)").
+/// The `wal-segment/1` to `/3` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
+/// (DB 16)", "Checkpoint records (DB 17)" and "BTREE operations (DB 18)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_wal::golden::{
-        build_segments, segments_example, segments_example_v2, summarize_segments,
+        build_segments, segments_example, segments_example_v2, segments_example_v3,
+        summarize_segments,
     };
-    let expected = if g.version == 1 {
-        segments_example()
-    } else {
-        segments_example_v2()
+    let expected = match g.version {
+        1 => segments_example(),
+        2 => segments_example_v2(),
+        _ => segments_example_v3(),
     };
     let mut files = Vec::new();
     for (name, _) in build_segments(&expected) {
@@ -1304,6 +1305,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "wal-segment",
         version: 2,
+        check: check_wal_segment,
+    },
+    Golden {
+        id: "wal-segment",
+        version: 3,
         check: check_wal_segment,
     },
     Golden {

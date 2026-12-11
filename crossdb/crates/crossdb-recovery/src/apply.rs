@@ -1,9 +1,9 @@
-//! Applying a logged `ROW` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
+//! Applying a logged `ROW` or `BTREE` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
 //! a change or a CLR's change; undo applies a change's inverse and logs it as a CLR.
 
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
-use crossdb_page::{PageId, PutError};
-use crossdb_wal::{PageChange, RowOp};
+use crossdb_page::{BtreePage, NodeError, PageId, PageType, PutError};
+use crossdb_wal::{BtreeOp, PageChange, PageOp, RowOp};
 
 /// `tuple` (header included) with its has-older-versions flag clear. The flag is an in-memory hint of DB 28's version
 /// store (decision 8): it is never logged, and a page read from its data file has it cleared, so logged images and
@@ -25,10 +25,22 @@ pub(crate) fn same_tuple(a: &[u8], b: &[u8]) -> bool {
         && a[1..] == b[1..]
 }
 
-/// Applies `op` to page `id`'s bytes (`bytes` is empty for a page that does not exist yet). The page LSN is left for
-/// the caller to set. On error the bytes are unchanged.
+/// Applies `change` to page `id`'s bytes (`bytes` is empty for a page that does not exist yet). The page LSN is left
+/// for the caller to set. On error the bytes are unchanged.
 pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Result<(), String> {
-    if let RowOp::Format = change.op {
+    match &change.op {
+        PageOp::Row(op) => apply_row(id, bytes, change.slot, op),
+        PageOp::Btree(op) => apply_btree(id, bytes, change.slot, op),
+    }
+}
+
+/// The page type ID stored in a page's header.
+fn stored_type(bytes: &[u8]) -> u16 {
+    u16::from_le_bytes([bytes[8], bytes[9]])
+}
+
+fn apply_row(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &RowOp) -> Result<(), String> {
+    if let RowOp::Format = op {
         let mut fresh = vec![0u8; id.size()];
         RowPage::init(&mut fresh[..], id, 0);
         *bytes = fresh;
@@ -37,10 +49,12 @@ pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Res
     if bytes.is_empty() {
         return Err("the page does not exist and this is not its format record".into());
     }
+    if stored_type(bytes) != PageType::Row as u16 {
+        return Err(format!("page {id} is not a ROW page"));
+    }
     let mut page = RowPage::trusted(&mut bytes[..]);
-    let slot = change.slot;
     let put = |e: PutError| format!("{e:?}");
-    match &change.op {
+    match op {
         RowOp::Format => unreachable!("handled above"),
         RowOp::Insert { new } => page.put(slot, new).map_err(put),
         RowOp::Delete { old } => {
@@ -63,17 +77,90 @@ pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Res
     }
 }
 
+/// Applies a `BTREE` operation (wiki: "BTREE operations (DB 18)"). A delete or replace first checks that the slot
+/// holds the logged entry, so a record applied to the wrong page state is refused, not misapplied.
+fn apply_btree(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &BtreeOp) -> Result<(), String> {
+    if let BtreeOp::Format { spec } = op {
+        let mut fresh = vec![0u8; id.size()];
+        BtreePage::init(&mut fresh[..], id, 0, spec);
+        *bytes = fresh;
+        return Ok(());
+    }
+    if bytes.is_empty() {
+        return Err("the page does not exist and this is not its format record".into());
+    }
+    if stored_type(bytes) != PageType::Btree as u16 {
+        return Err(format!("page {id} is not a BTREE page"));
+    }
+    let mut page = BtreePage::trusted(&mut bytes[..]);
+    let holds = |page: &BtreePage<&mut [u8]>, key: &[u8], value: &[u8]| {
+        slot < page.entry_count() && page.key(slot) == key && page.value(slot) == value
+    };
+    let node = |e: NodeError| format!("{e:?}");
+    match op {
+        BtreeOp::Format { .. } => unreachable!("handled above"),
+        BtreeOp::Insert { key, value } => page.insert_at(slot, key, value).map_err(node),
+        BtreeOp::Delete { key, value } => {
+            if !holds(&page, key, value) {
+                return Err(format!(
+                    "slot {slot} does not hold the entry the record deletes"
+                ));
+            }
+            page.delete_at(slot).map_err(node)
+        }
+        BtreeOp::Replace { key, old, new } => {
+            if !holds(&page, key, old) {
+                return Err(format!(
+                    "slot {slot} does not hold the entry the record replaces"
+                ));
+            }
+            page.replace_value(slot, new).map_err(node)
+        }
+        BtreeOp::Rewrite { old, new } => {
+            if page.body() != &old[..] {
+                return Err("the page's body is not the one the record rewrites".into());
+            }
+            page.set_body(new);
+            Ok(())
+        }
+    }
+}
+
 /// The change that undoes `change`, or `None` for a format record: undoing a format changes nothing and logs no CLR
 /// (the formatted page is left empty and unreferenced).
 pub(crate) fn inverse(change: &PageChange) -> Option<PageChange> {
-    let op = match &change.op {
-        RowOp::Format => return None,
-        RowOp::Insert { new } => RowOp::Delete { old: new.clone() },
-        RowOp::Delete { old } => RowOp::Insert { new: old.clone() },
-        RowOp::Replace { old, new } => RowOp::Replace {
-            old: new.clone(),
-            new: old.clone(),
-        },
+    let op: PageOp = match &change.op {
+        PageOp::Row(op) => match op {
+            RowOp::Format => return None,
+            RowOp::Insert { new } => RowOp::Delete { old: new.clone() },
+            RowOp::Delete { old } => RowOp::Insert { new: old.clone() },
+            RowOp::Replace { old, new } => RowOp::Replace {
+                old: new.clone(),
+                new: old.clone(),
+            },
+        }
+        .into(),
+        PageOp::Btree(op) => match op {
+            BtreeOp::Format { .. } => return None,
+            BtreeOp::Insert { key, value } => BtreeOp::Delete {
+                key: key.clone(),
+                value: value.clone(),
+            },
+            BtreeOp::Delete { key, value } => BtreeOp::Insert {
+                key: key.clone(),
+                value: value.clone(),
+            },
+            BtreeOp::Replace { key, old, new } => BtreeOp::Replace {
+                key: key.clone(),
+                old: new.clone(),
+                new: old.clone(),
+            },
+            BtreeOp::Rewrite { old, new } => BtreeOp::Rewrite {
+                old: new.clone(),
+                new: old.clone(),
+            },
+        }
+        .into(),
     };
     Some(PageChange {
         page: change.page,
@@ -87,10 +174,11 @@ pub(crate) fn page_lsn(bytes: &[u8]) -> u64 {
     if bytes.is_empty() {
         0
     } else {
-        RowPage::trusted(bytes).header().lsn
+        // Bytes 16..24 of every page's common header, whatever its type.
+        u64::from_le_bytes(bytes[16..24].try_into().expect("8 bytes"))
     }
 }
 
 pub(crate) fn set_lsn(bytes: &mut [u8], lsn: u64) {
-    RowPage::trusted(bytes).set_lsn(lsn);
+    crossdb_page::header::set_lsn(bytes, lsn);
 }

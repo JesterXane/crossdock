@@ -697,7 +697,13 @@ impl PageCache {
         let mut inner = lock(&self.inner);
         let key = inner.current(&self.pool, change.page);
         let current = self.get_locked(key)?;
-        if current.is_empty() && !matches!(change.op, crossdb_wal::RowOp::Format) {
+        if current.is_empty()
+            && !matches!(
+                change.op,
+                crossdb_wal::PageOp::Row(crossdb_wal::RowOp::Format)
+                    | crossdb_wal::PageOp::Btree(crossdb_wal::BtreeOp::Format { .. })
+            )
+        {
             return Err(RecoveryError::LogGap {
                 lsn,
                 reason: format!(

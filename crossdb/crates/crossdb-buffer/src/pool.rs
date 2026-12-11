@@ -34,7 +34,7 @@ use std::time::Duration;
 use crossdb_diag::Telemetry;
 use crossdb_io::{DurableFile, Storage};
 use crossdb_page::row::HAS_OLDER_VERSIONS;
-use crossdb_page::{PageError, PageId, PageStore, RowPage};
+use crossdb_page::{PageError, PageId, PageStore, PageType, RowPage, check_page};
 use crossdb_sys::events::Event;
 
 use crate::error::BufferError;
@@ -225,17 +225,20 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn sealed(bytes: &[u8]) -> Vec<u8> {
     let mut b = bytes.to_vec();
-    RowPage::trusted(&mut b[..]).seal();
+    crossdb_page::header::seal(&mut b);
     b
 }
 
-/// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a `ROW` page.
-/// Its tuples' has-older-versions flags are cleared: they are hints of DB 28's in-memory version store, which holds
-/// nothing for a page read back from its file (DB 28 decision 8).
+/// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a page of a
+/// type this binary reads (`ROW` or `BTREE`), and passes its format's checks. A `ROW` page's has-older-versions flags
+/// are cleared: they are hints of DB 28's in-memory version store, which holds nothing for a page read back from its
+/// file (DB 28 decision 8).
 fn read_data(store: &PageStore, id: PageId) -> Result<Vec<u8>, BufferError> {
     match store.read(id) {
         Ok(mut b) => {
-            RowPage::open(&b[..], id, 0)?;
+            if check_page(&b[..], id, 0)?.page_type != PageType::Row {
+                return Ok(b);
+            }
             let mut p = RowPage::trusted(&mut b[..]);
             for n in 0..p.slot_count() {
                 if let Some(t) = p.get(n)

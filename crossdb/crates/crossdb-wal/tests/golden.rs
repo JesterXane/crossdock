@@ -1,4 +1,4 @@
-//! Golden files of `wal-segment/1` and `/2` and `wal-control/1` and `/2` (rule 14): every later reader must decode them to the examples
+//! Golden files of `wal-segment/1` to `/3` and `wal-control/1` and `/2` (rule 14): every later reader must decode them to the examples
 //! in [`crossdb_wal::golden`], and the writer must still write them byte for byte. To regenerate after an intentional
 //! change of the *writer* (never of a committed version's bytes), run
 //! `cargo test -p crossdb-wal --test golden -- --ignored write_golden_files` and review the diff.
@@ -11,7 +11,8 @@ use crossdb_prims::xxhash::xxh64;
 use crossdb_wal::format::{Control, RecordBody};
 use crossdb_wal::golden::{
     SegmentsExample, build_control, build_segments, control_examples, control_examples_v2,
-    segments_example, segments_example_v2, summarize_control, summarize_segments,
+    segments_example, segments_example_v2, segments_example_v3, summarize_control,
+    summarize_segments,
 };
 
 fn dir(format: &str, version: u16) -> PathBuf {
@@ -22,10 +23,10 @@ fn dir(format: &str, version: u16) -> PathBuf {
 }
 
 fn example(version: u16) -> SegmentsExample {
-    if version == 1 {
-        segments_example()
-    } else {
-        segments_example_v2()
+    match version {
+        1 => segments_example(),
+        2 => segments_example_v2(),
+        _ => segments_example_v3(),
     }
 }
 
@@ -49,12 +50,16 @@ fn read_segments(version: u16) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn every_version_s_golden_files_decode_exactly_and_the_writer_still_writes_them() {
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let e = example(version);
         let files = read_segments(version);
         assert_eq!(files.len(), 2);
         assert_eq!(summarize_segments(&files).unwrap(), e, "v{version}");
         assert_eq!(build_segments(&e), files, "v{version}");
+        if version == 3 {
+            // `wal-control` has no version 3.
+            continue;
+        }
         for (name, c) in controls(version) {
             let bytes = std::fs::read(dir("wal-control", version).join(name)).unwrap();
             assert_eq!(summarize_control(&bytes).unwrap(), c, "v{version} {name}");
@@ -124,6 +129,44 @@ fn the_segment_example_covers_every_record_kind_and_row_operation_and_spans_two_
 }
 
 #[test]
+fn the_version_3_example_covers_every_btree_operation_in_records_and_a_clr() {
+    let e = segments_example_v3();
+    let v2: Vec<_> = segments_example_v2().batches.concat();
+    let all: Vec<_> = e.batches.concat();
+    assert_eq!(
+        &all[..v2.len()],
+        &v2[..],
+        "version 2's records come first, unchanged"
+    );
+    let btree: Vec<_> = all[v2.len()..]
+        .iter()
+        .filter_map(|r| r.body.change())
+        .filter(|c| c.op.page_type() == 7)
+        .map(|c| c.op.name())
+        .collect();
+    assert_eq!(
+        btree,
+        [
+            "format", "insert", "insert", "replace", "delete", "rewrite", "rewrite"
+        ]
+    );
+    assert!(matches!(
+        all.last().map(|r| &r.body),
+        Some(RecordBody::Commit)
+    ));
+}
+
+/// A `BTREE` change in a version 2 segment is refused: the version 3 files, relabelled as version 2, do not decode.
+#[test]
+fn a_btree_change_in_a_version_2_segment_is_refused() {
+    let mut e = segments_example_v3();
+    e.version = 2;
+    let files = build_segments(&e);
+    let err = summarize_segments(&files).unwrap_err();
+    assert_eq!(err.error.field, "page type");
+}
+
+#[test]
 fn a_flipped_byte_in_the_second_segment_is_named_with_its_file_and_offset() {
     let mut files = read_segments(1);
     // The last batch starts at LSN 69632: byte 4096 of the second segment's log bytes, file offset 8192.
@@ -151,14 +194,8 @@ fn write_golden_files() {
         }
         std::fs::write(d.join("DIGESTS"), digests).unwrap();
     };
-    // Version 1's files are committed and never rewritten: only version 2's are written here.
-    write("wal-segment", 2, build_segments(&segments_example_v2()));
-    write(
-        "wal-control",
-        2,
-        control_examples_v2()
-            .into_iter()
-            .map(|(name, c)| (name.to_string(), build_control(&c, 2)))
-            .collect(),
-    );
+    // Versions 1 and 2 are committed and never rewritten: only a missing version 3 is written here.
+    if !dir("wal-segment", 3).exists() {
+        write("wal-segment", 3, build_segments(&segments_example_v3()));
+    }
 }

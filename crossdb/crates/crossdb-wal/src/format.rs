@@ -1,11 +1,13 @@
-//! The write-ahead log's formats, `wal-segment/1` and `/2` and `wal-control/1` and `/2` (wiki: CrossDB-Storage-Format,
-//! "Write-ahead log (DB 16)"): the segment header, batches, records, change bodies, checkpoint bodies (DB 17) and the
-//! control file. Every decoder returns a
+//! The write-ahead log's formats, `wal-segment/1` to `/3` and `wal-control/1` and `/2` (wiki: CrossDB-Storage-Format,
+//! "Write-ahead log (DB 16)"): the segment header, batches, records, change bodies (`ROW`, and `BTREE` from DB 18),
+//! checkpoint bodies (DB 17) and the control file. Every decoder returns a
 //! [`FormatError`] naming the field and its byte offset, and never panics. In batches and records the offset is the
 //! LSN: the byte's position in the log's stream.
 
-use crossdb_page::PageId;
+use crossdb_page::btree::{HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
+use crossdb_page::header::HEADER_LEN;
 use crossdb_page::row::check_tuple;
+use crossdb_page::{LeafKind, NodeKind, NodeSpec, PageId};
 use crossdb_prims::format::{CURRENT_EPOCH, Checksum, FilePrefix, FormatError, Problem};
 use crossdb_prims::xxhash::xxh3_64;
 
@@ -13,9 +15,14 @@ use crossdb_prims::xxhash::xxh3_64;
 pub const SEGMENT_MAGIC: &[u8; 8] = b"CDBWAL01";
 /// The magic of the control file.
 pub const CONTROL_MAGIC: &[u8; 8] = b"CDBWCTL1";
-/// The newest segment file version, `wal-segment/2` (DB 17 decision 15): the one this binary writes. Version 1 is
-/// still read; a checkpoint record is valid only in a batch that starts in a version 2 segment (decision 17).
-pub const SEGMENT_VERSION: u16 = 2;
+/// The newest segment file version, `wal-segment/3` (DB 18 decision 66): the one this binary writes. Versions 1 and 2
+/// are still read; a checkpoint record is valid only in a batch that starts in a version 2 or later segment (DB 17
+/// decision 17), and a change to a page type other than `ROW` only in one that starts in a version 3 segment.
+pub const SEGMENT_VERSION: u16 = 3;
+/// The first segment version whose batches may hold checkpoint records (DB 17).
+pub const CHECKPOINT_SEGMENT_VERSION: u16 = 2;
+/// The first segment version whose change bodies may name `BTREE` pages (DB 18).
+pub const BTREE_SEGMENT_VERSION: u16 = 3;
 /// The newest control file version, `wal-control/2` (DB 17 decision 10): the one this binary writes. Version 1 is
 /// still read, as "no checkpoint".
 pub const CONTROL_VERSION: u16 = 2;
@@ -52,8 +59,12 @@ pub const MAX_HOLDS: usize = 64;
 pub const HOLD_LEN: usize = 80;
 /// The longest hold name.
 pub const MAX_HOLD_NAME: usize = 64;
-/// The page type ID of `ROW` pages, the only one version 1 logs.
+/// The page type ID of `ROW` pages, the only one versions 1 and 2 log.
 pub const ROW_PAGE_TYPE: u16 = 1;
+/// The page type ID of `BTREE` pages, logged from `wal-segment/3` (DB 18).
+pub const BTREE_PAGE_TYPE: u16 = 7;
+/// A logged node header's fixed part (wiki: "BTREE operations").
+pub const NODE_HEADER_FIXED_LEN: usize = 40;
 /// The record version this binary writes and reads.
 pub const RECORD_VERSION: u8 = 1;
 
@@ -306,12 +317,329 @@ impl RowOp {
     }
 }
 
+/// A `BTREE` page operation with the bytes to redo and undo it (wiki: "BTREE operations (DB 18)"). Keys are whole,
+/// prefix included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BtreeOp {
+    /// Make the page an empty node with this header. Its slot is 0.
+    Format { spec: NodeSpec },
+    /// Insert the entry at the slot, shifting the slots from it up.
+    Insert { key: Vec<u8>, value: Vec<u8> },
+    /// Remove the entry at the slot; it held `key` and `value`.
+    Delete { key: Vec<u8>, value: Vec<u8> },
+    /// Put `new` in the slot's entry, whose key is `key`, in place of `old`.
+    Replace {
+        key: Vec<u8>,
+        old: Vec<u8>,
+        new: Vec<u8>,
+    },
+    /// Make the page's bytes `72..page_len` `new` in place of `old`. Its slot is 0.
+    Rewrite { old: Vec<u8>, new: Vec<u8> },
+}
+
+impl BtreeOp {
+    pub fn code(&self) -> u8 {
+        match self {
+            BtreeOp::Format { .. } => 1,
+            BtreeOp::Insert { .. } => 2,
+            BtreeOp::Delete { .. } => 3,
+            BtreeOp::Replace { .. } => 4,
+            BtreeOp::Rewrite { .. } => 5,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            BtreeOp::Format { .. } => "format",
+            BtreeOp::Insert { .. } => "insert",
+            BtreeOp::Delete { .. } => "delete",
+            BtreeOp::Replace { .. } => "replace",
+            BtreeOp::Rewrite { .. } => "rewrite",
+        }
+    }
+}
+
+/// An operation on a page of one type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageOp {
+    Row(RowOp),
+    Btree(BtreeOp),
+}
+
+impl From<RowOp> for PageOp {
+    fn from(op: RowOp) -> PageOp {
+        PageOp::Row(op)
+    }
+}
+
+impl From<BtreeOp> for PageOp {
+    fn from(op: BtreeOp) -> PageOp {
+        PageOp::Btree(op)
+    }
+}
+
+impl PageOp {
+    /// The page type ID the change body names.
+    pub fn page_type(&self) -> u16 {
+        match self {
+            PageOp::Row(_) => ROW_PAGE_TYPE,
+            PageOp::Btree(_) => BTREE_PAGE_TYPE,
+        }
+    }
+
+    pub fn code(&self) -> u8 {
+        match self {
+            PageOp::Row(o) => o.code(),
+            PageOp::Btree(o) => o.code(),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            PageOp::Row(o) => o.name(),
+            PageOp::Btree(o) => o.name(),
+        }
+    }
+
+    /// The first segment version whose batches may hold it.
+    pub fn min_segment_version(&self) -> u16 {
+        match self {
+            PageOp::Row(_) => 1,
+            PageOp::Btree(_) => BTREE_SEGMENT_VERSION,
+        }
+    }
+
+    /// The change body's old bytes.
+    pub fn old_bytes(&self) -> Vec<u8> {
+        match self {
+            PageOp::Row(o) => o.old_tuple().to_vec(),
+            PageOp::Btree(BtreeOp::Delete { key, value }) => encode_entry(key, value),
+            PageOp::Btree(BtreeOp::Replace { key, old, .. }) => encode_entry(key, old),
+            PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.clone(),
+            PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => Vec::new(),
+        }
+    }
+
+    /// The change body's new bytes.
+    pub fn new_bytes(&self) -> Vec<u8> {
+        match self {
+            PageOp::Row(o) => o.new_tuple().to_vec(),
+            PageOp::Btree(BtreeOp::Format { spec }) => encode_node_header(spec),
+            PageOp::Btree(BtreeOp::Insert { key, value }) => encode_entry(key, value),
+            PageOp::Btree(BtreeOp::Replace { key, new, .. }) => encode_entry(key, new),
+            PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.clone(),
+            PageOp::Btree(BtreeOp::Delete { .. }) => Vec::new(),
+        }
+    }
+
+    fn old_len(&self) -> usize {
+        match self {
+            PageOp::Row(o) => o.old_tuple().len(),
+            PageOp::Btree(BtreeOp::Delete { key, value }) => entry_len(key, value),
+            PageOp::Btree(BtreeOp::Replace { key, old, .. }) => entry_len(key, old),
+            PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.len(),
+            PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => 0,
+        }
+    }
+
+    fn new_len(&self) -> usize {
+        match self {
+            PageOp::Row(o) => o.new_tuple().len(),
+            PageOp::Btree(BtreeOp::Format { spec }) => node_header_len(spec),
+            PageOp::Btree(BtreeOp::Insert { key, value }) => entry_len(key, value),
+            PageOp::Btree(BtreeOp::Replace { key, new, .. }) => entry_len(key, new),
+            PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.len(),
+            PageOp::Btree(BtreeOp::Delete { .. }) => 0,
+        }
+    }
+}
+
+fn entry_len(key: &[u8], value: &[u8]) -> usize {
+    8 + round8(key.len()) + round8(value.len())
+}
+
+/// A logged `BTREE` entry: key length, value length, the whole key and the value, each padded to 8.
+pub fn encode_entry(key: &[u8], value: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; entry_len(key, value)];
+    put_u32(&mut out, 0, key.len() as u32);
+    put_u32(&mut out, 4, value.len() as u32);
+    out[8..8 + key.len()].copy_from_slice(key);
+    let v = 8 + round8(key.len());
+    out[v..v + value.len()].copy_from_slice(value);
+    out
+}
+
+/// Decodes a logged entry: exactly `b`, at `base`.
+fn decode_entry(b: &[u8], base: u64) -> Result<(Vec<u8>, Vec<u8>), FormatError> {
+    need(b, 8, base, "entry")?;
+    let k = u32_at(b, 0) as usize;
+    let v = u32_at(b, 4) as usize;
+    let computed = 8 + round8(k) as u64 + round8(v) as u64;
+    if b.len() as u64 != computed {
+        return Err(fail(
+            base,
+            0,
+            "entry length",
+            Problem::LengthMismatch {
+                stored: b.len() as u64,
+                computed,
+            },
+        ));
+    }
+    let v_at = 8 + round8(k);
+    zero(b, 8 + k, v_at, base, "padding")?;
+    zero(b, v_at + v, b.len(), base, "padding")?;
+    Ok((b[8..8 + k].to_vec(), b[v_at..v_at + v].to_vec()))
+}
+
+fn node_header_len(spec: &NodeSpec) -> usize {
+    NODE_HEADER_FIXED_LEN
+        + round8(spec.low.as_ref().map_or(0, Vec::len))
+        + round8(spec.high.as_ref().map_or(0, Vec::len))
+}
+
+/// A logged node header (the `BTREE` format operation).
+pub fn encode_node_header(spec: &NodeSpec) -> Vec<u8> {
+    let mut out = vec![0u8; node_header_len(spec)];
+    let (level, kind) = match spec.kind {
+        NodeKind::Inner { level } => (level, 0),
+        NodeKind::Leaf(k) => (0, k as u8),
+    };
+    out[0] = level;
+    out[1] = kind;
+    out[2] = if spec.low.is_none() { LOW_INFINITE } else { 0 }
+        | if spec.high.is_none() {
+            HIGH_INFINITE
+        } else {
+            0
+        };
+    let raw = |p: Option<PageId>| p.map_or(NO_PAGE, PageId::raw);
+    put_u64(&mut out, 8, raw(spec.left));
+    put_u64(&mut out, 16, raw(spec.right));
+    put_u64(&mut out, 24, spec.first_child.map_or(0, PageId::raw));
+    let low = spec.low.as_deref().unwrap_or(&[]);
+    let high = spec.high.as_deref().unwrap_or(&[]);
+    put_u32(&mut out, 32, low.len() as u32);
+    put_u32(&mut out, 36, high.len() as u32);
+    let at = NODE_HEADER_FIXED_LEN;
+    out[at..at + low.len()].copy_from_slice(low);
+    let at = at + round8(low.len());
+    out[at..at + high.len()].copy_from_slice(high);
+    out
+}
+
+/// Decodes a logged node header for a page of size class `class`: exactly `b`, at `base`.
+fn decode_node_header(b: &[u8], class: u8, base: u64) -> Result<NodeSpec, FormatError> {
+    need(b, NODE_HEADER_FIXED_LEN, base, "node header")?;
+    let level = b[0];
+    let kind = match (level, LeafKind::from_u8(b[1])) {
+        (0, Some(k)) => NodeKind::Leaf(k),
+        (1.., None) if b[1] == 0 => NodeKind::Inner { level },
+        _ => {
+            return Err(fail(
+                base,
+                1,
+                "leaf kind",
+                Problem::NotAllowed { value: b[1].into() },
+            ));
+        }
+    };
+    let flags = b[2];
+    if flags & !(LOW_INFINITE | HIGH_INFINITE) != 0 {
+        return Err(fail(
+            base,
+            2,
+            "node flags",
+            Problem::NonZeroReserved {
+                value: flags.into(),
+            },
+        ));
+    }
+    zero(b, 3, 8, base, "reserved")?;
+    let page = |at: usize, field: &'static str| -> Result<Option<PageId>, FormatError> {
+        let raw = u64_at(b, at);
+        if raw == NO_PAGE {
+            return Ok(None);
+        }
+        match PageId::from_raw(raw) {
+            Some(p) if p.class() == class => Ok(Some(p)),
+            _ => Err(fail(base, at, field, Problem::NotAllowed { value: raw })),
+        }
+    };
+    let left = page(8, "left sibling")?;
+    let right = page(16, "right sibling")?;
+    let first_raw = u64_at(b, 24);
+    let first_child = match kind {
+        NodeKind::Leaf(_) if first_raw == 0 => None,
+        NodeKind::Inner { .. } if first_raw != NO_PAGE => page(24, "first child")?,
+        _ => {
+            return Err(fail(
+                base,
+                24,
+                "first child",
+                Problem::NotAllowed { value: first_raw },
+            ));
+        }
+    };
+    let l = u32_at(b, 32) as usize;
+    let h = u32_at(b, 36) as usize;
+    for (bit, at, n, field) in [
+        (LOW_INFINITE, 32, l, "low fence length"),
+        (HIGH_INFINITE, 36, h, "high fence length"),
+    ] {
+        if flags & bit != 0 && n != 0 {
+            return Err(fail(
+                base,
+                at,
+                field,
+                Problem::NotAllowed { value: n as u64 },
+            ));
+        }
+    }
+    let computed = NODE_HEADER_FIXED_LEN as u64 + round8(l) as u64 + round8(h) as u64;
+    if b.len() as u64 != computed {
+        return Err(fail(
+            base,
+            32,
+            "node header length",
+            Problem::LengthMismatch {
+                stored: b.len() as u64,
+                computed,
+            },
+        ));
+    }
+    let low_at = NODE_HEADER_FIXED_LEN;
+    let high_at = low_at + round8(l);
+    zero(b, low_at + l, high_at, base, "padding")?;
+    zero(b, high_at + h, b.len(), base, "padding")?;
+    let low = (flags & LOW_INFINITE == 0).then(|| b[low_at..low_at + l].to_vec());
+    let high = (flags & HIGH_INFINITE == 0).then(|| b[high_at..high_at + h].to_vec());
+    if let (Some(lo), Some(hi)) = (&low, &high)
+        && lo >= hi
+    {
+        return Err(fail(
+            base,
+            low_at,
+            "low fence",
+            Problem::NotAllowed { value: l as u64 },
+        ));
+    }
+    Ok(NodeSpec {
+        kind,
+        low,
+        high,
+        left,
+        right,
+        first_child,
+    })
+}
+
 /// One change to one page (a change body).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageChange {
     pub page: PageId,
     pub slot: u32,
-    pub op: RowOp,
+    pub op: PageOp,
 }
 
 /// What a record says (its kind and body).
@@ -404,7 +732,7 @@ pub struct Record {
 }
 
 fn change_len(c: &PageChange) -> usize {
-    CHANGE_FIXED_LEN + round8(c.op.old_tuple().len()) + round8(c.op.new_tuple().len())
+    CHANGE_FIXED_LEN + round8(c.op.old_len()) + round8(c.op.new_len())
 }
 
 /// The length a record with `body` takes in the log, header included.
@@ -427,13 +755,13 @@ fn encode_change(out: &mut Vec<u8>, c: &PageChange) {
     out.resize(at + CHANGE_FIXED_LEN, 0);
     let b = &mut out[at..];
     put_u64(b, 0, c.page.raw());
-    b[8..10].copy_from_slice(&ROW_PAGE_TYPE.to_le_bytes());
+    b[8..10].copy_from_slice(&c.op.page_type().to_le_bytes());
     b[10] = c.op.code();
     put_u32(b, 12, c.slot);
-    put_u32(b, 16, c.op.old_tuple().len() as u32);
-    put_u32(b, 20, c.op.new_tuple().len() as u32);
-    for bytes in [c.op.old_tuple(), c.op.new_tuple()] {
-        out.extend_from_slice(bytes);
+    put_u32(b, 16, c.op.old_len() as u32);
+    put_u32(b, 20, c.op.new_len() as u32);
+    for bytes in [c.op.old_bytes(), c.op.new_bytes()] {
+        out.extend_from_slice(&bytes);
         out.resize(round8(out.len()), 0);
     }
 }
@@ -469,15 +797,16 @@ pub fn encode_record(out: &mut Vec<u8>, txn: u64, prev_lsn: u64, body: &RecordBo
     debug_assert_eq!(out.len() - start, len);
 }
 
-/// Checks a page change before it is logged, with the same rules a reader applies.
+/// Checks a page change before it is logged, with the same rules a reader of the newest segment version applies.
 pub fn check_change(c: &PageChange) -> Result<(), FormatError> {
     let mut b = Vec::with_capacity(change_len(c));
     encode_change(&mut b, c);
-    decode_change(&b, 0).map(|_| ())
+    decode_change(&b, 0, SEGMENT_VERSION).map(|_| ())
 }
 
-/// Decodes a change body: exactly `b`, which starts at LSN `base`.
-fn decode_change(b: &[u8], base: u64) -> Result<PageChange, FormatError> {
+/// Decodes a change body: exactly `b`, which starts at LSN `base`, in a batch that starts in a segment of version
+/// `segment_version`.
+fn decode_change(b: &[u8], base: u64, segment_version: u16) -> Result<PageChange, FormatError> {
     need(b, CHANGE_FIXED_LEN, base, "change body")?;
     let raw = u64_at(b, 0);
     // `from_raw` refuses class bits past size class 31; every class from 12 is a valid page size.
@@ -485,16 +814,146 @@ fn decode_change(b: &[u8], base: u64) -> Result<PageChange, FormatError> {
         return Err(fail(base, 0, "page ID", Problem::NotAllowed { value: raw }));
     };
     let page_type = u16_at(b, 8);
-    if page_type != ROW_PAGE_TYPE {
-        return Err(fail(
+    match page_type {
+        ROW_PAGE_TYPE => decode_row_change(b, base, page),
+        BTREE_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
+            decode_btree_change(b, base, page)
+        }
+        _ => Err(fail(
             base,
             8,
             "page type",
             Problem::NotAllowed {
                 value: page_type.into(),
             },
+        )),
+    }
+}
+
+/// The fixed part's slot and lengths, checked against `b`'s length and its reserved bytes and padding; returns the
+/// slot and the old and new bytes.
+fn change_parts(b: &[u8], base: u64) -> Result<(u32, &[u8], &[u8]), FormatError> {
+    zero(b, 11, 12, base, "reserved")?;
+    let slot = u32_at(b, 12);
+    let old_len = u32_at(b, 16) as usize;
+    let new_len = u32_at(b, 20) as usize;
+    zero(b, 24, CHANGE_FIXED_LEN, base, "reserved")?;
+    let computed = CHANGE_FIXED_LEN as u64 + round8(old_len) as u64 + round8(new_len) as u64;
+    if b.len() as u64 != computed {
+        return Err(fail(
+            base,
+            16,
+            "change length",
+            Problem::LengthMismatch {
+                stored: b.len() as u64,
+                computed,
+            },
         ));
     }
+    let old_at = CHANGE_FIXED_LEN;
+    let new_at = old_at + round8(old_len);
+    zero(b, old_at + old_len, new_at, base, "padding")?;
+    zero(b, new_at + new_len, b.len(), base, "padding")?;
+    Ok((
+        slot,
+        &b[old_at..old_at + old_len],
+        &b[new_at..new_at + new_len],
+    ))
+}
+
+/// Decodes a `BTREE` change body (wiki: "BTREE operations (DB 18)").
+fn decode_btree_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let op = b[10];
+    if !(1..=5).contains(&op) {
+        return Err(fail(
+            base,
+            10,
+            "operation",
+            Problem::NotAllowed { value: op.into() },
+        ));
+    }
+    let (slot, old, new) = change_parts(b, base)?;
+    let old_at = base + CHANGE_FIXED_LEN as u64;
+    let new_at = old_at + round8(old.len()) as u64;
+    let len_fail = |at: usize, field: &'static str, n: usize| {
+        fail(base, at, field, Problem::NotAllowed { value: n as u64 })
+    };
+    // Format has only a header, insert only a new entry, delete only an old one; format and rewrite are slot 0.
+    if matches!(op, 1 | 2) && !old.is_empty() {
+        return Err(len_fail(16, "old length", old.len()));
+    }
+    if op == 3 && !new.is_empty() {
+        return Err(len_fail(20, "new length", new.len()));
+    }
+    if matches!(op, 1 | 5) && slot != 0 {
+        return Err(len_fail(12, "slot", slot as usize));
+    }
+    let op = match op {
+        1 => BtreeOp::Format {
+            spec: decode_node_header(new, page.class(), new_at)?,
+        },
+        2 => {
+            let (key, value) = decode_entry(new, new_at)?;
+            BtreeOp::Insert { key, value }
+        }
+        3 => {
+            let (key, value) = decode_entry(old, old_at)?;
+            BtreeOp::Delete { key, value }
+        }
+        4 => {
+            let (key, old) = decode_entry(old, old_at)?;
+            let (new_key, new) = decode_entry(new, new_at)?;
+            if new_key != key {
+                return Err(fail(
+                    new_at,
+                    8,
+                    "replaced key",
+                    Problem::NotAllowed {
+                        value: new_key.len() as u64,
+                    },
+                ));
+            }
+            BtreeOp::Replace { key, old, new }
+        }
+        _ => {
+            let body = page.size() - HEADER_LEN;
+            if old.len() != body {
+                return Err(fail(
+                    base,
+                    16,
+                    "old length",
+                    Problem::LengthMismatch {
+                        stored: old.len() as u64,
+                        computed: body as u64,
+                    },
+                ));
+            }
+            if new.len() != body {
+                return Err(fail(
+                    base,
+                    20,
+                    "new length",
+                    Problem::LengthMismatch {
+                        stored: new.len() as u64,
+                        computed: body as u64,
+                    },
+                ));
+            }
+            BtreeOp::Rewrite {
+                old: old.to_vec(),
+                new: new.to_vec(),
+            }
+        }
+    };
+    Ok(PageChange {
+        page,
+        slot,
+        op: PageOp::Btree(op),
+    })
+}
+
+/// Decodes a `ROW` change body (wiki: "ROW operations").
+fn decode_row_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
     let op = b[10];
     if !(1..=4).contains(&op) {
         return Err(fail(
@@ -579,7 +1038,11 @@ fn decode_change(b: &[u8], base: u64) -> Result<PageChange, FormatError> {
             new: new.to_vec(),
         },
     };
-    Ok(PageChange { page, slot, op })
+    Ok(PageChange {
+        page,
+        slot,
+        op: PageOp::Row(op),
+    })
 }
 
 fn encode_checkpoint(out: &mut Vec<u8>, c: &Checkpoint) {
@@ -741,14 +1204,16 @@ pub fn record_header_len(b: &[u8], lsn: u64, room: u64) -> Result<u64, FormatErr
 }
 
 /// Decodes the record at LSN `lsn`: `b` starts with it and holds at least its whole length; `room` is how many bytes
-/// it may use (the rest of its batch). `checkpoints` says whether its batch starts in a `wal-segment/2` segment,
-/// where a checkpoint record (kind 5) is valid (DB 17 decision 17).
+/// it may use (the rest of its batch). `segment_version` is the version of the segment its batch starts in: a
+/// checkpoint record (kind 5) is valid from version 2 (DB 17 decision 17), and a change to a `BTREE` page from
+/// version 3 (DB 18 decision 66).
 pub fn decode_record(
     b: &[u8],
     lsn: u64,
     room: u64,
-    checkpoints: bool,
+    segment_version: u16,
 ) -> Result<Record, FormatError> {
+    let checkpoints = segment_version >= CHECKPOINT_SEGMENT_VERSION;
     let len = record_header_len(b, lsn, room)?;
     need(b, len as usize, lsn, "record")?;
     let b = &b[..len as usize];
@@ -816,7 +1281,11 @@ pub fn decode_record(
     }
     let body_at = RECORD_HEADER_LEN;
     let body = match kind {
-        1 => RecordBody::Change(decode_change(&b[body_at..], lsn + body_at as u64)?),
+        1 => RecordBody::Change(decode_change(
+            &b[body_at..],
+            lsn + body_at as u64,
+            segment_version,
+        )?),
         2 | 3 => {
             if len != RECORD_HEADER_LEN as u64 {
                 return Err(fail(
@@ -838,7 +1307,8 @@ pub fn decode_record(
         _ => {
             need(b, body_at + 8, lsn, "undo-next LSN")?;
             let undo_next = u64_at(b, body_at);
-            let change = decode_change(&b[body_at + 8..], lsn + body_at as u64 + 8)?;
+            let change =
+                decode_change(&b[body_at + 8..], lsn + body_at as u64 + 8, segment_version)?;
             RecordBody::Clr { undo_next, change }
         }
     };
@@ -935,13 +1405,13 @@ pub fn decode_batch_header(b: &[u8], lsn: u64, room: u64) -> Result<BatchHeader,
 
 /// Checks a whole batch at LSN `lsn`: `b` holds it with its padding (a multiple of 4096 bytes). `prev` is the
 /// checksum of the batch accepted before it, or `None` when it is the first read (the scan start or a reader's
-/// start), whose previous checksum cannot be checked. `checkpoints` says whether the batch starts in a
-/// `wal-segment/2` segment (decision 17). Returns its header and records.
+/// start), whose previous checksum cannot be checked. `segment_version` is the version of the segment the batch
+/// starts in ([`decode_record`]). Returns its header and records.
 pub fn check_batch(
     b: &[u8],
     lsn: u64,
     prev: Option<u64>,
-    checkpoints: bool,
+    segment_version: u16,
 ) -> Result<(BatchHeader, Vec<Record>), FormatError> {
     let h = decode_batch_header(b, lsn, b.len() as u64)?;
     let len = h.len as usize;
@@ -976,7 +1446,12 @@ pub fn check_batch(
     let mut records = Vec::with_capacity(h.count as usize);
     let mut at = BATCH_HEADER_LEN;
     for _ in 0..h.count {
-        let r = decode_record(&b[at..len], lsn + at as u64, (len - at) as u64, checkpoints)?;
+        let r = decode_record(
+            &b[at..len],
+            lsn + at as u64,
+            (len - at) as u64,
+            segment_version,
+        )?;
         at += r.len as usize;
         records.push(r);
     }
@@ -1197,10 +1672,10 @@ mod tests {
     }
 
     fn bodies() -> Vec<RecordBody> {
-        let change = |slot, op| PageChange {
+        let change = |slot, op: RowOp| PageChange {
             page: page(),
             slot,
-            op,
+            op: op.into(),
         };
         vec![
             RecordBody::Change(change(0, RowOp::Format)),
@@ -1249,7 +1724,7 @@ mod tests {
             let b = encode(&body);
             assert_eq!(b.len(), record_len(&body));
             assert!(b.len().is_multiple_of(8), "{body:?}");
-            let r = decode_record(&b, 8192, b.len() as u64, false).unwrap();
+            let r = decode_record(&b, 8192, b.len() as u64, 1).unwrap();
             assert_eq!(
                 (r.lsn, r.len, r.txn, r.prev_lsn, &r.body),
                 (8192, b.len() as u64, 7, 4136, &body)
@@ -1264,7 +1739,7 @@ mod tests {
     fn field(body: &RecordBody, change: impl Fn(&mut Vec<u8>)) -> (u64, &'static str) {
         let mut b = encode(body);
         change(&mut b);
-        let e = decode_record(&b, 0, b.len() as u64, true).unwrap_err();
+        let e = decode_record(&b, 0, b.len() as u64, 2).unwrap_err();
         (e.offset, e.field)
     }
 
@@ -1278,7 +1753,7 @@ mod tests {
         let mut five = encode(commit);
         five[0] = 5;
         assert_eq!(
-            decode_record(&five, 0, 32, false).unwrap_err().field,
+            decode_record(&five, 0, 32, 1).unwrap_err().field,
             "record kind"
         );
         assert_eq!(field(commit, |b| b[1] = 2), (1, "record version"));
@@ -1305,7 +1780,7 @@ mod tests {
         let mut long = encode(commit);
         long[8] = 40;
         long.extend_from_slice(&[0; 8]);
-        let e = decode_record(&long, 0, 40, false).unwrap_err();
+        let e = decode_record(&long, 0, 40, 1).unwrap_err();
         assert_eq!((e.offset, e.field), (8, "record length"));
     }
 
@@ -1314,7 +1789,7 @@ mod tests {
         let bad = PageChange {
             page: page(),
             slot: 0,
-            op: RowOp::Insert { new: vec![1, 2, 3] },
+            op: RowOp::Insert { new: vec![1, 2, 3] }.into(),
         };
         assert_eq!(check_change(&bad).unwrap_err().field, "new length");
         let ok = bodies()[3].change().unwrap().clone();
@@ -1335,13 +1810,13 @@ mod tests {
     fn a_batch_checks_its_checksum_chain_padding_and_records() {
         let (b, sum) = batch(8192, 77, &bodies());
         assert_eq!(b.len() % 4096, 0);
-        let (h, records) = check_batch(&b, 8192, Some(77), false).unwrap();
+        let (h, records) = check_batch(&b, 8192, Some(77), 1).unwrap();
         assert_eq!((h.checksum, h.count, records.len()), (sum, 7, 7));
         assert_eq!(records[0].lsn, 8192 + 40);
         // The first batch read has no previous checksum to check.
-        assert!(check_batch(&b, 8192, None, false).is_ok());
+        assert!(check_batch(&b, 8192, None, 1).is_ok());
         let err = |b: &[u8], lsn, prev| {
-            let e = check_batch(b, lsn, prev, false).unwrap_err();
+            let e = check_batch(b, lsn, prev, 1).unwrap_err();
             (e.offset, e.field)
         };
         assert_eq!(err(&b, 4096, Some(77)), (4096 + 8, "batch LSN"));
@@ -1517,11 +1992,11 @@ mod tests {
         assert_eq!(b.len(), 32 + 16 + 2 * 32 + 2 * 16);
         assert_eq!(b.len(), record_len(&body));
         assert_eq!(&b[16..32], &[0u8; 16]);
-        let r = decode_record(&b, 12288, b.len() as u64, true).unwrap();
+        let r = decode_record(&b, 12288, b.len() as u64, 2).unwrap();
         assert_eq!((r.txn, r.prev_lsn, &r.body), (0, 0, &body));
         assert_eq!(r.body.kind_name(), "checkpoint");
         // In a batch that starts in a version 1 segment, kind 5 is rejected (decision 17).
-        let e = decode_record(&b, 12288, b.len() as u64, false).unwrap_err();
+        let e = decode_record(&b, 12288, b.len() as u64, 1).unwrap_err();
         assert_eq!((e.offset, e.field), (12288, "record kind"));
         // Entries are written sorted, whatever order they were given in.
         let mut shuffled = checkpoint();
@@ -1537,7 +2012,7 @@ mod tests {
         });
         let mut b3 = Vec::new();
         encode_record(&mut b3, 0, 0, &empty);
-        assert_eq!(decode_record(&b3, 40, 48, true).unwrap().body, empty);
+        assert_eq!(decode_record(&b3, 40, 48, 2).unwrap().body, empty);
     }
 
     #[test]
@@ -1547,7 +2022,7 @@ mod tests {
             let mut b = Vec::new();
             encode_record(&mut b, 0, 0, &body);
             f(&mut b);
-            let e = decode_record(&b, 12288, b.len() as u64, true).unwrap_err();
+            let e = decode_record(&b, 12288, b.len() as u64, 2).unwrap_err();
             (e.offset - 12288, e.field)
         };
         let put =
@@ -1573,5 +2048,140 @@ mod tests {
             (128, "dirty page order")
         );
         assert_eq!(err(&|b| put(b, 120, 4100)), (120, "recovery LSN"));
+    }
+
+    fn btree(slot: u32, op: BtreeOp) -> PageChange {
+        PageChange {
+            page: PageId::new(12, 9).unwrap(),
+            slot,
+            op: PageOp::Btree(op),
+        }
+    }
+
+    fn btree_ops() -> Vec<PageChange> {
+        let spec = NodeSpec {
+            kind: NodeKind::Inner { level: 1 },
+            low: Some(b"apple".to_vec()),
+            high: None,
+            left: Some(PageId::new(12, 1).unwrap()),
+            right: None,
+            first_child: Some(PageId::new(12, 2).unwrap()),
+        };
+        let body = vec![5u8; 4096 - HEADER_LEN];
+        vec![
+            btree(0, BtreeOp::Format { spec }),
+            btree(
+                3,
+                BtreeOp::Insert {
+                    key: b"key".to_vec(),
+                    value: vec![1; 9],
+                },
+            ),
+            btree(
+                3,
+                BtreeOp::Delete {
+                    key: Vec::new(),
+                    value: Vec::new(),
+                },
+            ),
+            btree(
+                1,
+                BtreeOp::Replace {
+                    key: b"k".to_vec(),
+                    old: vec![1; 8],
+                    new: vec![2; 16],
+                },
+            ),
+            btree(
+                0,
+                BtreeOp::Rewrite {
+                    old: body.clone(),
+                    new: body,
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn btree_changes_round_trip_only_from_segment_version_3() {
+        for c in btree_ops() {
+            check_change(&c).unwrap();
+            let mut b = Vec::new();
+            encode_change(&mut b, &c);
+            assert_eq!(decode_change(&b, 0, 3).unwrap(), c, "{}", c.op.name());
+            assert_eq!(decode_change(&b, 0, 2).unwrap_err().field, "page type");
+            let rec = RecordBody::Change(c.clone());
+            let mut r = Vec::new();
+            encode_record(&mut r, 1, 0, &rec);
+            assert_eq!(decode_record(&r, 0, r.len() as u64, 3).unwrap().body, rec);
+            assert_eq!(c.op.min_segment_version(), 3);
+        }
+    }
+
+    #[test]
+    fn every_btree_rule_is_checked_with_its_offset_and_field() {
+        let enc = |c: &PageChange| {
+            let mut b = Vec::new();
+            encode_change(&mut b, c);
+            b
+        };
+        let err = |b: &[u8]| {
+            let e = decode_change(b, 0, 3).unwrap_err();
+            (e.offset, e.field)
+        };
+        let ops = btree_ops();
+        let mut b = enc(&ops[1]);
+        b[10] = 6;
+        assert_eq!(err(&b), (10, "operation"));
+        // An insert with old bytes.
+        let mut b = enc(&ops[1]);
+        b[16] = 8;
+        b.splice(32..32, [0u8; 8]);
+        assert_eq!(err(&b), (16, "old length"));
+        // Format and rewrite are slot 0.
+        let mut b = enc(&ops[0]);
+        b[12] = 1;
+        assert_eq!(err(&b), (12, "slot"));
+        let mut b = enc(&ops[4]);
+        b[12] = 1;
+        assert_eq!(err(&b), (12, "slot"));
+        // The node header: kind, flags, siblings, first child, fence lengths, padding.
+        let h = 32; // the header starts at the new bytes
+        let mut b = enc(&ops[0]);
+        b[h + 1] = 1;
+        assert_eq!(err(&b), (h as u64 + 1, "leaf kind"));
+        let mut b = enc(&ops[0]);
+        b[h + 2] = 4;
+        assert_eq!(err(&b), (h as u64 + 2, "node flags"));
+        let mut b = enc(&ops[0]);
+        b[h + 8..h + 16].copy_from_slice(&PageId::new(13, 1).unwrap().raw().to_le_bytes());
+        assert_eq!(err(&b), (h as u64 + 8, "left sibling"));
+        let mut b = enc(&ops[0]);
+        b[h + 24..h + 32].copy_from_slice(&NO_PAGE.to_le_bytes());
+        assert_eq!(err(&b), (h as u64 + 24, "first child"));
+        let mut b = enc(&ops[0]);
+        b[h + 2] = LOW_INFINITE;
+        assert_eq!(err(&b), (h as u64 + 32, "low fence length"));
+        let mut b = enc(&ops[0]);
+        b[h + 46] = 1; // after "apple", in its padding
+        assert_eq!(err(&b), (h as u64 + 46, "padding"));
+        // An entry whose length disagrees with its fields, or whose padding is dirty.
+        let mut b = enc(&ops[1]);
+        b[h] = 9;
+        assert_eq!(err(&b), (h as u64, "entry length"));
+        let mut b = enc(&ops[1]);
+        b[h + 12] = 1;
+        assert_eq!(err(&b), (h as u64 + 12, "padding"));
+        // A replace that changes the key.
+        let mut b = enc(&ops[3]);
+        let new_at = h + 24; // after the old entry: 8 + 8 (key "k") + 8 (value)
+        b[new_at + 8] = b'x';
+        assert_eq!(err(&b), (new_at as u64 + 8, "replaced key"));
+        // A rewrite of the wrong length.
+        let mut c = ops[4].clone();
+        if let PageOp::Btree(BtreeOp::Rewrite { new, .. }) = &mut c.op {
+            new.pop();
+        }
+        assert_eq!(err(&enc(&c)), (20, "new length"));
     }
 }

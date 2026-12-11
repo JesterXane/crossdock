@@ -487,7 +487,8 @@ fn a_checkpoint_lists_the_writers_private_pages_and_recovery_undoes_them() {
                 slot: 1,
                 op: crossdb_wal::RowOp::Insert {
                     new: tuple(b"never committed"),
-                },
+                }
+                .into(),
             },
         )
         .unwrap();

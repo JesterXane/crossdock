@@ -63,7 +63,7 @@ fn insert(index: u64, body: &[u8]) -> RecordBody {
     RecordBody::Change(PageChange {
         page: page(index),
         slot: 0,
-        op: RowOp::Insert { new: t },
+        op: RowOp::Insert { new: t }.into(),
     })
 }
 
@@ -269,7 +269,21 @@ fn a_log_whose_end_is_in_a_version_1_segment_takes_no_checkpoint_until_its_end_r
             .code(),
         Code::InvalidArgument
     );
-    // Writing on into the third segment, created as version 2, allows one.
+    // A change to a BTREE page (DB 18) needs a batch in a wal-segment/3 segment: refused here too.
+    let btree = RecordBody::Change(format::PageChange {
+        page: PageId::new(12, 1).unwrap(),
+        slot: 0,
+        op: format::BtreeOp::Insert {
+            key: b"k".to_vec(),
+            value: vec![0; 8],
+        }
+        .into(),
+    });
+    assert_eq!(
+        wal.append(20, 0, &btree).unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    // Writing on into the third segment, created in the newest version (3 since DB 18), allows one.
     fill(&wal, 10, 3, &vec![2u8; 30_000]);
     assert!(wal.flushed_lsn() > 2 * SEG);
     let begin = wal.checkpoint_begin().unwrap();
@@ -280,7 +294,7 @@ fn a_log_whose_end_is_in_a_version_1_segment_takes_no_checkpoint_until_its_end_r
         })
         .unwrap();
     // The control file is now version 2 and names it. Nothing keeps the two version 1 segments any more: they were
-    // recycled, rewritten as version 2.
+    // recycled, rewritten in the newest version.
     assert_eq!(control_on_disk(&dir).checkpoint, lsn);
     let first = format::segment_start(&wal.segments()[0]).unwrap();
     assert!(first >= 2 * SEG, "{:?}", wal.segments());
@@ -288,11 +302,13 @@ fn a_log_whose_end_is_in_a_version_1_segment_takes_no_checkpoint_until_its_end_r
         let bytes = std::fs::read(wal_dir.join(&name)).unwrap();
         assert_eq!(
             format::decode_segment_header(&bytes).unwrap().version,
-            2,
+            format::SEGMENT_VERSION,
             "{name}"
         );
     }
     assert_eq!(wal.reader(begin).unwrap().map(Result::unwrap).count(), 1);
+    // The end is now in a version 3 segment: the BTREE change is accepted.
+    wal.append(20, 0, &btree).unwrap();
     drop(wal);
     let wal = open(&dir);
     assert_eq!(wal.opened().checkpoint, lsn);

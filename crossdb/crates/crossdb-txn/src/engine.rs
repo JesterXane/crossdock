@@ -454,9 +454,14 @@ impl WriteTxn<'_> {
     }
 
     fn change(&self, page: PageId, slot: u32, op: RowOp) -> Result<(), TxnError> {
-        self.engine
-            .cache
-            .change(self.txn, PageChange { page, slot, op })?;
+        self.engine.cache.change(
+            self.txn,
+            PageChange {
+                page,
+                slot,
+                op: op.into(),
+            },
+        )?;
         Ok(())
     }
 

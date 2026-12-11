@@ -582,8 +582,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("data-file", 1),
         ("doublewrite", 1),
         ("uca-sortkey", 1),
-        // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2.
-        ("wal-segment", 2),
+        // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2; DB 18 (JAM-745,
+        // decision 66) moves the segments on to version 3 the same way.
+        ("wal-segment", 3),
         ("wal-control", 2),
         ("spill", 1),
         ("crossdb-ir-text", 1),

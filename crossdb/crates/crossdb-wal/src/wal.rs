@@ -951,8 +951,8 @@ impl Inner {
         }
         let mut bytes = vec![0u8; total as usize];
         self.read_stream(lsn, &mut bytes)?;
-        let checkpoints = self.version_at(lsn) >= 2;
-        let (h, records) = format::check_batch(&bytes, lsn, prev, checkpoints)
+        let version = self.version_at(lsn);
+        let (h, records) = format::check_batch(&bytes, lsn, prev, version)
             .map_err(|e| WalError::format(&file, e))?;
         Ok(Some((h, records)))
     }
@@ -1197,6 +1197,18 @@ impl Inner {
             return Err(WalError::Failed {
                 reason: reason.clone(),
             });
+        }
+        if let Some(c) = body.change() {
+            let version = self.version_at(st.open_start);
+            if version < c.op.min_segment_version() {
+                // DB 18 decision 66: a change to a page type after `ROW` needs a batch in a `wal-segment/3` segment.
+                return Err(WalError::invalid(format!(
+                    "the open batch at {:#x} is in a wal-segment/{version} segment, which cannot hold a change to a \
+                     page of type {}",
+                    st.open_start,
+                    c.op.page_type()
+                )));
+            }
         }
         if prev_lsn >= st.next_lsn() {
             return Err(WalError::invalid(format!(
@@ -1518,12 +1530,12 @@ impl Inner {
             if let Some((base, bytes)) = memory {
                 let off = (lsn - base) as usize;
                 // The batch starts a header's length before `base` for the open batch, at `base` when in flight.
-                let checkpoints = self.version_at(base) >= 2;
+                let version = self.version_at(base);
                 return format::decode_record(
                     &bytes[off..],
                     lsn,
                     (bytes.len() - off) as u64,
-                    checkpoints,
+                    version,
                 )
                 .map_err(|e| WalError::format("open batch", e));
             }
@@ -1545,8 +1557,8 @@ impl Inner {
         self.read_stream(lsn, &mut bytes)?;
         // A record in a version 1 segment is in a batch that starts in one; a version 2 segment's records may belong
         // to a batch that started in the version 1 segment before it, which only a forward read can tell.
-        let checkpoints = self.version_at(lsn) >= 2;
-        format::decode_record(&bytes, lsn, len, checkpoints).map_err(|e| WalError::format(&file, e))
+        let version = self.version_at(lsn);
+        format::decode_record(&bytes, lsn, len, version).map_err(|e| WalError::format(&file, e))
     }
 }
 
