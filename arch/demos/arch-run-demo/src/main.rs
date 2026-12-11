@@ -183,8 +183,9 @@ fn quiet(program: &str, args: &[&str]) -> Out {
     }
 }
 
+/// A demo binary's path, always with `/`: the demo runs on Linux only, and its tests run on every CI leg.
 fn bin(name: &str) -> String {
-    s(&d("bin").join(name))
+    format!("{DEMO}/bin/{name}")
 }
 
 fn socket() -> String {
