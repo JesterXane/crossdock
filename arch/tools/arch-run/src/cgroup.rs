@@ -1,15 +1,17 @@
 //! cgroup v2 limits for instances (JAM-727 decisions 13, 59, 60 and 61). cgroup v2 is a file system, so this module is
 //! plain file I/O: each setting is a file in a cgroup's directory (kernel documentation `admin-guide/cgroup-v2.rst`).
 //!
-//! The runner's subtree is the cgroup systemd delegated to its service (`Delegate=yes`, systemd.resource-control).
-//! The unit also sets `DelegateSubgroup=runner` (systemd 254 and later; decision 128), so systemd starts the runner in
-//! `runner/` every time: once controllers are enabled for the delegated cgroup's children, the kernel refuses processes
-//! in it, so a runner restarted beside surviving instances (`KillMode=process`) could not be placed there.
+//! Instances live in the cgroup systemd delegates to a unit of their own, `arch-run-instances.service`
+//! (`Delegate=yes`, systemd.resource-control; decisions 134 to 136), not in the runner's. Its only process is
+//! `arch-run hold`, which the unit starts in `hold/` (`DelegateSubgroup=hold`, systemd 254 and later). The runner's
+//! own unit stays plain, so systemd can start it again while instances run: once controllers are enabled for a
+//! cgroup's children the kernel refuses processes in it ("no internal process" rule), and systemd could not place a
+//! restarted runner in a cgroup that holds the instances' (CI run 48818338847: "Failed to spawn executor: Device or
+//! resource busy"). `serve --instances-cgroup` names the delegated cgroup.
 //!
 //! ```text
 //! <delegated>/                cgroup.subtree_control = +cpu +io +memory +pids
-//!   runner/                   the runner's own processes (cgroup v2 allows no processes in a cgroup that has
-//!                             controllers enabled for its children: "no internal process" rule)
+//!   hold/                     the `arch-run hold` process
 //!   instances/                cgroup.subtree_control = +cpu +io +memory +pids
 //!     <instance id>/          one per instance: its limits, its counters, cgroup.kill
 //! ```
@@ -37,44 +39,16 @@ fn write(path: &Path, value: &str) -> io::Result<()> {
     })
 }
 
-/// The cgroup v2 path in `/proc/self/cgroup` text: the `0::<path>` line (`man 7 cgroups`, "/proc/[pid]/cgroup").
-pub fn own_path(proc_self_cgroup: &str) -> io::Result<String> {
-    proc_self_cgroup
-        .lines()
-        .find_map(|l| l.strip_prefix("0::"))
-        .filter(|p| p.starts_with('/') && !p.split('/').any(|c| c == ".."))
-        .map(str::to_string)
-        .ok_or_else(|| other("no cgroup v2 line (`0::/...`) in /proc/self/cgroup: is the unified hierarchy mounted?".into()))
-}
-
-/// The delegated cgroup for the runner's own cgroup path: its parent if the runner is already in `runner/`
-/// (`DelegateSubgroup=runner`, decision 128), else the path itself.
-pub fn delegated_root(own: &str) -> String {
-    match own.strip_suffix("/runner") {
-        Some(parent) if !parent.is_empty() => parent.to_string(),
-        _ => own.to_string(),
-    }
-}
-
-/// The runner's delegated subtree.
+/// The delegated subtree the instances live in.
 #[derive(Debug)]
 pub struct Tree {
     root: PathBuf,
 }
 
 impl Tree {
-    /// Takes over the delegated cgroup at `mount` + the `0::` path of `proc_self_cgroup`: moves every process in it
-    /// into `runner/`, enables the controllers for the children, and makes `instances/`. Fails, so the runner stops,
-    /// if a controller is not available there (decision 59).
-    /// A runner already in a leaf named `runner` (`DelegateSubgroup=runner`, decision 128) takes its parent.
-    pub fn adopt(mount: &Path, proc_self_cgroup: &str) -> io::Result<Tree> {
-        let rel = delegated_root(&own_path(proc_self_cgroup)?);
-        let mut root = mount.to_path_buf();
-        root.extend(rel.split('/').filter(|c| !c.is_empty()));
-        Tree::adopt_at(root)
-    }
-
-    /// As [`Tree::adopt`], with the delegated cgroup's directory given.
+    /// Takes over the delegated cgroup `root`: moves every process in it into `hold/`, enables the controllers for
+    /// the children, and makes `instances/`. Fails, so the runner stops, if a controller is not available there
+    /// (decision 59). Run again by a restarted runner, it changes nothing.
     pub fn adopt_at(root: PathBuf) -> io::Result<Tree> {
         let available = fs::read_to_string(root.join("cgroup.controllers")).map_err(|e| {
             other(format!(
@@ -90,17 +64,17 @@ impl Tree {
             .collect();
         if !missing.is_empty() {
             return Err(other(format!(
-                "{}: controllers {missing:?} are not available; the runner's systemd unit needs Delegate=yes",
+                "{}: controllers {missing:?} are not available; the instances' systemd unit needs Delegate=yes",
                 root.display()
             )));
         }
-        let runner = root.join("runner");
-        fs::create_dir_all(&runner)?;
+        let hold = root.join("hold");
+        fs::create_dir_all(&hold)?;
         // Move every process out of the delegated cgroup first: controllers can't be enabled for children while it
         // holds processes. Writing a PID to cgroup.procs moves the whole process.
         let procs = fs::read_to_string(root.join("cgroup.procs"))?;
         for pid in procs.split_whitespace() {
-            write(&runner.join("cgroup.procs"), pid)?;
+            write(&hold.join("cgroup.procs"), pid)?;
         }
         write(&root.join("cgroup.subtree_control"), ENABLE)?;
         let instances = root.join("instances");
@@ -276,24 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cgroup_v2_line_is_found_and_checked() {
-        let text = "12:cpuset:/\n0::/system.slice/arch-run.service\n";
-        assert_eq!(own_path(text).unwrap(), "/system.slice/arch-run.service");
-        assert!(own_path("1:name=systemd:/x\n").is_err());
-        assert!(own_path("0::relative\n").is_err());
-        assert!(own_path("0::/a/../b\n").is_err());
-    }
-
-    #[test]
-    fn a_runner_started_in_its_runner_leaf_takes_the_parent() {
-        let unit = "/system.slice/arch-run.service";
-        assert_eq!(delegated_root(&format!("{unit}/runner")), unit);
-        assert_eq!(delegated_root(unit), unit);
-        assert_eq!(delegated_root("/runner"), "/runner");
-        assert_eq!(delegated_root("/a/runners"), "/a/runners");
-    }
-
-    #[test]
     fn settings_follow_the_manifest_and_decisions_60_and_61() {
         let mut r = res();
         let s = settings(&r);
@@ -328,7 +284,7 @@ mod tests {
         fs::write(d.join("cgroup.procs"), "4242\n").unwrap();
         let tree = Tree::adopt_at(d.clone()).unwrap();
         assert_eq!(
-            fs::read_to_string(d.join("runner/cgroup.procs")).unwrap(),
+            fs::read_to_string(d.join("hold/cgroup.procs")).unwrap(),
             "4242"
         );
         assert_eq!(

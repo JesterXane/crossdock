@@ -1,8 +1,8 @@
 # ARCH Run State Format
 
-_Last updated: 2026-12-09, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-727 decision 76). Its writer and reader are `arch/tools/arch-run` (`src/state.rs`)._
+_Last updated: 2026-12-11, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-727 decision 76). Its writer and reader are `arch/tools/arch-run` (`src/state.rs`)._
 
-The process runner `arch-run` keeps one **state file** per instance, so its instances survive a restart of the runner itself (decision 70). The systemd unit sets `KillMode=process`, so stopping the runner leaves the instances running. When the runner starts again, it reads every state file, reattaches to each instance that is still running (its process and its cgroup; its init keeps writing its run log), and holds its slot again (decision 71).
+The process runner `arch-run` keeps one **state file** per instance, so its instances survive a restart of the runner itself (decision 70). The instances live in their own systemd unit, `arch-run-instances.service` (decisions 134 to 136), so stopping the runner leaves them running. When the runner starts again, it reads every state file, reattaches to each instance that is still running (its process and its cgroup; its init keeps writing its run log), and holds its slot again (decision 71).
 
 Rule 14 applies: this page is written before the code, the format is versioned, and golden files (`arch/tools/arch-run/golden/run-state/v1/`) must be read the same way by every later version. Only the runner writes these files, as root, in a directory only root can open. They are still checked strictly when read, and a file that fails the checks is never trusted.
 

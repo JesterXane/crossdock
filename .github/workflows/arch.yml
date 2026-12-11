@@ -320,8 +320,9 @@ jobs:
           path: /tmp/arch-record/lists/
           if-no-files-found: warn
 
-      # ARCH 59 (JAM-727 decisions 124, 125 and 128): `arch-run serve` started by systemd as in production
-      # (Delegate=yes, DelegateSubgroup=runner, KillMode=process) and driven through its socket, on the probe,
+      # ARCH 59 (JAM-727 decisions 124, 125 and 134 to 136): `arch-run serve` started by systemd as in production
+      # (a plain runner unit; the instances in their own unit, Delegate=yes, DelegateSubgroup=hold) and driven
+      # through its socket, on the probe,
       # crossdb-server and app the recording step built. One test at a time: the secrets directory is fixed.
       - name: Runner tests under systemd (Linux)
         if: runner.os == 'Linux' && !cancelled()

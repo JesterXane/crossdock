@@ -3,7 +3,7 @@
 //!
 //! **At start** it checks every flag and the machine, and refuses to run if any check fails: it runs as root; the
 //! store and state directories are on one file system (decision 72); the secrets directory is a tmpfs (decision 77);
-//! it takes over its delegated cgroup (decision 59); the kernel applies `io.weight` for the disks it writes to
+//! it takes over the instances' delegated cgroup, `--instances-cgroup` (decisions 59 and 134 to 136); the kernel applies `io.weight` for the disks it writes to
 //! (decision 88). Then it reattaches to the instances its state files name (wiki ARCH-Run-State-Format, "Reattaching
 //! at start") and listens on its Unix socket, mode 0600, accepting only callers whose `SO_PEERCRED` uid is 0
 //! (decision 18).
@@ -13,7 +13,7 @@
 //! and launching run on a small worker pool, which sends results back over a channel and writes a byte on the wake
 //! pipe. A stop's grace and the wait after killing every process but init are timers in the loop. A second thread
 //! waits for SIGTERM and SIGINT, which are blocked everywhere else; on either, the runner finishes the work in flight,
-//! writes its metrics and exits, leaving the instances running (decision 70, `KillMode=process`).
+//! writes its metrics and exits, leaving the instances running in their own unit (decisions 70 and 134 to 136).
 //!
 //! **A run's end:** when init's pidfd becomes readable the runner reaps it, reads what init wrote on its status pipe,
 //! takes the exit from the run log's `exit` record (decision 80), reports a rise in `memory.events`' `oom_kill` as
@@ -62,6 +62,7 @@ pub const FLAGS: &[(&str, Times)] = &[
     ("max-instances", Times::Once),
     ("socket", Times::Once),
     ("log-max-bytes", Times::Once),
+    ("instances-cgroup", Times::Once),
 ];
 
 /// How many worker threads run starts and kills.
@@ -83,6 +84,8 @@ pub struct Config {
     pub plan: Plan,
     pub socket: PathBuf,
     pub log_max_bytes: u64,
+    /// The cgroup systemd delegates to `arch-run-instances.service` (decisions 134 to 136).
+    pub instances_cgroup: PathBuf,
 }
 
 fn absolute(f: &Flags, name: &str) -> Result<PathBuf, String> {
@@ -123,7 +126,24 @@ pub fn config(args: &[String]) -> Result<Config, String> {
         plan,
         socket: absolute(&f, "socket")?,
         log_max_bytes,
+        instances_cgroup: instances_cgroup(&f)?,
     })
+}
+
+/// `--instances-cgroup`: a directory under the cgroup mount, with no `..` (decision 134).
+fn instances_cgroup(f: &Flags) -> Result<PathBuf, String> {
+    let p = absolute(f, "instances-cgroup")?;
+    let under = p
+        .strip_prefix(CGROUP_MOUNT)
+        .is_ok_and(|rel| !rel.as_os_str().is_empty());
+    if !under || p.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(format!(
+            "--instances-cgroup {} must be a cgroup under {CGROUP_MOUNT}, such as \
+             {CGROUP_MOUNT}/system.slice/arch-run-instances.service",
+            p.display()
+        ));
+    }
+    Ok(p)
 }
 
 /// Fits any text into the run API's argument text: printable ASCII, at most 1,024 bytes. Other bytes become `?`.
@@ -544,10 +564,11 @@ impl Daemon {
         let secrets = secrets::Store::open(Path::new(secrets::DEFAULT_DIR))
             .map_err(|e| format!("{}: {e}", secrets::DEFAULT_DIR))?;
         secrets.check_memory_only().map_err(|e| e.to_string())?;
-        let own = fs::read_to_string("/proc/self/cgroup")
-            .map_err(|e| format!("/proc/self/cgroup: {e}"))?;
-        let tree = Tree::adopt(Path::new(CGROUP_MOUNT), &own).map_err(|e| {
-            format!("take over the delegated cgroup (Delegate=yes and DelegateSubgroup=runner, decisions 59 and 128): {e}")
+        let tree = Tree::adopt_at(cfg.instances_cgroup.clone()).map_err(|e| {
+            format!(
+                "--instances-cgroup: take over the cgroup of arch-run-instances.service (Delegate=yes and \
+                 DelegateSubgroup=hold, decisions 59 and 134 to 136): {e}"
+            )
         })?;
         let devices = iosupport::devices_of(&[&cfg.store, &cfg.state])?;
         iosupport::check_tree(&iosupport::Roots::default(), &tree, &devices)?;
@@ -1481,7 +1502,8 @@ mod tests {
 
     const GOOD: &str = "--trusted-keys /etc/arch-run/trusted --store /var/lib/arch-run/store --source \
                         /var/lib/arch-run/source --state /var/lib/arch-run/state --instance-subnet 10.200.0.0/24 \
-                        --first-uid 1000000 --max-instances 100 --socket /run/arch-run/api.sock";
+                        --first-uid 1000000 --max-instances 100 --socket /run/arch-run/api.sock \
+                        --instances-cgroup /sys/fs/cgroup/system.slice/arch-run-instances.service";
 
     #[test]
     fn the_state_directory_is_traverse_only_and_its_files_private() {
@@ -1510,6 +1532,10 @@ mod tests {
         assert_eq!(c.plan.max, 100);
         assert_eq!(c.log_max_bytes, runlog::DEFAULT_MAX_BYTES);
         assert_eq!(c.socket, PathBuf::from("/run/arch-run/api.sock"));
+        assert_eq!(
+            c.instances_cgroup,
+            PathBuf::from("/sys/fs/cgroup/system.slice/arch-run-instances.service")
+        );
         let bad = [
             (
                 GOOD.replace("--store /var", "--store var"),
@@ -1524,6 +1550,21 @@ mod tests {
                 "--log-max-bytes must be at least",
             ),
             (format!("{GOOD} --colour red"), "unknown flag --colour"),
+            (
+                GOOD.replace("/sys/fs/cgroup/system.slice", "/sys/fs/cgroupx"),
+                "must be a cgroup under /sys/fs/cgroup",
+            ),
+            (
+                GOOD.replace("system.slice/", "system.slice/../"),
+                "must be a cgroup under /sys/fs/cgroup",
+            ),
+            (
+                GOOD.replace(
+                    "/sys/fs/cgroup/system.slice/arch-run-instances.service",
+                    "/sys/fs/cgroup",
+                ),
+                "must be a cgroup under /sys/fs/cgroup",
+            ),
         ];
         for (a, want) in bad {
             let e = config(&args(&a)).unwrap_err();

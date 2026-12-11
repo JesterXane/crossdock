@@ -12,8 +12,8 @@
 //! 1. The machine: no container runtime installed or running, cgroup v2, and BFQ on the demo's disk so the kernel
 //!    applies `io.weight` (decision 92).
 //! 2. Build and sign: a signing key, and signed artifacts for crossdb-server, Crossdock.App and the probe.
-//! 3. The runner, started by systemd as in production (`Delegate=yes`, `DelegateSubgroup=runner`,
-//!    `KillMode=process`).
+//! 3. The runner, started by systemd as in production: the instances unit (`Delegate=yes`, `DelegateSubgroup=hold`)
+//!    and the runner's own plain unit (decisions 134 to 136).
 //! 4. crossdb-server and the app start from their artifacts, in their own namespaces with their cgroup limits, and
 //!    the app answers HTTP.
 //! 5. A tampered artifact is refused.
@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 const DEMO: &str = "/var/tmp/arch-run-demo";
 const UNIT: &str = "arch-run-demo";
+const INSTANCES_UNIT: &str = "arch-run-demo-instances";
 const SCENES: usize = 8;
 const SERVER_ID: &str = "c0000000000000000000000000000001";
 const APP_ID: &str = "c0000000000000000000000000000002";
@@ -580,6 +581,10 @@ fn serve_args() -> Vec<String> {
         ("--first-uid", "3400000000".into()),
         ("--max-instances", "8".into()),
         ("--socket", socket()),
+        (
+            "--instances-cgroup",
+            format!("/sys/fs/cgroup/system.slice/{INSTANCES_UNIT}.service"),
+        ),
     ] {
         a.push(flag.into());
         a.push(value);
@@ -589,20 +594,28 @@ fn serve_args() -> Vec<String> {
 
 fn scene_runner() -> bool {
     title("Scene 3: the runner, started by systemd as in production");
-    let mut args = vec![
+    let arch_run = bin("arch-run");
+    let hold = [
         "--unit",
-        UNIT,
+        INSTANCES_UNIT,
         "--collect",
         "-p",
         "Delegate=yes",
         "-p",
-        "DelegateSubgroup=runner",
+        "DelegateSubgroup=hold",
+        &arch_run,
+        "hold",
     ];
-    args.extend(["-p", "KillMode=process"]);
+    if sh("systemd-run", &hold).code != 0 {
+        return fail("systemd-run (the instances unit)");
+    }
+    let wants = format!("Wants={INSTANCES_UNIT}.service");
+    let after = format!("After={INSTANCES_UNIT}.service");
+    let mut args = vec!["--unit", UNIT, "--collect", "-p", &wants, "-p", &after];
     let serve = serve_args();
     args.extend(serve.iter().map(String::as_str));
     if sh("systemd-run", &args).code != 0 {
-        return fail("systemd-run");
+        return fail("systemd-run (the runner)");
     }
     let until = Instant::now() + Duration::from_secs(30);
     while quiet(&bin("arch-run"), &["status", "--socket", &socket()]).code != 0 {
@@ -612,33 +625,29 @@ fn scene_runner() -> bool {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let cg = quiet(
+    sh(
         "systemctl",
-        &["show", "-p", "ControlGroup", "--value", UNIT],
-    )
-    .text
-    .trim()
-    .to_string();
+        &["show", "-p", "ActiveState,MainPID,Delegate", UNIT],
+    );
     sh(
         "systemctl",
         &[
             "show",
             "-p",
-            "ActiveState,MainPID,Delegate,DelegateSubgroup,KillMode",
-            UNIT,
+            "ActiveState,MainPID,Delegate,DelegateSubgroup",
+            INSTANCES_UNIT,
         ],
     );
-    sh("ls", &[&format!("/sys/fs/cgroup{cg}")])
-        .text
-        .contains("instances")
-        && client("status", &[]).code == 0
-        || fail("the runner's cgroup or status")
+    let listed = sh("ls", &[&s(&unit_cgroup())]).text;
+    listed.contains("hold") && listed.contains("instances") && client("status", &[]).code == 0
+        || fail("the instances unit's cgroup or the runner's status")
 }
 
+/// The instances unit's delegated cgroup.
 fn unit_cgroup() -> PathBuf {
     let cg = quiet(
         "systemctl",
-        &["show", "-p", "ControlGroup", "--value", UNIT],
+        &["show", "-p", "ControlGroup", "--value", INSTANCES_UNIT],
     )
     .text;
     Path::new("/sys/fs/cgroup").join(cg.trim().trim_start_matches('/'))
@@ -963,10 +972,9 @@ fn clean() {
                 &["remove", "--socket", &socket(), "--id", id],
             );
         }
-        let cg = unit_cgroup();
-        let _ = quiet("systemctl", &["stop", UNIT]);
-        let _ = fs::write(cg.join("cgroup.kill"), "1");
-        let _ = quiet("systemctl", &["reset-failed", UNIT]);
+        // Stopping the instances unit kills whatever is left in its cgroup (decision 136).
+        let _ = quiet("systemctl", &["stop", UNIT, INSTANCES_UNIT]);
+        let _ = quiet("systemctl", &["reset-failed", UNIT, INSTANCES_UNIT]);
     }
     let _ = fs::remove_dir_all(DEMO);
     note(&format!("removed {DEMO}"));

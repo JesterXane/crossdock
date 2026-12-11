@@ -1,5 +1,6 @@
 //! `arch-run serve` end to end (JAM-727 decisions 124 and 125): the runner started by systemd as in production
-//! (a unit with `Delegate=yes`, `DelegateSubgroup=runner` and `KillMode=process`, decisions 59, 70 and 128) and
+//! (a plain unit, with the instances in `arch-run-instances.service`'s delegated cgroup: `Delegate=yes`,
+//! `DelegateSubgroup=hold`, decisions 59, 70 and 134 to 136) and
 //! driven through its socket with the client's own requests. They need root on Linux and systemd, so they are
 //! ignored unless asked for:
 //!
@@ -13,10 +14,9 @@
 //! ```
 //!
 //! One at a time: every runner keeps its secrets in the fixed `/run/arch-run/secrets` (decision 77). Each test starts
-//! its own runner as the unit `arch-run-test-<name>`, installed in `/run/systemd/system` as a runner is installed
-//! (decision 124 as amended: a transient unit cannot be started again while its instances keep it loaded), with its
-//! own state, subnet and socket, and removes what it made, killing anything left in the unit's cgroup if a test
-//! failed half-way.
+//! its own runner as the unit `arch-run-test-<name>`, beside its instances unit `arch-run-test-<name>-instances`,
+//! both installed in `/run/systemd/system` as a node installs them (decision 124 as amended), with its own state,
+//! subnet and socket, and removes what it made: stopping the instances unit kills anything a failed test left.
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
@@ -109,6 +109,7 @@ fn repo(rel: &str) -> PathBuf {
 struct Node {
     dir: PathBuf,
     unit: String,
+    instances_unit: String,
     socket: PathBuf,
     args: Vec<String>,
     key: SigningKey,
@@ -153,10 +154,13 @@ impl Node {
             "8".into(),
             "--socket".into(),
             d("api.sock"),
+            "--instances-cgroup".into(),
+            format!("/sys/fs/cgroup/system.slice/arch-run-test-{name}-instances.service"),
         ];
         let node = Node {
             socket: dir.join("api.sock"),
             unit: format!("arch-run-test-{name}"),
+            instances_unit: format!("arch-run-test-{name}-instances"),
             dir,
             args,
             key,
@@ -164,29 +168,40 @@ impl Node {
             ids: vec![],
         };
         let _ = Command::new("systemctl")
-            .args(["reset-failed", &node.unit])
+            .args(["reset-failed", &node.unit, &node.instances_unit])
             .output();
-        node.install_unit();
+        node.install_units();
         node.start_serve();
         node
     }
 
-    /// Where the test's unit file goes: systemd's runtime unit directory, gone at reboot.
-    fn unit_file(&self) -> PathBuf {
-        Path::new("/run/systemd/system").join(format!("{}.service", self.unit))
+    /// Where a test's unit file goes: systemd's runtime unit directory, gone at reboot.
+    fn unit_file(unit: &str) -> PathBuf {
+        Path::new("/run/systemd/system").join(format!("{unit}.service"))
     }
-    /// Installs the runner's unit (decision 124 as amended) and loads it.
-    fn install_unit(&self) {
-        let exec = std::iter::once(self.dir.join("arch-run").to_string_lossy().into_owned())
+    /// Installs the runner's unit and its instances unit (decisions 124 as amended and 134 to 136) and loads them.
+    fn install_units(&self) {
+        let exe = self.dir.join("arch-run").to_string_lossy().into_owned();
+        fs::write(
+            Node::unit_file(&self.instances_unit),
+            format!(
+                "[Unit]\nDescription=arch-run serve test instances {}\n\n[Service]\nExecStart={exe} hold\n\
+                 Delegate=yes\nDelegateSubgroup=hold\n",
+                self.instances_unit
+            ),
+        )
+        .unwrap();
+        let exec = std::iter::once(exe)
             .chain(self.args.iter().cloned())
             .collect::<Vec<_>>()
             .join(" ");
         fs::write(
-            self.unit_file(),
+            Node::unit_file(&self.unit),
             format!(
-                "[Unit]\nDescription=arch-run serve test {}\n\n[Service]\nExecStart={exec}\nDelegate=yes\n\
-                 DelegateSubgroup=runner\nKillMode=process\n",
-                self.unit
+                "[Unit]\nDescription=arch-run serve test {}\nWants={i}.service\nAfter={i}.service\n\n\
+                 [Service]\nExecStart={exec}\n",
+                self.unit,
+                i = self.instances_unit
             ),
         )
         .unwrap();
@@ -223,7 +238,7 @@ impl Node {
         panic!("serve did not answer within 30 s:\n{}", self.journal());
     }
 
-    /// Stops `serve` (SIGTERM to its main process only: `KillMode=process`).
+    /// Stops `serve`; its instances run on in their own unit (decision 134).
     fn stop_serve(&self) {
         run(Command::new("systemctl").args(["stop", &self.unit]));
     }
@@ -274,21 +289,23 @@ impl Node {
             }
         }
         let mut out = String::new();
-        walk(
-            &Path::new("/sys/fs/cgroup/system.slice").join(format!("{}.service", self.unit)),
-            &mut out,
-        );
+        for unit in [&self.unit, &self.instances_unit] {
+            walk(
+                &Path::new("/sys/fs/cgroup/system.slice").join(format!("{unit}.service")),
+                &mut out,
+            );
+        }
         out
     }
 
-    /// The unit's delegated cgroup.
+    /// The instances unit's delegated cgroup.
     fn cgroup(&self) -> PathBuf {
         let rel = run(Command::new("systemctl").args([
             "show",
             "-p",
             "ControlGroup",
             "--value",
-            &self.unit,
+            &self.instances_unit,
         ]));
         Path::new("/sys/fs/cgroup").join(rel.trim().trim_start_matches('/'))
     }
@@ -469,33 +486,15 @@ impl Drop for Node {
             let _ = client::exchange(&self.socket, &Request::Remove { id });
             let _ = fs::remove_dir_all(Path::new("/run/arch-run/secrets").join(id_hex(&id)));
         }
-        let cg = Command::new("systemctl")
-            .args(["show", "-p", "ControlGroup", "--value", &self.unit])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
+        // Stopping the instances unit kills whatever a failed test left in its cgroup (decision 136).
         let _ = Command::new("systemctl")
-            .args(["stop", &self.unit])
+            .args(["stop", &self.unit, &self.instances_unit])
             .output();
-        if !cg.is_empty() {
-            // Whatever a failed test left running in the unit's cgroup.
-            let root = Path::new("/sys/fs/cgroup").join(cg.trim_start_matches('/'));
-            let _ = fs::write(root.join("cgroup.kill"), "1");
-            std::thread::sleep(Duration::from_millis(200));
-            for sub in ["instances", "runner"] {
-                if let Ok(d) = fs::read_dir(root.join(sub)) {
-                    for e in d.flatten() {
-                        let _ = fs::remove_dir(e.path());
-                    }
-                }
-                let _ = fs::remove_dir(root.join(sub));
-            }
-            let _ = fs::remove_dir(&root);
-        }
         let _ = Command::new("systemctl")
-            .args(["reset-failed", &self.unit])
+            .args(["reset-failed", &self.unit, &self.instances_unit])
             .output();
-        let _ = fs::remove_file(self.unit_file());
+        let _ = fs::remove_file(Node::unit_file(&self.unit));
+        let _ = fs::remove_file(Node::unit_file(&self.instances_unit));
         let _ = Command::new("systemctl").arg("daemon-reload").output();
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -821,8 +820,8 @@ fn stop_and_restart_with_a_secret() {
     node.remove(id);
 }
 
-/// Instances outlive their runner (`KillMode=process`, decision 70); the next runner starts in its `runner` leaf
-/// (`DelegateSubgroup=runner`, decision 128), reattaches and can stop them.
+/// Instances outlive their runner in their own unit (decisions 70 and 134 to 136); systemd starts the runner's plain
+/// unit again, and the runner reattaches and can stop them.
 #[test]
 #[ignore = "needs root, systemd and the built binaries on Linux; see the file's header"]
 fn a_restarted_runner_reattaches_to_its_instances() {
@@ -837,7 +836,19 @@ fn a_restarted_runner_reattaches_to_its_instances() {
     );
     node.start_serve();
     let runner = fs::read_to_string(format!("/proc/{}/cgroup", node.main_pid())).unwrap();
-    assert!(runner.trim_end().ends_with("/runner"), "{runner}");
+    assert_eq!(
+        runner.trim_end(),
+        format!("0::/system.slice/{}.service", node.unit),
+        "the runner is back in its own plain unit"
+    );
+    let instance = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    assert!(
+        instance.starts_with(&format!(
+            "0::/system.slice/{}.service/instances/",
+            node.instances_unit
+        )),
+        "{instance}"
+    );
     let s = node.status(id);
     assert_eq!((s.state, s.pid), (State::Running, pid), "{s:?}");
     assert_eq!(
