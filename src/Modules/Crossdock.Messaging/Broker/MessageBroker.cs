@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Messaging.Scheduling;
 using Crossdock.Messaging.Storage;
 using Crossdock.Messaging.Topics;

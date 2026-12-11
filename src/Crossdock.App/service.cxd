@@ -5,7 +5,7 @@ name: app
 owner: crossdock-core
 
 libraries:
-  - contracts
+  - kernel
 
 services:
   - billing

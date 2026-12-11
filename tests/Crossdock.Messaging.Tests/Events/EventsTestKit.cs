@@ -1,7 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Crossdock.Contracts.Messaging;
-using Crossdock.Contracts.Wire;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
+using Crossdock.Wire;
 using Crossdock.Eventing;
 using Crossdock.Eventing.Inbox;
 using Crossdock.Eventing.Outbox;
@@ -452,9 +453,9 @@ internal static class EventsHost
 /// <summary>A publisher that fails on purpose for some events, then lets them through.</summary>
 internal sealed class FailingPublisher(IEventPublisher inner, Func<OutgoingEvent, EventPublishError?> fail) : IEventPublisher
 {
-    public Task<Contracts.Result<EventPublished, EventPublishError>> PublishAsync(OutgoingEvent @event, CancellationToken cancellationToken = default) =>
+    public Task<Kernel.Result<EventPublished, EventPublishError>> PublishAsync(OutgoingEvent @event, CancellationToken cancellationToken = default) =>
         fail(@event) is { } error
-            ? Task.FromResult(Contracts.Result<EventPublished, EventPublishError>.Failure(error))
+            ? Task.FromResult(Kernel.Result<EventPublished, EventPublishError>.Failure(error))
             : inner.PublishAsync(@event, cancellationToken);
 }
 
@@ -465,32 +466,32 @@ internal sealed class AckDroppingSubscriber(IEventSubscriber inner, Func<EventDe
 
     public bool ShouldDrop(EventDelivery delivery) => drop(delivery);
 
-    public async Task<Contracts.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
+    public async Task<Kernel.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
     {
         var subscribed = await inner.SubscribeAsync(subscription, cancellationToken);
-        return subscribed.IsFailure ? subscribed : Contracts.Result<IEventSubscription, EventSubscribeError>.Success(new Dropping(subscribed.Value, this));
+        return subscribed.IsFailure ? subscribed : Kernel.Result<IEventSubscription, EventSubscribeError>.Success(new Dropping(subscribed.Value, this));
     }
 
     private sealed class Dropping(IEventSubscription inner, AckDroppingSubscriber owner) : IEventSubscription
     {
-        public Task<Contracts.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default) =>
+        public Task<Kernel.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default) =>
             inner.PollAsync(max, wait, cancellationToken);
 
-        public Task<Contracts.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default)
+        public Task<Kernel.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default)
         {
             if (!owner.ShouldDrop(delivery))
                 return inner.AckAsync(delivery, cancellationToken);
             owner.Dropped.Enqueue(delivery);
-            return Task.FromResult(Contracts.Result<bool, EventSubscribeError>.Success(true));
+            return Task.FromResult(Kernel.Result<bool, EventSubscribeError>.Success(true));
         }
 
-        public Task<Contracts.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
+        public Task<Kernel.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
             inner.NackAsync(delivery, reason, retryable, cancellationToken);
 
-        public Task<Contracts.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
+        public Task<Kernel.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
             inner.RedeliverableFromAsync(cancellationToken);
 
-        public Task<Contracts.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
+        public Task<Kernel.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
@@ -503,18 +504,18 @@ internal sealed class InstanceRecordingSubscriber(IEventSubscriber inner) : IEve
 
     public ConcurrentDictionary<int, ConcurrentQueue<EventDelivery>> ByInstance { get; } = new();
 
-    public async Task<Contracts.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
+    public async Task<Kernel.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
     {
         var subscribed = await inner.SubscribeAsync(subscription, cancellationToken);
         if (subscribed.IsFailure)
             return subscribed;
         var deliveries = ByInstance.GetOrAdd(Interlocked.Increment(ref _next), _ => new ConcurrentQueue<EventDelivery>());
-        return Contracts.Result<IEventSubscription, EventSubscribeError>.Success(new Recording(subscribed.Value, deliveries));
+        return Kernel.Result<IEventSubscription, EventSubscribeError>.Success(new Recording(subscribed.Value, deliveries));
     }
 
     private sealed class Recording(IEventSubscription inner, ConcurrentQueue<EventDelivery> deliveries) : IEventSubscription
     {
-        public async Task<Contracts.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default)
+        public async Task<Kernel.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default)
         {
             var polled = await inner.PollAsync(max, wait, cancellationToken);
             if (polled.IsSuccess)
@@ -526,15 +527,15 @@ internal sealed class InstanceRecordingSubscriber(IEventSubscriber inner) : IEve
             return polled;
         }
 
-        public Task<Contracts.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default) => inner.AckAsync(delivery, cancellationToken);
+        public Task<Kernel.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default) => inner.AckAsync(delivery, cancellationToken);
 
-        public Task<Contracts.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
+        public Task<Kernel.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
             inner.NackAsync(delivery, reason, retryable, cancellationToken);
 
-        public Task<Contracts.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
+        public Task<Kernel.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
             inner.RedeliverableFromAsync(cancellationToken);
 
-        public Task<Contracts.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
+        public Task<Kernel.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }

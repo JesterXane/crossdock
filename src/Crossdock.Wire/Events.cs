@@ -1,10 +1,10 @@
-using Crossdock.Contracts.Wire;
+using Crossdock.Kernel;
 
-namespace Crossdock.Contracts.Messaging;
+namespace Crossdock.Wire.Events;
 
 /// <summary>
 /// A domain event (MSG 9): a wire message about one aggregate, written to its module's outbox in the same transaction as the
-/// state change and published after the commit. Events are Contracts types, so a module that handles an event never
+/// state change and published after the commit. Events are wire types (Crossdock.Wire), so a module that handles an event never
 /// references the module that raised it.
 /// </summary>
 public interface IEvent : IWireMessage

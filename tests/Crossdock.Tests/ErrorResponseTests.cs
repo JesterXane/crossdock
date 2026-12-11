@@ -1,11 +1,13 @@
 using System.Net;
 using System.Text.Json;
-using Crossdock.Contracts;
-using Crossdock.Contracts.Pim;
+using Crossdock.Kernel;
+using Crossdock.Pim.Contracts;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using CatalogError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.CatalogErrorCode>;
+using ConversionError = Crossdock.Kernel.Error<Crossdock.Pim.Contracts.ConversionErrorCode>;
 
 namespace Crossdock.Tests;
 
@@ -37,14 +39,16 @@ public sealed class ErrorResponseFactory : WebApplicationFactory<Program>
 
     private sealed class ThrowingCatalog : IItemCatalog
     {
-        public Task<Result<ItemDto, CatalogError>> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => throw Boom();
+        public Task<Result<Item, CatalogError>> GetByIdAsync(ItemId id, CancellationToken cancellationToken = default) => throw Boom();
 
-        public Task<Result<ItemDto, CatalogError>> GetBySkuAsync(string sku, CancellationToken cancellationToken = default) => throw Boom();
+        public Task<Result<Item, CatalogError>> GetBySkuAsync(string sku, CancellationToken cancellationToken = default) => throw Boom();
 
-        public Task<Result<ItemPageDto, CatalogError>> ListAsync(string? cursor, int limit, CancellationToken cancellationToken = default) => throw Boom();
+        public Task<Result<ItemBatch, CatalogError>> GetManyBySkuAsync(IReadOnlyList<string> skus, CancellationToken cancellationToken = default) => throw Boom();
+
+        public Task<Result<Page<Item>, CatalogError>> ListItemsAsync(string? cursor, int limit, CancellationToken cancellationToken = default) => throw Boom();
 
         public Task<Result<ConversionResult, ConversionError>> ConvertAsync(
-            Guid itemId, decimal quantity, string from, string to, CancellationToken cancellationToken = default) => throw Boom();
+            ItemId itemId, decimal quantity, string from, string to, CancellationToken cancellationToken = default) => throw Boom();
 
         public Task<Result<ConversionResult, ConversionError>> ConvertBySkuAsync(
             string sku, decimal quantity, string from, string to, CancellationToken cancellationToken = default) => throw Boom();

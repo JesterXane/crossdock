@@ -1,4 +1,4 @@
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Pim.Catalog;
 using Crossdock.Pim.Data;
@@ -37,6 +37,8 @@ public static class PimModule
         });
 
         services.AddScoped<IItemCatalog, ItemCatalog>();
+        // The HTTP API's v1 JSON writes ItemId as a bare UUID, as before ARCH 2 (decision 44).
+        services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new ItemIdJsonConverter()));
         services.AddHostedService<PimDatabaseMigrator>();
         return services;
     }

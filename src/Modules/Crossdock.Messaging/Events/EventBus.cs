@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
-using Crossdock.Contracts;
-using Crossdock.Contracts.Messaging;
+using Crossdock.Kernel;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Infrastructure.Wire;
 using Crossdock.Messaging.Exchanges;

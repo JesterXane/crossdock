@@ -1,4 +1,4 @@
-namespace Crossdock.Contracts.Wire;
+namespace Crossdock.Wire;
 
 /// <summary>
 /// A type that travels between modules as bytes (MSG 8): it declares a stable wire name and the version of its field

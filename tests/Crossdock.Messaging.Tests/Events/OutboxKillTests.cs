@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Crossdock.Contracts.Messaging;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Eventing.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Xunit.Abstractions;

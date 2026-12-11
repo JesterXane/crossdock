@@ -1,6 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 
-namespace Crossdock.Contracts;
+namespace Crossdock.Kernel;
 
 /// <summary>
 /// The outcome of an operation that can fail in an expected way: either a value or a typed error.

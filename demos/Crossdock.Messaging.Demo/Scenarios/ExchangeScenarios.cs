@@ -35,7 +35,7 @@ internal static class ExchangeDemo
         Encoding.UTF8.GetBytes(value),
         Headers: [.. headers.Select(h => new RecordHeader(h.Name, Encoding.UTF8.GetBytes(h.Value)))]);
 
-    public static Task<Contracts.Result<Routed, ExchangeError>> PublishAsync(
+    public static Task<Kernel.Result<Routed, ExchangeError>> PublishAsync(
         DemoBroker broker, string exchange, string routingKey, string value, string? key = null, params (string Name, string Value)[] headers) =>
         broker.ExchangeAsync(c => c.HandleAsync(new PublishToExchange(exchange, routingKey, Message(value, key, headers))));
 

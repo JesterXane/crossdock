@@ -1,10 +1,10 @@
-using Crossdock.Contracts.Wire;
+using Crossdock.Kernel;
 
-namespace Crossdock.Contracts.Messaging;
+namespace Crossdock.Wire.Requests;
 
 /// <summary>
 /// A request (MSG 8): a wire message sent to a topic, a queue or an exchange, answered by one <typeparamref name="TReply"/>.
-/// Requests and replies are Contracts types, so a module that sends a request never references the module that answers it.
+/// Requests and replies are wire types (Crossdock.Wire), so a module that sends a request never references the module that answers it.
 /// </summary>
 public interface IRequest<TReply> : IWireMessage
     where TReply : notnull, IWireMessage;
