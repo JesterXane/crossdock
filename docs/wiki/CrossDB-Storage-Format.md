@@ -150,6 +150,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `quarantine-log/1` | crossdb-diag-store | [CrossDB Quarantine Log Format](CrossDB-Quarantine-Log-Format) | `crates/crossdb-diag-store/golden/quarantine-log/v1/` | `pending:JAM-1008` |
 | `otlp-file/1` | crossdb-diag-store | [CrossDB OTLP File Format](CrossDB-OTLP-File-Format) | `crates/crossdb-diag-store/golden/otlp-file/v1/` | `pending:JAM-1008` |
 | `page-row/1` | crossdb-page | [ROW pages](#row-pages-page-row1) | `crates/crossdb-page/golden/page-row/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
+| `page-btree/1` | crossdb-page | [BTREE pages](#btree-pages-page-btree1) | `crates/crossdb-page/golden/page-btree/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `data-file/1` | crossdb-page | [Data files](#data-files-data-file1) | `crates/crossdb-page/golden/data-file/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `doublewrite/1` | crossdb-page | [The doublewrite file](#the-doublewrite-file-doublewrite1) | `crates/crossdb-page/golden/doublewrite/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
@@ -171,7 +172,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 18's `page-btree/1` (JAM-745) joined it the same way; its fuzz target is pending on JAM-1053.
 
 ## Primitive format IDs
 
@@ -545,6 +546,7 @@ DB 13 (JAM-740) defines the page every table and index is stored in, the files t
 | Format | What it is |
 | -- | -- |
 | `page-row/1` | the [common page header](#common-page-header) followed by the [`ROW` page body](#row-pages-page-row1) |
+| `page-btree/1` | DB 18 (JAM-745): the common page header followed by the [`BTREE` node body](#btree-pages-page-btree1) |
 | `data-file/1` | a [data file](#data-files-data-file1): `crossdb.data.<n>`, holding the pages of one size class |
 | `doublewrite/1` | the [doublewrite file](#the-doublewrite-file-doublewrite1): `crossdb.dwb`, one per data directory |
 
@@ -580,7 +582,7 @@ Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where
 
 The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
 
-**Page type IDs.** 0 is invalid. Only `ROW` exists in version 1; the others are reserved, so their numbers never change.
+**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE` and reserves `LOCATOR` and `CSR`, whose formats it specifies before it writes them.
 
 | ID | Page type | Status |
 | -- | -- | -- |
@@ -588,8 +590,11 @@ The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits
 | 2 | `PAX` | reserved |
 | 3 | `COLUMN` | reserved |
 | 4 | `TILE` | reserved |
-| 5 | `DOC` | reserved |
+| 5 | `DOC` | reserved; planned in DB 18 as `page-doc/1`, the overflow pages of large documents |
 | 6 | `LOG` | reserved |
+| 7 | `BTREE`: B+tree nodes | `page-btree/1`, DB 18 (draft, in review) |
+| 8 | `LOCATOR` | reserved; planned in DB 18 as `page-locator/1`, UID to coordinate |
+| 9 | `CSR` | reserved; planned in DB 18 as `page-csr/1`, the adjacency index |
 
 ### ROW pages (`page-row/1`)
 
@@ -624,6 +629,112 @@ A **tuple** is an 8-byte header followed by its body:
 | 8.. | body | `body length` bytes |
 
 Record version 1 leaves the body's encoding to the caller. A later record version defines column values, together with the type system (Lane 3). The single MVCC bit follows the user's DB 13 decision 6: the requirements came from Lane 4, and DB 28's version-chain pointer and timestamps live in memory, so a pointer that survives a restart would come in page version 2.
+
+### BTREE pages (`page-btree/1`)
+
+> DB 18 (JAM-745). It follows the user's DB 18 decisions 19 to 21, 26, 28, 35, 41 and 42. The user approved the byte layout on 2026-12-11 (decision 65).
+
+One page is one node of a B+tree: an **inner node** (level 1 and up), whose entries route to child nodes, or a **leaf** (level 0), whose entries hold the index's data. Every node of one tree has the tree's size class, chosen when the index is created: 4 KiB to 64 KiB (classes 12 to 16), 16 KiB by default (decision 20). The format itself accepts every class from 12 to 31.
+
+A node is slotted like a `ROW` page: the **slot array** grows up from byte 136, and the fence keys and **entries** grow down from the page's end. Unlike a `ROW` page, slots are kept in key order, and a slot number is a position, not a name: an insert shifts the slots after it.
+
+**Body header.**
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72 | level | `u8`: 0 for a leaf, the height above the leaves for an inner node |
+| 73 | leaf kind | `u8`: 0 for an inner node; for a leaf, from the [leaf kind table](#leaf-kinds) |
+| 74 | codec | `u8`: 0 for an uncompressed node; 1 for a [compressed leaf](#compressed-leaves) (`lz4-block/1`). An inner node is never compressed |
+| 75 | node flags | `u8`. Bit 0: the low fence is −∞. Bit 1: the high fence is +∞. Bits 2 to 7 are zero |
+| 76..80 | entry count | `u32`, `c` |
+| 80..88 | left sibling | `u64`: the page ID of the node before this one on its level, or `0xFFFF_FFFF_FFFF_FFFF` for none |
+| 88..96 | right sibling | `u64`: the page ID of the node after this one on its level, or `0xFFFF_FFFF_FFFF_FFFF` for none |
+| 96..104 | first child | `u64`: in an inner node, the page ID of the child that holds keys from the low fence up to the first entry's key; zero in a leaf |
+| 104..108 | low fence length | `u32`, `l`; zero when the low fence is −∞ |
+| 108..112 | high fence length | `u32`, `h`; zero when the high fence is +∞ |
+| 112..116 | prefix length | `u32`, `p` |
+| 116..120 | heap start | `u32`, `t`: the lowest byte used by an entry or a fence key; `page_len` when there are none |
+| 120..124 | compressed length | `u32`: zero for codec 0; see [Compressed leaves](#compressed-leaves) |
+| 124..128 | delta count | `u32`: zero for codec 0; see [Compressed leaves](#compressed-leaves) |
+| 128..136 | reserved | zero |
+| 136..136 + 8c | slots | `c` slots of 8 bytes, in key order |
+| 136 + 8c..t | free space | zero |
+| t..page_len | heap | the entries, then the low fence, then the high fence at the very end; each 8-byte aligned; gaps between entries are zero |
+
+**Fence keys** (Graefe, "Modern B-Tree Techniques", Foundations and Trends in Databases 3(4), 2011): every node stores the bounds of the keys it may hold. Every key `k` in a leaf has `low ≤ k < high`; every entry key `k` in an inner node has `low < k < high`. A node's low fence equals the separator in its parent that routes to it, and its high fence equals the next separator (or the parent's high fence). The high fence takes the last `align8(h)` bytes of the page and the low fence the `align8(l)` bytes below it, each zero-padded to a multiple of 8. A fence that is ±∞ (node flags) takes no bytes.
+
+**Prefix truncation** (decision 21; Graefe 2011): `p` is the length of the longest common prefix of the two fences, and 0 when either fence is infinite. Every key in the node starts with those `p` bytes (it lies between the fences), so each entry stores only its key's **suffix**, the bytes after the first `p`. The prefix itself is the low fence's first `p` bytes.
+
+**Keys** are [`row-key/1`](#row-key1) bytes, compared with `memcmp`, shorter-is-smaller on a common prefix. In a non-unique index each key ends with the entry's UID, 8 bytes big-endian, so every key is distinct (decision 28). A unique index stores the key alone.
+
+A **slot** is two `u32`s:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..4 | offset | the entry's first byte, a multiple of 8, at least `t` |
+| 4..8 | key head | the first 4 bytes of the key's suffix as a big-endian number, with missing bytes taken as zero (a suffix of 2 bytes `AB CD` gives `0xABCD0000`), stored little-endian like every other `u32` |
+
+A search compares key heads as integers first and reads the entry's bytes only when two heads are equal (decision 21).
+
+An **entry**:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..4 | suffix length | `u32`, `k`: the key's length minus `p` |
+| 4..8 | value length | `u32`, `v` |
+| 8..8 + k | suffix | the key's bytes after the prefix |
+| .. | padding | zero, to a multiple of 8 |
+| .. | value | `v` bytes |
+| .. | padding | zero, to a multiple of 8 |
+
+In an inner node, the value is 8 bytes: the page ID of the child that holds keys from this entry's key up to the next entry's key (or the high fence). Separator keys may be truncated to the shortest bytes that still route correctly (suffix truncation, decision 28); they need not be keys present in a leaf.
+
+#### Leaf kinds
+
+| Kind | Leaf | Key | Value |
+| -- | -- | -- | -- |
+| 1 | secondary index (decision 22) | the index key (with the UID appended when non-unique) | the record's UID (`u64`), then, when the index has `INCLUDE` columns, their [`row-record/1`](#row-record1) body (decision 26) |
+| 2 | primary tree clustered by key (decision 55) | the primary key | the record's UID (`u64`), then the row's `row-record/1` body |
+| 3 | co-access tree (decision 35) | the 8-byte coordinate, big-endian | the table ID (`u32`), 4 reserved zero bytes, the UID (`u64`), then the row's `row-record/1` body |
+
+A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
+
+#### Compressed leaves
+
+A cold leaf may be compressed (decision 41). Its **image** is the bytes `136..page_len` of the same leaf uncompressed; the body header's entry count, prefix length and heap start describe the image. The compressed body holds:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 136..136 + z | compressed image | the image as one `lz4-block/1` block, `z` = compressed length bytes |
+| .. | padding | zero, to a multiple of 8 |
+| .. | delta area | `delta count` deltas, one after another, each 8-byte aligned |
+| .. | free space | zero, to `page_len` |
+
+A **delta** (decision 42; per-page deltas as in the Bw-tree, Levandoski et al., ICDE 2013) is a change made to the leaf after it was compressed. A reader decompresses the image and applies the deltas in order:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0 | operation | `u8`: 1 put (insert the entry, or replace the entry with the same key), 2 delete (remove the entry with this key; it must exist) |
+| 1..4 | reserved | zero |
+| 4..8 | key length | `u32`, `k`: the whole key, prefix included |
+| 8..12 | value length | `u32`, `v`; zero for a delete |
+| 12..16 | reserved | zero |
+| 16..16 + k | key | |
+| .. | padding | zero, to a multiple of 8 |
+| .. | value | `v` bytes |
+| .. | padding | zero, to a multiple of 8 |
+
+Every delta's key lies between the leaf's fences.
+
+#### Checks
+
+A `BTREE` page passes the common header's checks, then:
+
+- the level and leaf kind agree (kind 0 for level 1 and up, kind 1 to 3 for level 0); the codec is 0, or 1 in a leaf; the node flags' bits 2 to 7 are zero; the reserved bytes are zero;
+- each sibling is `0xFFFF_FFFF_FFFF_FFFF` or a page ID of the node's size class other than the node's own; the first child is zero in a leaf and a page ID of the node's size class in an inner node;
+- a fence flagged infinite has length zero; when both fences are finite, low < high; `p` is their longest common prefix (0 when either is infinite);
+- for codec 0: `136 + 8c ≤ t ≤ page_len − align8(l) − align8(h)`; every entry lies within `t` and the fences, is 8-byte aligned, and no two entries overlap; each slot's key head matches its suffix; keys (prefix plus suffix) strictly increase by slot and lie within the fences (`low ≤ k < high` in a leaf, `low < k < high` in an inner node); an inner node's values are 8 bytes, each a page ID of the node's size class; each leaf value has its kind's fixed part; the free space, the gaps and all padding are zero;
+- for codec 1: the compressed image decodes to exactly `page_len − 136` bytes and the decoded node passes the codec 0 checks; the deltas lie before `page_len`, their operations are 1 or 2, their reserved bytes and padding are zero, and their keys lie within the fences; the free space is zero.
 
 ### Data files (`data-file/1`)
 
@@ -689,12 +800,13 @@ A data file or the doublewrite file is never created in place, so a crash never 
 
 Every page read checks, in this order, and rejects the page with its page ID, the byte offset and the field:
 
-- the page prefix: the page type ID is known, the page version is 1, `page_len` is `2^n` for the size class requested;
+- the page prefix: the page type ID is known (`ROW` or `BTREE`), the page version is 1, `page_len` is `2^n` for the size class requested;
 - the checksum;
 - the page ID equals the ID the page was read for: a page written to the wrong place still has a valid checksum, and only this check catches it;
 - the size class matches the page ID's top 5 bits plus 12;
 - reserved bytes, the flags, the nonce and the tag are zero;
-- for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero.
+- for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero;
+- for `BTREE`: the rules in [BTREE pages, Checks](#checks).
 
 **Repair and quarantine.** A page that fails its checksum or page ID check (or another field of the page prefix) on a read emits `page.checksum_failed`, with the data file, the page ID, its offset, the problem (`checksum`, `misdirected` with the page ID found, or the field's name) and, for a misdirected page, the ID its bytes name. The read error itself carries both checksums. Then, holding the ring's lock so no write of the page is half done:
 
@@ -710,6 +822,7 @@ Under `crossdb/crates/crossdb-page/golden/`:
 | Directory | Files |
 | -- | -- |
 | `page-row/v1/` | an empty 64 KiB `ROW` page; a 64 KiB page with live tuples, a dead slot and an MVCC-flagged tuple; a 4 KiB page; a 1 MiB page with a page LSN set |
+| `page-btree/v1/` | DB 18: an empty 16 KiB root leaf; a 16 KiB secondary leaf with siblings, prefix-sharing fences, a non-unique key under two UIDs and `INCLUDE` bytes; a 4 KiB primary leaf with an infinite low fence; a 16 KiB co-access leaf; a 64 KiB inner node at level 2 with a truncated separator |
 | `data-file/v1/` | a class-16 data file holding two pages |
 | `doublewrite/v1/` | a doublewrite file whose ring holds two batches, the second one wrapped to the ring's start |
 

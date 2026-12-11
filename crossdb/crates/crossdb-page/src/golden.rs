@@ -2,6 +2,7 @@
 //! of what a file holds; the writer builds the file's bytes from it, and every later reader must decode the
 //! committed bytes back to the same summary.
 
+use crate::btree::{BtreePage, LeafKind, NodeKind, NodeSpec};
 use crate::data_file;
 use crate::doublewrite::{self, RING_AT};
 use crate::header::PageId;
@@ -97,6 +98,169 @@ pub fn row_examples() -> Vec<(&'static str, RowSummary)> {
                 slots: vec![
                     Some((0, body(500_000, 9))),
                     Some((HAS_OLDER_VERSIONS, body(17, 1))),
+                ],
+            },
+        ),
+    ]
+}
+
+/// What a `BTREE` page holds: its ID, its LSN, its header and its entries (whole keys and values) in key order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BtreeSummary {
+    pub id: PageId,
+    pub lsn: u64,
+    pub spec: NodeSpec,
+    pub entries: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Builds the page a summary describes: the node is formatted, then each entry is inserted in reverse order, so
+/// inserts shift slots.
+pub fn build_btree(s: &BtreeSummary) -> Vec<u8> {
+    let mut p = BtreePage::init(vec![0u8; s.id.size()], s.id, s.lsn, &s.spec);
+    for (k, v) in s.entries.iter().rev() {
+        p.insert(k, v).expect("the example fits");
+    }
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `BTREE` page.
+pub fn summarize_btree<B: AsRef<[u8]>>(p: &BtreePage<B>) -> BtreeSummary {
+    let h = p.header();
+    BtreeSummary {
+        id: h.id,
+        lsn: h.lsn,
+        spec: NodeSpec {
+            kind: p.kind(),
+            low: p.low_fence().map(<[u8]>::to_vec),
+            high: p.high_fence().map(<[u8]>::to_vec),
+            left: p.left(),
+            right: p.right(),
+            first_child: p.first_child(),
+        },
+        entries: p.entries().map(|(k, v)| (k, v.to_vec())).collect(),
+    }
+}
+
+/// A `row-key/1` key of one non-NULL `TEXT` column: marker `01`, the bytes with `00` escaped, then `00 01`.
+fn text_key(s: &str) -> Vec<u8> {
+    let mut k = vec![1u8];
+    for &b in s.as_bytes() {
+        k.push(b);
+        if b == 0 {
+            k.push(0xff);
+        }
+    }
+    k.extend_from_slice(&[0, 1]);
+    k
+}
+
+/// A secondary index value: the UID (little-endian `u64`), then an optional `INCLUDE` body.
+fn uid_value(uid: u64, include: &[u8]) -> Vec<u8> {
+    let mut v = uid.to_le_bytes().to_vec();
+    v.extend_from_slice(include);
+    v
+}
+
+/// The `page-btree/1` examples, by file name.
+pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
+    let class = 14; // 16 KiB, the default node size (DB 18 decision 20)
+    // A non-unique key: the TEXT key, then the UID, 8 bytes big-endian (decision 28).
+    let nonunique = |s: &str, uid: u64| {
+        let mut k = text_key(s);
+        k.extend_from_slice(&uid.to_be_bytes());
+        k
+    };
+    let mut coaccess = Vec::new();
+    for (coordinate, table, uid, row) in [
+        (1u64 << 40, 3u32, 10u64, body(40, 1)),
+        ((1 << 40) + 1, 4, 11, body(17, 2)),
+        (5 << 40, 3, 12, Vec::new()),
+    ] {
+        let mut v = table.to_le_bytes().to_vec();
+        v.extend_from_slice(&[0; 4]);
+        v.extend_from_slice(&uid.to_le_bytes());
+        v.extend_from_slice(&row);
+        coaccess.push((coordinate.to_be_bytes().to_vec(), v));
+    }
+    vec![
+        (
+            "empty-root-16k.page",
+            BtreeSummary {
+                id: id(class, 0),
+                lsn: 0,
+                spec: NodeSpec::root_leaf(LeafKind::Secondary),
+                entries: vec![],
+            },
+        ),
+        (
+            // A leaf between two siblings, with fences sharing a prefix and a non-unique key repeated with two
+            // UIDs, one with INCLUDE columns.
+            "secondary-leaf-16k.page",
+            BtreeSummary {
+                id: id(class, 7),
+                lsn: 5,
+                spec: NodeSpec {
+                    kind: NodeKind::Leaf(LeafKind::Secondary),
+                    low: Some(nonunique("customer 0100", 0)),
+                    high: Some(nonunique("customer 0200", 0)),
+                    left: Some(id(class, 6)),
+                    right: Some(id(class, 8)),
+                    first_child: None,
+                },
+                entries: vec![
+                    (nonunique("customer 0100", 0), uid_value(0, b"")),
+                    (nonunique("customer 0150", 41), uid_value(41, b"")),
+                    (nonunique("customer 0150", 42), uid_value(42, &body(13, 3))),
+                    (nonunique("customer 0199\0z", 7), uid_value(7, b"")),
+                ],
+            },
+        ),
+        (
+            "primary-leaf-4k.page",
+            BtreeSummary {
+                id: id(12, 3),
+                lsn: 9,
+                spec: NodeSpec {
+                    kind: NodeKind::Leaf(LeafKind::Primary),
+                    low: None,
+                    high: Some(text_key("m")),
+                    left: None,
+                    right: Some(id(12, 4)),
+                    first_child: None,
+                },
+                entries: vec![
+                    (text_key("apple"), uid_value(1, &body(30, 4))),
+                    (text_key("kiwi"), uid_value(2, &body(9, 5))),
+                ],
+            },
+        ),
+        (
+            "coaccess-leaf-16k.page",
+            BtreeSummary {
+                id: id(class, 2),
+                lsn: 77,
+                spec: NodeSpec::root_leaf(LeafKind::CoAccess),
+                entries: coaccess,
+            },
+        ),
+        (
+            // An inner node at level 2 with a truncated separator and children of its class.
+            "inner-64k.page",
+            BtreeSummary {
+                id: id(16, 1),
+                lsn: u64::MAX,
+                spec: NodeSpec {
+                    kind: NodeKind::Inner { level: 2 },
+                    low: Some(text_key("b")),
+                    high: None,
+                    left: Some(id(16, 9)),
+                    right: None,
+                    first_child: Some(id(16, 20)),
+                },
+                entries: vec![
+                    (text_key("d"), id(16, 21).raw().to_le_bytes().to_vec()),
+                    (vec![1, b'q'], id(16, 22).raw().to_le_bytes().to_vec()),
                 ],
             },
         ),

@@ -830,6 +830,28 @@ fn check_page_row(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-btree/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "BTREE pages").
+fn check_page_btree(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{btree_examples, summarize_btree};
+    let examples = btree_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::BtreePage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_btree(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
 fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let (name, expected) = crossdb_page::golden::data_file_example();
@@ -1248,6 +1270,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "page-row",
         version: 1,
         check: check_page_row,
+    },
+    Golden {
+        id: "page-btree",
+        version: 1,
+        check: check_page_btree,
     },
     Golden {
         id: "data-file",

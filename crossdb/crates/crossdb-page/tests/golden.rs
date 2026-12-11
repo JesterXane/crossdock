@@ -1,4 +1,4 @@
-//! Golden files of `page-row/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
+//! Golden files of `page-row/1`, `page-btree/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
 //! to the summaries in [`crossdb_page::golden`], and the writer must still write them byte for byte. To regenerate
 //! after an intentional change of the *writer* (never of v1's bytes), run
 //! `cargo test -p crossdb-page --test golden -- --ignored write_golden_files` and review the diff.
@@ -7,11 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
-use crossdb_page::RowPage;
+use crossdb_prims::xxhash::xxh64;
+
 use crossdb_page::golden::{
-    build_data_file, build_doublewrite, build_row, data_file_example, doublewrite_example,
-    row_examples, summarize_data_file, summarize_doublewrite, summarize_row,
+    btree_examples, build_btree, build_data_file, build_doublewrite, build_row, data_file_example,
+    doublewrite_example, row_examples, summarize_btree, summarize_data_file, summarize_doublewrite,
+    summarize_row,
 };
+use crossdb_page::{BtreePage, RowPage};
 
 fn dir(format: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,6 +31,12 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
         assert_eq!(summarize_row(&p), s, "{name}");
         assert_eq!(build_row(&s), bytes, "{name}");
     }
+    for (name, s) in btree_examples() {
+        let bytes = std::fs::read(dir("page-btree").join(name)).unwrap();
+        let p = BtreePage::open(&bytes[..], s.id, 0).unwrap();
+        assert_eq!(summarize_btree(&p), s, "{name}");
+        assert_eq!(build_btree(&s), bytes, "{name}");
+    }
     let (name, d) = data_file_example();
     let bytes = std::fs::read(dir("data-file").join(name)).unwrap();
     assert_eq!(summarize_data_file(&bytes, d.class).unwrap(), d);
@@ -36,6 +45,31 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
     let bytes = std::fs::read(dir("doublewrite").join(name)).unwrap();
     assert_eq!(summarize_doublewrite(&bytes).unwrap(), w);
     assert_eq!(build_doublewrite(&w), bytes);
+}
+
+/// Writes the `page-btree/1` files that are missing, never overwriting one (wiki: "Golden files"). Run with
+/// `CROSSDB_WRITE_GOLDEN=1`.
+#[test]
+fn write_missing_btree_golden_files() {
+    if std::env::var_os("CROSSDB_WRITE_GOLDEN").is_none() {
+        return;
+    }
+    let d = dir("page-btree");
+    std::fs::create_dir_all(&d).unwrap();
+    let mut digests = std::fs::read_to_string(d.join("DIGESTS")).unwrap_or_default();
+    for (name, s) in btree_examples() {
+        let path = d.join(name);
+        if !path.exists() {
+            let bytes = build_btree(&s);
+            std::fs::write(path, &bytes).unwrap();
+            digests.push_str(&format!(
+                "{name} len={} xxh64={:016x}\n",
+                bytes.len(),
+                xxh64(&bytes, 0)
+            ));
+        }
+    }
+    std::fs::write(d.join("DIGESTS"), digests).unwrap();
 }
 
 #[test]

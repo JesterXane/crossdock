@@ -3,6 +3,7 @@
 //!
 //! - [`header`]: page IDs, size classes and the 72-byte header every page starts with.
 //! - [`row`]: the slotted `ROW` page (`page-row/1`).
+//! - [`btree`]: the B+tree node page (`page-btree/1`, DB 18).
 //! - [`data_file`]: `crossdb.data.<n>`, the pages of one size class (`data-file/1`).
 //! - [`doublewrite`]: `crossdb.dwb`, the ring of page images that repairs a torn page (`doublewrite/1`).
 //! - [`store`]: [`PageStore`], which writes pages through the doublewrite file and repairs torn pages on open.
@@ -11,6 +12,7 @@
 //! - [`golden`]: the examples behind the golden files.
 #![forbid(unsafe_code)]
 
+pub mod btree;
 pub mod checkpoint;
 pub mod data_file;
 pub mod doublewrite;
@@ -21,6 +23,7 @@ pub mod log;
 pub mod row;
 pub mod store;
 
+pub use btree::{BtreePage, LeafKind, NodeError, NodeKind, NodeSpec};
 pub use checkpoint::{ActiveTxn, Capture, CheckpointSource};
 pub use error::PageError;
 pub use header::{PageHeader, PageId, PageType};
