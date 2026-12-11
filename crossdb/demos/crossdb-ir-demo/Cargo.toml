@@ -1,0 +1,21 @@
+[package]
+name = "crossdb-ir-demo"
+description = "CrossDB demo: a multi-model CrossQL query lowered to one logical IR, pipe queries that print the same IR as their SQL, the hand-written golden IR for every operator read back byte for byte, the conformance corpus through lowering, the lowering metrics, and an interactive --repl (DB 37 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-crossql-corpus = { path = "../../testing/crossdb-crossql-corpus" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+crossdb-types = { path = "../../crates/crossdb-types" }

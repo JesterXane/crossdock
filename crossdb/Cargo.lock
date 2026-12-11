@@ -250,6 +250,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-ir-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-crossql-corpus",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-lower",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-jepsen"
 version = "0.1.0"
 

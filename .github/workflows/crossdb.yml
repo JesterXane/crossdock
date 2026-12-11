@@ -375,6 +375,13 @@ jobs:
       - name: Binder demo
         run: cargo run -q --release -p crossdb-bind-demo --locked
 
+      # DB 37 (JAM-764): the IR demo: a query over tables and a property graph lowered to one logical IR, pipe
+      # queries that print the same IR as their nested SQL, the golden IR for every operator read back byte for
+      # byte, the corpus through lowering, and the lowering metrics through DB 11. It exits 1 if a scene does not
+      # behave as it should.
+      - name: IR demo
+        run: cargo run -q --release -p crossdb-ir-demo --locked
+
       # DB 24 (JAM-751): the Unicode demo's ten scenes against the pinned standards data: case rules, segmentation,
       # collation names, version flagging, identifiers, equality and normalization, language order, sort keys with the
       # four collation conformance files, collated row keys and telemetry. It exits 1 if a row does not match.
