@@ -935,6 +935,37 @@ fn check_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `version-record/1` example decodes to its record, and the encoder still writes its bytes (wiki:
+/// CrossDB-Storage-Format, "Version records (DB 28)").
+fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_mvcc::VersionRecord;
+    let examples = crossdb_mvcc::golden::examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let found = VersionRecord::decode(&bytes, 0)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "version record",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+        if found.encode() != bytes {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "version record",
+                "re-encodes to other bytes",
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
 /// (DB 16)" and "Checkpoint records (DB 17)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -1309,6 +1340,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "spill",
         version: 1,
         check: check_spill,
+    },
+    Golden {
+        id: "version-record",
+        version: 1,
+        check: check_version_record,
     },
 ];
 

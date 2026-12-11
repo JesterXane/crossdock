@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use crossdb_diag::Telemetry;
 use crossdb_io::{DurableFile, Storage};
+use crossdb_page::row::HAS_OLDER_VERSIONS;
 use crossdb_page::{PageError, PageId, PageStore, RowPage};
 use crossdb_sys::events::Event;
 
@@ -87,6 +88,13 @@ impl Deref for PageRef {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         &self.0
+    }
+}
+
+impl From<Vec<u8>> for PageRef {
+    /// Bytes no frame holds: a page version made for one reader (DB 28's rebuilt versions).
+    fn from(bytes: Vec<u8>) -> PageRef {
+        PageRef(Arc::new(bytes))
     }
 }
 
@@ -222,10 +230,21 @@ fn sealed(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a `ROW` page.
+/// Its tuples' has-older-versions flags are cleared: they are hints of DB 28's in-memory version store, which holds
+/// nothing for a page read back from its file (DB 28 decision 8).
 fn read_data(store: &PageStore, id: PageId) -> Result<Vec<u8>, BufferError> {
     match store.read(id) {
-        Ok(b) => {
+        Ok(mut b) => {
             RowPage::open(&b[..], id, 0)?;
+            let mut p = RowPage::trusted(&mut b[..]);
+            for n in 0..p.slot_count() {
+                if let Some(t) = p.get(n)
+                    && t.flags & HAS_OLDER_VERSIONS != 0
+                {
+                    let flags = t.flags & !HAS_OLDER_VERSIONS;
+                    p.set_flags(n, flags);
+                }
+            }
             Ok(b)
         }
         Err(PageError::NeverWritten { .. }) => Ok(Vec::new()),

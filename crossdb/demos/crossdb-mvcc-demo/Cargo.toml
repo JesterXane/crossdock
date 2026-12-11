@@ -1,0 +1,20 @@
+[package]
+name = "crossdb-mvcc-demo"
+description = "CrossDB demo: snapshots at several commits read their own rows, the version store grows to its size alert, a snapshot past the age limit fails with SnapshotTooOld, GC reclaims what no snapshot reads, and the hybrid of row undo and page copies with the pruner; plus an interactive shell (DB 28 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-buffer = { path = "../../crates/crossdb-buffer" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

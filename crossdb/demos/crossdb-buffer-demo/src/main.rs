@@ -28,7 +28,7 @@ use crossdb_diag::Diagnostic;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::{LogFlush, PageId, RowPage};
 use crossdb_sys::events::{Event, EventSink};
-use crossdb_txn::{Engine, EngineOptions, ReadTxn, Row, tuple};
+use crossdb_txn::{Engine, EngineOptions, MvccOptions, ReadTxn, Row, tuple};
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 use crossdb_wal::{Durability, WalOptions};
 
@@ -90,6 +90,11 @@ fn page(index: u64) -> PageId {
 /// Opens `dir` (creating it) with a budget of `pages` pages and recovers it. The log uses 64 KiB segments, the
 /// smallest size.
 fn open(dir: &Path, pages: u64) -> Result<Engine> {
+    open_with(dir, pages, MvccOptions::default())
+}
+
+/// [`open`] with the version store's options (DB 28).
+fn open_with(dir: &Path, pages: u64, mvcc: MvccOptions) -> Result<Engine> {
     std::fs::create_dir_all(dir)?;
     let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), Arc::new(Events))?;
     let engine = Engine::open(
@@ -104,6 +109,7 @@ fn open(dir: &Path, pages: u64) -> Result<Engine> {
                 budget: pages * PAGE,
                 ..BufferOptions::default()
             },
+            mvcc,
             ..EngineOptions::default()
         },
     )?;
@@ -253,7 +259,17 @@ fn demo(work: &Path) -> Result<()> {
         "A writer larger than the budget spills; a reader keeps its old versions",
     );
     let dir = work.join("spill");
-    let engine = open(&dir, 4)?;
+    // Since DB 28 a small change keeps row undo, not a whole old page; with a 0% page-copy threshold every change
+    // keeps a page copy, so the reader's old versions are whole pages that must spill.
+    let engine = open_with(
+        &dir,
+        4,
+        MvccOptions {
+            copy_percent: 0,
+            ..MvccOptions::default()
+        },
+    )?;
+    println!("  {DIM}every change keeps a whole old page (page-copy threshold 0%, DB 28){RESET}");
     seed(&engine, 20)?;
     let reader: ReadTxn<'_> = engine.begin_read();
     println!(
