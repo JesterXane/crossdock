@@ -823,7 +823,7 @@ The record's header has transaction ID 0 and previous LSN 0: a checkpoint belong
 
 | Bytes (from the body's start) | Field | Value |
 | -- | -- | -- |
-| 0..8 | begin LSN | `u64`: the log's end when the checkpoint began; less than the record's own LSN |
+| 0..8 | begin LSN | `u64`: the LSN of the batch that was open (holding the log's end) when the checkpoint began: a multiple of 4096, less than the record's own LSN (decision 18) |
 | 8..12 | transaction count | `u32`, `t` |
 | 12..16 | page count | `u32`, `p` |
 | 16..16 + 32t | transactions | `t` entries of 32 bytes, sorted by transaction ID, no ID twice |
@@ -843,9 +843,11 @@ A **dirty page entry** is one page whose in-memory copy is newer than the copy o
 | Bytes | Field | Value |
 | -- | -- | -- |
 | 0..8 | page ID | `u64` ([page IDs](#size-classes-and-page-ids)) |
-| 8..16 | recovery LSN | `u64`: the LSN of the first change since the page was last written; at least 1 |
+| 8..16 | recovery LSN | `u64`: the LSN of the batch that holds the first change since the page was last written: a multiple of 4096 (decision 18) |
 
-The record's length is exactly `32 + 16 + 32t + 16p`, a multiple of 8. **Reading a checkpoint record** checks, besides the header: transaction ID and previous LSN 0; the begin LSN is below the record's LSN; the entries are sorted with no duplicates; every transaction ID is at least 1; first LSN ≤ last LSN, and the undo-next LSN is at most the last LSN; every page ID's size class is 12 to 31 and every recovery LSN is at least 1; the length is exact.
+The record's length is exactly `32 + 16 + 32t + 16p`, a multiple of 8. **Reading a checkpoint record** checks, besides the header: transaction ID and previous LSN 0; the begin LSN is a multiple of 4096 and below the record's LSN; the entries are sorted with no duplicates; every transaction ID is at least 1; first LSN ≤ last LSN, and the undo-next LSN is at most the last LSN; every page ID's size class is 12 to 31 and every recovery LSN is a multiple of 4096; the length is exact.
+
+Why batch LSNs (decision 18, approved by the user on 2026-12-11): the log can only be read, checked, from a batch's LSN; a record's own LSN is usually inside a batch, and the start of that batch cannot be found from it. Starting at the batch's LSN reads a few records before the change, which redo skips by the page-LSN check.
 
 **Where recovery starts** (DB 17 decision 7). Analysis reads from the checkpoint's begin LSN. Redo starts at the lowest recovery LSN in the dirty page table after analysis, or at the begin LSN if that is lower. Undo reads back as far as the oldest losing transaction's first LSN. The log therefore keeps every segment from the oldest of the begin LSN, the lowest recovery LSN and the oldest active transaction's first LSN (decision 6), as well as whatever the holds keep. With no checkpoint, recovery reads from the scan start, and a log written before DB 17 has no active transaction older than it.
 
