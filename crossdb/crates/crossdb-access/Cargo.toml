@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-access"
-description = "CrossDB storage: access methods, B+tree, ART and LSM (planned: DB 18 to DB 20)."
+description = "CrossDB storage: access methods: the B+tree and the page allocator (DB 18); ART and LSM planned (DB 19, DB 20)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,21 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "storage"
+
+[dependencies]
+# The buffer pool's page guards (DB 14).
+crossdb-buffer = { path = "../crossdb-buffer" }
+# DB 11's error model (error codes).
+crossdb-diag = { path = "../crossdb-diag" }
+# Pages: `BTREE` nodes and `ALLOC` bitmaps (DB 13, DB 18).
+crossdb-page = { path = "../crossdb-page" }
+# The page cache every logged change goes through, and its snapshots (DB 17, DB 28a).
+crossdb-recovery = { path = "../crossdb-recovery" }
+# The write-ahead log's change records (DB 16, DB 18).
+crossdb-wal = { path = "../crossdb-wal" }
+
+[dev-dependencies]
+# Data directories for the tests (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Event sinks for the tests.
+crossdb-sys = { path = "../crossdb-sys" }

@@ -118,7 +118,7 @@ fn apply_btree(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &BtreeOp) -> Resu
             page.replace_value(slot, new).map_err(node)
         }
         BtreeOp::Rewrite { old, new } => {
-            if page.body() != &old[..] {
+            if !crossdb_page::btree::same_node(id, page.body(), old) {
                 return Err("the page's body is not the one the record rewrites".into());
             }
             page.set_body(new);

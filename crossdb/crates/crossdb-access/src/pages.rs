@@ -1,0 +1,87 @@
+//! The page-access hook the access methods run on (DB 18 decision 61): [`Pages`] reads pages, [`PagesMut`] also logs
+//! and applies changes. [`Snapshot`] reads through the page cache as of a pinned commit; [`Writer`] reads and
+//! changes pages as one transaction sees them.
+
+use crossdb_buffer::PageRef;
+use crossdb_page::PageId;
+use crossdb_recovery::PageCache;
+use crossdb_wal::{PageChange, PageOp};
+
+use crate::error::AccessError;
+
+/// Reads pages.
+pub trait Pages {
+    /// Page `id`'s bytes as this reader sees them; `None` when the page does not exist.
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError>;
+}
+
+/// Reads pages and logs changes to them.
+pub trait PagesMut: Pages {
+    /// Logs and applies one change. Returns the record's LSN.
+    fn change(&mut self, change: PageChange) -> Result<u64, AccessError>;
+
+    /// Logs and applies `op` on slot `slot` of page `page`.
+    fn apply(&mut self, page: PageId, slot: u32, op: impl Into<PageOp>) -> Result<u64, AccessError>
+    where
+        Self: Sized,
+    {
+        self.change(PageChange {
+            page,
+            slot,
+            op: op.into(),
+        })
+    }
+}
+
+/// The pages as of a pinned commit sequence number (DB 28a): see [`PageCache::pin`]. The caller holds the pin for
+/// as long as the snapshot is used.
+#[derive(Clone, Copy)]
+pub struct Snapshot<'c> {
+    cache: &'c PageCache,
+    seq: u64,
+}
+
+impl<'c> Snapshot<'c> {
+    pub fn new(cache: &'c PageCache, seq: u64) -> Snapshot<'c> {
+        Snapshot { cache, seq }
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+impl Pages for Snapshot<'_> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        Ok(self.cache.page_at(self.seq, id)?)
+    }
+}
+
+/// The pages as transaction `txn` sees them, and its changes. When `txn` is the cache's writer
+/// ([`PageCache::begin_private`]), its changes stay private until it commits.
+pub struct Writer<'c> {
+    cache: &'c PageCache,
+    txn: u64,
+}
+
+impl<'c> Writer<'c> {
+    pub fn new(cache: &'c PageCache, txn: u64) -> Writer<'c> {
+        Writer { cache, txn }
+    }
+
+    pub fn txn(&self) -> u64 {
+        self.txn
+    }
+}
+
+impl Pages for Writer<'_> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        Ok(self.cache.page_for(self.txn, id)?)
+    }
+}
+
+impl PagesMut for Writer<'_> {
+    fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
+        Ok(self.cache.change(self.txn, change)?.lsn)
+    }
+}

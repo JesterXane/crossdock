@@ -61,6 +61,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `WalHoldLimitReached` | `54000` | no | JAM-743 | A retention hold could not be set because the log already has the most holds it allows. |
+| `IndexEntryTooLarge` | `54000` | no | JAM-745 | A B+tree entry is larger than the quarter of a node that one entry may take. |
 
 ## Class 55: Object not in prerequisite state
 

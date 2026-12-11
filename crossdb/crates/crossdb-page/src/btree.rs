@@ -811,6 +811,40 @@ pub fn check_value(
     Ok(())
 }
 
+/// Whether `a` and `b`, two bodies (bytes `72..page_len`) of `BTREE` page `id`, hold the same node: the same level,
+/// kind, codec, flags, siblings, first child, fences and entries in the same order, whatever their byte layout. In-page
+/// changes undone one by one give back a node's entries but not always its bytes (an insert may have compacted the
+/// page), so undoing a rewrite compares nodes this way (wiki: "BTREE operations (DB 18)"). A body that is not a
+/// valid node is the same as no other body.
+pub fn same_node(id: PageId, a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    let len = id.size();
+    if a.len() != len - HEADER_LEN || b.len() != len - HEADER_LEN {
+        return false;
+    }
+    let page = |body: &[u8]| {
+        let mut p = vec![0u8; len];
+        p[HEADER_LEN..].copy_from_slice(body);
+        check_body(&p, id, 0).ok().map(|()| p)
+    };
+    let (Some(a), Some(b)) = (page(a), page(b)) else {
+        return false;
+    };
+    let (a, b) = (BtreePage::trusted(&a[..]), BtreePage::trusted(&b[..]));
+    a.level() == b.level()
+        && a.bytes()[KIND_AT] == b.bytes()[KIND_AT]
+        && a.codec() == b.codec()
+        && a.flags() == b.flags()
+        && a.left() == b.left()
+        && a.right() == b.right()
+        && a.first_child() == b.first_child()
+        && a.low_fence() == b.low_fence()
+        && a.high_fence() == b.high_fence()
+        && a.entries().eq(b.entries())
+}
+
 /// Checks the `BTREE` body of a page whose common header has passed. `page` is exactly the page.
 fn check_body(page: &[u8], id: PageId, base: u64) -> Result<(), FormatError> {
     let len = page.len();
@@ -1083,6 +1117,26 @@ mod tests {
                 first_child: None,
             },
         )
+    }
+
+    #[test]
+    fn the_same_node_in_another_byte_layout_is_the_same_node() {
+        let mut a = leaf(None, None);
+        for n in 0..20u64 {
+            a.insert(format!("key-{n:03}").as_bytes(), &uid(n)).unwrap();
+        }
+        a.delete_at(3).unwrap();
+        let mut b = BtreePage::trusted(a.bytes().to_vec());
+        b.compact();
+        assert_ne!(a.body(), b.body());
+        assert!(same_node(id(), a.body(), b.body()));
+        b.delete_at(0).unwrap();
+        assert!(!same_node(id(), a.body(), b.body()));
+        let mut c = BtreePage::trusted(a.bytes().to_vec());
+        c.set_right(None);
+        assert!(!same_node(id(), a.body(), c.body()));
+        assert!(!same_node(id(), a.body(), &vec![0xffu8; 4096 - HEADER_LEN]));
+        assert!(!same_node(id(), a.body(), &[]));
     }
 
     fn reopen(mut p: BtreePage<Vec<u8>>) -> BtreePage<Vec<u8>> {

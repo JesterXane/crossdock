@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crossdb_buffer::{BufferPool, Key, PageRef};
-use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore};
+use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore, PageType};
 use crossdb_wal::{Appended, Durability, PageChange, RecordBody, Wal};
 
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
@@ -430,7 +430,11 @@ impl PageCache {
         let mut keep_old = needed;
         if let (true, Some(st)) = (needed, self.vstore()) {
             let old = self.get_locked(old_key)?;
-            if !old.is_empty() {
+            // Row undo is for `ROW` pages only: every other page type a commit changes keeps a page copy (DB 18
+            // decision 24), as does a page whose type the commit changed.
+            let rows = |b: &[u8]| !b.is_empty() && b[8..10] == (PageType::Row as u16).to_le_bytes();
+            let new_is_row = rows(&self.get_locked(Key::private(id, txn))?);
+            if rows(&old) && new_is_row {
                 let new = self.get_locked(Key::private(id, txn))?;
                 let records = changed_slots(&old, &new);
                 let undo: usize = records

@@ -30,6 +30,8 @@ pub enum Code {
     OutOfMemory,
     /// A retention hold could not be set because the log already has the most holds it allows. (54000.)
     WalHoldLimitReached,
+    /// A B+tree entry is larger than the quarter of a node that one entry may take. (54000.)
+    IndexEntryTooLarge,
     /// The data directory is locked by another CrossDB process. (55006.)
     DirectoryInUse,
     /// The unit named for release from quarantine is not quarantined. (55000.)
@@ -117,6 +119,7 @@ impl Code {
         Code::DiskFull,
         Code::OutOfMemory,
         Code::WalHoldLimitReached,
+        Code::IndexEntryTooLarge,
         Code::DirectoryInUse,
         Code::UnitNotQuarantined,
         Code::WalHoldUnknown,
@@ -169,6 +172,7 @@ impl Code {
             Code::DiskFull => "DiskFull",
             Code::OutOfMemory => "OutOfMemory",
             Code::WalHoldLimitReached => "WalHoldLimitReached",
+            Code::IndexEntryTooLarge => "IndexEntryTooLarge",
             Code::DirectoryInUse => "DirectoryInUse",
             Code::UnitNotQuarantined => "UnitNotQuarantined",
             Code::WalHoldUnknown => "WalHoldUnknown",
@@ -222,6 +226,7 @@ impl Code {
             Code::DiskFull => "53100",
             Code::OutOfMemory => "53200",
             Code::WalHoldLimitReached => "54000",
+            Code::IndexEntryTooLarge => "54000",
             Code::DirectoryInUse => "55006",
             Code::UnitNotQuarantined => "55000",
             Code::WalHoldUnknown => "55000",
@@ -275,6 +280,7 @@ impl Code {
             Code::DiskFull => false,
             Code::OutOfMemory => false,
             Code::WalHoldLimitReached => false,
+            Code::IndexEntryTooLarge => false,
             Code::DirectoryInUse => false,
             Code::UnitNotQuarantined => false,
             Code::WalHoldUnknown => false,
@@ -328,6 +334,7 @@ impl Code {
             Code::DiskFull => "A write failed because the volume has no free space.",
             Code::OutOfMemory => "Memory could not be allocated for the request.",
             Code::WalHoldLimitReached => "A retention hold could not be set because the log already has the most holds it allows.",
+            Code::IndexEntryTooLarge => "A B+tree entry is larger than the quarter of a node that one entry may take.",
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
             Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
             Code::WalHoldUnknown => "The retention hold named for moving or release does not exist.",

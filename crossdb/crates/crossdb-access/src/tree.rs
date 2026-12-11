@@ -1,0 +1,812 @@
+//! The B+tree (DB 18): search, insert with splits, delete with merges, value replacement and checks, over the
+//! page-access hook ([`Pages`], [`PagesMut`]).
+//!
+//! **Shape.** Nodes are `page-btree/1` pages of one size class. A leaf holds `low ≤ key < high`; an inner node holds
+//! separators `low < key < high`, each with the child that holds keys from it up to the next separator, plus a first
+//! child for keys below its first separator. Each child's fences are its parent's separators around it. Leaves are
+//! linked both ways through their sibling fields, so a scan walks the leaf level; inner nodes have no siblings.
+//!
+//! **The root never moves.** The root's page ID is the tree's identity. A root split moves the root's entries into two
+//! new children and makes the root an inner node one level up; a root left with one child takes that child's body
+//! and frees it, so the tree's height falls.
+//!
+//! **Logging (DB 18 decision 68).** Every change is a logged `BTREE` or `ALLOC` change in the caller's transaction:
+//! an insert, delete or replace in place where the node has room, and for a split or merge, one rewrite per node
+//! changed, a format and rewrite per node created, and an `ALLOC` set or clear per page allocated or freed.
+//!
+//! **Sizes (decisions 71 and 72).** An entry (slot, header, whole key and value, padded) may take at most
+//! `(page_len − 136) / 6` bytes, rounded down to a multiple of 8, so a node holds its two fences and at least four
+//! entries, and either half of a split fits. A node whose entries take less than a quarter of its capacity after a
+//! delete is merged with an adjacent sibling under the same parent, or entries are redistributed when both do not
+//! fit in one node.
+
+use crossdb_buffer::PageRef;
+use crossdb_page::btree::{SLOT_LEN, SLOTS_AT, entry_len};
+use crossdb_page::{BtreePage, LeafKind, NodeKind, NodeSpec, PageId};
+use crossdb_wal::BtreeOp;
+
+use crate::alloc::{allocate, free};
+use crate::error::AccessError;
+use crate::pages::{Pages, PagesMut};
+
+/// One entry: its whole key and its value.
+pub type Entry = (Vec<u8>, Vec<u8>);
+
+/// The largest an entry may be in a node of size class `class`: slot, entry header, key and value, padded
+/// (decision 72).
+pub fn max_entry(class: u8) -> usize {
+    (((1usize << class) - SLOTS_AT) / 6) & !7
+}
+
+/// The bytes an entry with this whole key and value takes in a node, slot included, before prefix truncation.
+pub fn entry_size(key: &[u8], value: &[u8]) -> usize {
+    SLOT_LEN + entry_len(key.len(), value.len())
+}
+
+/// A B+tree, named by its root page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Btree {
+    root: PageId,
+    kind: LeafKind,
+}
+
+/// One node on the way down: its page and its position in its parent (0 for the first child, `n + 1` for entry
+/// `n`'s child; 0 for the root).
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    id: PageId,
+    pos: u32,
+}
+
+/// What [`Btree::check`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shape {
+    /// The number of levels: 1 for a root leaf.
+    pub height: u32,
+    pub leaves: u64,
+    pub inner: u64,
+    pub entries: u64,
+}
+
+fn node(bytes: &PageRef) -> BtreePage<&[u8]> {
+    BtreePage::trusted(&bytes[..])
+}
+
+fn spec_of<B: AsRef<[u8]>>(p: &BtreePage<B>) -> NodeSpec {
+    NodeSpec {
+        kind: p.kind(),
+        low: p.low_fence().map(<[u8]>::to_vec),
+        high: p.high_fence().map(<[u8]>::to_vec),
+        left: p.left(),
+        right: p.right(),
+        first_child: p.first_child(),
+    }
+}
+
+fn entries_of<B: AsRef<[u8]>>(p: &BtreePage<B>) -> Vec<Entry> {
+    p.entries().map(|(k, v)| (k, v.to_vec())).collect()
+}
+
+fn child_value(id: PageId) -> Vec<u8> {
+    id.raw().to_le_bytes().to_vec()
+}
+
+fn child_of(value: &[u8], at: PageId) -> Result<PageId, AccessError> {
+    value
+        .try_into()
+        .ok()
+        .and_then(|b| PageId::from_raw(u64::from_le_bytes(b)))
+        .ok_or_else(|| AccessError::corrupt(at, "an inner entry's child is not a page ID"))
+}
+
+/// The child at position `pos` of inner node `p`.
+fn child_at<B: AsRef<[u8]>>(p: &BtreePage<B>, pos: u32) -> PageId {
+    if pos == 0 {
+        p.first_child().expect("an inner node has a first child")
+    } else {
+        p.child(pos - 1)
+    }
+}
+
+/// The position of the child of inner node `p` that holds `key`.
+fn position<B: AsRef<[u8]>>(p: &BtreePage<B>, key: &[u8]) -> u32 {
+    match p.search(key) {
+        Ok(n) => n + 1,
+        Err(n) => n,
+    }
+}
+
+/// The shortest prefix of `b` that sorts after `a` (suffix truncation): `a < s ≤ b`. Needs `a < b`.
+pub fn shortest_separator(a: &[u8], b: &[u8]) -> Vec<u8> {
+    debug_assert!(a < b);
+    (1..=b.len())
+        .map(|n| &b[..n])
+        .find(|p| *p > a)
+        .unwrap_or(b)
+        .to_vec()
+}
+
+/// Where to split `entries` (at least 2): the first index at which the bytes before it reach half the total, kept
+/// within `1..len`.
+fn split_point(entries: &[Entry]) -> usize {
+    let sizes: Vec<usize> = entries.iter().map(|(k, v)| entry_size(k, v)).collect();
+    let total: usize = sizes.iter().sum();
+    let mut acc = 0;
+    let mut m = 0;
+    while m < sizes.len() && acc * 2 < total {
+        acc += sizes[m];
+        m += 1;
+    }
+    m.clamp(1, entries.len() - 1)
+}
+
+/// The body (bytes `72..page_len`) of node `id` with this header and entries, or `None` when they do not fit.
+pub(crate) fn build(id: PageId, spec: &NodeSpec, entries: &[Entry]) -> Option<Vec<u8>> {
+    let mut p = BtreePage::init(vec![0u8; id.size()], id, 0, spec);
+    for (n, (k, v)) in entries.iter().enumerate() {
+        p.insert_at(n as u32, k, v).ok()?;
+    }
+    Some(p.body().to_vec())
+}
+
+/// Whether a node is under a quarter full (decision 71).
+fn underfull<B: AsRef<[u8]>>(p: &BtreePage<B>) -> bool {
+    (p.used() + p.entry_count() as usize * SLOT_LEN) * 4 < p.capacity()
+}
+
+/// Makes newly allocated page `id` a node with `spec` holding `entries`. A page that never existed is formatted, then
+/// rewritten to hold the entries. A page that exists (one freed earlier, by this transaction or a committed one) is
+/// rewritten whole from its old body instead: undo never compensates a format record (decision 9), so formatting it
+/// would leave its old body lost on rollback while a committed tree, or an earlier change of this transaction, still
+/// needs it.
+pub(crate) fn init_node<W: PagesMut>(
+    w: &mut W,
+    id: PageId,
+    spec: &NodeSpec,
+    entries: &[Entry],
+) -> Result<(), AccessError> {
+    let new = build(id, spec, entries)
+        .ok_or_else(|| AccessError::corrupt(id, "a new node does not fit its page"))?;
+    let old = match w.page(id)? {
+        None => {
+            w.apply(id, 0, BtreeOp::Format { spec: spec.clone() })?;
+            build(id, spec, &[]).expect("an empty node fits")
+        }
+        Some(bytes) => {
+            if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
+                return Err(AccessError::corrupt(
+                    id,
+                    "a free page of a B+tree size class is not a BTREE page",
+                ));
+            }
+            node(&bytes).body().to_vec()
+        }
+    };
+    if old != new {
+        w.apply(id, 0, BtreeOp::Rewrite { old, new })?;
+    }
+    Ok(())
+}
+
+impl Btree {
+    /// Creates an empty tree: allocates a page of size class `class` (12 to 16, 4 to 64 KiB, decision 20) and formats
+    /// it as a root leaf of `kind`.
+    pub fn create<W: PagesMut>(w: &mut W, class: u8, kind: LeafKind) -> Result<Btree, AccessError> {
+        if !(12..=16).contains(&class) {
+            return Err(AccessError::Invalid {
+                what: format!(
+                    "a B+tree node is 4 KiB to 64 KiB: size class {class} is outside 12 to 16"
+                ),
+            });
+        }
+        let root = allocate(w, class)?;
+        init_node(w, root, &NodeSpec::root_leaf(kind), &[])?;
+        Ok(Btree { root, kind })
+    }
+
+    /// The tree whose root is `root`.
+    pub fn open(root: PageId, kind: LeafKind) -> Btree {
+        Btree { root, kind }
+    }
+
+    pub fn root(&self) -> PageId {
+        self.root
+    }
+
+    pub fn kind(&self) -> LeafKind {
+        self.kind
+    }
+
+    pub fn class(&self) -> u8 {
+        self.root.class()
+    }
+
+    /// The largest entry this tree takes ([`max_entry`]).
+    pub fn max_entry(&self) -> usize {
+        max_entry(self.class())
+    }
+
+    fn read<P: Pages>(&self, p: &P, id: PageId) -> Result<PageRef, AccessError> {
+        let bytes = p
+            .page(id)?
+            .ok_or_else(|| AccessError::corrupt(id, "the tree names a page that does not exist"))?;
+        if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
+            return Err(AccessError::corrupt(
+                id,
+                "the tree names a page that is not a BTREE page",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn check_size(&self, key: &[u8], value: &[u8]) -> Result<(), AccessError> {
+        let len = entry_size(key, value);
+        let max = self.max_entry();
+        if len > max {
+            return Err(AccessError::TooLarge { len, max });
+        }
+        Ok(())
+    }
+
+    /// The path from the root to the leaf that holds `key`.
+    fn descend<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Vec<Step>, AccessError> {
+        let mut path = vec![Step {
+            id: self.root,
+            pos: 0,
+        }];
+        loop {
+            let id = path.last().expect("not empty").id;
+            let bytes = self.read(p, id)?;
+            let n = node(&bytes);
+            if n.is_leaf() {
+                return Ok(path);
+            }
+            if path.len() > 64 {
+                return Err(AccessError::corrupt(
+                    id,
+                    "the tree is deeper than 64 levels",
+                ));
+            }
+            let pos = position(&n, key);
+            path.push(Step {
+                id: child_at(&n, pos),
+                pos,
+            });
+        }
+    }
+
+    /// The leaf that holds `key`.
+    pub(crate) fn leaf_for<P: Pages>(&self, p: &P, key: &[u8]) -> Result<PageId, AccessError> {
+        Ok(self.descend(p, key)?.last().expect("not empty").id)
+    }
+
+    /// The first (`last == false`) or last leaf.
+    pub(crate) fn edge_leaf<P: Pages>(&self, p: &P, last: bool) -> Result<PageId, AccessError> {
+        let mut id = self.root;
+        for _ in 0..=64 {
+            let bytes = self.read(p, id)?;
+            let n = node(&bytes);
+            if n.is_leaf() {
+                return Ok(id);
+            }
+            id = child_at(&n, if last { n.entry_count() } else { 0 });
+        }
+        Err(AccessError::corrupt(
+            self.root,
+            "the tree is deeper than 64 levels",
+        ))
+    }
+
+    pub(crate) fn page<P: Pages>(&self, p: &P, id: PageId) -> Result<PageRef, AccessError> {
+        self.read(p, id)
+    }
+
+    /// The value stored under `key`.
+    pub fn get<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Option<Vec<u8>>, AccessError> {
+        let leaf = self.leaf_for(p, key)?;
+        let bytes = self.read(p, leaf)?;
+        let n = node(&bytes);
+        Ok(n.search(key).ok().map(|s| n.value(s).to_vec()))
+    }
+
+    /// Inserts `key` with `value`; refused with [`AccessError::Duplicate`] when the key is present.
+    pub fn insert<W: PagesMut>(
+        &self,
+        w: &mut W,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), AccessError> {
+        self.check_size(key, value)?;
+        let path = self.descend(w, key)?;
+        let leaf = path.last().expect("not empty").id;
+        let bytes = self.read(w, leaf)?;
+        let n = node(&bytes);
+        let slot = match n.search(key) {
+            Ok(_) => return Err(AccessError::Duplicate { key: key.to_vec() }),
+            Err(s) => s,
+        };
+        if n.needs(key.len(), value.len()) <= n.reclaimable() {
+            drop(bytes);
+            w.apply(
+                leaf,
+                slot,
+                BtreeOp::Insert {
+                    key: key.to_vec(),
+                    value: value.to_vec(),
+                },
+            )?;
+            return Ok(());
+        }
+        let spec = spec_of(&n);
+        let mut entries = entries_of(&n);
+        drop(bytes);
+        entries.insert(slot as usize, (key.to_vec(), value.to_vec()));
+        self.split(w, &path, path.len() - 1, spec, entries)
+    }
+
+    /// Replaces the value under `key` and returns the old one; `None` (and no change) when the key is absent.
+    pub fn update<W: PagesMut>(
+        &self,
+        w: &mut W,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<Option<Vec<u8>>, AccessError> {
+        self.check_size(key, value)?;
+        let path = self.descend(w, key)?;
+        let leaf = path.last().expect("not empty").id;
+        let bytes = self.read(w, leaf)?;
+        let n = node(&bytes);
+        let Ok(slot) = n.search(key) else {
+            return Ok(None);
+        };
+        let old = n.value(slot).to_vec();
+        let suffix = key.len() - n.prefix_len();
+        let fits = n.reclaimable() + entry_len(suffix, old.len()) >= entry_len(suffix, value.len());
+        let spec = spec_of(&n);
+        let mut entries = entries_of(&n);
+        drop(bytes);
+        if fits {
+            w.apply(
+                leaf,
+                slot,
+                BtreeOp::Replace {
+                    key: key.to_vec(),
+                    old: old.clone(),
+                    new: value.to_vec(),
+                },
+            )?;
+        } else {
+            entries[slot as usize].1 = value.to_vec();
+            self.split(w, &path, path.len() - 1, spec, entries)?;
+        }
+        Ok(Some(old))
+    }
+
+    /// Deletes `key` and returns its value; `None` when it is absent.
+    pub fn delete<W: PagesMut>(
+        &self,
+        w: &mut W,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, AccessError> {
+        let path = self.descend(w, key)?;
+        let leaf = path.last().expect("not empty").id;
+        let bytes = self.read(w, leaf)?;
+        let n = node(&bytes);
+        let Ok(slot) = n.search(key) else {
+            return Ok(None);
+        };
+        let value = n.value(slot).to_vec();
+        drop(bytes);
+        w.apply(
+            leaf,
+            slot,
+            BtreeOp::Delete {
+                key: key.to_vec(),
+                value: value.clone(),
+            },
+        )?;
+        self.rebalance(w, &path, path.len() - 1)?;
+        Ok(Some(value))
+    }
+
+    // Node writes.
+
+    /// Makes existing node `id` hold `spec` and `entries`: one rewrite, or nothing when it already does.
+    fn put<W: PagesMut>(
+        &self,
+        w: &mut W,
+        id: PageId,
+        spec: &NodeSpec,
+        entries: &[Entry],
+    ) -> Result<(), AccessError> {
+        let new = build(id, spec, entries)
+            .ok_or_else(|| AccessError::corrupt(id, "a rebuilt node does not fit its page"))?;
+        let old = self.read(w, id)?;
+        let old = node(&old).body().to_vec();
+        if old != new {
+            w.apply(id, 0, BtreeOp::Rewrite { old, new })?;
+        }
+        Ok(())
+    }
+
+    /// Makes newly allocated page `id` a node with `spec` holding `entries` (see [`init_node`]).
+    fn create_node<W: PagesMut>(
+        &self,
+        w: &mut W,
+        id: PageId,
+        spec: &NodeSpec,
+        entries: &[Entry],
+    ) -> Result<(), AccessError> {
+        init_node(w, id, spec, entries)
+    }
+
+    /// Sets leaf `id`'s left sibling.
+    fn set_left<W: PagesMut>(
+        &self,
+        w: &mut W,
+        id: PageId,
+        left: Option<PageId>,
+    ) -> Result<(), AccessError> {
+        let bytes = self.read(w, id)?;
+        let mut copy = bytes.to_vec();
+        drop(bytes);
+        let old = BtreePage::trusted(&copy[..]).body().to_vec();
+        let mut p = BtreePage::trusted(&mut copy[..]);
+        p.set_left(left);
+        let new = p.body().to_vec();
+        if old != new {
+            w.apply(id, 0, BtreeOp::Rewrite { old, new })?;
+        }
+        Ok(())
+    }
+
+    // Splits.
+
+    /// Splits node `path[depth]`, whose contents would be `spec` and `entries` (too many for one node), and inserts
+    /// the separator into its parent.
+    fn split<W: PagesMut>(
+        &self,
+        w: &mut W,
+        path: &[Step],
+        depth: usize,
+        spec: NodeSpec,
+        entries: Vec<Entry>,
+    ) -> Result<(), AccessError> {
+        let id = path[depth].id;
+        let class = id.class();
+        let leaf = matches!(spec.kind, NodeKind::Leaf(_));
+        if entries.len() < 2 {
+            return Err(AccessError::corrupt(
+                id,
+                "a node to split holds fewer than two entries",
+            ));
+        }
+        let m = split_point(&entries);
+        let (sep, right_first, left_e, right_e) = if leaf {
+            let sep = shortest_separator(&entries[m - 1].0, &entries[m].0);
+            (sep, None, entries[..m].to_vec(), entries[m..].to_vec())
+        } else {
+            let up = entries[m].0.clone();
+            let child = child_of(&entries[m].1, id)?;
+            (
+                up,
+                Some(child),
+                entries[..m].to_vec(),
+                entries[m + 1..].to_vec(),
+            )
+        };
+        if depth == 0 {
+            // The root keeps its page: its halves move to two new children.
+            let l = allocate(w, class)?;
+            let r = allocate(w, class)?;
+            let lspec = NodeSpec {
+                kind: spec.kind,
+                low: spec.low.clone(),
+                high: Some(sep.clone()),
+                left: None,
+                right: leaf.then_some(r),
+                first_child: spec.first_child,
+            };
+            let rspec = NodeSpec {
+                kind: spec.kind,
+                low: Some(sep.clone()),
+                high: spec.high.clone(),
+                left: leaf.then_some(l),
+                right: None,
+                first_child: right_first,
+            };
+            self.create_node(w, l, &lspec, &left_e)?;
+            self.create_node(w, r, &rspec, &right_e)?;
+            let root = NodeSpec {
+                kind: NodeKind::Inner {
+                    level: spec.kind.level() + 1,
+                },
+                low: spec.low,
+                high: spec.high,
+                left: None,
+                right: None,
+                first_child: Some(l),
+            };
+            return self.put(w, id, &root, &[(sep, child_value(r))]);
+        }
+        let r = allocate(w, class)?;
+        let lspec = NodeSpec {
+            high: Some(sep.clone()),
+            right: if leaf { Some(r) } else { None },
+            ..spec.clone()
+        };
+        let rspec = NodeSpec {
+            kind: spec.kind,
+            low: Some(sep.clone()),
+            high: spec.high.clone(),
+            left: leaf.then_some(id),
+            right: if leaf { spec.right } else { None },
+            first_child: right_first,
+        };
+        self.put(w, id, &lspec, &left_e)?;
+        self.create_node(w, r, &rspec, &right_e)?;
+        if leaf && let Some(next) = spec.right {
+            self.set_left(w, next, Some(r))?;
+        }
+        self.insert_separator(w, path, depth - 1, sep, r)
+    }
+
+    /// Inserts separator `sep` with child `child` into inner node `path[depth]`, splitting it if it is full.
+    fn insert_separator<W: PagesMut>(
+        &self,
+        w: &mut W,
+        path: &[Step],
+        depth: usize,
+        sep: Vec<u8>,
+        child: PageId,
+    ) -> Result<(), AccessError> {
+        let id = path[depth].id;
+        let bytes = self.read(w, id)?;
+        let n = node(&bytes);
+        let slot = match n.search(&sep) {
+            Ok(_) => {
+                return Err(AccessError::corrupt(
+                    id,
+                    "a separator is already in its parent",
+                ));
+            }
+            Err(s) => s,
+        };
+        let value = child_value(child);
+        if n.needs(sep.len(), value.len()) <= n.reclaimable() {
+            drop(bytes);
+            w.apply(id, slot, BtreeOp::Insert { key: sep, value })?;
+            return Ok(());
+        }
+        let spec = spec_of(&n);
+        let mut entries = entries_of(&n);
+        drop(bytes);
+        entries.insert(slot as usize, (sep, value));
+        self.split(w, path, depth, spec, entries)
+    }
+
+    // Merges.
+
+    /// After a delete from node `path[depth]`: merges it with a sibling or takes entries from one when it is under a
+    /// quarter full, and lowers the root when it is left with one child.
+    fn rebalance<W: PagesMut>(
+        &self,
+        w: &mut W,
+        path: &[Step],
+        depth: usize,
+    ) -> Result<(), AccessError> {
+        if depth == 0 {
+            return self.collapse_root(w);
+        }
+        let id = path[depth].id;
+        let bytes = self.read(w, id)?;
+        if !underfull(&node(&bytes)) {
+            return Ok(());
+        }
+        drop(bytes);
+        let parent_id = path[depth - 1].id;
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
+        if parent.entry_count() == 0 {
+            return Ok(());
+        }
+        let pos = path[depth].pos;
+        let (apos, bpos) = if pos > 0 { (pos - 1, pos) } else { (0, 1) };
+        let (a, b) = (child_at(&parent, apos), child_at(&parent, bpos));
+        let sep = parent.key(bpos - 1);
+        drop(pbytes);
+        let (ab, bb) = (self.read(w, a)?, self.read(w, b)?);
+        let (an, bn) = (node(&ab), node(&bb));
+        let (aspec, bspec) = (spec_of(&an), spec_of(&bn));
+        let (a_e, b_e) = (entries_of(&an), entries_of(&bn));
+        drop((ab, bb));
+        let leaf = matches!(aspec.kind, NodeKind::Leaf(_));
+        let mut combined = a_e;
+        if !leaf {
+            let first = bspec
+                .first_child
+                .ok_or_else(|| AccessError::corrupt(b, "an inner node without a first child"))?;
+            combined.push((sep.clone(), child_value(first)));
+        }
+        combined.extend(b_e);
+        let merged = NodeSpec {
+            kind: aspec.kind,
+            low: aspec.low.clone(),
+            high: bspec.high.clone(),
+            left: aspec.left,
+            right: bspec.right,
+            first_child: aspec.first_child,
+        };
+        if build(a, &merged, &combined).is_some() {
+            self.put(w, a, &merged, &combined)?;
+            if leaf && let Some(next) = bspec.right {
+                self.set_left(w, next, Some(a))?;
+            }
+            free(w, b)?;
+            w.apply(
+                parent_id,
+                bpos - 1,
+                BtreeOp::Delete {
+                    key: sep,
+                    value: child_value(b),
+                },
+            )?;
+            return self.rebalance(w, path, depth - 1);
+        }
+        // Both do not fit in one node: share the entries between them.
+        let m = split_point(&combined);
+        let (new_sep, b_first, a_e, b_e) = if leaf {
+            let s = shortest_separator(&combined[m - 1].0, &combined[m].0);
+            (s, None, combined[..m].to_vec(), combined[m..].to_vec())
+        } else {
+            let up = combined[m].0.clone();
+            let child = child_of(&combined[m].1, b)?;
+            (
+                up,
+                Some(child),
+                combined[..m].to_vec(),
+                combined[m + 1..].to_vec(),
+            )
+        };
+        let aspec2 = NodeSpec {
+            high: Some(new_sep.clone()),
+            ..aspec
+        };
+        let bspec2 = NodeSpec {
+            low: Some(new_sep.clone()),
+            first_child: b_first,
+            ..bspec
+        };
+        self.put(w, a, &aspec2, &a_e)?;
+        self.put(w, b, &bspec2, &b_e)?;
+        // The parent's separator for `b` changes: delete the old one and insert the new one, which may split it.
+        w.apply(
+            parent_id,
+            bpos - 1,
+            BtreeOp::Delete {
+                key: sep,
+                value: child_value(b),
+            },
+        )?;
+        self.insert_separator(w, path, depth - 1, new_sep, b)
+    }
+
+    /// While the root is an inner node with one child, gives the root that child's body and frees the child.
+    fn collapse_root<W: PagesMut>(&self, w: &mut W) -> Result<(), AccessError> {
+        loop {
+            let bytes = self.read(w, self.root)?;
+            let n = node(&bytes);
+            if n.is_leaf() || n.entry_count() > 0 {
+                return Ok(());
+            }
+            let child = n.first_child().expect("an inner node has a first child");
+            let old = n.body().to_vec();
+            drop(bytes);
+            let cb = self.read(w, child)?;
+            let new = node(&cb).body().to_vec();
+            drop(cb);
+            w.apply(self.root, 0, BtreeOp::Rewrite { old, new })?;
+            free(w, child)?;
+        }
+    }
+
+    // Checks.
+
+    /// Walks the whole tree and checks what it keeps: levels fall by one per step down, each child's fences are its
+    /// parent's separators around it, the leaves are linked in key order both ways, and no node other than the root is
+    /// empty. Returns its shape.
+    pub fn check<P: Pages>(&self, p: &P) -> Result<Shape, AccessError> {
+        let mut shape = Shape::default();
+        let mut leaves = Vec::new();
+        let bytes = self.read(p, self.root)?;
+        let root = node(&bytes);
+        if root.low_fence().is_some() || root.high_fence().is_some() {
+            return Err(AccessError::corrupt(
+                self.root,
+                "the root's fences are not infinite",
+            ));
+        }
+        shape.height = u32::from(root.level()) + 1;
+        drop(bytes);
+        self.check_node(p, self.root, None, None, None, &mut shape, &mut leaves)?;
+        for (i, id) in leaves.iter().enumerate() {
+            let bytes = self.read(p, *id)?;
+            let n = node(&bytes);
+            let want_left = i.checked_sub(1).map(|j| leaves[j]);
+            let want_right = leaves.get(i + 1).copied();
+            if n.left() != want_left || n.right() != want_right {
+                return Err(AccessError::corrupt(
+                    *id,
+                    "a leaf's siblings are not its neighbours",
+                ));
+            }
+        }
+        Ok(shape)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_node<P: Pages>(
+        &self,
+        p: &P,
+        id: PageId,
+        level: Option<u8>,
+        low: Option<&[u8]>,
+        high: Option<&[u8]>,
+        shape: &mut Shape,
+        leaves: &mut Vec<PageId>,
+    ) -> Result<(), AccessError> {
+        let bytes = self.read(p, id)?;
+        let n = node(&bytes);
+        if level.is_some_and(|l| l != n.level()) {
+            return Err(AccessError::corrupt(
+                id,
+                "a child's level is not one below its parent's",
+            ));
+        }
+        if id != self.root && (n.low_fence() != low || n.high_fence() != high) {
+            return Err(AccessError::corrupt(
+                id,
+                "a node's fences are not its parent's separators",
+            ));
+        }
+        if id != self.root && n.entry_count() == 0 && n.is_leaf() {
+            return Err(AccessError::corrupt(
+                id,
+                "a leaf other than the root is empty",
+            ));
+        }
+        if n.is_leaf() {
+            if n.kind() != NodeKind::Leaf(self.kind) {
+                return Err(AccessError::corrupt(id, "a leaf of another kind"));
+            }
+            shape.leaves += 1;
+            shape.entries += u64::from(n.entry_count());
+            leaves.push(id);
+            return Ok(());
+        }
+        shape.inner += 1;
+        let below = Some(n.level() - 1);
+        let count = n.entry_count();
+        let keys: Vec<Vec<u8>> = (0..count).map(|i| n.key(i)).collect();
+        let children: Vec<PageId> = (0..=count).map(|pos| child_at(&n, pos)).collect();
+        let (low, high) = (
+            n.low_fence().map(<[u8]>::to_vec),
+            n.high_fence().map(<[u8]>::to_vec),
+        );
+        drop(bytes);
+        for (pos, child) in children.iter().enumerate() {
+            let lo = if pos == 0 {
+                low.as_deref()
+            } else {
+                Some(&keys[pos - 1][..])
+            };
+            let hi = if pos == count as usize {
+                high.as_deref()
+            } else {
+                Some(&keys[pos][..])
+            };
+            self.check_node(p, *child, below, lo, hi, shape, leaves)?;
+        }
+        Ok(())
+    }
+}

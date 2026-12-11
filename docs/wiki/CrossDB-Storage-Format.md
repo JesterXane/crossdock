@@ -974,6 +974,8 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14
 | 4 | replace | the old entry | the new entry, with the same key | put the new value in `slot` | put the old value in `slot` |
 | 5 | rewrite | the old body | the new body | make bytes `72..page_len` the new body | make them the old body |
 
+Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order. The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
+
 A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed. One caused by a user's write is logged in that writer's transaction and commits or rolls back with it; structure work done between user transactions (bulk load, the online build, scheduler jobs) runs in a system transaction of its own (decision 68, amending decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
 
 A logged **entry**:

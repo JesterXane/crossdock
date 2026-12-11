@@ -5,6 +5,15 @@ version = 4
 [[package]]
 name = "crossdb-access"
 version = "0.1.0"
+dependencies = [
+ "crossdb-buffer",
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-recovery",
+ "crossdb-sys",
+ "crossdb-wal",
+]
 
 [[package]]
 name = "crossdb-batch"
