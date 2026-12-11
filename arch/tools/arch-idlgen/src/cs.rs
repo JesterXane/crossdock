@@ -4,14 +4,44 @@
 use std::fmt::Write as _;
 
 use arch_idl::names::{camel, cs_ident, pascal};
-use arch_idl::{Base, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
+use arch_idl::{Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
 
-const FIELD_ATTR: &str = "global::Crossdock.Contracts.Wire.ContractField";
-const CACHE_ATTR: &str = "global::Crossdock.Contracts.Wire.CacheHint";
+use crate::project::cs_project;
 
-/// `Crossdock.Pim.Contracts` for package `pim`.
+const FIELD_ATTR: &str = "global::Crossdock.Kernel.ContractField";
+const CACHE_ATTR: &str = "global::Crossdock.Kernel.CacheHint";
+const COMMAND_ATTR: &str = "global::Crossdock.Kernel.Command";
+const RESULT: &str = "global::Crossdock.Kernel.Result";
+/// On every generated type, so a test can tell generated types from hand-written ones by reflection.
+const GENERATED: &str =
+    "[global::System.CodeDom.Compiler.GeneratedCode(\"arch-idlgen\", \"1\")]";
+
+/// `Crossdock.Pim.Contracts` for package `pim`; `Crossdock.Kernel` for the Kernel.
 pub fn namespace(package: &str) -> String {
-    format!("Crossdock.{}.Contracts", pascal(package))
+    cs_project(package)
+}
+
+/// A C# string literal.
+fn cs_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `public const <type> <Name> = <value>;`, with its documentation, indented by `indent`.
+fn constant(o: &mut String, indent: &str, c: &Const) {
+    o.push_str(&summary(&c.doc, indent));
+    let Base::Scalar(sc) = c.ty.base else {
+        return;
+    };
+    let value = match &c.value {
+        ConstValue::Str(s) => cs_string(s),
+        other => other.text(),
+    };
+    let _ = writeln!(
+        o,
+        "{indent}public const {} {} = {value};",
+        scalar(sc),
+        pascal(&c.name.text)
+    );
 }
 
 /// The C# file of package `file`; `source` names the `.cxi` file in the header.
@@ -34,6 +64,22 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
         file.owner()
     );
     let _ = writeln!(o, "namespace {};", namespace(&file.name.text));
+    if !file.consts.is_empty() {
+        o.push('\n');
+        let _ = writeln!(
+            o,
+            "/// <summary>\n/// The constants of package {}.\n/// </summary>\n{GENERATED}\npublic static class {}Constants\n{{",
+            file.name.text,
+            pascal(&file.name.text)
+        );
+        for (i, c) in file.consts.iter().enumerate() {
+            if i > 0 {
+                o.push('\n');
+            }
+            constant(&mut o, "    ", c);
+        }
+        o.push_str("}\n");
+    }
     for d in &file.decls {
         o.push('\n');
         match &d.kind {
@@ -52,6 +98,7 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
                     }
                 }
                 o.push_str(&doc_lines);
+                let _ = writeln!(o, "{GENERATED}");
                 let generics = if r.params.is_empty() {
                     String::new()
                 } else {
@@ -76,7 +123,7 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
             }
             DeclKind::Enum(e) => {
                 o.push_str(&summary(&d.doc, ""));
-                let _ = writeln!(o, "public enum {}\n{{", d.name.text);
+                let _ = writeln!(o, "{GENERATED}\npublic enum {}\n{{", d.name.text);
                 for v in &e.values {
                     o.push_str(&summary(&v.doc, "    "));
                     let _ = writeln!(o, "    {} = {},", pascal(&v.name.text), v.number());
@@ -85,9 +132,15 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
             }
             DeclKind::Service(s) => {
                 o.push_str(&summary(&d.doc, ""));
-                let _ = writeln!(o, "public interface I{}\n{{", d.name.text);
+                let _ = writeln!(o, "{GENERATED}\npublic interface I{}\n{{", d.name.text);
+                for (ci, c) in s.consts.iter().enumerate() {
+                    if ci > 0 {
+                        o.push('\n');
+                    }
+                    constant(&mut o, "    ", c);
+                }
                 for (mi, m) in s.methods.iter().enumerate() {
-                    if mi > 0 {
+                    if mi > 0 || !s.consts.is_empty() {
                         o.push('\n');
                     }
                     o.push_str(&summary(&m.doc, "    "));
@@ -104,10 +157,13 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
                     if let Some(secs) = m.cache_max_age_seconds() {
                         let _ = writeln!(o, "    [{CACHE_ATTR}(maxAgeSeconds: {secs})]");
                     }
+                    if m.is_command() {
+                        let _ = writeln!(o, "    [{COMMAND_ATTR}]");
+                    }
                     let result = ty(model, file, &[], &m.result);
                     let ret = match &m.error {
                         Some(e) => format!(
-                            "global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<{result}, {}>>",
+                            "global::System.Threading.Tasks.Task<{RESULT}<{result}, {}>>",
                             ty(model, file, &[], e)
                         ),
                         None => format!("global::System.Threading.Tasks.Task<{result}>"),

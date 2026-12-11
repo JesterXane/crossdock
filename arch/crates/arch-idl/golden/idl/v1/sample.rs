@@ -2,6 +2,16 @@
 // Do not edit: change the .cxi file and run `arch-idlgen generate`.
 #![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::upper_case_acronyms)]
 
+/// The most items one call returns.
+pub const MAX_ITEMS: u16 = 1000;
+
+/// The lowest temperature, in degrees.
+pub const MIN_TEMPERATURE: i8 = -40;
+
+pub const GREETING: &str = "hello \"world\"";
+
+pub const ENABLED: bool = true;
+
 /// Every scalar type, once each.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AllScalars {
@@ -96,10 +106,21 @@ pub trait ItemStore {
 
     /// Cache hint: replies may be reused for [`ITEM_STORE_PING_CACHE_MAX_AGE_SECONDS`] seconds.
     fn ping(&self) -> crate::Empty;
+
+    /// Stores an item once per key.
+    ///
+    /// A command: parameter 1 is its idempotency key ([`ITEM_STORE_PUT_IS_COMMAND`]).
+    fn put(&self, key: ::contract_kernel::IdempotencyKey, item: crate::Item) -> ::core::result::Result<crate::Item, crate::SampleError>;
 }
+
+/// The default page size.
+pub const ITEM_STORE_DEFAULT_LIMIT: i32 = 100;
 
 /// The `@cache` hint of [`ItemStore::get_many`], in seconds.
 pub const ITEM_STORE_GET_MANY_CACHE_MAX_AGE_SECONDS: u32 = 60;
 
 /// The `@cache` hint of [`ItemStore::ping`], in seconds.
 pub const ITEM_STORE_PING_CACHE_MAX_AGE_SECONDS: u32 = 86400;
+
+/// [`ItemStore::put`] is a `@command`.
+pub const ITEM_STORE_PUT_IS_COMMAND: bool = true;

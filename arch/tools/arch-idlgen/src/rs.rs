@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use arch_idl::names::{pascal, rust_ident, screaming};
-use arch_idl::{Base, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
+use arch_idl::{Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
 
 /// `contract-sample-base` for package `sample_base`.
 pub fn crate_name(package: &str) -> String {
@@ -58,12 +58,39 @@ pub fn cache_const(service: &str, method: &str) -> String {
     )
 }
 
+/// The name of the command flag of a method.
+pub fn command_const(service: &str, method: &str) -> String {
+    format!("{}_{}_IS_COMMAND", screaming(service), screaming(method))
+}
+
+/// A Rust string literal.
+fn rs_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `pub const <NAME>: <type> = <value>;`, with its documentation.
+fn constant(o: &mut String, name: &str, c: &Const) {
+    docs(o, "", &c.doc);
+    let Base::Scalar(sc) = c.ty.base else {
+        return;
+    };
+    let (t, value) = match &c.value {
+        ConstValue::Str(s) => ("&str", rs_string(s)),
+        other => (scalar(sc), other.text()),
+    };
+    let _ = writeln!(o, "pub const {name}: {t} = {value};");
+}
+
 /// `src/contract.rs`: the generated types.
 pub fn contract(model: &Model, file: &File, source: &str) -> String {
     let mut o = String::new();
     header(&mut o, source);
     // Contract names come from the IDL, not from Rust's style rules, and signatures can be long.
     o.push_str("#![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::upper_case_acronyms)]\n");
+    for c in &file.consts {
+        o.push('\n');
+        constant(&mut o, &screaming(&c.name.text), c);
+    }
     for d in &file.decls {
         o.push('\n');
         match &d.kind {
@@ -108,6 +135,11 @@ pub fn contract(model: &Model, file: &File, source: &str) -> String {
                 docs(&mut o, "", &d.doc);
                 let _ = writeln!(o, "pub trait {} {{", d.name.text);
                 let mut consts = String::new();
+                for c in &s.consts {
+                    consts.push('\n');
+                    let name = format!("{}_{}", screaming(&d.name.text), screaming(&c.name.text));
+                    constant(&mut consts, &name, c);
+                }
                 for (mi, m) in s.methods.iter().enumerate() {
                     if mi > 0 {
                         o.push('\n');
@@ -134,6 +166,21 @@ pub fn contract(model: &Model, file: &File, source: &str) -> String {
                         let _ = writeln!(
                             consts,
                             "\n/// The `@cache` hint of [`{}::{}`], in seconds.\npub const {c}: u32 = {secs};",
+                            d.name.text,
+                            rust_ident(&m.name.text)
+                        );
+                    }
+                    if m.is_command() {
+                        let c = command_const(&d.name.text, &m.name.text);
+                        if !doc.is_empty() {
+                            doc.push(String::new());
+                        }
+                        doc.push(format!(
+                            "A command: parameter 1 is its idempotency key ([`{c}`])."
+                        ));
+                        let _ = writeln!(
+                            consts,
+                            "\n/// [`{}::{}`] is a `@command`.\npub const {c}: bool = true;",
                             d.name.text,
                             rust_ident(&m.name.text)
                         );
