@@ -2,7 +2,8 @@
 //!
 //! - [`expr`]: expressions, literals and subqueries;
 //! - [`rel`]: queries and pipe steps;
-//! - [`change`]: data change and graph data change;
+//! - [`change`]: data change;
+//! - [`graph`]: graph pattern matching and graph data change;
 //! - [`schema`]: DDL, transaction and session statements.
 //!
 //! Every bound relation lowers once ([`Lowerer::rel`] keeps the node it built), so a `WITH` query is shared by its
@@ -13,6 +14,7 @@
 
 mod change;
 mod expr;
+mod graph;
 mod rel;
 mod schema;
 mod steps;

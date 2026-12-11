@@ -141,6 +141,18 @@ impl Lowerer<'_> {
             RelOp::Delete { table } => self.delete(rel, table),
             RelOp::Truncate { table } => self.truncate(rel, table),
             RelOp::Merge { table, on, whens } => self.merge(rel, table, *on, whens),
+            RelOp::Match {
+                graph,
+                elements,
+                pattern,
+                optional,
+            } => self.match_rel(r, rel, graph, elements, pattern, *optional),
+            RelOp::GraphChange {
+                graph,
+                action,
+                items,
+                detach,
+            } => self.graph_change(rel, graph, *action, items, *detach),
             other => Err(internal(
                 span,
                 format!("lowering {} isn't built yet", op_word(other)),

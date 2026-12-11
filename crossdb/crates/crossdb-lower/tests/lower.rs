@@ -13,6 +13,17 @@ use crossdb_ir::text::{self, WriteOptions};
 const SETUP: &str = "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
 CREATE TABLE stock (item_id BIGINT NOT NULL, site TEXT NOT NULL, qty BIGINT NOT NULL, PRIMARY KEY (item_id, site));
 CREATE TABLE note (id BIGINT PRIMARY KEY, doc DOCUMENT NOT NULL);
+CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE warehouses (id TEXT PRIMARY KEY, city TEXT NOT NULL);
+CREATE TABLE ships_to (id BIGINT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers (id),
+  warehouse_id TEXT NOT NULL REFERENCES warehouses (id));
+CREATE INDEX ships_to_customer ON ships_to (customer_id);
+CREATE INDEX ships_to_warehouse ON ships_to (warehouse_id);
+CREATE PROPERTY GRAPH supply
+  NODE TABLES (customers KEY (id) LABEL Customer PROPERTIES (id, name),
+    warehouses KEY (id) LABEL Warehouse PROPERTIES (id, city))
+  EDGE TABLES (ships_to KEY (id) SOURCE KEY (customer_id) REFERENCES customers (id)
+    DESTINATION KEY (warehouse_id) REFERENCES warehouses (id) LABEL SHIPS_TO);
 ";
 
 fn bind(query: &str) -> Statement {
@@ -205,6 +216,41 @@ fn pipe_steps_with_their_own_operators_lower() {
 fn a_navigate_filter_casts_the_current_element() {
     let out = lower("SELECT doc HAS tags[* WHERE @ = 'red'] FROM note");
     assert!(out.contains("cast(@, TEXT)"), "{out}");
+}
+
+#[test]
+fn graph_matches_keep_the_pattern() {
+    let out = lower(
+        "USE supply MATCH (c:Customer WHERE c.id = 'C-88')-[e:SHIPS_TO]->(w) RETURN c.name AS name, w.city AS city",
+    );
+    assert!(out.contains(" graph(supply) pattern((#"), "{out}");
+    assert!(out.contains(":\"SHIPS_TO\"]->("), "{out}");
+    let out = lower(
+        "USE supply MATCH p = ANY SHORTEST TRAIL (a:Customer|Warehouse)-[:!Customer]->{1,3}(b IS %) RETURN COUNT(*) AS n",
+    );
+    assert!(out.contains("any-shortest trail ("), "{out}");
+    assert!(out.contains("]->{1,3}("), "{out}");
+    let out = lower(
+        "USE supply MATCH (c:Customer) OPTIONAL MATCH (c)-[:SHIPS_TO]->(w) RETURN c.name AS name, w.city AS city",
+    );
+    assert!(out.contains(") optional"), "{out}");
+}
+
+#[test]
+fn graph_changes_lower() {
+    let out = lower("USE supply INSERT (:Customer {id: 'C-99', name: 'Cog'})");
+    assert!(out.contains("action(insert) items((#"), "{out}");
+    assert!(
+        out.contains("{id := lit(TEXT, 'C-99'), name := lit(TEXT, 'Cog')}"),
+        "{out}"
+    );
+    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) SET c.name = 'Cogs'");
+    assert!(out.contains("action(set) items(#"), "{out}");
+    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) REMOVE c.name");
+    assert!(out.contains("action(remove)"), "{out}");
+    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) DETACH DELETE c");
+    assert!(out.contains("action(delete) items(#"), "{out}");
+    assert!(out.contains(") detach"), "{out}");
 }
 
 #[test]
