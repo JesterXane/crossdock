@@ -361,6 +361,12 @@ jobs:
       - name: Parser demo
         run: cargo run -q --release -p crossdb-parse-demo --locked
 
+      # DB 24 (JAM-751): the Unicode demo's ten scenes against the pinned standards data: case rules, segmentation,
+      # collation names, version flagging, identifiers, equality and normalization, language order, sort keys with the
+      # four collation conformance files, collated row keys and telemetry. It exits 1 if a row does not match.
+      - name: Unicode demo
+        run: cargo run -q --release -p crossdb-unicode-demo --locked
+
       - name: Demo against the network storage
         run: >
           cargo run -q -p crossdb-durability-demo --locked --

@@ -12,7 +12,8 @@
 //! `_UTF8` suffixes of "Collation and Unicode support" (for example `Latin1_General_100_CI_AS_SC_UTF8`).
 //!
 //! Decisions (approved 2026-12-08, recorded in JAM-751):
-//! - the flags are kept exactly ([`SqlSensitivity`]), through CrossDB options designed in the sort-key spike;
+//! - the flags are kept exactly ([`SqlSensitivity`]), through CrossDB options (wiki CrossDB-Sort-Key-Format, "SQL
+//!   Server names");
 //! - every version maps to CrossDB's current tables (Unicode 18.0.0, CLDR 49), not Microsoft's version tables;
 //! - `_BIN` and `_BIN2` both map to code point order; `_BIN`'s legacy order (the first character compared as a
 //!   UTF-16 code unit, then bytes) is not reproduced;

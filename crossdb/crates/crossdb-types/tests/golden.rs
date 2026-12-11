@@ -336,6 +336,7 @@ fn keys() -> Vec<KeyVector> {
                             ty,
                             descending,
                             nulls_last,
+                            collation: None,
                         },
                         v,
                     )

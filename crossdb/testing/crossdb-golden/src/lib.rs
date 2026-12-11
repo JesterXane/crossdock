@@ -868,6 +868,81 @@ fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(keys.len())
 }
 
+/// uca-sortkey/1 (DB 24, wiki CrossDB-Sort-Key-Format): in every file, each text's sort key under the file's
+/// collation (named on its first line) is the key written after `;`.
+fn check_uca_sortkey(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let text = String::from_utf8(read(dir, name)?)
+            .map_err(|_| fail(dir, name, 0, "file", "not UTF-8"))?;
+        let mut collation = None;
+        for (at, line) in lines_at(text.as_bytes()) {
+            if let Some(rest) = line.strip_prefix("# uca-sortkey/1 golden file: collation ") {
+                let n = rest.split(' ').next().unwrap_or("");
+                collation = Some(
+                    crossdb_unicode::collation::Collation::resolve(n)
+                        .map_err(|e| fail(dir, name, at, "collation", e.to_string()))?,
+                );
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let c = collation.as_ref().ok_or_else(|| {
+                fail(
+                    dir,
+                    name,
+                    at,
+                    "collation",
+                    "a data line before the collation line",
+                )
+            })?;
+            let (cps, key) = line
+                .split_once(';')
+                .ok_or_else(|| fail(dir, name, at, "line", "no ';'"))?;
+            let mut s = String::new();
+            for h in cps.split_whitespace() {
+                let ch = u32::from_str_radix(h, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        fail(dir, name, at, "text", format!("{h} is not a scalar value"))
+                    })?;
+                s.push(ch);
+            }
+            let got: String = c
+                .sort_key(&s)
+                .ok_or_else(|| {
+                    fail(
+                        dir,
+                        name,
+                        at,
+                        "collation",
+                        "a binary collation has no sort key",
+                    )
+                })?
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            if got != key {
+                return Err(fail(
+                    dir,
+                    name,
+                    at,
+                    "sort key",
+                    format!("computed {got}, the file has {key}"),
+                ));
+            }
+        }
+    }
+    Ok(names.len())
+}
+
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_accepts(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_bench_format::Accepts;
@@ -1042,6 +1117,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "doublewrite",
         version: 1,
         check: check_doublewrite,
+    },
+    Golden {
+        id: "uca-sortkey",
+        version: 1,
+        check: check_uca_sortkey,
     },
 ];
 

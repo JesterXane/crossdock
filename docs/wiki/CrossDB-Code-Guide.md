@@ -18,7 +18,8 @@ crossdb/
                           crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3, the rest of
                           crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
-                          DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
+                          DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a,
+                          normalization, collation and sort keys by DB 24;
                           the rest are empty shells
   testing/crossdb-*       11 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
@@ -1478,7 +1479,7 @@ JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start fro
 - a generator that turns that data into Rust tables;
 - the parts of `crossdb-unicode` that no spike decides: case mapping and folding, UAX 29 segmentation, and collation names, settings and versions.
 
-Normalization, collation elements, sort keys and the final table layout come in DB 24 after spikes JAM-942 to JAM-944.
+Normalization, collation elements and sort keys came in DB 24 (the next chapter), as the proven designs; the spikes run after the MVP (rule 22).
 
 ### 1. Code map and flow
 
@@ -1871,6 +1872,88 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+
+## DB 24: normalization, collation and sort keys
+
+DB 24 (JAM-751) completes `crossdb-unicode`. It adds normalization (UAX #15), the Unicode Collation Algorithm (UTS #10) with the DUCET and CLDR roots and 13 compiled CLDR tailoring tables, the `uca-sortkey/1` sort-key format, collated `TEXT` keys in `crossdb-types`, collation version format 2 and three telemetry events. It is an MVP ticket (rule 22): each part is the standard's proven design, and the spikes, fuzzing, ICU4C differential tests and the independent review come after the MVP.
+
+### 1. Code map and flow
+
+Start with the format, then follow one call.
+
+- **The format:** `docs/wiki/CrossDB-Sort-Key-Format.md`. It defines every byte, so read it before the code.
+- **Build time:** `tools/crossdb-ucdgen/src/uca.rs` reads `allkeys.txt` (DUCET) and `allkeys_CLDR.txt` (CLDR root) with `parse_allkeys` (`uca.rs:36`), gives every distinct primary its 2-byte slot and every secondary and tertiary its slot (`encoding`, `uca.rs:170`), and finds the last variable primary of each root (`last_variable`, `uca.rs:283`). The `Builder` (`uca.rs:374`) compiles each tailoring's CLDR rules: `apply` (`uca.rs:536`) walks the rules, `after` and `before_primary` (`uca.rs:460`, `uca.rs:479`) place a new weight in the gap after or before an anchor, and `case_bits` (`uca.rs:502`) gives tailored strings their case. `uca_file` (`uca.rs:731`) writes everything to `crates/crossdb-unicode/src/generated/uca.rs`, in the format's bytes.
+- **One comparison:** `Collation::compare` (`crates/crossdb-unicode/src/collation/key.rs:624`) compares two sort keys. `Collation::sort_key` (`key.rs:473`):
+  1. returns `None` for a code point collation, whose order is the UTF-8 bytes;
+  2. builds a `Plan` from the settings (`plan`, `key.rs:289`): which levels to write, and for SQL Server names whether to fold case, width or kana first;
+  3. applies the folds, then calls `key_of` (`key.rs:506`).
+- `key_of` follows UTS #10's steps. S1: `nfd_code_points` (`crates/crossdb-unicode/src/normalize.rs:106`). S2: `Source::elements` (`key.rs:171`) finds the longest match in the tailoring's table, then the root's, extends it with unblocked non-starters (discontiguous matching), gives unmapped code points implicit weights (`implicit`, `key.rs:120`), and with `kn` turns each run of digits into one element (`numeric`, `key.rs:234`). Variable weighting: `weigh` (`key.rs:410`). S3: the levels are appended in order, L1, then `01` and L2 (compressed by `push_compressed`, `key.rs:352`), the case level, L3, L4, the identical level (`push_code_point`, `key.rs:379`).
+- **Normalization:** `normalize` (`normalize.rs:173`): `decompose` (`normalize.rs:94`) applies the full decompositions and `reorder` (`normalize.rs:78`) the canonical ordering algorithm; for NFC and NFKC, `compose` (`normalize.rs:146`) applies canonical composition. Hangul is arithmetic (`normalize.rs:37`).
+- **Keys:** `crates/crossdb-types/src/key.rs`. A `KeyColumn` with a collation (`key.rs:37`) encodes a `TEXT` value as its sort key (`key.rs:75`), and `decode` gives it back as `Value::Binary` (`key.rs:350`), because the text can't be recovered from a sort key. `sql_cmp_collated` (`key.rs:114`) compares under a collation.
+- **Versions:** `encode` (`crates/crossdb-unicode/src/collation/version.rs:140`) is the hash input; `root_digest` and `tailoring_digest` (`version.rs:82`, `version.rs:113`) hash the generated tables once each; `affected` (`version.rs:225`) lists the indexes to rebuild.
+- **Telemetry:** `crates/crossdb-unicode/src/collation/telemetry.rs`: `events` (`telemetry.rs:86`) builds `unicode.tables`, `collation.versions` and one `collation.index_stale` per stale index. The variants live in `crates/crossdb-sys/src/events.rs`, with their severities in `crates/crossdb-sys/src/diag.rs`.
+- **Demo:** `demos/crossdb-unicode-demo/src/db24.rs` (scenes 6 to 10 and the REPL) and `src/main.rs`.
+
+### 2. Designs and why
+
+- **Sort keys, not pairwise comparison.** A key is computed once per value and stored in the index; comparing two keys is a byte comparison (`memcmp` order), so B-tree code needs no collation logic. The cost is key size. UTS #10 section 9 describes the compression techniques used to keep keys short; ICU's own byte layout is not published, so the format cites UTS #10 and documents its own byte values (user decision).
+- **Weights in the format's bytes, at build time.** The generator writes every weight already encoded, and compiles the tailorings to tables, so the engine holds no rule parser and does no weight arithmetic at run time. The alternative, parsing CLDR rules at startup, would ship a parser for a complex syntax inside the engine.
+- **Gaps for tailorings.** Root primaries take every other 2-byte slot, so the odd slot after each one is free for tailored primaries (`[lead, odd, k]`). The build counts how many weights each gap needs and fails if one overflows, so a bad tailoring can never produce a wrong order silently.
+- **Run-length compression of common weights.** Most secondaries and tertiaries are the common weight. A run of them is one byte whose value also records whether a higher or a lower weight follows, which keeps byte order equal to weight order (UTS #10 section 9.1.4).
+- **No byte 0x00, and 0x01 only between levels.** `row-key/1` ends a `TEXT` value with `00 01`, so a sort key with no zero byte never needs escaping, and a separator that is lower than every weight makes a shorter level sort first.
+- **SQL Server flags as a plan, not as new weights.** `_CI` folds case before the algorithm runs (simple case folding: Czech's tailored `ch <<< CH` showed that filtering tertiary weights can't do it), `_KS`/`_WS` decide whether L3 is written, and `_CS` alone adds a case level. Rejected: one strength per name (it can't express case-sensitive but width-insensitive).
+- **Versions hash what the bytes depend on.** Format 2 adds the key format and the generated tables to the hash, so a generator fix changes the version even when the Unicode and CLDR versions don't (user decision). Equal tables give equal versions, so `nb` and `no`, and `de`, `fr` and `und`, share one.
+- **Telemetry as typed events.** The events are `crossdb-sys` variants, so they reach every DB 11 exporter through the same `EventSink` as the storage and page events, and the catalog (DB 25) only has to call `events` when it opens.
+
+### 3. Stack concepts
+
+- **`std::sync::OnceLock`** computes a value once, on first use, thread-safely; the table digests and the root's longest contraction use it ([docs](https://doc.rust-lang.org/std/sync/struct.OnceLock.html)).
+- **Slices of tuples as tables.** The generated tables are `&'static [(u32, u32)]` sorted by key, searched with `binary_search_by` ([docs](https://doc.rust-lang.org/std/primitive.slice.html#method.binary_search_by)). They are compiled into the binary's read-only data, with no allocation at start-up.
+- **`Ord` for `Vec<u8>`** is lexicographic ([docs](https://doc.rust-lang.org/std/cmp/trait.Ord.html#lexicographical-comparison)), which is exactly sort-key order, so `compare` is `a.cmp(&b)` on two keys.
+- **`std::io::IsTerminal`** tells the REPL whether its input is a terminal, so piped input is echoed for the recording ([docs](https://doc.rust-lang.org/std/io/trait.IsTerminal.html)).
+- **The standards:** [UTS #10](https://www.unicode.org/reports/tr10/) (the algorithm, the DUCET and section 9's implementation notes), [UTS #35 Part 5](https://www.unicode.org/reports/tr35/tr35-collation.html) (the CLDR root, the rule syntax, the `-u-k*` settings and case parameters), [UAX #15](https://www.unicode.org/reports/tr15/) (normalization).
+
+### 4. Change it yourself
+
+- **Ship a new tailoring** (for example `fi`). Only the shipped locales' CLDR 49 collation files are pinned (`data/cldr/49/common/collation/`), so first pin `fi.xml` from the same CLDR release, with its SHA-256 in `data/README.md` (adding a language is a design decision for the user). Add the locale to `LOCALES` (`tools/crossdb-ucdgen/src/cldr.rs:17`), run `cargo run -p crossdb-ucdgen -- generate`, add its canonical name to `SHIPPED` (`telemetry.rs`), and add expected orders to `tests/collation_tailoring.rs`. The rule-derived test checks every relation of the new rules. What can break: a rule the compiler rejects (logical resets, prefixes, `[before 2]`); the generator stops and names it.
+- **Add a SQL Server flag.** Extend `SqlSensitivity` (`collation/mod.rs`) and the name parser (`collation/sqlserver.rs`), then `plan` (`key.rs:289`). Any change to the bytes written for an existing name is a format change: it needs `uca-sortkey/2` with new golden files (rule 14), and the version hash changes.
+- **Change a weight or the generator.** `cargo run -p crossdb-ucdgen -- check` fails until you regenerate. Then `cargo test -p crossdb-unicode --test golden` fails, because the golden keys are frozen: a byte change is a new format version.
+
+### 5. Explain it
+
+**In 2 minutes.** Sorting text correctly depends on the language: Swedish puts "ö" after "z", German sorts it with "o". The Unicode Collation Algorithm turns each string into a sort key: first the base letters, then the accents, then case, each level separated by a marker byte. Comparing two strings is comparing their keys byte by byte, so a database index can store keys and never think about language again. I generate the weight tables at build time from Unicode's and CLDR's published data, compress the keys as UTS #10 suggests, and test them against the official conformance files: about 845,000 lines in order, plus every rule of each tailoring and ICU's test cases. Each collation has a version hash; if the tables change, every index built on the old ones is flagged for rebuild and reported through telemetry.
+
+**In 10 minutes,** add: normalization first (so "é" and "e" plus an accent are equal), the steps S1 to S3, why there are no zero bytes (key framing), how tailorings get room (gaps after every root primary), how run-length compression keeps order (the byte also tells whether a higher or lower weight follows), how SQL Server's five independent flags map to a plan, and why the version hashes the generated tables, not only the Unicode version (PostgreSQL's glibc 2.28 incident is the cautionary tale: a library update changed sort order and left indexes silently wrong).
+
+### 6. Q&A drill
+
+- *Why not compare strings directly with the collation?* You can (`compare` does, through keys), but an index needs a stored order. Storing sort keys makes index comparison a byte comparison.
+- *How do you know the keys are right?* The four official CollationTest files (DUCET and CLDR root, non-ignorable and shifted) must come out in order, every relation in each tailoring's own rules must hold, 215 cases from ICU 79.1's `collationtest.txt` pass, and golden files freeze the bytes.
+- *What happens when Unicode 19 comes out?* The tables are regenerated, the versions change, and every collated index is listed by `affected` and reported as `collation.index_stale`. Rebuilds run on request now; automatic rebuild is JAM-946.
+- *Why can't you get the text back from the key?* The key drops information (for example case under `_CI`), so a collated key column decodes to the key's bytes, and the row keeps the text.
+- *What isn't supported?* Backwards secondary weights (`fr-CA`), and in the tailoring compiler logical resets, prefixes, `[before 2]`, `[before 3]` and quaternary relations; such a collation is rejected with the reason.
+
+### 7. Glossary
+
+- **Collation element:** a triple of weights (primary, secondary, tertiary) for one character or contraction.
+- **Primary, secondary, tertiary (L1, L2, L3):** base letter, accent, case and variant differences.
+- **Contraction:** several characters weighed as one, such as Czech `ch`.
+- **Expansion:** one character weighed as several elements, such as German phonebook `ü` as `ue`.
+- **Implicit weight:** a weight computed by formula for characters the table doesn't list (Han, unassigned).
+- **Variable weighting (`ka-shifted`):** spaces and punctuation are ignored at L1 to L3 and compared at L4.
+- **Tailoring:** a language's changes to the root order, written in CLDR's rule syntax.
+- **Common weight:** the most frequent secondary or tertiary weight; runs of it are compressed.
+- **Collation version:** a hash identifying an order; it changes exactly when keys can change.
+- **NFC, NFD, NFKC, NFKD:** UAX #15's normalization forms: composed or decomposed, canonical or compatibility.
+
+### 8. Exercises (with answers)
+
+1. *Run scene 7.* From `crossdb/`: `cargo run --release -p crossdb-unicode-demo -- --scene 7`. **Answer:** six languages, each line `ok`; `sv` puts `zon` before `år`, `äng` and `öl`.
+2. *Use the REPL.* `cargo run --release -p crossdb-unicode-demo -- --repl`, type `zon år`, then `:c sv`, then `zon år` again. **Answer:** `order: år < zon`, then `order: zon < år`.
+3. *Read a key.* In the REPL (`und`), type `a`. **Answer:** `key=48.94 01 06 01 06`: the 2-byte primary `48 94`, then `01` and `06` (a run of one common secondary, at the end), then `01` and `06` (the same for the tertiary).
+4. *See case-insensitivity.* `:c Latin1_General_CI_AS`, then `Apple apple`. **Answer:** `order: Apple = apple`: their keys are equal, so a unique index on that column would reject the second.
+5. *Break an expectation.* In `demos/crossdb-unicode-demo/src/db24.rs`, change the last element of the `("\u{FB01}le", "file", "und-u-ks-level2", true)` row to `false` and run `cargo test -p crossdb-unicode-demo`. **Answer:** `equality_rows_match_the_standard` fails: the ligature differs only at L3, which level 2 ignores. Revert it.
+6. *Watch telemetry.* `cargo run --release -p crossdb-unicode-demo -- --scene 10`. **Answer:** `unicode.tables`, `collation.versions`, then `collation.index_stale` for index 2 (`version-changed`) and index 5 (`no-longer-resolves`: `fr-CA` is not supported).
 
 ## DB 35: the CrossQL parser
 

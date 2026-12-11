@@ -8,6 +8,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 - `unicode/18.0.0/`: Unicode License v3, `unicode/18.0.0/license.txt`, fetched from https://www.unicode.org/license.txt. The Unicode terms of use (https://www.unicode.org/copyright.html, section 3.3) apply it to all Unicode Data Files under https://www.unicode.org/Public/.
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
+- `icu/79.1/`: Unicode License v3, `icu/79.1/LICENSE`, the `LICENSE` file of the ICU repository at tag `release-79.1`.
 - `tz/2026f/`: public domain, `tz/2026f/LICENSE` ("all files in the tz code and data (including this LICENSE file) are in the public domain"; the BSD-licensed files it names are not pinned).
 
 ## Unicode 18.0.0
@@ -211,3 +212,12 @@ To upgrade, add a sibling release directory (for example `tz/2027a/`) and regene
 | `tz/2026f/version` | 6 | `9f9a9e6bfd18cd6a0a4d65764931072577edcbb731981a068ef52bba6615b1de` |
 | `tz/2026f/zone.tab` | 18809 | `e2e8e31c4e10f44576c79345e76060591dbb3eef6ce14e006afc8a373caa9593` |
 | `tz/2026f/zone1970.tab` | 17592 | `5f23781702bf51408ff1581daa109ab3b9257fb433b1554e579d92172892c0cf` |
+
+## ICU 79.1 collation test data
+
+Released 2026-10-22 (GitHub release `release-79.1` of https://github.com/unicode-org/icu, the latest release on 2026-12-10). Source: `icu4c/source/test/testdata/collationtest.txt` and the repository's `LICENSE` at tag `release-79.1`, from https://raw.githubusercontent.com/unicode-org/icu/release-79.1/. Fetched 2026-12-10 for DB 24 (JAM-751); the user approved pinning this file as test-only data the same day. Licence: Unicode License v3 (`icu/79.1/LICENSE`). Under 1 MB, so not in Git LFS. `crossdb-unicode`'s `collation_icu` test runs its root and locale sections.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `icu/79.1/LICENSE` | 27718 | `e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d` |
+| `icu/79.1/collationtest.txt` | 45308 | `5bb56ba843a54ed559008cc9254009bc0b61261ee183edc1af994626794458d6` |
