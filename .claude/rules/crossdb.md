@@ -48,7 +48,7 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 
 ## arch/
 
-`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (foundation < model < catalog < checks; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none.
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < checks; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none.
 
 - `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
 - `crates/arch-chassis` (model): the `ServiceDescriptor` model.
@@ -56,8 +56,14 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `crates/arch-msbuild` (catalog): reads `.csproj` project references through an XML subset reader that fails closed.
 - `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map and Services pages.
 - `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
+- `crates/arch-idl` (catalog): the contract IDL (`.cxi`, format 1, wiki ARCH-Contract-IDL-Format): parser, checks, the snapshot printer and the version-bump grader (`api`), with golden files.
+- `tools/arch-idlgen` (checks): generates each `contracts/<package>.cxi` into its C# project and Rust crate; `snapshot` writes `contracts/<package>.api`; `check` fails on stale generated files, a missing snapshot, a wrong version bump or a Kernel version without a `kernel.changes` block.
+- `contracts/*` (contract): the Rust crates generated from `../contracts/*.cxi` (`contract-kernel`, `contract-pim`). Never edit them by hand.
+- `testing/arch-idl-compile`, `arch-idl-compile-base`, `arch-idl-compile-kernel` (test): compile the golden generated Rust.
+- `testing/arch-bench` (test): benchmarks, run on GitHub only.
+- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo` (demo): the visual demos of ARCH 1, ARCH 7a and ARCH 2.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
@@ -68,6 +74,7 @@ cargo fmt --all --check
 cargo test --workspace --locked
 cargo run -p arch-fitness -- check --root ..
 cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewrites the two wiki pages
+cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapshot` write the packages and snapshots
 ```
 
 ## orm/

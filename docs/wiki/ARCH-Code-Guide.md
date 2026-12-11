@@ -83,9 +83,11 @@ Layers, lowest first: contract < foundation < model < catalog < checks. `contrac
 
 #### Rule 1 on two levels
 
-- The real references: `declared_equals_actual` flags a C# service that references a service, or a library outside Contracts, Infrastructure and Eventing, as `rule-1` (`checks.rs:244-247`).
-- The declarations: `rule_1` flags a C# descriptor that lists a library rule 1 forbids: a service anything outside the three, Eventing anything but Contracts and Infrastructure, Infrastructure anything (`checks.rs:308-313`).
-- Rust services may list any library, never a service (decision 27): rule 1 is about the C# module graph.
+- **One table of what each kind may use** (ARCH 2): `may_use` in `arch/tools/arch-fitness/src/checks.rs`. A service uses the Kernel, Chassis libraries and contract packages; a contract package uses the Kernel and contract packages; a Chassis library uses the Kernel and Chassis libraries; the Kernel uses nothing; a host uses anything. Until ARCH 4 builds the Chassis, every `kind: library` counts as a Chassis library. The table replaced ARCH 1's per-name lists (Contracts, Infrastructure, Eventing) and applies to C# and Rust projects alike.
+- The real references: `declared_equals_actual` flags a project reference the table forbids as `rule-1`, not `undeclared-reference`, so the message says which rule it breaks.
+- The declarations: `rule_1` flags a `libraries` entry the table forbids.
+- Cycles: `library_cycles` finds cycles among libraries, contract packages and the Kernel through `libraries`, with the same Tarjan components and shortest-cycle search as the services' `consumes` check.
+- A contract package's `context` must name a `service` (`wrong-kind` otherwise), and the Services page lists each package under that service ("Contract packages it owns").
 
 #### Read project files exactly, or not at all
 

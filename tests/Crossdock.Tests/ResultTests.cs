@@ -1,4 +1,4 @@
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 
 namespace Crossdock.Tests;
 

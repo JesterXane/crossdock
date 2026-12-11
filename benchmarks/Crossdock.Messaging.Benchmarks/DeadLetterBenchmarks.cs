@@ -184,6 +184,6 @@ internal static class DeadLetterBenchmarks
     private static string Rate(string label, int letters, double seconds) => string.Create(CultureInfo.InvariantCulture,
         $"| {label} | {letters:N0} | {seconds:N2} | {letters / seconds:N0} | {seconds * 1000 / letters:N2} |");
 
-    private static T Ok<T>(Crossdock.Contracts.Result<T, ConsumerError> result) where T : notnull =>
+    private static T Ok<T>(Crossdock.Kernel.Result<T, ConsumerError> result) where T : notnull =>
         result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
 }

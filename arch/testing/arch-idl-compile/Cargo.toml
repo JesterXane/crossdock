@@ -16,3 +16,4 @@ doctest = false
 [dependencies]
 crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
 contract-sample-base = { path = "../arch-idl-compile-base" }
+contract-kernel = { package = "arch-idl-compile-kernel", path = "../arch-idl-compile-kernel" }

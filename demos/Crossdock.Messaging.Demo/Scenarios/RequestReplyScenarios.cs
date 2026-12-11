@@ -1,6 +1,7 @@
 using System.Globalization;
-using Crossdock.Contracts.Messaging;
-using Crossdock.Contracts.Wire;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
+using Crossdock.Wire;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Exchanges;
 using Crossdock.Messaging.Groups;

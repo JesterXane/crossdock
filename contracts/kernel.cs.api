@@ -1,0 +1,19 @@
+version 1.0.0
+ctor Crossdock.Kernel.CacheHintAttribute(System.Int32 maxAgeSeconds)
+ctor Crossdock.Kernel.CommandAttribute()
+ctor Crossdock.Kernel.ContractFieldAttribute(System.Int32 number)
+method Crossdock.Kernel.Result<T, TError>.Failure(TError error) -> Crossdock.Kernel.Result<T, TError> static
+method Crossdock.Kernel.Result<T, TError>.Match<TOut>(System.Func<T, TOut> onSuccess, System.Func<TError, TOut> onFailure) -> TOut
+method Crossdock.Kernel.Result<T, TError>.Success(T value) -> Crossdock.Kernel.Result<T, TError> static
+method Crossdock.Kernel.Result<T, TError>.ToString() -> System.String
+method Crossdock.Kernel.Result<T, TError>.TryGetValue(out T value, out TError error) -> System.Boolean
+property Crossdock.Kernel.CacheHintAttribute.MaxAgeSeconds : System.Int32 get
+property Crossdock.Kernel.ContractFieldAttribute.Number : System.Int32 get
+property Crossdock.Kernel.Result<T, TError>.Error : TError get
+property Crossdock.Kernel.Result<T, TError>.IsFailure : System.Boolean get
+property Crossdock.Kernel.Result<T, TError>.IsSuccess : System.Boolean get
+property Crossdock.Kernel.Result<T, TError>.Value : T get
+type Crossdock.Kernel.CacheHintAttribute : sealed class : System.Attribute
+type Crossdock.Kernel.CommandAttribute : sealed class : System.Attribute
+type Crossdock.Kernel.ContractFieldAttribute : sealed class : System.Attribute
+type Crossdock.Kernel.Result<T, TError> : sealed class

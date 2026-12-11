@@ -1,6 +1,6 @@
 # ARCH Contract IDL Format
 
-_Last updated: 2026-12-10, during JAM-1031 (ARCH 7a). Format 1 was approved by the user on 2026-12-10._
+_Last updated: 2026-12-11, during JAM-669 (ARCH 2). Format 1 was approved by the user on 2026-12-10 and amended in place by ARCH 2 on 2026-12-11 (constants, `@command`, the Kernel and the snapshots; see [Versioning](#versioning))._
 
 A **contract IDL** file, `<package>.cxi`, declares one contract package: the records, enums and services that a bounded context publishes, or the shared types of the Kernel. It is the only source of a contract. `arch-idlgen` (`arch/tools/arch-idlgen`) reads every `.cxi` file under `contracts/` and writes the C# that the .NET modules compile against and the Rust that `arch/` uses. A person runs the generator and commits its output. CI fails if a committed file differs from a fresh run.
 
@@ -67,10 +67,10 @@ service ItemCatalog {
   - Package names, field names, enum value names, method names and parameter names are **lower snake case**: `[a-z][a-z0-9]*(_[a-z0-9]+)*`.
   - Record, enum and service names, and type parameters, are **Pascal case**: `[A-Z][A-Za-z0-9]*`.
   - An identifier is at most 64 bytes.
-- **Keywords.** `package`, `use`, `record`, `enum`, `service`, `reserved`, `list`, `map`, `true`, `false`, and every scalar type name below. A keyword is never an identifier.
-- **Numbers.** Decimal digits, no sign, no leading zeros (`0` alone is allowed where a number may be 0).
+- **Keywords.** `package`, `use`, `record`, `enum`, `service`, `const`, `reserved`, `list`, `map`, `true`, `false`, and every scalar type name below. A keyword is never an identifier.
+- **Numbers.** Decimal digits, no sign, no leading zeros (`0` alone is allowed where a number may be 0). Only a constant's value may be negative: a `-` directly before its number.
 - **Durations** (in annotations only): a number followed by `ms`, `s`, `m`, `h` or `d`, for example `60s`.
-- **Strings** (in annotations only): `"…"` on one line, with `\"` and `\\` as the only escapes.
+- **Strings** (in annotations and constant values only): `"…"` on one line, with `\"` and `\\` as the only escapes.
 
 ## Grammar
 
@@ -81,14 +81,16 @@ file        = doc { annotation } package { use } { declaration }
 package     = "package" package_name version ";"
 version     = number "." number "." number
 use         = "use" package_name "." "{" type_name { "," type_name } "}" ";"
-declaration = doc { annotation } ( record | enum | service )
+declaration = doc { annotation } ( record | enum | service ) | const
+const       = doc "const" const_name ":" type "=" const_value ";"
+const_value = [ "-" ] number | string | "true" | "false"
 
 record      = "record" type_name [ "<" type_param { "," type_param } ">" ] "{" { field | reserved } "}"
 field       = doc number ":" field_name ":" type ";"
 enum        = "enum" type_name "{" { value | reserved } "}"
 value       = doc number ":" value_name ";"
 reserved    = "reserved" number { "," number } ";"
-service     = "service" type_name "{" { method } "}"
+service     = "service" type_name "{" { method | const } "}"
 method      = doc { annotation } method_name "(" [ param { "," param } ] ")" "->" type [ "!" type ] ";"
 param       = doc number ":" param_name ":" type
 
@@ -152,20 +154,32 @@ The names follow DB 23's type system ([CrossDB Storage Format](CrossDB-Storage-F
 
 - Each method has numbered **parameters**, with the same rules as record fields (approved by the user on 2026-12-10). ARCH 7 sends them as an implicit request record, so a new optional parameter is a compatible change. The generated C# and Rust methods take an ordinary parameter list.
 - `-> T` is the result type and is required. `! E` names the error type, a record or enum. With `! E`, the C# method returns `Task<Result<T, E>>` and the Rust method returns `Result<T, E>`. Without it, they return `Task<T>` and `T`.
-- With `! E`, neither the result nor the error may be optional, and the error must be a record or an enum (`bad-result`). `Crossdock.Contracts.Result<T, TError>` requires both to be non-null (`where T : notnull`), so "not found" is an error value, as in today's PIM contract. An optional result without an error (`-> Item?`) is allowed. Approved by the user on 2026-12-10.
+- With `! E`, neither the result nor the error may be optional, and the error must be a record or an enum (`bad-result`). `Crossdock.Kernel.Result<T, TError>` requires both to be non-null (`where T : notnull`), so "not found" is an error value, as in today's PIM contract. An optional result without an error (`-> Item?`) is allowed. Approved by the user on 2026-12-10.
+### Constants
+
+Added to format 1 by ARCH 2 (approved by the user on 2026-12-11). A **constant** is a named value that both languages know at compile time, such as a page size limit.
+
+- `const max_page_size: int32 = 1000;` may appear at package level, among the declarations, or inside a service, among its methods. Its name is lower snake case.
+- Its type is `boolean`, an integer type (`int8` … `int64`, `uint8` … `uint64`) or `text`, and is not optional. Its value is `true` or `false`, a number in the type's range (`-` only for signed types), or a string. Anything else is `bad-const`.
+- C#: a service constant becomes a constant of the service's interface (`public const int MaxPageSize = 1000;` in `IItemCatalog`). A package constant becomes a constant of a generated static class named after the package, `<Package>Constants` (`PimConstants`).
+- Rust: a module-level `pub const`. A service constant is named `<SERVICE>_<NAME>` (`ITEM_CATALOG_MAX_PAGE_SIZE: i32`), as `@cache`'s constants are, because an associated constant would make the trait not dyn-compatible. A package constant is named `<NAME>` (`MAX_PAGE_SIZE`). A `text` constant is a `&str`.
+- Names are unique after conversion: a constant may not share its converted name with another constant, method or generated constant of the same scope (`duplicate-name`), and no declaration may be named `<Package>Constants` when the package has constants (`reserved-name`).
+
 ### Annotations
 
-Format 1 has two annotations. Any other annotation, one in the wrong place, one given twice, or a missing, extra or mistyped argument, is `bad-annotation`.
+Format 1 has three annotations. Any other annotation, one in the wrong place, one given twice, or a missing, extra or mistyped argument, is `bad-annotation`.
 
 - `@owner(team: "<word>")` on the package, exactly once: the team that owns the contract. It is written into the generated `service.cxd` as its `owner`, so `<word>` follows that format's word grammar, `[A-Za-z][A-Za-z0-9_-]*` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format#value-types)). Approved by the user on 2026-12-10.
 - `@cache(max_age: <duration>)` on a method: a hint that a reply may be reused for that long. The duration is a whole number of seconds (`1500ms` is `bad-annotation`), at least `1s` and at most `1d`.
+- `@command` on a method, with no arguments (added by ARCH 2, approved by the user on 2026-12-11): the method changes state. Its parameter numbered 1 must have the type `IdempotencyKey` declared by package `kernel`, not optional, so every command carries an explicit idempotency key (CLAUDE.md rule 4). Anything else is `bad-command`. ARCH 17 builds the machinery that carries the key across hops.
 
 ## Packages and versions
 
 - A file declares exactly one package, and its file name is `<package>.cxi`. Two files with the same package name are a `duplicate-name` error.
-- The version is the package's semantic version (major.minor.patch, [semver.org 2.0.0](https://semver.org/spec/v2.0.0.html)). The package version is the only version in the format (approved by the user on 2026-12-10). ARCH 2 adds the test that checks each change against its version bump.
+- The version is the package's semantic version (major.minor.patch, [semver.org 2.0.0](https://semver.org/spec/v2.0.0.html)). The package version is the only version in the format (approved by the user on 2026-12-10). `arch-idlgen check` grades each change against its version bump ([Snapshots and version bumps](#snapshots-and-version-bumps)).
+- The package named `kernel` is the **Kernel**: the few types every context shares (ARCH 2). It is generated into `Crossdock.Kernel`, not `Crossdock.Kernel.Contracts` (see [Generated code](#generated-code)), and its types are fixed by a test ([Kernel](#the-kernel)).
 - `use pkg.{A, B};` imports those names from another package. A name is used unqualified, so two imports of the same name, or an import that equals a local name, are `duplicate-name`. An imported name that the other package does not declare is `unknown-type`. Packages may not use each other in a cycle (`use-cycle`).
-- `Result` is not declared in any package. It is how a method's `! E` is generated.
+- `Result` is not declared in any package. It is how a method's `! E` is generated: `Crossdock.Kernel.Result<T, TError>` in C#, `std::result::Result` in Rust.
 
 ## Generated code
 
@@ -174,6 +188,8 @@ Names are converted for each language:
 | IDL | C# | Rust |
 | -- | -- | -- |
 | package `pim` | namespace `Crossdock.Pim.Contracts`; project `src/Crossdock.Pim.Contracts/` | crate `contract-pim` in `arch/contracts/pim/` |
+| package `kernel` | namespace `Crossdock.Kernel`; project `src/Crossdock.Kernel/` | crate `contract-kernel` in `arch/contracts/kernel/` |
+| constant `max_page_size` | `MaxPageSize` | `MAX_PAGE_SIZE` (in a service: `ITEM_CATALOG_MAX_PAGE_SIZE`) |
 | record, enum, service `ItemCatalog` | `ItemCatalog` (a service becomes the interface `IItemCatalog`) | `ItemCatalog` (a service becomes a trait) |
 | field `base_unit_code` | `BaseUnitCode` | `base_unit_code` |
 | enum value `item_not_found` | `ItemNotFound` | `ItemNotFound` |
@@ -196,8 +212,10 @@ Names are converted for each language:
 
 - A record becomes `public sealed record Name(...)`, with positional parameters in field-number order. Each parameter is marked `[property: ContractField(n)]`.
 - A service becomes `public interface IName`. Each method is `Task<Result<T, E>> NameAsync(..., CancellationToken cancellationToken = default)`, or `Task<T>` without `! E`.
-- `@cache(max_age: …)` becomes `[CacheHint(maxAgeSeconds: …)]` on the method.
-- `ContractFieldAttribute` and `CacheHintAttribute` live in `Crossdock.Contracts` (namespace `Crossdock.Contracts.Wire`) until ARCH 2 moves them. `Result<T, TError>` is `Crossdock.Contracts.Result` until ARCH 2 moves it to the Kernel.
+- `@cache(max_age: …)` becomes `[CacheHint(maxAgeSeconds: …)]` on the method, and `@command` becomes `[Command]`.
+- Every generated record, enum, interface and constants class carries .NET's [`[GeneratedCode("arch-idlgen", "1")]`](https://learn.microsoft.com/en-us/dotnet/api/system.codedom.compiler.generatedcodeattribute), so a test can tell generated types from hand-written ones by reflection (approved by the user on 2026-12-11).
+- `Result<T, TError>`, `ContractFieldAttribute`, `CacheHintAttribute` and `CommandAttribute` are hand-written in the Kernel project, namespace `Crossdock.Kernel` (ARCH 2, approved by the user on 2026-12-11).
+- A project may hold hand-written `.cs` files beside its generated file, for C# that the IDL cannot express. They are part of the package's public surface and of its C# snapshot ([Snapshots and version bumps](#snapshots-and-version-bumps)).
 
 **Rust** (approved by the user on 2026-12-10):
 
@@ -205,24 +223,63 @@ Names are converted for each language:
 - An enum becomes `#[repr(u32)] pub enum` with `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]`.
 - A service becomes `pub trait`, with `fn name(&self, ...) -> Result<T, E>`. ARCH 7 and ARCH 8 decide how calls become remote.
 - `@cache(max_age: …)` becomes a module-level `pub const <SERVICE>_<METHOD>_CACHE_MAX_AGE_SECONDS: u32`, for example `ITEM_CATALOG_GET_MANY_BY_SKU_CACHE_MAX_AGE_SECONDS`, and a doc line on the method that names it. It is not an associated const, because a trait with one cannot be a trait object ([dyn compatibility](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility)). Approved by the user on 2026-12-10.
+- `@command` becomes `pub const <SERVICE>_<METHOD>_IS_COMMAND: bool = true;` and a doc line on the method that names it (approved by the user on 2026-12-11).
 - One crate per package. It depends on `crossdb-types` and on the crates of the packages it uses, and nothing else.
 
 **Files.** `arch-idlgen generate` writes every file that follows from a package, so nothing kept by hand can drift from its `.cxi` (approved by the user on 2026-12-10). For package `pim`:
 
 | File | Holds |
 | -- | -- |
-| `src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj` | A class library with a `ProjectReference` to `Crossdock.Contracts` and to the project of each package it uses. |
-| `src/Crossdock.Pim.Contracts/service.cxd` | `kind: library`, `name: pim-contracts`, the `@owner` team, and `libraries:` listing `contracts` and each used package's library name. |
+| `src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj` | A class library with a `ProjectReference` to `Crossdock.Kernel` and to the project of each other package it uses. The Kernel's own project has none. |
+| `src/Crossdock.Pim.Contracts/service.cxd` | `kind: contracts`, `name: pim-contracts`, `context: pim`, the `@owner` team, and `libraries:` listing `kernel` and each other used package's name. The Kernel's is `kind: kernel`, `name: kernel`, with no `libraries` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)). |
 | `src/Crossdock.Pim.Contracts/Pim.g.cs` | The generated C#. |
 | `arch/contracts/pim/Cargo.toml` | Crate `contract-pim`, layer `contract`, with path dependencies on `crossdb-types` and on each used package's crate. |
 | `arch/contracts/pim/src/lib.rs` | The package's documentation, `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod contract;` and `pub use contract::*;`. |
 | `arch/contracts/pim/src/contract.rs` | The generated Rust, in the generator's own layout. `#[rustfmt::skip]` keeps `cargo fmt --check` from reformatting it (approved by the user on 2026-12-10). |
 
-A package name with an underscore is joined in Pascal case for C# (`sample_base` gives `Crossdock.SampleBase.Contracts`) and with hyphens for names (`sample-base-contracts`, `contract-sample-base`); its Rust directory keeps the package name (`arch/contracts/sample_base/`).
+A package name with an underscore is joined in Pascal case for C# (`sample_base` gives `Crossdock.SampleBase.Contracts`) and with hyphens for names (`sample-base-contracts`, `contract-sample-base`); its Rust directory keeps the package name (`arch/contracts/sample_base/`). The Kernel's files are `src/Crossdock.Kernel/Crossdock.Kernel.csproj`, `src/Crossdock.Kernel/Kernel.g.cs` and `src/Crossdock.Kernel/service.cxd`.
 
 **Layers.** The contract crates are in a new lowest policy layer, `contract`, below `foundation`, so a contract crate may depend only on other contract crates and on `crossdb-types`, never on ARCH's tooling. `arch-idl` is in `catalog` and `arch-idlgen` in `checks`. Approved by the user on 2026-12-10.
 
 **Every generated file** starts with a header naming the generator, the format version and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
+
+## The Kernel
+
+The Kernel is the package `kernel` (`contracts/kernel.cxi`): the small set of types that every context shares. A shared kernel couples everyone who uses it, so it is kept tiny and changes rarely (ARCH 2, approved by the user on 2026-12-11).
+
+- **Types.** `Error<C>` (a code and a message), `Page<T>` (keyset paging with an opaque cursor), `Money` (an amount with scale 4 and an [ISO 4217](https://www.iso.org/iso-4217-currency-codes.html) alphabetic currency code), `Quantity` (a value with scale 6 and a [UN/ECE Recommendation 20](https://unece.org/trade/uncefact/cl-recommendations) unit code) and `IdempotencyKey` (a UUID), generated; and `Result<T, TError>`, `ContractFieldAttribute`, `CacheHintAttribute` and `CommandAttribute`, hand-written in `src/Crossdock.Kernel/`.
+- **No business types.** Typed IDs (`ItemId`) and every other business type belong to their context's package. A .NET test holds the Kernel's exact list of public types and fails when a type is added or removed, so a new Kernel type is a reviewed change to that test.
+- **Every change has a reason.** `contracts/kernel.changes` holds one block per Kernel version, newest first:
+
+  ```
+  ## 1.0.0 (2026-12-11)
+
+  The first Kernel (ARCH 2, JAM-669): ...
+  ```
+
+  The heading is `## <major>.<minor>.<patch> (<YYYY-MM-DD>)`, and the paragraph after it, up to the next heading, is the reason, which may not be empty. `arch-idlgen check` fails unless there is a block for `kernel.cxi`'s version and the versions are in strictly descending order.
+
+## Snapshots and version bumps
+
+A package's **public surface** is its checked model plus the public C# of its hand-written files. Each package keeps a committed snapshot of it, and CI fails when the surface changes without the right version bump (ARCH 2, approved by the user on 2026-12-11).
+
+**The IDL snapshot**, `contracts/<package>.api`, is the package as it was last released, printed as canonical `.cxi`. It is itself a format-1 file that `arch-idl` reads:
+
+- the header comment `// Snapshot of contracts/<package>.cxi, written by arch-idlgen snapshot. Do not edit.`, then the package's doc comment, `@owner`, `package` line and `use` lines in source order;
+- then the package constants, then the records, enums and services, each group in source order and each item preceded by its doc comment; in a service, its constants before its methods; fields, values, parameters and reserved numbers in source order; one constant or declaration per block, with a blank line between blocks;
+- two-space indentation, one field, value, constant or method per line, a single space around `:`, `->`, `!` and `=`, and no comments other than doc comments.
+
+`arch-idlgen snapshot` writes it. `arch-idlgen check` reads it, compares it with the live `.cxi` member by member (records by name, fields and parameters by number, enum values by number, methods and constants by name), and finds the smallest bump the difference needs:
+
+| Bump | Changes |
+| -- | -- |
+| **major** | removing a record, enum, service, method, constant, field, parameter or enum value; renumbering; changing a type; renaming anything (the generated names are the C# and Rust API); adding a required (non-optional) field or parameter; adding or removing `@command`; changing a constant's value; removing a reserved number, which would let it be reused |
+| **minor** | adding a record, enum, service, method, constant, optional field or parameter, or enum value; adding, changing or removing `@cache` |
+| **patch** | doc comments; adding a reserved number (approved by the user on 2026-12-11) |
+
+With no difference, the version must equal the snapshot's. With a difference, it must be exactly the next version of the needed size: from `1.2.3`, `2.0.0` (major), `1.3.0` (minor) or `1.2.4` (patch). `@owner` and `use` lines are not part of the surface. A package with no snapshot fails `check` until `arch-idlgen snapshot` writes one. Each failure names the package, the bump it needs and the first change that needs it.
+
+**The C# snapshot**, `contracts/<package>.cs.api`, lists the public surface of the package's hand-written `.cs` files: every public type without `[GeneratedCode]` and each of its public members, one per line, sorted by ordinal comparison. The first line is `version <major>.<minor>.<patch>`, the package version when it was written. A .NET test builds the list by reflection and fails when it differs from the file, unless the file's version is older than the package's, which shows that the package was bumped. `CROSSDOCK_SNAPSHOT_WRITE=1` rewrites the file. The Chassis library `Crossdock.Wire`, which has no `.cxi`, has the same test with `src/Crossdock.Wire/wire.cs.api` and no version line: any change to it fails until the file is rewritten and reviewed.
 
 ## Checks after parsing
 
@@ -233,13 +290,14 @@ A package name with an underscore is joined in Pascal case for C# (`sample_base`
 - every type name resolves (`unknown-type`), and generic arities match (`generic-arity`);
 - map keys (`bad-key-type`), recursion (`recursive-type`) and `use` cycles (`use-cycle`);
 - `decimal(p, s)` ranges (`bad-decimal`), annotations (`bad-annotation`) and the version (`bad-version`);
-- type parameters (`bad-generic`), empty enums (`empty-enum`), the names above (`reserved-name`) and result and error types (`bad-result`).
+- type parameters (`bad-generic`), empty enums (`empty-enum`), the names above (`reserved-name`) and result and error types (`bad-result`);
+- `@command`'s idempotency key (`bad-command`) and constants' types and values (`bad-const`).
 
 ## Errors
 
-The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`.
+The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`, `bad-command`, `bad-const`. The last two were added by ARCH 2 (approved by the user on 2026-12-11).
 
-When a file has more than one error after parsing, the one reported is the one with the smallest position. A number with a leading zero is reported by its context: `bad-version` in the version, `bad-number` for a field, parameter or enum number, `bad-decimal` in `decimal(p, s)`, and `bad-annotation` in a duration.
+When a file has more than one error after parsing, the one reported is the one with the smallest position. A number with a leading zero is reported by its context: `bad-version` in the version, `bad-number` for a field, parameter or enum number, `bad-decimal` in `decimal(p, s)`, `bad-annotation` in a duration, and `bad-const` in a constant's value.
 
 ## Golden files
 
@@ -248,7 +306,7 @@ When a file has more than one error after parsing, the one reported is the one w
 - A golden file's `use` is resolved from `<package>.cxi` in the same directory (approved by the user on 2026-12-10). The file-name rule is checked only for `contracts/`, so a golden case may have any file name.
 - Each valid `<name>.cxi` has `<name>.model` (the canonical checked model, one fact per line), and the files the generator writes for it: `<name>.cs`, `<name>.rs` (`contract.rs`), `<name>.lib.rs`, `<name>.csproj`, `<name>.service.cxd` and `<name>.Cargo.toml`. `sample.cxi` uses `sample_base.cxi`, and `wiki-example.cxi` (this page's example) uses `kernel.cxi`. The set includes `sample.cxi`, which uses every construct on this page (approved by the user on 2026-12-10), and `sample-crlf.cxi`, a copy of `sample.cxi` with CRLF line endings. It must read to the same model, and generate the same files as `sample.cxi`, except that its headers name `sample-crlf.cxi`.
 - Each invalid `<name>.cxi` has `<name>.error`: the code and `line:column` every reader must report. Every error code on this page is pinned by at least one file.
-- `tests/Crossdock.ContractIdl.Tests` compiles the golden `.cs` files against `Crossdock.Contracts` and checks their `[ContractField]` numbers by reflection. `arch/testing/arch-idl-compile` includes the golden `.rs` files as modules and uses them. So the golden output is known to build (approved by the user on 2026-12-10).
+- `tests/Crossdock.ContractIdl.Tests` compiles the golden `.cs` files against `Crossdock.Kernel` and checks their `[ContractField]` numbers by reflection. `arch/testing/arch-idl-compile` includes the golden `.rs` files as modules and uses them; the golden `sample_base.rs` and `kernel.rs` are compiled by `arch-idl-compile-base` and `arch-idl-compile-kernel`, which it depends on under the generated crates' names (`contract-sample-base`, `contract-kernel`). So the golden output is known to build (approved by the user on 2026-12-10).
 
 ## Fuzzing
 
@@ -257,3 +315,5 @@ Under rule 22 (2026-12-10), fuzzing waits until the MVP ships. The fuzz target `
 ## Versioning
 
 This is format 1. A later format must still read every format-1 golden file to the same model and generate the same code, and must reject every format-1 invalid golden file with the same error code.
+
+**Amendment of 2026-12-11 (ARCH 2, JAM-669).** Format 1 was amended in place once, as an exception to rule 14's freeze that the user approved, because nothing outside this repository used it yet. The amendment added constants, `@command`, the `bad-command` and `bad-const` codes, the Kernel's naming, the `Crossdock.Kernel` references, the `[GeneratedCode]` and `[Command]` attributes, and the `kind: contracts` and `kind: kernel` descriptors. The golden files of `golden/idl/v1/` that it changed were rewritten in the same pull request, together with their `DIGESTS` lines. From this amendment on, the freeze applies as for every other format.

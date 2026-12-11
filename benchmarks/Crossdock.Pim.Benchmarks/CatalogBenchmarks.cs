@@ -1,5 +1,6 @@
 using BenchmarkDotNet.Attributes;
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Pim.Catalog;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,7 +25,7 @@ public class CatalogBenchmarks
     });
 
     private IHost _host = null!;
-    private Guid _middleId;
+    private ItemId _middleId = new(Guid.Empty);
     private string _middleSku = "";
     private string _middleCursor = "";
 
@@ -33,9 +34,9 @@ public class CatalogBenchmarks
     {
         var database = Database.Value;
         var middle = database.ItemCount / 2;
-        _middleId = BenchmarkDatabase.ItemId(middle);
+        _middleId = new ItemId(BenchmarkDatabase.ItemId(middle));
         _middleSku = BenchmarkDatabase.Sku(middle);
-        _middleCursor = ItemCursor.Encode(_middleId);
+        _middleCursor = ItemCursor.Encode(_middleId.Value);
 
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders(); // logging every query would dominate the timings
@@ -51,13 +52,13 @@ public class CatalogBenchmarks
     public void Cleanup() => _host.Dispose();
 
     [Benchmark]
-    public Task<ItemDto> GetById() => Run(c => c.GetByIdAsync(_middleId), r => r.Value);
+    public Task<Item> GetById() => Run(c => c.GetByIdAsync(_middleId), r => r.Value);
 
     [Benchmark]
-    public Task<ItemDto> GetBySku() => Run(c => c.GetBySkuAsync(_middleSku), r => r.Value);
+    public Task<Item> GetBySku() => Run(c => c.GetBySkuAsync(_middleSku), r => r.Value);
 
     [Benchmark]
-    public Task<ItemPageDto> KeysetPage100() => Run(c => c.ListAsync(_middleCursor, 100), r => r.Value);
+    public Task<Page<Item>> KeysetPage100() => Run(c => c.ListItemsAsync(_middleCursor, 100), r => r.Value);
 
     [Benchmark]
     public Task<ConversionResult> ConvertCasesToEaches() => Run(c => c.ConvertAsync(_middleId, 3, "CASE", "EA"), r => r.Value);

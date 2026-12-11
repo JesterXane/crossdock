@@ -7,4 +7,4 @@ owner: crossdock-core
 tier: 3
 
 libraries:
-  - contracts
+  - kernel

@@ -5,18 +5,27 @@
 #nullable enable
 
 // Package kernel 1.0.0, owned by crossdock-core.
-namespace Crossdock.Kernel.Contracts;
+namespace Crossdock.Kernel;
 
 /// <summary>
 /// An amount in one currency.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Money(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] decimal Amount,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string CurrencyCode);
+    [property: global::Crossdock.Kernel.ContractField(1)] decimal Amount,
+    [property: global::Crossdock.Kernel.ContractField(2)] string CurrencyCode);
 
 /// <summary>
 /// One page of a listing.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Page<T>(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<T> Items,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string? NextCursor);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<T> Items,
+    [property: global::Crossdock.Kernel.ContractField(2)] string? NextCursor);
+
+/// <summary>
+/// The key that makes a command idempotent.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record IdempotencyKey(
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Guid Value);

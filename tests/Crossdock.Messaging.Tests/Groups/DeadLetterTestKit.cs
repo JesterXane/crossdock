@@ -1,5 +1,5 @@
 using System.Text;
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Groups.DeadLetters;

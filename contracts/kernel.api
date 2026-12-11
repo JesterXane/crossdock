@@ -1,0 +1,36 @@
+// Snapshot of contracts/kernel.cxi, written by arch-idlgen snapshot. Do not edit.
+/// The Kernel: the few types every context shares (ARCH 2). It holds no business types; typed IDs and every other
+/// business type belong to their context's package.
+@owner(team: "crossdock-core")
+package kernel 1.0.0;
+
+/// An expected failure: a typed code and a message for people.
+record Error<C> {
+  1: code: C;
+  2: message: text;
+}
+
+/// One page of a keyset-paged listing. Pass `next_cursor` back to get the next page; it is absent on the last page.
+record Page<T> {
+  1: items: list<T>;
+  2: next_cursor: text?;
+}
+
+/// An amount of money with scale 4, in one currency.
+record Money {
+  1: amount: decimal(28, 4);
+  /// The ISO 4217 alphabetic currency code, for example `EUR`.
+  2: currency: text;
+}
+
+/// A measured quantity with scale 6, in one unit.
+record Quantity {
+  1: value: decimal(28, 6);
+  /// The UN/ECE Recommendation 20 unit code, for example `KGM`.
+  2: unit: text;
+}
+
+/// The key that makes a command idempotent: handling a command twice with the same key has no extra effect.
+record IdempotencyKey {
+  1: value: uuid;
+}

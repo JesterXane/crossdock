@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Reflection;
-using Crossdock.Contracts;
-using Crossdock.Contracts.Wire;
+using Crossdock.Kernel;
+using Crossdock.Wire;
 using Crossdock.Infrastructure.Wire;
 
 namespace Crossdock.Eventing.Wire;

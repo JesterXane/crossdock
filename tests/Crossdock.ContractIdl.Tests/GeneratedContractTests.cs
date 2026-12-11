@@ -1,15 +1,16 @@
 using System.Reflection;
-using Crossdock.Contracts;
-using Crossdock.Contracts.Wire;
+using Crossdock.Kernel;
 using Crossdock.Sample.Contracts;
-using Crossdock.SampleBase.Contracts;
+using Money = Crossdock.SampleBase.Contracts.Money;
+using SampleBaseContracts = Crossdock.SampleBase.Contracts;
 
 namespace Crossdock.ContractIdl.Tests;
 
 /// <summary>
 /// Uses the golden C# that arch-idlgen generates for <c>sample.cxi</c> and <c>sample_base.cxi</c> (ARCH 7a; wiki
 /// ARCH-Contract-IDL-Format): it compiles, its records and enums carry the IDL's numbers, its cache hints are
-/// attributes, and its service interface can be implemented and called.
+/// attributes, its constants and <c>@command</c> are generated, and its service interface can be implemented and called.
+/// <c>sample.cxi</c> uses the Kernel's <c>IdempotencyKey</c>, so it compiles against <c>Crossdock.Kernel</c> (ARCH 2).
 /// </summary>
 public class GeneratedContractTests
 {
@@ -68,7 +69,7 @@ public class GeneratedContractTests
         Assert.NotEqual(Money(1m), Money(2m));
         var pair = new Pair<Money, Empty>(Money(1m), new Empty());
         Assert.Equal(new Pair<Money, Empty>(Money(1m), new Empty()), pair);
-        var page = new Page<Item>([Item(1)], NextCursor: null);
+        var page = new SampleBaseContracts.Page<Item>([Item(1)], NextCursor: null);
         Assert.Single(page.Items);
     }
 
@@ -97,6 +98,24 @@ public class GeneratedContractTests
     }
 
     [Fact]
+    public void Constants_and_commands_are_generated()
+    {
+        Assert.Equal(1000, SampleConstants.MaxItems);
+        Assert.Equal(-40, SampleConstants.MinTemperature);
+        Assert.Equal("hello \"world\"", SampleConstants.Greeting);
+        Assert.True(SampleConstants.Enabled);
+        Assert.Equal(100, IItemStore.DefaultLimit);
+        var put = typeof(IItemStore).GetMethod(nameof(IItemStore.PutAsync))!;
+        Assert.NotNull(put.GetCustomAttribute<CommandAttribute>());
+        Assert.Equal(typeof(IdempotencyKey), put.GetParameters()[0].ParameterType);
+        Assert.Null(typeof(IItemStore).GetMethod(nameof(IItemStore.GetAsync))!.GetCustomAttribute<CommandAttribute>());
+        // Every generated type carries [GeneratedCode], so a test can tell it from a hand-written one.
+        Assert.All(
+            new[] { typeof(Item), typeof(ItemKind), typeof(IItemStore), typeof(SampleConstants) },
+            t => Assert.Equal("arch-idlgen", t.GetCustomAttribute<System.CodeDom.Compiler.GeneratedCodeAttribute>()!.Tool));
+    }
+
+    [Fact]
     public async Task The_service_interface_can_be_implemented_and_called()
     {
         IItemStore store = new Store([Item(1), Item(2), Item(3)]);
@@ -111,6 +130,9 @@ public class GeneratedContractTests
         var second = await store.ListPageAsync(first.Value.NextCursor, 2);
         Assert.Null(second.Value.NextCursor);
         Assert.Equal(Money(3.02m), (await store.PairAsync("ab", 3)).First);
+        var key = new IdempotencyKey(Guid.NewGuid());
+        Assert.Equal("SKU-4", (await store.PutAsync(key, Item(4))).Value.Sku);
+        Assert.Equal(SampleErrorCode.Invalid, (await store.PutAsync(new IdempotencyKey(Guid.Empty), Item(4))).Error.Code);
     }
 
     private sealed class Store(IReadOnlyList<Item> items) : IItemStore
@@ -141,18 +163,24 @@ public class GeneratedContractTests
         public Task<Item?> FindAsync(string sku, CancellationToken cancellationToken = default) =>
             Task.FromResult(items.FirstOrDefault(i => i.Sku == sku));
 
-        public Task<Result<Page<Item>, SampleError>> ListPageAsync(
+        public Task<Result<SampleBaseContracts.Page<Item>, SampleError>> ListPageAsync(
             string? cursor, int limit, CancellationToken cancellationToken = default)
         {
             var start = cursor is null ? 0 : int.Parse(cursor, System.Globalization.CultureInfo.InvariantCulture);
             var end = Math.Min(start + limit, items.Count);
             var next = end < items.Count ? end.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
-            return Task.FromResult(Result<Page<Item>, SampleError>.Success(new Page<Item>(items.Skip(start).Take(end - start).ToList(), next)));
+            return Task.FromResult(Result<SampleBaseContracts.Page<Item>, SampleError>.Success(new SampleBaseContracts.Page<Item>(items.Skip(start).Take(end - start).ToList(), next)));
         }
 
         public Task<Pair<Money, Empty>> PairAsync(string @ref, int @class, CancellationToken cancellationToken = default) =>
             Task.FromResult(new Pair<Money, Empty>(Money(@class + @ref.Length / 100m), new Empty()));
 
         public Task<Empty> PingAsync(CancellationToken cancellationToken = default) => Task.FromResult(new Empty());
+
+        public Task<Result<Item, SampleError>> PutAsync(
+            IdempotencyKey key, Item item, CancellationToken cancellationToken = default) =>
+            Task.FromResult(key.Value == Guid.Empty
+                ? Result<Item, SampleError>.Failure(new SampleError(SampleErrorCode.Invalid, "the nil key"))
+                : Result<Item, SampleError>.Success(item));
     }
 }

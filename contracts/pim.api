@@ -1,0 +1,132 @@
+// Snapshot of contracts/pim.cxi, written by arch-idlgen snapshot. Do not edit.
+/// PIM's published contract: read access to the product catalog, mirroring the HTTP API under /api/pim/v1.
+@owner(team: "crossdock-core")
+package pim 1.0.0;
+
+use kernel.{Error, Page};
+
+/// An item's identity.
+record ItemId {
+  1: value: uuid;
+}
+
+/// An item with its descriptions and every pack level it supports.
+record Item {
+  1: id: ItemId;
+  2: sku: text;
+  3: base_unit_code: text;
+  4: descriptions: list<ItemDescription>;
+  5: pack_levels: list<PackLevel>;
+}
+
+/// An item's description for one locale and channel.
+record ItemDescription {
+  1: locale_code: text;
+  2: channel_code: text;
+  3: description: text;
+}
+
+/// One level of an item's pack hierarchy, keyed by its role (BASE, INNER, CASE, PALLET).
+record PackLevel {
+  1: level_role_code: text;
+  2: package_type_code: text?;
+  3: gtin: text?;
+  /// What an INNER or CASE level directly contains.
+  4: contents: PackLevelContents?;
+  /// How a PALLET level is built.
+  5: pallet_config: PalletConfig?;
+  /// Computed from the hierarchy, never stored.
+  6: base_unit_quantity: decimal(28, 6);
+  7: dimensions: Dimensions;
+  8: weight: Weight;
+}
+
+/// What an INNER or CASE level directly contains, for example 12 BASE.
+record PackLevelContents {
+  1: contained_level_role_code: text;
+  2: quantity: decimal(28, 6);
+}
+
+/// A pallet built from `ti` units per layer and `hi` layers: `quantity` is `ti` times `hi`.
+record PalletConfig {
+  1: contained_level_role_code: text;
+  2: ti: int32;
+  3: hi: int32;
+  4: quantity: int32;
+}
+
+/// A level's outer dimensions.
+record Dimensions {
+  1: length: decimal(28, 6);
+  2: width: decimal(28, 6);
+  3: height: decimal(28, 6);
+  4: unit_code: text;
+}
+
+/// A level's gross and net weight.
+record Weight {
+  1: gross: decimal(28, 6);
+  2: net: decimal(28, 6);
+  3: unit_code: text;
+}
+
+/// A quantity converted between two pack levels of one item. A fractional result is flagged: `is_whole_units` is
+/// false, `whole_quantity` is the whole part and `remainder` is what is left, in the "from" level. Example: 37 BASE to
+/// CASE of a 12-pack gives 3.083333, whole 3, remainder 1 BASE.
+record ConversionResult {
+  1: item_id: ItemId;
+  2: sku: text;
+  3: quantity: decimal(28, 6);
+  4: from_level_role_code: text;
+  5: to_level_role_code: text;
+  6: converted_quantity: decimal(28, 6);
+  7: is_whole_units: boolean;
+  8: whole_quantity: decimal(28, 6);
+  9: remainder: decimal(28, 6);
+}
+
+/// The items found for a batch of SKUs, and the SKUs that matched no item.
+record ItemBatch {
+  1: items: list<Item>;
+  2: missing: list<text>;
+}
+
+/// Why an item lookup or listing failed.
+enum CatalogErrorCode {
+  1: item_not_found;
+  2: invalid_cursor;
+  3: invalid_limit;
+}
+
+/// Why a unit conversion failed.
+enum ConversionErrorCode {
+  1: item_not_found;
+  /// The unit code is not a pack level role (BASE, INNER, CASE, PALLET) or the alias EA.
+  2: unknown_unit;
+  /// The unit is a known level role, but the item has no level with that role.
+  3: unit_not_supported_by_item;
+  /// The converted quantity is too large to represent.
+  4: quantity_out_of_range;
+}
+
+/// Read access to the product catalog.
+service ItemCatalog {
+  /// The page size `list_items` uses when none is given.
+  const default_page_size: int32 = 100;
+  /// The largest page `list_items` returns, and the most SKUs `get_many_by_sku` takes.
+  const max_page_size: int32 = 1000;
+  @cache(max_age: 60s)
+  get_by_id(1: id: ItemId) -> Item ! Error<CatalogErrorCode>;
+  @cache(max_age: 60s)
+  get_by_sku(1: sku: text) -> Item ! Error<CatalogErrorCode>;
+  /// Up to `max_page_size` SKUs in one call. More is `invalid_limit`. A SKU that matches no item is listed in
+  /// `missing`, not an error.
+  @cache(max_age: 60s)
+  get_many_by_sku(1: skus: list<text>) -> ItemBatch ! Error<CatalogErrorCode>;
+  /// Keyset paging in id order. Pass no cursor for the first page, then the previous page's `next_cursor`.
+  list_items(1: cursor: text?, 2: limit: int32) -> Page<Item> ! Error<CatalogErrorCode>;
+  /// Converts a quantity between two levels of an item. `from` and `to` are level role codes (BASE, INNER, CASE,
+  /// PALLET) or EA as an alias for BASE.
+  convert(1: item_id: ItemId, 2: quantity: decimal(28, 6), 3: from: text, 4: to: text) -> ConversionResult ! Error<ConversionErrorCode>;
+  convert_by_sku(1: sku: text, 2: quantity: decimal(28, 6), 3: from: text, 4: to: text) -> ConversionResult ! Error<ConversionErrorCode>;
+}

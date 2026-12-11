@@ -1,5 +1,6 @@
 using System.Text;
-using Crossdock.Contracts.Messaging;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Data.Entities;
 using Crossdock.Messaging.Exchanges;
@@ -182,7 +183,7 @@ public sealed class RequestWireTests : IAsyncLifetime
         await _host.CreateGroupAsync("pricing", topics: ["price-requests"]);
         var responder = await _host.JoinAsync("pricing");
 
-        Task<Crossdock.Contracts.Result<PriceQuote, RequestError>> answered;
+        Task<Crossdock.Kernel.Result<PriceQuote, RequestError>> answered;
         await using (var scope = _host.Scope(Caller))
         {
             answered = scope.Get<IRequester>().RequestAsync<PriceQuery, PriceQuote>(

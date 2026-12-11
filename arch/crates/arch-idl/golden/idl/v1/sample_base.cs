@@ -11,13 +11,15 @@ namespace Crossdock.SampleBase.Contracts;
 /// An amount in one currency.
 /// </summary>
 /// <param name="CurrencyCode">The ISO 4217 currency code.</param>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Money(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] decimal Amount,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string CurrencyCode);
+    [property: global::Crossdock.Kernel.ContractField(1)] decimal Amount,
+    [property: global::Crossdock.Kernel.ContractField(2)] string CurrencyCode);
 
 /// <summary>
 /// One page of a listing.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Page<T>(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<T> Items,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string? NextCursor);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<T> Items,
+    [property: global::Crossdock.Kernel.ContractField(2)] string? NextCursor);

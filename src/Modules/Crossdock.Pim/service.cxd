@@ -7,7 +7,8 @@ owner: crossdock-core
 tier: 2
 
 libraries:
-  - contracts
+  - kernel
+  - pim-contracts
   - infrastructure
 
 stores:

@@ -1,4 +1,5 @@
-using Crossdock.Contracts.Messaging;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Eventing.Inbox;
 using Microsoft.EntityFrameworkCore;
 using static Crossdock.Messaging.Tests.Events.EventsHost;
@@ -94,32 +95,32 @@ public sealed class InboxPruneGraceTests
 
         public void Resume() => Volatile.Write(ref _paused, 0);
 
-        public async Task<Contracts.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
+        public async Task<Kernel.Result<IEventSubscription, EventSubscribeError>> SubscribeAsync(EventSubscription subscription, CancellationToken cancellationToken = default)
         {
             var subscribed = await inner.SubscribeAsync(subscription, cancellationToken);
-            return subscribed.IsFailure ? subscribed : Contracts.Result<IEventSubscription, EventSubscribeError>.Success(new Pausing(subscribed.Value, this));
+            return subscribed.IsFailure ? subscribed : Kernel.Result<IEventSubscription, EventSubscribeError>.Success(new Pausing(subscribed.Value, this));
         }
 
         private sealed class Pausing(IEventSubscription inner, PausingSubscriber owner) : IEventSubscription
         {
-            public async Task<Contracts.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default)
+            public async Task<Kernel.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>> PollAsync(int max, TimeSpan wait, CancellationToken cancellationToken = default)
             {
                 if (Volatile.Read(ref owner._paused) == 0)
                     return await inner.PollAsync(max, wait, cancellationToken);
                 Interlocked.Increment(ref owner._pausedPolls);
                 await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
-                return Contracts.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>.Success([]);
+                return Kernel.Result<IReadOnlyList<EventDelivery>, EventSubscribeError>.Success([]);
             }
 
-            public Task<Contracts.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default) => inner.AckAsync(delivery, cancellationToken);
+            public Task<Kernel.Result<bool, EventSubscribeError>> AckAsync(EventDelivery delivery, CancellationToken cancellationToken = default) => inner.AckAsync(delivery, cancellationToken);
 
-            public Task<Contracts.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
+            public Task<Kernel.Result<bool, EventSubscribeError>> NackAsync(EventDelivery delivery, string reason, bool retryable, CancellationToken cancellationToken = default) =>
                 inner.NackAsync(delivery, reason, retryable, cancellationToken);
 
-            public Task<Contracts.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
+            public Task<Kernel.Result<IReadOnlyList<RedeliverablePosition>, EventSubscribeError>> RedeliverableFromAsync(CancellationToken cancellationToken = default) =>
                 inner.RedeliverableFromAsync(cancellationToken);
 
-            public Task<Contracts.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
+            public Task<Kernel.Result<TimeSpan, EventSubscribeError>> QueueRetentionAsync(CancellationToken cancellationToken = default) => inner.QueueRetentionAsync(cancellationToken);
 
             public ValueTask DisposeAsync() => inner.DisposeAsync();
         }

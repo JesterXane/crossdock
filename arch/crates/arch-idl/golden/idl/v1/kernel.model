@@ -10,3 +10,6 @@ record Page
   type-param T
   field 1 items list<T>
   field 2 next_cursor text?
+record IdempotencyKey
+  doc "The key that makes a command idempotent."
+  field 1 value uuid

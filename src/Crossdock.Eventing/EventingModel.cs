@@ -1,5 +1,6 @@
 using System.Globalization;
-using Crossdock.Contracts.Messaging;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Eventing.Inbox;
 using Crossdock.Eventing.Outbox;
 using Crossdock.Infrastructure.Normalization;

@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 
 namespace Crossdock.Messaging.Storage;
 

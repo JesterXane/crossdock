@@ -4,7 +4,18 @@
 @owner(team: "crossdock-core")
 package sample 2.3.4;
 
+use kernel.{IdempotencyKey};
 use sample_base.{Money, Page};
+
+/// The most items one call returns.
+const max_items: uint16 = 1000;
+
+/// The lowest temperature, in degrees.
+const min_temperature: int8 = -40;
+
+const greeting: text = "hello \"world\"";
+
+const enabled: boolean = true;
 
 /// Every scalar type, once each.
 record AllScalars {
@@ -94,4 +105,11 @@ service ItemStore {
 
   @cache(max_age: 1d)
   ping() -> Empty;
+
+  /// The default page size.
+  const default_limit: int32 = 100;
+
+  /// Stores an item once per key.
+  @command
+  put(1: key: IdempotencyKey, 2: item: Item) -> Item ! SampleError;
 }
