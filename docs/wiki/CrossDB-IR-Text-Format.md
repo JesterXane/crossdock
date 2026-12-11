@@ -328,7 +328,9 @@ None of them outputs columns.
 
 - Every bound relation's output column becomes an IR column, except where a node passes its input's column on. A base-table column records `base` (decision 14).
 - A literal lowers to `lit(T, v)`, `T` its bound type and `v` its value: string escapes are resolved by `crossdb-crossql`'s decoder (decision 36) and the text parsed as `T`. A literal whose text isn't a valid `T` lowers to `cast(lit(TEXT, '…'), T)`, which fails when it runs (`CQ-RUN-0003`, decision 37). `NULL` is `null(T)`; a string literal with no type of its own is `TEXT`.
-- An implicit conversion is a `cast` (decision 6). A parameter keeps its marker; a positional `?` is numbered `$1`, `$2`, … in order.
+- An `INTERVAL '…' <qualifier>` literal is read with its qualifier, as ISO/IEC 9075-2's `<interval literal>` says (decision 46): `INTERVAL '1:30' HOUR TO MINUTE` is `lit(INTERVAL DAY TO SECOND, 0 01:30:00)`. One that doesn't fit its qualifier lowers to `cast(lit(TEXT, '…'), T)`, as above.
+- An implicit conversion is a `cast` (decision 6). A parameter keeps its marker; a positional `?` is numbered `$1`, `$2`, … in order. Every parameter is `null`: any can be bound to NULL (decision 47).
+- A `Scan`'s keys are the table's primary key and its unique and business keys whose columns are all NOT NULL; its `fds` are the declared functional dependencies (decision 48).
 - A binder operator lowers to its [function](#expressions); a negated form is `not(…)` around it, except `is_not_null` and `is_not_distinct`. A simple `CASE` lowers to `eq` conditions.
 
 **Queries**
