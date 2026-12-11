@@ -1,0 +1,15 @@
+format 3
+kind service
+name crossdb-server @3:7
+owner crossdb
+context "Storage"
+tier 1
+run runtime static-native
+run entry "bin/crossdb-server"
+run cpu weight 10000 period 1000ms quota 3600000ms
+run memory 18446742974197923840 bytes
+run io-weight 10000
+run pids 4294967295
+run port tcp 1
+run port udp 65535
+run identity xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

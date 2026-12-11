@@ -1,0 +1,36 @@
+format: 3
+kind: service
+name: crossdb-server
+context: Storage
+owner: crossdb
+tier: 1
+run:
+  runtime: static-native
+  entry: bin/srv+v2@x
+  args:
+    - ""
+    - "--tag #1"
+    - "say \"hi\" \\ there"
+    - plain words
+    - "key: value"
+    - "-x"
+    - "ends:"
+  env:
+    - EMPTY=
+    - B_2="x"
+    - "HASH=a #b"
+  cpu:
+    weight: 50
+    period: 100ms
+  memory: 1GiB
+  io-weight: 200
+  pids: 64
+  ports:
+    - udp 53
+    - tcp 53
+  identity: dns.crossdock
+  syscalls:
+    - name: setsockopt
+      reason: "Tunes the socket # buffers"
+    - name: bind
+      reason: Binds port 53

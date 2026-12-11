@@ -1,6 +1,7 @@
 # ARCH: the Rust workspace in arch/ (ARCH 1, JAM-668). A reusable workflow, called from ci.yml; the required check
 # "Build and test" needs it, so branch protection does not change. Runs on x86_64 Linux and on Windows (JAM-668
-# decision 28), so path and line-ending handling is tested on both.
+# decision 28), so path and line-ending handling is tested on both, and on aarch64 Linux (JAM-727 decision 122), so the
+# process runner's seccomp allow-lists are recorded on both architectures it filters for.
 #
 #   1. installs the pinned toolchain with a pinned rustup-init, checked against its SHA-256;
 #   2. compiles crossdb-policy with plain rustc and runs the std-only, layering and unsafe gates and the format gate
@@ -9,9 +10,19 @@
 #   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
 #   4. runs the tests: the parsers, the golden files, 20,000 fuzz inputs per target, and arch-fitness on this
 #      repository;
-#   5. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
+#   5. on Linux, lints the workspace for the leg's static musl target and checks arch-artifact links statically
+#      (ARCH 59);
+#   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
 #      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
-#   6. on Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3.
+#   7. on x86_64 Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
+#   8. on Linux, removes every container runtime package (JAM-727 decision 25), then runs the process runner's
+#      isolation tests as root (JAM-727 decision 21), last and in their own target directory, so no root-owned file
+#      is left where the steps before write;
+#   9. on Linux, records the seccomp allow-lists with `arch-run record` as root (JAM-727 decisions 111 and 122) and
+#      uploads them as the workflow artifact seccomp-recorded-lists-<arch>, for review before they are committed;
+#  10. on Linux, runs `arch-run serve` under systemd as root on the recorded binaries (JAM-727 decisions 124, 125
+#      and 128): the app and crossdb-server started, a tampered artifact refused, an OOM kill, a crash, stop and
+#      restart, a runner restart, and no container runtime on the machine.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -34,6 +45,16 @@ jobs:
             rustup-target: x86_64-unknown-linux-gnu
             rustup-init: rustup-init
             rustup-sha256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+            arch: x86_64
+            musl: x86_64-unknown-linux-musl
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rustup-target: aarch64-unknown-linux-gnu
+            rustup-init: rustup-init
+            rustup-sha256: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+            arch: aarch64
+            musl: aarch64-unknown-linux-musl
+            rid: linux-arm64
           - os: windows-latest
             rustup-target: x86_64-pc-windows-msvc
             rustup-init: rustup-init.exe
@@ -96,6 +117,18 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # ARCH 59 (JAM-727): the runner and arch-artifact ship as static binaries linked against musl. The target comes
+      # from the pinned toolchain; only the Linux legs add it, each for its own architecture.
+      - name: Static musl build (Linux)
+        if: runner.os == 'Linux'
+        env:
+          MUSL: ${{ matrix.musl }}
+        run: |
+          rustup target add "$MUSL"
+          cargo clippy --workspace --all-targets --locked --target "$MUSL" -- -D warnings
+          cargo build -p arch-artifact --release --locked --target "$MUSL"
+          file "target/$MUSL/release/arch-artifact" | tee /dev/stderr | grep -q "static"
+
       - name: Architecture fitness functions (CLAUDE.md rule 1)
         run: cargo run -q -p arch-fitness --locked -- check --root .. --github
 
@@ -110,8 +143,9 @@ jobs:
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
+      # Also used by the allow-list recording on both Linux legs, which publishes Crossdock.App.
       - name: Set up .NET (ARCH 2 demo)
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -124,3 +158,179 @@ jobs:
           for n in 1 2 3 4; do
             cargo run -q -p arch-contracts-demo --locked -- --scene "$n"
           done
+      # ARCH 59 (JAM-727 decision 90): what the runner's kernel offers for io.weight (decision 88: iocost enabled in
+      # io.cost.qos, or BFQ as the scheduler). Printed only; never fails.
+      - name: Kernel io.weight support (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          uname -r
+          grep -E 'BLK_CGROUP|BFQ' "/boot/config-$(uname -r)" || true
+          cat /sys/fs/cgroup/cgroup.controllers /sys/fs/cgroup/cgroup.subtree_control || true
+          for d in /sys/block/*/queue/scheduler; do echo "$d: $(cat "$d")"; done || true
+          sudo cat /sys/fs/cgroup/io.cost.qos /sys/fs/cgroup/io.cost.model || true
+          t=/sys/fs/cgroup/arch-io-probe
+          sudo mkdir -p "$t/child"
+          echo +io | sudo tee "$t/cgroup.subtree_control" >/dev/null || true
+          ls "$t/child" | grep '^io\.' || true
+          sudo cat "$t/child/io.weight" || true
+          sudo rmdir "$t/child" "$t" || true
+
+      # ARCH 59 (JAM-727 decision 91): the tests, like `serve`, require the kernel to apply io.weight on the disk they
+      # write to (decision 88). This runner's kernel has iocost built in but off, so this step turns it on for the disk
+      # holding /tmp, standing in for the machine's own setup (ARCH 37 provisioning in production). The runner itself
+      # never enables iocost.
+      - name: Enable iocost on the test disk (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          src=$(findmnt -no SOURCE -T /tmp)
+          disk=$(lsblk -ndo PKNAME "$src")
+          [ -n "$disk" ] || disk=$(basename "$src")
+          dev=$(cat "/sys/class/block/$disk/dev")
+          echo "/tmp is on $src, disk $disk ($dev)"
+          echo "$dev enable=1" | sudo tee /sys/fs/cgroup/io.cost.qos
+          sudo cat /sys/fs/cgroup/io.cost.qos
+
+      # ARCH 59 (JAM-727 decision 25): no third-party container runtime on the machine. The runner image ships Docker,
+      # containerd, runc and podman packages; this throwaway machine loses them before any root test runs, and
+      # tests/serve.rs asserts none is on PATH or running.
+      - name: Remove the container runtimes (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo systemctl stop docker.socket docker.service containerd.service 2>/dev/null || true
+          pkgs=$(dpkg-query -W -f='${Package}\n' | grep -E '^(docker|containerd|moby|runc|crun|podman)' || true)
+          echo "removing: ${pkgs:-nothing}"
+          [ -z "$pkgs" ] || sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $pkgs
+
+      # ARCH 59 (JAM-727 decision 21): the isolation tests start real instances (namespaces, a cgroup, a veth pair),
+      # which needs root. The static probe they run is built first, as the runner user.
+      - name: Isolation tests as root (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-isolation
+          MUSL: ${{ matrix.musl }}
+        run: |
+          cargo build -q -p arch-run-probe --locked --target "$MUSL"
+          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
+            ARCH_RUN_PROBE="$CARGO_TARGET_DIR/$MUSL/debug/arch-run-probe" \
+            cargo test -p arch-run --test isolation --locked -- --ignored --test-threads 1
+
+      # ARCH 59 (JAM-727 decisions 111, 116, 117 and 122): records the system calls each runtime's instances make on
+      # this leg's architecture, with `arch-run record` as root, and uploads the lists for review. They are committed by
+      # hand to tools/arch-run/seccomp/<profile>.<arch>.list once reviewed; this step never writes them. The
+      # static-native lists hold crossdb-server's calls only; the probe's are recorded so the isolation tests can name
+      # its extra calls in their manifests (decision 117). The app is built with the pinned system libraries (dotnet-runtime-libs.sh), serves two HTTP
+      # requests, then gets SIGINT, so its shutdown is recorded too. Runs even if the isolation tests failed.
+      - name: Record the seccomp allow-lists (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-record
+          DOTNET_NOLOGO: "1"
+          ARCH: ${{ matrix.arch }}
+          MUSL: ${{ matrix.musl }}
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          t=$CARGO_TARGET_DIR
+          w=/tmp/arch-record
+          sudo rm -rf "$w"
+          mkdir -m 755 "$w" "$w/probe" "$w/server" "$w/lists"
+          cargo build -q -p arch-run -p arch-artifact --locked
+          cargo build -q -p arch-run-probe --locked --target "$MUSL"
+          (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target "$MUSL")
+          dotnet publish ../src/Crossdock.App -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
+          tools/arch-run/dotnet-runtime-libs.sh --arch "$ARCH" "$w/app"
+          # A binary every instance's user can reach, as in the isolation tests.
+          install -m 555 "$t/debug/arch-run" "$w/arch-run"
+          install -m 555 "$t/$MUSL/debug/arch-run-probe" "$w/probe/arch-run-probe"
+          install -m 555 "$t/$MUSL/release/crossdb-server" "$w/server/crossdb-server"
+          cat > "$w/probe.cxd" <<'EOF'
+          format: 3
+          kind: service
+          name: arch-run-probe
+          context: Test
+          owner: arch
+          tier: 3
+          run:
+            runtime: static-native
+            entry: arch-run-probe
+            cpu:
+              weight: 100
+              period: 100ms
+            memory: 64MiB
+            io-weight: 100
+            pids: 16
+            identity: arch-run-probe.crossdock
+          EOF
+          art="$t/debug/arch-artifact"
+          "$art" keygen --out "$w/signing.key" | tail -n 1 > "$w/trusted"
+          "$art" build --descriptor ../crossdb/crates/crossdb-server/service.cxd --dir "$w/server" --release r1 \
+            --key "$w/signing.key" --source "$w/source"
+          "$art" build --descriptor ../src/Crossdock.App/service.cxd --dir "$w/app" --release r1 \
+            --key "$w/signing.key" --source "$w/source"
+          enabled=$(cat /sys/fs/cgroup/cgroup.subtree_control)
+          case " $enabled " in *" io "*) ;; *) echo +io | sudo tee /sys/fs/cgroup/cgroup.subtree_control ;; esac
+          # One record run: unit, release, out file, then any extra flags. Each run has a state directory of its own.
+          record() {
+            sudo "$w/arch-run" record --trusted-keys "$w/trusted" --store "$w/store" --source "$w/source" \
+              --state "$w/state-$3" --instance-subnet 10.251.2.0/30 --first-uid 3200000000 \
+              --unit "$1" --release "$2" --out "$w/lists/$3.list" "${@:4}"
+          }
+          record crossdb-server r1 crossdb-server
+          # The probe, twice: every command the isolation tests use, then an abort (the crash test).
+          for run in "all:say out err e lines 3 whoami hostname pid procs links ls / read /proc/self/status alloc 1 sleep 100 exit 0" \
+                     "crash:say before crash"; do
+            name=${run%%:*}
+            cp "$w/probe.cxd" "$w/probe-$name.cxd"
+            printf '  args:\n' >> "$w/probe-$name.cxd"
+            for a in ${run#*:}; do printf '    - %s\n' "$a" >> "$w/probe-$name.cxd"; done
+            "$art" build --descriptor "$w/probe-$name.cxd" --dir "$w/probe" --release "$name" \
+              --key "$w/signing.key" --source "$w/source"
+            record arch-run-probe "$name" "probe-$name" || true
+          done
+          # The app: slot 0 of 10.251.2.0/30 is 10.251.2.1. Its /data volume is made and chowned by the runner.
+          mkdir -m 755 "$w/data"
+          record app r1 app --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
+          rec=$!
+          ok=0
+          for _ in $(seq 1 120); do
+            if curl -sf -o /dev/null http://10.251.2.1:8080/; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" = 1 ]; then
+            curl -sf -o /dev/null -w "GET / %{http_code}\n" http://10.251.2.1:8080/
+            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8080/api/pim/v1/items
+          else
+            echo "::error::the app did not answer on 10.251.2.1:8080 within 120 s"
+          fi
+          # Only the recorder: anchored on its path, so neither sudo (which would forward a second SIGINT, and the
+          # second kills the instance) nor init ("arch-run init") matches. The first SIGINT stops the app with SIGTERM.
+          sudo pkill -INT -f "^$w/arch-run record " || true
+          wait "$rec" || true
+          cat "$w/app-record.out"
+          sudo chown -R "$(id -u):$(id -g)" "$w/lists"
+          ls -l "$w/lists"
+          [ "$ok" = 1 ] && [ -s "$w/lists/app.list" ] && [ -s "$w/lists/crossdb-server.list" ]
+
+      - name: Upload the recorded allow-lists (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seccomp-recorded-lists-${{ matrix.arch }}
+          path: /tmp/arch-record/lists/
+          if-no-files-found: warn
+
+      # ARCH 59 (JAM-727 decisions 124, 125 and 134 to 136): `arch-run serve` started by systemd as in production
+      # (a plain runner unit; the instances in their own unit, Delegate=yes, DelegateSubgroup=hold) and driven
+      # through its socket, on the probe,
+      # crossdb-server and app the recording step built. One test at a time: the secrets directory is fixed.
+      - name: Runner tests under systemd (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-isolation
+        run: |
+          w=/tmp/arch-record
+          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
+            ARCH_RUN_PROBE="$w/probe/arch-run-probe" ARCH_RUN_SERVER="$w/server/crossdb-server" ARCH_RUN_APP="$w/app" \
+            cargo test -p arch-run --test serve --locked -- --ignored --test-threads 1

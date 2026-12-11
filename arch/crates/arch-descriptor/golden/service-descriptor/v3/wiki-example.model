@@ -1,0 +1,17 @@
+format 3
+kind host
+name app @3:7
+owner crossdock-core
+service pim @6:5
+run runtime dotnet-self-contained
+run entry "Crossdock.App"
+run arg 0 "--urls"
+run arg 1 "http://0.0.0.0:8080"
+run env ASPNETCORE_ENVIRONMENT "Production"
+run cpu weight 100 period 100ms quota 200ms
+run memory 536870912 bytes
+run io-weight 100
+run pids 256
+run port tcp 8080
+run identity app.crossdock
+run syscall io_uring_setup "DB 3 runtime creates its rings"

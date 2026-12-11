@@ -42,6 +42,7 @@ crossdb/data/unicode/*/uca/allkeys.txt filter=lfs diff=lfs merge=lfs -text
 crossdb/data/unicode/*/uca/CollationTest_*.txt filter=lfs diff=lfs merge=lfs -text
 crossdb/data/cldr/*/common/uca/*.txt filter=lfs diff=lfs merge=lfs -text
 crossdb/data/cldr/*/common/main/*.xml filter=lfs diff=lfs merge=lfs -text
+crossdb/data/nist-cavp/shs/SHA512LongMsg.rsp filter=lfs diff=lfs merge=lfs -text
 
 # Shell scripts run in Linux (CI and WSL): keep LF on every checkout.
 *.sh text eol=lf

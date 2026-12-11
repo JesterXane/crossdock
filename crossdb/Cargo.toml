@@ -18,3 +18,8 @@ edition = "2024"
 rust-version = "1.100.1"
 license-file = "../LICENSE"
 publish = false
+
+# Which layers hold deployable programs or libraries of the running system: each of their packages needs a
+# service.cxd (arch-fitness; wiki ARCH-Service-Descriptor-Format). Added in JAM-727 (ARCH 59, decision 36).
+[workspace.metadata.arch]
+deployable-layers = ["interfaces"]

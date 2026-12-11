@@ -1,0 +1,15 @@
+[package]
+name = "arch-run-demo"
+description = "The ARCH 59 visual demo: signed artifacts started by our own process runner in namespaces and cgroups, a tampered artifact refused, an OOM kill, isolation between instances and the last lines before a crash (JAM-727)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dev-dependencies]
+arch-artifact = { path = "../../crates/arch-artifact" }
+arch-descriptor = { path = "../../crates/arch-descriptor" }

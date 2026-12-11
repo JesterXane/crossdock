@@ -111,6 +111,7 @@ Every engine PR that adds or changes a format:
 `crossdb-policy formats` enforces what a machine can check (`.github/workflows/crossdb.yml`). It fails:
 
 - a registry line that doesn't parse, or that names a crate, wiki page, golden directory or source file that doesn't exist;
+- a format whose registered and skipped versions do not run from 1 without gaps, or a version that is both registered and skipped;
 - a golden directory with no `DIGESTS`, a `DIGESTS` line that doesn't match its file, or a file the `DIGESTS` file doesn't list;
 - a golden directory, `golden/<id>/v<N>/` anywhere in the workspace, that no registry line names;
 - when run with `--base <commit>`: any change to or deletion of a committed golden file since that commit (a move that keeps the bytes is allowed);
@@ -123,6 +124,8 @@ The pull request template (`.github/pull_request_template.md`) carries the same 
 The registry's source is `crossdb/formats.txt`, one format version per line, and `crossdb-policy` checks it. Each line has seven fields: the format ID, the version, the owning crate, the wiki page (with an optional anchor), the golden directory, the source files that define its bytes, and the format's **fuzz target** in crossdb-fuzz's registry. The fuzz target is required for every format, with no opt-out (rule 13; approved by the user on 2026-12-08 in DB 6). DB 6 (JAM-733) added the check that each named target exists: `crossdb-policy formats` looks for the target's module file (`probe-journal` is `probe_journal.rs`) and its `TARGET` in `ALL` in the folder `[workspace.metadata.policy] fuzz-targets` names (default `testing/crossdb-fuzz/src/targets`).
 
 The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear machinery ticket that will add the target (decision AL in DB 6, approved by the user on 2026-12-09). The per-PR `crossdb-policy formats` accepts a pending target and prints each pending format with its ticket (`PENDING <id>/<version> fuzz target: JAM-N`; with `--github`, also a warning annotation on the run). It still fails on a named target whose file or `ALL` entry is missing. `crossdb-policy formats --release` fails while any format is pending: it runs every night in `crossdb-fuzz-nightly.yml` and before the MVP is declared done. Anything after `pending:` other than `JAM-` and digits is a syntax error. This table shows the same lines.
+
+A version number that will never exist is declared on a **skip line** instead (user-approved 2026-12-09, JAM-727): `<id> <version> skipped <reason>`, where the reason is one or more words saying why. A format's registered and skipped versions together must run from 1 without gaps, so a number can only be left out on purpose. A skipped version has no golden directory. The only skip line today is `service-descriptor 2` in `arch/formats.txt`: a frozen format 1 golden file pins `format: 2` as unsupported, so the descriptor's `run:` format is 3 (wiki ARCH-Service-Descriptor-Format).
 
 | Format | Crate | Specification | Golden or reference files (under `crossdb/`) | Fuzz target |
 | -- | -- | -- | -- | -- |

@@ -1,4 +1,5 @@
-//! Linux bindings: hand-written `extern "C"` declarations against glibc, which `std` already links.
+//! Linux bindings: hand-written `extern "C"` declarations against the C library `std` already links: glibc, or musl
+//! for static binaries (JAM-727).
 //!
 //! Constants come from the kernel UAPI headers (`asm-generic/fcntl.h`, `arch/arm64/include/uapi/asm/fcntl.h`,
 //! `asm-generic/mman-common.h`, `linux/mman.h`, `linux/fcntl.h`, `linux/stat.h`, `linux/random.h`). Where x86_64 and
@@ -127,14 +128,22 @@ pub struct StatfsBuf {
 // `fallocate`, `ftruncate`, `statx`, `fstatfs`, `mmap`, `munmap`, `madvise`, `mprotect`, `getrandom`,
 // `sched_setaffinity` with `cpu_set_t *` as a byte pointer, `fcntl`, `gethostname`) on LP64 Linux,
 // where `off64_t` is `i64`, `size_t` is `usize` and `ssize_t` is `isize`. The `*64` symbols are glibc's large-file
-// names, which exist on both x86_64 and aarch64.
+// names, which exist on both x86_64 and aarch64. the pinned toolchain's musl `libc.a` defines no `*64` symbols (checked with `nm`); its
+// `off_t` is `int64_t` on every architecture, so its plain `open`, `pread`, `pwrite`, `fallocate`, `ftruncate`,
+// `fstatfs` and `mmap` have exactly these signatures, and `link_name` binds the same Rust names to them. musl's
+// `struct statfs` also starts with `f_type` as an `unsigned long` and is smaller than `StatfsBuf`.
 unsafe extern "C" {
+    #[cfg_attr(target_env = "musl", link_name = "open")]
     pub fn open64(path: *const c_char, flags: c_int, ...) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "pread")]
     pub fn pread64(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
+    #[cfg_attr(target_env = "musl", link_name = "pwrite")]
     pub fn pwrite64(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
     pub fn fdatasync(fd: c_int) -> c_int;
     pub fn fsync(fd: c_int) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "fallocate")]
     pub fn fallocate64(fd: c_int, mode: c_int, offset: i64, len: i64) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "ftruncate")]
     pub fn ftruncate64(fd: c_int, length: i64) -> c_int;
     pub fn statx(
         dirfd: c_int,
@@ -143,7 +152,9 @@ unsafe extern "C" {
         mask: c_uint,
         buf: *mut Statx,
     ) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "fstatfs")]
     pub fn fstatfs64(fd: c_int, buf: *mut StatfsBuf) -> c_int;
+    #[cfg_attr(target_env = "musl", link_name = "mmap")]
     pub fn mmap64(
         addr: *mut c_void,
         len: usize,
@@ -160,6 +171,88 @@ unsafe extern "C" {
     pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     pub fn gethostname(name: *mut c_char, len: usize) -> c_int;
 }
+
+// ---- process isolation (ARCH 59, JAM-727 decision 8; safe wrappers in `isolation.rs`) ----
+
+// SAFETY: these match the prototypes in glibc and musl on LP64 Linux (`man 2 mount`, `umount2`, `pivot_root`,
+// `sethostname`, `setresuid`, `setresgid`, `setgroups`, `prctl`, `dup2`, `execve`, `_exit`, `fork`, `kill`, `waitid`,
+// `waitpid`, `getpid`, `signal`, `syscall`, `socket`, `bind`, `send`, `recv`, declared exactly as in `net/linux.rs`, `statvfs`, `man 3 statvfs`, `statfs`, `man 2 statfs`, `read`, `man 2 read`, `ioctl`, `man 2 ioctl`, and `poll`, `man 2 poll`, with `struct pollfd` laid out as in
+// `net/linux.rs`): `uid_t`, `gid_t`, `pid_t` and `id_t` are 32-bit, `idtype_t` is an `int`,
+// `size_t` is `usize`, `ssize_t` is `isize`, `socklen_t` is 32-bit, and `siginfo_t` is passed as a pointer to a 128-byte buffer (`SigInfo`). Both C libraries export
+// every one of these names (checked with `nm` against the pinned toolchain's musl `libc.a` and Ubuntu 24.04's glibc).
+// Neither exports `clone3`, `pidfd_send_signal`, `seccomp`, `rt_sigprocmask` or `rt_sigtimedwait` wrappers that
+// match the kernel's interface, so those go through `syscall` with the kernel's argument types.
+unsafe extern "C" {
+    pub fn mount(
+        source: *const c_char,
+        target: *const c_char,
+        fstype: *const c_char,
+        flags: std::ffi::c_ulong,
+        data: *const c_void,
+    ) -> c_int;
+    pub fn umount2(target: *const c_char, flags: c_int) -> c_int;
+    pub fn pivot_root(new_root: *const c_char, put_old: *const c_char) -> c_int;
+    pub fn sethostname(name: *const c_char, len: usize) -> c_int;
+    pub fn setresuid(ruid: c_uint, euid: c_uint, suid: c_uint) -> c_int;
+    pub fn setresgid(rgid: c_uint, egid: c_uint, sgid: c_uint) -> c_int;
+    pub fn setgroups(size: usize, list: *const c_uint) -> c_int;
+    pub fn prctl(
+        option: c_int,
+        arg2: std::ffi::c_ulong,
+        arg3: std::ffi::c_ulong,
+        arg4: std::ffi::c_ulong,
+        arg5: std::ffi::c_ulong,
+    ) -> c_int;
+    pub fn dup2(old: c_int, new: c_int) -> c_int;
+    pub fn execve(
+        path: *const c_char,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> c_int;
+    pub fn _exit(status: c_int) -> !;
+    pub fn fork() -> c_int;
+    pub fn kill(pid: c_int, sig: c_int) -> c_int;
+    pub fn waitid(idtype: c_int, id: c_uint, info: *mut SigInfo, options: c_int) -> c_int;
+    pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    pub fn getpid() -> c_int;
+    pub fn signal(sig: c_int, handler: usize) -> usize;
+    pub fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    pub fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    pub fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
+    pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+    pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+    pub fn statvfs(path: *const c_char, buf: *mut StatvfsBuf) -> c_int;
+    pub fn statfs(path: *const c_char, buf: *mut StatfsBuf) -> c_int;
+    pub fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+    pub fn getsockopt(
+        fd: c_int,
+        level: c_int,
+        name: c_int,
+        value: *mut c_void,
+        len: *mut u32,
+    ) -> c_int;
+    pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+    pub fn ioctl(fd: c_int, request: std::ffi::c_ulong, ...) -> c_int;
+}
+
+/// `struct pollfd` (`<poll.h>`: an `int` and two `short`s, 8 bytes), the same layout as `net/linux.rs`'s.
+#[repr(C)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
+/// Room for `struct statvfs` (112 bytes in glibc and musl on LP64). Only `f_flag` is read: an `unsigned long` at byte
+/// 72, after eight 8-byte counts and the 8-byte `f_fsid` in both libraries' headers (`bits/statvfs.h`, musl
+/// `include/sys/statvfs.h`, where the `f_fsid` padding is zero bits wide on 64-bit targets).
+#[repr(C, align(8))]
+pub struct StatvfsBuf(pub [u8; 128]);
+
+/// Room for `siginfo_t` (128 bytes on every Linux architecture, `asm-generic/siginfo.h` `SI_MAX_SIZE`). On LP64 the
+/// SIGCHLD fields start at byte 16: `si_pid` (16), `si_uid` (20), `si_status` (24); `si_code` is at byte 8.
+#[repr(C, align(8))]
+pub struct SigInfo(pub [u8; 128]);
 
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| {
