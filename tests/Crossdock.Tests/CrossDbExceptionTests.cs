@@ -45,6 +45,7 @@ public class CrossDbExceptionTests
     [InlineData(CrossDbCodes.PageChecksumMismatch, typeof(CrossDbInternalException), "XX001", false)]
     [InlineData(CrossDbCodes.FeatureNotSupported, typeof(CrossDbFeatureNotSupportedException), "0A000", false)]
     [InlineData(CrossDbCodes.DirectoryInUse, typeof(CrossDbObjectStateException), "55006", false)]
+    [InlineData(CrossDbCodes.WalHoldLimitReached, typeof(CrossDbProgramLimitException), "54000", false)]
     public void The_SQLSTATE_class_picks_the_exception_type(string name, Type expected, string sqlState, bool transient)
     {
         var ex = CrossDbException.Create(name, "m");

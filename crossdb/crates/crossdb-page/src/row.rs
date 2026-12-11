@@ -50,6 +50,17 @@ pub struct Full {
     pub available: usize,
 }
 
+/// Why [`RowPage::put`] or [`RowPage::replace`] could not place a tuple in its slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutError {
+    /// The page has no room for the tuple, even after compaction.
+    Full(Full),
+    /// The slot cannot take the tuple: for `put`, it is live or past the next new slot; for `replace`, it is not live.
+    Slot { slot: u32, slot_count: u32 },
+    /// The bytes are not a valid tuple ([`check_tuple`]).
+    Tuple(crossdb_prims::format::FormatError),
+}
+
 /// A `ROW` page in a buffer of exactly its size. Reading needs `B: AsRef<[u8]>`; changing it needs `AsMut` too.
 /// A changed page must be [`RowPage::seal`]ed before it is written.
 #[derive(Debug, Clone)]
@@ -156,6 +167,14 @@ impl<B: AsRef<[u8]>> RowPage<B> {
         self.bytes().len() - (SLOTS_AT + self.slot_count() as usize * SLOT_LEN) - used
     }
 
+    /// The whole tuple in slot `n`, its 8-byte header included (what the write-ahead log records, DB 16), or `None`
+    /// if the slot is dead or does not exist.
+    pub fn tuple_bytes(&self, n: u32) -> Option<&[u8]> {
+        self.get(n)?;
+        let (off, len) = self.slot(n);
+        Some(&self.bytes()[off as usize..(off + len) as usize])
+    }
+
     fn dead_slot(&self) -> Option<u32> {
         (0..self.slot_count()).find(|&n| self.slot(n).1 & DEAD != 0)
     }
@@ -228,6 +247,76 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RowPage<B> {
         Ok(n)
     }
 
+    /// Writes `tuple` (header included) at the low end of the tuples and points slot `n` at it. The caller has made
+    /// room: `free_space` covers the tuple and, when `n` is a new slot, the slot itself.
+    fn place(&mut self, n: u32, tuple: &[u8]) {
+        let rounded = round8(tuple.len());
+        let start = self.tuple_start() - rounded;
+        {
+            let b = self.b();
+            b[start..start + tuple.len()].copy_from_slice(tuple);
+            b[start + tuple.len()..start + rounded].fill(0);
+        }
+        self.set_u32(76, start as u32);
+        if n == self.slot_count() {
+            self.set_u32(72, n + 1);
+        }
+        self.set_slot(n, start as u32, tuple.len() as u32);
+    }
+
+    /// Makes `needed` bytes of free space, compacting the page if that is enough; `Full` if it is not.
+    fn make_room(&mut self, needed: usize) -> Result<(), Full> {
+        if self.free_space() < needed {
+            let available = self.reclaimable();
+            if available < needed {
+                return Err(Full { needed, available });
+            }
+            self.compact();
+        }
+        Ok(())
+    }
+
+    /// Puts a whole tuple (header included, checked by [`check_tuple`]) in slot `n`, which must be a dead slot or the
+    /// next new one (`n == slot_count`). It is how the write-ahead log redoes an insert and undoes a delete (DB 16,
+    /// wiki: CrossDB-Storage-Format, "Records"): the tuple goes back in exactly its slot. On error the page is
+    /// unchanged.
+    pub fn put(&mut self, n: u32, tuple: &[u8]) -> Result<(), PutError> {
+        check_tuple(tuple, 0).map_err(PutError::Tuple)?;
+        let count = self.slot_count();
+        let new_slot = n == count;
+        if n > count || (!new_slot && self.get(n).is_some()) {
+            return Err(PutError::Slot {
+                slot: n,
+                slot_count: count,
+            });
+        }
+        let needed = round8(tuple.len()) + if new_slot { SLOT_LEN } else { 0 };
+        self.make_room(needed).map_err(PutError::Full)?;
+        self.place(n, tuple);
+        Ok(())
+    }
+
+    /// Replaces the live tuple in slot `n` with `tuple` (header included, checked by [`check_tuple`]): how the log
+    /// redoes and undoes a replace. On error the page is unchanged.
+    pub fn replace(&mut self, n: u32, tuple: &[u8]) -> Result<(), PutError> {
+        check_tuple(tuple, 0).map_err(PutError::Tuple)?;
+        let Some(old) = self.tuple_bytes(n) else {
+            return Err(PutError::Slot {
+                slot: n,
+                slot_count: self.slot_count(),
+            });
+        };
+        let needed = round8(tuple.len());
+        let available = self.reclaimable() + round8(old.len());
+        if available < needed {
+            return Err(PutError::Full(Full { needed, available }));
+        }
+        self.delete(n);
+        self.make_room(needed).map_err(PutError::Full)?;
+        self.place(n, tuple);
+        Ok(())
+    }
+
     /// Marks slot `n` dead and zeroes its tuple. Returns `false` if it was not live.
     pub fn delete(&mut self, n: u32) -> bool {
         if self.get(n).is_none() {
@@ -295,6 +384,59 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> RowPage<B> {
     pub fn seal(&mut self) {
         seal(self.b());
     }
+}
+
+/// Checks one whole tuple, header included, read from byte `base` of its file or log: at least 8 bytes; flags with
+/// only bit 0 defined; record version 1; the reserved byte zero; and a body length that is the rest of the bytes.
+/// The write-ahead log's decoder checks every logged tuple with it (DB 16).
+pub fn check_tuple(tuple: &[u8], base: u64) -> Result<(), crossdb_prims::format::FormatError> {
+    if tuple.len() < TUPLE_HEADER_LEN {
+        return Err(fail(
+            base,
+            0,
+            "tuple length",
+            Problem::TooSmall {
+                value: tuple.len() as u64,
+                minimum: TUPLE_HEADER_LEN as u64,
+            },
+        ));
+    }
+    let flags = u16_at(tuple, 0);
+    if flags & !HAS_OLDER_VERSIONS != 0 {
+        return Err(fail(
+            base,
+            0,
+            "tuple flags",
+            Problem::NonZeroReserved {
+                value: (flags & !HAS_OLDER_VERSIONS).into(),
+            },
+        ));
+    }
+    if tuple[2] != RECORD_VERSION {
+        return Err(fail(
+            base,
+            2,
+            "record version",
+            Problem::UnknownVersion {
+                version: tuple[2].into(),
+                newest: RECORD_VERSION.into(),
+            },
+        ));
+    }
+    zero(tuple, 3, 4, base, "tuple reserved")?;
+    let body = u32_at(tuple, 4) as usize;
+    if body + TUPLE_HEADER_LEN != tuple.len() {
+        return Err(fail(
+            base,
+            4,
+            "body length",
+            Problem::LengthMismatch {
+                stored: body as u64,
+                computed: (tuple.len() - TUPLE_HEADER_LEN) as u64,
+            },
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the `ROW` body of a page whose common header has passed. `page` is exactly the page.
@@ -385,41 +527,7 @@ fn check_body(page: &[u8], base: u64) -> Result<(), crossdb_prims::format::Forma
         }
         // The gap before this tuple is zero.
         zero(page, covered, off, base, "gap")?;
-        let flags = u16_at(page, off);
-        if flags & !HAS_OLDER_VERSIONS != 0 {
-            return Err(fail(
-                base,
-                off,
-                "tuple flags",
-                Problem::NonZeroReserved {
-                    value: (flags & !HAS_OLDER_VERSIONS).into(),
-                },
-            ));
-        }
-        if page[off + 2] != RECORD_VERSION {
-            return Err(fail(
-                base,
-                off + 2,
-                "record version",
-                Problem::UnknownVersion {
-                    version: page[off + 2].into(),
-                    newest: RECORD_VERSION.into(),
-                },
-            ));
-        }
-        zero(page, off + 3, off + 4, base, "tuple reserved")?;
-        let body = u32_at(page, off + 4) as usize;
-        if body + TUPLE_HEADER_LEN != l {
-            return Err(fail(
-                base,
-                off + 4,
-                "body length",
-                Problem::LengthMismatch {
-                    stored: body as u64,
-                    computed: (l - TUPLE_HEADER_LEN) as u64,
-                },
-            ));
-        }
+        check_tuple(&page[off..off + l], base + off as u64)?;
         // Padding after the body, up to the next multiple of 8, is zero.
         zero(page, off + l, end, base, "padding")?;
         covered = end;
@@ -595,5 +703,120 @@ mod tests {
         p.seal();
         let p = RowPage::open(p.into_inner(), id, 0).unwrap();
         assert_eq!(p.get(n).unwrap().body, &body[..]);
+    }
+
+    fn tuple(flags: u16, body: &[u8]) -> Vec<u8> {
+        let mut t = vec![0u8; TUPLE_HEADER_LEN + body.len()];
+        t[0..2].copy_from_slice(&flags.to_le_bytes());
+        t[2] = RECORD_VERSION;
+        t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+        t[8..].copy_from_slice(body);
+        t
+    }
+
+    fn reopened(mut p: RowPage<Vec<u8>>) -> RowPage<Vec<u8>> {
+        p.seal();
+        RowPage::open(p.into_inner(), id(), 0).unwrap()
+    }
+
+    #[test]
+    fn put_restores_a_tuple_in_exactly_its_slot() {
+        let mut p = RowPage::init(vec![0u8; 4096], id(), 0);
+        let a = p.insert(b"alpha", 0).unwrap();
+        let b = p.insert(b"bravo", HAS_OLDER_VERSIONS).unwrap();
+        let saved = p.tuple_bytes(a).unwrap().to_vec();
+        assert_eq!(saved, tuple(0, b"alpha"));
+        assert_eq!(
+            p.tuple_bytes(b).unwrap(),
+            tuple(HAS_OLDER_VERSIONS, b"bravo")
+        );
+        // Undo of a delete: the tuple goes back in its dead slot.
+        assert!(p.delete(a));
+        assert_eq!(p.tuple_bytes(a), None);
+        p.put(a, &saved).unwrap();
+        // Redo of an insert into the next new slot.
+        p.put(2, &tuple(0, b"charlie")).unwrap();
+        let p = reopened(p);
+        assert_eq!(p.get(a).unwrap().body, b"alpha");
+        assert_eq!(p.get(b).unwrap().body, b"bravo");
+        assert_eq!(p.get(2).unwrap().body, b"charlie");
+        assert_eq!(p.slot_count(), 3);
+    }
+
+    #[test]
+    fn put_refuses_a_live_slot_a_gap_and_a_bad_tuple_leaving_the_page_unchanged() {
+        let mut p = RowPage::init(vec![0u8; 4096], id(), 0);
+        p.insert(b"alpha", 0).unwrap();
+        let before = p.bytes().to_vec();
+        assert_eq!(
+            p.put(0, &tuple(0, b"x")),
+            Err(PutError::Slot {
+                slot: 0,
+                slot_count: 1
+            })
+        );
+        assert_eq!(
+            p.put(2, &tuple(0, b"x")),
+            Err(PutError::Slot {
+                slot: 2,
+                slot_count: 1
+            })
+        );
+        let mut bad = tuple(0, b"x");
+        bad[4] = 9;
+        assert!(matches!(p.put(1, &bad), Err(PutError::Tuple(e)) if e.field == "body length"));
+        assert!(
+            matches!(p.put(1, &[0u8; 4]), Err(PutError::Tuple(e)) if e.field == "tuple length")
+        );
+        assert!(matches!(
+            p.put(1, &tuple(0, &[7u8; 5000])),
+            Err(PutError::Full(_))
+        ));
+        assert_eq!(p.bytes(), &before[..]);
+    }
+
+    #[test]
+    fn replace_swaps_a_live_tuple_in_place_and_undoes_back() {
+        let mut p = RowPage::init(vec![0u8; 4096], id(), 0);
+        let a = p.insert(b"short", 0).unwrap();
+        p.insert(b"other", 0).unwrap();
+        let old = p.tuple_bytes(a).unwrap().to_vec();
+        let new = tuple(HAS_OLDER_VERSIONS, &[5u8; 300]);
+        p.replace(a, &new).unwrap();
+        assert_eq!(p.tuple_bytes(a).unwrap(), &new[..]);
+        p.replace(a, &old).unwrap();
+        let p = reopened(p);
+        assert_eq!(p.get(a).unwrap().body, b"short");
+        assert_eq!(p.get(1).unwrap().body, b"other");
+    }
+
+    #[test]
+    fn replace_uses_the_old_tuples_space_and_refuses_what_cannot_fit() {
+        let mut p = RowPage::init(vec![0u8; 4096], id(), 0);
+        // One tuple filling the page: a replace of the same size fits only by reusing its space.
+        let room = 4096 - SLOTS_AT - SLOT_LEN - TUPLE_HEADER_LEN;
+        let a = p.insert(&vec![1u8; room], 0).unwrap();
+        assert_eq!(p.free_space(), 0);
+        p.replace(a, &tuple(0, &vec![2u8; room])).unwrap();
+        assert_eq!(p.get(a).unwrap().body[0], 2);
+        let before = p.bytes().to_vec();
+        assert!(matches!(
+            p.replace(a, &tuple(0, &vec![3u8; room + 8])),
+            Err(PutError::Full(_))
+        ));
+        assert!(matches!(
+            p.replace(1, &tuple(0, b"x")),
+            Err(PutError::Slot { slot: 1, .. })
+        ));
+        assert_eq!(p.bytes(), &before[..]);
+    }
+
+    #[test]
+    fn check_tuple_reports_offsets_from_its_base() {
+        let mut t = tuple(0, b"body");
+        t[2] = 3;
+        let e = check_tuple(&t, 1000).unwrap_err();
+        assert_eq!((e.offset, e.field), (1002, "record version"));
+        assert!(check_tuple(&tuple(HAS_OLDER_VERSIONS, b""), 0).is_ok());
     }
 }

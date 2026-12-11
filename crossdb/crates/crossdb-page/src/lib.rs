@@ -6,6 +6,7 @@
 //! - [`data_file`]: `crossdb.data.<n>`, the pages of one size class (`data-file/1`).
 //! - [`doublewrite`]: `crossdb.dwb`, the ring of page images that repairs a torn page (`doublewrite/1`).
 //! - [`store`]: [`PageStore`], which writes pages through the doublewrite file and repairs torn pages on open.
+//! - [`log`]: [`LogFlush`], the write-ahead log as the page store sees it, to keep the WAL rule (DB 16).
 //! - [`golden`]: the examples behind the golden files.
 #![forbid(unsafe_code)]
 
@@ -14,10 +15,12 @@ pub mod doublewrite;
 mod error;
 pub mod golden;
 pub mod header;
+pub mod log;
 pub mod row;
 pub mod store;
 
 pub use error::PageError;
 pub use header::{PageHeader, PageId, PageType};
-pub use row::RowPage;
+pub use log::LogFlush;
+pub use row::{PutError, RowPage};
 pub use store::{PageStore, Recovery};

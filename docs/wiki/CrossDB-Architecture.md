@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35) and `crossdb-page-demo` (DB 13). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-page-demo` (DB 13) and `crossdb-wal-demo` (DB 16). |
 
 ## Layers
 
@@ -36,7 +36,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
-| 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
+| 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery`, `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
 | 4 | query | `crossdb-crossql`, `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo`, `crossdb-wal-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -298,7 +298,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 24 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 26 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -438,6 +438,26 @@ DB 13 (JAM-740) built the first storage-layer crate, `crossdb-page`. The byte la
 | Demo | `crossdb/demos/crossdb-page-demo` | 64 KiB, 1 MiB and 64 MiB pages round trip; a flipped byte with no copy is quarantined, refused, then released; a misdirected write is repaired by the read; a torn write is repaired on reopen; the page metrics. |
 
 Writes are buffered with explicit flushes. Direct I/O, and benchmarks of every path, are deferred to the final phase (rule 20; JAM-1022 holds the fuzz targets and benchmarks).
+
+## Write-ahead log (DB 16)
+
+DB 16 (JAM-743) built `crossdb-wal`: the write-ahead log, with group commit. The byte layouts are on [CrossDB Storage Format, "Write-ahead log (DB 16)"](CrossDB-Storage-Format#write-ahead-log-db-16). The log is one endless stream of bytes; a record's LSN is its byte offset in it. The stream is cut into segment files of 64 MiB (the size is a power of two of at least 64 KiB, set when the log is created). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Formats | `crates/crossdb-wal/src/format.rs` | `wal-segment/1`: a segment's 4096-byte header (magic `CDBWAL01`: start LSN, size, log ID), then batches. A batch is 4096-aligned and zero-padded, with a 40-byte header: an `xxh3-64/1` checksum, its LSN, its length, the previous batch's checksum (a chain) and its record count. Records have a 32-byte header (kind, version, length, transaction ID, previous LSN of the same transaction). Kinds: change, commit, abort and CLR (a compensation record with its undo-next LSN). A change carries one `ROW` page operation (format, insert, delete, replace) with the old and new tuples. `wal-control/1`: `wal/crossdb.walctl` (magic `CDBWCTL1`): the log ID, the segment size, the scan start and up to 64 retention holds. Every decoder returns the field and its byte offset, and never panics. |
+| The log | `crates/crossdb-wal/src/wal.rs` | `Wal::open` creates the log in `wal/`, or reads the control file, checks every segment's header, scans the batches from the scan start and cuts the log at the first batch that is not accepted (a torn tail, or a recycled segment's old bytes), zeroing the rest of that segment. `append`, `commit` and `abort` add records to the open batch. A durable `commit` returns once its record is flushed. |
+| Group commit | `wal.rs`, `Inner::flush_past` | The first caller that needs a flush becomes the leader: it seals the open batch, writes it into its segments and flushes them, while new records go into the next batch. Callers whose LSN that flush covers return when it ends; the others wait and one of them leads the next flush. |
+| Relaxed commits | `wal.rs`, `Inner::relaxed_flusher` | `Durability::Relaxed` returns at once. The thread `crossdb-wal-relaxed` flushes the open batch every `relaxed_delay` (200 ms by default), unless a durable commit's flush took it first. A crash in between loses the commit. |
+| Segments | `wal.rs` | The next segment is created before the current one fills. A segment behind the scan start and every hold is recycled: renamed to a future segment's name, its header rewritten. At most 2 segments are kept ahead of the one being written; the rest are deleted. |
+| Retention holds | `wal.rs`, `set_hold`, `move_hold`, `release_hold` | A named hold keeps the log from its LSN (a CDC consumer, a backup, a replica). Setting and releasing one rewrite the control file. When a hold keeps more than `hold_blocking_segments` segments (16 by default), `wal.hold_blocking` (WARN) is emitted once, until the count falls back under the limit. The archive hook is told of each segment once it is complete. |
+| Reading | `wal.rs`, `reader`, `read_at` | `reader(from)` returns the records in order from a batch's LSN, checking each batch. `read_at(lsn)` reads one record directly, as undo does along a transaction's previous-LSN chain. |
+| The WAL rule | `crates/crossdb-page/src/log.rs`, `store.rs` (`keep_wal_rule`) | `PageStore::open` takes the log as a `LogFlush`. Before a page is written in place, the log is flushed past the page's LSN. A store with no log refuses a page with an LSN above 0 (`PageLogMissing`). |
+| Events, errors and metrics | `wal.rs`, `src/error.rs`, `crates/crossdb-sys/src/events.rs` | Events: `wal.segment_recycled`, `wal.hold_set`, `wal.hold_released` (INFO) and `wal.hold_blocking` (WARN). `WalError` implements `Diagnostic`, with the codes `WalHoldLimitReached` (54000), `WalHoldUnknown` (55000), `WalForeignSegment` and `WalControlMissing` (XX001), plus `PageLogMissing` (XX000) in `crossdb-page`. With a telemetry hub, the metrics `crossdb.wal.commits` (by durability), `crossdb.wal.flushes`, `crossdb.wal.bytes`, `crossdb.wal.segments`, `crossdb.wal.holds`, `crossdb.wal.flushed_lsn` and the histograms `crossdb.wal.commit.duration` and `crossdb.wal.group.size`. |
+| Golden files | `crates/crossdb-wal/golden/`, `src/golden.rs` | Two 64 KiB segments with every record kind and `ROW` operation and a batch spanning both; two control files. Read by `crossdb-golden` and by `tests/golden.rs`, which also checks the writer still writes them. |
+| Demo | `crossdb/demos/crossdb-wal-demo` | Group commit across eight threads, the WAL rule, a relaxed commit flushed by the timer, a torn tail cut on reopen, a hold kept then released, the WAL metrics; `commit`, `dump`, `tear`, `hold` and `release` by hand. |
+
+Checkpoints, redo and undo come with DB 17; until then the log is written and read, and nothing replays it. The decoders' fuzz targets and the benchmarks are deferred (rules 20 and 22; JAM-1034).
 
 ## CI
 

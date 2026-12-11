@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-wal"
-description = "CrossDB storage: write-ahead log with group commit (planned: DB 16)."
+description = "CrossDB storage: write-ahead log with group commit (DB 16)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,15 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "storage"
+
+[dependencies]
+# DB 11's error model and telemetry hub (error codes, metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# Files, direct I/O and the data directory (DB 2, DB 17a).
+crossdb-io = { path = "../crossdb-io" }
+# Page IDs, `ROW` tuples and the `LogFlush` trait the log implements (DB 13; decision 12).
+crossdb-page = { path = "../crossdb-page" }
+# DB 10's file prefixes and checksums.
+crossdb-prims = { path = "../crossdb-prims" }
+# Files and events.
+crossdb-sys = { path = "../crossdb-sys" }

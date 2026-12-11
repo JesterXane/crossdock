@@ -22,3 +22,4 @@ crossdb-prims = { path = "../../crates/crossdb-prims" }
 crossdb-probe = { path = "../crossdb-probe" }
 crossdb-rt = { path = "../../crates/crossdb-rt" }
 crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

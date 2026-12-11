@@ -49,8 +49,8 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 34 engine crates, 13 test crates, 5 tools and 14 demos.
-    assert_eq!(report.crates, 66);
+    // 34 engine crates, 13 test crates, 5 tools and 15 demos.
+    assert_eq!(report.crates, 67);
     assert!(report.source_files >= 41);
 }
 
@@ -313,16 +313,16 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     assert!(report.is_clean(), "{:#?}", report.findings);
 
     s.append(
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         None,
         &[
-            "crossdb-wal (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
+            "crossdb-buffer (storage, layer 1) depends on crossdb-sim (test) in [dependencies]",
             "on test crates only under [dev-dependencies]",
         ],
     );
@@ -367,13 +367,13 @@ fn a_layer_violation_through_workspace_dependencies_fails() {
         "\n[workspace.dependencies]\ncrossdb-raft = { path = \"crates/crossdb-raft\" }\n",
     );
     s.append(
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         "\n[dependencies]\ncrossdb-raft = { workspace = true }\n",
     );
     only(
         &check(&s.root),
         Rule::Layering,
-        "crates/crossdb-wal/Cargo.toml",
+        "crates/crossdb-buffer/Cargo.toml",
         None,
         &["depends on crossdb-raft (distribution, layer 6)"],
     );
@@ -535,7 +535,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 66 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 67 crates"), "{out}");
 
     let s = copy();
     s.append(

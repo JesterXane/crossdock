@@ -331,3 +331,26 @@ fn rename_replaces_the_target_even_while_it_is_open() {
     drop(storage);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_subfolder_is_created_once_and_renames_inside_it_replace_the_target() {
+    let dir = scratch("subdir");
+    let storage = Storage::open(
+        &dir,
+        StorageOptions::new(Mode::Embedded),
+        Arc::new(RecordingSink::new()),
+    )
+    .unwrap();
+    storage.create_subdir("wal").unwrap();
+    // A second create is a no-op.
+    storage.create_subdir("wal").unwrap();
+    assert!(dir.join("wal").is_dir());
+    std::fs::write(dir.join("wal/a.new"), b"new").unwrap();
+    std::fs::write(dir.join("wal/a"), b"old").unwrap();
+    storage.rename_in("wal", "a.new", "a").unwrap();
+    assert_eq!(std::fs::read(dir.join("wal/a")).unwrap(), b"new");
+    assert_eq!(entries(&dir.join("wal")), vec!["a"]);
+    storage.sync_subdir("wal").unwrap();
+    drop(storage);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

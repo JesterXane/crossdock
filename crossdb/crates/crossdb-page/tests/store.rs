@@ -1,12 +1,13 @@
 //! `PageStore` against a real data directory: round trips per size class, a flipped byte, a misdirected write, a
 //! torn write repaired from the doublewrite file, and the ring wrapping and growing. Then DB 11's integration: a
-//! damaged page repaired on read, quarantine and release, the events and the metrics.
+//! damaged page repaired on read, quarantine and release, the events and the metrics. Then DB 16's WAL rule: the log
+//! flushed past a page's LSN before the page is written, and a page with an LSN refused by a store with no log.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::telemetry::Config;
@@ -15,7 +16,7 @@ use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::data_file;
 use crossdb_page::doublewrite;
 use crossdb_page::row::Tuple;
-use crossdb_page::{PageError, PageId, PageStore, Recovery, RowPage};
+use crossdb_page::{LogFlush, PageError, PageId, PageStore, Recovery, RowPage};
 use crossdb_sys::events::{Event, NoopSink, RecordingSink};
 
 fn scratch(name: &str) -> PathBuf {
@@ -30,10 +31,40 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn open(dir: &Path) -> (PageStore, Recovery) {
+/// A write-ahead log in memory: it records every flush it is asked for, and fails them when told to.
+#[derive(Default)]
+struct TestLog {
+    flushed: AtomicU64,
+    requests: Mutex<Vec<u64>>,
+    fail: AtomicBool,
+}
+
+impl LogFlush for TestLog {
+    fn flushed_lsn(&self) -> u64 {
+        self.flushed.load(Ordering::SeqCst)
+    }
+
+    fn flush_past(&self, lsn: u64) -> Result<(), crossdb_diag::Error> {
+        self.requests.lock().unwrap().push(lsn);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(crossdb_diag::Error::new(
+                Code::IoError,
+                "the log's flush failed",
+            ));
+        }
+        self.flushed.fetch_max(lsn + 1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn open_with_log(dir: &Path, log: Option<Arc<dyn LogFlush>>) -> (PageStore, Recovery) {
     let storage =
         Storage::open(dir, StorageOptions::new(Mode::Embedded), Arc::new(NoopSink)).unwrap();
-    PageStore::open(storage, None).unwrap()
+    PageStore::open(storage, None, log).unwrap()
+}
+
+fn open(dir: &Path) -> (PageStore, Recovery) {
+    open_with_log(dir, Some(Arc::new(TestLog::default())))
 }
 
 fn row_page(id: PageId, lsn: u64, body: &[u8]) -> Vec<u8> {
@@ -288,7 +319,8 @@ fn open_recording(
 ) -> (PageStore, Arc<RecordingSink>) {
     let sink = Arc::new(RecordingSink::new());
     let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), sink.clone()).unwrap();
-    let (store, _) = PageStore::open(storage, telemetry).unwrap();
+    let log: Arc<dyn LogFlush> = Arc::new(TestLog::default());
+    let (store, _) = PageStore::open(storage, telemetry, Some(log)).unwrap();
     (store, sink)
 }
 
@@ -519,6 +551,71 @@ fn the_metrics_count_allocated_and_written_pages_per_class() {
             "crossdb.page.writes class=16 counter 1",
         ]
     );
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_log_is_flushed_past_the_highest_page_lsn_before_the_pages_are_written() {
+    let dir = scratch("walrule");
+    let log = Arc::new(TestLog::default());
+    let (store, _) = open_with_log(&dir, Some(log.clone()));
+    let a = PageId::new(16, 0).unwrap();
+    let b = PageId::new(16, 1).unwrap();
+    store
+        .write(&[&row_page(a, 7, b"a"), &row_page(b, 12, b"b")])
+        .unwrap();
+    assert_eq!(*log.requests.lock().unwrap(), vec![12]);
+    assert_eq!(log.flushed_lsn(), 13);
+    // Already durable: no flush is asked for.
+    store.write(&[&row_page(a, 9, b"a2")]).unwrap();
+    assert_eq!(*log.requests.lock().unwrap(), vec![12]);
+    // A page never logged (LSN 0) needs no flush either.
+    store.write(&[&row_page(b, 0, b"b2")]).unwrap();
+    assert_eq!(*log.requests.lock().unwrap(), vec![12]);
+    // At the flushed LSN is not durable yet.
+    store.write(&[&row_page(a, 13, b"a3")]).unwrap();
+    assert_eq!(*log.requests.lock().unwrap(), vec![12, 13]);
+    assert_eq!(first_body(&store, a), b"a3");
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failed_log_flush_writes_nothing_and_keeps_the_logs_code() {
+    let dir = scratch("walfail");
+    let log = Arc::new(TestLog::default());
+    let (store, _) = open_with_log(&dir, Some(log.clone()));
+    let a = PageId::new(16, 0).unwrap();
+    store.write(&[&row_page(a, 1, b"old")]).unwrap();
+    log.fail.store(true, Ordering::SeqCst);
+    let e = store.write(&[&row_page(a, 5, b"new")]).unwrap_err();
+    assert!(matches!(e, PageError::Log(_)), "{e}");
+    assert_eq!(e.code(), Code::IoError);
+    assert_eq!(first_body(&store, a), b"old");
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_store_with_no_log_writes_only_pages_never_logged() {
+    let dir = scratch("nolog");
+    let (store, _) = open_with_log(&dir, None);
+    let a = PageId::new(16, 0).unwrap();
+    let b = PageId::new(16, 1).unwrap();
+    store.write(&[&row_page(a, 0, b"never logged")]).unwrap();
+    assert_eq!(first_body(&store, a), b"never logged");
+    let e = store
+        .write(&[&row_page(a, 0, b"x"), &row_page(b, 4, b"y")])
+        .unwrap_err();
+    assert!(
+        matches!(e, PageError::LogMissing { page, lsn: 4 } if page == b),
+        "{e}"
+    );
+    assert_eq!(e.code(), Code::PageLogMissing);
+    // Nothing of the refused write reached the disk.
+    assert_eq!(first_body(&store, a), b"never logged");
+    assert!(matches!(store.read(b), Err(PageError::NeverWritten { .. })));
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -336,6 +336,20 @@ pub enum Event {
         /// `version-changed` or `no-longer-resolves`.
         reason: &'static str,
     },
+    /// A write-ahead log segment no longer needed was renamed to a future segment's name for reuse (DB 16, JAM-743).
+    WalSegmentRecycled { from: String, to: String },
+    /// A retention hold was set: the log is kept from `lsn` onward for `name`.
+    WalHoldSet { name: String, lsn: u64 },
+    /// A retention hold was released; `lsn` is where it stood.
+    WalHoldReleased { name: String, lsn: u64 },
+    /// One retention hold keeps more than `limit` segments (the WAL option `hold_blocking_segments`): `segments` are
+    /// kept only because of it.
+    WalHoldBlocking {
+        name: String,
+        lsn: u64,
+        segments: u64,
+        limit: u64,
+    },
 }
 
 impl Event {
@@ -366,6 +380,10 @@ impl Event {
             Event::UnicodeTables { .. } => "unicode.tables",
             Event::CollationVersions { .. } => "collation.versions",
             Event::CollationIndexStale { .. } => "collation.index_stale",
+            Event::WalSegmentRecycled { .. } => "wal.segment_recycled",
+            Event::WalHoldSet { .. } => "wal.hold_set",
+            Event::WalHoldReleased { .. } => "wal.hold_released",
+            Event::WalHoldBlocking { .. } => "wal.hold_blocking",
         }
     }
 
@@ -658,6 +676,25 @@ impl Event {
                     f.push(("current_version", v.clone()));
                 }
                 f.push(("reason", reason.to_string()));
+            }
+            Event::WalSegmentRecycled { from, to } => {
+                f.push(("from", from.clone()));
+                f.push(("to", to.clone()));
+            }
+            Event::WalHoldSet { name, lsn } | Event::WalHoldReleased { name, lsn } => {
+                f.push(("name", name.clone()));
+                f.push(("lsn", lsn.to_string()));
+            }
+            Event::WalHoldBlocking {
+                name,
+                lsn,
+                segments,
+                limit,
+            } => {
+                f.push(("name", name.clone()));
+                f.push(("lsn", lsn.to_string()));
+                f.push(("segments", segments.to_string()));
+                f.push(("limit", limit.to_string()));
             }
         }
         f

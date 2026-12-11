@@ -271,6 +271,33 @@ impl Storage {
         sync_dir(&dir).map_err(|error| self.flush_failed(&dir, error))
     }
 
+    /// Creates the subfolder `name` of the directory if it does not exist, and flushes the directory's entries so the
+    /// subfolder survives a crash (DB 16: the write-ahead log's `wal/` folder).
+    pub fn create_subdir(&self, name: &str) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)?;
+        match std::fs::create_dir(self.inner.dir.join(name)) {
+            Ok(()) => self.sync_dir(),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Flushes the entries of the subfolder `name` (after creating, renaming or deleting a file in it).
+    pub fn sync_subdir(&self, name: &str) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)?;
+        let dir = self.inner.dir.join(name);
+        sync_dir(&dir).map_err(|error| self.flush_failed(&dir, error))
+    }
+
+    /// [`Storage::rename`] inside the subfolder `sub`: renames `sub/from` to `sub/to`, replacing `to` if it exists,
+    /// then flushes the subfolder's entries.
+    pub fn rename_in(&self, sub: &str, from: &str, to: &str) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)?;
+        let dir = self.inner.dir.join(sub);
+        std::fs::rename(dir.join(from), dir.join(to))?;
+        self.sync_subdir(sub)
+    }
+
     /// Renames `from` to `to` inside the directory, replacing `to` if it exists, then flushes the directory's entries.
     /// After it returns, `to` holds `from`'s bytes; a crash before then leaves `to` as it was or with `from`'s bytes,
     /// never a mix. `from`'s bytes must already be flushed. This is the pattern of PostgreSQL's `durable_rename`
