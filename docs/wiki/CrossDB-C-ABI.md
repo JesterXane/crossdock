@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-11, during JAM-754 (DB 27)._
 
-**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 39, all approved by the user from 2026-12-09 to 2026-12-11. They will be in `docs/proof/JAM-754.md`.
+**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 41, all approved by the user from 2026-12-09 to 2026-12-11. They will be in `docs/proof/JAM-754.md`.
 
 CrossDB runs inside the calling process through one shared library, `crossdb.dll` on Windows and `libcrossdb.so` on Linux, built from the crate `crossdb/crates/crossdb-ffi`. Every language that can call C can use it: the C header is `crossdb.h`, and .NET calls it through `LibraryImport` declarations in `src/Crossdock.CrossDb.Native`. All three are generated from one declaration file, `crossdb/crates/crossdb-ffi/abi/crossdb.abi`, by `crossdb-abigen` ([ABI declaration file](#abi-declaration-file)).
 
@@ -120,7 +120,9 @@ typedef struct crossdb_error_field {
 
 - `crossdb_db_error(db, &info)`, `crossdb_conn_error(conn, &info)` and `crossdb_reply_error(reply, i, &info)` fill `info`. The pointers in it stay valid until the next call on the same handle, or until the handle is freed.
 - After a successful call the record holds `status = CROSSDB_OK` and empty strings.
-- **Codes.** DB 11's registry (`crossdb/errors.txt`, wiki [CrossDB-Error-Codes](CrossDB-Error-Codes)) is the only source of `code` and `sqlstate` (decision 4). DB 27 adds four codes there: `AbiMisuse`, `AbiVersionMismatch`, `ConnectionPoisoned` and `DatabasePoisoned`. `CROSSDB_INVALID_ARGUMENT` uses DB 11's `InvalidArgument`, and `CROSSDB_IN_USE` uses `DirectoryInUse`. A CrossQL error carries both its DB 11 code and its CrossQL code and span.
+- `crossdb_db_error` and `crossdb_conn_error` work on a poisoned or failed handle: they are how the caller reads why it was poisoned.
+- Batches keep no error record. A failed `crossdb_batch_info`, `crossdb_value_fetch` or `crossdb_value_text` is told by its status alone: `CROSSDB_INVALID_ARGUMENT` for a null pointer, an index past the end or a buffer too small.
+- **Codes.** DB 11's registry (`crossdb/errors.txt`, wiki [CrossDB-Error-Codes](CrossDB-Error-Codes)) is the only source of `code`, and `sqlstate` is that code's SQLSTATE (decision 4), except for CrossQL errors, below. DB 27 adds five codes there: `AbiMisuse`, `AbiVersionMismatch`, `ConnectionPoisoned`, `DatabasePoisoned` and `CrossQlError`. `CROSSDB_INVALID_ARGUMENT` uses DB 11's `InvalidArgument`, and `CROSSDB_IN_USE` uses `DirectoryInUse`. A CrossQL error (lex, parse, bind, lower or plan) has the DB 11 code `CrossQlError`, also added by DB 27, in the new class `42` (decision 41); its `sqlstate` is the CrossQL code's own (`42601` for a syntax error, `42Z01` for a refused full scan), and `crossql_code` and the span say which rule refused it.
 - **The lock holder.** For `CROSSDB_IN_USE`, the fields are the holder record (DB 17a, [CrossDB-Lock-Holder-Format](CrossDB-Lock-Holder-Format)): `pid`, `host`, `mode`, `version` and `started` (RFC 3339 UTC). The message reads `the data directory is in use by PID 4120 on db1 (embedded, crossdb 0.1.0, since 2026-12-09T14:02:11Z)`. When the holder record is missing or unreadable, the fields are absent and the message says so; only the operating system's lock decides.
 - **Trace.** An error raised during a call that carried a [trace block](#trace-context) carries that trace context, so DB 11's telemetry links it to the caller's trace.
 
@@ -149,9 +151,10 @@ crossdb_status crossdb_open(const uint8_t *path, uint64_t path_len,
                             const crossdb_open_options *options, crossdb_db **out_db);
 ```
 
+- `options` is required: a null `options`, or a `size` smaller than the 1.0 struct, is `CROSSDB_INVALID_ARGUMENT`.
 - `crossdb_open` creates the directory if it does not exist, opens its storage in embedded mode (DB 17a's lock, DB 13's self-test) and opens the engine, which runs recovery (DB 17).
 - Like `sqlite3_open_v2`, it writes a handle to `*out_db` even when it fails, except for `CROSSDB_INVALID_ARGUMENT` on a null `out_db` ([SQLite, "Opening A New Database Connection"](https://www.sqlite.org/c3ref/open.html)). That handle holds the error record: read it with `crossdb_db_error`, then free it with `crossdb_close`. Every other call on a failed handle returns `CROSSDB_MISUSE`.
-- `crossdb_close(db)` takes the engine's shutdown checkpoint, drops every file and releases the directory lock.
+- `crossdb_close(db)` takes the engine's shutdown checkpoint, drops every file and releases the directory lock. If the checkpoint fails, `crossdb_close` returns the error and leaves the handle open, with the engine already dropped and the lock released, so the error record can be read; the next `crossdb_close` frees it. Recovery (DB 17) restores the last committed state at the next open.
 - The database handle also keeps the **in-memory catalog** (decision 30): a `MemoryCatalog` (DB 46) that CrossQL DDL sent through any of its connections builds. It is not stored, and is gone when the handle is closed. A stored catalog replaces it later without an ABI change.
 
 ## Statements
@@ -170,7 +173,7 @@ Statements are generic and frozen in 1.0: prepare, bind, execute and fetch (deci
   - **CrossQL** text is parsed and bound against the database's in-memory catalog (DB 35, DB 36), with the connection's session settings. A DDL statement changes the catalog when it executes, and returns no batch. An `EXPLAIN` statement returns its plan ([Explain](#explain)). Any other statement is refused at execute with `FeatureNotSupported` (`0A000`), until CrossQL runs (DB 167a, JAM-970). Prepare reports lex, parse and bind errors with their CrossQL code and span.
   - **Command** text is one of the [built-in commands](#built-in-commands).
 - One statement per prepare. CrossQL text with several statements is refused with `InvalidArgument`.
-- `crossdb_execute` runs the statement on the calling thread, with the parameters bound at that moment. `crossdb_fetch` then returns its result batches in order: `CROSSDB_OK` and a batch, until `CROSSDB_DONE`. A statement with no result returns `CROSSDB_DONE` at once. Executing again discards the batches not yet fetched.
+- `crossdb_execute` runs the statement on the calling thread, with the parameters bound at that moment. `crossdb_fetch` then returns its result batches in order: `CROSSDB_OK` and a batch, until `CROSSDB_DONE`. A statement with no result returns `CROSSDB_DONE` at once. Executing again discards the batches not yet fetched. `crossdb_fetch` before the first `crossdb_execute` is `CROSSDB_MISUSE`.
 - `options` may be null, which means no trace context and no flags:
 
 ```c
@@ -221,6 +224,7 @@ crossdb_status crossdb_clear_bindings(crossdb_stmt *stmt);
 - The value bytes are the fixed-width bytes of [Fixed-width values](CrossDB-Storage-Format#fixed-width-values) (for example 4 little-endian bytes for `INT32`) or the variable-width bytes of [Variable-width values](CrossDB-Storage-Format#variable-width-values) (the UTF-8 bytes of a `TEXT`). The library checks them as the `row-record/1` decoder does, and refuses bad bytes with `InvalidArgument`, naming the parameter and the offset.
 - `crossdb_bind_text` binds a value given as its [canonical text](CrossDB-Storage-Format#canonical-text). It is how a C caller binds types C has no native form for: `INT128`, `INT256`, the unsigned 128- and 256-bit integers, `FLOAT16`, `FLOAT128`, `FLOAT256` and `DECIMAL` (decision 35).
 - Binding copies the value. The caller's buffers are not read after the call returns.
+- A parameter the statement uses but that is not bound fails at execute (or at submit), not at prepare, with `InvalidArgument` naming the parameter: binding happens between the two.
 
 ## The completion queue
 
@@ -254,6 +258,7 @@ crossdb_status crossdb_wait_handle(crossdb_conn *conn, uint64_t *out_handle);
 ```
 
 - **Two kinds of submission** (decision 11): a single statement, and a statement batch of N statements with an optional commit. Each statement's parameters are copied when it is submitted, so the caller may rebind it at once. A statement may not be in two submissions in flight at once (`CROSSDB_MISUSE`).
+- `CROSSDB_SUBMIT_COMMIT` is accepted and has no effect in 1.0: no statement the library runs yet writes inside a transaction, so there is nothing to commit. It takes effect when CrossQL runs writes (DB 167a, JAM-970), with no ABI change.
 - `target_core` is reserved and ignored (decision 14). Values other than 0 are accepted and have no effect in 1.0.
 - **One completion per submission**, carrying a `crossdb_reply` with one result per statement. Completions arrive in the order their submissions finish, which may differ from the submission order; the `tag` matches them.
 - `crossdb_poll` copies up to `capacity` completions into the caller's array and returns at once: `CROSSDB_OK` with `*out_count` set, 0 when there are none.
@@ -385,7 +390,7 @@ The test hooks are built only with the `test-hooks` Cargo feature, which is not 
 
 ## Metrics
 
-DB 27 reports through DB 11's telemetry facade (rule 8, decision 25). The counters are kept per thread, with plain loads and stores.
+DB 27 reports through DB 11's telemetry facade (rule 8, decision 25). In 1.0 the counters are process-wide relaxed atomics, shared by every database in the process. Per-thread counters with plain loads and stores are deferred to the optimization phase (rule 20).
 
 | Metric | Kind | Meaning |
 | -- | -- | -- |
@@ -405,7 +410,11 @@ DB 27 reports through DB 11's telemetry facade (rule 8, decision 25). The counte
 crossdb_status crossdb_metrics(crossdb_db *db, uint8_t *buffer, uint64_t capacity, uint64_t *out_len);
 ```
 
-`crossdb_metrics` writes the current values as one line of `key=value` pairs, like the runtime's metrics. It follows `crossdb_value_text`'s buffer rule.
+`crossdb_metrics` writes the current values as one line of `key=value` pairs separated by single spaces, like the runtime's metrics. It follows `crossdb_value_text`'s buffer rule. The line is:
+
+```
+metric=ffi abi.version=<n> handles.open.database=<n> handles.open.connection=<n> handles.open.statement=<n> handles.open.reply=<n> handles.open.batch=<n> panics=<n> lock.conflicts=<n> batches.outstanding=<n> batches.outstanding_bytes=<n> queue.depth=<n> queue.waits=<n> misuse=<n> poisoned.connection=<n> poisoned.database=<n> version.refusals=<n>
+```
 
 ## Exports
 
@@ -433,7 +442,7 @@ Every export of `c-abi/1` minor 0. `crossdb.abi` is the authoritative list; this
 
 - `crossdb/crates/crossdb-ffi/include/crossdb.h`, the C header;
 - `crossdb/crates/crossdb-ffi/src/abi.rs`, the Rust structs and constants, and compile-time checks that each export's Rust signature matches its declaration;
-- `src/Crossdock.CrossDb.Native/CrossDbNative.g.cs`, the C# `LibraryImport` declarations and structs.
+- `src/Crossdock.CrossDb.Native/CrossDbNative.g.cs`, the C# `LibraryImport` declarations and structs. They keep the C names exactly (`crossdb_open`, `crossdb_trace`, `CROSSDB_OK`), so the C and C# read the same (decision 40); they are `internal`, and the C# driver wraps them. `CrossDbNative.Layout()` returns each struct's size and field offsets in the running .NET, which a test compares with the declared ones.
 
 `crossdb-abigen check` fails if any generated file differs from what `generate` would write. CI runs it.
 
@@ -456,7 +465,7 @@ struct crossdb_trace size 32 since 1.0
 export crossdb_open since 1.0
   in path: utf8
   in options: *const crossdb_open_options
-  out out_db: *mut crossdb_db
+  out out_db: *mut *mut crossdb_db
   returns crossdb_status
 ```
 
@@ -464,8 +473,8 @@ export crossdb_open since 1.0
 - Then items, each starting at the beginning of a line: `const`, `handle`, `struct` and `export`. Their members are indented by exactly two spaces. `#` starts a comment line. Blank lines separate items.
 - `const <NAME>: <type> = <integer>`, where the type is `u8`, `u16`, `u32`, `u64`, `i32` or `i64`.
 - `handle <name>` declares an opaque handle type.
-- `struct <name> size <bytes> since <major>.<minor>` and one `<field>: <type>` line per field, in order. The types are the integer types, `u8[<n>]`, `*const <T>`, `*mut <T>`, `*const *const <T>`, `str` (a pointer and a `u64` length as two fields, `<name>` and `<name>_len`), and other structs. The generator computes each field's offset with natural alignment and fails if the total differs from the declared size. A field added in a later minor version carries `since <major>.<minor>` after its type.
-- `export <name> since <major>.<minor>`, then one `in`, `inout` or `out` line per parameter, in order, and `returns <type>`. `utf8` and `bytes` parameters are a pointer and a `u64` length, two C parameters.
+- `struct <name> size <bytes> since <major>.<minor>` and one `<field>: <type>` line per field, in order. The types are the integer types, `<integer type>[<n>]`, `*const <T>` and `*mut <T>` (which nest, as in `*const *mut crossdb_stmt`, and point at an integer type, a struct or a handle), `str` (a pointer and a `u64` length as two fields, `<name>` and `<name>_len`), and other structs. The generator computes each field's offset with natural alignment and fails if the total differs from the declared size. A field added in a later minor version carries `since <major>.<minor>` after its type.
+- `export <name> since <major>.<minor>`, then one `in`, `inout` or `out` line per parameter, in order, and `returns <type>`. A parameter's type is an integer type, a pointer, `utf8` or `bytes`; structs and handles are passed behind a pointer. `utf8` and `bytes` parameters are a pointer and a `u64` length, two C parameters, and are always `in`. An `out` or `inout` parameter is a `*mut` pointer. The return type is an integer type or `crossdb_status` (an `int32_t`).
 - Every name is unique. A `since` later than the file's `abi` line is an error.
 
 ## Conformance

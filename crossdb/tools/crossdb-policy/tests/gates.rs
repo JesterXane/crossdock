@@ -49,21 +49,24 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 36 engine crates (crossdb-lower, DB 37), 13 test crates, 5 tools and 22 demos (crossdb-mvcc-demo, DB 28; crossdb-plan-demo, DB 46).
-    assert_eq!(report.crates, 76);
+    // 36 engine crates (crossdb-lower, DB 37), 13 test crates, 6 tools (crossdb-abigen, DB 27) and 22 demos
+    // (crossdb-mvcc-demo, DB 28; crossdb-plan-demo, DB 46).
+    assert_eq!(report.crates, 77);
     assert!(report.source_files >= 41);
 }
 
 /// DB 2 (JAM-729) brought the first `unsafe`: CRC32C's hardware path and the OS bindings. DB 4 (JAM-731) added the
 /// SIMD kernels, the arena and epoch reclamation in crossdb-prims, and the prims demo, which retires raw pointers as
 /// a lock-free structure does. DB 6 (JAM-733) added crossdb-fuzz's coverage-counter scan and its counting allocator.
-/// Spike JAM-951's test crate crossdb-ffi-spike shares memory across the C ABI. Every other crate forbids it.
+/// Spike JAM-951's test crate crossdb-ffi-spike shares memory across the C ABI, and DB 27 (JAM-754) gave crossdb-ffi
+/// the C ABI's exports. Every other crate forbids it.
 /// Nightly Miri tests exactly this list.
 #[test]
 fn only_the_platform_bindings_use_unsafe() {
     assert_eq!(
         unsafe_crates(&workspace_root()).unwrap(),
         vec![
+            "crossdb-ffi".to_string(),
             "crossdb-ffi-spike".to_string(),
             "crossdb-fuzz".to_string(),
             "crossdb-prims".to_string(),
@@ -443,6 +446,7 @@ fn a_justified_unsafe_block_passes_and_is_listed_for_miri() {
     assert_eq!(
         unsafe_crates(&s.root).unwrap(),
         vec![
+            "crossdb-ffi".to_string(),
             "crossdb-ffi-spike".to_string(),
             "crossdb-fuzz".to_string(),
             "crossdb-page".to_string(),
@@ -535,7 +539,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 76 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 77 crates"), "{out}");
 
     let s = copy();
     s.append(
@@ -651,7 +655,8 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
         run(&["unsafe-crates", "--root", root.to_str().unwrap()]),
         (
             0,
-            "crossdb-ffi-spike
+            "crossdb-ffi
+crossdb-ffi-spike
 crossdb-fuzz
 crossdb-prims
 crossdb-prims-demo

@@ -84,6 +84,7 @@ pub mod lock;
 pub mod machine;
 mod mapping;
 pub mod net;
+pub mod signal;
 pub mod thread;
 #[cfg(target_os = "linux")]
 pub mod uring;

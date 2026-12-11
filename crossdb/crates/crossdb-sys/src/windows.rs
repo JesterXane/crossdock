@@ -156,6 +156,10 @@ unsafe extern "system" {
         initial_state: Bool,
         name: *const u16,
     ) -> Handle;
+    pub fn SetEvent(event: Handle) -> Bool;
+    #[cfg(test)]
+    pub fn WaitForSingleObject(handle: Handle, milliseconds: Dword) -> Dword;
+    pub fn ResetEvent(event: Handle) -> Bool;
     pub fn FlushFileBuffers(file: Handle) -> Bool;
     pub fn SetFileInformationByHandle(
         file: Handle,
@@ -810,6 +814,23 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
         FILE_FLAG_BACKUP_SEMANTICS,
     )?
     .flush()
+}
+
+/// `WAIT_OBJECT_0` and `WAIT_TIMEOUT` (`WaitForSingleObject`'s documented return values).
+#[cfg(test)]
+const WAIT_OBJECT_0: Dword = 0;
+#[cfg(test)]
+const WAIT_TIMEOUT: Dword = 0x102;
+
+/// Whether `handle` is signalled within `milliseconds` (0: now, without waiting).
+#[cfg(test)]
+pub(crate) fn wait_signalled(handle: Handle, milliseconds: Dword) -> io::Result<bool> {
+    // SAFETY: the caller passes a valid waitable handle it owns; the call reads no memory of ours.
+    match unsafe { WaitForSingleObject(handle, milliseconds) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 #[cfg(test)]

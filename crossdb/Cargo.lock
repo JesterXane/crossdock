@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "crossdb-abigen"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-access"
 version = "0.1.0"
 
@@ -189,6 +193,18 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-ffi"
 version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-sys",
+ "crossdb-txn",
+ "crossdb-types",
+]
 
 [[package]]
 name = "crossdb-ffi-spike"
