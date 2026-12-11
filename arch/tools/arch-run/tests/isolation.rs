@@ -22,7 +22,6 @@ use arch_run::iosupport;
 use arch_run::runlog::{self, Body, Header, Stream, Writer};
 use arch_run::slots::{GATEWAY, INNER_INTERFACE, host_interface};
 use arch_run::spawn::{self, Launched, Spec};
-use arch_run::state::id_hex;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -97,7 +96,7 @@ impl Rig {
         };
         let log = Writer::create_file(&log_path, &header).unwrap();
         let address = [10, 251, 0, slot];
-        let host_if = host_interface(&id_hex(&id));
+        let host_if = host_interface(u32::from(slot));
         let handoff = Handoff {
             hostname: "probe-unit".into(),
             root: self.dir.join("root").to_string_lossy().into_owned(),

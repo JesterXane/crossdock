@@ -409,26 +409,57 @@ fn scene_machine() -> bool {
     ok &= sh("stat", &["-fc", "%T", "/sys/fs/cgroup"]).text.trim() == "cgroup2fs"
         || fail("cgroup v2 is not mounted");
 
-    title("I/O weighting: BFQ on the demo's disk (decision 92)");
+    title("I/O weighting: BFQ on the demo's disks (decision 92)");
     let src = quiet("findmnt", &["-no", "SOURCE", "-T", DEMO])
         .text
         .trim()
         .to_string();
-    let parent = quiet("lsblk", &["-ndo", "PKNAME", &src])
+    let dev = quiet("findmnt", &["-no", "MAJ:MIN", "-T", DEMO])
         .text
         .trim()
         .to_string();
-    let disk = if parent.is_empty() {
-        src.rsplit('/').next().unwrap_or_default().to_string()
-    } else {
-        parent
-    };
-    let sched = format!("/sys/block/{disk}/queue/scheduler");
-    println!("  {DEMO} is on {src}, disk {disk}");
+    let disks = disks_under(&dev, 0);
+    println!("  {DEMO} is on {src} ({dev}), disks {}", disks.join(" "));
+    ok &= !disks.is_empty() || fail("no disk found under the demo's folder");
     sh("modprobe", &["bfq"]);
-    sh("sh", &["-c", &format!("echo bfq > {sched}")]);
-    ok &= sh("cat", &[&sched]).text.contains("[bfq]") || fail("bfq is not the disk's scheduler");
+    for disk in &disks {
+        let sched = format!("/sys/block/{disk}/queue/scheduler");
+        sh("sh", &["-c", &format!("echo bfq > {sched}")]);
+        ok &= sh("cat", &[&sched]).text.contains("[bfq]")
+            || fail(&format!("bfq is not {disk}'s scheduler"));
+    }
     ok
+}
+
+/// The names of the disks a block device `maj:min` writes to, as arch-run's io check finds them: a partition's whole
+/// disk, and for a stacked device (device mapper, md) the disks under its `slaves`, down to disks with none.
+fn disks_under(dev: &str, depth: usize) -> Vec<String> {
+    let Ok(mut dir) = fs::canonicalize(format!("/sys/dev/block/{dev}")) else {
+        return Vec::new();
+    };
+    if dir.join("partition").exists() {
+        dir.pop();
+    }
+    let mut slaves: Vec<PathBuf> = fs::read_dir(dir.join("slaves"))
+        .map(|r| r.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    if slaves.is_empty() || depth > 16 {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        return name.into_iter().collect();
+    }
+    slaves.sort();
+    let mut out: Vec<String> = Vec::new();
+    for s in slaves {
+        let Ok(d) = fs::read_to_string(s.join("dev")) else {
+            continue;
+        };
+        for disk in disks_under(d.trim(), depth + 1) {
+            if !out.contains(&disk) {
+                out.push(disk);
+            }
+        }
+    }
+    out
 }
 
 /// A probe descriptor: `unit`, `memory`, the probe's `args`, and its extra calls.
