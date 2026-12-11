@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = DropIndex name(pim.product_sku) restrict
+  {card: 0..0}
+return %1

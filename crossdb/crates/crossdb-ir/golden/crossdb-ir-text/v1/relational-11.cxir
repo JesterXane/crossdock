@@ -1,0 +1,35 @@
+crossdb-ir-text 1
+col #1 "id" INT64 not-null base pim.category.id
+col #2 "pos" HIERARCHY not-null base pim.category.pos
+col #3 "id" INT64 not-null base pim.site.id
+col #4 "id" INT64 not-null base pim.bin.id
+col #5 "site_id" INT64 not-null base pim.bin.site_id
+col #6 "n" INT64 not-null
+col #7 "id" INT64 not-null
+%1 = Scan table(pim.category) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%2 = Scan table(pim.site) cols(#3) keys((#3))
+  {keys: (#3); card: 0..inf; nonnull: #3; prov: #3 pim.site}
+%3 = Scan table(pim.bin) cols(#4, #5) keys((#4))
+  {keys: (#4); card: 0..inf; nonnull: #4, #5; prov: #4 pim.bin, #5 pim.bin}
+%4 = Join %2 %3 kind(right) on(eq(#3, #5))
+  {keys: (#4); card: 0..inf; nonnull: #4, #5; prov: #3 pim.site, #4 pim.bin, #5 pim.bin}
+%5 = Join %1 %4 kind(full) on(eq(#1, #3))
+  {keys: (#1, #4); card: 0..inf; prov: #1 pim.category, #2 pim.category, #3 pim.site, #4 pim.bin, #5 pim.bin}
+%6 = Join %1 %2 kind(cross)
+  {keys: (#1, #3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.category, #2 pim.category, #3 pim.site}
+%7 = Sample %6 method(system) percent(lit(FLOAT64, 10))
+  {keys: (#1, #3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.category, #2 pim.category, #3 pim.site}
+%8 = Filter %3 pred(eq(#5, #1))
+  {keys: (#4); card: 0..inf; nonnull: #4, #5; prov: #4 pim.bin, #5 pim.bin; outer: #1}
+%9 = Apply %7 %8 kind(inner) params(#1)
+  {keys: (#1, #3, #4); card: 0..inf; nonnull: #1, #2, #3, #4, #5; prov: #1 pim.category, #2 pim.category, #3 pim.site, #4 pim.bin, #5 pim.bin}
+%10 = Filter %3 pred(is_ancestor(#2, lit(HIERARCHY, '/1/')))
+  {keys: (#4); card: 0..inf; nonnull: #4, #5; prov: #4 pim.bin, #5 pim.bin; outer: #2}
+%11 = Project %10 out(#6 := add<INT64>(#4, lit(INT64, 1)))
+  {card: 0..inf; nonnull: #6; outer: #2}
+%12 = Apply %1 %11 kind(left) params(#2)
+  {card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%13 = SetOp %9 %12 kind(except) all map((#4, #6) -> #7)
+  {card: 0..inf; nonnull: #7}
+return %5, %13

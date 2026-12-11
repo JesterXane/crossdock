@@ -248,17 +248,17 @@ fn demo(dir: &Path) -> Result<()> {
         "the old reader still sees its snapshot; the new one sees the whole commit",
     )?;
     println!(
-        "  versions of the page in memory: {}",
-        engine.cache().versions(page())
+        "  row versions in memory (DB 28): {}",
+        engine.mvcc().stats().versions
     );
     drop(old);
     println!(
-        "  the old reader ends; versions in memory: {}",
-        engine.cache().versions(page())
+        "  the old reader ends; row versions in memory: {}",
+        engine.mvcc().stats().versions
     );
     check(
-        engine.cache().versions(page()) == 1,
-        "the old version is dropped once no reader can see it",
+        engine.mvcc().stats().versions == 0,
+        "the old versions are dropped once no reader can see them",
     )?;
 
     scene(4, "A second writer waits, then times out with WriterBusy");

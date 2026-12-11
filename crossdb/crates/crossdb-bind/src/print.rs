@@ -39,13 +39,16 @@ pub fn column(c: &Column) -> String {
 fn op_name(op: &RelOp) -> String {
     match op {
         RelOp::Table(t) => format!("Table {}", t.name),
-        RelOp::Cte { name, recursive } => {
+        RelOp::Cte {
+            name, recursive, ..
+        } => {
             format!("Cte {name}{}", if *recursive { " RECURSIVE" } else { "" })
         }
         RelOp::Insert { table, .. } => format!("Insert {}", table.name),
         RelOp::Update { table, .. } => format!("Update {}", table.name),
         RelOp::Delete { table } => format!("Delete {}", table.name),
-        RelOp::Merge { table } => format!("Merge {}", table.name),
+        RelOp::Truncate { table } => format!("Truncate {}", table.name),
+        RelOp::Merge { table, .. } => format!("Merge {}", table.name),
         RelOp::Match {
             graph, optional, ..
         } => format!(
@@ -53,7 +56,21 @@ fn op_name(op: &RelOp) -> String {
             if *optional { "Optional" } else { "" },
             graph.name
         ),
-        RelOp::GraphChange { graph, what } => format!("GraphChange {what} {}", graph.name),
+        RelOp::GraphChange {
+            graph,
+            action,
+            detach,
+            ..
+        } => format!(
+            "GraphChange {}{} {}",
+            match detach {
+                Some(true) => "DETACH ",
+                Some(false) => "NODETACH ",
+                None => "",
+            },
+            action.word(),
+            graph.name
+        ),
         RelOp::CreateTableAs { name } => format!("CreateTableAs {name}"),
         RelOp::Join { kind, lateral } => {
             format!("Join {kind:?}{}", if *lateral { " LATERAL" } else { "" })

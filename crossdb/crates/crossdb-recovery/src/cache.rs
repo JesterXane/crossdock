@@ -14,6 +14,14 @@
 //! Without a writer, a change is applied in place to the current version (DB 17's behaviour, which recovery uses
 //! while nothing else runs). While a writer is registered, a change by any other transaction is refused.
 //!
+//! **Row undo (DB 28 decisions 7, 11, 13 and 16).** With a [`VersionStore`] set ([`PageCache::set_versions`]), a
+//! commit that replaces a version some pin can still need chooses per page: a page copy (as above) when the commit
+//! formatted the page or when its row undo would pass the store's threshold, else row undo: the store keeps each
+//! changed slot's before-image, the old version is dropped, and the new current version's changed live slots get the
+//! has-older-versions flag. Each kept page copy remembers the commit that replaced it, so its versions cover
+//! `[seq, until)`; a pin at `n` takes the oldest version with `until > n` as its base and, per slot, the store's
+//! record of the smallest commit `S` with `n < S <= base`. Between two kept copies, row undo fills the gap.
+//!
 //! Reads take the cache's lock only to name the version they need, then read it from the pool with the lock
 //! released, so a read that misses does not hold up the others (DB 14 decision 9). The pool writes back only
 //! committed current versions, through the page store, which keeps the WAL rule; it spills private pages and old
@@ -22,15 +30,35 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crossdb_buffer::{BufferPool, Key, PageRef};
 use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore};
 use crossdb_wal::{Appended, Durability, PageChange, RecordBody, Wal};
 
-use crate::apply::{apply, page_lsn, set_lsn};
+use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
+
+use crate::apply::{apply, clear_version_flag, page_lsn, same_tuple, set_lsn};
 use crate::error::RecoveryError;
 use crate::recover::Undone;
+use crate::versions::VersionStore;
+
+/// One committed version of a page: published by commit `seq`, replaced by commit `until` (`u64::MAX` for the
+/// current version). A kept copy covers pins in `[seq, until)`, and earlier pins whose versions row undo rebuilds
+/// from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Version {
+    seq: u64,
+    until: u64,
+}
+
+/// What a pinned read names under the cache's lock: the base version, the bound on the records to apply to it, and
+/// the page LSN the pin's version had.
+struct Named {
+    key: Key,
+    end: u64,
+    lsn: Option<u64>,
+}
 
 /// The one transaction whose changes go to private copies: the pages it changed, each with the batch LSN of its
 /// first change to it. The bytes are in the pool, as [`Key::private`].
@@ -40,9 +68,11 @@ struct Writer {
 }
 
 struct Inner {
-    /// Each known page's committed versions in the pool, oldest first, by the sequence number that published them.
-    /// Never empty; the last is the current version.
-    versions: BTreeMap<PageId, Vec<u64>>,
+    /// Each known page's committed versions in the pool, oldest first. Never empty; the last is the current version.
+    versions: BTreeMap<PageId, Vec<Version>>,
+    /// Per page, the commits whose replaced version went to row undo, each with the page LSN the page had before it
+    /// (a rebuilt page takes it, DB 28 decision 16).
+    row_commits: BTreeMap<PageId, BTreeMap<u64, u64>>,
     txns: BTreeMap<u64, ActiveTxn>,
     /// The commit sequence number of the latest published commit.
     seq: u64,
@@ -62,25 +92,40 @@ impl Inner {
     /// file holds its current version, which every pin sees.
     fn current(&mut self, pool: &BufferPool, id: PageId) -> Key {
         let seq = match self.versions.entry(id) {
-            Entry::Occupied(e) => *e.get().last().expect("a page has a version"),
-            Entry::Vacant(e) => *e.insert(vec![pool.declare(id)]).last().expect("one"),
+            Entry::Occupied(e) => e.get().last().expect("a page has a version").seq,
+            Entry::Vacant(e) => {
+                e.insert(vec![Version {
+                    seq: pool.declare(id),
+                    until: u64::MAX,
+                }])
+                .last()
+                .expect("one")
+                .seq
+            }
         };
         Key::committed(id, seq)
     }
 
-    /// The version of page `id` that a pin at sequence number `seq` sees: the newest at or below it, or the oldest
-    /// kept (a page the cache first saw after the pin was taken has not changed since).
-    fn at(&mut self, pool: &BufferPool, id: PageId, seq: u64) -> Key {
+    /// The base version a pin at sequence number `seq` reads page `id` from: the oldest version not replaced at or
+    /// before `seq` (a page the cache first saw after the pin was taken has not changed since). Records of commits
+    /// `S` with `seq < S < end` rebuild the pin's version from it.
+    fn at(&mut self, pool: &BufferPool, id: PageId, seq: u64) -> Named {
         self.current(pool, id);
-        let vs = &self.versions[&id];
-        let v = vs
+        let v = *self.versions[&id]
             .iter()
-            .rev()
-            .find(|s| **s <= seq)
-            .or(vs.first())
-            .copied()
-            .expect("a page has a version");
-        Key::committed(id, v)
+            .find(|v| v.until > seq)
+            .expect("the current version is never replaced");
+        let end = v.seq.saturating_add(1);
+        let lsn = self
+            .row_commits
+            .get(&id)
+            .and_then(|m| m.range(seq.saturating_add(1)..end).next())
+            .map(|(_, lsn)| *lsn);
+        Named {
+            key: Key::committed(id, v.seq),
+            end,
+            lsn,
+        }
     }
 }
 
@@ -89,6 +134,7 @@ pub struct PageCache {
     pool: Arc<BufferPool>,
     wal: Arc<Wal>,
     inner: Mutex<Inner>,
+    store: OnceLock<Arc<dyn VersionStore>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,13 +154,27 @@ impl PageCache {
             wal,
             inner: Mutex::new(Inner {
                 versions: BTreeMap::new(),
+                row_commits: BTreeMap::new(),
                 txns: BTreeMap::new(),
                 seq: 0,
                 pins: BTreeMap::new(),
                 multi: BTreeSet::new(),
                 writer: None,
             }),
+            store: OnceLock::new(),
         }
+    }
+
+    /// Sets the version store that keeps row undo (DB 28 decision 15). Set once, before any reader or writer;
+    /// refused when one is already set. Without one, every commit a pin can still see keeps a page copy (DB 28a).
+    pub fn set_versions(&self, store: Arc<dyn VersionStore>) -> Result<(), RecoveryError> {
+        self.store
+            .set(store)
+            .map_err(|_| RecoveryError::invalid("the page cache already has a version store"))
+    }
+
+    fn vstore(&self) -> Option<&Arc<dyn VersionStore>> {
+        self.store.get()
     }
 
     pub fn pool(&self) -> &Arc<BufferPool> {
@@ -179,6 +239,10 @@ impl PageCache {
         let mut inner = lock(&self.inner);
         let seq = inner.seq;
         *inner.pins.entry(seq).or_default() += 1;
+        if let Some(st) = self.vstore() {
+            let pins: Vec<u64> = inner.pins.keys().copied().collect();
+            st.collect(&pins, seq);
+        }
         seq
     }
 
@@ -194,17 +258,104 @@ impl PageCache {
         self.collect(&mut inner);
     }
 
-    /// Page `id` as of pinned sequence number `seq`; `None` when it did not exist then.
-    pub fn page_at(&self, seq: u64, id: PageId) -> Result<Option<PageRef>, RecoveryError> {
-        self.read(|inner| {
-            if !inner.pins.contains_key(&seq) {
-                return Err(RecoveryError::invalid(format!(
-                    "commit sequence number {seq} is not pinned"
-                )));
+    /// Names and reads the base version a pin at `seq` reads page `id` from.
+    fn read_at(&self, seq: u64, id: PageId) -> Result<(PageRef, u64, Option<u64>), RecoveryError> {
+        loop {
+            let named = {
+                let mut inner = lock(&self.inner);
+                if !inner.pins.contains_key(&seq) {
+                    return Err(RecoveryError::invalid(format!(
+                        "commit sequence number {seq} is not pinned"
+                    )));
+                }
+                inner.at(&self.pool, id, seq)
+            };
+            if let Some(r) = self.pool.get(named.key)? {
+                return Ok((r, named.end, named.lsn));
             }
-            Ok(inner.at(&self.pool, id, seq))
-        })
-        .map(some)
+        }
+    }
+
+    /// Page `id` as of pinned sequence number `seq`; `None` when it did not exist then. A version row undo rebuilds
+    /// (DB 28 decision 16) is made on each call and holds the same live tuples in the same slots as the page had, with
+    /// its page LSN then; its layout and slot count may differ. Tuple flags are hints and may be set.
+    pub fn page_at(&self, seq: u64, id: PageId) -> Result<Option<PageRef>, RecoveryError> {
+        let (base, end, lsn) = self.read_at(seq, id)?;
+        let records = match self.vstore() {
+            Some(st) if !base.is_empty() && st.has_page(id) => st.before_all(id, seq, end),
+            _ => Vec::new(),
+        };
+        if records.is_empty() {
+            return Ok(some(base));
+        }
+        let mut bytes = base.to_vec();
+        drop(base);
+        let mut p = RowPage::trusted(&mut bytes[..]);
+        for (slot, before) in records {
+            p.delete(slot);
+            if let Some(t) = before {
+                p.put(slot, &t).map_err(|e| {
+                    RecoveryError::invalid(format!(
+                        "page {id} slot {slot}: its version as of {seq} does not fit: {e:?}"
+                    ))
+                })?;
+            }
+        }
+        if let Some(lsn) = lsn {
+            set_lsn(&mut bytes, lsn);
+        }
+        Ok(Some(PageRef::from(bytes)))
+    }
+
+    /// The live tuples of page `id` as of pinned sequence number `seq`, in slot order, each with its flags clear
+    /// (DB 28 decision 16): the base version's tuples, with the store's records applied only to the slots that have
+    /// them. Empty when the page did not exist then.
+    pub fn rows_at(&self, seq: u64, id: PageId) -> Result<Vec<(u32, Vec<u8>)>, RecoveryError> {
+        let (base, end, _) = self.read_at(seq, id)?;
+        if base.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows: BTreeMap<u32, Vec<u8>> = {
+            let p = RowPage::trusted(&base[..]);
+            (0..p.slot_count())
+                .filter_map(|n| p.tuple_bytes(n).map(|t| (n, clear_version_flag(t))))
+                .collect()
+        };
+        if let Some(st) = self.vstore()
+            && st.has_page(id)
+        {
+            for (slot, before) in st.before_all(id, seq, end) {
+                match before {
+                    Some(t) => rows.insert(slot, t),
+                    None => rows.remove(&slot),
+                };
+            }
+        }
+        Ok(rows.into_iter().collect())
+    }
+
+    /// The tuple in slot `slot` of page `id` as of pinned sequence number `seq`, its flags clear; `None` when the slot
+    /// held no live tuple then. A live tuple without the has-older-versions flag needs no lookup (DB 28 decision 7).
+    pub fn row_at(
+        &self,
+        seq: u64,
+        id: PageId,
+        slot: u32,
+    ) -> Result<Option<Vec<u8>>, RecoveryError> {
+        let (base, end, _) = self.read_at(seq, id)?;
+        if base.is_empty() {
+            return Ok(None);
+        }
+        let p = RowPage::trusted(&base[..]);
+        let tuple = p.get(slot);
+        let fast = tuple.is_some_and(|t| t.flags & HAS_OLDER_VERSIONS == 0);
+        if !fast
+            && let Some(st) = self.vstore()
+            && let Some(before) = st.before(id, slot, seq, end)
+        {
+            return Ok(before);
+        }
+        Ok(p.tuple_bytes(slot).map(clear_version_flag))
     }
 
     /// The sequence number of the latest published commit.
@@ -217,26 +368,46 @@ impl PageCache {
         lock(&self.inner).versions.get(&id).map_or(0, Vec::len)
     }
 
-    /// Drops every version that no pin can see: per page, those older than the newest version at or below the oldest
-    /// pin (or the current sequence number when nothing is pinned).
+    /// How many commits' row undo the cache tracks for page `id` (DB 28): those a pin may still need.
+    pub fn row_undo_commits(&self, id: PageId) -> usize {
+        lock(&self.inner)
+            .row_commits
+            .get(&id)
+            .map_or(0, BTreeMap::len)
+    }
+
+    /// Drops every version that no pin can see: per page, the kept copies replaced at or before the oldest pin (or
+    /// the current sequence number when nothing is pinned), and the row-undo commits at or before it; then lets the
+    /// version store free its records (DB 28 decision 9).
     fn collect(&self, inner: &mut Inner) {
         let oldest = inner.pins.keys().next().copied().unwrap_or(inner.seq);
         let mut single = Vec::new();
+        let mut copy_bytes = 0u64;
         for id in &inner.multi {
             let vs = inner
                 .versions
                 .get_mut(id)
                 .expect("a page in multi is known");
-            let keep = vs.iter().rposition(|s| *s <= oldest).unwrap_or(0);
-            for s in vs.drain(..keep) {
-                self.pool.remove(Key::committed(*id, s));
+            let keep = vs.iter().position(|v| v.until > oldest).unwrap_or(0);
+            for v in vs.drain(..keep) {
+                self.pool.remove(Key::committed(*id, v.seq));
             }
             if vs.len() == 1 {
                 single.push(*id);
             }
+            copy_bytes += (vs.len() as u64 - 1) * id.size() as u64;
         }
         for id in single {
             inner.multi.remove(&id);
+        }
+        inner.row_commits.retain(|_, m| {
+            m.retain(|s, _| *s > oldest);
+            !m.is_empty()
+        });
+        if let Some(st) = self.vstore() {
+            let pins: Vec<u64> = inner.pins.keys().copied().collect();
+            st.page_copies(copy_bytes);
+            st.collect(&pins, inner.seq);
         }
     }
 
@@ -250,15 +421,60 @@ impl PageCache {
         id: PageId,
         rec_lsn: u64,
     ) -> Result<(), RecoveryError> {
-        inner.current(&self.pool, id);
-        let old = *inner.versions[&id].last().expect("a page has a version");
-        let keep_old = inner.pins.range(old..).next().is_some();
+        let old_key = inner.current(&self.pool, id);
+        // A pin needs the old current version unless an older kept copy serves it: pins at or after the newest
+        // copy's `until` read from the old current version (DB 28).
+        let vs = &inner.versions[&id];
+        let covered = vs.len().checked_sub(2).map_or(0, |i| vs[i].until);
+        let needed = inner.pins.range(covered..).next().is_some();
+        let mut keep_old = needed;
+        if let (true, Some(st)) = (needed, self.vstore()) {
+            let old = self.get_locked(old_key)?;
+            if !old.is_empty() {
+                let new = self.get_locked(Key::private(id, txn))?;
+                let records = changed_slots(&old, &new);
+                let undo: usize = records
+                    .iter()
+                    .map(|(_, b)| st.record_len(b.as_deref()))
+                    .sum();
+                if undo <= st.copy_threshold(id.size()) {
+                    keep_old = false;
+                    let refs: Vec<(u32, Option<&[u8]>)> =
+                        records.iter().map(|(n, b)| (*n, b.as_deref())).collect();
+                    st.keep(seq, id, &refs);
+                    inner
+                        .row_commits
+                        .entry(id)
+                        .or_default()
+                        .insert(seq, page_lsn(&old));
+                    let mut bytes = new.to_vec();
+                    drop(new);
+                    let mut p = RowPage::trusted(&mut bytes[..]);
+                    for n in 0..p.slot_count() {
+                        if let Some(t) = p.get(n)
+                            && t.flags & HAS_OLDER_VERSIONS == 0
+                            && st.chained(id, n)
+                        {
+                            let flags = t.flags | HAS_OLDER_VERSIONS;
+                            p.set_flags(n, flags);
+                        }
+                    }
+                    self.pool.set(Key::private(id, txn), bytes, None)?;
+                }
+            }
+            st.chose(keep_old);
+        }
         self.pool.publish(id, txn, seq, rec_lsn, keep_old)?;
         let vs = inner.versions.get_mut(&id).expect("made known above");
-        if !keep_old {
+        if keep_old {
+            vs.last_mut().expect("a page has a version").until = seq;
+        } else {
             vs.pop();
         }
-        vs.push(seq);
+        vs.push(Version {
+            seq,
+            until: u64::MAX,
+        });
         if vs.len() > 1 {
             inner.multi.insert(id);
         }
@@ -593,6 +809,34 @@ impl PageCache {
         }
         Ok(lsn)
     }
+}
+
+/// The slots whose live tuple differs between `old` and `new` (flags ignored), each with its tuple in `old` (flags
+/// clear), or `None` when it had none there.
+fn changed_slots(old: &[u8], new: &[u8]) -> Vec<(u32, Option<Vec<u8>>)> {
+    let o = RowPage::trusted(old);
+    let n = RowPage::trusted(new);
+    let count = o.slot_count().max(n.slot_count());
+    (0..count)
+        .filter_map(|slot| {
+            let a = if slot < o.slot_count() {
+                o.tuple_bytes(slot)
+            } else {
+                None
+            };
+            let b = if slot < n.slot_count() {
+                n.tuple_bytes(slot)
+            } else {
+                None
+            };
+            let same = match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same_tuple(a, b),
+                _ => false,
+            };
+            (!same).then(|| (slot, a.map(clear_version_flag)))
+        })
+        .collect()
 }
 
 impl CheckpointSource for PageCache {

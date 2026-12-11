@@ -1,0 +1,20 @@
+crossdb-ir-text 1
+col #1 "id" INT64 not-null base pim.category.id
+col #2 "name" TEXT not-null collate "und" base pim.category.name
+col #3 "id" INT64 not-null
+col #4 "id" UUID not-null base pim.product.id
+col #5 "category_id" INT64 not-null base pim.product.category_id
+col #6 "id" INT64 not-null
+%1 = Scan table(pim.category) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%2 = Filter %1 pred(like(#2, lit(TEXT, 'F%')))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%3 = Filter %1 pred(lt(#1, lit(INT64, 100)))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category}
+%4 = SetOp %2 %3 kind(union) all map((#1, #1) -> #3)
+  {card: 0..inf; nonnull: #3; prov: #3 pim.category}
+%5 = Scan table(pim.product) cols(#4, #5) keys((#4))
+  {keys: (#4); card: 0..inf; nonnull: #4, #5; prov: #4 pim.product, #5 pim.product}
+%6 = SetOp %4 %5 kind(intersect) distinct map((#3, #5) -> #6)
+  {keys: (#6); card: 0..inf; nonnull: #6; prov: #6 pim.category|pim.product}
+return %6

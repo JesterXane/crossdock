@@ -12,7 +12,7 @@ use crossdb_buffer::BufferOptions;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::PageId;
 use crossdb_sys::events::RecordingSink;
-use crossdb_txn::{Engine, EngineOptions, tuple};
+use crossdb_txn::{Engine, EngineOptions, MvccOptions, tuple};
 use crossdb_wal::WalOptions;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 
@@ -34,6 +34,10 @@ fn scratch(name: &str) -> PathBuf {
 
 /// An engine with a budget of four 64 KiB pages.
 fn open(dir: &Path) -> (Engine, Arc<RecordingSink>) {
+    open_with(dir, MvccOptions::default())
+}
+
+fn open_with(dir: &Path, mvcc: MvccOptions) -> (Engine, Arc<RecordingSink>) {
     let sink = Arc::new(RecordingSink::new());
     let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), sink.clone()).unwrap();
     let options = EngineOptions {
@@ -45,6 +49,7 @@ fn open(dir: &Path) -> (Engine, Arc<RecordingSink>) {
             budget: 4 * PAGE,
             ..BufferOptions::default()
         },
+        mvcc,
         ..EngineOptions::default()
     };
     (Engine::open(storage, None, options).unwrap(), sink)
@@ -122,7 +127,14 @@ fn a_crash_after_eviction_recovers_every_committed_row() {
 #[test]
 fn a_reader_keeps_its_snapshot_through_a_commit_larger_than_the_budget() {
     let dir = scratch("snapshot");
-    let (engine, _) = open(&dir);
+    // Every change takes a page copy (DB 28 decision 11 with a 0% threshold), so the old versions are whole pages.
+    let (engine, _) = open_with(
+        &dir,
+        MvccOptions {
+            copy_percent: 0,
+            ..MvccOptions::default()
+        },
+    );
     seed(&engine);
     let reader = engine.begin_read();
     let mut w = engine.begin_write().unwrap();

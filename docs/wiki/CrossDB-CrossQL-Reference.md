@@ -72,6 +72,9 @@ The lexical rules are the capitalized rules of the [grammar](#grammar). By defau
 ### Literals
 
 - Character strings are `'...'` with `''` for a quote. `N'...'` is a national string, `U&'...'` takes Unicode escapes, `X'...'` is a binary string. Two string literals separated only by whitespace that includes a line break are one string. PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) documents this rule and says it "is specified by SQL".
+- `U&'...'` and `U&"..."` take `\XXXX` (4 hex digits), `\+XXXXXX` (6) and a doubled escape character for itself; `UESCAPE 'c'` picks another escape character, which can't be a hex digit, `+`, a quote or whitespace, as PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) documents. Under `DIALECT GQL`, strings, `"..."` and `` `...` `` names take GQL's backslash escapes (`\\`, `\'`, `\"`, `` \` ``, `\t`, `\b`, `\n`, `\r`, `\f`, `\uXXXX`, `\UXXXXXX`); `@'...'` keeps every backslash. An escape that names no Unicode character (a surrogate, a value above `10FFFF`, or digits that aren't hex) is `CQ-SYN-0009`.
+- `X'...'` holds pairs of hex digits, with spaces ignored; its continuation parts continue the digits. An odd number of digits is `CQ-SYN-0010`.
+- Adjacent parts are joined after each part is decoded by its own form.
 - Exact numbers are `12`, `12.5`, `.5`; approximate numbers have an exponent, `1.5E3`.
 - Typed literals: `DATE '2026-12-09'`, `TIME '...'`, `TIMESTAMP '...'`, `INTERVAL '3' DAY`, and GQL's `DATETIME '...'` and `DURATION '...'`.
 
@@ -224,6 +227,22 @@ FROM orders AS o
 - A row with no match is dropped. `OPTIONAL MATCH` keeps it, with nulls for the pattern variables.
 - `MATCH ON graph` names the graph for one step. `|> USE graph` sets the graph for the steps after it. `ON` wins over `USE`. With neither, the session graph is used, and with no session graph the step is `CQ-GRAPH-0002`.
 - A pattern variable can't have the name of an input column or alias that the step can see (`CQ-GRAPH-0005`). Names are never shadowed silently.
+
+### Path patterns
+
+The pattern grammar is GQL's ([Graph patterns](#grammar-graph-patterns)). These rules are CrossQL's own where the grammar accepts more than one reading (DB 37 decisions 32 to 34). They follow GQL where GQL is known to agree, but they are not verified against the ISO/IEC 39075 text.
+
+- **Search prefixes.** `ALL`, `ANY`, `ANY k`, `ALL SHORTEST`, `ANY SHORTEST`, `SHORTEST k` and `SHORTEST k GROUPS` keep GQL's meaning. A count `k` is a number or a parameter; a negative parameter value is an error when the statement runs. `SHORTEST` and `SHORTEST GROUP` with no count both mean `ALL SHORTEST`: every path of the least length for each pair of endpoints. So the result never depends on an arbitrary choice among paths of equal length.
+- **Union and multiset alternation.** `a | b` is a path union and `a |+| b` a multiset alternation. One list can't mix them: `a | b |+| c` is `CQ-SYN-0008`, and parentheses say which is meant, as in `(a | b) |+| c`.
+- **Quantifiers.** `*`, `+` and `?` are `{0,}`, `{1,}` and `{0,1}`, and `{,m}` is `{0,m}`. A lower bound above the upper bound is `CQ-GRAPH-0008`. A quantified node pattern, `(n){2}`, repeats the node as a parenthesized path of one node.
+- **Simplified path patterns.** `-/ A B /->` is shorthand for full edge patterns. The binder rewrites it as follows, with `D` the direction of its delimiters: `-/ /->` right, `<-/ /-` left, `~/ /~` undirected, `<-/ /->` left or right, `<~/ /~` left or undirected, `~/ /~>` undirected or right, and `-/ /-` any direction:
+  - A label `L` becomes the edge pattern `-[:L]->` in direction `D`, with no variable; `!L` becomes an edge labeled `!L`.
+  - A direction override changes `D` for the item it marks: `<x` left, `x>` right, `~x` undirected, `<x>` left or right, `<~x` left or undirected, `~x>` undirected or right, `-x` any direction. `-x>` and `<~x>` are `CQ-GRAPH-0007`.
+  - Items in a row become edges in a row, as in a full pattern: `-/ A B /->` is `-[:A]->-[:B]->`.
+  - `|` and `|+|` become a path union and a multiset alternation, under the rule above.
+  - `x&y` becomes one edge whose label expression is `x&y`. Each operand is a label or a negated label, with no override and no quantifier; any other operand is `CQ-GRAPH-0007`.
+  - `(c)` becomes the parenthesized path `(…)` of `c`'s rewrite. `!(c)` is allowed when `c` rewrites to one edge, or to a union of single edges in one direction; it becomes one edge whose label is `!` of their labels joined by `|`. Any other `!(c)` is `CQ-GRAPH-0007`.
+  - A quantifier stays on the rewritten edge or parenthesized path: `-/ A{1,3} /->` is `-[:A]->{1,3}`.
 
 GQL's write statements (`INSERT`, `SET`, `REMOVE`, `DELETE` on nodes and edges) are accepted. They become inserts, updates and deletes on the tables the graph maps, with the same validation as SQL data change. A write the mapping can't express is a bind error.
 
@@ -445,7 +464,7 @@ Every CrossQL error carries:
 - the **model** the error belongs to (`relational`, `graph`, `document`, `hierarchy`), where there is one;
 - a **message**, and an optional "did you mean".
 
-Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
+Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog), `lower` (the bound statement doesn't fit the logical IR's limits, [CrossDB-IR-Text-Format](CrossDB-IR-Text-Format#lowering)) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
 
 ### Lex and parse errors
 
@@ -502,6 +521,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0004` | `42804` | bind | graph | a variable bound to a node is used as an edge, or the other way round |
 | `CQ-GRAPH-0005` | `42712` | bind | graph | a MATCH pattern variable has the name of a column or alias visible to the step |
 | `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
+| `CQ-GRAPH-0007` | `42601` | bind | graph | a simplified path pattern has a form with no rewrite into edge patterns |
+| `CQ-GRAPH-0008` | `42601` | bind | graph | a graph quantifier's lower bound is greater than its upper bound |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
@@ -509,6 +530,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
 | `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
 | `CQ-LEX-0003` | `42601` | lex | - | no token starts with this character |
+| `CQ-LOWER-0001` | `54001` | lower | - | the statement's logical IR would exceed a limit of the IR |
+| `CQ-LOWER-0002` | `54001` | lower | - | the statement's expressions nest more than 256 levels deep |
 | `CQ-NAME-0001` | `42P01` | bind | relational | no table has this name |
 | `CQ-NAME-0002` | `42703` | bind | - | no column has this name |
 | `CQ-NAME-0003` | `42702` | bind | - | the column name matches more than one column |
@@ -546,6 +569,9 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
 | `CQ-SYN-0007` | `54001` | parse | - | the statement nests more than 256 levels deep |
+| `CQ-SYN-0008` | `42601` | bind | - | a path pattern mixes \| and \|+\| without parentheses |
+| `CQ-SYN-0009` | `42601` | bind | - | an escape names no Unicode character |
+| `CQ-SYN-0010` | `42601` | bind | - | a binary string needs an even number of hex digits |
 | `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
 | `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
 | `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
@@ -682,6 +708,11 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | `EXPORT DATA` is rejected until DB 85 and DB 127 | `CQ-PIPE-0007` |
 | Adjacent string literals are separated by a line break | `CQ-SYN-0005` |
 | A `MATCH_RECOGNIZE` quantifier follows a pattern primary | `CQ-SYN-0006` |
+| A path pattern doesn't mix `\|` and `\|+\|` without parentheses | `CQ-SYN-0008` |
+| Every escape in a string, a quoted name or a quoted parameter names a Unicode character ([Literals](#literals)) | `CQ-SYN-0009` |
+| A binary string has an even number of hex digits | `CQ-SYN-0010` |
+| A simplified path pattern has a rewrite into edge patterns ([Path patterns](#path-patterns)) | `CQ-GRAPH-0007` |
+| A graph quantifier's lower bound is at most its upper bound | `CQ-GRAPH-0008` |
 | `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
 | Under `DIALECT GQL`, `"x"` is a string or a name by position (see [Name resolution](#name-resolution)) | none |
 
@@ -1233,7 +1264,7 @@ ElementFiller ::= Identifier? NodeFillerAfterVariable
 LabelExpression ::= LabelTerm ('|' LabelTerm)*
 LabelTerm ::= LabelFactor ('&' LabelFactor)*
 LabelFactor ::= '!' LabelFactor | Identifier | '%' | '(' LabelExpression ')'
-/* Simplified path patterns, `-/ :A :B /->`. */
+/* Simplified path patterns, `-/ A B /->`. */
 SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*
 SimplifiedTerm ::= SimplifiedConjunction+
 SimplifiedConjunction ::= SimplifiedTertiary GraphQuantifier? ('&' SimplifiedTertiary GraphQuantifier?)*
@@ -1508,6 +1539,7 @@ The **conformance corpus** pins down what CrossQL 1 accepts, rejects and returns
 | `cargo run -p crossdb-crossql-corpus -- check-parser` | Every setup and case through the parser (DB 35): every valid query, and every query whose error is a `bind` or `run` error, parses; each is printed and parses back to the same tree; every `lex` and `parse` error case gets its code and exact span as the parser's first diagnostic. T-SQL cases wait for DB 50 |
 | `cargo run -p crossdb-crossql-corpus -- check-binder` | Every case through the binder (DB 36), after its setups are bound into an in-memory catalog: every `bind` error case gets its code and exact span; every valid case, and every case whose error is a `run` error, binds, with the result columns the case lists. Two frozen cases are overrides, listed with their reasons in `src/binder.rs`; their corrected cases are in `expr-02.cqc` and `ddl-03.cqc`, and `expr-02.cqc`, `query-02.cqc` and `gql-02.cqc` add cases for `CQ-QRY-0006`, `CQ-QRY-0007`, `CQ-COLL-0001`, `CQ-COLL-0002` and `CQ-GRAPH-0006`. `CQ-AUTH-0001` has no corpus case, since corpus sessions are allowed everything; a unit test in `crossdb-bind` covers it. T-SQL cases wait for DB 50 |
 | `cargo run -p crossdb-crossql-corpus -- gen-functions --check` | The binder's overload table matches `grammar/functions-1.txt` |
+| `cargo run -p crossdb-crossql-corpus -- check-lower` | Every case that binds is lowered to the logical IR (DB 37), and its IR text reads back canonically; a case that expects a lowering error gets its code |
 
 The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. The parser (`check-parser`) tells the `lex` and `parse` codes apart; the binder (`check-binder`) checks the `bind` codes; the `run` checks need DB 167a, which must pass the same corpus.
 

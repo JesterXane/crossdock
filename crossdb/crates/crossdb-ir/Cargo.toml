@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-ir"
-description = "CrossDB query: unified logical IR for all models (planned: DB 37)."
+description = "CrossDB query: unified logical IR for all models (DB 37)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "query"
+
+[dependencies]
+# DB 23's types and values, for column, parameter and literal types. Platform layer.
+crossdb-types = { path = "../crossdb-types" }

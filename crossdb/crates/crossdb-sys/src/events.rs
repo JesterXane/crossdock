@@ -400,6 +400,15 @@ pub enum Event {
         budget: u64,
         pinned: u64,
     },
+    /// DB 28: the version store (row undo and page copies) passed its byte limit: `bytes` of `limit`, while the
+    /// oldest pinned snapshot is `oldest_age_ms` milliseconds old. Once per crossing; nothing is aborted.
+    TxnVersionStoreLarge {
+        bytes: u64,
+        limit: u64,
+        oldest_age_ms: u64,
+    },
+    /// DB 28: the background pruner removed `versions` row versions (`bytes` bytes) that no pinned snapshot can see.
+    MvccPruned { versions: u64, bytes: u64 },
 }
 
 impl Event {
@@ -444,6 +453,8 @@ impl Event {
             Event::TxnSnapshotTooOld { .. } => "txn.snapshot_too_old",
             Event::BufferSpill { .. } => "buffer.spill",
             Event::BufferFull { .. } => "buffer.full",
+            Event::TxnVersionStoreLarge { .. } => "txn.version_store_large",
+            Event::MvccPruned { .. } => "mvcc.pruned",
         }
     }
 
@@ -833,6 +844,19 @@ impl Event {
                 f.push(("needed", needed.to_string()));
                 f.push(("budget", budget.to_string()));
                 f.push(("pinned", pinned.to_string()));
+            }
+            Event::TxnVersionStoreLarge {
+                bytes,
+                limit,
+                oldest_age_ms,
+            } => {
+                f.push(("bytes", bytes.to_string()));
+                f.push(("limit", limit.to_string()));
+                f.push(("oldest_age_ms", oldest_age_ms.to_string()));
+            }
+            Event::MvccPruned { versions, bytes } => {
+                f.push(("versions", versions.to_string()));
+                f.push(("bytes", bytes.to_string()));
             }
         }
         f

@@ -21,6 +21,7 @@
 mod cal;
 #[rustfmt::skip]
 mod generated_tz;
+pub mod qualified;
 pub mod tz;
 
 use std::cmp::Ordering;

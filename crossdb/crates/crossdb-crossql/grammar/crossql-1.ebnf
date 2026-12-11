@@ -526,7 +526,7 @@ ElementFiller ::= Identifier? NodeFillerAfterVariable
 LabelExpression ::= LabelTerm ('|' LabelTerm)*
 LabelTerm ::= LabelFactor ('&' LabelFactor)*
 LabelFactor ::= '!' LabelFactor | Identifier | '%' | '(' LabelExpression ')'
-/* Simplified path patterns, `-/ :A :B /->`. */
+/* Simplified path patterns, `-/ A B /->`. */
 SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*
 SimplifiedTerm ::= SimplifiedConjunction+
 SimplifiedConjunction ::= SimplifiedTertiary GraphQuantifier? ('&' SimplifiedTertiary GraphQuantifier?)*

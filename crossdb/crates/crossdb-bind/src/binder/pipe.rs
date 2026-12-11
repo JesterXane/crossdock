@@ -5,11 +5,17 @@ use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph};
 use crossdb_crossql::ast::{self, PipeStep};
+use crossdb_crossql::keywords::Kw;
+use crossdb_crossql::lex::Dialect;
+use crossdb_crossql::literal;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Result, Scope, ident, name};
-use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::bound::{
+    Action, Column, ExprId, ExprKind, JoinKind, MatchRecognizeDetail, ObjectRef, RelId, RelOp,
+    RowsPerMatch, SetKind, UnpivotGroup,
+};
 use crate::error::Code;
 use crate::types::{self, Ty};
 
@@ -285,6 +291,8 @@ impl Binder<'_> {
                         RelOp::Cte {
                             name: ident(&t.name),
                             recursive: false,
+                            search: None,
+                            cycle: None,
                         },
                         vec![r],
                         vec![],
@@ -639,12 +647,12 @@ impl Binder<'_> {
             self.read_columns(*a, rel, &mut used);
         }
         self.read_columns(vs[0], rel, &mut used);
-        let mut cols: Vec<Column> = self
-            .columns(rel)
+        let group: Vec<usize> = (0..self.columns(rel).len())
+            .filter(|i| !used.contains(i))
+            .collect();
+        let mut cols: Vec<Column> = group
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !used.contains(i))
-            .map(|(_, c)| c.clone())
+            .map(|i| self.columns(rel)[*i].clone())
             .collect();
         for (k, (v, vn)) in values.iter().enumerate() {
             let vname = vn.as_ref().map(ident).unwrap_or_else(|| {
@@ -670,8 +678,15 @@ impl Binder<'_> {
                 c.qualifier = Some(q.clone());
             }
         }
+        let n = aggs.len();
         let exprs = aggs.iter().map(|a| a.0).chain(vs).collect();
-        Ok(self.rel(RelOp::Pivot, vec![rel], exprs, cols, span))
+        Ok(self.rel(
+            RelOp::Pivot { aggs: n, group },
+            vec![rel],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -686,6 +701,7 @@ impl Binder<'_> {
         span: Span,
     ) -> Result<RelId> {
         let mut used = BTreeSet::new();
+        let mut groups = Vec::new();
         let mut value_types: Vec<Option<Type>> = vec![None; columns.len()];
         let mut label_ty = None;
         for s in sources {
@@ -701,9 +717,11 @@ impl Binder<'_> {
                     ),
                 ));
             }
+            let mut group = Vec::new();
             for (k, c) in s.columns.iter().enumerate() {
                 let i = self.input_column(rel, c)?;
                 used.insert(i);
+                group.push(i);
                 let t = self.columns(rel)[i].ty.clone();
                 value_types[k] = Some(match value_types[k].take() {
                     None => t,
@@ -716,6 +734,30 @@ impl Binder<'_> {
                     })?,
                 });
             }
+            let label = match &s.label {
+                // DB 37 decision 44: the columns' names joined by `_`.
+                None => s
+                    .columns
+                    .iter()
+                    .map(|c| ident(c).text)
+                    .collect::<Vec<_>>()
+                    .join("_"),
+                Some(l) => match l.kind {
+                    ast::LiteralKind::Exact | ast::LiteralKind::Approximate => {
+                        self.text(l.parts[0]).to_string()
+                    }
+                    // The binder rules already decoded every string (CQ-SYN-0009).
+                    _ => literal::string_parts(
+                        l.parts.iter().map(|p| self.text(*p)),
+                        self.dialect == Dialect::Gql,
+                    )
+                    .unwrap_or_default(),
+                },
+            };
+            groups.push(UnpivotGroup {
+                columns: group,
+                label,
+            });
             let lt = match &s.label {
                 None => Type::Text,
                 Some(l) => match l.kind {
@@ -731,13 +773,10 @@ impl Binder<'_> {
                 Some(p) => types::common(&p, &lt).unwrap_or(Type::Text),
             });
         }
-        let mut cols: Vec<Column> = self
-            .columns(rel)
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !used.contains(i))
-            .map(|(_, c)| c.clone())
+        let kept: Vec<usize> = (0..self.columns(rel).len())
+            .filter(|i| !used.contains(i))
             .collect();
+        let mut cols: Vec<Column> = kept.iter().map(|i| self.columns(rel)[*i].clone()).collect();
         cols.push(Self::column(
             Some(ident(n)),
             label_ty.unwrap_or(Type::Text),
@@ -757,7 +796,11 @@ impl Binder<'_> {
             }
         }
         Ok(self.rel(
-            RelOp::Unpivot { include_nulls },
+            RelOp::Unpivot {
+                include_nulls,
+                kept,
+                groups,
+            },
             vec![rel],
             vec![],
             cols,
@@ -779,10 +822,12 @@ impl Binder<'_> {
             partition.push(x);
             exprs.push(x);
         }
+        let mut order = Vec::new();
         for s in &spec.order_by {
             let x = self.expr(s.expr, Cx::plain())?;
             self.sortable(x)?;
             exprs.push(x);
+            order.push((s.ascending.unwrap_or(true), s.nulls_first));
         }
         // The pattern variables qualify the input's columns in MEASURES and DEFINE.
         let mut vars: Vec<Ident> = Vec::new();
@@ -824,8 +869,10 @@ impl Binder<'_> {
             ..Cx::plain()
         };
         let saved = std::mem::take(&mut self.aggregates);
-        for (_, e) in &spec.define {
+        let mut define = Vec::new();
+        for (v, e) in &spec.define {
             exprs.push(self.boolean(*e, cx)?);
+            define.push((ident(v).text, self.text(self.ast.span(*e)).to_string()));
         }
         let mut cols: Vec<Column> = match spec.rows_per_match {
             Some(ast::RowsPerMatch::All(_)) => self.columns(rel).to_vec(),
@@ -834,7 +881,9 @@ impl Binder<'_> {
                 .map(|p| self.column_of(*p, self.name_of(*p)))
                 .collect(),
         };
+        let mut measures = Vec::new();
         for (m, n) in &spec.measures {
+            measures.push(self.text(self.ast.span(*m)).to_string());
             let x = self.expr(*m, cx)?;
             if *self.ty(x) == Ty::Unknown {
                 self.set_type(x, &Type::Text);
@@ -849,7 +898,47 @@ impl Binder<'_> {
                 c.qualifier = Some(q.clone());
             }
         }
-        Ok(self.rel(RelOp::MatchRecognize, vec![rel], exprs, cols, span))
+        let rows = match spec.rows_per_match {
+            None | Some(ast::RowsPerMatch::One) => RowsPerMatch::One,
+            Some(ast::RowsPerMatch::All(None)) => RowsPerMatch::All,
+            Some(ast::RowsPerMatch::All(Some(Kw::Show))) => RowsPerMatch::AllShowEmpty,
+            Some(ast::RowsPerMatch::All(Some(Kw::Omit))) => RowsPerMatch::AllOmitEmpty,
+            Some(ast::RowsPerMatch::All(Some(_))) => RowsPerMatch::AllWithUnmatched,
+        };
+        let skip = match &spec.after_match {
+            None | Some(ast::AfterMatchSkip::PastLastRow) => "PAST LAST ROW".to_string(),
+            Some(ast::AfterMatchSkip::ToNextRow) => "TO NEXT ROW".to_string(),
+            Some(ast::AfterMatchSkip::To { position, variable }) => {
+                let v = ident(variable).text;
+                match position {
+                    Some(Kw::First) => format!("TO FIRST {v}"),
+                    Some(_) => format!("TO LAST {v}"),
+                    None => format!("TO {v}"),
+                }
+            }
+        };
+        let detail = MatchRecognizeDetail {
+            partition: partition.len(),
+            order,
+            measures,
+            rows,
+            skip,
+            seek: spec.mode.map(|k| k == Kw::Seek),
+            pattern: self.text(spec.pattern.span).to_string(),
+            subsets: spec
+                .subsets
+                .iter()
+                .map(|(n, vs)| (ident(n).text, vs.iter().map(|v| ident(v).text).collect()))
+                .collect(),
+            define,
+        };
+        Ok(self.rel(
+            RelOp::MatchRecognize(Box::new(detail)),
+            vec![rel],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     /// A column reference's column name.
@@ -880,6 +969,8 @@ impl Binder<'_> {
             RelOp::Cte {
                 name: name.clone(),
                 recursive: true,
+                search: None,
+                cycle: None,
             },
             vec![],
             vec![],

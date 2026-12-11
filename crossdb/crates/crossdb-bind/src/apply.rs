@@ -26,19 +26,20 @@ pub fn apply(cat: &mut MemoryCatalog, ddl: &Ddl) -> Result<(), CatalogError> {
             if_not_exists,
             ..
         } => quiet(cat.create_table(table.clone()), *if_not_exists, false),
-        Ddl::AlterTable { from, table } => {
+        Ddl::AlterTable { from, table, .. } => {
             if !from.matches(&table.name) {
                 cat.rename_table(from, table.name.clone())?;
             }
             cat.replace_table(table.clone());
             Ok(())
         }
-        Ddl::DropTable { name, if_exists } => {
-            quiet(cat.drop_table(name).map(|_| ()), false, *if_exists)
-        }
+        Ddl::DropTable {
+            name, if_exists, ..
+        } => quiet(cat.drop_table(name).map(|_| ()), false, *if_exists),
         Ddl::CreateIndex {
             index,
             if_not_exists,
+            ..
         } => quiet(cat.create_index(index.clone()), *if_not_exists, false),
         Ddl::DropIndex { name, if_exists } => {
             quiet(cat.drop_index(name).map(|_| ()), false, *if_exists)
@@ -46,11 +47,12 @@ pub fn apply(cat: &mut MemoryCatalog, ddl: &Ddl) -> Result<(), CatalogError> {
         Ddl::CreateGraph {
             graph,
             if_not_exists,
+            ..
         } => quiet(cat.create_graph(graph.clone()), *if_not_exists, false),
-        Ddl::AlterGraph(graph) => cat.replace_graph(graph.clone()),
-        Ddl::DropGraph { name, if_exists } => {
-            quiet(cat.drop_graph(name).map(|_| ()), false, *if_exists)
-        }
-        Ddl::Schema => Ok(()),
+        Ddl::AlterGraph { graph, .. } => cat.replace_graph(graph.clone()),
+        Ddl::DropGraph {
+            name, if_exists, ..
+        } => quiet(cat.drop_graph(name).map(|_| ()), false, *if_exists),
+        Ddl::CreateSchema { .. } | Ddl::DropSchema { .. } => Ok(()),
     }
 }

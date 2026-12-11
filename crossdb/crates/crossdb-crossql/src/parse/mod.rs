@@ -21,6 +21,7 @@ use crate::ast::*;
 use crate::error::{Code, Diagnostic, either};
 use crate::keywords::Kw;
 use crate::lex::{Dialect, lex_script};
+use crate::literal;
 use crate::span::Span;
 use crate::suggest;
 use crate::token::{LexErrorKind, P, Tok, Token};
@@ -424,11 +425,16 @@ impl<'s> Parser<'s> {
         self.ident()
     }
 
-    pub(crate) fn make_ident(&self, t: Token, kind: Tok) -> Ident {
+    pub(crate) fn make_ident(&mut self, t: Token, kind: Tok) -> Ident {
         let text = t.span.text(self.src);
         let (value, quoted) = match kind {
-            Tok::Delimited => (unquote(text), true),
-            Tok::UnicodeDelimited => (unicode_unquote(text), true),
+            Tok::Delimited | Tok::UnicodeDelimited => match literal::identifier(text, t.gql) {
+                Ok(v) => (v, true),
+                Err(_) => {
+                    self.ast.note_bad_escape(t.span);
+                    (text.to_string(), true)
+                }
+            },
             _ => (text.to_string(), false),
         };
         Ident {
@@ -552,8 +558,14 @@ impl<'s> Parser<'s> {
             self.note(Exp::Param);
             return Err(self.fail());
         }
+        let t = self.token();
         let text = self.bump().text(self.src);
-        Ok(param_of(text))
+        let p = param_of(text);
+        let rest = text.trim_start_matches('$');
+        if rest.starts_with(['"', '`']) && literal::identifier(rest, true).is_err() {
+            self.ast.note_bad_escape(t.span);
+        }
+        Ok(p)
     }
 
     /// `EXACT_NUMBER`.
@@ -1164,106 +1176,21 @@ fn summarize(expected: &[Exp]) -> Vec<String> {
     out
 }
 
-/// The text between the quotes of a delimited identifier, with its escapes resolved.
-fn unquote(text: &str) -> String {
-    if let Some(rest) = text.strip_prefix('@') {
-        let q = rest.chars().next().unwrap_or('"');
-        let inner = &rest[1..rest.len() - 1];
-        return inner.replace(&format!("{q}{q}"), &q.to_string());
-    }
-    let q = text.chars().next().unwrap_or('"');
-    let inner = &text[1..text.len() - 1];
-    let doubled = format!("{q}{q}");
-    if !inner.contains('\\') {
-        return inner.replace(&doubled, &q.to_string());
-    }
-    // GQL escapes (only GQL-mode tokens contain a backslash escape that the lexer accepted; in SQL mode a
-    // backslash is ordinary, and it is kept below unless it starts a valid GQL escape).
-    let mut out = String::new();
-    let mut it = inner.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == q && it.peek() == Some(&q) {
-            it.next();
-            out.push(q);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// `U&"..."` with `\XXXX`, `\+XXXXXX` and a doubled escape character, and an optional `UESCAPE 'c'`.
-fn unicode_unquote(text: &str) -> String {
-    let body_end = text.rfind('"').unwrap_or(text.len());
-    let escape = text[body_end + 1..]
-        .rsplit('\'')
-        .nth(1)
-        .and_then(|s| s.chars().next())
-        .unwrap_or('\\');
-    let inner = text[3..body_end].replace("\"\"", "\"");
-    let chars: Vec<char> = inner.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c != escape {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        if chars.get(i + 1) == Some(&escape) {
-            out.push(escape);
-            i += 2;
-            continue;
-        }
-        let (start, n) = if chars.get(i + 1) == Some(&'+') {
-            (i + 2, 6)
-        } else {
-            (i + 1, 4)
-        };
-        let hex: String = chars.iter().skip(start).take(n).collect();
-        match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-            Some(ch) if hex.len() == n => {
-                out.push(ch);
-                i = start + n;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-/// A parameter from its token text.
-pub(crate) fn param_of(text: &str) -> Param {
+/// A parameter from its token text (`$name`, `$1`, `$$name`).
+pub fn param_of(text: &str) -> Param {
     let rest = &text[1..];
     let (substituted, rest) = match rest.strip_prefix('$') {
         Some(r) => (true, r),
         None => (false, rest),
     };
+    // A quoted marker is GQL's; one whose escapes can't be decoded keeps its text (the parser notes it).
     let name = if rest.starts_with('"') || rest.starts_with('`') {
-        unquote(rest)
+        literal::identifier(rest, true).unwrap_or_else(|_| rest.to_string())
     } else {
         rest.to_string()
     };
     Param::Named {
         name: name.into_boxed_str(),
         substituted,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unquoting() {
-        assert_eq!(unquote("\"a\"\"b\""), "a\"b");
-        assert_eq!(unquote("`a``b`"), "a`b");
-        assert_eq!(unquote("@\"C:\\x\""), "C:\\x");
-        assert_eq!(unicode_unquote("U&\"d\\0061t\\+000061\""), "data");
-        assert_eq!(unicode_unquote("U&\"d!0061\" UESCAPE '!'"), "da");
     }
 }

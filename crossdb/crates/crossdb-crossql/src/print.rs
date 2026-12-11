@@ -33,6 +33,38 @@ pub fn masked(src: &str, stmt: &ParsedStatement) -> String {
     p.out
 }
 
+/// The canonical text of one clause of `ast`, whose source is `src`, as [`statement`] prints it inside its statement.
+/// DB 37 decision 55: the IR's DDL operators keep their clauses as this text.
+pub fn clause(src: &str, ast: &Ast, c: Clause<'_>) -> String {
+    let mut p = Printer::new(src, ast, false);
+    match c {
+        Clause::Column(id) => p.column_definition(id),
+        Clause::Constraint(id) => p.table_constraint(id),
+        Clause::AlterTable(a) => p.alter_table_action(a),
+        Clause::AlterGraph(a) => p.alter_graph_action(a),
+        Clause::VertexTable(t) => p.vertex_table(t),
+        Clause::EdgeTable(t) => p.edge_table(t),
+        Clause::IndexKey(c, asc) => {
+            p.ident(c);
+            p.direction(asc);
+        }
+    }
+    p.out
+}
+
+/// A clause [`clause`] prints.
+#[derive(Debug, Clone, Copy)]
+pub enum Clause<'a> {
+    Column(Id<ColumnDefinition>),
+    Constraint(Id<TableConstraint>),
+    AlterTable(&'a AlterTableAction),
+    AlterGraph(&'a AlterGraphAction),
+    VertexTable(&'a VertexTable),
+    EdgeTable(&'a EdgeTable),
+    /// An index key column and its direction.
+    IndexKey(&'a Ident, Option<bool>),
+}
+
 struct Printer<'a> {
     src: &'a str,
     ast: &'a Ast,
@@ -398,29 +430,7 @@ impl<'a> Printer<'a> {
             StatementBody::AlterPropertyGraph { name, action } => {
                 self.kws(&[Kw::Alter, Kw::Property, Kw::Graph]);
                 self.name(name);
-                match action {
-                    AlterGraphAction::AddVertexTables(v) => {
-                        self.kws(&[Kw::Add, Kw::Vertex, Kw::Tables]);
-                        self.vertex_tables(v);
-                    }
-                    AlterGraphAction::AddEdgeTables(v) => {
-                        self.kws(&[Kw::Add, Kw::Edge, Kw::Tables]);
-                        self.edge_tables(v);
-                    }
-                    AlterGraphAction::DropTables {
-                        edges,
-                        tables,
-                        behavior,
-                    } => {
-                        self.kw(Kw::Drop);
-                        self.kw(if *edges { Kw::Edge } else { Kw::Vertex });
-                        self.kw(Kw::Tables);
-                        self.w("(");
-                        self.comma(tables, |p, n| p.name(n));
-                        self.w(")");
-                        self.opt_kw(*behavior);
-                    }
-                }
+                self.alter_graph_action(action);
             }
             StatementBody::Drop(d) => self.drop(d),
             StatementBody::StartTransaction { modes, then } => {
@@ -970,26 +980,56 @@ impl<'a> Printer<'a> {
         }
     }
 
+    fn alter_graph_action(&mut self, action: &AlterGraphAction) {
+        match action {
+            AlterGraphAction::AddVertexTables(v) => {
+                self.kws(&[Kw::Add, Kw::Vertex, Kw::Tables]);
+                self.vertex_tables(v);
+            }
+            AlterGraphAction::AddEdgeTables(v) => {
+                self.kws(&[Kw::Add, Kw::Edge, Kw::Tables]);
+                self.edge_tables(v);
+            }
+            AlterGraphAction::DropTables {
+                edges,
+                tables,
+                behavior,
+            } => {
+                self.kw(Kw::Drop);
+                self.kw(if *edges { Kw::Edge } else { Kw::Vertex });
+                self.kw(Kw::Tables);
+                self.w("(");
+                self.comma(tables, |p, n| p.name(n));
+                self.w(")");
+                self.opt_kw(*behavior);
+            }
+        }
+    }
+
     fn vertex_tables(&mut self, v: &[VertexTable]) {
         self.w("(");
-        self.comma(v, |p, t| {
-            p.element_table_head(&t.table, &t.alias, &t.key);
-            p.element_labels(&t.labels);
-        });
+        self.comma(v, |p, t| p.vertex_table(t));
         self.w(")");
+    }
+
+    fn vertex_table(&mut self, t: &VertexTable) {
+        self.element_table_head(&t.table, &t.alias, &t.key);
+        self.element_labels(&t.labels);
     }
 
     fn edge_tables(&mut self, v: &[EdgeTable]) {
         self.w("(");
-        self.comma(v, |p, t| {
-            p.element_table_head(&t.table, &t.alias, &t.key);
-            p.kw(Kw::Source);
-            p.edge_endpoint(&t.source);
-            p.kw(Kw::Destination);
-            p.edge_endpoint(&t.destination);
-            p.element_labels(&t.labels);
-        });
+        self.comma(v, |p, t| p.edge_table(t));
         self.w(")");
+    }
+
+    fn edge_table(&mut self, t: &EdgeTable) {
+        self.element_table_head(&t.table, &t.alias, &t.key);
+        self.kw(Kw::Source);
+        self.edge_endpoint(&t.source);
+        self.kw(Kw::Destination);
+        self.edge_endpoint(&t.destination);
+        self.element_labels(&t.labels);
     }
 
     fn element_table_head(&mut self, table: &Name, alias: &Option<Ident>, key: &[Ident]) {

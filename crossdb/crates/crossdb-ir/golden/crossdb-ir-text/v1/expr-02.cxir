@@ -1,0 +1,43 @@
+crossdb-ir-text 1
+col #1 "s" TEXT not-null base t.x.s
+col #2 "ts" TIMESTAMP not-null base t.x.ts
+col #3 "tz" TIMESTAMP WITH TIME ZONE not-null base t.x.tz
+col #4 "i" INT64 not-null base t.x.i
+col #5 "a" INT64 ARRAY not-null base t.x.a
+col #6 "j" JSON not-null base t.x.j
+col #7 "n" NODE not-null
+col #8 "e" EDGE not-null
+col #9 "" INT64 null
+col #10 "" INT64 null
+col #11 "" TIMESTAMP WITH TIME ZONE null
+col #12 "" TIMESTAMP null
+col #13 "" INT32 null
+col #14 "" TEXT null
+col #15 "" TEXT null
+col #16 "" TEXT null
+col #17 "" DATE null
+col #18 "" TIME WITH TIME ZONE null
+col #19 "" TIMESTAMP WITH TIME ZONE null
+col #20 "" TIME null
+col #21 "" TIMESTAMP null
+col #22 "" ROW(a INT64, b TEXT) null
+col #23 "" INT64 ARRAY null
+col #24 "" NODE ARRAY null
+col #25 "" PATH null
+col #26 "" RECORD null
+col #27 "" JSON null
+col #28 "" INT64 null
+col #29 "" JSON null
+col #30 "" JSON null
+col #31 "" JSON null
+col #32 "" TEXT null
+col #33 "" JSON null
+col #34 "" JSON null
+col #35 "" INT32 null
+%1 = Scan table(t.x) cols(#1, #2, #3, #4, #5, #6)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6; prov: #1 t.x, #2 t.x, #3 t.x, #4 t.x, #5 t.x, #6 t.x}
+%2 = Match %1 graph(g) pattern((#7)-[#8]->(#7))
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7, #8; prov: #1 t.x, #2 t.x, #3 t.x, #4 t.x, #5 t.x, #6 t.x}
+%3 = Project %2 out(#9 := member<INT64>(#7, 'id'), #10 := subscript<INT64>(#5, lit(INT64, 1)), #11 := at_time_zone<TIMESTAMP WITH TIME ZONE>(#2, lit(TEXT, 'UTC')), #12 := at_local<TIMESTAMP>(#3), #13 := extract<INT32>(year, #2), #14 := substring<TEXT>(#1, lit(INT64, 1), lit(INT64, 3)), #15 := trim<TEXT>(both, #1, lit(TEXT, ' ')), #16 := overlay<TEXT>(#1, lit(TEXT, 'x'), lit(INT64, 2)), #17 := current_date<DATE>(), #18 := current_time<TIME WITH TIME ZONE>(), #19 := current_timestamp<TIMESTAMP WITH TIME ZONE>(), #20 := local_time<TIME>(), #21 := local_timestamp<TIMESTAMP>(), #22 := row<ROW(a INT64, b TEXT)>(#4, #1), #23 := array<INT64 ARRAY>(#4, lit(INT64, 2)), #24 := list<NODE ARRAY>(#7), #25 := path<PATH>(#7, #8, #7), #26 := record<RECORD>('a', #4, 'b', #1), #27 := format_json<JSON>(#1), #28 := json_value<INT64>(#6, lit(TEXT, '$.a'), passing('x', #4), on_empty(default, lit(INT64, 0)), on_error(error)), #29 := json_query<JSON>(#6, lit(TEXT, '$.b'), format_json, wrapper(conditional), quotes(omit), on_empty(empty_array), on_error(null)), #30 := json_object<JSON>(lit(TEXT, 'k'), #4, absent_on_null, unique), #31 := json_array<JSON>(#4, #1, null_on_null), #32 := json_serialize<TEXT>(#6), #33 := json_scalar<JSON>(#4), #34 := json_parse<JSON>(#1, unique), #35 := extract<INT32>(timezone_hour, #3))
+  {fds: () -> (#17, #18, #19, #20, #21); card: 0..inf}
+return %3

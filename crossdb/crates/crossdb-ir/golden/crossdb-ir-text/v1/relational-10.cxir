@@ -1,0 +1,16 @@
+crossdb-ir-text 1
+param $1 INT64 null
+col #1 "id" INT64 not-null base pim.category.id
+col #2 "name" TEXT not-null collate "und" base pim.category.name
+col #3 "parent" INT64 null base pim.category.parent
+col #4 "x" INT64 null
+col #5 "label" TEXT not-null collate "und"
+%1 = Scan table(pim.category) cols(#1, #2, #3) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category, #3 pim.category}
+%2 = Filter %1 pred(or(not(in_list(#1, lit(INT64, 1), lit(INT64, 2))), and(between(#1, lit(INT64, 10), lit(INT64, 20)), similar(#2, lit(TEXT, '%(a|b)%'), lit(TEXT, '!')), is_distinct(#3, $1), is_not_distinct(#3, #3), ne(#1, lit(INT64, 5)), le(#1, lit(INT64, 99)))))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.category, #2 pim.category, #3 pim.category}
+%3 = Project %2 out(#1, #4 := coalesce<INT64>(nullif<INT64>(#3, lit(INT64, 0)), mod<INT64>(mul<INT64>(#1, lit(INT64, 3)), div<INT64>(sub<INT64>(#1, lit(INT64, 1)), lit(INT64, 2)))), #5 := case<TEXT>(gt(#1, lit(INT64, 10)), collate(#2, "und-x-icu"), lit(TEXT, 'small')))
+  {keys: (#1); card: 0..inf; nonnull: #1, #5; prov: #1 pim.category}
+%4 = Project %3 out()
+  {card: 0..inf}
+return %4

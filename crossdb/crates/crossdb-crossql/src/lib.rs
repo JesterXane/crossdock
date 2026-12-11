@@ -10,6 +10,7 @@ pub mod fingerprint;
 mod hll;
 pub mod keywords;
 pub mod lex;
+pub mod literal;
 pub mod metrics;
 pub mod parse;
 pub mod print;

@@ -95,6 +95,9 @@ nodes!(
 pub struct Ast {
     nodes: Vec<Node>,
     spans: Vec<Span>,
+    /// The delimited names and parameters whose escapes name no Unicode scalar value (DB 37 decision 40): the
+    /// binder refuses them (`CQ-SYN-0009`).
+    bad_escapes: Vec<Span>,
 }
 
 impl Ast {
@@ -110,6 +113,16 @@ impl Ast {
             raw,
             _t: PhantomData,
         }
+    }
+
+    /// Notes a name token whose escapes can't be decoded.
+    pub fn note_bad_escape(&mut self, span: Span) {
+        self.bad_escapes.push(span);
+    }
+
+    /// The name tokens whose escapes can't be decoded, in source order.
+    pub fn bad_escapes(&self) -> &[Span] {
+        &self.bad_escapes
     }
 
     pub fn span<T>(&self, id: Id<T>) -> Span {
