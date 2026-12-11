@@ -8,7 +8,7 @@ use crossdb_prims::format::FormatError;
 /// Why the write-ahead log could not be opened, written or read.
 #[derive(Debug)]
 pub enum WalError {
-    /// The bytes break `wal-segment/1` or `wal-control/1`. `file` names the file; in a batch or record the error's
+    /// The bytes break `wal-segment/1` or `/2`, or `wal-control/1` or `/2`. `file` names the file; in a batch or record the error's
     /// offset is an LSN.
     Format {
         file: String,
@@ -43,6 +43,12 @@ pub enum WalError {
     /// reached, or a hold moved backward (`InvalidArgument`).
     InvalidArgument {
         what: String,
+    },
+    /// The control file names a checkpoint record the log does not hold, or one that is not valid (`CheckpointMissing`,
+    /// DB 17 decision 11).
+    CheckpointMissing {
+        lsn: u64,
+        reason: String,
     },
     /// An earlier flush failed. A failed flush is never retried (DB 2's policy), so every later write fails too.
     Failed {
@@ -92,6 +98,10 @@ impl fmt::Display for WalError {
                 )
             }
             WalError::InvalidArgument { what } => write!(f, "{what}"),
+            WalError::CheckpointMissing { lsn, reason } => write!(
+                f,
+                "the control file names the checkpoint record at LSN {lsn:#x}, but {reason}"
+            ),
             WalError::Failed { reason } => {
                 write!(
                     f,
@@ -130,6 +140,7 @@ impl Diagnostic for WalError {
             WalError::HoldUnknown { .. } => Code::WalHoldUnknown,
             WalError::HoldLimitReached { .. } => Code::WalHoldLimitReached,
             WalError::InvalidArgument { .. } => Code::InvalidArgument,
+            WalError::CheckpointMissing { .. } => Code::CheckpointMissing,
             WalError::Failed { .. } => Code::IoError,
         }
     }
@@ -157,6 +168,7 @@ impl Diagnostic for WalError {
             }
             WalError::HoldUnknown { name } => out.push(Field::new("hold", name.clone())),
             WalError::HoldLimitReached { limit } => out.push(Field::new("limit", *limit as u64)),
+            WalError::CheckpointMissing { lsn, .. } => out.push(Field::new("lsn", *lsn)),
             _ => {}
         }
     }

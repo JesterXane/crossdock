@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-recovery"
-description = "CrossDB storage: recovery and checkpoints (planned: DB 17)."
+description = "CrossDB storage: ARIES crash recovery, fuzzy checkpoints and rollback (DB 17)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,15 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "storage"
+
+[dependencies]
+# DB 11's error model and telemetry hub (error codes, metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# Files and the data directory (DB 2, DB 17a).
+crossdb-io = { path = "../crossdb-io" }
+# Pages, `ROW` pages, the page store and the `CheckpointSource` trait (DB 13, DB 17 decision 3).
+crossdb-page = { path = "../crossdb-page" }
+# Events.
+crossdb-sys = { path = "../crossdb-sys" }
+# The write-ahead log and its checkpoint records (DB 16, DB 17).
+crossdb-wal = { path = "../crossdb-wal" }

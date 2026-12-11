@@ -20,16 +20,13 @@ fn every_registered_format_version_decodes_its_golden_files() {
 #[test]
 fn the_rust_format_table_matches_the_registry() {
     let registered = registry(&workspace_root());
+    // One entry per format: a format with several versions has several lines, not always adjacent.
     let mut ids: Vec<&str> = registered.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
     ids.dedup();
     let mut known: Vec<&str> = FORMATS.to_vec();
     known.sort_unstable();
-    let mut sorted = ids.clone();
-    sorted.sort_unstable();
-    assert_eq!(
-        known, sorted,
-        "crossdb-prims::format::FORMATS and formats.txt"
-    );
+    assert_eq!(known, ids, "crossdb-prims::format::FORMATS and formats.txt");
     assert_eq!(EPOCHS.last().map(|e| e.number), Some(CURRENT_EPOCH));
     for r in &registered {
         let writable = writable_version(CURRENT_EPOCH, &r.id);

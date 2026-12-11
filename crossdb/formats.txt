@@ -43,3 +43,5 @@ doublewrite 1 crossdb-page CrossDB-Storage-Format#the-doublewrite-file-doublewri
 uca-sortkey 1 crossdb-unicode CrossDB-Sort-Key-Format crates/crossdb-unicode/golden/uca-sortkey/v1 crates/crossdb-unicode/src/collation/key.rs,tools/crossdb-ucdgen/src/uca.rs pending:JAM-948
 wal-segment 1 crossdb-wal CrossDB-Storage-Format#write-ahead-log-db-16 crates/crossdb-wal/golden/wal-segment/v1 crates/crossdb-wal/src/format.rs pending:JAM-1034
 wal-control 1 crossdb-wal CrossDB-Storage-Format#the-control-file-wal-control1 crates/crossdb-wal/golden/wal-control/v1 crates/crossdb-wal/src/format.rs pending:JAM-1034
+wal-segment 2 crossdb-wal CrossDB-Storage-Format#checkpoint-records-db-17 crates/crossdb-wal/golden/wal-segment/v2 crates/crossdb-wal/src/format.rs pending:JAM-1035
+wal-control 2 crossdb-wal CrossDB-Storage-Format#the-control-file-wal-control2 crates/crossdb-wal/golden/wal-control/v2 crates/crossdb-wal/src/format.rs pending:JAM-1035

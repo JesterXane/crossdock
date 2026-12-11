@@ -1,0 +1,11 @@
+crossql-corpus 1
+# GQL data change against the graph's element tables (DB 36, JAM-763).
+
+case gql-insert-unknown-label
+spec CrossDB-CrossQL-Reference#binder
+given supply-tables
+given supply-graph
+expect error 42704 CQ-GRAPH-0006 2:10-2:15
+USE supply
+INSERT (:Robot {id: 'R-1'})
+====
