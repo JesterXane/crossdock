@@ -6,12 +6,18 @@
 //!   (server or embedded), and hands out [`DurableFile`]s.
 //! - Flush failures are never retried. In [`Mode::Server`] the process aborts; in [`Mode::Embedded`] the instance is
 //!   poisoned until the directory is reopened. Either way, recovery on the next open decides what survived.
+//! - Only one open file at a time holds a data directory (DB 17a, JAM-953): [`Storage::open`] takes an OS lock on
+//!   [`LOCK_FILE`] and refuses with [`OpenError::InUse`], naming the holder from its [`HolderRecord`] ([`holder`]).
 #![forbid(unsafe_code)]
 
+pub mod diag;
+pub mod holder;
 pub mod selftest;
 mod storage;
 
+pub use holder::HolderRecord;
 pub use selftest::{Alignment, SelfTestReport};
 pub use storage::{
-    DurabilityPolicy, DurableFile, Mode, OpenError, Poisoned, Storage, StorageOptions, is_poisoned,
+    DurabilityPolicy, DurableFile, LOCK_FILE, Mode, OpenError, Poisoned, Storage, StorageOptions,
+    is_poisoned,
 };

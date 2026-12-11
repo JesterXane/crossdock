@@ -8,7 +8,9 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
-    <Project Path="src/Crossdock.Contracts/Crossdock.Contracts.csproj" />
+    <Project Path="src/Crossdock.Kernel/Crossdock.Kernel.csproj" />
+    <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
+    <Project Path="src/Crossdock.Wire/Crossdock.Wire.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
   </Folder>
@@ -23,6 +25,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Crossdock.BenchFormat.Tests/Crossdock.BenchFormat.Tests.csproj" />
+    <Project Path="tests/Crossdock.ContractIdl.Tests/Crossdock.ContractIdl.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />

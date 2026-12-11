@@ -1,6 +1,6 @@
 # CrossDB CrossQL Reference
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-10, during JAM-960 (ORM 3): rule 5's declarations added as a CrossQL 1 minor revision._
 
 **CrossQL** is CrossDB's query language. It combines SQL, pipe syntax, graph queries (GQL and SQL/PGQ), document paths and hierarchy steps in one language, so a single query can join tables, follow a graph, read inside documents and walk a tree. This page is the **specification of CrossQL 1**: its grammar, its meaning, its result model and its errors.
 
@@ -108,7 +108,7 @@ Some common words stay reserved because a real ambiguity needs them:
 
 **Reserved words** (235): `ACYCLIC`, `ALL`, `AND`, `ANY`, `ARRAY`, `AS`, `ASC`, `ASYMMETRIC`, `AT`, `BETWEEN`, `BIGINT`, `BINARY`, `BINDING`, `BINDINGS`, `BLOB`, `BOOL`, `BOOLEAN`, `BOTH`, `BYTES`, `CALL`, `CASCADE`, `CASE`, `CAST`, `CHAR`, `CHARACTER`, `CLOB`, `COLLATE`, `COMMIT`, `CONNECTING`, `CROSS`, `CUBE`, `CURRENT_DATE`, `CURRENT_GRAPH`, `CURRENT_PROPERTY_GRAPH`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `DATE`, `DATETIME`, `DAY`, `DEC`, `DECIMAL`, `DEFAULT`, `DELETE`, `DESC`, `DETACH`, `DIFFERENT`, `DISTINCT`, `DOCUMENT`, `DOUBLE`, `DROP`, `DURATION`, `EDGE`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXISTS`, `EXTRACT`, `FALSE`, `FETCH`, `FILTER`, `FINISH`, `FLAG`, `FLOAT`, `FLOAT128`, `FLOAT16`, `FLOAT256`, `FLOAT32`, `FLOAT64`, `FOR`, `FROM`, `FULL`, `GRAPH`, `GRAPH_TABLE`, `GROUP`, `GROUPING`, `GROUPS`, `HAS`, `HAVING`, `HIERARCHY`, `HOME_GRAPH`, `HOME_PROPERTY_GRAPH`, `HOUR`, `IF`, `IGNORE`, `IN`, `INITIAL`, `INNER`, `INSERT`, `INT`, `INT128`, `INT16`, `INT256`, `INT32`, `INT64`, `INT8`, `INTEGER`, `INTERSECT`, `INTERVAL`, `IS`, `JOIN`, `JSON`, `JSON_ARRAY`, `JSON_ARRAYAGG`, `JSON_EXISTS`, `JSON_OBJECT`, `JSON_OBJECTAGG`, `JSON_QUERY`, `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`, `JSON_VALUE`, `KEY`, `KEYS`, `LABEL`, `LABELS`, `LATERAL`, `LAX`, `LEADING`, `LEFT`, `LET`, `LIKE`, `LIKE_REGEX`, `LIMIT`, `LIST`, `LOCAL`, `LOCALTIME`, `LOCALTIMESTAMP`, `MATCH`, `MEASURES`, `MINUTE`, `MONTH`, `MULTISET`, `NATURAL`, `NESTED`, `NODE`, `NODETACH`, `NOT`, `NULL`, `NULLS`, `NUMERIC`, `OBJECT`, `OF`, `OFFSET`, `ON`, `ONE`, `OPTIONAL`, `OR`, `ORDER`, `OVERLAPS`, `OVERLAY`, `PARTITION`, `PATH`, `PATTERN`, `PERMUTE`, `PLACING`, `PRECISION`, `PROPERTY`, `RANGE`, `REAL`, `RECORD`, `RECURSIVE`, `RELATIONSHIP`, `REMOVE`, `REPEATABLE`, `RESPECT`, `RESTRICT`, `RETURN`, `RETURNING`, `RIGHT`, `ROLLBACK`, `ROLLUP`, `ROW`, `ROWS`, `SAVEPOINT`, `SCALAR`, `SECOND`, `SEEK`, `SELECT`, `SESSION`, `SET`, `SHORTEST`, `SIMILAR`, `SIMPLE`, `SKIP`, `SMALLINT`, `SOME`, `STRICT`, `STRING`, `SUBSTRING`, `SYMMETRIC`, `TABLE`, `TABLESAMPLE`, `TEXT`, `THEN`, `TIME`, `TIMESTAMP`, `TIMEZONE_HOUR`, `TIMEZONE_MINUTE`, `TO`, `TRAIL`, `TRAILING`, `TRANSACTION`, `TRIM`, `TRUE`, `TYPED`, `UBIGINT`, `UINT`, `UINT128`, `UINT16`, `UINT256`, `UINT32`, `UINT64`, `UINT8`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `USE`, `USING`, `USMALLINT`, `UUID`, `VALUE`, `VALUES`, `VARBINARY`, `VARCHAR`, `VERTEX`, `WALK`, `WHEN`, `WHERE`, `WINDOW`, `WITH`, `XOR`, `YEAR`, `ZONED`.
 
-**Non-reserved words** (136): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALTER`, `ALWAYS`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `BREADTH`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FOREIGN`, `FORK`, `FORMAT`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
+**Non-reserved words** (143): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALTER`, `ALWAYS`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `ATOMIC`, `BREADTH`, `BUSINESS`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FOREIGN`, `FORK`, `FORMAT`, `FUNCTIONAL`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `MULTIVALUED`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `NULLABLE`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REASON`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
 
 <!-- crossql:end keywords -->
 
@@ -311,6 +311,25 @@ A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY
 
 `CREATE OR REPLACE [TEMPORARY] TABLE t ...` runs, in one transaction, `DROP TABLE t RESTRICT` (if t exists) and then `CREATE TABLE t ...`. If another object depends on t, such as another table's foreign key or a property graph's mapping, the statement fails with `CQ-DDL-0003` and nothing changes. t's own indexes and constraints are dropped with it. `OR REPLACE` and `IF NOT EXISTS` can't be used together.
 
+### Rule 5 declarations
+
+A table carries rule 5's declarations as table constraints and column options, so the catalog knows them and can check them at DDL time (DB 57, JAM-784, planned). ORM 3 (JAM-960) added them in a CrossQL 1 minor revision: every new word is non-reserved, so every statement that was valid before still is. The ORM's schema compiler emits them from the module's schema file (wiki [ORM Schema Format](ORM-Schema-Format), "Compilation").
+
+| Clause | Kind | Declares |
+| -- | -- | -- |
+| `BUSINESS KEY (a, …)` | table constraint | A business key: a candidate key the business uses to name a row. It needs a unique index on the same columns. |
+| `FUNCTIONAL DEPENDENCY (a, …) -> (b, …)` | table constraint | Equal values of the left columns always come with equal values of the right columns. BCNF needs the left side to be a superkey. |
+| `MULTIVALUED DEPENDENCY (a, …) ->> (b, …)` | table constraint | For each value of the left columns, the right columns' values are independent of the other columns' values (Fagin 1977). 4NF needs the left side to be a superkey. |
+| `JOIN DEPENDENCY (a, …), (b, …)[, …]` | table constraint | The table is the join of its projections on the listed components, at least two of them. 5NF needs it to be implied by the candidate keys (Fagin 1979). |
+| `PATH name (a, …)` | table constraint | A declared query path. It needs an index whose leading columns are its columns. |
+| `NULLABLE REASON '…'` | column option | Why a nullable column is not in a subtype table. |
+| `ATOMIC REASON '…'` | column option | Why a `JSON`, `DOCUMENT` or list-like column holds one fact: a payload kept verbatim as received. |
+
+- Each table constraint may be named with `CONSTRAINT name`, and added with `ALTER TABLE … ADD`, like any other constraint.
+- `->` and `->>` are the touching tokens `-` `>` and `-` `>` `>`, as in graph arrows; a space inside them is `CQ-SYN-0003`.
+- `PATH` is already reserved (a type name), so a table element starting with `PATH` is never a column. `QUERY PATH` was considered and refused, because `query PATH` already reads as a column named `query` of type `PATH`.
+- What the engine does with each declaration (storing it, the DDL-time BCNF check and its errors, `VERIFY DEPENDENCIES`) is specified by DB 57. Until then, the grammar accepts the clauses and nothing checks them.
+
 ### The pipe CREATE TABLE
 
 `query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
@@ -321,14 +340,62 @@ A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY
 
 ## Types and conversions
 
-The [type names](#grammar-types) are the syntax. DB 23 defines the type system itself: each type's values, sizes and encodings. CrossQL accepts the ISO SQL names, GQL's names (such as `INT32`, `FLOAT64`, `ZONED DATETIME`, `DURATION`) so plain GQL parses, and its own model types:
+The [type names](#grammar-types) are the syntax. DB 23 (JAM-750) defines the type system: each type's values and ranges, its type code and its two encodings, on [CrossDB Storage Format, "Values and types"](CrossDB-Storage-Format#values-and-types-db-23). CrossQL accepts the ISO SQL names, GQL's names (such as `INT32`, `FLOAT64`, `ZONED DATETIME`, `DURATION`) so plain GQL parses, and its own model types. Every type has one **canonical name**, width-explicit where the type has a width; the other names are aliases for it.
 
-| Type | Holds |
-| -- | -- |
-| `DOCUMENT` | A JSON value (`JSON` is the SQL/JSON type name for the same values) |
-| `NODE`, `EDGE` | A graph element, with its identity: graph, label and key |
-| `PATH` | A graph path: nodes and edges in order |
-| `HIERARCHY` | A position in a tree |
+| Canonical name | Aliases | Holds |
+| -- | -- | -- |
+| `BOOLEAN` | `BOOL` | true or false |
+| `INT8`, `INT16`, `INT32`, `INT64`, `INT128`, `INT256` | `SMALLINT` = `INT16`; `INTEGER`, `INT` = `INT32`; `BIGINT` = `INT64` | signed integers of that many bits |
+| `UINT8`, `UINT16`, `UINT32`, `UINT64`, `UINT128`, `UINT256` | `USMALLINT` = `UINT16`; `UINT` = `UINT32`; `UBIGINT` = `UINT64` | unsigned integers of that many bits |
+| `DECIMAL(p, s)` | `DEC`, `NUMERIC` | exact decimals: up to p digits (1 to 38), s of them after the point (0 to p); `DECIMAL` alone is `DECIMAL(38, 0)` and `DECIMAL(p)` is `DECIMAL(p, 0)` |
+| `FLOAT16`, `FLOAT32`, `FLOAT64`, `FLOAT128`, `FLOAT256` | `REAL` = `FLOAT32`; `DOUBLE PRECISION`, `DOUBLE`, `FLOAT` = `FLOAT64`; `FLOAT(p)` is `FLOAT32` for p 1 to 24 and `FLOAT64` for 25 to 53, as in PostgreSQL ([Floating-Point Types](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT)), `FLOAT128` for 54 to 113 and `FLOAT256` for 114 to 237 | IEEE 754 binary floating point, binary16 to binary256 |
+| `TEXT` | `VARCHAR(n)`, `CHARACTER VARYING(n)`, `CHAR(n)`, `CHARACTER(n)`, `CHARACTER LARGE OBJECT`, `CLOB`, `STRING(n)` | Unicode text; `(n)` limits the length in characters; `CHAR(n)` pads with spaces to n on assignment, as the SQL standard's fixed-length strings do |
+| `BINARY` | `BINARY(n)`, `BINARY VARYING(n)`, `VARBINARY(n)`, `BINARY LARGE OBJECT`, `BLOB`, `BYTES(n)` | bytes; `(n)` limits the length |
+| `DATE` | | a calendar date, 0001-01-01 to 9999-12-31 |
+| `TIME` | `TIME WITHOUT TIME ZONE`, `LOCAL TIME` | a time of day, to 100 ns |
+| `TIME WITH TIME ZONE` | `ZONED TIME` | a time of day and its UTC offset |
+| `TIMESTAMP` | `TIMESTAMP WITHOUT TIME ZONE`, `LOCAL DATETIME`, `DATETIME` | a date and time of day, to 100 ns |
+| `TIMESTAMP WITH TIME ZONE` | `ZONED DATETIME` | an instant and the UTC offset it was given with; values are equal when they are the same instant |
+| `INTERVAL YEAR TO MONTH` | `INTERVAL YEAR`, `INTERVAL MONTH`, `DURATION(YEAR TO MONTH)` | a number of months |
+| `INTERVAL DAY TO SECOND` | every other `INTERVAL` qualifier (`DAY`, `HOUR TO MINUTE`, …), `INTERVAL` alone, `DURATION(DAY TO SECOND)` | a duration in 100 ns ticks |
+| `UUID` | | a UUID; CrossDB generates version 7 (RFC 9562) |
+| `JSON` | | a JSON text kept exactly as it was received |
+| `DOCUMENT` | | a parsed JSON value, stored in binary (DB 62's duality views serve documents from normalized tables, rule 5) |
+| `HIERARCHY` | `HIERARCHYID` under `DIALECT TSQL` (DB 50) | a node's position in a tree (an ORDPATH label) |
+| `NODE`, `EDGE` | `VERTEX` = `NODE`; `RELATIONSHIP` = `EDGE` | a graph element, with its identity: graph, label and key |
+| `PATH` | | a graph path: nodes and edges in order |
+| `ARRAY` | `LIST<T>`, `T ARRAY[n]` | an ordered list of values of one type |
+| `MULTISET` | | an unordered collection of values of one type |
+| `ROW(name type, …)` | | a value with named, typed fields |
+| `RECORD` | | a value with any named fields (GQL's open record type) |
+| `ANY` | | a value of any type, with its type |
+
+`ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY`, `PATH` and `DOCUMENT` are values only: they appear in results, parameters and expressions, but a table column can't have one of these types (rule 5). The exception is a `DOCUMENT` or `JSON` column that keeps a payload verbatim as received, with a written reason.
+
+**.NET types.** The C ABI (DB 27) and the `ADO.NET` provider (DB 54) hand values to .NET as these types. Where .NET has no type that holds every value, Crossdock has its own `readonly struct` in `Crossdock.Infrastructure.Types` (`src/Crossdock.Infrastructure/Types/`), tested against the Rust golden files (`tests/Crossdock.Tests/Types/CrossDbVectorTests.cs`).
+
+| CrossDB type | .NET type | Notes |
+| -- | -- | -- |
+| `BOOLEAN` | `bool` | |
+| `INT8`, `INT16`, `INT32`, `INT64`, `INT128` | `sbyte`, `short`, `int`, `long`, `Int128` | |
+| `UINT8`, `UINT16`, `UINT32`, `UINT64`, `UINT128` | `byte`, `ushort`, `uint`, `ulong`, `UInt128` | |
+| `INT256`, `UINT256` | `Int256`, `UInt256` | Crossdock's own; .NET has no 256-bit integer |
+| `DECIMAL(p, s)` | `ExactDecimal` | Crossdock's own: an `Int128` coefficient and a scale, 38 digits. `System.Decimal` holds a 96-bit integer, 28 or 29 digits ([Decimal](https://learn.microsoft.com/en-us/dotnet/api/system.decimal)), so it is an explicit conversion that throws when the value has no exact `decimal` form |
+| `FLOAT16`, `FLOAT32`, `FLOAT64` | `Half`, `float`, `double` | every bit kept, NaN payloads included |
+| `FLOAT128`, `FLOAT256` | `Float128`, `Float256` | Crossdock's own IEEE 754 binary128 and binary256 |
+| `TEXT` | `string` | |
+| `BINARY` | `byte[]` | |
+| `DATE` | `DateOnly` | the same range, 0001 to 9999 |
+| `TIME` | `TimeOnly` | the same 100 ns ticks |
+| `TIME WITH TIME ZONE` | `TimeWithTimeZone` | Crossdock's own: a `TimeOnly` and an offset in minutes |
+| `TIMESTAMP` | `DateTime` | the same 100 ns ticks |
+| `TIMESTAMP WITH TIME ZONE` | `DateTimeOffset` | the instant and its offset |
+| `INTERVAL YEAR TO MONTH` | `IntervalYearToMonth` | Crossdock's own: a number of months |
+| `INTERVAL DAY TO SECOND` | `TimeSpan` | the same 100 ns ticks |
+| `UUID` | `Guid` | the key's byte order is `Guid.ToByteArray(bigEndian: true)` ([ToByteArray](https://learn.microsoft.com/en-us/dotnet/api/system.guid.tobytearray)); version 7 values from `Crossdock.Infrastructure.Keys.UuidV7` sort in the same order as CrossDB's |
+| `HIERARCHY` | `Hierarchy` | Crossdock's own ORDPATH label |
+| `JSON` | `string` | the text as received |
+| `DOCUMENT`, `NODE`, `EDGE`, `PATH`, `ARRAY`, `MULTISET`, `ROW`, `RECORD`, `ANY` | not mapped yet | values only (rule 5); their .NET shapes are designed in DB 27 and DB 54 |
 
 **Implicit conversions** happen only within a type family:
 
@@ -340,7 +407,7 @@ A **string literal with no type of its own takes the type its context needs**, a
 
 **Comparing model values:**
 
-- Two `DOCUMENT` values are equal when they are the same JSON value: objects as unordered sets of members, arrays in order, numbers by numeric value, strings by code points. So `=`, `<>`, `DISTINCT`, `GROUP BY` and set operations work on documents. `<`, `>` and `ORDER BY` on a `DOCUMENT` are `CQ-TYPE-0001`; order by a typed path instead.
+- `JSON` values compare as their text. Two `DOCUMENT` values are equal when they are the same JSON value: objects as unordered sets of members, arrays in order, numbers by numeric value, strings by code points. So `=`, `<>`, `DISTINCT`, `GROUP BY` and set operations work on documents. `<`, `>` and `ORDER BY` on a `DOCUMENT` are `CQ-TYPE-0001`; order by a typed path instead.
 - Two `NODE` or `EDGE` values are equal when they have the same identity (graph, label, key). Two rows that reach the same node hold equal values.
 
 ## Name resolution
@@ -379,6 +446,22 @@ Every CrossQL error carries:
 - a **message**, and an optional "did you mean".
 
 Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
+
+### Lex and parse errors
+
+These rules decide which of the `lex` and `parse` codes a script gets. The parser (DB 35, [Parser](#parser)) follows them.
+
+- **The first error is the primary one.** Lexical errors come first, because the whole script is lexed before it is parsed; then parse errors in text order.
+- **`CQ-SYN-0002` or `CQ-SYN-0001`.** `CQ-SYN-0002` when the parser needed more and the script ended; `CQ-SYN-0001` for any other token the grammar doesn't accept there. The message names what was found and what was expected at that point.
+- **`CQ-SYN-0003`** when the characters of a graph arrow (see [Graph arrows](#graph-arrows)) or of a dependency arrow, `->` or `->>` in a [rule 5 declaration](#rule-5-declarations), don't touch.
+- **`CQ-SYN-0004` or `CQ-SYN-0001` for a reserved word where a name could go.** It is `CQ-SYN-0004` when either:
+  - (a) read as a quoted name, the word would let the parser accept the token after it, and that token is not the end of the statement (`SELECT order FROM t`; `SELECT FROM t`, where `from` would be a column and `t` its alias); or
+  - (b) the word comes right after `AS`, where only a name can go (`SELECT a AS select`).
+
+  Otherwise it is `CQ-SYN-0001`: in `SELECT a FROM t WHERE`, reading `WHERE` as a name would not help, so the end of input is reported. The diagnostics after a `CQ-SYN-0004` are the ones the statement gets with the word read as a name, so one mistake gives one error.
+- **`CQ-SYN-0007`** when a statement nests more than 256 levels deep. A level is one nesting construct: a parenthesis, a subquery, a bracketed list, a function call's arguments, a `CASE`, a sign or `NOT` before an operand, a parenthesized table or query, a type, a pipe subpipeline, a GQL block, a path, label or row-pattern group, a `GROUPING SETS` group and a `JSON_TABLE` `NESTED` column list. The limit bounds the parser's recursion, so no input can exhaust its stack. Its SQLSTATE is `54001` (`statement_too_complex` in PostgreSQL's [Appendix A](https://www.postgresql.org/docs/current/errcodes-appendix.html)). The error is reported once, at the first token of the construct that would be level 257, and the rest of the statement is skipped.
+- **Recovery.** After an error the parser resynchronises at the next pipe step (`|>`), the next clause of a `SELECT` (`FROM`, `WHERE`, `GROUP`, `HAVING`, `WINDOW`, `ORDER`, `LIMIT`, `OFFSET`, `FETCH`, or a set operator) or the next statement (`;`), and reports later errors too. It reports at most one error per token and at most 20 per script. A closing bracket that closes a bracket the failed statement opened is not a second error.
+- **Help.** Each diagnostic lists what the grammar accepted at that point. A word of three or more letters that is one or two edits from an expected keyword gets a "did you mean" (optimal string alignment distance, and fewer edits than half the word's length). Common mistakes get a written hint, for example `TOP 5` (T-SQL), `LIMIT 5, 10` (MySQL), `BETWEEN 1 OR 2` or a misspelt `FROM` read as an alias.
 
 ### Error catalogue
 
@@ -451,10 +534,11 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0008` | `21000` | run | relational | a scalar subquery returned more than one row |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
-| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow must touch |
+| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
 | `CQ-SYN-0004` | `42601` | parse | - | a reserved word can't be a name unless it is quoted |
 | `CQ-SYN-0005` | `42601` | bind | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
+| `CQ-SYN-0007` | `54001` | parse | - | the statement nests more than 256 levels deep |
 | `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
 | `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
 | `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
@@ -789,7 +873,7 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 
 ### Grammar: Schema definition
 
-Tables, indexes and graphs. Rule 5's declarations and rule 6's policies come with their own tickets.
+Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets.
 
 ```ebnf
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
@@ -819,6 +903,7 @@ ColumnDefinition ::= Identifier Type ColumnOption*
 ColumnOption ::= 'DEFAULT' DefaultValue
                | 'GENERATED' ('ALWAYS' | 'BY' 'DEFAULT') 'AS' ('IDENTITY' | '(' Expr ')')
                | 'COLLATE' Name
+               | ('NULLABLE' | 'ATOMIC') 'REASON' CHARACTER_STRING
                | ('CONSTRAINT' Identifier)? ColumnConstraint
 /* A default is a literal, a signed number, a datetime function, NULL or a parenthesized expression, as in the
    standard's <default option> (a full expression would make `DEFAULT 1 NOT NULL` ambiguous). */
@@ -831,7 +916,14 @@ ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
 TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
-                                              | 'CHECK' '(' Expr ')' )
+                                              | 'CHECK' '(' Expr ')'
+                                              | Rule5Declaration )
+/* Rule 5's declarations (ORM 3, JAM-960; the catalog stores and checks them, DB 57). */
+Rule5Declaration ::= 'BUSINESS' 'KEY' '(' IdentifierList ')'
+                   | 'FUNCTIONAL' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' '(' IdentifierList ')'
+                   | 'MULTIVALUED' 'DEPENDENCY' '(' IdentifierList ')' '-' ^'>' ^'>' '(' IdentifierList ')'
+                   | 'PATH' Identifier '(' IdentifierList ')'
+                   | 'JOIN' 'DEPENDENCY' '(' IdentifierList ')' (',' '(' IdentifierList ')')+
 ReferentialAction ::= 'ON' ('DELETE' | 'UPDATE') ('CASCADE' | 'RESTRICT' | 'NO' 'ACTION' | 'SET' ('NULL' | 'DEFAULT'))
 DropBehavior ::= 'CASCADE' | 'RESTRICT'
 
@@ -1232,18 +1324,19 @@ could; `crossdb-crossql-corpus keywords` computes it, trying the keywords in alp
 
 ```ebnf
 NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALTER' | 'ALWAYS' | 'ANCESTOR'
-                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'BREADTH' | 'BY' | 'CHAIN' | 'CHARACTERISTICS' | 'CHECK'
-                  | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION' | 'CONDITIONAL' | 'CONSTRAINT'
-                  | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT' | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA'
-                  | 'DEFINE' | 'DEPTH' | 'DESCENDANT' | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION'
-                  | 'DIALECT' | 'DIRECTED' | 'EDGES' | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR'
-                  | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST' | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT'
-                  | 'GENERATED' | 'GQL' | 'HOME_SCHEMA' | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO'
-                  | 'ISOLATION' | 'KEEP' | 'LABELED' | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES'
-                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'OMIT' | 'ONLY'
-                  | 'ORDINALITY' | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER'
-                  | 'PARAMETERS' | 'PASSING' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING'
-                  | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REFERENCES' | 'RELATIONSHIPS'
+                  | 'ANCESTORS' | 'ASCENDING' | 'ASSERT' | 'ATOMIC' | 'BREADTH' | 'BUSINESS' | 'BY' | 'CHAIN'
+                  | 'CHARACTERISTICS' | 'CHECK' | 'CLOSE' | 'COLUMN' | 'COLUMNS' | 'COMMITTED' | 'COMPRESSION'
+                  | 'CONDITIONAL' | 'CONSTRAINT' | 'COPY' | 'CORRESPONDING' | 'CREATE' | 'CROSSQL' | 'CURRENT'
+                  | 'CURRENT_SCHEMA' | 'CYCLE' | 'DATA' | 'DEFINE' | 'DEPENDENCY' | 'DEPTH' | 'DESCENDANT'
+                  | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
+                  | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPORT' | 'EXTEND' | 'FIRST'
+                  | 'FOLLOWING' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
+                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED'
+                  | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE'
+                  | 'MULTIVALUED' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NULLABLE' | 'OMIT' | 'ONLY' | 'ORDINALITY'
+                  | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER' | 'PARAMETERS' | 'PASSING'
+                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
+                  | 'PROPERTIES' | 'QUOTES' | 'READ' | 'REASON' | 'REFERENCES' | 'RELATIONSHIPS'
                   | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
@@ -1279,6 +1372,7 @@ Each exception lets one rule look at more than one token to choose a branch. Eve
 | `AfterMatchSkip` | 2 | TO NEXT ROW, TO FIRST x, TO LAST x vs a pattern variable named next, first or last |
 | `AlterTableAction` | 2 | ADD COLUMN x, DROP COLUMN x, ALTER COLUMN x, ADD UNIQUE ( vs a column named column or unique |
 | `TableElement` | 2 | UNIQUE ( (a constraint) vs a column named unique |
+| `Rule5Declaration` | 2 | , ( (another JOIN DEPENDENCY component) vs , and the next table element |
 | `GqlPartCommon` | 2 | RETURN NO BINDINGS vs a returned column named no |
 | `DropStatement` | 2 | DROP GRAPH TYPE x vs a graph named type |
 | `BaseType` | 2 | TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY |
@@ -1294,8 +1388,32 @@ The **conformance corpus** pins down what CrossQL 1 accepts, rejects and returns
 | `cargo run -p crossdb-crossql-corpus -- check-grammar` | The grammar is LL(1) apart from its exceptions; the reserved-word list is as short as it can be; every corpus query and setup lexes and parses as its case expects |
 | `cargo run -p crossdb-crossql-corpus -- check-corpus` | The corpus files: names, ids, references, spec anchors on this page, error codes against the catalogue |
 | `cargo run -p crossdb-crossql-corpus -- render-grammar --check` | The generated sections of this page match the grammar file and the error catalogue |
+| `cargo run -p crossdb-crossql-corpus -- check-parser` | Every setup and case through the parser (DB 35): every valid query, and every query whose error is a `bind` or `run` error, parses; each is printed and parses back to the same tree; every `lex` and `parse` error case gets its code and exact span as the parser's first diagnostic. T-SQL cases wait for DB 50 |
 
-The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. Those need DB 35, DB 36 and DB 167a, which must pass the same corpus.
+The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. The parser (`check-parser`) tells the `lex` and `parse` codes apart; the `bind` and `run` checks need DB 36 and DB 167a, which must pass the same corpus.
+
+## Parser
+
+DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-crossql`. This section describes how it reads text; the language is the rest of this page. Planned: the binder (DB 36) checks names and types on its tree.
+
+- **Lexer** (`src/lex.rs`). Hand-written, one pass over the script. It follows [Lexical structure](#lexical-structure), switches to the GQL lexical rules for GQL statements, and records whether each token touches the one before it (for graph arrows). Identifier characters come from `crossdb_unicode::ident` (DB 24b).
+- **Parser** (`src/parse/`). Hand-written recursive descent: one function per grammar rule or small group of rules, choosing a branch by one token except at the [LL(1) exceptions](#ll1-exceptions), where it looks two or three tokens ahead. It parses every statement of this page, in both dialects; T-SQL statements wait for DB 50.
+- **Tree** (`src/ast.rs`). Each statement gets its own arena of typed nodes (statements, queries, table references, expressions, pipe steps, graph patterns, types, SQL/JSON functions and the schema statements). Each node has its byte span in the text. Nodes the language keeps distinct stay distinct: `(a + b)` is a parenthesized expression, so printing the tree gives back the grouping as written.
+- **Errors** (`src/error.rs`, `src/suggest.rs`). As [Lex and parse errors](#lex-and-parse-errors) says.
+- **Canonical text** (`src/print.rs`). The tree printed back as CrossQL: keywords in capitals, one space between tokens, names and literals as written. Where the language has two spellings the printer writes one: `JOIN` for `INNER JOIN`, `OFFSET` for `SKIP`. The text parses to the same tree: `check-parser` checks this for every corpus query.
+- **Fingerprints** (`src/fingerprint.rs`). For the Query Store (DB 44, planned). Two statements that differ only in literal values, parameters, the length of a list of constants, the case of unquoted names, spacing or comments get the same fingerprint. It is the canonical text with literals and parameters written `?`, lists of constants (an `IN` list, `VALUES` rows, a bracketed list) written `?...`, unquoted names case-folded (Unicode default case folding, The Unicode Standard section 3.13) and the `DIALECT` header left out; then its XXH3-64 hash with seed 0 (`crossdb_prims::xxhash`, DB 4). The JSON keys of `NAVIGATE` and `HAS` paths keep their case, because they match exactly. Plain dot access (`o.details.priority`) is folded: the parser can't tell a column from a document field there. The dialect is kept beside the hash, so the same text in two dialects gives two fingerprints.
+- **Metrics** (`src/metrics.rs`). `parse` itself records nothing. `parse_observed` parses the same way, times the call, fingerprints each statement, and records in a `ParseMetrics` registered in a [DB 11](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11) metrics registry. It returns the script with its fingerprints. The metrics, all exported through DB 11's exporters:
+
+  | Name | Kind | Unit | Attributes | What it counts |
+  | -- | -- | -- | -- | -- |
+  | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | | time to lex and parse one script, measured with `std::time::Instant` |
+  | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | | statements parsed without error, per script |
+  | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` | every diagnostic reported, by catalogue code |
+  | `crossql.parse.fingerprints` | counter | `{statement}` | `dialect` | statements fingerprinted |
+  | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | `dialect` | estimated distinct fingerprints: a HyperLogLog sketch of the hashes, 4096 registers, one per dialect, read with Ertl's improved raw estimator ([arXiv 1702.01284](https://arxiv.org/abs/1702.01284), equation 32) |
+
+  A series with attributes appears once its count is above zero. The standard error of a 4096-register HyperLogLog is about 1.04/√4096 = 1.6% (Flajolet et al., [HyperLogLog, 2007](https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf)); `tests/metrics.rs` checks 5,000 shapes come within 5%.
+- **Stack.** With the 256-level limit, the parser needs up to 4 MiB of stack. Code that calls it runs it on a thread with at least that much: `tests/depth.rs` parses every nesting construct at the limit on a 4 MiB thread.
 
 ## Collations
 
@@ -1303,7 +1421,7 @@ A collation decides how text is compared and sorted: which letters are equal, wh
 
 Two naming forms are accepted: BCP 47 language tags with Unicode collation keys, and SQL Server Windows collation names. A name that is a SQL Server name is read as one; any other name is read as BCP 47.
 
-The comparison itself (collation elements and sort keys) is built in DB 24 (JAM-751), after spike JAM-944. Until then, names resolve, and versions identify the order, but strings are not yet compared by a collation.
+Since DB 24 (JAM-751), a resolved collation also compares strings: `Collation::compare` and `Collation::sort_key` implement the Unicode Collation Algorithm ([UTS #10](https://www.unicode.org/reports/tr10/)) with the DUCET or the CLDR root and the CLDR tailorings, and an index on a collated `TEXT` column stores the sort key in the format [`uca-sortkey/1`](CrossDB-Sort-Key-Format). The planned `COLLATE` clause will use them.
 
 ### BCP 47 names
 
@@ -1388,7 +1506,7 @@ Matching is case-insensitive. The flags must come in this order.
 | `Norwegian` | `no` |
 | `Danish_Norwegian`, `Danish_Greenlandic` | `da` |
 
-- **Flags.** `CI`/`CS` (case), `AI`/`AS` (accents), `KS` (kana type), `WS` (width) and `VSS` (variation selectors) are kept exactly as given. UCA strengths cannot express every combination: `CS_AS` without `WS` is case-sensitive but width-insensitive, while UCA's tertiary level distinguishes both. So CrossDB adds its own comparison options for these flags. Their weights are designed in spike JAM-944.
+- **Flags.** `CI`/`CS` (case), `AI`/`AS` (accents), `KS` (kana type), `WS` (width) and `VSS` (variation selectors) are kept exactly as given. UCA strengths cannot express every combination: `CS_AS` without `WS` is case-sensitive but width-insensitive, while UCA's tertiary level distinguishes both. So CrossDB adds its own comparison options for these flags, defined in [CrossDB Sort Key Format, "SQL Server names"](CrossDB-Sort-Key-Format): `_AS` keeps accents, `_KS` and `_WS` keep the tertiary level, `_CS` alone adds a case level, `_VSS` keeps variation selectors, and without `_CS` text is case-folded first (simple case folding).
 - **Version.** None (version 80), `90`, `100` or `140`. Every version maps to CrossDB's current tables (Unicode 18.0.0 and CLDR 49), not to Microsoft's tables for that version. The order can therefore differ from SQL Server's for the same name.
 - **`_BIN` and `_BIN2`** both mean code point order, which for UTF-8 is byte order. SQL Server's legacy `_BIN` order compares the first character as a UTF-16 code unit and then bytes ([Collation and Unicode support](https://learn.microsoft.com/en-us/sql/relational-databases/collations/collation-and-unicode-support)); CrossDB does not reproduce it.
 - **`_SC` and `_UTF8`** are accepted and change nothing: CrossDB stores UTF-8 and covers every code point.
@@ -1403,15 +1521,18 @@ Matching is case-insensitive. The flags must come in this order.
 
 ### Versions and rebuilds
 
-Every resolved collation has a version: format 1, plus an XXH3-128 hash of everything its order depends on. That is the Unicode and CLDR versions, the base order, the tailoring rules, and the resolved settings and flags (`crossdb/crates/crossdb-unicode/src/collation/version.rs`).
+Every resolved collation has a version: format 2, plus an XXH3-128 hash of everything an index's keys depend on. That is the Unicode and CLDR versions, the sort-key format (`uca-sortkey/1`), the base order, the tailoring rules, the resolved settings and flags, and digests of the generated root and tailoring tables, so even a generator fix under the same Unicode and CLDR versions changes it (DB 24, approved by the user; `crossdb/crates/crossdb-unicode/src/collation/version.rs`). Format 1 hashed the sources only.
 
 - Two names with the same order have the same version. For example, `nb` and `no` share one, and so do `de`, `fr` and `und`.
 - An index records the version it was built with. `affected()` lists the indexes to rebuild: those whose recorded version differs from the current one, or whose name no longer resolves.
 - Rebuilds run on request. Automatic rebuild is planned (JAM-946).
 - Versions are not yet written to disk. When the catalog stores them (DB 25), their encoding becomes a registered format (rule 14).
+- The versions and the stale indexes are reported as the events `unicode.tables`, `collation.versions` and `collation.index_stale` (DB 24), through DB 11's exporters.
 
 ## Version history
 
 | Version | Since | Change |
 | -- | -- | -- |
 | CrossQL 1 | DB 167 (JAM-894) | First version. The Collations section moved here unchanged from CrossDB SQL Reference (DB 24a). |
+| CrossQL 1 | DB 35 (JAM-762) | The parser: [Lex and parse errors](#lex-and-parse-errors), [Parser](#parser), `check-parser`, and `CQ-SYN-0007` for statements nested more than 256 levels deep. |
+| CrossQL 1, minor revision | ORM 3 (JAM-960) | [Rule 5 declarations](#rule-5-declarations): `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `MULTIVALUED DEPENDENCY`, `JOIN DEPENDENCY` and `PATH` table constraints, and the `NULLABLE REASON` and `ATOMIC REASON` column options. New non-reserved words: `ATOMIC`, `BUSINESS`, `DEPENDENCY`, `FUNCTIONAL`, `MULTIVALUED`, `NULLABLE`, `REASON`. Corpus file `ddl-02.cqc`. |

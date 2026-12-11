@@ -52,8 +52,13 @@ fn the_self_test_passes_on_the_build_disk_and_leaves_nothing_behind() {
             sink.names(),
             vec!["storage.detected", "storage.alignment", "selftest.passed"]
         );
-        assert!(entries(&dir).is_empty(), "the probe file was not deleted");
+        assert_eq!(
+            entries(&dir),
+            vec![crossdb_io::LOCK_FILE],
+            "the probe file was not deleted"
+        );
         eprintln!("{mode:?}: {report:?}");
+        drop(storage);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -182,6 +187,12 @@ fn an_embedded_flush_failure_poisons_the_instance_until_reopened() {
         4
     );
     drop(file);
+    // The poisoned instance still holds the directory's lock until it is dropped.
+    assert!(matches!(
+        Storage::open(&dir, StorageOptions::new(Mode::Embedded), sink.clone()),
+        Err(OpenError::InUse { .. })
+    ));
+    drop(storage);
 
     // Reopening gives a healthy instance.
     let reopened = Storage::open(&dir, StorageOptions::new(Mode::Embedded), sink).unwrap();
@@ -191,6 +202,8 @@ fn an_embedded_flush_failure_poisons_the_instance_until_reopened() {
         .unwrap();
     file.sync_data().unwrap();
     drop(file);
+    // On Windows the held lock file cannot be deleted, so the instance is dropped first.
+    drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -295,4 +308,49 @@ fn tmpfs_is_refused_as_volatile() {
             .any(|p| matches!(p, StorageProblem::VolatileFileSystem { .. })),
         "{report:?}"
     );
+}
+
+#[test]
+fn rename_replaces_the_target_even_while_it_is_open() {
+    let dir = scratch("rename");
+    let storage = Storage::open(
+        &dir,
+        StorageOptions::new(Mode::Embedded),
+        Arc::new(RecordingSink::new()),
+    )
+    .unwrap();
+    std::fs::write(dir.join("a"), b"new").unwrap();
+    std::fs::write(dir.join("b"), b"old").unwrap();
+    let held = storage
+        .open_file("b", &OpenOptions::read_write().create(Create::Existing))
+        .unwrap();
+    storage.rename("a", "b").unwrap();
+    drop(held);
+    assert_eq!(std::fs::read(dir.join("b")).unwrap(), b"new");
+    assert!(!dir.join("a").exists());
+    drop(storage);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_subfolder_is_created_once_and_renames_inside_it_replace_the_target() {
+    let dir = scratch("subdir");
+    let storage = Storage::open(
+        &dir,
+        StorageOptions::new(Mode::Embedded),
+        Arc::new(RecordingSink::new()),
+    )
+    .unwrap();
+    storage.create_subdir("wal").unwrap();
+    // A second create is a no-op.
+    storage.create_subdir("wal").unwrap();
+    assert!(dir.join("wal").is_dir());
+    std::fs::write(dir.join("wal/a.new"), b"new").unwrap();
+    std::fs::write(dir.join("wal/a"), b"old").unwrap();
+    storage.rename_in("wal", "a.new", "a").unwrap();
+    assert_eq!(std::fs::read(dir.join("wal/a")).unwrap(), b"new");
+    assert_eq!(entries(&dir.join("wal")), vec!["a"]);
+    storage.sync_subdir("wal").unwrap();
+    drop(storage);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

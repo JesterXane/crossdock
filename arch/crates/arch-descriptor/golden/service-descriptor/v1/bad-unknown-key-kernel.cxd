@@ -1,0 +1,6 @@
+format: 1
+kind: kernel
+name: kernel
+owner: crossdock-core
+libraries:
+  - infrastructure

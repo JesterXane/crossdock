@@ -4,9 +4,9 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 
 ## Platform (may ship)
 
-- The .NET shared frameworks and EF Core.
+- The .NET shared frameworks and EF Core. EF Core leaves this list when ORM 12 (JAM-969) lands: Crossdock's own ORM (epic JAM-956) replaces it, and SQLite stays only as a test-only oracle (DB 165). Until then EF Core and SQLite keep running the app.
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
-- For CrossDB, MSG (the broker) and ARCH, the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
+- For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
@@ -23,23 +23,26 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 - `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
 - GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
 - `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.
-- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18) and the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08)
+- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18), the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08) and SQLite's sqllogictest scripts (`crossdb/testing/crossdb-logic/data/sqllogictest/`, DB 6, JAM-733)
 
 ## CrossDB only (never ship)
 
 - Clippy and rustfmt, components of the pinned Rust toolchain.
 - For its tests and benchmarks only:
-  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons
+  - SQLite, PostgreSQL and SQL Server, as reference oracles and for comparisons. In CI, PostgreSQL comes from apt.postgresql.org (PGDG), pinned to one exact package per Ubuntu release (the same upstream release on each), its repository key checked by fingerprint (DB 6, JAM-733, approved 2026-12-09)
   - TLC (the TLA+ model checker) and the Java runtime it needs
   - Miri
   - `fio`
   - the YCSB tool
   - Apache Arrow and DuckDB, as reference readers (DuckDB also as a speed competitor)
   - SQLite's public-domain sqllogictest scripts
+  - the platform C compiler, to build the `sqlite3` oracle from SQLite's official amalgamation (DB 6, JAM-733, approved 2026-12-09): the system `cc` (gcc) on Linux and MSVC `cl.exe` (Visual Studio Build Tools) on Windows. The DB 4 rival harness also builds its reference C with the system compiler
+  - the OpenSSL command line (`openssl dgst -sha3-256`), to check the SQLite download against the SHA3-256 that sqlite.org publishes (DB 6, JAM-733, approved 2026-12-09)
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`
   - the Linux NFS server (`nfs-kernel-server`), for loopback network-storage tests in CI
   - ICU4C (the Unicode Consortium's International Components for Unicode for C/C++), built locally from a pinned source and never committed: the differential fuzzing reference for `crossdb-unicode` (CLAUDE.md rule 19) and the rival in its spikes (user-approved 2026-12-08, DB 24, JAM-751)
   - ICU4X 2.4 (the Unicode Consortium's Rust internationalization library), pinned by version and lockfile in a separate cargo project outside the std-only workspace (`benchmarks/crossdb-unicode-rivals`): a rival in the `crossdb-unicode` spikes (user-approved 2026-12-09, JAM-942)
+  - `protoc` (Google's Protocol Buffers compiler, from the CI runner's Ubuntu release) and the OpenTelemetry protocol definitions (open-telemetry/opentelemetry-proto, tag v1.12.0), fetched in CI only: `protoc --decode` checks the OTLP encoder's output against the specification's `.proto` files (user-approved 2026-12-09, DB 11, JAM-738)
 
 None of them ships or appears in the product's bill of materials.
 
@@ -53,11 +56,19 @@ These are same-machine competitors:
 
 None of them ships.
 
+## CrossDB transport spike only (never ship)
+
+A same-machine rival in spike JAM-951 (the C ABI async transport, `benchmarks/Crossdock.CrossDb.Transport.Spike`), user-approved 2026-12-09:
+
+- Disruptor-net: the `Disruptor` package, version 6.0.1
+
+It never ships, and nothing in `src/` or `crossdb/` references it.
+
 ## Data
 
 Published standards data and public benchmark datasets may be used as data, with their licences recorded.
 
-- **Standards data:** NIST's CAVP SHA-512 response files (SHAVS; FIPS 180-4 conformance), RFC 8032's Ed25519 test vectors (section 7.1) and Project Wycheproof's Ed25519 vectors (Apache 2.0), for `crossdb-crypto` (ARCH 59, JAM-727, user-approved 2026-12-09); the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (for spike JAM-942's corpus, the `common/main` files of every locale CLDR rates "modern"; user-approved 2026-12-09) (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
+- **Standards data:** NIST's CAVP SHA-512 response files (SHAVS; FIPS 180-4 conformance), RFC 8032's Ed25519 test vectors (section 7.1) and Project Wycheproof's Ed25519 vectors (Apache 2.0), for `crossdb-crypto` (ARCH 59, JAM-727, user-approved 2026-12-09); the Unicode Character Database; the Unicode Collation Algorithm data files (DUCET `allkeys.txt` and `CollationTest`, from unicode.org/Public/UCA); CLDR's collation tailoring data, and CLDR's exemplar-character data for benchmark workloads only (for spike JAM-942's corpus, the `common/main` files of every locale CLDR rates "modern"; user-approved 2026-12-09) (all under the Unicode License v3; user-approved 2026-12-08, DB 24, JAM-751); ICU's collation test file (`icu4c/source/test/testdata/collationtest.txt` at tag `release-79.1`, Unicode License v3), test-only, pinned in `crossdb/data/icu/` (user-approved 2026-12-10, DB 24, JAM-751); CLDR's locale metadata that resolves collation names: parent locales, BCP 47 collation keys, region validity, region aliases and likely subtags (`supplementalData.xml`, `bcp47/collation.xml`, `validity/region.xml`, `supplementalMetadata.xml`, `likelySubtags.xml`; Unicode License v3; region validation and aliases user-approved 2026-12-09, JAM-947); the IANA time zone database, NIST and Wycheproof test vectors, TPC and LDBC specs and data.
 - **Linux system call tables:** the system call names and numbers of two Ubuntu 24.04 packages of the Linux 6.8 UAPI headers (GPL-2.0 WITH Linux-syscall-note), generated into `arch/tools/arch-run/seccomp/`; the packages themselves are not kept in the repo or shipped (ARCH 59, JAM-727, user-approved 2026-12-09):
   - x86_64 (`x86_64.tbl`, decision 81): `linux-libc-dev` 6.8.0-155.155, `<asm/unistd_64.h>`, from http://archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-libc-dev_6.8.0-155.155_amd64.deb (SHA-256 `e262d0bc15e79084d4d2b4f56bb208716f2cc4d4361309d9a6ea7d6a01f00a40`, as listed in the archive's package index).
   - aarch64 (`aarch64.tbl`, decision 78): `linux-libc-dev-arm64-cross` 6.8.0-25.25cross1, `<asm/unistd.h>`, from http://archive.ubuntu.com/ubuntu/pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb (SHA-256 `6a5a00b8ba8de66862e05493def87a5cbbb23b949601e45a5e3cbde56505cb6b`).

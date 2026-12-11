@@ -39,6 +39,7 @@ pub const STATX_DIOALIGN: c_uint = 0x2000;
 
 pub const PROT_READ: c_int = 0x1;
 pub const PROT_WRITE: c_int = 0x2;
+pub const MAP_SHARED: c_int = 0x01;
 pub const MAP_PRIVATE: c_int = 0x02;
 pub const MAP_ANONYMOUS: c_int = 0x20;
 pub const MADV_NORMAL: c_int = 0;
@@ -47,6 +48,27 @@ pub const MADV_SEQUENTIAL: c_int = 2;
 pub const MADV_WILLNEED: c_int = 3;
 
 pub const EINTR: i32 = 4;
+pub const EAGAIN: i32 = 11;
+pub const EACCES: i32 = 13;
+
+// Open file description locks (`man 2 fcntl`, "Open file description locks"; values from `asm-generic/fcntl.h`,
+// which x86_64 and aarch64 both use).
+pub const F_OFD_SETLK: c_int = 37;
+pub const F_WRLCK: i16 = 1;
+pub const SEEK_SET: i16 = 0;
+
+/// `struct flock` from `asm-generic/fcntl.h` on LP64 (32 bytes): `l_start` and `l_len` are `off_t` (`i64`), `l_pid` is
+/// `pid_t` (`i32`); the padding after `l_whence` and `l_pid` comes from `repr(C)`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Flock {
+    pub l_type: i16,
+    pub l_whence: i16,
+    pub l_start: i64,
+    pub l_len: i64,
+    /// Must be 0 for open file description locks.
+    pub l_pid: i32,
+}
 
 /// `struct statx_timestamp` from `linux/stat.h` (16 bytes).
 #[repr(C)]
@@ -104,7 +126,7 @@ pub struct StatfsBuf {
 
 // SAFETY: these declarations match the glibc prototypes (`man 2 open`, `pread`, `pwrite`, `fdatasync`, `fsync`,
 // `fallocate`, `ftruncate`, `statx`, `fstatfs`, `mmap`, `munmap`, `madvise`, `mprotect`, `getrandom`,
-// `sched_setaffinity` with `cpu_set_t *` as a byte pointer) on LP64 Linux,
+// `sched_setaffinity` with `cpu_set_t *` as a byte pointer, `fcntl`, `gethostname`) on LP64 Linux,
 // where `off64_t` is `i64`, `size_t` is `usize` and `ssize_t` is `isize`. The `*64` symbols are glibc's large-file
 // names, which exist on both x86_64 and aarch64. the pinned toolchain's musl `libc.a` defines no `*64` symbols (checked with `nm`); its
 // `off_t` is `int64_t` on every architecture, so its plain `open`, `pread`, `pwrite`, `fallocate`, `ftruncate`,
@@ -146,6 +168,8 @@ unsafe extern "C" {
     pub fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     pub fn getrandom(buf: *mut c_void, len: usize, flags: c_uint) -> isize;
     pub fn sched_setaffinity(pid: c_int, size: usize, mask: *const u8) -> c_int;
+    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    pub fn gethostname(name: *mut c_char, len: usize) -> c_int;
 }
 
 // ---- process isolation (ARCH 59, JAM-727 decision 8; safe wrappers in `isolation.rs`) ----
@@ -393,10 +417,32 @@ pub fn map_anonymous(len: usize) -> io::Result<*mut u8> {
     Ok(ptr.cast())
 }
 
+/// A shared, read-write mapping of the first `len` bytes of the open file `fd` (DB 6, JAM-733). Stores through it
+/// reach the file's page cache, so other processes mapping the same file see them, and they survive the death of the
+/// process that made them.
+pub fn map_shared_file(fd: c_int, len: usize) -> io::Result<*mut u8> {
+    // SAFETY: a null address lets the kernel choose; `fd` is an open, read-write descriptor the caller keeps open for
+    // the call, and offset 0 is page-aligned. A failed call returns `MAP_FAILED` and touches no memory.
+    let ptr = unsafe {
+        mmap64(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    if ptr as isize == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ptr.cast())
+}
+
 /// # Safety
 ///
-/// `ptr` and `len` must be exactly a mapping returned by [`map_anonymous`] that has not been unmapped, and no
-/// reference into it may be used afterwards.
+/// `ptr` and `len` must be exactly a mapping returned by [`map_anonymous`] or [`map_shared_file`] that has not been
+/// unmapped, and no reference into it may be used afterwards.
 pub unsafe fn unmap(ptr: *mut u8, len: usize) -> io::Result<()> {
     // SAFETY: the caller guarantees `ptr`/`len` describe a live mapping that nothing references any more.
     check(unsafe { munmap(ptr.cast(), len) })
@@ -432,6 +478,48 @@ pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
     set[cpu / 8] |= 1 << (cpu % 8);
     // SAFETY: `set` is a live 128-byte `cpu_set_t` whose size is passed; pid 0 is the calling thread.
     check(unsafe { sched_setaffinity(0, set.len(), set.as_ptr()) })
+}
+
+/// One `F_OFD_SETLK` call of type `l_type` on `[start, start + 1)` of `fd`. Returns `Ok(false)` when another open
+/// file description holds a conflicting lock (`EAGAIN` or `EACCES`). The lock is released when the open file
+/// description's last descriptor closes.
+pub fn ofd_lock_byte(fd: RawFd, start: u64, l_type: i16) -> io::Result<bool> {
+    let lock = Flock {
+        l_type,
+        l_whence: SEEK_SET,
+        l_start: offset(start)?,
+        l_len: 1,
+        l_pid: 0,
+    };
+    loop {
+        // SAFETY: `fd` is an open descriptor the caller owns; `lock` is a live `struct flock` that `F_OFD_SETLK` only
+        // reads.
+        let ret = unsafe { fcntl(fd, F_OFD_SETLK, &lock as *const Flock) };
+        if ret != -1 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(EINTR) => continue,
+            Some(EAGAIN) | Some(EACCES) => return Ok(false),
+            _ => return Err(error),
+        }
+    }
+}
+
+/// The host name (`gethostname(2)`). A name the kernel truncated is an error.
+pub fn host_name() -> io::Result<String> {
+    // The kernel's limit is 64 bytes (`HOST_NAME_MAX`); the buffer leaves room for the NUL.
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is writable for its length, which is passed.
+    check(unsafe { gethostname(buf.as_mut_ptr().cast::<c_char>(), buf.len()) })?;
+    let len = buf.iter().position(|&b| b == 0).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the host name has no NUL terminator",
+        )
+    })?;
+    Ok(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
 // ---- glue for `crate::file` ----

@@ -1,0 +1,6 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+service S {
+  @cache(max_age: 1500ms)
+  ping() -> boolean;
+}

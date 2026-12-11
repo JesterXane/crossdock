@@ -1,0 +1,11 @@
+format 1
+schema s
+table t {
+  a uuid
+  b uuid
+  key (a, b)
+}
+table u {
+  id uuid key
+  (id) -> t (a, b)
+}

@@ -109,6 +109,43 @@ pub enum FlushAction {
     Poison,
 }
 
+/// How a fuzz target failed (DB 6, JAM-733).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuzzCrashKind {
+    /// The target panicked; the fuzz process caught it.
+    Panic,
+    /// The process died: an abort, a stack overflow or a fatal signal.
+    Abort,
+    /// One execution ran past the time limit.
+    Timeout,
+    /// One execution went past the memory limit, or an allocation failed.
+    OutOfMemory,
+}
+
+impl FuzzCrashKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            FuzzCrashKind::Panic => "panic",
+            FuzzCrashKind::Abort => "abort",
+            FuzzCrashKind::Timeout => "timeout",
+            FuzzCrashKind::OutOfMemory => "oom",
+        }
+    }
+}
+
+/// The holder of a data directory's lock, as its holder record names it (DB 17a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockHolder {
+    pub pid: u32,
+    pub host: String,
+    /// `server` or `embedded`.
+    pub mode: &'static str,
+    /// The holder's CrossDB version.
+    pub version: String,
+    /// When the holder took the lock, in UTC (`2026-12-09T14:02:11Z`).
+    pub since: String,
+}
+
 /// A structured platform event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -124,6 +161,13 @@ pub enum Event {
         source: AlignmentSource,
         /// Whether a transfer at half the alignment was rejected by the OS (`None`: not tried).
         half_rejected: Option<bool>,
+    },
+    /// `Storage::open` refused a data directory because another open file holds its lock (DB 17a). `holder` is
+    /// `None` when the holder record is missing or does not decode; only the OS lock decides that the directory is
+    /// held.
+    DirectoryInUse {
+        dir: PathBuf,
+        holder: Option<LockHolder>,
     },
     /// The durability self-test passed.
     SelfTestPassed {
@@ -183,6 +227,129 @@ pub enum Event {
         resource: &'static str,
         error: String,
     },
+    /// Progress of one fuzz process (DB 6), emitted periodically.
+    FuzzProgress {
+        target: &'static str,
+        /// Executions so far in this process.
+        execs: u64,
+        /// Executions per second over the last interval.
+        execs_per_sec: u64,
+        /// Coverage counters reached at least once.
+        edges_hit: u64,
+        /// Coverage counters in the instrumented code.
+        edges_total: u64,
+        corpus_size: u64,
+    },
+    /// An input reached new coverage and joined the corpus.
+    FuzzNewInput {
+        target: &'static str,
+        /// New coverage features (counter and hit-count bucket) the input reached.
+        edges_new: u64,
+        size: u64,
+    },
+    /// A fuzz target failed. The input is saved under its hash.
+    FuzzCrash {
+        target: &'static str,
+        kind: FuzzCrashKind,
+        /// XXH3-64 of the crashing input, which names its regression file.
+        input_hash: u64,
+        /// The size of the input after shrinking.
+        minimized_size: u64,
+    },
+    /// A logic oracle found results that disagree.
+    LogicMismatch {
+        /// `tlp`, `norec`, `pqs` or `diff`.
+        oracle: &'static str,
+        /// The engine whose result was wrong, for example `crossdb`, `sqlite` or `postgres`.
+        engine: String,
+        /// XXH3-64 of the query text.
+        query_hash: u64,
+    },
+    /// A property test failed; its choice sequence was shrunk.
+    PropFailed {
+        property: String,
+        seed: u64,
+        /// Bytes in the shrunk choice sequence.
+        shrunk_size: u64,
+    },
+    /// A page failed its checks on a read (DB 13, JAM-740). `page` is `class:index` (for example `16:1`); `problem` is
+    /// `checksum`, `misdirected` or the header field that is wrong; `found` is the page the bytes name, when
+    /// misdirected.
+    PageChecksumFailed {
+        file: String,
+        page: String,
+        offset: u64,
+        problem: String,
+        found: Option<String>,
+    },
+    /// A page that failed its checks has an image in the doublewrite file: a torn or damaged page that can be
+    /// repaired. `sequence` is the doublewrite batch holding the newest image.
+    PageTornDetected {
+        file: String,
+        page: String,
+        offset: u64,
+        sequence: u64,
+    },
+    /// A page was rewritten in place from its doublewrite image and flushed.
+    PageTornRepaired {
+        file: String,
+        page: String,
+        sequence: u64,
+    },
+    /// A page that failed its checks and could not be repaired was recorded in the quarantine log. `code` is the
+    /// registry name of the failure (for example `PageChecksumMismatch`).
+    PageQuarantined {
+        file: String,
+        page: String,
+        code: String,
+    },
+    /// A quarantined page was released by `PageStore::release`.
+    PageReleased {
+        file: String,
+        page: String,
+        reason: String,
+    },
+    /// The Unicode tables this binary was built with (DB 24): built by `crossdb_unicode::collation::telemetry`.
+    UnicodeTables {
+        /// The Unicode Character Database version, for example `18.0.0`.
+        unicode_version: &'static str,
+        /// The CLDR release the collation data comes from, for example `49`.
+        cldr_version: &'static str,
+        /// The sort-key format collated keys are written in, `uca-sortkey/1`.
+        sort_key_format: &'static str,
+        /// The number of compiled CLDR tailorings.
+        tailorings: u32,
+    },
+    /// The current version of every shipped collation (DB 24): `(name, version)`, the version written
+    /// `<format>:<hash in hex>`.
+    CollationVersions {
+        versions: Vec<(&'static str, String)>,
+    },
+    /// An index whose keys were built under a collation version that is no longer current (DB 24); it must be
+    /// rebuilt before it is used.
+    CollationIndexStale {
+        index: u64,
+        collation: String,
+        recorded_version: String,
+        /// The name's version now; `None` when the name no longer resolves.
+        current_version: Option<String>,
+        /// `version-changed` or `no-longer-resolves`.
+        reason: &'static str,
+    },
+    /// A write-ahead log segment no longer needed was renamed to a future segment's name for reuse (DB 16, JAM-743).
+    WalSegmentRecycled { from: String, to: String },
+    /// A retention hold was set: the log is kept from `lsn` onward for `name`.
+    WalHoldSet { name: String, lsn: u64 },
+    /// A retention hold was released; `lsn` is where it stood.
+    WalHoldReleased { name: String, lsn: u64 },
+    /// One retention hold keeps more than `limit` segments (the WAL option `hold_blocking_segments`): `segments` are
+    /// kept only because of it.
+    WalHoldBlocking {
+        name: String,
+        lsn: u64,
+        segments: u64,
+        limit: u64,
+    },
 }
 
 impl Event {
@@ -191,6 +358,7 @@ impl Event {
         match self {
             Event::StorageDetected { .. } => "storage.detected",
             Event::AlignmentDetermined { .. } => "storage.alignment",
+            Event::DirectoryInUse { .. } => "storage.in_use",
             Event::SelfTestPassed { .. } => "selftest.passed",
             Event::SelfTestFailed { .. } => "selftest.failed",
             Event::FlushFailed { .. } => "flush.failed",
@@ -199,6 +367,23 @@ impl Event {
             Event::RuntimeReactor { .. } => "runtime.reactor",
             Event::RuntimeRegistrationSkipped { .. } => "runtime.registration_skipped",
             Event::PrimsDispatch { .. } => "prims.dispatch",
+            Event::FuzzProgress { .. } => "fuzz.progress",
+            Event::FuzzNewInput { .. } => "fuzz.new_input",
+            Event::FuzzCrash { .. } => "fuzz.crash",
+            Event::LogicMismatch { .. } => "logic.mismatch",
+            Event::PropFailed { .. } => "prop.failed",
+            Event::PageChecksumFailed { .. } => "page.checksum_failed",
+            Event::PageTornDetected { .. } => "page.torn_detected",
+            Event::PageTornRepaired { .. } => "page.torn_repaired",
+            Event::PageQuarantined { .. } => "page.quarantined",
+            Event::PageReleased { .. } => "page.released",
+            Event::UnicodeTables { .. } => "unicode.tables",
+            Event::CollationVersions { .. } => "collation.versions",
+            Event::CollationIndexStale { .. } => "collation.index_stale",
+            Event::WalSegmentRecycled { .. } => "wal.segment_recycled",
+            Event::WalHoldSet { .. } => "wal.hold_set",
+            Event::WalHoldReleased { .. } => "wal.hold_released",
+            Event::WalHoldBlocking { .. } => "wal.hold_blocking",
         }
     }
 
@@ -239,6 +424,19 @@ impl Event {
                 f.push(("source", source.label().to_string()));
                 if let Some(v) = half_rejected {
                     f.push(("half_rejected", v.to_string()));
+                }
+            }
+            Event::DirectoryInUse { dir, holder } => {
+                f.push(("dir", dir.display().to_string()));
+                match holder {
+                    Some(h) => {
+                        f.push(("pid", h.pid.to_string()));
+                        f.push(("host", h.host.clone()));
+                        f.push(("mode", h.mode.to_string()));
+                        f.push(("version", h.version.clone()));
+                        f.push(("since", h.since.clone()));
+                    }
+                    None => f.push(("holder", "unreadable".to_string())),
                 }
             }
             Event::SelfTestPassed {
@@ -349,6 +547,154 @@ impl Event {
                 f.push(("core", core.to_string()));
                 f.push(("resource", resource.to_string()));
                 f.push(("error", error.clone()));
+            }
+            Event::FuzzProgress {
+                target,
+                execs,
+                execs_per_sec,
+                edges_hit,
+                edges_total,
+                corpus_size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("execs", execs.to_string()));
+                f.push(("execs_per_sec", execs_per_sec.to_string()));
+                f.push(("edges_hit", edges_hit.to_string()));
+                f.push(("edges_total", edges_total.to_string()));
+                f.push(("corpus_size", corpus_size.to_string()));
+            }
+            Event::FuzzNewInput {
+                target,
+                edges_new,
+                size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("edges_new", edges_new.to_string()));
+                f.push(("size", size.to_string()));
+            }
+            Event::FuzzCrash {
+                target,
+                kind,
+                input_hash,
+                minimized_size,
+            } => {
+                f.push(("target", target.to_string()));
+                f.push(("kind", kind.label().to_string()));
+                f.push(("input_hash", format!("{input_hash:016x}")));
+                f.push(("minimized_size", minimized_size.to_string()));
+            }
+            Event::LogicMismatch {
+                oracle,
+                engine,
+                query_hash,
+            } => {
+                f.push(("oracle", oracle.to_string()));
+                f.push(("engine", engine.clone()));
+                f.push(("query_hash", format!("{query_hash:016x}")));
+            }
+            Event::PropFailed {
+                property,
+                seed,
+                shrunk_size,
+            } => {
+                f.push(("property", property.clone()));
+                f.push(("seed", seed.to_string()));
+                f.push(("shrunk_size", shrunk_size.to_string()));
+            }
+            Event::PageChecksumFailed {
+                file,
+                page,
+                offset,
+                problem,
+                found,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("offset", offset.to_string()));
+                f.push(("problem", problem.clone()));
+                if let Some(found) = found {
+                    f.push(("found", found.clone()));
+                }
+            }
+            Event::PageTornDetected {
+                file,
+                page,
+                offset,
+                sequence,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("offset", offset.to_string()));
+                f.push(("sequence", sequence.to_string()));
+            }
+            Event::PageTornRepaired {
+                file,
+                page,
+                sequence,
+            } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("sequence", sequence.to_string()));
+            }
+            Event::PageQuarantined { file, page, code } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("code", code.clone()));
+            }
+            Event::PageReleased { file, page, reason } => {
+                f.push(("file", file.clone()));
+                f.push(("page", page.clone()));
+                f.push(("reason", reason.clone()));
+            }
+            Event::UnicodeTables {
+                unicode_version,
+                cldr_version,
+                sort_key_format,
+                tailorings,
+            } => {
+                f.push(("unicode_version", unicode_version.to_string()));
+                f.push(("cldr_version", cldr_version.to_string()));
+                f.push(("sort_key_format", sort_key_format.to_string()));
+                f.push(("tailorings", tailorings.to_string()));
+            }
+            Event::CollationVersions { versions } => {
+                for (name, version) in versions {
+                    f.push((name, version.clone()));
+                }
+            }
+            Event::CollationIndexStale {
+                index,
+                collation,
+                recorded_version,
+                current_version,
+                reason,
+            } => {
+                f.push(("index", index.to_string()));
+                f.push(("collation", collation.clone()));
+                f.push(("recorded_version", recorded_version.clone()));
+                if let Some(v) = current_version {
+                    f.push(("current_version", v.clone()));
+                }
+                f.push(("reason", reason.to_string()));
+            }
+            Event::WalSegmentRecycled { from, to } => {
+                f.push(("from", from.clone()));
+                f.push(("to", to.clone()));
+            }
+            Event::WalHoldSet { name, lsn } | Event::WalHoldReleased { name, lsn } => {
+                f.push(("name", name.clone()));
+                f.push(("lsn", lsn.to_string()));
+            }
+            Event::WalHoldBlocking {
+                name,
+                lsn,
+                segments,
+                limit,
+            } => {
+                f.push(("name", name.clone()));
+                f.push(("lsn", lsn.to_string()));
+                f.push(("segments", segments.to_string()));
+                f.push(("limit", limit.to_string()));
             }
         }
         f
@@ -505,6 +851,64 @@ mod tests {
     }
 
     #[test]
+    fn unicode_events_have_stable_kv_lines() {
+        let tables = Event::UnicodeTables {
+            unicode_version: "18.0.0",
+            cldr_version: "49",
+            sort_key_format: "uca-sortkey/1",
+            tailorings: 13,
+        };
+        assert_eq!(
+            tables.kv_line(),
+            "event=unicode.tables unicode_version=18.0.0 cldr_version=49 sort_key_format=uca-sortkey/1 tailorings=13"
+        );
+        let versions = Event::CollationVersions {
+            versions: vec![("und", "2:ab".into()), ("sv", "2:cd".into())],
+        };
+        assert_eq!(
+            versions.kv_line(),
+            "event=collation.versions und=2:ab sv=2:cd"
+        );
+        let gone = Event::CollationIndexStale {
+            index: 7,
+            collation: "xx-u-co-old".into(),
+            recorded_version: "2:ab".into(),
+            current_version: None,
+            reason: "no-longer-resolves",
+        };
+        assert_eq!(
+            gone.kv_line(),
+            "event=collation.index_stale index=7 collation=xx-u-co-old recorded_version=2:ab reason=no-longer-resolves"
+        );
+    }
+
+    #[test]
+    fn in_use_events_name_the_holder_or_say_it_is_unreadable() {
+        let named = Event::DirectoryInUse {
+            dir: PathBuf::from("/data"),
+            holder: Some(LockHolder {
+                pid: 4120,
+                host: "db1".into(),
+                mode: "embedded",
+                version: "0.1.0".into(),
+                since: "2026-12-09T14:02:11Z".into(),
+            }),
+        };
+        assert_eq!(
+            named.kv_line(),
+            "event=storage.in_use dir=/data pid=4120 host=db1 mode=embedded version=0.1.0 since=2026-12-09T14:02:11Z"
+        );
+        let unknown = Event::DirectoryInUse {
+            dir: PathBuf::from("/data"),
+            holder: None,
+        };
+        assert_eq!(
+            unknown.kv_line(),
+            "event=storage.in_use dir=/data holder=unreadable"
+        );
+    }
+
+    #[test]
     fn sinks_record_and_write() {
         let recording = RecordingSink::new();
         let poisoned = Event::InstancePoisoned {
@@ -570,6 +974,68 @@ mod tests {
         assert_eq!(
             skipped.kv_line(),
             "event=runtime.registration_skipped core=2 resource=buffers error=ENOMEM"
+        );
+    }
+    #[test]
+    fn fuzz_events_have_stable_lines() {
+        let progress = Event::FuzzProgress {
+            target: "varint",
+            execs: 1_000_000,
+            execs_per_sec: 250_000,
+            edges_hit: 412,
+            edges_total: 9000,
+            corpus_size: 37,
+        };
+        assert_eq!(
+            progress.kv_line(),
+            "event=fuzz.progress target=varint execs=1000000 execs_per_sec=250000 edges_hit=412 edges_total=9000 \
+             corpus_size=37"
+        );
+        let new = Event::FuzzNewInput {
+            target: "varint",
+            edges_new: 3,
+            size: 11,
+        };
+        assert_eq!(
+            new.kv_line(),
+            "event=fuzz.new_input target=varint edges_new=3 size=11"
+        );
+        for (kind, label) in [
+            (FuzzCrashKind::Panic, "panic"),
+            (FuzzCrashKind::Abort, "abort"),
+            (FuzzCrashKind::Timeout, "timeout"),
+            (FuzzCrashKind::OutOfMemory, "oom"),
+        ] {
+            let crash = Event::FuzzCrash {
+                target: "planted",
+                kind,
+                input_hash: 0xAB,
+                minimized_size: 9,
+            };
+            assert_eq!(
+                crash.kv_line(),
+                format!(
+                    "event=fuzz.crash target=planted kind={label} input_hash=00000000000000ab minimized_size=9"
+                )
+            );
+        }
+        let mismatch = Event::LogicMismatch {
+            oracle: "tlp",
+            engine: "crossdb".to_string(),
+            query_hash: u64::MAX,
+        };
+        assert_eq!(
+            mismatch.kv_line(),
+            "event=logic.mismatch oracle=tlp engine=crossdb query_hash=ffffffffffffffff"
+        );
+        let prop = Event::PropFailed {
+            property: "varint round trip".to_string(),
+            seed: 42,
+            shrunk_size: 2,
+        };
+        assert_eq!(
+            prop.kv_line(),
+            "event=prop.failed property=\"varint round trip\" seed=42 shrunk_size=2"
         );
     }
 }

@@ -1,0 +1,199 @@
+# CrossDB nightly fuzzing (DB 6, JAM-733; design decision 11 and follow-up O). Rule 13: every format is fuzzed.
+#
+# One job per fuzz target, as `crossdb-fuzz list` names them, each fuzzing for 10 minutes with one child process
+# per core. Coverage comes from rustc's SanitizerCoverage pass, which links on Linux only, so every job runs on
+# Linux. Each target's corpus carries over from night to night in the Actions cache, on top of the committed
+# corpus. A crash fails the job and uploads the shrunk input and the log; commit the input under
+# crossdb/testing/crossdb-fuzz/regressions/<target>/ with its fix. The planted target is the fuzzer's own check:
+# its job passes only if the fuzzer finds the planted crash.
+#
+# Runs every night and on demand, never on a push (JAM-1001: nightly runs don't start in the day). Manual runs (`workflow_dispatch`) can start on any branch once this file is on `main` (`gh workflow run <file> --ref <branch>`). Not a required check.
+# A failed scheduled run files "DB nightly failed: CrossDB fuzz nightly" in Linear (the report-failure job, as in
+# DB 9's nightlies; approved 2026-12-09). The release-gate job (decision AL) fails while a format's fuzz target is
+# `pending:JAM-N`, and files nothing.
+# Actions are pinned to commit SHAs; the version is in the trailing comment.
+
+name: CrossDB fuzz nightly
+
+on:
+  schedule:
+    - cron: "41 2 * * *" # 02:41 UTC every day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crossdb-fuzz-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_VERSION: 1.29.3
+  RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+  CARGO_TERM_COLOR: never
+  FUZZ_SECONDS: "600"
+
+jobs:
+  targets:
+    name: List the fuzz targets
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: List
+        id: list
+        run: |
+          names=$(cargo run -q -p crossdb-fuzz --locked -- list)
+          echo "$names"
+          json=$(printf '%s\n' $names | sed 's/.*/"&"/' | paste -sd, -)
+          echo "list=[${json}]" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.list) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # Last night's corpus for this target, unpacked over the committed one. A new key each run, so each night
+      # saves its grown corpus; the restore key finds the newest.
+      - name: Restore the corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: crossdb/testing/crossdb-fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz for ${{ env.FUZZ_SECONDS }} seconds
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          expect=()
+          if [ "$TARGET" = planted ]; then expect=(--expect crash); fi
+          # A target with no committed corpus (md5, planted) starts from an empty folder; find would fail without it.
+          mkdir -p "testing/crossdb-fuzz/corpus/$TARGET"
+          before=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f | wc -l)
+          status=0
+          cargo run -q -p crossdb-fuzz --locked -- run "$TARGET" \
+            --seconds "$FUZZ_SECONDS" --jobs "$(nproc)" --seed "$GITHUB_RUN_ID" "${expect[@]}" \
+            > "$RUNNER_TEMP/fuzz.out" 2> "$RUNNER_TEMP/fuzz.log" || status=$?
+          cat "$RUNNER_TEMP/fuzz.out"
+          after=$(find "testing/crossdb-fuzz/corpus/$TARGET" -type f | wc -l)
+          {
+            echo "### Fuzz \`$TARGET\` ($(nproc) jobs, $FUZZ_SECONDS s)"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/fuzz.out"
+            echo "corpus: $before inputs before, $after after"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload the crash and the log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: |
+            crossdb/testing/crossdb-fuzz/regressions/${{ matrix.target }}
+            ${{ runner.temp }}/fuzz.out
+            ${{ runner.temp }}/fuzz.log
+          if-no-files-found: warn
+
+  # Decision AL (DB 6, approved 2026-12-09): the release fuzz gate. A format in formats.txt may name its fuzz target
+  # as `pending:JAM-N`; the per-PR format gate accepts it, and this job fails while any format is pending. It is not
+  # in report-failure's needs, so a pending target fails visibly here without filing a Linear ticket every night.
+  release-gate:
+    name: Release fuzz gate (no pending target)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: crossdb
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: crossdb-policy formats --release
+        run: |
+          status=0
+          cargo run -q -p crossdb-policy --locked -- formats --release --github crossdb/ > "$RUNNER_TEMP/release.out" || status=$?
+          cat "$RUNNER_TEMP/release.out"
+          {
+            echo "### Release fuzz gate"
+            echo
+            echo '```'
+            grep -v '^::' "$RUNNER_TEMP/release.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  report-failure:
+    name: File a failed night in Linear
+    needs: [targets, fuzz]
+    if: ${{ always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the tool
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: File the failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh run view "${{ github.run_id }}" --repo "${{ github.repository }}" --json jobs > "$RUNNER_TEMP/jobs.json"
+          dotnet run --project tools/Crossdock.PostMerge -c Release -- nightly-failure --workflow "CrossDB fuzz nightly" --run-url "$RUN_URL" --jobs "$RUNNER_TEMP/jobs.json"

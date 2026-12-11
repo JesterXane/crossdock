@@ -5,6 +5,7 @@
 use crate::harness::runner::Suite;
 
 pub mod format;
+pub mod fuzz;
 pub mod harness;
 pub mod prims;
 pub mod randread;
@@ -19,6 +20,7 @@ pub fn all() -> Vec<(&'static str, SuiteFn)> {
         ("prims", prims::suite),
         ("format", format::suite),
         ("randread", randread::suite),
+        ("fuzz", fuzz::suite),
     ]
 }
 

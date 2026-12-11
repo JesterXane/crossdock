@@ -1,5 +1,6 @@
-using Crossdock.Contracts;
-using Crossdock.Contracts.Messaging;
+using Crossdock.Kernel;
+using Crossdock.Wire.Events;
+using Crossdock.Wire.Requests;
 using Crossdock.Infrastructure.ChangeLog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

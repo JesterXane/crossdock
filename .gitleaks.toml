@@ -8,7 +8,7 @@
 #
 # The one allowed path: crossdb/data/rfc/rfc8032.txt is RFC 8032 as published, whose section 7.1 lists Ed25519
 # test-vector SECRET KEY and PUBLIC KEY values. They are public test data, pinned for crossdb-crypto's conformance tests
-# (ARCH 59, JAM-727 decisions 3 and 94), not credentials. Nothing else is exempt.
+# (ARCH 59, JAM-727 decisions 3 and 94; landed on main by JAM-1021), not credentials. Nothing else is exempt.
 
 title = "Crossdock gitleaks configuration"
 

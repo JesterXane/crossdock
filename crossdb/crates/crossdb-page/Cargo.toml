@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-page"
-description = "CrossDB storage: page format with variable-size pages (planned: DB 13)."
+description = "CrossDB storage: page format with variable-size pages, data files and the doublewrite file (DB 13)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,20 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "storage"
+
+[dependencies]
+# DB 11's error model and telemetry hub (error codes, metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# DB 11's quarantine log: pages that fail their checks and cannot be repaired.
+crossdb-diag-store = { path = "../crossdb-diag-store" }
+# Files, direct I/O and the data directory (DB 2, DB 17a).
+crossdb-io = { path = "../crossdb-io" }
+# DB 10's prefixes and checksums frame every page and file.
+crossdb-prims = { path = "../crossdb-prims" }
+# Aligned buffers and the `FileIo` trait.
+crossdb-sys = { path = "../crossdb-sys" }
+
+[features]
+# `PageStore::write_torn`: writes a batch to the doublewrite file, then only part of a page in place, as a crash
+# would. Tests and the demo turn it on; a release build leaves it off, so the call does not exist there.
+fault-injection = []

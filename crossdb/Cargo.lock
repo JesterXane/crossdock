@@ -15,7 +15,10 @@ name = "crossdb-bench"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-fuzz",
+ "crossdb-md5",
  "crossdb-prims",
+ "crossdb-probe",
  "crossdb-rt",
  "crossdb-sys",
 ]
@@ -59,10 +62,18 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-crossql"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-prims",
+ "crossdb-unicode",
+]
 
 [[package]]
 name = "crossdb-crossql-corpus"
 version = "0.1.0"
+dependencies = [
+ "crossdb-crossql",
+]
 
 [[package]]
 name = "crossdb-crossql-demo"
@@ -83,6 +94,30 @@ name = "crossdb-dfs"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-diag"
+version = "0.1.0"
+
+[[package]]
+name = "crossdb-diag-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-diag-store",
+ "crossdb-errgen",
+ "crossdb-prims",
+]
+
+[[package]]
+name = "crossdb-diag-store"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
 name = "crossdb-durability-demo"
 version = "0.1.0"
 dependencies = [
@@ -92,12 +127,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-errgen"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-exec"
 version = "0.1.0"
 
 [[package]]
 name = "crossdb-ffi"
 version = "0.1.0"
+
+[[package]]
+name = "crossdb-ffi-spike"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bench",
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-format-demo"
@@ -111,6 +159,24 @@ dependencies = [
 [[package]]
 name = "crossdb-fuzz"
 version = "0.1.0"
+dependencies = [
+ "crossdb-bench-format",
+ "crossdb-md5",
+ "crossdb-prims",
+ "crossdb-probe",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-fuzz-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-logic",
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-gates-demo"
@@ -125,16 +191,24 @@ version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
  "crossdb-crossql-corpus",
+ "crossdb-diag-store",
+ "crossdb-io",
+ "crossdb-page",
  "crossdb-prims",
  "crossdb-probe",
  "crossdb-rt",
  "crossdb-sys",
+ "crossdb-types",
+ "crossdb-unicode",
+ "crossdb-wal",
 ]
 
 [[package]]
 name = "crossdb-io"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
+ "crossdb-prims",
  "crossdb-sys",
 ]
 
@@ -155,6 +229,28 @@ name = "crossdb-lock"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-lock-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-io",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-logic"
+version = "0.1.0"
+dependencies = [
+ "crossdb-fuzz",
+ "crossdb-md5",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-md5"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-mvcc"
 version = "0.1.0"
 
@@ -165,6 +261,32 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-page"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-diag-store",
+ "crossdb-io",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-page-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-parse-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crossql",
+ "crossdb-crossql-corpus",
+ "crossdb-diag",
+]
 
 [[package]]
 name = "crossdb-policy"
@@ -174,6 +296,8 @@ version = "0.1.0"
 name = "crossdb-prims"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
+ "crossdb-fuzz",
  "crossdb-sys",
 ]
 
@@ -205,6 +329,7 @@ version = "0.1.0"
 name = "crossdb-rt"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
  "crossdb-prims",
  "crossdb-sys",
 ]
@@ -229,6 +354,9 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-sys"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+]
 
 [[package]]
 name = "crossdb-testreport"
@@ -247,6 +375,26 @@ name = "crossdb-txn"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-types"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-types-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "crossdb-tzgen"
+version = "0.1.0"
+
+[[package]]
 name = "crossdb-ucdgen"
 version = "0.1.0"
 
@@ -255,12 +403,16 @@ name = "crossdb-unicode"
 version = "0.1.0"
 dependencies = [
  "crossdb-prims",
+ "crossdb-sys",
 ]
 
 [[package]]
 name = "crossdb-unicode-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
+ "crossdb-sys",
+ "crossdb-types",
  "crossdb-unicode",
 ]
 
@@ -275,6 +427,24 @@ dependencies = [
 [[package]]
 name = "crossdb-wal"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-prims",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-wal-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-wal",
+]
 
 [[package]]
 name = "crossdb-wire"

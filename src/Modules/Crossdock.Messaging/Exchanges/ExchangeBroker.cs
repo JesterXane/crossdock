@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Infrastructure.ChangeLog;
 using Crossdock.Messaging.Broker;
 using Crossdock.Messaging.Exchanges.Routing;

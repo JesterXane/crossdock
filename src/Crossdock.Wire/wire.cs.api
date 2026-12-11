@@ -1,0 +1,214 @@
+ctor Crossdock.Wire.Events.EventContext(System.Guid MessageId, System.Guid CorrelationId, System.Guid AggregateId, System.Int64 AggregateSequence, System.DateTimeOffset OccurredAt, System.Int32 Attempt, System.String SourceModule)
+ctor Crossdock.Wire.Events.EventDelivery(System.Guid MessageId, System.String EventName, System.String SourceModule, System.Guid AggregateId, System.Int64 AggregateSequence, System.DateTimeOffset OccurredAt, System.Guid CorrelationId, System.Int32 Attempt, System.Guid QueuePartitionId, System.Int64 QueueOffset, System.Byte[] Payload)
+ctor Crossdock.Wire.Events.EventPublishError(Crossdock.Wire.Events.EventPublishErrorCode Code, System.String Message)
+ctor Crossdock.Wire.Events.EventPublished(System.Guid MessageId, System.Int32 QueuesReached)
+ctor Crossdock.Wire.Events.EventSource(System.String Module, System.Collections.Generic.IReadOnlyList<System.String> EventNames)
+ctor Crossdock.Wire.Events.EventSubscribeError(Crossdock.Wire.Events.EventSubscribeErrorCode Code, System.String Message)
+ctor Crossdock.Wire.Events.EventSubscription(System.String ConsumerModule, System.String HandlerName, System.Collections.Generic.IReadOnlyList<Crossdock.Wire.Events.EventSource> Sources, System.Int32 MaxAttempts = 5)
+ctor Crossdock.Wire.Events.OutgoingEvent(System.String SourceModule, System.Guid MessageId, System.String EventName, System.Guid AggregateId, System.Int64 AggregateSequence, System.DateTimeOffset OccurredAt, System.Guid CorrelationId, System.Byte[] Payload)
+ctor Crossdock.Wire.Events.RedeliverablePosition(System.Guid QueuePartitionId, System.Int64 Offset)
+ctor Crossdock.Wire.Requests.RequestError(Crossdock.Wire.Requests.RequestErrorCode Code, System.String Message, System.Guid CorrelationId)
+ctor Crossdock.Wire.Requests.RequestTarget+Exchange(System.String Name, System.String RoutingKey)
+ctor Crossdock.Wire.Requests.RequestTarget+Queue(System.String Name)
+ctor Crossdock.Wire.Requests.RequestTarget+Topic(System.String Name, System.Byte[] Key = null)
+ctor Crossdock.Wire.Requests.SendOptions(Crossdock.Wire.Requests.RequestLane Lane = Normal)
+ctor Crossdock.Wire.WireFieldAttribute(System.Int32 ordinal)
+field Crossdock.Wire.Events.EventPublishErrorCode.Invalid : Crossdock.Wire.Events.EventPublishErrorCode = 0
+field Crossdock.Wire.Events.EventPublishErrorCode.NoRoute : Crossdock.Wire.Events.EventPublishErrorCode = 1
+field Crossdock.Wire.Events.EventPublishErrorCode.Refused : Crossdock.Wire.Events.EventPublishErrorCode = 2
+field Crossdock.Wire.Events.EventPublishErrorCode.Unavailable : Crossdock.Wire.Events.EventPublishErrorCode = 3
+field Crossdock.Wire.Events.EventSubscribeErrorCode.Gone : Crossdock.Wire.Events.EventSubscribeErrorCode = 2
+field Crossdock.Wire.Events.EventSubscribeErrorCode.Invalid : Crossdock.Wire.Events.EventSubscribeErrorCode = 0
+field Crossdock.Wire.Events.EventSubscribeErrorCode.LeaseExpired : Crossdock.Wire.Events.EventSubscribeErrorCode = 3
+field Crossdock.Wire.Events.EventSubscribeErrorCode.Refused : Crossdock.Wire.Events.EventSubscribeErrorCode = 1
+field Crossdock.Wire.Events.EventSubscription.DefaultMaxAttempts : System.Int32 = 5
+field Crossdock.Wire.Requests.RequestErrorCode.Cancelled : Crossdock.Wire.Requests.RequestErrorCode = 1
+field Crossdock.Wire.Requests.RequestErrorCode.DeadLettered : Crossdock.Wire.Requests.RequestErrorCode = 9
+field Crossdock.Wire.Requests.RequestErrorCode.InboxExpired : Crossdock.Wire.Requests.RequestErrorCode = 4
+field Crossdock.Wire.Requests.RequestErrorCode.InboxInUse : Crossdock.Wire.Requests.RequestErrorCode = 5
+field Crossdock.Wire.Requests.RequestErrorCode.InboxUnavailable : Crossdock.Wire.Requests.RequestErrorCode = 10
+field Crossdock.Wire.Requests.RequestErrorCode.InvalidTimeout : Crossdock.Wire.Requests.RequestErrorCode = 3
+field Crossdock.Wire.Requests.RequestErrorCode.PublishFailed : Crossdock.Wire.Requests.RequestErrorCode = 8
+field Crossdock.Wire.Requests.RequestErrorCode.ReplyUndecodable : Crossdock.Wire.Requests.RequestErrorCode = 7
+field Crossdock.Wire.Requests.RequestErrorCode.Stopped : Crossdock.Wire.Requests.RequestErrorCode = 6
+field Crossdock.Wire.Requests.RequestErrorCode.TargetNotFound : Crossdock.Wire.Requests.RequestErrorCode = 2
+field Crossdock.Wire.Requests.RequestErrorCode.TimedOut : Crossdock.Wire.Requests.RequestErrorCode = 0
+field Crossdock.Wire.Requests.RequestLane.High : Crossdock.Wire.Requests.RequestLane = 0
+field Crossdock.Wire.Requests.RequestLane.Low : Crossdock.Wire.Requests.RequestLane = 2
+field Crossdock.Wire.Requests.RequestLane.Normal : Crossdock.Wire.Requests.RequestLane = 1
+method Crossdock.Wire.Events.EventContext.Deconstruct(out System.Guid MessageId, out System.Guid CorrelationId, out System.Guid AggregateId, out System.Int64 AggregateSequence, out System.DateTimeOffset OccurredAt, out System.Int32 Attempt, out System.String SourceModule) -> System.Void
+method Crossdock.Wire.Events.EventContext.Equals(Crossdock.Wire.Events.EventContext other) -> System.Boolean
+method Crossdock.Wire.Events.EventContext.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventContext.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventContext.ToString() -> System.String
+method Crossdock.Wire.Events.EventDelivery.Deconstruct(out System.Guid MessageId, out System.String EventName, out System.String SourceModule, out System.Guid AggregateId, out System.Int64 AggregateSequence, out System.DateTimeOffset OccurredAt, out System.Guid CorrelationId, out System.Int32 Attempt, out System.Guid QueuePartitionId, out System.Int64 QueueOffset, out System.Byte[] Payload) -> System.Void
+method Crossdock.Wire.Events.EventDelivery.Equals(Crossdock.Wire.Events.EventDelivery other) -> System.Boolean
+method Crossdock.Wire.Events.EventDelivery.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventDelivery.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventDelivery.ToString() -> System.String
+method Crossdock.Wire.Events.EventPublishError.Deconstruct(out Crossdock.Wire.Events.EventPublishErrorCode Code, out System.String Message) -> System.Void
+method Crossdock.Wire.Events.EventPublishError.Equals(Crossdock.Wire.Events.EventPublishError other) -> System.Boolean
+method Crossdock.Wire.Events.EventPublishError.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventPublishError.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventPublishError.ToString() -> System.String
+method Crossdock.Wire.Events.EventPublished.Deconstruct(out System.Guid MessageId, out System.Int32 QueuesReached) -> System.Void
+method Crossdock.Wire.Events.EventPublished.Equals(Crossdock.Wire.Events.EventPublished other) -> System.Boolean
+method Crossdock.Wire.Events.EventPublished.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventPublished.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventPublished.ToString() -> System.String
+method Crossdock.Wire.Events.EventSource.Deconstruct(out System.String Module, out System.Collections.Generic.IReadOnlyList<System.String> EventNames) -> System.Void
+method Crossdock.Wire.Events.EventSource.Equals(Crossdock.Wire.Events.EventSource other) -> System.Boolean
+method Crossdock.Wire.Events.EventSource.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventSource.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventSource.ToString() -> System.String
+method Crossdock.Wire.Events.EventSubscribeError.Deconstruct(out Crossdock.Wire.Events.EventSubscribeErrorCode Code, out System.String Message) -> System.Void
+method Crossdock.Wire.Events.EventSubscribeError.Equals(Crossdock.Wire.Events.EventSubscribeError other) -> System.Boolean
+method Crossdock.Wire.Events.EventSubscribeError.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventSubscribeError.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventSubscribeError.ToString() -> System.String
+method Crossdock.Wire.Events.EventSubscription.Deconstruct(out System.String ConsumerModule, out System.String HandlerName, out System.Collections.Generic.IReadOnlyList<Crossdock.Wire.Events.EventSource> Sources, out System.Int32 MaxAttempts) -> System.Void
+method Crossdock.Wire.Events.EventSubscription.Equals(Crossdock.Wire.Events.EventSubscription other) -> System.Boolean
+method Crossdock.Wire.Events.EventSubscription.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.EventSubscription.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.EventSubscription.ToString() -> System.String
+method Crossdock.Wire.Events.IEventHandler<TEvent>.HandleAsync(TEvent event, Crossdock.Wire.Events.EventContext context, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task
+method Crossdock.Wire.Events.IEventPublisher.PublishAsync(Crossdock.Wire.Events.OutgoingEvent event, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<Crossdock.Wire.Events.EventPublished, Crossdock.Wire.Events.EventPublishError>>
+method Crossdock.Wire.Events.IEventSubscriber.SubscribeAsync(Crossdock.Wire.Events.EventSubscription subscription, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<Crossdock.Wire.Events.IEventSubscription, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.IEventSubscription.AckAsync(Crossdock.Wire.Events.EventDelivery delivery, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.Boolean, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.IEventSubscription.NackAsync(Crossdock.Wire.Events.EventDelivery delivery, System.String reason, System.Boolean retryable, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.Boolean, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.IEventSubscription.PollAsync(System.Int32 max, System.TimeSpan wait, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.Collections.Generic.IReadOnlyList<Crossdock.Wire.Events.EventDelivery>, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.IEventSubscription.QueueRetentionAsync(System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.TimeSpan, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.IEventSubscription.RedeliverableFromAsync(System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.Collections.Generic.IReadOnlyList<Crossdock.Wire.Events.RedeliverablePosition>, Crossdock.Wire.Events.EventSubscribeError>>
+method Crossdock.Wire.Events.OutgoingEvent.Deconstruct(out System.String SourceModule, out System.Guid MessageId, out System.String EventName, out System.Guid AggregateId, out System.Int64 AggregateSequence, out System.DateTimeOffset OccurredAt, out System.Guid CorrelationId, out System.Byte[] Payload) -> System.Void
+method Crossdock.Wire.Events.OutgoingEvent.Equals(Crossdock.Wire.Events.OutgoingEvent other) -> System.Boolean
+method Crossdock.Wire.Events.OutgoingEvent.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.OutgoingEvent.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.OutgoingEvent.ToString() -> System.String
+method Crossdock.Wire.Events.RedeliverablePosition.Deconstruct(out System.Guid QueuePartitionId, out System.Int64 Offset) -> System.Void
+method Crossdock.Wire.Events.RedeliverablePosition.Equals(Crossdock.Wire.Events.RedeliverablePosition other) -> System.Boolean
+method Crossdock.Wire.Events.RedeliverablePosition.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Events.RedeliverablePosition.GetHashCode() -> System.Int32
+method Crossdock.Wire.Events.RedeliverablePosition.ToString() -> System.String
+method Crossdock.Wire.Requests.IPendingRequest<TReply>.CancelAsync(System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<System.Boolean, Crossdock.Wire.Requests.RequestError>>
+method Crossdock.Wire.Requests.IRequester.RequestAsync<TRequest, TReply>(Crossdock.Wire.Requests.RequestTarget target, TRequest request, System.TimeSpan timeout, Crossdock.Wire.Requests.SendOptions options = null, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<TReply, Crossdock.Wire.Requests.RequestError>>
+method Crossdock.Wire.Requests.IRequester.SendAsync<TRequest, TReply>(Crossdock.Wire.Requests.RequestTarget target, TRequest request, System.TimeSpan timeout, Crossdock.Wire.Requests.SendOptions options = null, System.Threading.CancellationToken cancellationToken = null) -> System.Threading.Tasks.Task<Crossdock.Kernel.Result<Crossdock.Wire.Requests.IPendingRequest<TReply>, Crossdock.Wire.Requests.RequestError>>
+method Crossdock.Wire.Requests.RequestError.Deconstruct(out Crossdock.Wire.Requests.RequestErrorCode Code, out System.String Message, out System.Guid CorrelationId) -> System.Void
+method Crossdock.Wire.Requests.RequestError.Equals(Crossdock.Wire.Requests.RequestError other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestError.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.RequestError.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.RequestError.ToString() -> System.String
+method Crossdock.Wire.Requests.RequestTarget+Exchange.Deconstruct(out System.String Name, out System.String RoutingKey) -> System.Void
+method Crossdock.Wire.Requests.RequestTarget+Exchange.Equals(Crossdock.Wire.Requests.RequestTarget other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Exchange.Equals(Crossdock.Wire.Requests.RequestTarget+Exchange other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Exchange.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Exchange.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.RequestTarget+Exchange.ToString() -> System.String
+method Crossdock.Wire.Requests.RequestTarget+Queue.Deconstruct(out System.String Name) -> System.Void
+method Crossdock.Wire.Requests.RequestTarget+Queue.Equals(Crossdock.Wire.Requests.RequestTarget other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Queue.Equals(Crossdock.Wire.Requests.RequestTarget+Queue other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Queue.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Queue.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.RequestTarget+Queue.ToString() -> System.String
+method Crossdock.Wire.Requests.RequestTarget+Topic.Deconstruct(out System.String Name, out System.Byte[] Key) -> System.Void
+method Crossdock.Wire.Requests.RequestTarget+Topic.Equals(Crossdock.Wire.Requests.RequestTarget other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Topic.Equals(Crossdock.Wire.Requests.RequestTarget+Topic other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Topic.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget+Topic.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.RequestTarget+Topic.ToString() -> System.String
+method Crossdock.Wire.Requests.RequestTarget.Equals(Crossdock.Wire.Requests.RequestTarget other) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.RequestTarget.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.RequestTarget.ToString() -> System.String
+method Crossdock.Wire.Requests.SendOptions.Deconstruct(out Crossdock.Wire.Requests.RequestLane Lane) -> System.Void
+method Crossdock.Wire.Requests.SendOptions.Equals(Crossdock.Wire.Requests.SendOptions other) -> System.Boolean
+method Crossdock.Wire.Requests.SendOptions.Equals(System.Object obj) -> System.Boolean
+method Crossdock.Wire.Requests.SendOptions.GetHashCode() -> System.Int32
+method Crossdock.Wire.Requests.SendOptions.ToString() -> System.String
+property Crossdock.Wire.Events.EventContext.AggregateId : System.Guid get init
+property Crossdock.Wire.Events.EventContext.AggregateSequence : System.Int64 get init
+property Crossdock.Wire.Events.EventContext.Attempt : System.Int32 get init
+property Crossdock.Wire.Events.EventContext.CorrelationId : System.Guid get init
+property Crossdock.Wire.Events.EventContext.MessageId : System.Guid get init
+property Crossdock.Wire.Events.EventContext.OccurredAt : System.DateTimeOffset get init
+property Crossdock.Wire.Events.EventContext.SourceModule : System.String get init
+property Crossdock.Wire.Events.EventDelivery.AggregateId : System.Guid get init
+property Crossdock.Wire.Events.EventDelivery.AggregateSequence : System.Int64 get init
+property Crossdock.Wire.Events.EventDelivery.Attempt : System.Int32 get init
+property Crossdock.Wire.Events.EventDelivery.CorrelationId : System.Guid get init
+property Crossdock.Wire.Events.EventDelivery.EventName : System.String get init
+property Crossdock.Wire.Events.EventDelivery.Handle : System.Object get init
+property Crossdock.Wire.Events.EventDelivery.MessageId : System.Guid get init
+property Crossdock.Wire.Events.EventDelivery.OccurredAt : System.DateTimeOffset get init
+property Crossdock.Wire.Events.EventDelivery.Payload : System.Byte[] get init
+property Crossdock.Wire.Events.EventDelivery.QueueOffset : System.Int64 get init
+property Crossdock.Wire.Events.EventDelivery.QueuePartitionId : System.Guid get init
+property Crossdock.Wire.Events.EventDelivery.SourceModule : System.String get init
+property Crossdock.Wire.Events.EventPublishError.Code : Crossdock.Wire.Events.EventPublishErrorCode get init
+property Crossdock.Wire.Events.EventPublishError.Message : System.String get init
+property Crossdock.Wire.Events.EventPublished.MessageId : System.Guid get init
+property Crossdock.Wire.Events.EventPublished.QueuesReached : System.Int32 get init
+property Crossdock.Wire.Events.EventSource.EventNames : System.Collections.Generic.IReadOnlyList<System.String> get init
+property Crossdock.Wire.Events.EventSource.Module : System.String get init
+property Crossdock.Wire.Events.EventSubscribeError.Code : Crossdock.Wire.Events.EventSubscribeErrorCode get init
+property Crossdock.Wire.Events.EventSubscribeError.Message : System.String get init
+property Crossdock.Wire.Events.EventSubscription.ConsumerModule : System.String get init
+property Crossdock.Wire.Events.EventSubscription.HandlerName : System.String get init
+property Crossdock.Wire.Events.EventSubscription.MaxAttempts : System.Int32 get init
+property Crossdock.Wire.Events.EventSubscription.Sources : System.Collections.Generic.IReadOnlyList<Crossdock.Wire.Events.EventSource> get init
+property Crossdock.Wire.Events.IEvent.AggregateId : System.Guid get
+property Crossdock.Wire.Events.IEvent.AggregateType : System.String get static
+property Crossdock.Wire.Events.IEventHandler<TEvent>.HandlerName : System.String get static
+property Crossdock.Wire.Events.OutgoingEvent.AggregateId : System.Guid get init
+property Crossdock.Wire.Events.OutgoingEvent.AggregateSequence : System.Int64 get init
+property Crossdock.Wire.Events.OutgoingEvent.CorrelationId : System.Guid get init
+property Crossdock.Wire.Events.OutgoingEvent.EventName : System.String get init
+property Crossdock.Wire.Events.OutgoingEvent.MessageId : System.Guid get init
+property Crossdock.Wire.Events.OutgoingEvent.OccurredAt : System.DateTimeOffset get init
+property Crossdock.Wire.Events.OutgoingEvent.Payload : System.Byte[] get init
+property Crossdock.Wire.Events.OutgoingEvent.SourceModule : System.String get init
+property Crossdock.Wire.Events.RedeliverablePosition.Offset : System.Int64 get init
+property Crossdock.Wire.Events.RedeliverablePosition.QueuePartitionId : System.Guid get init
+property Crossdock.Wire.IWireMessage.WireName : System.String get static
+property Crossdock.Wire.IWireMessage.WireVersion : System.UInt16 get static
+property Crossdock.Wire.Requests.IPendingRequest<TReply>.CorrelationId : System.Guid get
+property Crossdock.Wire.Requests.IPendingRequest<TReply>.Deadline : System.DateTimeOffset get
+property Crossdock.Wire.Requests.IPendingRequest<TReply>.Reply : System.Threading.Tasks.Task<Crossdock.Kernel.Result<TReply, Crossdock.Wire.Requests.RequestError>> get
+property Crossdock.Wire.Requests.RequestError.Code : Crossdock.Wire.Requests.RequestErrorCode get init
+property Crossdock.Wire.Requests.RequestError.CorrelationId : System.Guid get init
+property Crossdock.Wire.Requests.RequestError.Message : System.String get init
+property Crossdock.Wire.Requests.RequestTarget+Exchange.Name : System.String get init
+property Crossdock.Wire.Requests.RequestTarget+Exchange.RoutingKey : System.String get init
+property Crossdock.Wire.Requests.RequestTarget+Queue.Name : System.String get init
+property Crossdock.Wire.Requests.RequestTarget+Topic.Key : System.Byte[] get init
+property Crossdock.Wire.Requests.RequestTarget+Topic.Name : System.String get init
+property Crossdock.Wire.Requests.SendOptions.Lane : Crossdock.Wire.Requests.RequestLane get init
+property Crossdock.Wire.WireFieldAttribute.Ordinal : System.Int32 get
+type Crossdock.Wire.Events.EventContext : sealed class : System.IEquatable<Crossdock.Wire.Events.EventContext>
+type Crossdock.Wire.Events.EventDelivery : sealed class : System.IEquatable<Crossdock.Wire.Events.EventDelivery>
+type Crossdock.Wire.Events.EventPublishError : sealed class : System.IEquatable<Crossdock.Wire.Events.EventPublishError>
+type Crossdock.Wire.Events.EventPublishErrorCode : enum : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Int32
+type Crossdock.Wire.Events.EventPublished : sealed class : System.IEquatable<Crossdock.Wire.Events.EventPublished>
+type Crossdock.Wire.Events.EventSource : sealed class : System.IEquatable<Crossdock.Wire.Events.EventSource>
+type Crossdock.Wire.Events.EventSubscribeError : sealed class : System.IEquatable<Crossdock.Wire.Events.EventSubscribeError>
+type Crossdock.Wire.Events.EventSubscribeErrorCode : enum : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Int32
+type Crossdock.Wire.Events.EventSubscription : sealed class : System.IEquatable<Crossdock.Wire.Events.EventSubscription>
+type Crossdock.Wire.Events.IEvent : interface : Crossdock.Wire.IWireMessage
+type Crossdock.Wire.Events.IEventHandler<TEvent> : interface
+type Crossdock.Wire.Events.IEventPublisher : interface
+type Crossdock.Wire.Events.IEventSubscriber : interface
+type Crossdock.Wire.Events.IEventSubscription : interface : System.IAsyncDisposable
+type Crossdock.Wire.Events.OutgoingEvent : sealed class : System.IEquatable<Crossdock.Wire.Events.OutgoingEvent>
+type Crossdock.Wire.Events.RedeliverablePosition : sealed class : System.IEquatable<Crossdock.Wire.Events.RedeliverablePosition>
+type Crossdock.Wire.IWireMessage : interface
+type Crossdock.Wire.Requests.IPendingRequest<TReply> : interface
+type Crossdock.Wire.Requests.IRequest<TReply> : interface : Crossdock.Wire.IWireMessage
+type Crossdock.Wire.Requests.IRequester : interface
+type Crossdock.Wire.Requests.RequestError : sealed class : System.IEquatable<Crossdock.Wire.Requests.RequestError>
+type Crossdock.Wire.Requests.RequestErrorCode : enum : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Int32
+type Crossdock.Wire.Requests.RequestLane : enum : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable, System.Int32
+type Crossdock.Wire.Requests.RequestTarget : abstract class : System.IEquatable<Crossdock.Wire.Requests.RequestTarget>
+type Crossdock.Wire.Requests.RequestTarget+Exchange : sealed class : Crossdock.Wire.Requests.RequestTarget, System.IEquatable<Crossdock.Wire.Requests.RequestTarget+Exchange>, System.IEquatable<Crossdock.Wire.Requests.RequestTarget>
+type Crossdock.Wire.Requests.RequestTarget+Queue : sealed class : Crossdock.Wire.Requests.RequestTarget, System.IEquatable<Crossdock.Wire.Requests.RequestTarget+Queue>, System.IEquatable<Crossdock.Wire.Requests.RequestTarget>
+type Crossdock.Wire.Requests.RequestTarget+Topic : sealed class : Crossdock.Wire.Requests.RequestTarget, System.IEquatable<Crossdock.Wire.Requests.RequestTarget+Topic>, System.IEquatable<Crossdock.Wire.Requests.RequestTarget>
+type Crossdock.Wire.Requests.SendOptions : sealed class : System.IEquatable<Crossdock.Wire.Requests.SendOptions>
+type Crossdock.Wire.WireFieldAttribute : sealed class : System.Attribute

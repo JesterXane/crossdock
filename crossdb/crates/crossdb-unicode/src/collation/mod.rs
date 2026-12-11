@@ -6,17 +6,23 @@
 //! - a SQL Server Windows collation name, for example `Finnish_Swedish_100_CI_AS` ([`sqlserver`]).
 //!
 //! Both resolve to a [`Collation`]: a base order (code point, DUCET, or a CLDR tailoring) and the settings that
-//! apply to it. The weights themselves, and the CrossDB-specific comparison options that SQL Server names need
-//! ([`SqlSensitivity`]), are designed by the sort-key spike JAM-944 (rule 18); this module only names and resolves.
+//! apply to it. [`Collation::sort_key`] and [`Collation::compare`] order text under it (`key`, UTS 10 with the
+//! `uca-sortkey/1` format, wiki CrossDB-Sort-Key-Format), including the comparison options SQL Server names need
+//! ([`SqlSensitivity`]). [`version`] identifies an order, and [`telemetry`] reports the versions and stale indexes.
 
 pub mod bcp47;
+mod key;
 pub mod sqlserver;
+pub mod telemetry;
 pub mod version;
 
 use std::fmt;
 
 pub use crate::generated::collation::{CLDR_VERSION, TAILORINGS, Tailoring};
 pub use version::{CollationVersion, IndexCollation, affected};
+
+/// The sort-key format collated keys are written in (wiki CrossDB-Sort-Key-Format, `crossdb/formats.txt`).
+pub const SORT_KEY_FORMAT: &str = "uca-sortkey/1";
 
 /// The comparison strength (UTS 10, section 3.1; UTS 35 Part 5, `ks`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -69,8 +75,8 @@ impl Default for Settings {
 
 /// The comparison flags of a SQL Server collation name, kept exactly (approved 2026-12-08: "exact via custom
 /// level"). SQL Server distinguishes case, accents, kana type, width and variation selectors independently; UCA
-/// strengths cannot express every combination, so CrossDB adds its own options for them. Their weight-level
-/// definition is part of the sort-key spike JAM-944.
+/// strengths cannot express every combination, so CrossDB adds its own options for them, defined in the wiki
+/// CrossDB-Sort-Key-Format, "SQL Server names" (approved by the user in DB 24).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct SqlSensitivity {
     pub case: bool,

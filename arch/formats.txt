@@ -12,3 +12,4 @@ service-descriptor 3 arch-descriptor ARCH-Service-Descriptor-Format#schema-forma
 run-api 1 arch-run ARCH-Run-API-Format tools/arch-run/golden/run-api/v1 tools/arch-run/src/api.rs run-api
 run-log 1 arch-run ARCH-Run-Log-Format tools/arch-run/golden/run-log/v1 tools/arch-run/src/runlog.rs run-log
 run-state 1 arch-run ARCH-Run-State-Format tools/arch-run/golden/run-state/v1 tools/arch-run/src/state.rs run-state
+contract-idl 1 arch-idl ARCH-Contract-IDL-Format crates/arch-idl/golden/idl/v1 crates/arch-idl/src/lib.rs,crates/arch-idl/src/lex.rs,crates/arch-idl/src/parse.rs,crates/arch-idl/src/ast.rs,crates/arch-idl/src/check.rs,crates/arch-idl/src/canonical.rs,crates/arch-idl/src/names.rs,tools/arch-idlgen/src/cs.rs,tools/arch-idlgen/src/rs.rs,tools/arch-idlgen/src/project.rs pending:JAM-1032

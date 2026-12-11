@@ -6,13 +6,16 @@
 # else.
 #
 # Every member declares its layer in `[package.metadata.policy] layer`. A crate may depend on crates in its own
-# layer or a lower one: foundation < model < catalog < checks < node. `node` (JAM-727) holds what runs on every node
-# (arch-run); the gate is one order, so node sits above checks rather than beside it. `test` crates may depend on any layer, `tool` crates
+# layer or a lower one: contract < foundation < model < catalog < checks < node. `contract` holds the crates arch-idlgen
+# generates from contracts/*.cxi (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format), so they can use only each other
+# and crossdb-types. `node` (JAM-727) holds what runs on every node (arch-run); the gate is one order, so node sits
+# above checks rather than beside it. `test` crates may depend on any layer, `tool` crates
 # on tools only, `demo` crates on anything.
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "testing/*", "tools/*", "demos/*"]
+# ARCH 2 adds "contracts/*" with the first generated package: Cargo rejects a member glob that matches nothing.
+members = ["contracts/*", "crates/*", "testing/*", "tools/*", "demos/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,7 +25,7 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["foundation", "model", "catalog", "checks", "node"]
+layers = ["contract", "foundation", "model", "catalog", "checks", "node"]
 fuzz-targets = "testing/arch-fuzz/src/targets"
 path-workspaces = ["../crossdb"]
 

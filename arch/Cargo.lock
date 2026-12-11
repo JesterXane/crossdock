@@ -28,6 +28,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-contracts-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-fitness",
+ "arch-idlgen",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-descriptor"
 version = "0.1.0"
 dependencies = [
@@ -62,6 +71,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-idl"
+version = "0.1.0"
+dependencies = [
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-idl-compile"
+version = "0.1.0"
+dependencies = [
+ "arch-idl-compile-kernel",
+ "contract-sample-base",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-idl-compile-kernel"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-idlgen"
+version = "0.1.0"
+dependencies = [
+ "arch-idl",
+]
+
+[[package]]
+name = "arch-idlgen-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-idl",
+ "arch-idlgen",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-msbuild"
 version = "0.1.0"
 dependencies = [
@@ -83,11 +131,37 @@ name = "arch-run-probe"
 version = "0.1.0"
 
 [[package]]
+name = "contract-kernel"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "contract-pim"
+version = "0.1.0"
+dependencies = [
+ "contract-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "contract-sample-base"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
 dependencies = [
  "crossdb-sys",
 ]
+
+[[package]]
+name = "crossdb-diag"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-policy"
@@ -97,12 +171,33 @@ version = "0.1.0"
 name = "crossdb-prims"
 version = "0.1.0"
 dependencies = [
+ "crossdb-diag",
  "crossdb-sys",
 ]
 
 [[package]]
 name = "crossdb-sys"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+]
+
+[[package]]
+name = "crossdb-types"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-unicode"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "decl-lex"

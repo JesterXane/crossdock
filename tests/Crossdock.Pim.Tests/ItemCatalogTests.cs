@@ -1,4 +1,4 @@
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
 using Crossdock.Pim.Catalog;
 using Crossdock.Pim.Data.Seed;
 
@@ -17,18 +17,18 @@ public class ItemCatalogTests : IAsyncLifetime
     {
         var item = (await Catalog(c => c.GetBySkuAsync("HK-1002"))).Value;
 
-        Assert.Equal(PimSeed.ItemId(2), item.Id);
+        Assert.Equal(new ItemId(PimSeed.ItemId(2)), item.Id);
         Assert.Equal("EA", item.BaseUnitCode);
         Assert.Equal(["BASE", "INNER", "CASE", "PALLET"], item.PackLevels.Select(l => l.LevelRoleCode));
         Assert.Equal([1m, 6m, 24m, 3_456m], item.PackLevels.Select(l => l.BaseUnitQuantity));
 
         var pallet = item.PackLevels[3];
-        Assert.Equal(new PalletConfigDto("CASE", 12, 12, 144), pallet.PalletConfig);
+        Assert.Equal(new PalletConfig("CASE", 12, 12, 144), pallet.PalletConfig);
         Assert.Equal("XPX", pallet.PackageTypeCode);
         Assert.Null(pallet.Contents);
         Assert.Null(item.PackLevels[0].PackageTypeCode);
         Assert.All(item.PackLevels, l => Assert.Equal(14, l.Gtin!.Length));
-        Assert.Equal(new ItemDescriptionDto("en-US", "DEFAULT", "Bamboo Cooking Spoon, 12 in"), Assert.Single(item.Descriptions));
+        Assert.Equal(new ItemDescription("en-US", "DEFAULT", "Bamboo Cooking Spoon, 12 in"), Assert.Single(item.Descriptions));
     }
 
     [Fact]
@@ -46,18 +46,18 @@ public class ItemCatalogTests : IAsyncLifetime
     public async Task An_unknown_item_is_not_found()
     {
         Assert.Equal(CatalogErrorCode.ItemNotFound, (await Catalog(c => c.GetBySkuAsync("NOPE"))).Error.Code);
-        Assert.Equal(CatalogErrorCode.ItemNotFound, (await Catalog(c => c.GetByIdAsync(Guid.CreateVersion7()))).Error.Code);
+        Assert.Equal(CatalogErrorCode.ItemNotFound, (await Catalog(c => c.GetByIdAsync(new ItemId(Guid.CreateVersion7())))).Error.Code);
     }
 
     [Fact]
     public async Task Keyset_pages_return_all_20_items_once_in_Id_order()
     {
-        var seen = new List<ItemDto>();
+        var seen = new List<Item>();
         string? cursor = null;
         var pages = 0;
         do
         {
-            var page = (await Catalog(c => c.ListAsync(cursor, 7))).Value;
+            var page = (await Catalog(c => c.ListItemsAsync(cursor, 7))).Value;
             seen.AddRange(page.Items);
             cursor = page.NextCursor;
             pages++;
@@ -65,7 +65,7 @@ public class ItemCatalogTests : IAsyncLifetime
         while (cursor is not null);
 
         Assert.Equal(3, pages);
-        Assert.Equal(PimSeed.Items.Select(i => i.Item.Id), seen.Select(i => i.Id));
+        Assert.Equal(PimSeed.Items.Select(i => i.Item.Id), seen.Select(i => i.Id.Value));
     }
 
     [Theory]
@@ -73,7 +73,7 @@ public class ItemCatalogTests : IAsyncLifetime
     [InlineData(1001)]
     public async Task A_limit_outside_1_to_1000_is_rejected(int limit)
     {
-        Assert.Equal(CatalogErrorCode.InvalidLimit, (await Catalog(c => c.ListAsync(null, limit))).Error.Code);
+        Assert.Equal(CatalogErrorCode.InvalidLimit, (await Catalog(c => c.ListItemsAsync(null, limit))).Error.Code);
     }
 
     [Theory]
@@ -81,7 +81,35 @@ public class ItemCatalogTests : IAsyncLifetime
     [InlineData("")]
     public async Task A_malformed_cursor_is_rejected(string cursor)
     {
-        Assert.Equal(CatalogErrorCode.InvalidCursor, (await Catalog(c => c.ListAsync(cursor, 10))).Error.Code);
+        Assert.Equal(CatalogErrorCode.InvalidCursor, (await Catalog(c => c.ListItemsAsync(cursor, 10))).Error.Code);
+    }
+
+    [Fact]
+    public async Task Get_many_by_SKU_returns_the_found_items_in_request_order_and_lists_the_missing()
+    {
+        var batch = (await Catalog(c => c.GetManyBySkuAsync(["MRO-2001", "NOPE", "HK-1002", "HK-1002", "ALSO-NOPE"]))).Value;
+
+        Assert.Equal(["MRO-2001", "HK-1002"], batch.Items.Select(i => i.Sku));
+        Assert.Equal(["NOPE", "ALSO-NOPE"], batch.Missing);
+        // Each item is assembled exactly as a single lookup assembles it.
+        var single = (await Catalog(c => c.GetBySkuAsync("HK-1002"))).Value;
+        Assert.Equal(single.Id, batch.Items[1].Id);
+        Assert.Equal(single.PackLevels, batch.Items[1].PackLevels);
+        Assert.Equal(single.Descriptions, batch.Items[1].Descriptions);
+    }
+
+    [Fact]
+    public async Task Get_many_by_SKU_takes_up_to_1000_SKUs_and_an_empty_batch_is_empty()
+    {
+        var empty = (await Catalog(c => c.GetManyBySkuAsync([]))).Value;
+        Assert.Empty(empty.Items);
+        Assert.Empty(empty.Missing);
+
+        var thousand = Enumerable.Range(0, IItemCatalog.MaxPageSize).Select(i => $"NONE-{i}").ToList();
+        Assert.Equal(1_000, (await Catalog(c => c.GetManyBySkuAsync(thousand))).Value.Missing.Count);
+
+        var tooMany = Enumerable.Range(0, IItemCatalog.MaxPageSize + 1).Select(i => $"NONE-{i}").ToList();
+        Assert.Equal(CatalogErrorCode.InvalidLimit, (await Catalog(c => c.GetManyBySkuAsync(tooMany))).Error.Code);
     }
 
     [Fact]
@@ -106,7 +134,7 @@ public class ItemCatalogTests : IAsyncLifetime
     public async Task A_pallet_converts_through_Ti_times_Hi_and_inner_packs_from_the_database()
     {
         // HK-1005: inner of 100, case of 10 inners, pallet of 18 × 10 cases.
-        var result = (await Catalog(c => c.ConvertAsync(PimSeed.ItemId(5), 1, "PALLET", "INNER"))).Value;
+        var result = (await Catalog(c => c.ConvertAsync(new ItemId(PimSeed.ItemId(5)), 1, "PALLET", "INNER"))).Value;
 
         Assert.Equal(1_800m, result.ConvertedQuantity);
     }
@@ -121,7 +149,7 @@ public class ItemCatalogTests : IAsyncLifetime
         Assert.Equal(ConversionErrorCode.UnitNotSupportedByItem, (await Catalog(c => c.ConvertBySkuAsync("HK-1001", 1, "EA", "DISPLAY_READY_PALLET"))).Error.Code);
         Assert.Equal(ConversionErrorCode.UnitNotSupportedByItem, (await Catalog(c => c.ConvertBySkuAsync("HK-1001", 1, "TRANSPORT_LOAD", "CASE"))).Error.Code);
         Assert.Equal(ConversionErrorCode.ItemNotFound, (await Catalog(c => c.ConvertBySkuAsync("NOPE", 1, "CASE", "EA"))).Error.Code);
-        Assert.Equal(ConversionErrorCode.ItemNotFound, (await Catalog(c => c.ConvertAsync(Guid.CreateVersion7(), 1, "CASE", "EA"))).Error.Code);
+        Assert.Equal(ConversionErrorCode.ItemNotFound, (await Catalog(c => c.ConvertAsync(new ItemId(Guid.CreateVersion7()), 1, "CASE", "EA"))).Error.Code);
     }
 
     [Fact]

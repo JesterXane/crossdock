@@ -1,0 +1,11 @@
+format 1
+
+schema crlf
+
+table t {
+  id  uuid  key
+}
+
+query q() = `
+FROM t
+`

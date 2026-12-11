@@ -44,7 +44,7 @@ pub fn repo() -> PathBuf {
 pub fn step(name: &str) -> bool {
     match name {
         "green" => {
-            title("1. arch-fitness on this repository: 11 descriptors, 11 projects");
+            title("1. arch-fitness on this repository: 13 descriptors, 13 projects");
             run(&["check", "--root", &repo().to_string_lossy()]) == 0
         }
         "undeclared" => {
@@ -55,8 +55,8 @@ pub fn step(name: &str) -> bool {
                 "src/Modules/Crossdock.Orders/Crossdock.Orders.csproj",
                 |s| {
                     s.replace(
-                    "    <ProjectReference Include=\"..\\..\\Crossdock.Contracts\\Crossdock.Contracts.csproj\" />",
-                    "    <ProjectReference Include=\"..\\..\\Crossdock.Contracts\\Crossdock.Contracts.csproj\" />\n    <ProjectReference Include=\"..\\Crossdock.Billing\\Crossdock.Billing.csproj\" />",
+                    "    <ProjectReference Include=\"..\\..\\Crossdock.Kernel\\Crossdock.Kernel.csproj\" />",
+                    "    <ProjectReference Include=\"..\\..\\Crossdock.Kernel\\Crossdock.Kernel.csproj\" />\n    <ProjectReference Include=\"..\\Crossdock.Billing\\Crossdock.Billing.csproj\" />",
                 )
                 },
             );

@@ -3,8 +3,10 @@ paths:
   - "crossdb/**"
   - "msg/**"
   - "arch/**"
+  - "orm/**"
   - ".github/workflows/crossdb*.yml"
   - ".github/workflows/arch*.yml"
+  - ".github/workflows/orm*.yml"
   - "docs/wiki/CrossDB-*.md"
   - "docs/wiki/*-Format.md"
   - "**/*.tla"
@@ -50,11 +52,11 @@ cargo test -p crossdb-sys --locked --target x86_64-unknown-linux-musl
 cargo build -p crossdb-server --release --locked --target x86_64-unknown-linux-musl
 ```
 
-For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
+For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Never run Miri locally (rule 21); it runs nightly on GitHub.
 
 ## arch/
 
-`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (foundation < model < catalog < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
 
 - `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
 - `crates/arch-chassis` (model): the `ServiceDescriptor` model.
@@ -64,8 +66,14 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page.
 - `tools/arch-run` (node): the process runner (ARCH 59) and its local API (format 1, wiki ARCH-Run-API-Format), with golden files. Node infrastructure started by systemd, so it has no `service.cxd`.
 - `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map and Services pages.
 - `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
+- `crates/arch-idl` (catalog): the contract IDL (`.cxi`, format 1, wiki ARCH-Contract-IDL-Format): parser, checks, the snapshot printer and the version-bump grader (`api`), with golden files.
+- `tools/arch-idlgen` (checks): generates each `contracts/<package>.cxi` into its C# project and Rust crate; `snapshot` writes `contracts/<package>.api`; `check` fails on stale generated files, a missing snapshot, a wrong version bump or a Kernel version without a `kernel.changes` block.
+- `contracts/*` (contract): the Rust crates generated from `../contracts/*.cxi` (`contract-kernel`, `contract-pim`). Never edit them by hand.
+- `testing/arch-idl-compile`, `arch-idl-compile-base`, `arch-idl-compile-kernel` (test): compile the golden generated Rust.
+- `testing/arch-bench` (test): benchmarks, run on GitHub only.
+- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo` (demo): the visual demos of ARCH 1, ARCH 7a and ARCH 2.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
@@ -76,13 +84,36 @@ cargo fmt --all --check
 cargo test --workspace --locked
 cargo run -p arch-fitness -- check --root ..
 cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewrites the two wiki pages
+cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapshot` write the packages and snapshots
+```
+
+## orm/
+
+`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list started empty (only the built-in `test`, `tool` and `demo` layers); each ORM ticket adds the layer of the crate it creates. Layers so far: `syntax` (ORM 2) and `compile` (ORM 3). Its format registry, `orm/formats.txt`, holds `orm-schema/1` (ORM 2) and `orm-compile/1` (ORM 3).
+
+- `testing/orm-gates` (test): proves the gates on `orm/`. The real workspace passes; throwaway workspaces on `orm/`'s own root `Cargo.toml` with a crates.io dependency (rule 12) or an `unsafe` block without `// SAFETY:` (rule 15) are refused.
+- `demos/orm-gates-demo` (demo): ORM 1's visual demo of the same steps, built on `orm-gates`' library.
+- `crates/orm-schema` (syntax): the schema language's lexer, parser, checks and canonical printer (format 1, wiki ORM-Schema-Format), with golden files. `ORM_GOLDEN_WRITE=1 cargo test -p orm-schema` writes missing expected files for review.
+- `demos/orm-schema-demo` (demo): ORM 2's visual demo (parse, located errors, round trip) and `check <file.cxs>`.
+- `crates/orm-compile` (compile): the schema compiler: rule 5 and rule 6 checks, the intermediate model and the CrossQL DDL (wiki ORM-Schema-Format, "Compilation"), with golden files. `ORM_GOLDEN_WRITE=1 cargo test -p orm-compile` writes missing expected files for review.
+- `demos/orm-compile-demo` (demo): ORM 3's visual demo (the modules compiled, one refusal per check, the DDL) and `check <file.cxs> [--ddl]`.
+
+Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
+
+```
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../orm
+cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- formats --root ../orm
+cargo build --workspace --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+cargo test --workspace --locked
 ```
 
 On Linux, CI also lints the workspace for the static musl target: `cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings`.
 
 ## Rules
 
-Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`msg/`) and the ARCH services (`arch/`) (JAM-940, 2026-12-08). Where they say "CrossDB", read the Rust component the change touches.
+Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`msg/`), the ARCH services (`arch/`) and the ORM's core (`orm/`, since JAM-958) (JAM-940, 2026-12-08). Where they say "CrossDB", read the Rust component the change touches.
 
 13. **CrossDB correctness gates.** [process] No CrossDB feature that stores, replicates or recovers data ships unless it passes:
     - deterministic simulation within the seed budget;
@@ -90,6 +121,8 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
     - fuzzing of every new format.
 
     A change to a durability or consensus protocol updates its TLA+ spec in the same PR.
+
+    For CrossDB MVP tickets (CLAUDE.md rule 22): MVP PRs merge with their unit tests and demo. The user decided on 2026-12-10 that these gates, and the machinery that runs them (DB 5–8, DB 12), are deferred until after the MVP ships. Until then they block nothing.
 14. **Formats are forever.** [CI: `crossdb-policy formats`, `crossdb-golden`; process] Every CrossDB on-disk and wire format:
     - is specified on the wiki (a `<Name>-Format` page, or its section of CrossDB-Storage-Format) before it is written;
     - is registered in `crossdb/formats.txt` and follows the format policy on the wiki page CrossDB-Storage-Format;
@@ -97,6 +130,11 @@ Rules 13 to 16 apply to all Rust code: CrossDB (`crossdb/`), the MSG broker (`ms
     - is covered by golden files that every later version must read.
 15. **`unsafe` is justified.** [CI: `crossdb-policy`] Every Rust `unsafe` block has a `SAFETY:` comment and is covered by tests, and by Miri where possible.
 16. **Self-tuning is logged and reversible.** [process] Every automatic physical change CrossDB makes is recorded in its decision log and can be undone. Every logical change (schema, or indexes in the EF model) is a proposal a human approves, as in rule 3.
+
+CLAUDE.md rules 20, 21 and 22 (2026-12-09) also apply to all Rust code here. Rule 22 (MVP first; MVP and machinery are separate) is in full in CLAUDE.md.
+
+20. **Optimize at the end of the project.** [process] Optimization for performance, speed and bottlenecks in CrossDB, MSG and ARCH is done at the end of the Crossdock project, not while functionality is built. Where rule 17 or the `design-round` skill would have a ticket do optimization work, defer it. As each piece of functionality is created, create a Linear ticket that plans its optimization for that final phase.
+21. **Miri runs nightly on GitHub only.** [process] Skip Miri during development. It runs only in `.github/workflows/crossdb-nightly.yml`, never locally, so it does not slow development. Rule 15's Miri coverage is checked there.
 
 ## Rule 7 on CrossDB
 

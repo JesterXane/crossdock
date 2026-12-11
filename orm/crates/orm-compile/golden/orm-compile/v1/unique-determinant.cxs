@@ -1,0 +1,13 @@
+format 1
+
+/// An fd whose determinant is a business key: BCNF holds, since every unique is a candidate key.
+schema pim
+
+table item {
+  id    uuid  key
+  sku   text  unique
+  name  text
+  note  text
+
+  fd sku -> name
+}

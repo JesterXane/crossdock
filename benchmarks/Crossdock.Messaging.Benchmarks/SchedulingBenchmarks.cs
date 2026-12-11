@@ -155,7 +155,7 @@ internal static class SchedulingBenchmarks
     /// <summary>Schedules one message (which creates the delay log), then writes the rest as waiting records in batches.</summary>
     private static async Task WriteWaitingAsync(BenchmarkBroker broker, ScheduleTarget target, TargetKind kind, Guid targetId, int count, long dueMs)
     {
-        await broker.ScopedAsync<SchedulingCommands, Crossdock.Contracts.Result<Scheduled, SchedulingError>>(c => c.HandleAsync(
+        await broker.ScopedAsync<SchedulingCommands, Crossdock.Kernel.Result<Scheduled, SchedulingError>>(c => c.HandleAsync(
             new ScheduleMessage(target, new AppendRecord(Encoding.UTF8.GetBytes(Key(0)), "0"u8.ToArray()), new DeliveryTime.At(DateTimeOffset.FromUnixTimeMilliseconds(dueMs)))));
         var scheduler = broker.Services.GetRequiredService<MessageScheduler>();
         var log = scheduler.DelayLog!;
@@ -186,7 +186,7 @@ internal static class SchedulingBenchmarks
         var positions = new List<Exchanges.StoreOnce.ExchangePosition>();
         for (var k = 0; k < Keys; k++)
         {
-            var routed = await broker.ScopedAsync<ExchangeCommands, Crossdock.Contracts.Result<Routed, ExchangeError>>(c => c.HandleAsync(
+            var routed = await broker.ScopedAsync<ExchangeCommands, Crossdock.Kernel.Result<Routed, ExchangeError>>(c => c.HandleAsync(
                 new PublishToExchange("", name, new AppendRecord(Encoding.UTF8.GetBytes(Key(k)), "m"u8.ToArray()))));
             positions.Add(new Exchanges.StoreOnce.ExchangePosition(routed.Value.ExchangePartitionId, routed.Value.ExchangeOffset));
         }

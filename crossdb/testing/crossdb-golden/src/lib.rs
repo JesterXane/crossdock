@@ -661,6 +661,80 @@ fn check_probe_journal(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(3)
 }
 
+/// Every quarantine log opens as the wiki says (wiki: CrossDB-Quarantine-Log-Format, "Golden files").
+fn check_quarantine_log(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_diag_store::quarantine::{self, Kind};
+    let expect: [(&str, usize, u64); 3] = [
+        ("empty.cdbq", 0, 0),
+        ("two-pages.cdbq", 3, 0),
+        ("torn-tail.cdbq", 3, 20),
+    ];
+    for (name, records, tail) in expect {
+        let bytes = read(dir, name)?;
+        let c = quarantine::read(&dir.join(name), &bytes)
+            .map_err(|e| fail(dir, name, 0, "file prefix", e.to_string()))?;
+        if c.entries.len() != records || c.tail != tail {
+            return Err(fail(
+                dir,
+                name,
+                c.valid_len,
+                "records",
+                format!(
+                    "reads {} records and {} tail bytes, expected {records} and {tail}",
+                    c.entries.len(),
+                    c.tail
+                ),
+            ));
+        }
+        if records == 3 {
+            let kinds: Vec<(Kind, u64)> = c.entries.iter().map(|e| (e.kind, e.unit)).collect();
+            if kinds
+                != [
+                    (Kind::Quarantine, 7),
+                    (Kind::Quarantine, 9),
+                    (Kind::Release, 7),
+                ]
+            {
+                return Err(fail(
+                    dir,
+                    name,
+                    32,
+                    "records",
+                    format!("records are {kinds:?}"),
+                ));
+            }
+        }
+    }
+    Ok(3)
+}
+
+/// Every OTLP file reads as the wiki says (wiki: CrossDB-OTLP-File-Format, "Golden files").
+fn check_otlp_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_diag_store::otlp_file::{self, Signal};
+    for (name, tail) in [("three-signals.cdbotlp", 0u64), ("torn-tail.cdbotlp", 12)] {
+        let bytes = read(dir, name)?;
+        let c = otlp_file::read(&dir.join(name), &bytes)
+            .map_err(|e| fail(dir, name, 0, "header", e.to_string()))?;
+        let signals: Vec<Signal> = c.records.iter().map(|r| r.0).collect();
+        if signals != [Signal::Logs, Signal::Traces, Signal::Metrics]
+            || c.tail != tail
+            || c.header.sequence != 1
+        {
+            return Err(fail(
+                dir,
+                name,
+                otlp_file::HEADER_LEN as u64,
+                "records",
+                format!(
+                    "reads {signals:?} with {} tail bytes, expected logs, traces, metrics and {tail}",
+                    c.tail
+                ),
+            ));
+        }
+    }
+    Ok(2)
+}
+
 /// The golden check of every registered format version.
 /// Every bench-result file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
 fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -677,6 +751,246 @@ fn check_bench_result(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
         }
         Ok(parsed.write())
     })
+}
+
+/// Every lock-holder file decodes to its example record (wiki: CrossDB-Lock-Holder-Format).
+fn check_lock_holder(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_io::holder::golden_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let record = crossdb_io::HolderRecord::decode(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &record != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "record",
+                format!("decodes to {record:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+fn page_fail(dir: &Path, name: &str, e: crossdb_page::PageError) -> GoldenError {
+    match e {
+        crossdb_page::PageError::Format { error, .. } => fail(
+            dir,
+            name,
+            error.offset,
+            error.field,
+            error.problem.to_string(),
+        ),
+        other => fail(dir, name, 0, "page", other.to_string()),
+    }
+}
+
+/// Every `page-row/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ROW pages").
+fn check_page_row(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{row_examples, summarize_row};
+    let examples = row_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::RowPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_row(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
+fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let (name, expected) = crossdb_page::golden::data_file_example();
+    let bytes = read(dir, name)?;
+    let found = crossdb_page::golden::summarize_data_file(&bytes, expected.class)
+        .map_err(|e| page_fail(dir, name, e))?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            name,
+            0,
+            "data file",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(1)
+}
+
+/// The `doublewrite/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "The doublewrite file").
+fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let (name, expected) = crossdb_page::golden::doublewrite_example();
+    let bytes = read(dir, name)?;
+    let found =
+        crossdb_page::golden::summarize_doublewrite(&bytes).map_err(|e| page_fail(dir, name, e))?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            name,
+            0,
+            "doublewrite",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(1)
+}
+
+/// The `wal-segment/1` example's two segments decode to it (wiki: CrossDB-Storage-Format, "Write-ahead log (DB 16)").
+fn check_wal_segment(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_wal::golden::{build_segments, segments_example, summarize_segments};
+    let expected = segments_example();
+    let mut files = Vec::new();
+    for (name, _) in build_segments(&expected) {
+        let bytes = read(dir, &name)?;
+        files.push((name, bytes));
+    }
+    let found = summarize_segments(&files).map_err(|e| {
+        fail(
+            dir,
+            &e.file,
+            e.offset,
+            e.error.field,
+            e.error.problem.to_string(),
+        )
+    })?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            &files[0].0,
+            0,
+            "log",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(files.len())
+}
+
+/// Every `wal-control/1` example decodes to its fields (wiki: CrossDB-Storage-Format, "The control file").
+fn check_wal_control(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_wal::golden::control_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let found = crossdb_wal::golden::summarize_control(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "control file",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// row-record/1 (DB 23): every vector in `rows.txt` encodes to its bytes and its bytes decode to its values.
+fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "rows.txt")?)
+        .map_err(|_| fail(dir, "rows.txt", 0, "file", "not UTF-8"))?;
+    let rows = crossdb_types::vectors::parse_rows(&text)
+        .map_err(|e| fail(dir, "rows.txt", e.line as u64, "vector", e.problem))?;
+    for r in &rows {
+        crossdb_types::vectors::check_row(r).map_err(|p| fail(dir, "rows.txt", 0, "vector", p))?;
+    }
+    Ok(rows.len())
+}
+
+/// row-key/1 (DB 23): every vector in `keys.txt` encodes to its bytes and its bytes decode back to the same key.
+fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "keys.txt")?)
+        .map_err(|_| fail(dir, "keys.txt", 0, "file", "not UTF-8"))?;
+    let keys = crossdb_types::vectors::parse_keys(&text)
+        .map_err(|e| fail(dir, "keys.txt", e.line as u64, "vector", e.problem))?;
+    for k in &keys {
+        crossdb_types::vectors::check_key(k).map_err(|p| fail(dir, "keys.txt", 0, "vector", p))?;
+    }
+    Ok(keys.len())
+}
+
+/// uca-sortkey/1 (DB 24, wiki CrossDB-Sort-Key-Format): in every file, each text's sort key under the file's
+/// collation (named on its first line) is the key written after `;`.
+fn check_uca_sortkey(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let text = String::from_utf8(read(dir, name)?)
+            .map_err(|_| fail(dir, name, 0, "file", "not UTF-8"))?;
+        let mut collation = None;
+        for (at, line) in lines_at(text.as_bytes()) {
+            if let Some(rest) = line.strip_prefix("# uca-sortkey/1 golden file: collation ") {
+                let n = rest.split(' ').next().unwrap_or("");
+                collation = Some(
+                    crossdb_unicode::collation::Collation::resolve(n)
+                        .map_err(|e| fail(dir, name, at, "collation", e.to_string()))?,
+                );
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let c = collation.as_ref().ok_or_else(|| {
+                fail(
+                    dir,
+                    name,
+                    at,
+                    "collation",
+                    "a data line before the collation line",
+                )
+            })?;
+            let (cps, key) = line
+                .split_once(';')
+                .ok_or_else(|| fail(dir, name, at, "line", "no ';'"))?;
+            let mut s = String::new();
+            for h in cps.split_whitespace() {
+                let ch = u32::from_str_radix(h, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        fail(dir, name, at, "text", format!("{h} is not a scalar value"))
+                    })?;
+                s.push(ch);
+            }
+            let got: String = c
+                .sort_key(&s)
+                .ok_or_else(|| {
+                    fail(
+                        dir,
+                        name,
+                        at,
+                        "collation",
+                        "a binary collation has no sort key",
+                    )
+                })?
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            if got != key {
+                return Err(fail(
+                    dir,
+                    name,
+                    at,
+                    "sort key",
+                    format!("computed {got}, the file has {key}"),
+                ));
+            }
+        }
+    }
+    Ok(names.len())
 }
 
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
@@ -810,9 +1124,64 @@ pub const GOLDEN: &[Golden] = &[
         check: check_bench_accepts,
     },
     Golden {
+        id: "lock-holder",
+        version: 1,
+        check: check_lock_holder,
+    },
+    Golden {
         id: "crossql-corpus",
         version: 1,
         check: check_crossql_corpus,
+    },
+    Golden {
+        id: "row-record",
+        version: 1,
+        check: check_row_record,
+    },
+    Golden {
+        id: "row-key",
+        version: 1,
+        check: check_row_key,
+    },
+    Golden {
+        id: "quarantine-log",
+        version: 1,
+        check: check_quarantine_log,
+    },
+    Golden {
+        id: "otlp-file",
+        version: 1,
+        check: check_otlp_file,
+    },
+    Golden {
+        id: "page-row",
+        version: 1,
+        check: check_page_row,
+    },
+    Golden {
+        id: "data-file",
+        version: 1,
+        check: check_data_file,
+    },
+    Golden {
+        id: "doublewrite",
+        version: 1,
+        check: check_doublewrite,
+    },
+    Golden {
+        id: "uca-sortkey",
+        version: 1,
+        check: check_uca_sortkey,
+    },
+    Golden {
+        id: "wal-segment",
+        version: 1,
+        check: check_wal_segment,
+    },
+    Golden {
+        id: "wal-control",
+        version: 1,
+        check: check_wal_control,
     },
 ];
 

@@ -26,7 +26,10 @@ pub fn canonical(d: &ServiceDescriptor) -> String {
         line(format!("library {} @{}", l.name, l.pos));
     }
     match &d.role {
-        Role::Library => {}
+        Role::Library | Role::Kernel => {}
+        Role::Contracts { context } => {
+            line(format!("context {} @{}", context.name, context.pos));
+        }
         Role::Host { services } => {
             for s in services {
                 line(format!("service {} @{}", s.name, s.pos));

@@ -1,0 +1,8 @@
+format 1
+schema pim
+table item {
+  id   uuid key
+  note text
+}
+
+retain old_items on item by note for 1 years

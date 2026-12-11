@@ -1,0 +1,17 @@
+[package]
+name = "contract-sample-base"
+description = "Compiles the golden Rust that arch-idlgen generates for sample_base.cxi (ARCH 7a, JAM-1031). Named as the generated crate would be, so the sample's paths resolve."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

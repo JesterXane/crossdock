@@ -1,0 +1,16 @@
+[package]
+name = "arch-idlgen-demo"
+description = "The ARCH 7a visual demo: a contract IDL package generated into C# and Rust, then a broken .cxi and a hand-edited generated file caught (JAM-1031)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-idl = { path = "../../crates/arch-idl" }
+arch-idlgen = { path = "../../tools/arch-idlgen" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

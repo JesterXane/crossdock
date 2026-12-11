@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="GitHubActionsTestLogger" Version="3.0.6" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crossdock.Kernel\Crossdock.Kernel.csproj" />
+    <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts\Crossdock.Pim.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\Crossdock.Wire\Crossdock.Wire.csproj" />
+  </ItemGroup>
+
+  <!-- The golden C# that arch-idlgen generates for sample.cxi and sample_base.cxi (ARCH 7a; wiki
+       ARCH-Contract-IDL-Format, "Golden files"), compiled here so the golden output is known to build. -->
+  <ItemGroup>
+    <Compile Include="..\..\arch\crates\arch-idl\golden\idl\v1\sample.cs" Link="Golden\sample.g.cs" />
+    <Compile Include="..\..\arch\crates\arch-idl\golden\idl\v1\sample_base.cs" Link="Golden\sample_base.g.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

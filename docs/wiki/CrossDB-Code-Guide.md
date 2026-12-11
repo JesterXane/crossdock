@@ -1,6 +1,6 @@
 # CrossDB Code Guide
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-09, during JAM-951 (the C ABI transport spike)._
 
 This page teaches the code in `crossdb/`, the Rust workspace of CrossDB, Crossdock's own database engine. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each DB ticket adds its chapter. For the design as built see [CrossDB Architecture](CrossDB-Architecture); to build and test, see [Setup and Run](Setup-and-Run#crossdb).
 
@@ -18,14 +18,17 @@ crossdb/
                           crossdb-io are built (DB 2), crossdb-rt (the runtime) by DB 3, the rest of
                           crossdb-prims (hashes, SIMD, varints, bit packing, bitsets, arena, epochs) by
                           DB 4; crossdb-prims::format (file and page prefixes, epochs, counters) by
-                          DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a;
+                          DB 10; crossdb-unicode (case, segmentation, collation names) by DB 24a,
+                          normalization, collation and sort keys by DB 24;
                           the rest are empty shells
-  testing/crossdb-*       9 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
+  testing/crossdb-*       11 test crates; crossdb-probe (DB 2), crossdb-bench (the random-read gate,
                           DB 3; the primitive benchmarks, DB 4; the header check, DB 10; the
-                          harness, DB 9), crossdb-bench-format (the result files, DB 9),
-                          crossdb-golden (the golden-file harness, DB 10) and
-                          crossdb-unicode-tables (the table design prototypes, spike JAM-942)
-                          are built, the rest are empty shells
+                          harness, DB 9; the fuzz suite, DB 6), crossdb-bench-format (the result
+                          files, DB 9), crossdb-golden (the golden-file harness, DB 10),
+                          crossdb-unicode-tables (the table design prototypes, spike JAM-942),
+                          crossdb-fuzz (the fuzzer, its targets and the property helper, DB 6),
+                          crossdb-logic (TLP, NoREC, PQS, SQLite, PostgreSQL, sqllogictest, DB 6)
+                          and crossdb-md5 (RFC 1321, DB 6) are built, the rest are empty shells
   formats.txt             the format registry (DB 10)
   data/                   pinned Unicode 18.0.0 and CLDR 49 files, checksums in data/README.md (DB 24a)
   vectors/hashes-v1.txt   the shared hash and varint vectors, written by .NET, read by Rust and .NET (DB 4)
@@ -39,6 +42,10 @@ crossdb/
   demos/crossdb-format-demo  the DB 10 visual demo (built)
   demos/crossdb-unicode-demo  the DB 24a visual demo (built)
   demos/crossdb-bench-demo  the DB 9 visual demo (built)
+  demos/crossdb-fuzz-demo  the DB 6 visual demo (built)
+  demos/crossdb-lock-demo  the DB 17a visual demo (built)
+  demos/crossdb-parse-demo  the DB 35 visual demo: four scenes and a REPL (built)
+  demos/crossdb-page-demo  the DB 13 visual demo (built)
 ```
 
 Outside the workspace, `benchmarks/crossdb-rivals/` (DB 4) times CrossDB against the approved rival libraries, and `benchmarks/crossdb-unicode-rivals/` (spike JAM-942) times the Unicode table designs against ICU4C and ICU4X (both test-only, never shipped).
@@ -54,7 +61,7 @@ The engine crates not yet built are empty: each `src/lib.rs` is a doc comment an
 | Read | Why |
 | -- | -- |
 | `Cargo.toml` (workspace) | the members, the shared package keys, the layer rules in the header comment |
-| `crates/crossdb-page/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
+| `crates/crossdb-buffer/Cargo.toml` | what every crate manifest looks like: inherited keys and `[package.metadata.crossdb] layer` |
 | `tools/crossdb-policy/src/lib.rs:29` | `check`: the entry point that loads the workspace and runs the three gates |
 | `tools/crossdb-policy/src/workspace.rs:114` | `load`: reads the root manifest, expands members, reads each member, finds stray crates, reads `Cargo.lock` |
 | `tools/crossdb-policy/src/stdonly.rs:16` | the std-only gate |
@@ -791,6 +798,196 @@ Add to the above: why measured dispatch beats "widest wins" (the AVX2 gather cas
 5. **See the cost of the baseline build.** From `crossdb/`, run `cargo run --release -p crossdb-bench -- prims --cpu 0 --only bitset`, then the same with `RUSTFLAGS="-C target-cpu=native"` and `CARGO_TARGET_DIR=target-native` (on Linux, or in WSL). Compare `rank (1024 random queries)` at 64 Kib.
    *Answer:* on the development machine 2,221 ns against 1,870 ns (1.19x). Both builds use POPCNT for the popcount itself (the baseline build switches to a POPCNT copy at run time, `fast_bits` in `src/bitset.rs`); the difference is the per-call check and call, which the native build does not need because it inlines everything. Tech-debt ticket JAM-926 proposes choosing the function once per index.
 
+## DB 6: fuzzing, property tests and logic oracles
+
+DB 6 (JAM-733) built the testing machinery rule 13 needs: a coverage-guided fuzzer, a fuzz target for every registered format with a CI gate, a property-test helper, SQLancer's three logic oracles, SQLite and PostgreSQL as reference engines, SQLite's sqllogictest scripts, and an MD5 for checking them. All of it is Rust's standard library only, and none of it ships in the engine.
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `crossdb/testing/crossdb-fuzz/src/engine.rs` | The in-process fuzz loop. Start with `Fuzzer::run` (`engine.rs:250`), then `exec` (`engine.rs:140`) and `learn` (`engine.rs:160`). |
+| `crossdb/testing/crossdb-fuzz/src/coverage.rs` | The counter map: the software counters (`soft_hit`, `coverage.rs:34`), AFL's buckets (`bucket`, `coverage.rs:86`), features, and `CounterMap::collect` (`coverage.rs:195`), which scans the compiler's counters through `scan_slice` (`coverage.rs:364`). |
+| `crossdb/testing/crossdb-fuzz/src/schedule.rs` | The Entropic power schedule: rare features, each seed's energy, `Entropic::choose` (`schedule.rs:247`). |
+| `crossdb/testing/crossdb-fuzz/src/mutate.rs` | Byte mutators, the dictionary, splicing, and the format-aware layout (`FieldKind`, `mutate.rs:39`; `Mutator::mutate`, `mutate.rs:104`). |
+| `crossdb/testing/crossdb-fuzz/src/supervise.rs` | The parent: one child per job, the shared slot file, crash kinds, timeouts, shrinking with repair (`supervise`, `supervise.rs:401`; `shrink_repairing`, `supervise.rs:519`; `replay`, `supervise.rs:746`). |
+| `crossdb/testing/crossdb-fuzz/src/wrapper.rs` | The rustc wrapper that adds the SanitizerCoverage flags to the crates under test only (`extra_flags`, `wrapper.rs:30`). |
+| `crossdb/testing/crossdb-fuzz/src/alloc.rs` | The counting allocator and its live-heap cap (`LIMIT`, `alloc.rs:17`). |
+| `crossdb/testing/crossdb-fuzz/src/cli.rs` | `list`, `run`, `replay`, `minimize`, `shrink`; `main_for(&Tool, targets)` (`cli.rs:180`), reused by other workspaces. |
+| `crossdb/testing/crossdb-fuzz/src/choice.rs`, `shrink.rs`, `prop.rs` | The property helper: the choice stream (`Choices`, `choice.rs:46`), the shrinker (`shrink`, `shrink.rs:192`) and the runner (`check`, `prop.rs:144`). |
+| `crossdb/testing/crossdb-fuzz/src/targets/` | One file per target, listed in `ALL` (`targets/mod.rs:18`); `planted.rs` holds the planted crash (`planted.rs:78`). |
+| `crossdb/testing/crossdb-logic/src/oracle.rs` | TLP (`oracle.rs:173`), NoREC (`oracle.rs:344`) and PQS (`oracle.rs:382`). |
+| `crossdb/testing/crossdb-logic/src/tiny.rs` | The tiny engine and its three switchable bugs (`Bugs`, `tiny.rs:28`). |
+| `crossdb/testing/crossdb-logic/src/sqlite.rs`, `postgres.rs`, `slt.rs` | The reference engines (`Sqlite`, `sqlite.rs:151`; `Postgres::connect`, `postgres.rs:270`) and the sqllogictest reader (`parse`, `slt.rs:108`). |
+| `crossdb/testing/crossdb-md5/src/lib.rs` | RFC 1321 MD5 (`digest`, `lib.rs:197`). |
+| `crossdb/tools/crossdb-policy/src/formats.rs` | Rule 13's fuzz gate (`check_fuzz_targets`, `formats.rs:577`). |
+| `crossdb/testing/crossdb-bench/src/suites/fuzz.rs` | The fuzzer's benchmarks. |
+| `.github/workflows/crossdb-fuzz-nightly.yml` | The nightly: one 10-minute job per target. |
+
+#### Flow 1: one fuzz campaign, `cargo run -p crossdb-fuzz -- run <target>` on Linux
+
+1. The CLI builds the fuzz binary with `cargo build --release`, debug assertions and overflow checks on, and `RUSTC_WRAPPER` set to itself (`cli.rs:281`).
+2. In wrapper mode it adds `--cfg fuzzing`, `-C passes=sancov-module` and the inline 8-bit counter options to the crates under test: those whose names start with `crossdb_`, including the fuzz binary that holds the targets. The `crossdb-fuzz` library gets `--cfg fuzzing` only, so the engine's own loop never counts as coverage (decision I; `wrapper.rs:1`).
+3. `supervise` starts one child per job. Each child shares a mapped slot file with the parent, where it writes the input it is about to run.
+4. Each child runs `Fuzzer::run`:
+   1. It replays the corpus folder and the target's seeds.
+   2. In a loop, it picks an input by Entropic energy and mutates a copy.
+   3. `exec` clears the counters, runs the target under `catch_unwind`, and collects the counters into features: counter index × AFL hit-count bucket.
+   4. An input with a new feature is kept and saved to the corpus folder (`fuzz.new_input`).
+5. A crash ends the campaign. The child copied the input into its slot before running it, so the parent always has it. The crash kind (`supervise.rs:1`):
+   - `panic`: the child's panic hook wrote the message and location into the slot;
+   - `oom`: the counting allocator marked the slot before aborting at the 2 GiB cap;
+   - `timeout`: the slot's heartbeat did not move for 5 s, so the parent killed the child;
+   - `abort`: the child died any other way (abort, stack overflow, a fatal signal).
+6. The parent shrinks the input with `shrink_repairing`, which fixes each candidate's checksum and length fields from the target's layout. It keeps only candidates that fail the same way (same kind; for a panic, the same location). It saves the result in `regressions/<target>/` and prints `crash kind=... at=file:line:col`.
+
+#### Flow 2: one property test
+
+1. `prop::check("name", |c| { ... })` makes a `Choices` stream from the test's seed (`seed_of`, `prop.rs:208`: the XXH3 hash of the name, or `CROSSDB_PROP_SEED`).
+2. The test draws its values from the stream (`c.u64()`, `c.list(...)`, `c.int_in(...)`), so every value is a function of the bytes it read.
+3. On a failure, `shrink` tries smaller streams, in the passes of Hypothesis's reducer: delete spans, delete blocks, zero blocks, then lower each block's integer value by binary search (`shrink.rs:1`). It keeps any candidate that still fails and is shortlex smaller (shorter, then smaller byte by byte), and repeats until a round changes nothing.
+4. The report prints the smallest case and `CROSSDB_PROP_REPLAY=<hex>`. With that variable set, the test replays exactly that stream (`prop.failed` event).
+
+#### Flow 3: one TLP check
+
+1. `generate` builds a random schema and rows and inserts them into the engine.
+2. `tlp` (`oracle.rs:173`) draws a query Q and a predicate p.
+3. It runs Q, then Q with `WHERE p`, `WHERE NOT p` and `WHERE p IS NULL`.
+4. The union of the three results must equal Q's result as a multiset. If not, it reports a `logic.mismatch` with all the statements, and the property helper shrinks them.
+
+NoREC checks that the number of rows `WHERE p` keeps equals the number of rows for which `p` evaluates to true, computed without a `WHERE` the engine could optimize. PQS picks pivot rows, builds a predicate that is true for them, and checks that the query returns them.
+
+### 2. Designs and why
+
+#### Our own coverage, from the compiler's counters
+
+LLVM's SanitizerCoverage pass can put an 8-bit counter on every edge and tell the program where the counters are (`__sanitizer_cov_8bit_counters_init`). rustc runs it with `-C passes` and `-C llvm-args`, so no C++ runtime is linked; libFuzzer is not used (rule 12). The cost: those flags are not covered by rustc's stability guarantees, and the counter section does not link on Windows MSVC. Coverage fuzzing is therefore Linux-only, and Windows replays the corpora as ordinary tests (decision 1).
+
+#### Features: counter × bucket
+
+A counter going from 0 to 1 hits and from 1 to 3 hits is new behaviour (a loop ran more). AFL's buckets (1, 2, 3, 4–7, 8–15, 16–31, 32–127, 128+) turn counts into a few classes, so loop counts matter without every count being new.
+
+#### Entropic scheduling
+
+Uniform choice spends most time on inputs that already explored their neighbourhood. Entropic gives each input an energy based on how much information its rare features still yield, and picks by energy. It is the published schedule built into libFuzzer (Böhme, Manès and Cha, ESEC/FSE 2020).
+
+#### Format-aware mutation and shrinking
+
+A byte mutator almost always breaks a CRC, so the parser rejects the input at its first check and the deep code is never reached. Each target can declare a layout: magic, checksum, length-of, fields. The mutator then recomputes the checksum and keeps lengths consistent, and the shrinker repairs each candidate the same way. `FieldKind::LenOf` lets the shrinker delete bytes of a value and fix its length field (decision AF).
+
+#### A supervising parent
+
+`catch_unwind` catches panics only. An abort, a stack overflow or an out-of-memory error ends the process. So the target runs in a child, and the parent learns the input from a shared slot file the child writes before each run (decision H).
+
+#### Property tests on a byte stream
+
+Shrinking generated values directly needs a shrinker per type. Instead, every value is generated from one stream of choices, and the stream is shrunk: any generator gets shrinking for free, and a shrunk stream always decodes to a valid value. The design follows the Hypothesis reducer (MacIver and Donaldson, ECOOP 2020); only that paper's title, authors and venue were checked, not its text. The same stream type, `Choices`, also turns fuzzer bytes into typed inputs.
+
+#### Oracles that need no second engine
+
+Differential testing needs a second engine that agrees on semantics, which SQL dialects rarely do exactly. TLP, NoREC and PQS each compare an engine with itself. They will work on CrossDB alone, and SQLite and PostgreSQL serve to prove the oracles raise no false alarms (decision 8).
+
+#### The fuzz gate
+
+`crossdb-policy formats` reads each format's fuzz-target field in `formats.txt` and fails if the target has no file in `src/targets/` or no entry in `ALL`. There is no opt-out (decision 4): a format cannot merge without its fuzz target.
+
+### 3. Stack concepts
+
+- **`std::panic::catch_unwind`** catches a panic that unwinds; it cannot catch an abort. [Documentation](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html).
+- **`#[global_allocator]` and `GlobalAlloc`** replace the allocator for the whole program; the fuzzer's counts live bytes and refuses past the cap. [Documentation](https://doc.rust-lang.org/std/alloc/trait.GlobalAlloc.html).
+- **Conditional compilation (`cfg(fuzzing)`)**: code compiled only in fuzz builds. [The Rust Reference](https://doc.rust-lang.org/reference/conditional-compilation.html).
+- **rustc codegen options** `-C passes` and `-C llvm-args`. [rustc book](https://doc.rust-lang.org/rustc/codegen-options/index.html).
+- **`RUSTC_WRAPPER`**: Cargo runs `<wrapper> <rustc> <args>` for every crate, so the wrapper can add flags per crate. [Cargo configuration, `build.rustc-wrapper`](https://doc.rust-lang.org/cargo/reference/config.html#buildrustc-wrapper).
+- **SanitizerCoverage**: inline 8-bit counters and the init callback. [Clang documentation](https://clang.llvm.org/docs/SanitizerCoverage.html).
+- **`#[path]`**: compile a module from another file path; crossdb-bench uses it to compile the real targets. [The Rust Reference](https://doc.rust-lang.org/reference/items/modules.html#the-path-attribute).
+- **PostgreSQL's frontend/backend protocol 3.0**, simple query flow. [PostgreSQL documentation](https://www.postgresql.org/docs/current/protocol-flow.html).
+
+### 4. Change it yourself
+
+#### A. Add a fuzz target for a new format
+
+1. Register the format in `crossdb/formats.txt` with its fuzz-target name (rule 14).
+2. Add `crossdb/testing/crossdb-fuzz/src/targets/<name>.rs` with a `Target`: a `run` function that parses the input and must not panic, `seeds` (the golden files), `max_len` and, if the format has checksums or lengths, a layout.
+3. Add it to `ALL` in `targets/mod.rs`.
+4. Run `cargo run -p crossdb-policy -- formats --base origin/main` and `cargo test -p crossdb-fuzz`.
+5. On Linux, run `cargo run --release -p crossdb-fuzz -- run <name> --duration 300 --jobs 8`, then `minimize`, and commit `corpus/<name>/`. The nightly picks it up from `list`.
+
+#### B. Write a property test
+
+In any crate with `crossdb-fuzz` as a dev-dependency:
+
+```rust
+crossdb_fuzz::prop::check("varint.round-trips", |c| {
+    let v = c.u64();
+    let mut buf = Vec::new();
+    encode(v, &mut buf);
+    assert_eq!(decode(&buf).unwrap().0, v);
+});
+```
+
+On a failure, rerun with the printed `CROSSDB_PROP_REPLAY` value to get exactly that case.
+
+#### C. Reproduce a crash from the nightly
+
+Download the job's artifact, then run `cargo run -p crossdb-fuzz -- replay <target> <file>` from `crossdb/`. It runs on any OS. Fix the bug and commit the file to `regressions/<target>/`, where `cargo test` replays it from then on.
+
+### 5. Explain it
+
+#### 2-minute version
+
+Hand-written tests only check what someone thought of. A fuzzer writes millions of inputs instead. The compiler puts a counter on every branch, and inputs that reach new branches are kept and mutated further. Every CrossDB file format must have a fuzz target, CI enforces it, and each target runs 10 minutes every night. A crash is shrunk to its smallest form and becomes a regression test. For SQL, three published methods (TLP, NoREC, PQS) find wrong answers by comparing the engine with itself, checked today on SQLite and PostgreSQL. All of it is in Rust's standard library. On its first night it found an overflow in CrossDB's durability journal.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+- **Coverage:** LLVM's SanitizerCoverage counters, added by rustc flags through our own wrapper, Linux only. Features are counter × AFL hit-count bucket.
+- **Scheduling:** Entropic, which favours inputs whose rare features still teach something.
+- **Structure:** each target's layout lets mutation keep checksums and lengths valid, so deep code is reached.
+- **Robustness:** a supervising parent catches aborts, stack overflows, 5 s timeouts and a 2 GiB heap cap.
+- **Property tests:** one stream of choices, shrunk as bytes, with a replay string.
+- **The proof:** blind random input missed the planted crash in 1.87 million tries; the guided fuzzer found it.
+- **Benchmarks:** the empty loop costs 1.12 µs per execution, measured, with optimization deferred to the project's end (JAM-1002).
+
+### 6. Q&A drill
+
+1. **Why not libFuzzer or cargo-fuzz?** Rule 12: nothing third-party. libFuzzer is a C++ runtime; we use only the compiler's instrumentation pass, which is part of the pinned toolchain.
+2. **Why does fuzzing need Linux?** On Windows MSVC the instrumented build fails to link: the symbol `__start___sancov_cntrs`, the start of the counter section, is not defined (decision 1). Windows still replays every corpus and regression as tests.
+3. **How do you know guidance helps?** `guidance_finds_the_staircase_bug_and_blind_mutation_does_not` (`engine.rs:405`), and the demo's blind-versus-guided scene.
+4. **What happens when the target aborts?** The child dies. The input is already in its slot file, and the slot's state says no panic or out-of-memory was recorded, so the parent calls it `abort` and shrinks it in a fresh child per attempt.
+5. **Why are the targets compiled into crossdb-bench with `#[path]`?** The targets must be in the fuzz binary, not the library, to be instrumented (decision I). The benchmarks still need the real code (decision AH).
+6. **How do you know the oracles find real bugs?** Each finds its planted bug in the tiny engine (`tlp_finds_not_unknown_is_true` and the other two), and finds nothing on SQLite and PostgreSQL.
+7. **Why MD5, of all things?** sqllogictest's hash-threshold records store an MD5 of the results. It is test-only and never used for security; rule 19 still applied because it parses input.
+
+### 7. Glossary
+
+- **Fuzz target:** a function that takes bytes and must not crash, plus its seeds and layout.
+- **Corpus:** inputs that each reached some new coverage, kept to mutate later.
+- **Regression input:** a shrunk crash, replayed by `cargo test` forever.
+- **Feature:** a counter index combined with its hit-count bucket.
+- **Edge:** a branch from one basic block to another; SanitizerCoverage counts each.
+- **Energy:** how often the schedule picks an input.
+- **Shrinking:** making a failing input smaller while it still fails.
+- **Shortlex:** order by length first, then byte by byte; the shrinker's notion of smaller.
+- **Choice stream:** the bytes a property test's generators read from.
+- **TLP (ternary logic partitioning):** a query must equal the union of its `p`, `NOT p` and `p IS NULL` parts.
+- **NoREC:** an optimized query must agree with an unoptimizable rewrite.
+- **PQS (pivoted query synthesis):** a predicate built to be true for a chosen row must return that row.
+- **sqllogictest:** SQLite's script format of statements and expected results.
+
+### 8. Exercises (with answers)
+
+1. **Replay the planted crash.** From `crossdb/`: `cargo run -p crossdb-fuzz -- replay planted testing/crossdb-fuzz/regressions/planted/4fbcf2a79158c59e`.
+   *Answer:* it prints `crashes: kind=panic at=testing/crossdb-fuzz/src/targets/planted.rs:80:27 index out of bounds: the len is 4 but the index is 4` and exits 1. The file is 31 bytes: `PTLV`, the version, records `0x10`, `0x20` and a `0x30` record of length 4, then the CRC.
+2. **Change a bucket.** In `coverage.rs`, `bucket`, change `3 => 4` to `3 => 2` and run `cargo test -p crossdb-fuzz --lib buckets_follow_afl`.
+   *Answer:* it fails with `count 3`, because 2 and 3 hits would share a bucket and a loop running once more would no longer count as new. Undo the change.
+3. **Run the oracles against their planted bugs.** `cargo test -p crossdb-logic --test oracles`.
+   *Answer:* 4 tests pass: each oracle finds its planted bug within 20,000 cases, and all three pass on the correct engine. Switch off the check in `tiny.rs:467` (`Truth::Unknown if self.bugs.not_null_true`) and `tlp_finds_not_unknown_is_true` fails with "the planted bug was not found".
+4. **See the gate fail.** In `crossdb/formats.txt`, change the last field of the `leb128 1` line from `varint` to `no-such-target` and run `cargo run -p crossdb-policy -- formats --base origin/main`.
+   *Answer:* it exits 1 with `FAIL [fuzz] formats.txt:21: leb128/1: fuzz target 'no-such-target' has no file testing/crossdb-fuzz/src/targets/no_such_target.rs. Add the target before the format ships (rule 13).` Undo the change.
+
 ## DB 9: the benchmark harness and regression gate
 
 DB 9 (JAM-736) built the harness that every CrossDB benchmark runs on, the result files it writes, and the nightly that judges each run against the earlier runs of the same machine. Rust measures; C# reads the files, draws the charts and talks to Linear, because Rust's standard library has no TLS (decision 12a).
@@ -1168,6 +1365,113 @@ Add to the above:
 3. **Read an interval.** With 11 rounds, which order statistics give a 99% interval for the median of the differences, and what is its exact coverage?
    *Answer:* only the minimum and maximum: `1 - 2 × P(Binomial(11, 1/2) ≤ 0) = 1 - 2/2048 = 0.99902`. The next pair gives 0.98828, below 99%. That is why `crossdb-bench format` runs 31 rounds, where the 8th and 24th values give 0.99667 (test `the_interval_has_the_coverage_it_reports`).
 
+## DB 17a: the data-directory lock
+
+DB 17a (JAM-953) makes a data directory belong to one open `Storage` at a time. A second open, from another process or the same one, is refused with an error that names the holder. This is an MVP ticket under rule 22, so this chapter is short. The fuzz target, the rule 19 review and the cost measurement are machinery (JAM-1012).
+
+### 1. Code map and flow
+
+Start at `Storage::open` (`crates/crossdb-io/src/storage.rs`). After the self-test passes (or `Warn` lets it through), it calls `take_lock` (`storage.rs:292`):
+
+1. `open_lock_file` (`storage.rs:332`) opens `<dir>/crossdb.lock` (`LOCK_FILE`, `storage.rs:25`) for reading and writing, creating it if needed. On Windows the share mode allows other readers and writers but not deletion.
+2. `crossdb_sys::lock::try_lock` (`crates/crossdb-sys/src/lock.rs:42`) tries once to lock byte `LOCK_BYTE` (2^62, `lock.rs:22`):
+   - Linux: `ofd_lock_byte` (`crates/crossdb-sys/src/linux.rs:377`), `fcntl(F_OFD_SETLK)` with a `struct flock`;
+   - Windows: `lock_byte` (`crates/crossdb-sys/src/windows.rs:551`), `LockFileEx`. `FileLock`'s `Drop` (`lock.rs:57`) calls `unlock_byte` before the handle closes.
+3. **Locked:** the holder writes its `HolderRecord` (`crates/crossdb-io/src/holder.rs`, `encode` at line 101) with `write_record` (`storage.rs:347`). The `FileLock` is kept in `Storage`'s shared `Inner`, so the lock lives until the last clone, and every `DurableFile` made from it, is dropped.
+4. **Held:** `read_record` (`storage.rs:355`) reads at most 569 bytes and decodes them (`decode`, `holder.rs:126`). `take_lock` emits `storage.in_use` and returns `OpenError::InUse { holder }` (`storage.rs:325`), where `holder` is `None` if the record does not decode.
+
+The start time is shown by `utc_civil` (`holder.rs:310`), built on Hinnant's `civil_from_days` (`holder.rs:294`).
+
+### 2. Designs and why
+
+- **The OS lock decides; the record only names.** A lock dies with its holder, even on `kill -9`; a file does not. So a stale record never blocks an open, and a record that doesn't decode only loses the holder's name. Rejected: a PID file checked for a live process, because PIDs are reused and a check-then-create sequence races.
+- **OFD locks on Linux, not `F_SETLK` or `flock`.** `F_SETLK` locks belong to the process, and closing *any* descriptor of the file drops them ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html)), so an unrelated `open`/`close` of `crossdb.lock` elsewhere in the process would silently unlock the directory. OFD locks belong to the open file, which is also what makes a second `Storage::open` in the same process conflict. The user chose OFD over `flock` (decision 1).
+- **One byte far past the data, on Windows.** `LockFileEx` locks are mandatory, so locking the record itself would stop a refused process from reading who holds it. Locking byte 2^62 leaves the record readable. Rejected: opening with no sharing, like the broker's `.lock`, because nobody else could read the record then.
+- **Self-test first, then the lock** (decision 9). Storage the self-test refuses (NFS, SMB, tmpfs, FUSE) is refused for that reason, never for a lock the server cannot provide.
+- **The record is a rule 14 format** in DB 10's framing: magic `CDBLOCK1`, `crc32c/1`, fixed fields, then two length-prefixed texts ([CrossDB Lock Holder Format](CrossDB-Lock-Holder-Format)).
+
+### 3. Change it yourself
+
+- **Add a field to the record.** That is a new format version: write `lock-holder/2` on the wiki page first, add a decoder for version 2 next to version 1 (version 1's golden files must still decode), put the new version in a new write epoch in `crossdb-prims::format::EPOCHS`, add golden files under `golden/lock-holder/v2`, and register the version in `formats.txt`. Run `cargo run -p crossdb-policy -- formats` and `cargo test -p crossdb-io -p crossdb-golden`.
+- **Change what the refusal says.** Edit `HolderRecord`'s `Display` (`holder.rs`) and `OpenError`'s `Display` (`storage.rs`). The tests that compare text are in `holder.rs` and `tests/lock.rs`.
+
+### 4. Explain it
+
+*Two minutes.* "A CrossDB data directory can only be open in one process at a time. Opening it takes an operating-system lock on a file in the directory, and the OS drops that lock the moment the process ends, even if it crashes. The process that gets the lock writes a small checksummed record saying who it is, so a second process gets a useful error: 'in use by PID 4120 on db1, embedded, since 14:02 UTC'. That record is only a label: if the holder is killed, its record is still in the file, but the lock is gone, so the next open succeeds at once and overwrites it."
+
+### 5. Exercises
+
+1. **Run it by hand.** In one terminal, from `crossdb/`, run `cargo run -p crossdb-lock-demo -- hold ../lockdir`. In a second, run `cargo run -p crossdb-lock-demo -- open ../lockdir`. *Answer:* the second prints `refused: in use by PID … (embedded, …)`. Press Enter in the first terminal and run `open` again: it prints `opened`.
+2. **Kill instead of exit.** Repeat exercise 1, but close the first terminal window (or `kill -9` the process) instead of pressing Enter. *Answer:* `open` succeeds at once, and `crossdb.lock` now holds the new process's PID.
+3. **See the stale record ignored.** While nothing holds `../lockdir`, run `cargo test -p crossdb-io --test lock a_stale_or_unreadable_record_never_decides` and read the test. *Answer:* a record naming PID 1, and then plain garbage, both get replaced on open.
+
+## DB 23: types, values, row-record/1 and row-key/1
+
+DB 23 (JAM-750) gives CrossDB its type system: every type, its values and their bytes. It is an MVP ticket (rule 22): the storage engine (DB 13 onward), the catalog (DB 22) and the ORM store and index rows through it. The formats are specified on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23).
+
+### 1. Code map and flow
+
+All paths are under `crossdb/crates/crossdb-types/src/`.
+
+- **A type name to a type.** `Type::parse` (`ty.rs:352`) tokenizes the name and resolves every alias (`BIGINT` → `INT64`, `NUMERIC(12,2)` → `DECIMAL(12, 2)`, `LIST<INT>` → `INT32 ARRAY`). `Type::descriptor` writes the code byte and parameters; `Type::decode_descriptor` (`ty.rs:185`) reads them back, refusing reserved codes and nesting deeper than 64.
+- **Text to a value.** `Value::parse` (`value.rs:422`) reads a scalar's bare text with the scalar's own parser (`Decimal::parse`, `Date::parse`, ...) and a composite through a small cursor (`value.rs:906`). `Value::check` (`value.rs:155`) is the type check every encoder runs first: a `DECIMAL` at the column's scale and within its precision, the right element and field types.
+- **A row to bytes.** `record::encode` (`record.rs:20`) checks each value, writes the 8-byte header and calls `write_body` (`record.rs:73`): the null bitmap, each fixed-width column at its aligned slot, the offset array, the variable data, zero padding to 8. Composites recurse through `write_variable` (`record.rs:187`): an array is an element block, which is the same body with m columns of one type.
+- **Bytes back to a row.** `record::decode` (`record.rs:251`) walks the same layout in `Dec::body` (`record.rs:326`) and rejects every byte that is not where the format puts it, naming the offset and the field.
+- **Values to a key.** `key::encode` (`key.rs:46`) writes each column's marker and `value_key` (`key.rs:178`); a `DESC` column's bytes are inverted. `escape` (`key.rs:105`), `float_key` (`key.rs:122`) and `decimal_key` (`key.rs:133`) are the three tricks that make bytes sort like values. `key::decode` (`key.rs:270`) reverses it, given the columns' types.
+- **Times and zones.** `time/mod.rs` holds the tick-based types and their text; `time/tz.rs` looks zones up in the generated tables (`generated_tz.rs`, written by `crossdb/tools/crossdb-tzgen`). `Zone::local_to_utc` (`tz.rs:257`) applies the gap and overlap policy.
+
+### 2. Designs and why
+
+- **Tick-based times (.NET's model).** Every time is 100 ns ticks, so a value moves to and from .NET's `DateTime`, `DateOnly`, `TimeOnly` and `TimeSpan` with no conversion. PostgreSQL uses microseconds since 2000; that would lose .NET's last digit.
+- **A key encoding separate from the record.** The record is for reading a row fast (fixed offsets, little-endian, aligned); the key is for comparing with `memcmp` (big-endian, sign flipped, escaped). One format can't do both, so CockroachDB's approach was taken for keys and SQL Server's FixedVar layout for rows.
+- **Equality is key equality.** `DECIMAL` 1.0 and 1.00 have one key, every NaN has one key, and two time-zoned values at the same instant have one key. So "equal" means the same thing in an index, a join and `=`.
+- **Exact or fail.** `DECIMAL` arithmetic never rounds silently (`checked_mul`, `decimal.rs:342`, drops only zero digits); rounding happens only in `rescale` (`decimal.rs:202`) with a named mode.
+- **One float core for five widths.** `num/soft.rs` is generic over exponent and fraction width, so the same code that does binary128 and binary256 is tested against the CPU's own binary32 and binary64 arithmetic.
+- **A UUIDv7 source trait.** The runtime has no wall clock (deterministic simulation needs control of time), so `UuidV7Generator` takes a `UuidSource`: the real clock and OS random bytes, or a seeded source.
+- **Rejected:** a self-describing record (each value tagged with its type): the schema already knows the types, and tags would cost bytes on every row.
+
+### 3. Stack concepts
+
+- **Order-preserving encodings.** A big-endian unsigned integer's bytes compare like the number; flipping the sign bit does the same for two's complement; inverting a negative float's bits and flipping a positive one's sign bit does it for IEEE 754 ([IEEE 754-2019](https://standards.ieee.org/ieee/754/6210/), section 5.10's totalOrder is the same idea).
+- **Prefix-free byte strings.** Text can contain `00`, so it is written with `00` → `00 FF` and ended by `00 01`: no encoded string is a prefix of another, so a key column always ends where the next begins ([CockroachDB `encoding.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/util/encoding/encoding.go)).
+- **IEEE 754 rounding attributes.** roundTiesToEven, roundTiesToAway, roundTowardZero, roundTowardPositive and roundTowardNegative (IEEE 754-2019, section 4.3); .NET names the same five `MidpointRounding` members ([MidpointRounding](https://learn.microsoft.com/en-us/dotnet/api/system.midpointrounding)).
+- **The IANA time zone database.** Rule, Zone and Link lines compiled by `zic` into transitions ([zic(8)](https://man7.org/linux/man-pages/man8/zic.8.html)); `crossdb-tzgen` does the same compilation in Rust.
+
+### 4. Change it yourself
+
+- **Add a type alias.** Add it to `NameParser::base` in `ty.rs` and a case to `aliases_resolve_to_canonical_types`; update the CrossQL Reference type table. Nothing stored changes.
+- **Load a new tzdata release.** Add `crossdb/data/tz/<release>/` with its checksum in `crossdb/data/README.md`, point `crossdb-tzgen` at it, run `cargo run -p crossdb-tzgen -- generate`, then `cargo test -p crossdb-types --test time_zones`. Stored values don't change: they hold offsets, not zone names.
+- **Change a byte of `row-record/1` or `row-key/1`.** Don't: rule 14. `tests/golden.rs` fails, and `crossdb-policy formats` fails on a changed source file without a new format version. A change is `row-record/2`, with a new golden directory.
+
+### 5. Explain it
+
+**2 minutes.** A database has to store numbers, text, dates and more, compare them and sort them. DB 23 defines every CrossDB type and two byte formats. The record format lays a row out like SQL Server does: a bitmap of NULLs, fixed-size values at fixed positions, then the variable-size ones. The key format makes index keys whose raw bytes sort exactly like the values, so a B-tree can compare keys with a plain byte comparison. Decimals are exact to 38 digits, floats go up to 256 bits in software, times use .NET's 100-nanosecond ticks, and time zones come from the IANA database compiled into the engine. Golden files pin every byte, and the .NET side checks itself against the same files.
+
+**10 minutes.** Add: why the key and record formats are separate; how `DESC` is one XOR; how a decimal key writes the exponent first then the digits two per byte, so magnitude and digits both sort; why NaN sorts after infinity; how a gap in local time is resolved under Temporal's four policies; how UUIDv7's counter keeps values increasing when the clock goes back.
+
+### 6. Q&A drill
+
+- *Why can't a `JSON` column be a key?* Its text has no meaningful order; `DOCUMENT` equality is defined on the CrossQL page, but neither has a key encoding.
+- *What happens to a `TIMESTAMP WITH TIME ZONE` offset in an index?* It is dropped: the key holds the instant only, so 10:00+01:00 and 09:00Z are one key; the record keeps the offset.
+- *How is `-0.0` stored?* The record keeps every bit (−0, NaN payloads); the key makes it +0.
+- *Why ticks, not microseconds?* To round-trip .NET values exactly.
+
+### 7. Glossary
+
+- **Canonical text:** the one text each value is written as.
+- **Descriptor:** a type's bytes: its code and parameters.
+- **Element block:** m values of one type laid out like a row's body.
+- **FixedVar:** the record layout: fixed-width columns first, then variable-width ones through an offset array.
+- **`ord-int`:** CrossDB's order-preserving code for a signed 64-bit integer.
+- **ORDPATH:** a hierarchy label whose components sort depth-first.
+- **Tick:** 100 nanoseconds.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -q -p crossdb-types-demo -- encode "DECIMAL(10,2)" -1.5` and read the key. *Answer: `01 14 7e fe ef ff`: marker, negative tag, then the inverted exponent and digits.*
+2. Encode `TEXT` `'a'` ascending and descending. Why is the descending key `fe 9e ff fe`? *Answer: every byte of `01 61 00 01` inverted.*
+3. Change `escape` (`key.rs:105`) so it no longer writes `00 FF` after a `00` byte and run `cargo test -p crossdb-types`. *Answer: `keys_sort_in_value_order` fails on `TEXT` values containing NUL, and the golden test fails.*
+
 ## DB 24a: Unicode data, case, segmentation and collation names
 
 JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start from `main`. It adds three things:
@@ -1175,7 +1479,7 @@ JAM-947 split this work out of DB 24 (JAM-751) so the DB 24 spikes can start fro
 - a generator that turns that data into Rust tables;
 - the parts of `crossdb-unicode` that no spike decides: case mapping and folding, UAX 29 segmentation, and collation names, settings and versions.
 
-Normalization, collation elements, sort keys and the final table layout come in DB 24 after spikes JAM-942 to JAM-944.
+Normalization, collation elements and sort keys came in DB 24 (the next chapter), as the proven designs; the spikes run after the MVP (rule 22).
 
 ### 1. Code map and flow
 
@@ -1202,6 +1506,7 @@ crates/crossdb-unicode/src/
   table.rs           lookups in the generated tables (binary search)
   case.rs            to_lowercase / to_uppercase / to_titlecase / fold
   segment.rs         grapheme_boundaries / word_boundaries / sentence_boundaries
+  ident.rs           is_id_start / is_id_continue / is_xid_start / is_xid_continue / is_pc (UAX 31, DB 24b)
   collation/mod.rs   Collation, Settings, Base, SqlSensitivity, Collation::resolve
   collation/bcp47.rs BCP 47 names
   collation/sqlserver.rs  SQL Server names
@@ -1214,7 +1519,7 @@ demos/crossdb-unicode-demo/             the visual demo
 **Flow 1: the tables.**
 1. `cargo run -p crossdb-ucdgen -- generate` calls `emit::generate`. It first checks that the UCD ReadMe says "final data files for version 18.0.0", so a draft UCD can't slip in.
 2. Each output file is built from the parsed data:
-   - `props.rs`: the segmentation and casing properties as `(first, last, value)` ranges;
+   - `props.rs`: the segmentation and casing properties as `(first, last, value)` ranges, and (DB 24b) the identifier classes `ID_START`, `ID_CONTINUE`, `XID_START`, `XID_CONTINUE` and `CONNECTOR_PUNCTUATION` as `(first, last)` ranges;
    - `case.rs`: the simple, special and conditional mappings and the three fold tables;
    - `collation.rs`: the shipped CLDR tailorings;
    - `locale.rs`: the valid regions, region aliases, likely regions and parent locales, the `co` types with their CLDR names, the value aliases, and the types each shipped locale has in CLDR.
@@ -1250,6 +1555,14 @@ demos/crossdb-unicode-demo/             the visual demo
    - It then applies the settings: defaults, then the tailoring's own settings, then the keys in the name.
 4. `Collation::version` hashes a canonical encoding of everything the order depends on (`collation/version.rs:38`).
 5. `affected` (`version.rs:112`) resolves each recorded index's name again and compares the versions.
+
+**Flow 5: identifier classes** (DB 24b, JAM-1020; `crates/crossdb-unicode/src/ident.rs`). CrossQL's identifier rule is `[\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*` (`crates/crossdb-crossql/grammar/crossql-1.ebnf`): [UAX #31](https://www.unicode.org/reports/tr31/)'s default identifier syntax (UAX31-D1), with connector punctuation such as `_` added to Start, as UAX #31 section 2.4 lets a profile do.
+1. `emit.rs` `props_file` reads `ID_Start` and `ID_Continue` from DerivedCoreProperties.txt with `ucd::property_file`, the same way it reads `Cased`. The file's comments give their derivation: ID_Start is `Lu + Ll + Lt + Lm + Lo + Nl + Other_ID_Start - Pattern_Syntax - Pattern_White_Space`; ID_Continue is ID_Start plus `Mn + Mc + Nd + Pc + Other_ID_Continue`, minus the same two. It reads `XID_Start` and `XID_Continue` the same way. UAX #31's default identifiers (UAX31-R1-1) use these: the ID classes modified for closure under NFKC (section 5.1), so a few characters whose compatibility decompositions would break an identifier are left out. For example U+037A GREEK YPOGEGRAMMENI is ID_Start but neither XID property, and U+0E33 THAI CHARACTER SARA AM is ID_Start but only XID_Continue. CrossQL 1's grammar names the ID classes; both pairs are provided.
+2. In the same pass over UnicodeData.txt that collects the combining classes, it keeps the rows whose General_Category (field 2, `UnicodeDataRow::general_category` in `ucd.rs`) is `Pc`. Code points the file doesn't list are `Cn`, so they never have `Pc` (UAX 44, section 5.7.1). Unicode 18.0.0 has ten: U+005F, U+203F, U+2040, U+2054, U+FE33, U+FE34, U+FE4D to U+FE4F and U+FF3F.
+3. `is_id_start`, `is_id_continue`, `is_xid_start`, `is_xid_continue` and `is_pc` call `table::id_start`, `id_continue`, `xid_start`, `xid_continue` and `connector_punctuation`: binary search over the ranges, like every other property here.
+4. `tests/ident_data.rs` parses the two UCD files on its own and compares the five functions with them for every code point from U+0000 to U+10FFFF. A surrogate isn't a Rust `char`, so it can't be passed to the functions; for the 2,048 surrogates the test checks that the UCD gives none of them the property. It also checks each count against the file's `# Total code points` line: 158,739 for ID_Start, 162,100 for ID_Continue, 158,716 for XID_Start and 162,081 for XID_Continue.
+
+The lexer that calls these (DB 35, JAM-762) is planned.
 
 ### 2. Designs and why
 
@@ -1559,3 +1872,577 @@ What can break: an existing case's error span (the recognizer now stops elsewher
 3. *Free a word.* Run `why-reserved MATCH`. **Answer:** it lists the conflicts that would appear if `MATCH` could be a name, for example `Primary: alternatives conflict on MATCH (branches 1, 2)` and `SchemaPath: optional conflict on MATCH`. A name and a construct that starts with `MATCH` would both start there.
 4. *Break a span.* In a scratch copy of `error-01.cqc`, change `1:15-1:20` to `1:14-1:20` and point a test at it. **Answer:** "the recognizer stops at 1:15, not at the span's start 1:14". Don't edit the committed file: the format gate rejects edits to golden files.
 5. *Read a decision.* Find `/*@ ll2 Unary: ... */` in the grammar and explain why `LEVEL OF x` needs 2 tokens. **Answer:** `LEVEL` is also a valid column name, so only the `OF` after it tells the hierarchy level apart from a column named `level`.
+
+## DB 24: normalization, collation and sort keys
+
+DB 24 (JAM-751) completes `crossdb-unicode`. It adds normalization (UAX #15), the Unicode Collation Algorithm (UTS #10) with the DUCET and CLDR roots and 13 compiled CLDR tailoring tables, the `uca-sortkey/1` sort-key format, collated `TEXT` keys in `crossdb-types`, collation version format 2 and three telemetry events. It is an MVP ticket (rule 22): each part is the standard's proven design, and the spikes, fuzzing, ICU4C differential tests and the independent review come after the MVP.
+
+### 1. Code map and flow
+
+Start with the format, then follow one call.
+
+- **The format:** `docs/wiki/CrossDB-Sort-Key-Format.md`. It defines every byte, so read it before the code.
+- **Build time:** `tools/crossdb-ucdgen/src/uca.rs` reads `allkeys.txt` (DUCET) and `allkeys_CLDR.txt` (CLDR root) with `parse_allkeys` (`uca.rs:36`), gives every distinct primary its 2-byte slot and every secondary and tertiary its slot (`encoding`, `uca.rs:170`), and finds the last variable primary of each root (`last_variable`, `uca.rs:283`). The `Builder` (`uca.rs:374`) compiles each tailoring's CLDR rules: `apply` (`uca.rs:536`) walks the rules, `after` and `before_primary` (`uca.rs:460`, `uca.rs:479`) place a new weight in the gap after or before an anchor, and `case_bits` (`uca.rs:502`) gives tailored strings their case. `uca_file` (`uca.rs:731`) writes everything to `crates/crossdb-unicode/src/generated/uca.rs`, in the format's bytes.
+- **One comparison:** `Collation::compare` (`crates/crossdb-unicode/src/collation/key.rs:624`) compares two sort keys. `Collation::sort_key` (`key.rs:473`):
+  1. returns `None` for a code point collation, whose order is the UTF-8 bytes;
+  2. builds a `Plan` from the settings (`plan`, `key.rs:289`): which levels to write, and for SQL Server names whether to fold case, width or kana first;
+  3. applies the folds, then calls `key_of` (`key.rs:506`).
+- `key_of` follows UTS #10's steps. S1: `nfd_code_points` (`crates/crossdb-unicode/src/normalize.rs:106`). S2: `Source::elements` (`key.rs:171`) finds the longest match in the tailoring's table, then the root's, extends it with unblocked non-starters (discontiguous matching), gives unmapped code points implicit weights (`implicit`, `key.rs:120`), and with `kn` turns each run of digits into one element (`numeric`, `key.rs:234`). Variable weighting: `weigh` (`key.rs:410`). S3: the levels are appended in order, L1, then `01` and L2 (compressed by `push_compressed`, `key.rs:352`), the case level, L3, L4, the identical level (`push_code_point`, `key.rs:379`).
+- **Normalization:** `normalize` (`normalize.rs:173`): `decompose` (`normalize.rs:94`) applies the full decompositions and `reorder` (`normalize.rs:78`) the canonical ordering algorithm; for NFC and NFKC, `compose` (`normalize.rs:146`) applies canonical composition. Hangul is arithmetic (`normalize.rs:37`).
+- **Keys:** `crates/crossdb-types/src/key.rs`. A `KeyColumn` with a collation (`key.rs:37`) encodes a `TEXT` value as its sort key (`key.rs:75`), and `decode` gives it back as `Value::Binary` (`key.rs:350`), because the text can't be recovered from a sort key. `sql_cmp_collated` (`key.rs:114`) compares under a collation.
+- **Versions:** `encode` (`crates/crossdb-unicode/src/collation/version.rs:140`) is the hash input; `root_digest` and `tailoring_digest` (`version.rs:82`, `version.rs:113`) hash the generated tables once each; `affected` (`version.rs:225`) lists the indexes to rebuild.
+- **Telemetry:** `crates/crossdb-unicode/src/collation/telemetry.rs`: `events` (`telemetry.rs:86`) builds `unicode.tables`, `collation.versions` and one `collation.index_stale` per stale index. The variants live in `crates/crossdb-sys/src/events.rs`, with their severities in `crates/crossdb-sys/src/diag.rs`.
+- **Demo:** `demos/crossdb-unicode-demo/src/db24.rs` (scenes 6 to 10 and the REPL) and `src/main.rs`.
+
+### 2. Designs and why
+
+- **Sort keys, not pairwise comparison.** A key is computed once per value and stored in the index; comparing two keys is a byte comparison (`memcmp` order), so B-tree code needs no collation logic. The cost is key size. UTS #10 section 9 describes the compression techniques used to keep keys short; ICU's own byte layout is not published, so the format cites UTS #10 and documents its own byte values (user decision).
+- **Weights in the format's bytes, at build time.** The generator writes every weight already encoded, and compiles the tailorings to tables, so the engine holds no rule parser and does no weight arithmetic at run time. The alternative, parsing CLDR rules at startup, would ship a parser for a complex syntax inside the engine.
+- **Gaps for tailorings.** Root primaries take every other 2-byte slot, so the odd slot after each one is free for tailored primaries (`[lead, odd, k]`). The build counts how many weights each gap needs and fails if one overflows, so a bad tailoring can never produce a wrong order silently.
+- **Run-length compression of common weights.** Most secondaries and tertiaries are the common weight. A run of them is one byte whose value also records whether a higher or a lower weight follows, which keeps byte order equal to weight order (UTS #10 section 9.1.4).
+- **No byte 0x00, and 0x01 only between levels.** `row-key/1` ends a `TEXT` value with `00 01`, so a sort key with no zero byte never needs escaping, and a separator that is lower than every weight makes a shorter level sort first.
+- **SQL Server flags as a plan, not as new weights.** `_CI` folds case before the algorithm runs (simple case folding: Czech's tailored `ch <<< CH` showed that filtering tertiary weights can't do it), `_KS`/`_WS` decide whether L3 is written, and `_CS` alone adds a case level. Rejected: one strength per name (it can't express case-sensitive but width-insensitive).
+- **Versions hash what the bytes depend on.** Format 2 adds the key format and the generated tables to the hash, so a generator fix changes the version even when the Unicode and CLDR versions don't (user decision). Equal tables give equal versions, so `nb` and `no`, and `de`, `fr` and `und`, share one.
+- **Telemetry as typed events.** The events are `crossdb-sys` variants, so they reach every DB 11 exporter through the same `EventSink` as the storage and page events, and the catalog (DB 25) only has to call `events` when it opens.
+
+### 3. Stack concepts
+
+- **`std::sync::OnceLock`** computes a value once, on first use, thread-safely; the table digests and the root's longest contraction use it ([docs](https://doc.rust-lang.org/std/sync/struct.OnceLock.html)).
+- **Slices of tuples as tables.** The generated tables are `&'static [(u32, u32)]` sorted by key, searched with `binary_search_by` ([docs](https://doc.rust-lang.org/std/primitive.slice.html#method.binary_search_by)). They are compiled into the binary's read-only data, with no allocation at start-up.
+- **`Ord` for `Vec<u8>`** is lexicographic ([docs](https://doc.rust-lang.org/std/cmp/trait.Ord.html#lexicographical-comparison)), which is exactly sort-key order, so `compare` is `a.cmp(&b)` on two keys.
+- **`std::io::IsTerminal`** tells the REPL whether its input is a terminal, so piped input is echoed for the recording ([docs](https://doc.rust-lang.org/std/io/trait.IsTerminal.html)).
+- **The standards:** [UTS #10](https://www.unicode.org/reports/tr10/) (the algorithm, the DUCET and section 9's implementation notes), [UTS #35 Part 5](https://www.unicode.org/reports/tr35/tr35-collation.html) (the CLDR root, the rule syntax, the `-u-k*` settings and case parameters), [UAX #15](https://www.unicode.org/reports/tr15/) (normalization).
+
+### 4. Change it yourself
+
+- **Ship a new tailoring** (for example `fi`). Only the shipped locales' CLDR 49 collation files are pinned (`data/cldr/49/common/collation/`), so first pin `fi.xml` from the same CLDR release, with its SHA-256 in `data/README.md` (adding a language is a design decision for the user). Add the locale to `LOCALES` (`tools/crossdb-ucdgen/src/cldr.rs:17`), run `cargo run -p crossdb-ucdgen -- generate`, add its canonical name to `SHIPPED` (`telemetry.rs`), and add expected orders to `tests/collation_tailoring.rs`. The rule-derived test checks every relation of the new rules. What can break: a rule the compiler rejects (logical resets, prefixes, `[before 2]`); the generator stops and names it.
+- **Add a SQL Server flag.** Extend `SqlSensitivity` (`collation/mod.rs`) and the name parser (`collation/sqlserver.rs`), then `plan` (`key.rs:289`). Any change to the bytes written for an existing name is a format change: it needs `uca-sortkey/2` with new golden files (rule 14), and the version hash changes.
+- **Change a weight or the generator.** `cargo run -p crossdb-ucdgen -- check` fails until you regenerate. Then `cargo test -p crossdb-unicode --test golden` fails, because the golden keys are frozen: a byte change is a new format version.
+
+### 5. Explain it
+
+**In 2 minutes.** Sorting text correctly depends on the language: Swedish puts "ö" after "z", German sorts it with "o". The Unicode Collation Algorithm turns each string into a sort key: first the base letters, then the accents, then case, each level separated by a marker byte. Comparing two strings is comparing their keys byte by byte, so a database index can store keys and never think about language again. I generate the weight tables at build time from Unicode's and CLDR's published data, compress the keys as UTS #10 suggests, and test them against the official conformance files: about 845,000 lines in order, plus every rule of each tailoring and ICU's test cases. Each collation has a version hash; if the tables change, every index built on the old ones is flagged for rebuild and reported through telemetry.
+
+**In 10 minutes,** add: normalization first (so "é" and "e" plus an accent are equal), the steps S1 to S3, why there are no zero bytes (key framing), how tailorings get room (gaps after every root primary), how run-length compression keeps order (the byte also tells whether a higher or lower weight follows), how SQL Server's five independent flags map to a plan, and why the version hashes the generated tables, not only the Unicode version (PostgreSQL's glibc 2.28 incident is the cautionary tale: a library update changed sort order and left indexes silently wrong).
+
+### 6. Q&A drill
+
+- *Why not compare strings directly with the collation?* You can (`compare` does, through keys), but an index needs a stored order. Storing sort keys makes index comparison a byte comparison.
+- *How do you know the keys are right?* The four official CollationTest files (DUCET and CLDR root, non-ignorable and shifted) must come out in order, every relation in each tailoring's own rules must hold, 215 cases from ICU 79.1's `collationtest.txt` pass, and golden files freeze the bytes.
+- *What happens when Unicode 19 comes out?* The tables are regenerated, the versions change, and every collated index is listed by `affected` and reported as `collation.index_stale`. Rebuilds run on request now; automatic rebuild is JAM-946.
+- *Why can't you get the text back from the key?* The key drops information (for example case under `_CI`), so a collated key column decodes to the key's bytes, and the row keeps the text.
+- *What isn't supported?* Backwards secondary weights (`fr-CA`), and in the tailoring compiler logical resets, prefixes, `[before 2]`, `[before 3]` and quaternary relations; such a collation is rejected with the reason.
+
+### 7. Glossary
+
+- **Collation element:** a triple of weights (primary, secondary, tertiary) for one character or contraction.
+- **Primary, secondary, tertiary (L1, L2, L3):** base letter, accent, case and variant differences.
+- **Contraction:** several characters weighed as one, such as Czech `ch`.
+- **Expansion:** one character weighed as several elements, such as German phonebook `ü` as `ue`.
+- **Implicit weight:** a weight computed by formula for characters the table doesn't list (Han, unassigned).
+- **Variable weighting (`ka-shifted`):** spaces and punctuation are ignored at L1 to L3 and compared at L4.
+- **Tailoring:** a language's changes to the root order, written in CLDR's rule syntax.
+- **Common weight:** the most frequent secondary or tertiary weight; runs of it are compressed.
+- **Collation version:** a hash identifying an order; it changes exactly when keys can change.
+- **NFC, NFD, NFKC, NFKD:** UAX #15's normalization forms: composed or decomposed, canonical or compatibility.
+
+### 8. Exercises (with answers)
+
+1. *Run scene 7.* From `crossdb/`: `cargo run --release -p crossdb-unicode-demo -- --scene 7`. **Answer:** six languages, each line `ok`; `sv` puts `zon` before `år`, `äng` and `öl`.
+2. *Use the REPL.* `cargo run --release -p crossdb-unicode-demo -- --repl`, type `zon år`, then `:c sv`, then `zon år` again. **Answer:** `order: år < zon`, then `order: zon < år`.
+3. *Read a key.* In the REPL (`und`), type `a`. **Answer:** `key=48.94 01 06 01 06`: the 2-byte primary `48 94`, then `01` and `06` (a run of one common secondary, at the end), then `01` and `06` (the same for the tertiary).
+4. *See case-insensitivity.* `:c Latin1_General_CI_AS`, then `Apple apple`. **Answer:** `order: Apple = apple`: their keys are equal, so a unique index on that column would reject the second.
+5. *Break an expectation.* In `demos/crossdb-unicode-demo/src/db24.rs`, change the last element of the `("\u{FB01}le", "file", "und-u-ks-level2", true)` row to `false` and run `cargo test -p crossdb-unicode-demo`. **Answer:** `equality_rows_match_the_standard` fails: the ligature differs only at L3, which level 2 ignores. Revert it.
+6. *Watch telemetry.* `cargo run --release -p crossdb-unicode-demo -- --scene 10`. **Answer:** `unicode.tables`, `collation.versions`, then `collation.index_stale` for index 2 (`version-changed`) and index 5 (`no-longer-resolves`: `fr-CA` is not supported).
+
+## DB 35: the CrossQL parser
+
+JAM-762 built the engine's reader for CrossQL 1: a hand-written lexer, a recursive-descent parser, a typed tree with a span on every node, errors with recovery and suggestions, a printer, statement fingerprints, and parse metrics exported through DB 11's telemetry. Its specification is [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference); the sections [Lex and parse errors](CrossDB-CrossQL-Reference#lex-and-parse-errors) and [Parser](CrossDB-CrossQL-Reference#parser) describe what this chapter's code does.
+
+### 1. Code map and flow
+
+```
+crates/crossdb-crossql/src/
+  lex.rs           the lexer: one pass, dialect headers, GQL rules, "touching" flags
+  keywords_table.rs  the 371 keywords and which 235 are reserved (generated; tests/keywords.rs checks it)
+  ast.rs           the typed tree: one arena per statement, Id<T> handles, a Span per node
+  parse/mod.rs     the Parser: tokens, expected sets, errors, recovery, the nesting limit, script()
+  parse/query.rs   SELECT, set operations, FROM, joins, ORDER BY / LIMIT / OFFSET / FETCH
+  parse/pipe.rs    pipe steps and MATCH_RECOGNIZE row patterns
+  parse/expr.rs    expressions by precedence, CASE, CAST, subqueries
+  parse/graph.rs   graph patterns: paths, arrows, labels, quantifiers (GQL and SQL/PGQ)
+  parse/gql.rs     GQL statements and procedure bodies
+  parse/json.rs    the SQL/JSON functions and JSON_TABLE
+  parse/ddl.rs     schema statements, data change, transactions and sessions
+  parse/types.rs   data types
+  error.rs         Code (the parse catalogue codes), Diagnostic and its rendering
+  suggest.rs       "did you mean" and the curated hints
+  print.rs         canonical and masked text
+  fingerprint.rs   the masked text, its dialect and its XXH3-64
+  metrics.rs       ParseMetrics and parse_observed: the parse metrics on DB 11's registry
+  hll.rs           the HyperLogLog sketch behind crossql.parse.fingerprints.distinct
+testing/crossdb-crossql-corpus/src/parser.rs   check-parser: the corpus through the parser, with the round trip
+demos/crossdb-parse-demo/                      the visual demo: five scenes and a REPL
+```
+
+**Start reading at** `parse::parse` (`crates/crossdb-crossql/src/parse/mod.rs:70`). One call goes like this:
+
+1. `lex_script` (`src/lex.rs:46`) lexes the whole script. It reads each statement's `DIALECT` header and `SET SESSION DIALECT`, and lexes GQL statements by the GQL rules. Identifier characters come from `crossdb_unicode::ident` (`src/lex.rs:15`). Each token records whether it touches the one before it. A character that starts no token becomes a `Tok::Error` token, so lexing never stops.
+2. `parse` turns each error token into a lex diagnostic. Then `Parser::script` (`src/parse/mod.rs:786`) parses statement by statement. Before each one it resets the nesting depth and the `too_deep` flag.
+3. `Parser::statement` (`src/parse/mod.rs:936`) picks the statement from its first token and calls down through the rule functions. Each function records what it would have accepted (`note`, `src/parse/mod.rs:283`) before it fails, so an error can list the expected set. Nodes go into the statement's arena with `Ast::push` (`src/ast.rs:105`), which takes the node and its span.
+4. On an error, `fail` (`src/parse/mod.rs:603`) builds the diagnostic from the expected set. `resolve_candidates` (`src/parse/mod.rs:878`) applies the `CQ-SYN-0004` rules: it re-parses the statement with the reserved word read as a name and keeps that run's diagnostics if the word helped. Recovery then skips to the next clause (`recover_clause`, `src/parse/mod.rs:774`), pipe step or statement (`skip_to`, `src/parse/mod.rs:750`).
+5. Back in `parse`, lex errors come first, the list is capped at `MAX_ERRORS` (20, `src/parse/mod.rs:29`), and `suggest::hint` (`src/suggest.rs:205`) adds the curated hints.
+
+Printing is `print::statement` and `print::masked` (`src/print.rs:23`, `:30`). A fingerprint is `fingerprint::of` (`src/fingerprint.rs:27`): the masked text, the statement's dialect, and `xxh3_64(text, 0)`.
+
+**Parse metrics.** `parse_observed` (`src/metrics.rs:195`) takes an `Instant` (`:201`), calls `parse`, fingerprints each statement, and hands all of it to `ParseMetrics::record` (`:169`). Recording is relaxed atomic adds: two DB 11 histograms (duration and statements per script), and this shard's block of counters (`Cells`, `:73`), one per error code and per dialect, plus `Hll::add` (`src/hll.rs:34`) on the dialect's sketch. Nothing is formatted while parsing. `ParseMetrics::new` (`:142`) registers the histograms and adds a snapshot source (`:160`). When DB 11 takes a snapshot, `Shared::points` (`:96`) sums the shards, emits the non-zero error and statement series with their attributes, and reads each sketch's estimate (`src/hll.rs:47`).
+
+`check-parser` is `parser::against_parser` (`testing/crossdb-crossql-corpus/src/parser.rs:85`). For an accepted query, `round_trip` (`:58`) prints it, parses the print, compares the two trees' `Debug` output with spans removed (`without_spans`, `:40`), and checks that printing again gives the same text.
+
+### 2. Designs and why
+
+- **Hand-written recursive descent.** The grammar is LL(1) apart from 17 listed exceptions (DB 167), so each rule becomes a function that decides from the next token, or two or three at the exceptions. There is no backtracking, apart from the one re-parse `CQ-SYN-0004` does after an error. The alternative, a generated parser, is ruled out by rule 12 and gives poorer errors. Rule 22 also says an MVP ticket builds the proven design; spike JAM-972 measures alternatives later.
+- **One arena per statement, typed handles.** Nodes of each kind live in a `Vec` and are referred to by `Id<T>`, a typed index. Building a tree is pushes, with no allocation per node, and an `Id<Expr>` can't be passed where an `Id<Query>` belongs. The alternative, `Box` per node, allocates per node and frees per node.
+- **Spans on every node.** The diagnostics, the demo's tree and later the binder (DB 36) point at the exact text. A span is two byte offsets; `line:column` is computed only when an error is shown.
+- **Recover and report all, capped.** One run reports every independent mistake in a script, as compilers do. The cap (20) and "one error per token" keep a badly broken script from flooding the output. A bracket opened before the failure isn't reported again when it closes (`open_brackets`, `src/parse/mod.rs:861`).
+- **Three layers of help.** The expected set (always), keyword typos by optimal string alignment distance (`suggest::distance`, `src/suggest.rs:51`), and curated hints for known habits from other SQL dialects and for graph arrows (`suggest.rs`). The 50 mistakes from the design round are snapshot tests.
+- **A nesting limit, not a bigger stack only.** Recursion depth follows the input, so without a limit a statement of 100,000 `(` would overflow the stack and abort the process. `nest` (`src/parse/mod.rs:726`) counts levels and reports `CQ-SYN-0007` past `MAX_DEPTH` (256, `:37`). The user chose 256 levels and a 4 MiB stack over 64 levels (decision recorded in the proof).
+- **Parse metrics beside `parse`, not inside it.** `parse` stays a pure function of its text, so tests, the corpus gate and the binder call it with no registry. `parse_observed` is the wrapper the engine's entry points will use. Other designs weighed: `parse` taking a `&Telemetry`, or every caller recording for itself (user decision 17).
+- **Attribute series kept here, emitted by a source.** DB 11's registry instruments have no attributes, and its `Counter` can only be created by the registry. So the per-code and per-dialect counts are this crate's own per-shard atomics in 128-byte blocks (as DB 11's counters are), and a snapshot source turns them into points with `code`, `sqlstate` or `dialect` attributes.
+- **HyperLogLog for distinct shapes.** An exact set of fingerprints grows with every new shape; a 4096-register sketch is 4 KiB per dialect, whatever the workload, with about 1.6% standard error. The estimator is Ertl's improved raw estimator, which needs no empirical bias table (the user chose it over Flajolet 2007's, decision 21).
+- **Fingerprints from the tree, not from the text.** Printing the tree in mask mode makes spacing, comments, keyword case and optional words (`INNER`, `AS`) irrelevant, which a text-level scrubber can't do reliably. The round trip in `check-parser` is what makes the printer trustworthy.
+
+### 3. Stack concepts
+
+- **Recursive descent and LL(1).** One function per grammar rule, choosing a branch from the next token. Source: Aho, Lam, Sethi and Ullman, *Compilers: Principles, Techniques, and Tools*, 2nd ed., section 4.4 (book, not linked).
+- **Optimal string alignment distance.** Levenshtein distance plus the swap of two adjacent characters, each pair swapped at most once. It is the restricted form of Damerau-Levenshtein distance. Source: Damerau, "A technique for computer detection and correction of spelling errors", *Communications of the ACM* 7(3), 1964 (https://doi.org/10.1145/363958.363994).
+- **Thread stack size.** Rust's `std::thread::Builder::stack_size` sets a spawned thread's stack (https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size). The demo and `tests/depth.rs` run the parser on a 4 MiB thread.
+- **XXH3-64.** A 64-bit non-cryptographic hash (https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), here `crossdb_prims::xxhash` from DB 4. It identifies a statement shape; it is not a security boundary.
+- **Default case folding.** The Unicode Standard, chapter 3, section 3.13 (https://www.unicode.org/versions/latest/core-spec/chapter-3/#G33992), `crossdb_unicode` from DB 24a. Fingerprints fold unquoted names with it, because unquoted names are case-insensitive.
+- **HyperLogLog.** Hash each item, use the first `p` bits to pick one of `2^p` registers, and keep in that register the largest position of the first 1 bit among the other bits. Many distinct items make long runs of 0s likely, so the registers estimate the count. Sources: Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog" (2007, https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf); Ertl, "New cardinality estimation algorithms for HyperLogLog sketches" (2017, https://arxiv.org/abs/1702.01284), whose equation 32 `hll.rs` implements.
+- **Exponential histograms.** DB 11's histograms use OpenTelemetry's base-2 exponential buckets (https://opentelemetry.io/docs/specs/otel/metrics/data-model/#exponentialhistogram). At scale 3 each power of two is split into 8 buckets, so each bucket is about 9% wide, and every statement count from 1 to 14 has its own bucket.
+- **SQLSTATE.** Class `42` is syntax errors and access rule violations, `42601` a syntax error and `54001` "statement too complex", as PostgreSQL lists them (https://www.postgresql.org/docs/current/errcodes-appendix.html).
+
+### 4. Change it yourself
+
+**Add syntax.** Change the grammar first (DB 167's chapter, "Add syntax to CrossQL"), then:
+1. Add the node or variant to `ast.rs`, and its kind to the demo's `kind()` in `demos/crossdb-parse-demo/src/lib.rs`.
+2. Parse it in the matching `parse/*.rs` file. If it nests (brackets, a recursive rule), wrap the recursive call in `self.nest(|p| ...)`.
+3. Print it in `print.rs`, in both modes. Run `cargo run -p crossdb-crossql-corpus -- check-parser`: the round trip fails if the printer and parser disagree.
+4. Add corpus cases in a new corpus file, and a test in `tests/`.
+
+What can break: the round trip (a printed form that parses differently), `tests/depth.rs` (a new recursion without `nest`), or an existing error span.
+
+A worked example is rule 5's declarations (ORM 3, JAM-960):
+- **Grammar.** Lane C added `Rule5Declaration` and the `NULLABLE`/`ATOMIC REASON` column options to the grammar, with seven new non-reserved words. `UPDATE_KEYWORDS=1 cargo test -p crossdb-crossql --test keywords` then regenerated `src/keywords_table.rs`.
+- **Tree.** The tree gained `TableConstraintKind::Rule5(Rule5Declaration)` and `ColumnOption::Reason { kind, text }` in `src/ast.rs`.
+- **Parser.** `Parser::rule5_rest` and `Parser::dependency_arrow` in `src/parse/ddl.rs` do the parsing. `starts_table_constraint` looks two tokens ahead for `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY` and `MULTIVALUED DEPENDENCY`, so a column named `business` still parses. A spaced `- >` gets `CQ-SYN-0003`, through `eat_touch_in`, with a message that names a dependency arrow.
+- **Printer.** `Printer::rule5` in `src/print.rs` prints the declarations. A reason masks to `?` in a fingerprint, like any literal.
+- **Tests.** `tests/rule5.rs`. The expected set of a trailing-comma mistake grew by the five new constraint words, so `tests/snapshots/mistakes.txt` changed too.
+
+**Add a curated hint.** Add a function to `suggest.rs` beside `dialect_habits` (`src/suggest.rs:488`) and call it from `hint`. Add the mistake and its expected message to the mistakes tests.
+
+**Add a parse metric.** In `metrics.rs`, register an instrument in `ParseMetrics::new` and record it in `record`. A metric without attributes can be a DB 11 instrument; one with attributes goes in `Cells` and `Shared::points`. Add it to the table on the reference page and a check to `tests/metrics.rs`. What can break: the demo's scene 5 and `tests/metrics.rs`, which compare every series with what the parser returned.
+
+**Add a parse error code.** Add the line to `grammar/errors-1.txt`, a `Code` variant to `error.rs` (with `ALL`, `sqlstate` and the message), and run `render-grammar`.
+
+### 5. Explain it
+
+**2 minutes.** CrossDB's query language mixes SQL, graph patterns and document paths. This ticket wrote the program that reads it. It's a hand-written parser: one function per grammar rule, reading one token ahead, so it never backtracks. It builds a tree where every node knows exactly which characters it came from. When the query is wrong, it says where, with a standard SQLSTATE and our own code, lists what it expected, suggests a fix for typos and common habits from other databases, and carries on to report the next mistake too. It also prints a "fingerprint" of each query, with the values taken out, so the same query with different values counts as one. A wrapper records metrics as it parses: time per script, errors by code, statements, and an estimate of how many distinct query shapes it has seen, exported through the engine's telemetry. Every one of the 237 corpus queries goes through it in CI, and each is printed and parsed again to prove the printer is right.
+
+**10 minutes.** Add these points:
+- **The arena tree.** Typed indexes, spans as byte offsets, and why that's cheap.
+- **How errors are chosen.** The expected set, the reserved-word rule and its re-parse, recovery points and the cap.
+- **The nesting limit.** Why a parser fed by users needs one, and how 256 and 4 MiB were measured and chosen.
+- **The fingerprint.** What is masked, what keeps its case (JSON keys), and why the dialect is kept beside the hash.
+- **The round trip.** Why it's the printer's proof.
+- **The metrics.** Why `parse` stays pure, how the per-shard counters avoid shared cache lines, and how a HyperLogLog counts distinct shapes in 4 KiB.
+
+### 6. Q&A drill
+
+- *Why not report only the first error?* A script often has several independent mistakes; reporting them together saves round trips. The first is still marked as the primary one, and later errors are capped so a cascade can't drown it.
+- *How do you avoid cascades after an error?* Recovery skips to a clause, pipe step or statement boundary, reports at most one error per token, and doesn't re-report a bracket the failed statement opened.
+- *Why is `SELECT a FROM t WHERE` not "reserved word" but "unexpected end"?* Reading `WHERE` as a name would not let the parser go on, so `CQ-SYN-0004` would mislead. The rule is on the reference page.
+- *What happens with a 100,000-deep expression?* One `CQ-SYN-0007` at the token that would be level 257, and the rest of the statement is skipped; `tests/depth.rs` checks this.
+- *Does `IN (1)` fingerprint like `IN (1, 2, 3)`?* Yes: a list of constants is `?...` whatever its length, including one constant. `IN (c)` with a column stays as it is.
+- *Why estimate distinct shapes instead of counting them?* An exact set grows with every new shape, so its memory follows the workload. A 4096-register HyperLogLog stays at 4 KiB per dialect with about 1.6% standard error. The demo's scene 5 shows its estimate against the exact count.
+- *Does recording slow the parser?* It's a few relaxed atomic adds per script, on this shard's own cache lines, plus one byte `fetch_max` per statement. The fingerprinting it needs is the main extra work, and the caller would need the fingerprints anyway, so `parse_observed` returns them. Measuring that cost is deferred to the end of the project (rule 20).
+- *Is the fingerprint secure?* No. XXH3 is not cryptographic; the fingerprint groups statements, it doesn't authenticate them.
+
+### 7. Glossary
+
+- **Token:** one lexical unit: a keyword, name, literal, operator or punctuation, with its span.
+- **Span:** start and end byte offsets in the script text.
+- **Arena:** one vector per node kind holding a statement's nodes; nodes refer to each other by index.
+- **Expected set:** what the grammar would have accepted where the parser stopped.
+- **Recovery point:** a token where the parser starts again after an error.
+- **Primary error:** the first diagnostic of a script.
+- **Canonical text:** the tree printed back as CrossQL in one fixed spelling.
+- **Masked text:** canonical text with values replaced by `?` and constant lists by `?...`.
+- **Fingerprint:** the masked text, its dialect and its XXH3-64 hash.
+- **Round trip:** parse, print, parse again, and compare the trees.
+- **Nesting level:** one entry into a construct that can contain itself; the parser allows 256.
+- **HyperLogLog:** a fixed-size sketch that estimates how many distinct hashes it has seen.
+- **Register:** one byte of the sketch; it keeps the longest run of leading zeros (plus one) of the hashes that chose it.
+- **Snapshot source:** a function DB 11's registry calls at each snapshot, to add metrics kept outside the registry.
+- **Shard:** one copy of a counter, written by one core and summed at snapshot time.
+
+### 8. Exercises (with answers)
+
+1. *Run the demo.* From `crossdb/`: `cargo run --release -p crossdb-parse-demo`. **Answer:** five scenes, then "All five scenes behaved as they should."
+2. *Use the REPL.* `cargo run --release -p crossdb-parse-demo -- --repl`, then type `SELECT id FORM orders;`. **Answer:** `CQ-SYN-0001` at `orders` (1:16), because `FORM` was read as an alias of `id`. It carries "did you mean ORDER?" for `orders` itself, and the hint "FORM was read as an alias; did you mean FROM?". Type `\gql` and `MATCH (a)-[e]->(b) RETURN b;` to see a GQL tree; `\q` quits.
+3. *Same shape, same fingerprint.* In the REPL, enter `SELECT * FROM t WHERE id IN (1, 2)` and `select * from T where ID in (7)`. **Answer:** the same masked text `SELECT * FROM t WHERE id IN (?...)` and the same hash.
+4. *Break the printer.* In `print.rs`, in the `Expr::Between` arm (`src/print.rs:2898`), print `NOT BETWEEN` where it prints `BETWEEN`, and run `cargo run -p crossdb-crossql-corpus -- check-parser`. **Answer:** the round trip fails on the corpus queries that use `BETWEEN`. Revert it.
+5. *Remove a nesting guard.* Replace `self.nest(|p| p.or_expr_inner(cast))` in `parse/expr.rs` with a direct call and run `cargo test -p crossdb-crossql --test depth`. **Answer:** `the_limit_is_exact_and_the_next_statement_still_parses` and `every_construct_parses_to_the_limit_and_no_deeper` fail, then the test process overflows its stack (on Windows, exit code `0xc00000fd`, `STATUS_STACK_OVERFLOW`). Revert it.
+6. *Watch the metrics.* In the REPL, enter `SELECT 1;`, `SELECT 2;` and `SELECT FROM;`, then `\metrics`. **Answer:** `crossql.parse.duration count=3`; `crossql.parse.statements count=3 sum=2`; `crossql.parse.errors code=CQ-SYN-0001 sqlstate=42601 value=2` (`SELECT FROM` reports two errors: no select list, and no table after `FROM`); `crossql.parse.fingerprints dialect="CROSSQL 1" value=2`; and `crossql.parse.fingerprints.distinct dialect="CROSSQL 1" value=1`, because `SELECT 1` and `SELECT 2` have one shape.
+7. *Break the error count.* In `ParseMetrics::record` (`src/metrics.rs:169`), make the error loop add 2 instead of 1 (`fetch_add(2, Ordering::Relaxed)`), and run `cargo test -p crossdb-crossql --test metrics` and `cargo run -p crossdb-parse-demo -- --scene 5`. **Answer:** `every_series_matches_what_parse_reported` fails (the other four tests pass), and scene 5 prints `FAIL crossql.parse.errors equals the diagnostics returned, code by code` and exits 1 with "A scene did not behave as it should." (Deleting the loop instead doesn't compile: `code_index` becomes unused, and warnings are errors.) Revert it.
+
+## JAM-951 (spike): the C ABI async transport
+
+Spike JAM-951 decides how DB 27's C ABI moves requests from a caller in the same process to an engine core, and completions back. Its code never ships: the Rust side is the test crate `testing/crossdb-ffi-spike` and the .NET side is `benchmarks/Crossdock.CrossDb.Transport.Spike` (outside `crossdb/`). The measurements (from the dev machine, not verified) and the decision (DB 27 builds the proven design under rule 22; candidate 2, the rings, is a post-MVP candidate decided in JAM-997 under rule 20) are in the spike report, [`docs/spikes/ffi-async-transport.md`](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md).
+
+### 1. Code map and flow
+
+#### Where to start reading
+
+| File | What it holds |
+| -- | -- |
+| `testing/crossdb-ffi-spike/src/lib.rs` | The table of designs and where each lives |
+| `src/engine.rs` | The simulated engine core: `EngineSide` (the trait every transport implements), `SpinBudget`, and the loop `run` |
+| `src/wake.rs` | Sleeping and waking: `park` and `unpark`, the same for every design |
+| `src/mem.rs` | The shared block (`Shared`), 128-byte `Line`s, and the 32-byte completion `Cqe` |
+| `src/queue.rs` | The proven design (queue exports) and the platform option (callbacks) |
+| `src/rings.rs` | Candidates 1 and 2: the submission and completion rings, with their layout and protocol in the module docs |
+| `src/inplace.rs` | Candidate 3: in-place completion slots |
+| `src/topology.rs` | Which logical processors share a core (candidate 4) |
+| `src/clock.rs` | The CPU counter used for per-operation stamps |
+| `src/rivals.rs` | io_uring and IOCP rivals through `crossdb-sys` |
+| `src/ffi.rs` | The C interface: every export, each wrapped in `catch_unwind` |
+| `tests/exactly_once.rs` | The correctness tests, also run under Miri in the nightly GitHub workflow |
+| `benchmarks/Crossdock.CrossDb.Transport.Spike/Transports.cs` | The .NET side of each protocol |
+| `…/Bench.cs`, `Stats.cs`, `Program.cs` | The harness: placement, the run loop, the bootstrap, the report |
+
+#### Flow: one round trip on the rings (candidate 2)
+
+1. **Submit (.NET).** `RingTransport.Submit` (`Transports.cs`) checks for room against `sq_head`, then writes one 32-byte entry per statement into the submission ring and copies each payload into its slot. It publishes them all with one release store of `sq_tail`. Then a full fence and a read of `engine_sleeping`: only if the engine is asleep does it call `spike_ring_doorbell`, which unparks the engine thread.
+2. **Take (engine).** `RingEngine::take` (`src/rings.rs`) acquire-loads `sq_tail`, reads every new entry, computes each statement's result, and release-stores `sq_head`.
+3. **Complete (engine).** `RingEngine::complete` writes one completion per statement and release-stores `cq_tail`. Then a full fence and a read of `caller_waiting`: it unparks the caller only if the caller is asleep.
+4. **Wait (.NET).** `RingTransport.Wait` reads `cq_tail`. If nothing is there, it spins up to its adaptive budget, then calls `spike_ring_wait`, which parks the thread until the completion ring is not empty. It copies the completions out and release-stores `cq_head`.
+
+With both sides hot, a round trip makes no function call into Rust at all: it is stores and loads on shared memory.
+
+#### Flow: the proven design
+
+`spike_q_submit` copies the statements into a `crossdb_prims::spsc` queue and wakes the engine if it sleeps. The engine pushes completions into a second queue. `spike_q_poll` copies them out, or `spike_q_wait` blocks until one arrives. Every request and every result is a call.
+
+### 2. Designs and why
+
+#### One engine loop for every design
+
+Every transport implements `EngineSide` (`take`, `complete`, `has_work`, `prepare_sleep`, `finish_sleep`), and one loop drives them all (`engine.rs`, `run`). Differences in the measurements then come from the transports, not from different engine loops. The spike deliberately does not use `crossdb-rt` itself, so nothing else runs on the core.
+
+#### The sleeping flag and the fence (the Dekker pattern)
+
+Before parking, a side stores 1 into its "sleeping" flag, issues a `SeqCst` fence, and checks for work once more. The other side publishes, fences, then reads the flag. With a fence on both sides, at least one of them sees the other's write, so a sleeper is never left asleep with work pending. When the flag is 0, the doorbell (a system call) is skipped. That is the common case under load. io_uring's SQ-poll mode uses the same idea with `IORING_SQ_NEED_WAKEUP`.
+
+#### Adaptive spinning
+
+`SpinBudget` spins for twice an exponentially weighted mean of recent idle gaps (weight 1/8), capped. A partner that answers quickly keeps the side spinning; a long pause stops the spinning. Gaps above the cap count as the cap, so one long pause cannot switch spinning off for good. glibc's adaptive mutex uses the same formula for locks.
+
+#### In-place slots need more than three states
+
+FlexSC's syscall pages use free, submitted, busy and done. Our slots add `FOLLOWER` for the second and later statements of an entry, and `TAKEN` for an entry the engine holds. Without `TAKEN`, an engine that holds entries (to complete them out of order) can lap the array and take a held entry twice. The exactly-once tests caught exactly that in the first version.
+
+#### Engine-owned shared memory, read by layout
+
+The Rust side allocates each block (`mem.rs`, `Shared`) and writes a header with a magic number, a version and the offsets. The .NET side reads the header to find everything else and refuses an unknown layout. One allocation, aligned to 128 bytes, and every counter on its own 128-byte line, so two counters never share a cache line or an adjacent-line prefetch pair.
+
+#### A panic never crosses the boundary
+
+Every export runs inside `catch_unwind` (`ffi.rs`, `guard`) and returns an error code instead. Unwinding out of an `extern "C"` function aborts the process.
+
+#### The CPU counter, not `Stopwatch`
+
+On Windows, `Stopwatch` ticks every 100 ns, coarser than the differences being measured. `spike_ticks` reads RDTSC (x86_64) or `CNTVCT_EL0` (aarch64). The harness calibrates its rate against `Stopwatch` and reports what one stamp costs.
+
+### 3. Stack concepts
+
+- **`LibraryImport` and source-generated P/Invoke.** .NET generates the marshalling code at compile time. Every argument here is blittable (integers and pointers), so a call is a direct native call. [Docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation).
+- **`SuppressGCTransition`.** It skips the switch from cooperative to preemptive GC mode on a call. It is allowed only for functions that run for under 1 µs, never block, never call back, never throw and do not touch locks or other concurrency primitives. That is why `spike_q_submit`, which may wake the engine, does not carry it. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute).
+- **`UnmanagedCallersOnly` and `delegate* unmanaged`.** These let native code call a static C# method through a plain function pointer, which is how the callbacks design delivers completions. [Docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.unmanagedcallersonlyattribute).
+- **`Volatile.Read` and `Volatile.Write`, `Interlocked.MemoryBarrier`.** These are the .NET counterparts of Rust's Acquire loads, Release stores and `fence(SeqCst)`. Both sides must use matching orderings on the same shared memory.
+- **`std::thread::park` and `unpark`.** Each thread has a token, so an `unpark` that comes before the `park` is not lost. `park` may return spuriously, so every park sits in a loop that re-checks its condition. [Docs](https://doc.rust-lang.org/std/thread/fn.park.html).
+- **SMT (Hyper-Threading).** Two hardware threads on one core share its L1 data cache, so a cache line moves between them without leaving the core.
+- **Percentile bootstrap.** Resample the 30 per-run values with replacement 10,000 times, take each resample's median, and read the 0.5th and 99.5th percentiles: a 99% interval with no assumption about the distribution's shape.
+
+### 4. Change it yourself
+
+#### A. Add a design
+
+1. Implement `EngineSide` for its engine side in a new module under `src/`, and add a Rust caller with the same protocol.
+2. Add `create`, `base` or submit, wait and `destroy` exports to `ffi.rs`, each inside `guard`.
+3. Add a case to `tests/exactly_once.rs`, then run `cargo test -p crossdb-ffi-spike`. Miri covers it in the nightly GitHub workflow (rule 21: never locally).
+4. Add its .NET side to `Transports.cs`, a row to `Designs.All` (`Bench.cs`), and a case to `Check.cs`. Then run `-- check`.
+
+#### B. Change a ring's size or layout
+
+The layout lives in two places: the Rust module docs and constants (`rings.rs`, `inplace.rs`) and the .NET constants (`Transports.cs`). Change both, then bump the version field on both sides so a mismatch is refused, not misread.
+
+#### C. Run a quick measurement
+
+`dotnet run -c Release --project benchmarks/Crossdock.CrossDb.Transport.Spike -- run --runs 3 --ops 100000 --scenarios 1x1`, or `-- demo`.
+
+### 5. Explain it
+
+#### 2-minute version
+
+A .NET program calls CrossDB through a C interface. The question was how requests and results should cross that boundary. The usual way, as in PostgreSQL's libpq, is a function call for each request and each result. The alternative is shared memory: the caller writes requests into a ring the engine reads, and the engine writes results into a ring the caller reads, as Linux's io_uring does with the kernel. Then, while both sides are busy, a round trip involves no function call at all, only memory both can see. The spike built the conventional design, four new ones and five rivals behind one interface. It checked each for exactly-once delivery under random delays and reordering, in Rust (also under Miri) and in .NET, and timed millions of round trips from .NET with the CPU's own clock. The report holds the numbers, the 99% intervals and the decision. The numbers came from a shared dev machine, so they are not verified. The first version of the engine's C interface builds the conventional design; the rings are reconsidered with GitHub measurements at the end of the project.
+
+#### 10-minute version
+
+Add to the 2-minute version:
+
+1. **Why sleeping matters.** Spinning is fastest but burns a core. Sleeping saves the core but costs a wake-up through the OS. The adaptive budget spins only as long as the partner usually takes to answer.
+2. **Why the doorbell is usually free.** Each side announces when it sleeps. The other side only makes the wake-up call when that flag is set, and a fence on both sides guarantees nobody is missed.
+3. **In-place completion.** The result goes back into the request's own slot, an idea from FlexSC (OSDI 2010). The question is whether that saves cache-line traffic.
+4. **Sibling hardware threads.** Two hardware threads of one core share its L1 cache, so the hand-off never leaves the core. The cost is that they also share the core's execution units.
+5. **How it was measured fairly.** Every design ran in every round in a shuffled order, 30 times. Every result was checked. The figures are medians with bootstrap intervals, and the decision rule is fixed in advance.
+
+### 6. Q&A drill
+
+1. **Why not just use callbacks?** A callback runs on the engine thread, so the caller still needs a queue and a wake-up to learn about it; it moves the problem rather than solving it. It also puts managed code on an engine core.
+2. **Why `SeqCst` fences and not just Acquire/Release?** The sleep handshake needs a store followed by a load of a different location on each side (store "sleeping", load the ring; store the ring, load "sleeping"). Release/Acquire does not order a store before a later load. A full fence does.
+3. **What stops the completion ring from overflowing?** The caller keeps at most as many statements outstanding as the ring holds, and the rings are the same size. The engine also waits for room if a caller breaks the rule.
+4. **How do you know the .NET side follows the protocol?** `-- check` runs it under the same reordering and delay settings as the Rust tests, verifying every result and that each statement completes exactly once.
+5. **Why is the stamp an FFI call?** .NET has no RDTSC intrinsic. The call costs a few nanoseconds, is the same for every design, and is reported.
+
+### 7. Glossary
+
+- **Doorbell:** the call that wakes a sleeping engine thread.
+- **Entry:** one submission of 1 to 64 statements, completed as a unit.
+- **SQ / CQ:** submission queue / completion queue (ring buffers).
+- **In flight:** entries submitted and not yet completed.
+- **Spin-then-park:** spin for a while, then sleep.
+- **SMT sibling:** the other hardware thread of the same physical core.
+- **Invariant TSC:** a time-stamp counter that runs at a constant rate in every power state.
+- **Percentile bootstrap:** a confidence interval made by resampling the data.
+
+### 8. Exercises (with answers)
+
+1. **Run `-- info`. What is the round-trip hardware limit between cores, and between sibling threads?** It is printed as twice the one-way ping-pong. The sibling figure is lower because the line stays inside one core.
+2. **In `RingEngine::prepare_sleep` (`src/rings.rs`), delete the `fence(Ordering::SeqCst)` and push to a branch, then start `crossdb-nightly.yml` on it (rule 21: Miri never runs locally). What can happen?** Miri may find the lost wake-up. The engine sleeps with an entry pending, and the test hangs until Miri reports a deadlock.
+3. **Make `InPlaceEngine::take` skip its `TAKEN` store and run `cargo test -p crossdb-ffi-spike --release`. Which test fails, and why?** `in_place_completion`. With hold 8, the cursor laps the array and takes held entries again: a completion arrives twice, or the loop never ends.
+
+## DB 11: errors, diagnostics and telemetry
+
+DB 11 (JAM-738) is an MVP ticket (rule 22), so this section is short. The design is on [CrossDB Architecture](CrossDB-Architecture#errors-diagnostics-and-telemetry-db-11).
+
+### 1. Code map and flow
+
+Start with `crossdb/errors.txt`: every code the engine can return. `crossdb-errgen` (`tools/crossdb-errgen/src/lib.rs:112`, `parse`) reads it and writes `crates/crossdb-diag/src/codes.rs` (the `Code` enum), the C# table and the wiki page.
+
+One damaged page, as the demo's `read_page` (`demos/crossdb-diag-demo/src/lib.rs:57`) shows:
+
+1. `PagePrefix::read` returns a `FormatError` with the offset and the field.
+2. The caller builds an `Error` (`crates/crossdb-diag/src/error.rs:111`) with `Code::PageChecksumMismatch` and `key=value` fields. A crate's own error enum gets its code from the `Diagnostic` trait (`error.rs:100`) through `Error::from_diagnostic` (`error.rs:133`).
+3. `Telemetry::error` (`crates/crossdb-diag/src/telemetry.rs:325`) records it as an ERROR log record, with the trace context if there is one.
+4. `QuarantineLog::quarantine` (`crates/crossdb-diag-store/src/quarantine.rs:243`) appends a record and syncs it. Later reads ask `is_quarantined` first.
+
+In the engine, DB 13's `PageStore::read` (`crates/crossdb-page/src/store.rs`) runs this flow for a page that fails its checksum or its ID check (a misdirected write): it first repairs the page from the doublewrite file when that holds an image of it, and quarantines it only when it does not.
+
+One traced request:
+
+1. `TraceContext::parse` (`crates/crossdb-diag/src/trace.rs:92`) reads the caller's `traceparent`.
+2. `Telemetry::span` (`telemetry.rs:369`) starts a span under it, and `child` (`trace.rs:147`) gives each nested span a new span id in the same trace.
+3. A dropped `Span` guard puts the finished span in the bounded buffer.
+4. `Telemetry::flush` (`telemetry.rs:435`) takes the buffered logs and spans plus a metrics snapshot and hands one `Batch` to each exporter.
+5. The OTLP file exporter (`crates/crossdb-diag-store/src/otlp_file.rs:321`) encodes the batch with `crossdb_diag::otlp` and appends a record.
+
+### 2. Designs and why
+
+- **A registry file, generated tables.** The Rust, C# and wiki tables can't drift, and `check --base` makes a code's name and SQLSTATE permanent (they are part of the client API). The rejected alternative was codes declared in Rust, with no cross-language check.
+- **SQLSTATE classes.** Clients and tools already understand the five-character SQLSTATE (class plus subclass). The .NET side maps a class to an exception subclass.
+- **Explicit trace context.** Each call takes `Option<&TraceContext>`. A thread-local "current span" would be wrong on a thread-per-core runtime, where one thread runs many tasks.
+- **Bounded buffers that drop and count.** The engine never waits for an exporter. Lost records show up in `Telemetry::health`.
+- **Sharded metrics.** Each core adds to its own shard, and the shards are summed only when a snapshot is taken.
+- **Exponential histograms.** `bucket_index` (`crates/crossdb-diag/src/metrics.rs:90`) maps powers of two exactly, so a value never lands in the wrong bucket because of `f64` rounding at a boundary. Other values may land one bucket off when within one `f64` rounding step of a boundary, as its comment says.
+- **Hand-written OTLP.** Rule 12 rules out a protobuf library. The `protoc` test checks our bytes against the specification's own `.proto` files.
+- **Two crates.** `crossdb-diag` (platform) has no workspace dependencies, so even `crossdb-sys` can use it. Anything that writes files goes in `crossdb-diag-store` (storage), because it needs the file prefix and durable appends.
+
+### 3. Stack concepts
+
+- **Traits as an interface to many enums.** `Diagnostic` is implemented per error type in each crate's `diag` module. The match in each implementation is exhaustive, so a new variant doesn't compile until it has a code ([The Rust Book, chapter 6.2](https://doc.rust-lang.org/book/ch06-02-match.html)).
+- **Atomics for counters.** Counter shards are `AtomicU64` with relaxed ordering: only the sum matters, not the order between cores ([`std::sync::atomic`](https://doc.rust-lang.org/std/sync/atomic/)).
+- **Protobuf wire format.** Varints, length-delimited fields and packed repeated fields ([Protocol Buffers encoding](https://protobuf.dev/programming-guides/encoding/)).
+
+### 4. Change it yourself
+
+- **Add an error code:**
+  1. Add a line to `crossdb/errors.txt`.
+  2. Run `cargo run -p crossdb-errgen -- generate`.
+  3. Use `Code::<Name>`.
+  4. Commit the three generated files.
+
+  CI fails if you forget step 2.
+- **Retire a code:** replace its line with `retired <Name> <JAM-N>`. Deleting the line fails `check --base`.
+- **Map a new error variant:** add an arm to its `Diagnostic::code` match. The compiler lists every match you missed.
+- **Add a metric:** use `t.metrics().counter(name, unit, description)` and `.add(core, n)`. For a value another crate already keeps, register a snapshot-time source with `MetricsRegistry::add_source` (`metrics.rs:358`) instead.
+
+### 5. Explain it
+
+**2 minutes:** "Every error CrossDB returns has a stable name and a SQL-standard code, generated from one file into Rust, C# and the docs, and CI won't let a code be renamed. Errors, logs, traces and metrics all go through one small telemetry hub, written from scratch, that exports to the console or to OTLP files any OpenTelemetry tool can read. A damaged page is reported with its file, page and checksums, then repaired from the doublewrite file or, with no copy there, quarantined so it is never served again."
+
+**10 minutes:** walk through the two flows above, then the trade-offs: dropping records rather than blocking, explicit trace context on a thread-per-core runtime, and checking the hand-written protobuf encoder with Google's `protoc`.
+
+### 6. Q&A drill
+
+- *Why not use the `tracing` or `opentelemetry` crates?* Rule 12: no third-party crates. The `protoc` test checks our output against the specification instead.
+- *What happens when an exporter is slow?* Records past the buffer limit are dropped and counted; the engine never waits.
+- *Can a code's SQLSTATE change?* No. `crossdb-errgen check --base` fails the PR.
+
+### 7. Glossary
+
+- **SQLSTATE:** the five-character status code of the SQL standard. Its first two characters are the class.
+- **OTLP:** the OpenTelemetry Protocol, used for logs, traces and metrics.
+- **Trace context:** a trace id and a parent span id, passed between services in the W3C `traceparent` header.
+- **Quarantine:** a unit, such as a page, that failed its check and is refused from then on, until an operator releases it.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-diag-demo -- --dir <scratch>`, then `cargo run -p crossdb-diag-store -- quarantine release <scratch>/scene-1 orders.cdb 2 test` twice. *The second release fails with `UnitNotQuarantined (55000)` and exits 1.*
+2. Rename a code in `errors.txt` and run `cargo run -p crossdb-errgen -- check --base HEAD`. *It reports that the old name was removed or renamed.*
+3. Delete the `Event::DirectoryInUse` arm of `Event::severity` in `crates/crossdb-sys/src/diag.rs`. *`cargo build` fails with a non-exhaustive match error.*
+
+## DB 13: pages, data files and the doublewrite file
+
+DB 13 (JAM-740) is an MVP ticket (rule 22), so this section is short. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13); the pieces are on [CrossDB Architecture](CrossDB-Architecture#pages-db-13).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-page/src/header.rs`: `PageId` (`:50`, `new`) packs a size class and an index; `offset` (`:82`) is where the page lives in its data file. `write_header` (`:137`) and `seal` (`:154`) build a page's 72-byte header; `read_header` (`:204`) checks it.
+
+One write, `PageStore::write` (`crates/crossdb-page/src/store.rs:526`):
+
+1. It takes the ring's lock and checks each page with `ids` (`:467`): a sealed page with a valid ID that is not quarantined.
+2. `write_batch` (`:490`) encodes one batch (`doublewrite::encode_batch`, `doublewrite.rs:124`), appends it to the ring of `crossdb.dwb` and flushes it.
+3. Each page is written in place (`write_in_place`, `:452`) and the data files are flushed (`flush`, `:459`). Only then is the ring's lock released.
+
+One read, `PageStore::read` (`:349`):
+
+1. A quarantined page is refused at once, without reading the disk.
+2. `read_in_place` (`:360`) reads the page and checks it with `read_header`.
+3. A page that fails its checksum or ID check goes to `repair_or_quarantine` (`:385`). It takes the ring's lock, reads the page again (a write may have just fixed it), scans the ring (`doublewrite::scan`, `doublewrite.rs:317`) and rewrites the page from its newest image there. With no image, it records the page in DB 11's quarantine log.
+
+Opening, `PageStore::open` (`:185`), runs `recover` (`:272`) before any read: every page in the ring whose copy in place fails its checks is restored from its newest image.
+
+### 2. Designs and why
+
+- **A doublewrite file.** A crash during an in-place write can leave a page half old and half new (a torn page). Its checksum catches that, but cannot undo it. A full copy of each page is written and flushed to `crossdb.dwb` first, so a torn page always has an intact copy. MySQL's InnoDB uses the same idea ([doublewrite buffer](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html)). The rejected alternative was full-page images in the WAL (PostgreSQL's [`full_page_writes`](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-FULL-PAGE-WRITES)), since DB 16's WAL did not exist yet.
+- **The page ID in every page.** A page written to the wrong place still has a valid checksum. Only the stored ID shows it is in the wrong place (`PageError::Misdirected`).
+- **One lock from batch to flush.** The ring wraps and grows. If a later batch could overwrite an earlier one before that one's pages were flushed in place, a crash could leave a torn page with no copy. Holding the ring's lock for the whole write rules that out.
+- **Create, flush, rename.** A data file or the doublewrite file is written as `<name>.new`, flushed and renamed over `<name>` (`create`, `store.rs:123`), so a crash never leaves a file with a torn header.
+- **Repair on read, else quarantine** (decision 25). Every write goes through the ring, so the ring's newest image of a page is the page's last write. A damaged page with no image cannot be trusted, so it is set aside instead of being served.
+- **Telemetry without a handle in the hot path.** Events go through the `Storage`'s event sink. The metrics are atomics that a registry source reads only when a snapshot is taken (`Stats::points`, `store.rs:72`).
+
+### 3. Stack concepts
+
+- **`Mutex` guards as scopes.** The ring's lock is a `MutexGuard` held across the whole write. It is released when it goes out of scope, or explicitly with `drop` ([`std::sync::Mutex`](https://doc.rust-lang.org/std/sync/struct.Mutex.html)).
+- **Atomic counters.** `fetch_add` and `fetch_max` with `Ordering::Relaxed`: only the values matter, not their order relative to other memory ([`AtomicU64`](https://doc.rust-lang.org/std/sync/atomic/struct.AtomicU64.html)).
+- **Renaming over a file.** `std::fs::rename` replaces the target if it exists ([`std::fs::rename`](https://doc.rust-lang.org/std/fs/fn.rename.html)); `Storage::rename` then flushes the directory so the rename itself survives a crash.
+
+### 4. Change it yourself
+
+- **Add a page type:** give it an ID in `PageType` (`header.rs`), write its body checks like `row.rs`'s `check_body` (`:301`), specify its layout on the Storage Format wiki page first (rule 14), and add golden files.
+- **Change the default ring size:** `doublewrite::DEFAULT_RING`. A larger batch still grows the ring by itself.
+- **Add a page event:** add a variant to `Event` (`crates/crossdb-sys/src/events.rs`), its name and fields, its severity in `diag.rs` (the match is exhaustive, so it won't compile until you choose), and an entry in the console test's `events()`.
+
+### 5. Explain it
+
+**2 minutes:** "Each page is a power-of-two size, from 4 KiB to 2 GiB, and starts with a checked header that names the page. Every read checks the checksum and the name, so a flipped bit or a page written to the wrong place is caught. Every write first goes to a doublewrite file and is flushed, then to its place. So if the machine dies mid-write, the next open repairs the page from the copy. A damaged page with no copy is quarantined, and is never served until an operator releases it."
+
+**10 minutes:** walk through the write and read flows above, then the trade-offs: two flushes per write in exchange for torn-page repair, why the ID check is needed beyond the checksum, and why the ring's lock covers the whole write.
+
+### 6. Q&A drill
+
+- *Why not rely on the checksum alone?* It detects a torn page but cannot repair it, and it passes a whole page written to the wrong place.
+- *What does a write cost?* Two flushes: the batch, then the data files. Benchmarks are deferred until after the MVP (rules 20 and 22).
+- *Can recovery restore an older version over a newer one?* No. A page that passes its checks in place is never replaced, and the ring keeps the image with the highest sequence.
+
+### 7. Glossary
+
+- **Size class:** n in 2^n bytes, 12 to 31; one data file per class, `crossdb.data.<n>`.
+- **Torn page:** a page only partly written when a crash hit.
+- **Misdirected write:** a whole, valid page written at the wrong offset.
+- **Ring:** the doublewrite file's area of batches; writing wraps to its start when the next batch does not fit before its end.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-page-demo`. *Step 3 prints `problem=misdirected found=16:0`, then `page.torn_repaired`, and the read succeeds.*
+2. In `PageStore::read` (`store.rs:349`), return the error instead of calling `repair_or_quarantine`, then run `cargo test -p crossdb-page --test store`. *`a_damaged_page_with_a_copy_in_the_ring_is_repaired_by_the_read` fails.*
+3. Remove the quarantine check in `ids` (`store.rs:467`) and run the same tests. *`a_damaged_page_with_no_copy_is_quarantined_until_released` fails: the write is no longer refused.*
+
+## DB 16: the write-ahead log and group commit
+
+DB 16 (JAM-743) is an MVP ticket (rule 22), so this section is short. The byte layouts are on [CrossDB Storage Format, "Write-ahead log (DB 16)"](CrossDB-Storage-Format#write-ahead-log-db-16); the pieces are on [CrossDB Architecture](CrossDB-Architecture#write-ahead-log-db-16).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-wal/src/format.rs`: `encode_record` (`:388`) and `decode_record` (`:565`) are one record; `seal_batch` (`:654`) and `check_batch` (`:726`) are one batch; `encode_control` (`:809`) and `decode_control` (`:837`) are the control file.
+
+One durable commit, `Wal::commit` (`crates/crossdb-wal/src/wal.rs:540`):
+
+1. `Inner::append` (`:1027`) checks the record, takes the state lock, encodes the commit record onto the open batch and returns its LSN: the open batch's LSN plus the bytes before it.
+2. `Inner::flush_past` (`:1057`) waits until the flushed LSN is past that LSN. If another thread is flushing, it waits on the condition variable. Otherwise it leads: it seals the open batch with the previous batch's checksum, starts a new open batch and releases the lock, so other threads keep appending.
+3. `write_batch` (`:1128`) writes the batch into its segment, or into two when it crosses a segment's end, and flushes each one. The leader then sets the flushed LSN and wakes every waiter; those it covered return.
+4. `after_flush` (`:1153`) tells the archive hook of each completed segment. When the batch is the first in a new segment, it moves the scan start (`write_control`, `:1001`), recycles what no hold keeps (`recycle`, `:921`) and checks the holds against the blocking limit (`check_blocking`, `:962`). Then it makes sure the next segment exists.
+
+Opening, `Wal::open` (`:308`), finds the segments and the control file, checks every segment header, then `recover` (`:673`) reads the batches from the scan start, cuts the log at the first one not accepted and zeroes the rest of its segment.
+
+The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`) runs before the doublewrite batch of every write and asks the log (`LogFlush`, `crates/crossdb-page/src/log.rs`) to flush past the highest page LSN.
+
+### 2. Designs and why
+
+- **Write-ahead logging.** A change is logged, and the log flushed, before the page it changes is written in place, so after a crash the log can redo what the pages lack and undo what they hold of transactions that did not commit. This is the WAL protocol of ARIES (Mohan et al., "ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging", ACM TODS 17(1), 1992, [doi:10.1145/128765.128770](https://doi.org/10.1145/128765.128770)). Redo and undo come with DB 17.
+- **The LSN is the byte offset.** A record is found from its LSN by arithmetic (segment, then offset), with no index. Batches start on 4096-byte boundaries so a batch is written in whole blocks.
+- **Group commit with a leader.** One flush makes every commit in the batch durable, so many threads committing at once share flushes (the demo's step 1 shows the count). The leader releases the lock before it writes, so the next batch fills while this one is flushed.
+- **A checksum chain.** Each batch names the previous batch's checksum. The old bytes left in a recycled segment, or a batch torn by a crash, cannot pass as the next batch: the scan stops there.
+- **Relaxed commits.** Like PostgreSQL's `synchronous_commit = off` ([Asynchronous Commit](https://www.postgresql.org/docs/current/wal-async-commit.html)), a relaxed commit returns before its record is flushed, and a timer (PostgreSQL's `wal_writer_delay`, 200 ms by default, [WAL configuration](https://www.postgresql.org/docs/current/runtime-config-wal.html)) flushes it later. Crossdock's modules use durable commits only.
+- **Recycling segments.** A segment no longer needed is renamed and its header rewritten instead of deleting it and creating a new one, so the log does not allocate a file while commits wait.
+
+### 3. Stack concepts
+
+- **`Condvar`.** Waiters sleep on a condition variable with the state lock released, and the leader wakes them all with `notify_all` after a flush. A woken thread checks its condition again, since wakeups can be spurious ([`std::sync::Condvar`](https://doc.rust-lang.org/std/sync/struct.Condvar.html)).
+- **`wait_timeout` for the timer.** The relaxed thread waits on a condition variable with a timeout, so `Drop` can stop it at once instead of waiting out a sleep ([`Condvar::wait_timeout`](https://doc.rust-lang.org/std/sync/struct.Condvar.html#method.wait_timeout)).
+- **Trait objects across crates.** `crossdb-page` cannot depend on `crossdb-wal` (the WAL depends on the page crate's tuple checks), so the store takes an `Arc<dyn LogFlush>` and `Wal` implements it.
+
+### 4. Change it yourself
+
+- **Add a record kind:** kind 5 is reserved for DB 17's checkpoint. Specify its body on the Storage Format page first (rule 14), add a `RecordBody` variant, its encoding in `encode_record` and its checks in `decode_record`, and add it to the golden example (`src/golden.rs`) as a new format version.
+- **Change a default:** `WalOptions::default` (`wal.rs:71`): the segment size, the relaxed delay and the blocking limit.
+- **Add a WAL event:** as for a page event: a variant in `crates/crossdb-sys/src/events.rs`, its severity in `diag.rs` and an entry in the console test's `events()`.
+
+### 5. Explain it
+
+**2 minutes:** "Every change is written to a log, and the log is flushed to disk before the changed page is. A commit is durable once its record is flushed. Many threads commit at once, so the first one that needs a flush writes everybody's records in one go, and the rest just wait for it. The log is split into 64 MiB files; old ones are reused once nothing needs them, and a reader such as a backup can hold them until it is done. If the machine dies in the middle of a write, the next open finds where the good log ends and cuts there."
+
+**10 minutes:** walk through the commit flow above, then the trade-offs: how group commit trades a little latency for far fewer flushes, why the checksum chain makes the end of the log unambiguous, and why a hold that never moves is a warning, not an error.
+
+### 6. Q&A drill
+
+- *What does a durable commit cost?* One flush of its batch, shared with every commit in the same batch. Benchmarks are deferred until after the MVP (rules 20 and 22).
+- *Can a crash lose a durable commit?* No: `commit` returns only after the flush that covers its record. A relaxed commit can be lost.
+- *What stops a segment from being recycled?* The scan start (later also DB 17's redo start) and every retention hold.
+
+### 7. Glossary
+
+- **LSN:** log sequence number, the byte offset of a record in the log's stream.
+- **Batch:** the unit the log writes and flushes: a header and the records of one group commit, padded to 4096 bytes.
+- **Scan start:** where opening starts reading; a batch's LSN, kept in the control file.
+- **Retention hold:** a named LSN before which the log must not be recycled.
+- **CLR:** a compensation log record, logged when a change is undone; its undo-next LSN says what to undo next.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-wal-demo`. *Step 1 prints 200 commits made durable in far fewer flushes.*
+2. In `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`), return `Ok(())` at once, then run `cargo test -p crossdb-wal --test wal the_wal_rule`. *The test fails: "the page write flushed the log first".*
+3. In `Inner::release_hold` (`wal.rs:1263`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: after the release every segment is still there, so the segment count does not drop.*

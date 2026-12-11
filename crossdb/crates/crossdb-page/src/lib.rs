@@ -1,4 +1,26 @@
-//! CrossDB storage: page format with variable-size pages (planned: DB 13).
+//! CrossDB storage: pages (DB 13, JAM-740). Specified on the wiki page CrossDB-Storage-Format, section
+//! "Pages (DB 13)" (rule 14).
 //!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: storage.
+//! - [`header`]: page IDs, size classes and the 72-byte header every page starts with.
+//! - [`row`]: the slotted `ROW` page (`page-row/1`).
+//! - [`data_file`]: `crossdb.data.<n>`, the pages of one size class (`data-file/1`).
+//! - [`doublewrite`]: `crossdb.dwb`, the ring of page images that repairs a torn page (`doublewrite/1`).
+//! - [`store`]: [`PageStore`], which writes pages through the doublewrite file and repairs torn pages on open.
+//! - [`log`]: [`LogFlush`], the write-ahead log as the page store sees it, to keep the WAL rule (DB 16).
+//! - [`golden`]: the examples behind the golden files.
 #![forbid(unsafe_code)]
+
+pub mod data_file;
+pub mod doublewrite;
+mod error;
+pub mod golden;
+pub mod header;
+pub mod log;
+pub mod row;
+pub mod store;
+
+pub use error::PageError;
+pub use header::{PageHeader, PageId, PageType};
+pub use log::LogFlush;
+pub use row::{PutError, RowPage};
+pub use store::{PageStore, Recovery};

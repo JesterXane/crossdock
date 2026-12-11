@@ -1,0 +1,366 @@
+== 1 Lexical
+SELECT 'abc
+error CQ-LEX-0001 (42601) at 1:8-1:12: the character string has no closing quote
+1 | SELECT 'abc
+  |        ^^^^
+  hint: close it with ' (a ' inside the string is written '')
+
+== 2 Lexical
+SELECT "total
+error CQ-LEX-0002 (42601) at 1:8-1:14: the delimited identifier has no closing quote
+1 | SELECT "total
+  |        ^^^^^^
+  hint: close it with "
+
+== 3 Lexical
+SELECT 1 /* note
+error CQ-SYN-0001 (42601) at 1:11-1:12: expected an expression, found *
+1 | SELECT 1 /* note
+  |           ^
+  hint: this /* starts no comment because nothing closes it; close it with */
+
+== 4 Lexical
+SELECT `name` FROM t
+error CQ-LEX-0003 (42601) at 1:8-1:9: no token starts with '`' (U+0060)
+1 | SELECT `name` FROM t
+  |        ^
+  hint: quote identifiers with double quotes: "name"
+error CQ-LEX-0003 (42601) at 1:13-1:14: no token starts with '`' (U+0060)
+1 | SELECT `name` FROM t
+  |             ^
+  hint: quote identifiers with double quotes: "name"
+
+== 5 Lexical
+SELECT 'it's' FROM t
+error CQ-LEX-0001 (42601) at 1:13-1:21: the character string has no closing quote
+1 | SELECT 'it's' FROM t
+  |             ^^^^^^^^
+  hint: the string ended at the ' before s; to put ' inside a string, double it: ''
+
+== 6 Lexical
+SELECT * FROM t WHERE a == 1
+error CQ-SYN-0001 (42601) at 1:26-1:27: expected ALL, ANY, SOME or an expression, found =
+1 | SELECT * FROM t WHERE a == 1
+  |                          ^
+  hint: comparison is a single =: a = 1
+
+== 7 Lexical
+SELECT * FROM t WHERE a > 1 && b < 2
+error CQ-SYN-0001 (42601) at 1:29-1:30: expected an operator, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found &
+1 | SELECT * FROM t WHERE a > 1 && b < 2
+  |                             ^
+  hint: && is not an operator: use AND
+
+== 8 Lexical
+SELECT * FROM t WHERE name = ‘Bob’
+error CQ-LEX-0003 (42601) at 1:30-1:31: no token starts with '‘' (U+2018)
+1 | SELECT * FROM t WHERE name = ‘Bob’
+  |                              ^
+  hint: curly quotes often come from a word processor; use straight quotes: 'text'
+error CQ-LEX-0003 (42601) at 1:34-1:35: no token starts with '’' (U+2019)
+1 | SELECT * FROM t WHERE name = ‘Bob’
+  |                                  ^
+  hint: curly quotes often come from a word processor; use straight quotes: 'text'
+
+== 9 Keyword typos
+SELCT a FROM t
+error CQ-SYN-0001 (42601) at 1:1-1:6: expected a statement, found a name SELCT
+1 | SELCT a FROM t
+  | ^^^^^
+  did you mean SELECT?
+
+== 10 Keyword typos
+SELECT a FORM t
+error CQ-SYN-0001 (42601) at 1:15-1:16: expected ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found a name t
+1 | SELECT a FORM t
+  |               ^
+  hint: FORM was read as an alias; did you mean FROM?
+
+== 11 Keyword typos
+SELECT a FROM t WEHRE a > 1
+error CQ-SYN-0001 (42601) at 1:23-1:24: expected (, TABLESAMPLE, a join, ,, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found a name a
+1 | SELECT a FROM t WEHRE a > 1
+  |                       ^
+  hint: WEHRE was read as an alias; did you mean WHERE?
+
+== 12 Keyword typos
+SELECT a FROM t GROUP a
+error CQ-SYN-0001 (42601) at 1:23-1:24: expected BY, found a name a
+1 | SELECT a FROM t GROUP a
+  |                       ^
+  hint: write GROUP BY ...
+
+== 13 Keyword typos
+SELECT a FROM t ORDER a
+error CQ-SYN-0001 (42601) at 1:23-1:24: expected BY, found a name a
+1 | SELECT a FROM t ORDER a
+  |                       ^
+  hint: write ORDER BY ...
+
+== 14 Select list
+SELECT a, b, FROM t
+error CQ-SYN-0004 (42601) at 1:14-1:18: FROM is a reserved word and can't be a name unless it is quoted
+1 | SELECT a, b, FROM t
+  |              ^^^^
+  did you mean "FROM"?
+  hint: remove the trailing comma before FROM
+
+== 15 Select list
+SELECT a b c FROM t
+error CQ-SYN-0001 (42601) at 1:12-1:13: expected ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found a name c
+1 | SELECT a b c FROM t
+  |            ^
+  hint: a b reads as a with the alias b; add commas between columns
+
+== 16 Select list
+SELECT FROM t
+error CQ-SYN-0004 (42601) at 1:8-1:12: FROM is a reserved word and can't be a name unless it is quoted
+1 | SELECT FROM t
+  |        ^^^^
+  did you mean "FROM"?
+  hint: list the columns to return, or use *; a query may also start with FROM t
+
+== 17 Clause order
+SELECT a FROM t GROUP BY a WHERE a > 1
+error CQ-SYN-0001 (42601) at 1:28-1:33: expected (, an operator, ,, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found WHERE
+1 | SELECT a FROM t GROUP BY a WHERE a > 1
+  |                            ^^^^^
+  hint: move WHERE before GROUP BY, or filter groups with HAVING
+
+== 18 Clause order
+SELECT a FROM t ORDER BY a WHERE a > 1
+error CQ-SYN-0001 (42601) at 1:28-1:33: expected (, an operator, ASC, ASCENDING, DESC, DESCENDING, NULLS, ,, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found WHERE
+1 | SELECT a FROM t ORDER BY a WHERE a > 1
+  |                            ^^^^^
+  hint: put WHERE before ORDER BY: clauses go WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, LIMIT
+
+== 19 Clause order
+SELECT a FROM t LIMIT 10 ORDER BY a
+error CQ-SYN-0001 (42601) at 1:26-1:31: expected an operator, OFFSET, |> or end of statement, found ORDER
+1 | SELECT a FROM t LIMIT 10 ORDER BY a
+  |                          ^^^^^
+  hint: put ORDER BY before LIMIT: clauses go WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, LIMIT
+
+== 20 Clause order
+SELECT a FROM t HAVING count(*) > 1 GROUP BY a
+error CQ-SYN-0001 (42601) at 1:37-1:42: expected an operator, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found GROUP
+1 | SELECT a FROM t HAVING count(*) > 1 GROUP BY a
+  |                                     ^^^^^
+  hint: put GROUP BY before HAVING: clauses go WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, LIMIT
+
+== 21 Expressions
+SELECT (a + b FROM t
+error CQ-SYN-0001 (42601) at 1:15-1:19: expected (, an operator, ,, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or ), found FROM
+1 | SELECT (a + b FROM t
+  |               ^^^^
+  hint: add ) to close the ( at 1:8
+
+== 22 Expressions
+SELECT a + b) FROM t
+error CQ-SYN-0001 (42601) at 1:13-1:14: expected (, an operator, AS, a name, ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found )
+1 | SELECT a + b) FROM t
+  |             ^
+  hint: this ) closes nothing: remove it, or add the missing (
+
+== 23 Expressions
+SELECT * FROM t WHERE a BETWEEN 1, 10
+error CQ-SYN-0001 (42601) at 1:34-1:35: expected an operator or AND, found ,
+1 | SELECT * FROM t WHERE a BETWEEN 1, 10
+  |                                  ^
+  hint: write BETWEEN low AND high
+
+== 24 Expressions
+SELECT * FROM t WHERE a IN 1, 2
+error CQ-SYN-0001 (42601) at 1:29-1:30: expected an operator, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found ,
+1 | SELECT * FROM t WHERE a IN 1, 2
+  |                             ^
+  hint: a list after IN goes in parentheses: IN (1, 2)
+
+== 25 Expressions
+SELECT CASE WHEN a THEN 1 FROM t
+error CQ-SYN-0001 (42601) at 1:27-1:31: expected an operator, WHEN, ELSE or END, found FROM
+1 | SELECT CASE WHEN a THEN 1 FROM t
+  |                           ^^^^
+  hint: close CASE with END
+
+== 26 Expressions
+SELECT CASE WHEN a 1 END FROM t
+error CQ-SYN-0001 (42601) at 1:20-1:21: expected (, an operator or THEN, found a number 1
+1 | SELECT CASE WHEN a 1 END FROM t
+  |                    ^
+  hint: write WHEN condition THEN result
+
+== 27 Expressions
+SELECT a + FROM t
+error CQ-SYN-0004 (42601) at 1:12-1:16: FROM is a reserved word and can't be a name unless it is quoted
+1 | SELECT a + FROM t
+  |            ^^^^
+  did you mean "FROM"?
+  hint: complete the expression after +, or remove the +
+
+== 28 Expressions
+SELECT order FROM t
+error CQ-SYN-0004 (42601) at 1:8-1:13: ORDER is a reserved word and can't be a name unless it is quoted
+1 | SELECT order FROM t
+  |        ^^^^^
+  did you mean "order"?
+
+== 29 Joins
+SELECT * FROM a INNER b ON a.x = b.x
+error CQ-SYN-0001 (42601) at 1:23-1:24: expected JOIN, found a name b
+1 | SELECT * FROM a INNER b ON a.x = b.x
+  |                       ^
+  hint: write INNER JOIN ...
+
+== 30 Joins
+SELECT * FROM a LEFT JOIN b a.x = b.x
+error CQ-SYN-0001 (42601) at 1:30-1:31: expected (, TABLESAMPLE, ON, USING, a join, ,, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found .
+1 | SELECT * FROM a LEFT JOIN b a.x = b.x
+  |                              ^
+  hint: give the join a condition: JOIN t ON a.x = t.x, or USING (x); for none write CROSS JOIN
+
+== 31 Joins
+SELECT * FROM a, JOIN b ON a.x = b.x
+error CQ-SYN-0004 (42601) at 1:18-1:22: JOIN is a reserved word and can't be a name unless it is quoted
+1 | SELECT * FROM a, JOIN b ON a.x = b.x
+  |                  ^^^^
+  did you mean "JOIN"?
+  hint: remove the trailing comma before JOIN
+error CQ-SYN-0001 (42601) at 1:25-1:27: expected (, TABLESAMPLE, a join, ,, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found ON
+1 | SELECT * FROM a, JOIN b ON a.x = b.x
+  |                         ^^
+
+== 32 Data change
+INSERT INTO t (a, b) VALUE (1, 2)
+error CQ-SYN-0001 (42601) at 1:22-1:27: expected DEFAULT, WITH, SELECT, FROM, VALUES or TABLE, found VALUE
+1 | INSERT INTO t (a, b) VALUE (1, 2)
+  |                      ^^^^^
+  did you mean VALUES?
+
+== 33 Data change
+UPDATE t a = 1
+error CQ-SYN-0001 (42601) at 1:12-1:13: expected ( or SET, found =
+1 | UPDATE t a = 1
+  |            ^
+  hint: write UPDATE table SET column = value
+
+== 34 Data change
+UPDATE t SET a = 1, WHERE id = 2
+error CQ-SYN-0001 (42601) at 1:21-1:26: expected ( or a name, found WHERE
+1 | UPDATE t SET a = 1, WHERE id = 2
+  |                     ^^^^^
+  hint: remove the trailing comma before WHERE
+
+== 35 Data change
+DELETE t WHERE id = 2
+error CQ-SYN-0001 (42601) at 1:10-1:15: expected (, an operator, ,, a GQL statement, ORDER, OFFSET, SKIP, LIMIT, OTHERWISE, a set operator, NEXT, |>, COMMIT, ROLLBACK or end of statement, found WHERE
+1 | DELETE t WHERE id = 2
+  |          ^^^^^
+  hint: to delete rows write DELETE FROM table (DELETE without FROM deletes graph elements, as in GQL)
+
+== 36 Schema definition
+CREATE TABLE t (a INT, b TEXT,)
+error CQ-SYN-0001 (42601) at 1:31-1:32: expected CONSTRAINT, PRIMARY, FOREIGN, CHECK, PATH, JOIN, BUSINESS, FUNCTIONAL, MULTIVALUED or a name, found )
+1 | CREATE TABLE t (a INT, b TEXT,)
+  |                               ^
+  hint: remove the trailing comma before )
+
+== 37 Schema definition
+CREATE TABLE t (a, b INT)
+error CQ-SYN-0001 (42601) at 1:18-1:19: expected a type, found ,
+1 | CREATE TABLE t (a, b INT)
+  |                  ^
+  hint: give every column a type: a INT
+
+== 38 Schema definition
+CREATE TABLE t (id INT PRIMARY)
+error CQ-SYN-0001 (42601) at 1:31-1:32: expected KEY, found )
+1 | CREATE TABLE t (id INT PRIMARY)
+  |                               ^
+  hint: write PRIMARY KEY
+
+== 39 Other dialects' habits
+SELECT a FROM t LIMIT 10, 20
+error CQ-SYN-0001 (42601) at 1:25-1:26: expected an operator, OFFSET, |> or end of statement, found ,
+1 | SELECT a FROM t LIMIT 10, 20
+  |                         ^
+  hint: write LIMIT 20 OFFSET 10 (LIMIT offset, count is MySQL)
+
+== 40 Other dialects' habits
+SELECT TOP 10 a FROM t
+error CQ-SYN-0001 (42601) at 1:12-1:14: expected (, an operator, AS, a name, ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found a number 10
+1 | SELECT TOP 10 a FROM t
+  |            ^^
+  hint: TOP is T-SQL: write LIMIT n or FETCH FIRST n ROWS ONLY; TOP works under DIALECT TSQL
+
+== 41 Other dialects' habits
+SELECT DISTINCT ON (a) a, b FROM t
+error CQ-SYN-0004 (42601) at 1:17-1:19: ON is a reserved word and can't be a name unless it is quoted
+1 | SELECT DISTINCT ON (a) a, b FROM t
+  |                 ^^
+  did you mean "ON"?
+  hint: DISTINCT ON is PostgreSQL; use a window function, or |> AGGREGATE with ANY_VALUE
+
+== 42 Pipe syntax
+FROM t | > WHERE a > 1
+error CQ-SYN-0001 (42601) at 1:8-1:9: expected ., AS, a name, TABLESAMPLE, a join, ,, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found |
+1 | FROM t | > WHERE a > 1
+  |        ^
+  hint: the pipe operator is |> with no space
+
+== 43 Pipe syntax
+FROM t |> GROUP BY a
+error CQ-SYN-0001 (42601) at 1:11-1:16: expected a pipe operator, found GROUP
+1 | FROM t |> GROUP BY a
+  |           ^^^^^
+  hint: grouping is |> AGGREGATE ... GROUP BY ...
+
+== 44 Pipe syntax
+FROM t WHERE a > 1
+error CQ-SYN-0001 (42601) at 1:8-1:13: expected ., AS, a name, TABLESAMPLE, a join, ,, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found WHERE
+1 | FROM t WHERE a > 1
+  |        ^^^^^
+  hint: after FROM, each step starts with |>: FROM t |> WHERE ...
+
+== 45 Graph patterns
+MATCH (a)- [e]->(b) RETURN a
+error CQ-SYN-0003 (42601) at 1:12-1:13: the characters of a graph arrow must touch: remove the space before [
+1 | MATCH (a)- [e]->(b) RETURN a
+  |            ^
+  hint: the pieces of an arrow are written together, with no spaces: -[e]->, <-[e]-, ~[e]~, ->
+
+== 46 Graph patterns
+MATCH (a:Person RETURN a
+error CQ-SYN-0001 (42601) at 1:17-1:23: expected &, |, WHERE, { or ), found RETURN
+1 | MATCH (a:Person RETURN a
+  |                 ^^^^^^
+  hint: add ) to close the ( at 1:7
+
+== 47 Document paths
+SELECT doc NAVIGATE $.items FROM t
+error CQ-SYN-0001 (42601) at 1:21-1:22: expected LAX, STRICT, *, [ or a name, found $
+1 | SELECT doc NAVIGATE $.items FROM t
+  |                     ^
+  hint: a NAVIGATE path starts at the value, with no $: doc NAVIGATE items
+
+== 48 Document paths
+SELECT doc NAVIGATE price RETURNING NUMERIC FROM t
+error CQ-SYN-0001 (42601) at 1:27-1:36: expected an operator, AS, a name, ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found RETURNING
+1 | SELECT doc NAVIGATE price RETURNING NUMERIC FROM t
+  |                           ^^^^^^^^^
+  hint: a typed path is written NAVIGATE path AS type
+
+== 49 Statements
+SELECT 1 SELECT 2
+error CQ-SYN-0001 (42601) at 1:10-1:16: expected an operator, AS, a name, ,, FROM, WHERE, GROUP, HAVING, WINDOW, a set operator, ORDER, LIMIT, OFFSET, SKIP, FETCH, |> or end of statement, found SELECT
+1 | SELECT 1 SELECT 2
+  |          ^^^^^^
+  hint: end each statement with ;
+
+== 50 Statements
+SELECT a FROM
+error CQ-SYN-0002 (42601) at 1:14-1:14: expected LATERAL, (, UNNEST, JSON_TABLE, GRAPH_TABLE or a name, found end of input
+1 | SELECT a FROM
+  |              ^
+  hint: the input ends after FROM; complete the statement
+

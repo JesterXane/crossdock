@@ -1,0 +1,34 @@
+comment " A file header comment."
+comment "no space after the slashes"
+format 1
+comment " before the schema's doc"
+doc ""
+doc "  indented doc text, with \"quotes\" and ünïcödé"
+schema notes @7:8
+  comment " trailing comment on the schema line"
+  comment " before the table"
+  doc "The table."
+  table note @10:7
+    comment " before a column"
+    doc "The key."
+    column id @13:3 type uuid @13:6
+      key
+    comment " after the key"
+    column body @14:3 type text @14:8
+      default "say \"hi\" \\ bye"
+    doc "A count."
+    column n @16:3 type int64 @16:5
+      default -42
+    column ratio @17:3 type decimal(10, 2) @17:9
+      default 0.25
+    column live @18:3 type boolean @18:8
+      default true
+    comment " before the fd"
+    fd @20:3 body @20:6 -> n @20:14
+    comment " last in the table"
+  comment " before a graph"
+  policy graph g @24:7
+    comment " first in the graph"
+    node note @26:8 label n @26:19
+    comment " last in the graph"
+  comment " the end"

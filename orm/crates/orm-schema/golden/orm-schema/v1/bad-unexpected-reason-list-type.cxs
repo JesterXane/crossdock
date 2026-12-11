@@ -1,0 +1,7 @@
+format 1
+schema s
+table t {
+  a text key
+  tag_ids int32
+    reason "not text"
+}

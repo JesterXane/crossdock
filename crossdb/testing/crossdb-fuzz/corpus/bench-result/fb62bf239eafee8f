@@ -1,0 +1,5 @@
+crossdb-bench-result 1
+run id=local-1796ail
+end bmmiresult=fail
+end bench bmmiresul values=t=fail
+end benches=2

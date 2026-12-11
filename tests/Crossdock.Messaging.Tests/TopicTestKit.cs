@@ -23,14 +23,14 @@ internal static class TopicTestKit
         return result.Value;
     }
 
-    public static async Task<Crossdock.Contracts.Result<Repartitioned, TopicError>> SplitAsync(
+    public static async Task<Crossdock.Kernel.Result<Repartitioned, TopicError>> SplitAsync(
         this MessagingTestHost host, string topic, Guid partitionId, params ulong[] points)
     {
         await using var scope = host.Scope(Actor);
         return await scope.Get<TopicCommands>().HandleAsync(new SplitPartition(topic, partitionId, points.Length == 0 ? null : points));
     }
 
-    public static async Task<Crossdock.Contracts.Result<Repartitioned, TopicError>> MergeAsync(this MessagingTestHost host, string topic, Guid first, Guid second)
+    public static async Task<Crossdock.Kernel.Result<Repartitioned, TopicError>> MergeAsync(this MessagingTestHost host, string topic, Guid first, Guid second)
     {
         await using var scope = host.Scope(Actor);
         return await scope.Get<TopicCommands>().HandleAsync(new MergePartitions(topic, first, second));

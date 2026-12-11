@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
+using Crossdock.Pim.Http;
+using Crossdock.Kernel;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 
@@ -35,15 +37,18 @@ public class PimApiTests(PimApiFactory factory) : IClassFixture<PimApiFactory>
     private const string Items = "/api/pim/v1/items";
     private readonly HttpClient _client = factory.CreateClient();
 
+    // The v1 JSON writes ItemId as a bare UUID (decision 44); the client reads it with the same converter.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new ItemIdJsonConverter() } };
+
     [Fact]
     public async Task The_20_seed_items_load_at_startup_and_page_through_the_API()
     {
-        var all = new List<ItemDto>();
+        var all = new List<Item>();
         var url = $"{Items}?limit=8";
         var pages = 0;
         while (true)
         {
-            var page = await _client.GetFromJsonAsync<ItemPageDto>(url);
+            var page = await _client.GetFromJsonAsync<Page<Item>>(url, Json);
             all.AddRange(page!.Items);
             pages++;
             if (page.NextCursor is null)
@@ -60,7 +65,7 @@ public class PimApiTests(PimApiFactory factory) : IClassFixture<PimApiFactory>
     [Fact]
     public async Task The_default_page_size_is_100_so_one_page_holds_all_20()
     {
-        var page = await _client.GetFromJsonAsync<ItemPageDto>(Items);
+        var page = await _client.GetFromJsonAsync<Page<Item>>(Items, Json);
 
         Assert.Equal(20, page!.Items.Count);
         Assert.Null(page.NextCursor);
@@ -69,20 +74,32 @@ public class PimApiTests(PimApiFactory factory) : IClassFixture<PimApiFactory>
     [Fact]
     public async Task Get_by_id_and_by_SKU_return_the_same_item()
     {
-        var bySku = await _client.GetFromJsonAsync<ItemDto>($"{Items}/by-sku/FB-3001");
-        var byId = await _client.GetFromJsonAsync<ItemDto>($"{Items}/{bySku!.Id}");
+        var bySku = await _client.GetFromJsonAsync<Item>($"{Items}/by-sku/FB-3001", Json);
+        var byId = await _client.GetFromJsonAsync<Item>($"{Items}/{bySku!.Id.Value}", Json);
 
         Assert.Equal("FB-3001", byId!.Sku);
         Assert.Equal(["BASE", "INNER", "CASE", "PALLET"], byId.PackLevels.Select(l => l.LevelRoleCode));
     }
 
     [Fact]
+    public async Task Item_ids_stay_bare_UUID_strings_in_the_v1_JSON()
+    {
+        using var item = JsonDocument.Parse(await _client.GetStringAsync($"{Items}/by-sku/HK-1001"));
+        var id = item.RootElement.GetProperty("id");
+        Assert.Equal(JsonValueKind.String, id.ValueKind);
+        Assert.True(Guid.TryParse(id.GetString(), out _));
+
+        using var conversion = JsonDocument.Parse(await _client.GetStringAsync($"{Items}/by-sku/HK-1001/conversions?qty=3&from=CASE&to=EA"));
+        Assert.Equal(id.GetString(), conversion.RootElement.GetProperty("itemId").GetString());
+    }
+
+    [Fact]
     public async Task Converting_3_cases_of_a_12_pack_returns_36_each()
     {
-        var item = await _client.GetFromJsonAsync<ItemDto>($"{Items}/by-sku/HK-1001");
+        var item = await _client.GetFromJsonAsync<Item>($"{Items}/by-sku/HK-1001", Json);
 
-        var byId = await _client.GetFromJsonAsync<ConversionResult>($"{Items}/{item!.Id}/conversions?qty=3&from=CASE&to=EA");
-        var bySku = await _client.GetFromJsonAsync<ConversionResult>($"{Items}/by-sku/HK-1001/conversions?qty=3&from=CASE&to=EA");
+        var byId = await _client.GetFromJsonAsync<ConversionResult>($"{Items}/{item!.Id.Value}/conversions?qty=3&from=CASE&to=EA", Json);
+        var bySku = await _client.GetFromJsonAsync<ConversionResult>($"{Items}/by-sku/HK-1001/conversions?qty=3&from=CASE&to=EA", Json);
 
         Assert.Equal(36m, byId!.ConvertedQuantity);
         Assert.Equal(byId, bySku);

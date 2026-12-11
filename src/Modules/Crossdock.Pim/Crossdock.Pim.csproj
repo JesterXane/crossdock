@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Crossdock.Contracts\Crossdock.Contracts.csproj" />
+    <ProjectReference Include="..\..\Crossdock.Kernel\Crossdock.Kernel.csproj" />
+    <ProjectReference Include="..\..\Crossdock.Pim.Contracts\Crossdock.Pim.Contracts.csproj" />
     <ProjectReference Include="..\..\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
   </ItemGroup>
 

@@ -19,6 +19,7 @@ pub mod arena;
 pub mod bitpack;
 pub mod bitset;
 pub mod crc32c;
+pub mod diag;
 pub mod epoch;
 pub mod format;
 pub mod rng;

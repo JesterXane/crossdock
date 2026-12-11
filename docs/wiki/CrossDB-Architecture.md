@@ -16,11 +16,11 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/rust-toolchain.toml` | Pins Rust **1.100.1** with the `clippy` and `rustfmt` components and the `minimal` profile, as `global.json` pins the .NET SDK. rustup reads it whenever a cargo or rustc command runs inside `crossdb/` ([rustup overrides](https://rust-lang.github.io/rustup/overrides.html)). |
 | `crossdb/.cargo/config.toml` | `rustflags = ["-D", "warnings"]`: warnings are errors in every build, as `Directory.Build.props` makes them for .NET. |
 | `crossdb/Cargo.lock` | Committed. It lists only the workspace's own crates. CI builds with `--locked`. |
-| `crossdb/crates/` | The 31 engine crates. |
-| `crossdb/testing/` | The 10 test crates. |
-| `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), and `crossdb-ucdgen`, the Unicode table generator (DB 24a). |
-| `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-bench-demo` (DB 9) and `crossdb-crossql-demo` (DB 167). |
+| `crossdb/crates/` | The 34 engine crates. |
+| `crossdb/testing/` | The 13 test crates. |
+| `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
+| `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-page-demo` (DB 13) and `crossdb-wal-demo` (DB 16). |
 
 ## Layers
 
@@ -35,17 +35,17 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
-| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24 |
-| 1 | storage | `crossdb-buffer`, `crossdb-page`, `crossdb-wal`, `crossdb-recovery`, `crossdb-access` | DB 13 to DB 20 |
+| 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
+| 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery`, `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
 | 4 | query | `crossdb-crossql`, `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
-| – | test | `crossdb-sim`, `crossdb-fuzz`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes) | DB 5, DB 6, DB 8, DB 12, DB 9 |
-| – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen` | built (DB 1, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo` | built (DB 1 to DB 4, DB 9, DB 10, DB 24a, DB 167) |
+| – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
+| – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo`, `crossdb-wal-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -56,7 +56,7 @@ The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on
 
 These are the built-in layers of `crossdb/`. Since ARCH 1 (JAM-668) another workspace can run the same gates with its own settings, in its root `Cargo.toml` (`crossdb/tools/crossdb-policy/src/workspace.rs`):
 
-- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
+- `[workspace.metadata.policy] layers = [...]`, lowest first, with each crate declaring `[package.metadata.policy] layer`. `test`, `tool` and `demo` stay built in. An empty list (`layers = []`) leaves only those three, as `orm/` starts (JAM-958). With no list, `crossdb/`'s engine layers and `[package.metadata.crossdb]` key are the default.
 - `path-workspaces = ["../crossdb"]`: a path dependency may go into a member of a listed workspace, and the std-only gate checks that workspace too. Layering applies within a workspace only.
 - `fuzz-targets`: the folder of the workspace's fuzz targets.
 
@@ -135,6 +135,23 @@ It never stops at the first failure, so the report lists every problem. An SMB s
 
 The test-only [probe journal](CrossDB-Probe-Journal-Format) proves this end to end: after an injected flush failure, in both modes, recovery keeps every acknowledged record and no torn one.
 
+### The data-directory lock (DB 17a)
+
+Only one open `Storage` at a time holds a data directory, so two processes can never write the same files (`crossdb/crates/crossdb-io/src/storage.rs`). Once the self-test lets the directory open, `Storage::open` takes an exclusive lock on one byte, at offset 2^62, of `crossdb.lock` in the directory's root (`crossdb_sys::lock`):
+
+| OS | Lock | Released |
+| -- | -- | -- |
+| Linux | an open file description lock, `fcntl(F_OFD_SETLK)` with `F_WRLCK` ([fcntl(2)](https://man7.org/linux/man-pages/man2/fcntl.2.html), Linux 3.15 and later). It belongs to the open file, so a second open conflicts even in the same process, and closing another descriptor of the file does not release it | when the last descriptor of that open file closes, including at process exit or kill |
+| Windows | `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK \| LOCKFILE_FAIL_IMMEDIATELY` ([LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)). Windows byte-range locks are mandatory, so the locked byte lies past any data and other processes can still read the record. The file is shared for reading and writing but not deleting | by `UnlockFileEx` when the `Storage` is dropped; at exit or kill by the OS, which Microsoft says happens after a delay that depends on system resources |
+
+Locking past the end of a file is allowed on both systems, so the file never grows. The lock is held until the last clone of the `Storage` (and every file opened from it) is dropped.
+
+The holder then writes a [holder record](CrossDB-Lock-Holder-Format) into the file: its PID, host name, mode, CrossDB version and start time. A second open, from any process (or from the same process), is refused with `OpenError::InUse { holder }`, whose message names the holder: `in use by PID 4120 on db1 (embedded, crossdb 0.1.0, since 2026-12-09T14:02:11Z)`. `holder` is `None` when the record is missing or does not decode. **Only the OS lock decides**: a record left by a killed holder never blocks the next open, which replaces it.
+
+The self-test runs before the lock (approved by the user on 2026-12-09), so network, volatile or FUSE storage is refused for its real reason, not for a lock the storage cannot provide. The self-test's probe file has a unique name, so two processes opening at once cannot collide before the lock decides. CrossDB never deletes `crossdb.lock`.
+
+Tested on Linux and Windows across real processes (`crates/crossdb-io/tests/lock.rs`): a second process is refused and told the holder's PID, host, mode and version; the directory opens at once after the holder is killed or exits; a stale or unreadable record never decides. DB 27 maps `InUse` to the C ABI's "in use" status.
+
 ### Events (rule 8)
 
 The platform reports through typed events (`crossdb_sys::events::Event`) sent to an `EventSink`, not through log strings. The names were approved by the user on 2026-12-07; DB 11 (JAM-738) adds the exporter.
@@ -144,11 +161,12 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `storage.detected` | the self-test learned the file system (`fs`, `fs_name`, `remote`, `volatile`, `remote_signals`) |
 | `storage.alignment` | the alignment was determined (`memory_align`, `offset_align`, sector sizes, `source`: `statx`, `storage-info` or `trial`, `half_rejected`) |
 | `selftest.passed` | the self-test passed (`pages`, `page_size`, `micros`) |
+| `storage.in_use` | `Storage::open` refused a directory another open file holds (DB 17a): `pid`, `host`, `mode`, `version` and `since` from the holder record, or `holder=unreadable` |
 | `selftest.failed` | it failed (`problems`, `detail`, `action`: `refused` or `warned`) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
 | `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
 
-Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `NoopSink`, `RecordingSink` (tests) and `WriterSink` (one line per event, for example to stderr).
+Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `NoopSink`, `RecordingSink` (tests), `WriterSink` (one line per event, for example to stderr) and, since DB 11, `crossdb_sys::diag::TelemetrySink`, which hands each event to the [telemetry hub](#errors-diagnostics-and-telemetry-db-11) at its severity (`Event::severity`: failures and `storage.in_use` are ERROR, a skipped runtime registration WARN, the rest INFO). Through the console exporter's key=value style its lines are byte-identical to `Event::kv_line` (test `console_lines_through_telemetry_are_byte_identical_to_kv_line`).
 
 ### Fault injection
 
@@ -238,13 +256,49 @@ event=prims.dispatch arch=x86_64 features=sse4.2,popcnt,avx2,bmi1,bmi2 missing=a
 
 `crossdb-bench prims` measures every hot path against its hardware limit (L1 to DRAM read bandwidth, the `crc32` instruction's throughput, a cross-core ping-pong). `benchmarks/crossdb-rivals` (outside the workspace, test-only, never shipped) runs the same cases against the approved rivals in one process, after checking that every rival returns the same output. The results and gaps are in the JAM-731 proof of done.
 
+## Testing: fuzzing, property tests and logic oracles (DB 6)
+
+DB 6 (JAM-733) built rule 13's fuzz gate and the machinery behind it, std-only. All of it is test code and never ships.
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Coverage-guided fuzzer | `crossdb/testing/crossdb-fuzz` (library: the engine; binary: the targets) | A mutation fuzzer. Coverage comes from rustc's built-in SanitizerCoverage pass (inline 8-bit counters and a PC table), turned on by a rustc wrapper (`src/wrapper.rs`) for the targets and the crates whose names start with an instrumented prefix, never for the engine library. Mutation: byte mutators, a dictionary, splicing, and each target's format layout (`mutate::Layout`). Scheduling: the Entropic power schedule (`src/schedule.rs`). Linux only: on Windows MSVC the counters do not link (`__start___sancov_cntrs`), so Windows replays the corpus and regressions as tests. |
+| Supervisor | `src/supervise.rs` | One child process per job runs the target in a loop and catches panics. The parent reads a slot file both map (`crossdb_sys::SharedFileMapping`) and records aborts, stack overflows, timeouts (5 s per input) and `oom` (a counting allocator caps the live heap at 2 GiB). The first crash stops the run; it is shrunk, saved under `regressions/<target>/` and named by content hash. |
+| Shrinker | `src/shrink.rs`, `supervise::shrink_repairing` | Deletes chunks of halving size, then lowers bytes. With a layout, every candidate's checksums are recomputed first, and a length marked `FieldKind::LenOf` is lowered in the same step as bytes are deleted from the field it measures. |
+| Property tests | `src/prop.rs`, `src/choice.rs` | Hypothesis-style: generators read one stream of choices, and shrinking works on that stream. `CROSSDB_PROP_CASES`, `CROSSDB_PROP_SEED` and `CROSSDB_PROP_REPLAY` (a hex buffer from a failure report) control a run. DB 4's randomized and differential tests run on it. |
+| Targets | `src/targets/` | `hashes`, `varint`, `bitpack`, `runtime-trace`, `probe-journal`, `md5`, `bench-result` and `bench-accepts` (DB 9's result files: no panic, and an accepted file writes back to text that parses to the same value), and `planted`, a checksummed TLV sample parser with a planted crash. Every format in `crossdb/formats.txt` names one; `crossdb-policy` fails CI when a named target is missing (the folder is `[workspace.metadata.policy] fuzz-targets`, default `testing/crossdb-fuzz/src/targets`). A format may instead name `pending:JAM-N`, the machinery ticket that will add its target (decision AL): the per-PR gate accepts and lists it, and `crossdb-policy formats --release`, run nightly in `crossdb-fuzz-nightly.yml` and before the MVP is declared done, fails while any format is pending. |
+| Corpus and regressions | `crossdb-fuzz/corpus/<target>/`, `crossdb-fuzz/regressions/<target>/` | Committed. `cargo test` replays both on every OS. The first real find: `probe-journal` crashed recovery with a multi-exabyte allocation after 394 executions (fixed in `crossdb-probe`, kept as a regression). |
+| Logic oracles | `crossdb/testing/crossdb-logic` | SQLancer's three methods, reimplemented: TLP, NoREC and PQS (`src/oracle.rs`), over generated SQL (`src/generate.rs`). They run against a tiny engine (`src/tiny.rs`) with three switchable planted bugs, one per oracle, and against SQLite and PostgreSQL. Their nightly runs against CrossDB start once its query engine exists (DB 35 to DB 42). |
+| Reference oracles | `src/sqlite.rs`, `src/postgres.rs` | SQLite as one long-running `sqlite3` process, built from the pinned amalgamation (`crossdb-oracles sqlite`). PostgreSQL through our own wire protocol v3 client (simple query, `trust` login only). |
+| sqllogictest | `src/slt.rs`, `data/sqllogictest/` | SQLite's `select1`–`select5` and 12 `evidence/` scripts, pinned to one check-in and kept in Git LFS with `SHA1SUMS`. Every script runs on SQLite and on PostgreSQL. Results hashed with MD5 are checked with `crossdb-md5` (RFC 1321). Records that fail for a known reason (SQLite dialect on PostgreSQL) are on a reviewed list in `tests/slt.rs`, keyed by engine, script and line; a stale entry fails the test. |
+| Benchmarks | `crossdb-bench/src/suites/fuzz.rs` | The `fuzz` suite on DB 9's harness (rule 17): executions per second of the in-process loop on each real target, bounded by the same loop on an empty target; the coverage-map scan (AVX2 and 64-bit word paths) bounded by a plain read of the same bytes; shrink steps per second bounded by the same shrink replaying recorded answers. crossdb-bench compiles `src/targets/` into itself (`#[path]`), so it measures the targets the nightly fuzzes; `LOOP_EXCLUDED` leaves out `planted` and differential targets that call a reference implementation. It is an ordinary build, so only the software counters exist. Optimizing these paths is deferred to the project's final phase (CLAUDE.md rule 20). |
+| Demo | `crossdb/demos/crossdb-fuzz-demo` | The planted crash found and shrunk (blind input finds nothing in the same time), a property shrinking to its smallest case, TLP catching a planted logic bug. |
+
+Rule 8 events: `fuzz.progress`, `fuzz.new_input`, `fuzz.crash`, `logic.mismatch` and `prop.failed`, typed variants of `crossdb_sys::events::Event`.
+
+### Reproducing a crash
+
+From `crossdb/`, on Linux:
+
+```
+cargo run -p crossdb-fuzz -- list                                    # the targets
+cargo run -p crossdb-fuzz -- run <target> [--seconds N] [--jobs N] [--seed N]
+cargo run -p crossdb-fuzz -- replay <target> [path ...]              # corpus and regressions, or the files given
+cargo run -p crossdb-fuzz -- shrink <target> <file>
+cargo run -p crossdb-fuzz -- minimize <target>                       # keeps the smallest inputs that still reach every feature the corpus reaches
+```
+
+A crash prints `crossdb-fuzz: crash kind=.. at=.. input=N bytes shrunk=M bytes saved=PATH`. Commit the saved file with the fix: `cargo test` then replays it on every OS. A failing property prints its `CROSSDB_PROP_REPLAY=<hex>` line; set it and rerun the test to replay that case alone.
+
+`crossdb_fuzz::cli::main_for(&Tool { package, bin, dir, instrument }, targets)` runs the same command line for another workspace's fuzz binary, with its own folders and instrumented prefixes (used by ARCH's fuzzer).
+
 ## Formats (DB 10)
 
 Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The policy itself (versions, prefixes, byte conventions, checksums, write epochs, golden files, decoders) is on [CrossDB Storage Format, "Format policy"](CrossDB-Storage-Format#format-policy). The code that carries it:
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 15 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 26 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -272,24 +326,52 @@ Every CrossDB benchmark suite runs on one harness, `crossdb/testing/crossdb-benc
 
 ## Unicode (DB 24a)
 
-`crossdb/crates/crossdb-unicode` handles text the way the Unicode standards define it. DB 24a (JAM-947) built the parts that need no spike; normalization, collation elements, sort keys and the final table layout follow in DB 24 (JAM-751) after spikes JAM-942 to JAM-944 (rule 18). The code is walked through in the [Code Guide](CrossDB-Code-Guide#db-24a-unicode-data-case-segmentation-and-collation-names).
+`crossdb/crates/crossdb-unicode` handles text the way the Unicode standards define it. DB 24a (JAM-947) built the parts that need no spike. DB 24 (JAM-751) added normalization, the Unicode Collation Algorithm with the CLDR root and tailorings, the `uca-sortkey/1` sort keys, collated `TEXT` keys in `crossdb-types`, and the telemetry. As an MVP ticket (rule 22) it builds each standard's proven design; spikes JAM-943 and JAM-944 run after the MVP, and if one wins, switching is a ticket the user approves. The code is walked through in the [Code Guide](CrossDB-Code-Guide#db-24a-unicode-data-case-segmentation-and-collation-names).
 
 | Piece | Where | What it does | Tested against |
 | -- | -- | -- | -- |
 | Pinned data | `crossdb/data/unicode/18.0.0/`, `crossdb/data/cldr/49/` | The UCD, UCA and CLDR files the code is generated from and tested against, each with its SHA-256 in `crossdb/data/README.md` | the checksums |
 | Table generator | `crossdb/tools/crossdb-ucdgen` | Parses the pinned files and writes `crates/crossdb-unicode/src/generated/`: property range tables, case tables, the shipped CLDR tailorings, and the CLDR locale data that collation names are resolved with (valid regions, region aliases, likely regions, parent locales, `-u-` types and value aliases). `generate` writes the files; `check` regenerates them in memory and fails if a committed file differs. It stops on anything it does not understand: a UCD that is not final, an unknown casing context, a tailoring rule it cannot parse | parser unit tests; every shipped tailoring parsed |
-| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim. Spike JAM-942 chose the combined record; DB 24 replaces this layout with it | unit tests |
+| Property lookups | `src/table.rs` | Binary search over sorted ranges. Not a performance claim. Spike JAM-942 chose the combined record; adopting it is optimization work, which rule 20 defers to the end of the project | unit tests |
 | Case | `src/case.rs` | `to_lowercase`, `to_uppercase`, `to_titlecase` with the full and conditional mappings of SpecialCasing.txt (Final_Sigma, After_Soft_Dotted, More_Above, Before_Dot, After_I; Turkish, Azerbaijani, Lithuanian); `fold` (full, simple, Turkic) | every line of CaseFolding.txt and every simple mapping in UnicodeData.txt |
 | Segmentation | `src/segment.rs` | UAX 29 grapheme cluster, word and sentence boundaries, as byte offsets | every line of the Unicode 18.0.0 GraphemeBreakTest (853), WordBreakTest (1,944) and SentenceBreakTest (512); linear time on 200,000-character adversarial inputs (`tests/segmentation_scaling.rs`) |
 | Collation names | `src/collation/` | BCP 47 names (`de-AT-u-co-phonebk-ks-level1`) and SQL Server names (`Finnish_Swedish_100_CS_AS_KS`) resolved to a base order and settings; content-hash versions; `affected()`, the indexes to rebuild. The accepted names are on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#collations) | unit tests per rule and rejection |
-| Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging | its own tests |
+| Identifier classes (DB 24b, JAM-1020) | `src/ident.rs` | `is_id_start`, `is_id_continue`, `is_xid_start`, `is_xid_continue` and `is_pc`: the [UAX #31](https://www.unicode.org/reports/tr31/) classes ID_Start, ID_Continue, XID_Start and XID_Continue (from DerivedCoreProperties.txt) and General_Category Pc (from UnicodeData.txt). The ID classes serve CrossQL's identifier rule `[\p{ID_Start}\p{Pc}] [\p{ID_Continue}]*` ([CrossQL Reference](CrossDB-CrossQL-Reference)); the XID classes are UAX #31's default (UAX31-R1-1): the ID classes modified so identifiers stay closed under NFKC (UAX #31 section 5.1). Generated by `crossdb-ucdgen` into `generated/props.rs` (`ID_START`, `ID_CONTINUE`, `XID_START`, `XID_CONTINUE`, `CONNECTOR_PUNCTUATION`) and looked up through `src/table.rs` like the other properties. The CrossQL lexer that calls them is planned (DB 35) | every code point from U+0000 to U+10FFFF against DerivedCoreProperties.txt and UnicodeData.txt (`tests/ident_data.rs`) |
+| Normalization (DB 24) | `src/normalize.rs` | `normalize` (NFD, NFC, NFKD, NFKC) and `is_normalized`, by UAX #15's algorithm: full decomposition, the canonical ordering algorithm, then canonical composition. Hangul syllables are decomposed and composed arithmetically (the Unicode Standard, section 3.12) | every line of NormalizationTest.txt, and every code point not in its part 1 unchanged by all four forms (`tests/normalization_conformance.rs`) |
+| Collation elements and sort keys (DB 24) | `src/collation/key.rs`; tables built by `tools/crossdb-ucdgen/src/uca.rs` into `generated/uca.rs` | `Collation::sort_key` and `Collation::compare`: UTS #10's steps S1 to S3 (NFD, longest match with discontiguous contractions, implicit weights, variable weighting, then the key level by level) over the DUCET or CLDR root and 13 CLDR tailorings compiled at build time. Strength, `ka-shifted`, `kc`, `kf`, `kn` and the SQL Server flags apply. The byte layout is `uca-sortkey/1` ([CrossDB Sort Key Format](CrossDB-Sort-Key-Format)) | the four UCA and CLDR CollationTest files with both variable weightings; every relation of each tailoring's CLDR rules; 215 relations from ICU 79.1's `collationtest.txt`; the golden files |
+| Collated keys (DB 24) | `crossdb/crates/crossdb-types/src/key.rs` | A `KeyColumn` with a collation writes its `TEXT` value's sort key into `row-key/1`, escaped as `TEXT` is, so key bytes sort as the collation; `sql_eq_collated` and `sql_cmp_collated` compare values under it | `collated_text_keys` |
+| Versions (DB 24) | `src/collation/version.rs` | Version format 2: XXH3-128 over the Unicode and CLDR versions, the sort-key format, the base, the tailoring's rules, the settings, and digests of the generated root and tailoring tables. `affected()` lists the indexes to rebuild | unit tests |
+| Telemetry (DB 24) | `src/collation/telemetry.rs`; events in `crossdb-sys` | `unicode.tables` (INFO), `collation.versions` (INFO) and `collation.index_stale` (WARN), sent through an `EventSink` to DB 11's exporters. The catalog (DB 25) emits them when it opens | unit tests; the demo's scene 10 |
+| Demo | `crossdb/demos/crossdb-unicode-demo` | Case rules, segmentation with the break-test counts, collation names, version flagging, identifiers (DB 24b); equality and normalization, language order, sort keys with the conformance files, collated row keys and telemetry (DB 24); `--scene N` and `--repl`. CI runs it | its own tests |
 | Table design prototypes (spike JAM-942) | `crossdb/testing/crossdb-unicode-tables` | The candidate layouts for code-point property lookups (CodePointTrie fast and small, a tuned multi-stage table, a block cache, a UTF-8-driven table, one 12-byte record per code point, SIMD gather batches), behind one interface, and the seeded CLDR-exemplar corpus they are timed on. Test-only. The [spike report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/unicode-tables.md) chose the combined record (adopted by the user on 2026-12-09); DB 24 builds the shipped tables on it | every design against the property tables for all 1,114,112 code points (`tests/differential.rs`) |
 
-Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing, which waits for DB 6's harness. The user approved shipping before it, as a recorded exception; the fuzz targets are JAM-948.
+Rule 19 applies to all of it (Unicode). Met: the official conformance files, in every CI run; for DB 24a, an independent review, recorded in the JAM-947 proof with its findings and fixes. Not met yet: nightly fuzzing (JAM-948, which also covers `uca-sortkey/1`'s fuzz target), and for DB 24's code the ICU4C differential tests and the independent review. Rule 22 makes these machinery that gates the MVP's release, not DB 24's PR (approved by the user on 2026-12-10).
+
+## Types and record encoding (DB 23)
+
+`crossdb/crates/crossdb-types` defines every CrossDB type, its values and their bytes. The formats are on [CrossDB Storage Format](CrossDB-Storage-Format#values-and-types-db-23); the type names on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#types-and-conversions). DB 23 is JAM-750.
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Types | `src/ty.rs` | The 40 type codes, type descriptors, canonical names and every alias (`BIGINT`, `NUMERIC(12,2)`, `FLOAT(113)`, `LIST<INT>`) | descriptor and name round trips for every type |
+| Values | `src/value.rs` | One `Value` per type; `check` against a type (a `DECIMAL`'s scale and precision, element and field types); canonical text both ways | text round trips and rejections |
+| Exact numbers | `src/num/` | `INT256`/`UINT256`; `DECIMAL(38)` (an `i128` coefficient and a scale) whose arithmetic is exact or fails, with five rounding modes; one software IEEE 754 core for binary16, 32, 64, 128 and 256, with all five rounding directions, shortest text, exact hexadecimal and NaN text | the core run at binary32 and binary64 against the hardware on seeded random operands (add, sub, mul, div, sqrt, fma, conversions, parse); all 65,536 binary16 patterns |
+| Times | `src/time/` | `DATE` to `INTERVAL` in 100 ns ticks, years 0001–9999, canonical text; zone lookups and local-time conversion with Temporal's gap and overlap policies | every date 0001–9999 against a day count; known transitions from the pinned data's own Rule and Zone lines |
+| Time zone tables | `crossdb/tools/crossdb-tzgen` | Compiles the pinned IANA tzdata 2026f into `src/time/generated_tz.rs` (345 zones, 253 links; explicit transitions, then each zone's yearly rules through 9999). `generate` writes it; `check` (in CI) fails if the committed file differs | parser tests; the yearly rules reproduce 40 more years of explicit transitions on every run |
+| UUID | `src/uuid.rs` | UUIDv7 with RFC 9562's method 1 (a 12-bit counter), through a time and randomness source: the wall clock and the OS, or a seeded source for tests and simulation | strictly increasing through a stalled and backward clock and counter overflow |
+| Documents, hierarchies | `src/document.rs`, `src/hierarchy.rs`, `src/ordint.rs` | RFC 8259 JSON parsed into a canonical tagged tree; ORDPATH labels stored as `ord-int` components | canonical bytes, rejections, order |
+| `row-record/1` | `src/record.rs` | FixedVar rows: null bitmap, aligned fixed slots, an offset array, variable data; element blocks for arrays, `RECORD` and `PATH`; nested rows | layout byte for byte; every malformed record named by offset and field; golden files |
+| `row-key/1` | `src/key.rs` | Order-preserving keys: marker bytes, `DESC` inversion, escaped text, decimal digit pairs, composites; `sql_eq` and `sql_cmp` | order for every type; golden files |
+| Golden files | `golden/row-record/v1`, `golden/row-key/v1`, `src/vectors.rs` | Text vector files: each value and its exact bytes. Read by `crossdb-golden`, by `tests/golden.rs` and by the .NET tests (`tests/Crossdock.Tests/Types`) | both ways in Rust; the .NET value types against the same text and bytes |
+| Demo | `crossdb/demos/crossdb-types-demo` | Six steps, plus `encode <type> <value>` and `zone <zone> <local time>` | its own tests |
+
+The .NET side has value types where .NET has no equivalent, in `src/Crossdock.Infrastructure/Types`: `ExactDecimal`, `Int256`, `UInt256`, `Float128`, `Float256`, `TimeWithTimeZone`, `IntervalYearToMonth` and `Hierarchy`.
+
+Rule 19 applies (numbers, dates and times, parsers). Met: official data (the pinned tzdata), hardware differential tests for the float core, golden files. Not met yet, so DB 23 is gated before the MVP release (rule 22): nightly fuzzing of the parsers and decoders (JAM-1013), Berkeley TestFloat vectors, and an independent review.
 
 ## CrossQL 1: the specification (DB 167)
 
-CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. No parser or executor exists yet: DB 35, DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
+CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), and the tools that keep the specification honest. DB 35 built the parser (next section). The binder and executor don't exist yet: DB 36, DB 37 and DB 167a build them against this specification and must pass its corpus.
 
 | Piece | Where | What it does | Tested against |
 | -- | -- | -- | -- |
@@ -301,6 +383,81 @@ CrossQL is CrossDB's query language. DB 167 (JAM-894) wrote its specification, [
 | Demo | `crossdb/demos/crossdb-crossql-demo` | The three gates passing, then three breakages made in memory and caught: an LL(1) conflict, a reject case with a wrong error code, the page out of sync | its own tests (release, `--ignored`) |
 
 The crate is in the `test` layer and never ships. The recognizer is a reference for the grammar, not a parser: it builds no tree, and only says whether the tokens fit and where they stop fitting.
+
+## CrossQL parser (DB 35)
+
+DB 35 (JAM-762) built the engine's reader for CrossQL 1 in `crossdb-crossql`, a `query`-layer crate. How it reads text is in the reference page's [Parser](CrossDB-CrossQL-Reference#parser) section, and its code in the [Code Guide](CrossDB-Code-Guide#db-35-the-crossql-parser).
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Lexer | `crossdb/crates/crossdb-crossql/src/lex.rs` | One pass over a script: dialect headers, the GQL lexical rules, UAX 31 identifiers (`crossdb_unicode::ident`), and whether each token touches the one before it | unit tests; `check-parser` |
+| Parser | `src/parse/` | Recursive descent over all of CrossQL 1, in both dialects; a typed tree with a span on every node, one arena per statement; errors with SQLSTATE, code, span, expected set, suggestions and recovery; at most 256 nesting levels (`CQ-SYN-0007`) | `tests/parse.rs`, the 50 mistakes, `tests/depth.rs`; `check-parser` |
+| Metrics | `src/metrics.rs`, `src/hll.rs` | `parse_observed`: the parse time, statements per script, errors by code, statements and estimated distinct fingerprints per dialect, in a DB 11 metrics registry (the list is on the reference page's [Parser](CrossDB-CrossQL-Reference#parser) section) | `tests/metrics.rs`; the demo's scene 5 |
+| Printer and fingerprints | `src/print.rs`, `src/fingerprint.rs` | Canonical text; masked text and its XXH3-64 for the Query Store (DB 44, planned) | `tests/print.rs`; the round trip in `check-parser` |
+| `check-parser` | `crossdb/testing/crossdb-crossql-corpus` | Every corpus setup and case through the parser: valid queries parse and print back to the same tree; lex and parse error cases get their code and span | CI, `crossdb.yml` |
+| Demo | `crossdb/demos/crossdb-parse-demo` | Five scenes (a multi-model query's tree, fingerprints, a script of mistakes, the corpus, the parse metrics) and a REPL with `\metrics` | its own tests, including the REPL through stdin |
+
+Code that calls the parser runs it on a thread with at least 4 MiB of stack, which the 256-level limit needs.
+
+## Errors, diagnostics and telemetry (DB 11)
+
+DB 11 (JAM-738) gives the engine one error model and its own telemetry, std-only. Two crates carry it, so every engine crate can use it without a cycle:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Code registry | `crossdb/errors.txt` | Every error code: a PascalCase name, a SQLSTATE (class and subclass, as in PostgreSQL's [error codes appendix](https://www.postgresql.org/docs/current/errcodes-appendix.html)), whether it is transient, the ticket and a description. The list is on [CrossDB Error Codes](CrossDB-Error-Codes). |
+| Generator | `crossdb/tools/crossdb-errgen` | `generate` writes the Rust table (`crossdb-diag/src/codes.rs`), the C# table (`CrossDbCodes.g.cs`) and the wiki page. `check` fails if they differ from the registry; `check --base <commit>` also fails if a name was removed, renamed or reused, or its SQLSTATE or transient flag changed. A retired name keeps a `retired <Name> <JAM-N>` line. |
+| Error model | `crossdb-diag::error` | `Error` (a `Code`, a message, `key=value` fields, an optional source and trace context; displayed as `<Name> (<SQLSTATE>): <message> [k=v ...]`) and the `Diagnostic` trait, which each crate's error enums implement to give their registry code and fields. `io_code` maps an `std::io::Error` (disk full, out of memory, otherwise `IoError`). |
+| Trace context | `crossdb-diag::trace` | [W3C Trace Context](https://www.w3.org/TR/trace-context/) `traceparent` parse and format, with its rules for future versions. A context is passed explicitly into every entry point; there is no thread-local current span. |
+| Metrics | `crossdb-diag::metrics` | Counters, gauges and base-2 exponential histograms (the [OpenTelemetry exponential histogram](https://opentelemetry.io/docs/specs/otel/metrics/data-model/#exponentialhistogram) bucketing, scale up to 5), sharded per core and summed at snapshot time. Explicit-bucket points and snapshot-time sources (`MetricsRegistry::add_source`) carry metrics that other crates keep themselves. |
+| Telemetry hub | `crossdb-diag::telemetry` | Log records and finished spans in bounded buffers (`Config::max_logs`, `max_spans`, 4096 each by default); records beyond them are dropped and counted. Exporters get each batch at `flush` (or after every record with `flush_each_record`), and each exporter's health (batches exported and failed, last error) is kept. |
+| OTLP | `crossdb-diag::otlp` | A hand-written protobuf encoder and decoder of the [OTLP](https://opentelemetry.io/docs/specs/otlp/) logs, traces and metrics requests (opentelemetry-proto v1.12.0). On Linux CI, `protoc --decode` reads its bytes with the pinned `.proto` files (test `otlp_protoc`). |
+| Console exporter | `crossdb-diag::console` | `key=value` lines (`Style::KeyValue`) or a readable layout (`Style::Pretty`), with optional metric lines. |
+| Quarantine log | `crossdb-diag-store::quarantine` | The append-only log of quarantined units (`quarantine.cdbq`, format [`quarantine-log/1`](CrossDB-Quarantine-Log-Format)). Opening it cuts a torn tail and reports `quarantine.log_cut`; a release names a reason and is logged too. DB 13's `PageStore` records here each page that fails its checksum or ID check and that the doublewrite file cannot repair (see [Pages (DB 13)](#pages-db-13)). |
+| OTLP file exporter | `crossdb-diag-store::otlp_file` | Writes each batch as one record of an OTLP file ([`otlp-file/1`](CrossDB-OTLP-File-Format)), synced, rotated at 64 MiB and keeping the newest 8 files by default. |
+| `crossdb-diag` tool | `crossdb-diag-store/src/main.rs` | `dump <path>` (a quarantine log, an OTLP file or a directory of them), `quarantine list <dir>` (reads only, so it is safe while an engine runs), `quarantine release <dir> <file> <unit> <reason>`. A release first opens the directory with `crossdb_io::Storage::open`, which takes DB 17a's data-directory lock, so it is refused with `DirectoryInUse` while an engine has the directory open (user decision, 2026-12-09); a running engine releases through its own API (DB 13). |
+| .NET | `src/Crossdock.Infrastructure` (`CrossDbException`, `CrossDbCodes.g.cs`) | `CrossDbException.Create` picks one exception subclass per SQLSTATE class (for example `CrossDbSerializationException` for class 40) from the generated table, with `SqlState` and `IsTransient`; the C ABI that will carry codes to .NET is DB 27. |
+
+The platform crates implement `Diagnostic` for their errors in their own `diag` modules: `crossdb-sys` (`StorageProblem`, `AlignError`, Linux `PushError`), `crossdb-prims` (`FormatError` and the kernel errors; `register_format_metrics` exports the per-format counters), `crossdb-io` (`OpenError`: `InUse` is `DirectoryInUse` with a `holder` field) and `crossdb-rt` (`JoinError`, the trace reader's errors, `SimError`; `otlp_points` exports the per-core runtime metrics as `runtime.core.*`, with the runtime's log2 histograms as explicit-bucket histograms whose bounds are `2^(i+1) - 1`, exact for integer nanoseconds). Nothing is added to the runtime's scheduling loop: its counters are read when a snapshot is taken.
+
+The demo is `crossdb/demos/crossdb-diag-demo` ([Setup and Run](Setup-and-Run#errors-and-telemetry-demo-db-11)).
+
+## Pages (DB 13)
+
+DB 13 (JAM-740) built the first storage-layer crate, `crossdb-page`. The byte layouts are on [CrossDB Storage Format, "Pages (DB 13)"](CrossDB-Storage-Format#pages-db-13). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Page IDs and the common header | `crates/crossdb-page/src/header.rs` | A `PageId` is a size class (12 to 31: 4 KiB to 2 GiB) and an index. Every page starts with the 72-byte header: DB 10's page prefix with an `xxh3-64/1` checksum, the LSN, the page ID, the class, flags and 32 bytes for encryption's nonce and tag. `read_header` checks it on every read: an all-zero page was never written; a page whose ID differs is a misdirected write. |
+| `ROW` pages | `crates/crossdb-page/src/row.rs` | `RowPage`: a slot directory growing up from byte 88, tuples growing down from the end. Each tuple has an 8-byte header with one MVCC flag bit (has older versions) and a `u8` record version. `RowPage::open` checks every rule of the format; inserts reuse dead slots and compact the page before refusing. |
+| Data files | `crates/crossdb-page/src/data_file.rs` | `crossdb.data.<n>`: one file per size class, a 4 KiB header (magic `CDBDATA1`), then page `i` at `4096 + i × 2^n`. |
+| Doublewrite file | `crates/crossdb-page/src/doublewrite.rs` | `crossdb.dwb`: a ring of 4096-aligned batches of page images, each with an `xxh3-64/1` checksum and a sequence number. `scan` finds every intact batch and the newest image of each page. |
+| Page store | `crates/crossdb-page/src/store.rs` | `PageStore::write` appends one batch and flushes it, then writes each page in place and flushes. `PageStore::open` runs recovery first: a page in the ring whose copy in place fails its checks is restored. A read that finds a page failing its checksum or ID check later restores it the same way, from the newest image of it in the ring. |
+| Quarantine | `crates/crossdb-page/src/store.rs` | A damaged page with no image in the ring is recorded in DB 11's quarantine log (`quarantine.cdbq`; file `crossdb.data.<n>`, unit the page index). Its reads return `PageQuarantined` without reading the disk, and writes to it are refused, until `PageStore::release(page, reason)` releases it. With the engine stopped, `crossdb-diag quarantine release` does the same; it refuses while the directory's lock is held. |
+| Events, errors and metrics | `crates/crossdb-page/src/store.rs`, `src/error.rs` | Events through the `Storage`'s sink: `page.checksum_failed` (ERROR), `page.torn_detected` (WARN), `page.torn_repaired` (INFO), `page.quarantined` (ERROR), `page.released` (INFO). `PageError` implements `Diagnostic`, with the codes `PageChecksumMismatch`, `PageMisdirected`, `PageNeverWritten` and `PageQuarantined`. With a telemetry hub passed to `PageStore::open`, a metrics source reports the gauge `crossdb.page.allocated` (pages each data file holds) and the counter `crossdb.page.writes` (pages written in place), each with a `class` attribute. |
+| Demo | `crossdb/demos/crossdb-page-demo` | 64 KiB, 1 MiB and 64 MiB pages round trip; a flipped byte with no copy is quarantined, refused, then released; a misdirected write is repaired by the read; a torn write is repaired on reopen; the page metrics. |
+
+Writes are buffered with explicit flushes. Direct I/O, and benchmarks of every path, are deferred to the final phase (rule 20; JAM-1022 holds the fuzz targets and benchmarks).
+
+## Write-ahead log (DB 16)
+
+DB 16 (JAM-743) built `crossdb-wal`: the write-ahead log, with group commit. The byte layouts are on [CrossDB Storage Format, "Write-ahead log (DB 16)"](CrossDB-Storage-Format#write-ahead-log-db-16). The log is one endless stream of bytes; a record's LSN is its byte offset in it. The stream is cut into segment files of 64 MiB (the size is a power of two of at least 64 KiB, set when the log is created). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Formats | `crates/crossdb-wal/src/format.rs` | `wal-segment/1`: a segment's 4096-byte header (magic `CDBWAL01`: start LSN, size, log ID), then batches. A batch is 4096-aligned and zero-padded, with a 40-byte header: an `xxh3-64/1` checksum, its LSN, its length, the previous batch's checksum (a chain) and its record count. Records have a 32-byte header (kind, version, length, transaction ID, previous LSN of the same transaction). Kinds: change, commit, abort and CLR (a compensation record with its undo-next LSN). A change carries one `ROW` page operation (format, insert, delete, replace) with the old and new tuples. `wal-control/1`: `wal/crossdb.walctl` (magic `CDBWCTL1`): the log ID, the segment size, the scan start and up to 64 retention holds. Every decoder returns the field and its byte offset, and never panics. |
+| The log | `crates/crossdb-wal/src/wal.rs` | `Wal::open` creates the log in `wal/`, or reads the control file, checks every segment's header, scans the batches from the scan start and cuts the log at the first batch that is not accepted (a torn tail, or a recycled segment's old bytes), zeroing the rest of that segment. `append`, `commit` and `abort` add records to the open batch. A durable `commit` returns once its record is flushed. |
+| Group commit | `wal.rs`, `Inner::flush_past` | The first caller that needs a flush becomes the leader: it seals the open batch, writes it into its segments and flushes them, while new records go into the next batch. Callers whose LSN that flush covers return when it ends; the others wait and one of them leads the next flush. |
+| Relaxed commits | `wal.rs`, `Inner::relaxed_flusher` | `Durability::Relaxed` returns at once. The thread `crossdb-wal-relaxed` flushes the open batch every `relaxed_delay` (200 ms by default), unless a durable commit's flush took it first. A crash in between loses the commit. |
+| Segments | `wal.rs` | The next segment is created before the current one fills. A segment behind the scan start and every hold is recycled: renamed to a future segment's name, its header rewritten. At most 2 segments are kept ahead of the one being written; the rest are deleted. |
+| Retention holds | `wal.rs`, `set_hold`, `move_hold`, `release_hold` | A named hold keeps the log from its LSN (a CDC consumer, a backup, a replica). Setting and releasing one rewrite the control file. When a hold keeps more than `hold_blocking_segments` segments (16 by default), `wal.hold_blocking` (WARN) is emitted once, until the count falls back under the limit. The archive hook is told of each segment once it is complete. |
+| Reading | `wal.rs`, `reader`, `read_at` | `reader(from)` returns the records in order from a batch's LSN, checking each batch. `read_at(lsn)` reads one record directly, as undo does along a transaction's previous-LSN chain. |
+| The WAL rule | `crates/crossdb-page/src/log.rs`, `store.rs` (`keep_wal_rule`) | `PageStore::open` takes the log as a `LogFlush`. Before a page is written in place, the log is flushed past the page's LSN. A store with no log refuses a page with an LSN above 0 (`PageLogMissing`). |
+| Events, errors and metrics | `wal.rs`, `src/error.rs`, `crates/crossdb-sys/src/events.rs` | Events: `wal.segment_recycled`, `wal.hold_set`, `wal.hold_released` (INFO) and `wal.hold_blocking` (WARN). `WalError` implements `Diagnostic`, with the codes `WalHoldLimitReached` (54000), `WalHoldUnknown` (55000), `WalForeignSegment` and `WalControlMissing` (XX001), plus `PageLogMissing` (XX000) in `crossdb-page`. With a telemetry hub, the metrics `crossdb.wal.commits` (by durability), `crossdb.wal.flushes`, `crossdb.wal.bytes`, `crossdb.wal.segments`, `crossdb.wal.holds`, `crossdb.wal.flushed_lsn` and the histograms `crossdb.wal.commit.duration` and `crossdb.wal.group.size`. |
+| Golden files | `crates/crossdb-wal/golden/`, `src/golden.rs` | Two 64 KiB segments with every record kind and `ROW` operation and a batch spanning both; two control files. Read by `crossdb-golden` and by `tests/golden.rs`, which also checks the writer still writes them. |
+| Demo | `crossdb/demos/crossdb-wal-demo` | Group commit across eight threads, the WAL rule, a relaxed commit flushed by the timer, a torn tail cut on reopen, a hold kept then released, the WAL metrics; `commit`, `dump`, `tear`, `hold` and `release` by hand. |
+
+Checkpoints, redo and undo come with DB 17; until then the log is written and read, and nothing replays it. The decoders' fuzz targets and the benchmarks are deferred (rules 20 and 22; JAM-1034).
 
 ## CI
 
@@ -331,6 +488,11 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
   demo (manual runs only): record crossdb-bench-demo with TermRecord -> charts -> upload the artifact
   report-failure: a scheduled run that failed other than at a Verdict step -> its Linear ticket
                   ("DB nightly failed: CrossDB benchmarks")
+crossdb-fuzz-nightly.yml  (02:41 UTC daily and on demand; never on a push, JAM-1001)
+  one job per fuzz target, 10 minutes each, the corpus carried between nights in the Actions cache
+  release-gate: crossdb-policy formats --release, which fails while a format's fuzz target is pending:JAM-N
+                (not in report-failure's needs: it fails in Actions without filing a ticket each night)
+  report-failure: a failed scheduled run -> its Linear ticket ("DB nightly failed: CrossDB fuzz nightly")
 ```
 
 - **Pinned toolchain.** `rustup-init` 1.29.3 is downloaded from `static.rust-lang.org/rustup/archive/`, checked against its published SHA-256, and installs the version in `rust-toolchain.toml`. No third-party action and no unpinned installer script runs.
@@ -347,8 +509,12 @@ crossdb-bench.yml  (04:17 UTC daily and on demand; never on a push, JAM-1001)
 - **SIMD differential tests (DB 4).** Each leg runs `cargo test --release -p crossdb-prims --test differential -- --ignored`: 10^8 random inputs per kernel, element type and tier the runner has, each compared with the scalar tier. The counts, seeds and tiers go to the run summary. The normal test run checks a smaller sample on every tier. Then `crossdb-prims-demo` prints the runner's CPU features and the tier each kernel family uses, checks the shared vector file and runs the epoch-reclamation check.
 - **Format gate (DB 10).** After the policy gates, each leg runs the rustc-built `crossdb-policy formats --github crossdb/`. On a pull request it first fetches the base commit (depth 1) and deepens the head by the PR's commit count, then passes `--base <base sha>`, so it compares with the base and reads the branch's commit trailers. Checkout stays at depth 1. On a push it runs the static checks only; the pull request is the merge gate.
 - **Unicode data and tables (DB 24a).** Before anything else, each leg lists the Git LFS objects under `crossdb/data/`, restores them from the Actions cache (keyed by a SHA-256 of their object IDs), runs `git lfs pull --include="crossdb/data/**"` and fails if any file is still a pointer. Only that folder's LFS files are fetched; proof media are not. After the build, `cargo run -p crossdb-ucdgen -- check` fails if the committed tables differ from what the pinned data generates. The conformance tests run in the normal test step.
+- **Reference oracles and sqllogictest (DB 6).** Before the tests, each leg restores the sqllogictest scripts from the Actions cache (keyed by the hash of their `SHA1SUMS`), runs `git lfs pull --include` for that folder only on a miss, and checks them with `sha1sum --check --strict`. It builds the pinned `sqlite3` (`crossdb-oracles sqlite`) and sets `CROSSDB_ORACLES_REQUIRED=1`, so a missing oracle, script or `openssl` fails the tests instead of skipping them. The two Linux legs install PostgreSQL 19.0 from apt.postgresql.org, pinned to one exact package per Ubuntu release (`19.0-2.pgdg24.04+1` on 24.04, `19.0-2.pgdg26.04+1` on 26.04; any other release fails), with the repository key checked by fingerprint, start it on 127.0.0.1:5439 with `trust` login, and set `CROSSDB_PG_REQUIRED=1`. After the tests, each leg runs `crossdb-md5`'s test past 2^32 bits against `openssl dgst -md5` in a release build.
+- **Nightly fuzzing (DB 6).** `crossdb-fuzz-nightly.yml` lists the targets, then runs one job per target: `run <target> --seconds 600 --jobs $(nproc) --seed $GITHUB_RUN_ID` (the planted target expects its crash). Each night's corpus is saved to the Actions cache and restored the next night. A crash fails the job and uploads the saved input and the logs. A failed scheduled run also files "DB nightly failed: CrossDB fuzz nightly" in Linear, through the same `report-failure` job as DB 9's nightlies.
+- **Error codes (DB 11).** Each leg runs `crossdb-errgen check`, with `--base <base sha>` on a pull request: the generated Rust, C# and wiki tables must equal what `crossdb/errors.txt` gives, and no code may be renamed, removed, reused or changed.
+- **OTLP reference (DB 11).** Each Linux leg installs `protobuf-compiler` and clones opentelemetry-proto at tag v1.12.0 (both CrossDB test-only tools, rule 12), then runs `otlp_protoc` with `CROSSDB_REQUIRE_PROTOC=1`, so the test fails rather than skips if `protoc` is missing.
 - **Gitleaks** already scans the full history, `crossdb/` included.
 
 ## Planned (not built yet)
 
-Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI, and the .NET ADO.NET and EF Core providers (DB 54, DB 55). The correctness machinery of rule 13 (deterministic simulation, fuzzing, the crash harness, TLA+ specs) arrives in DB 5 to DB 8 and DB 17. The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.
+Everything else that makes CrossDB a database: storage, transactions, the catalog, CrossQL, distribution, the server and the embedded C ABI (DB 27), and the .NET provider (DB 54). The ORM epic (JAM-956) replaces EF Core, so the EF Core provider (DB 55) was canceled. How DB 27's C ABI moves requests and completions between a caller and an engine core was measured by spike JAM-951. DB 27 builds the proven design (planned): a completion queue drained through poll and wait exports, like libpq (rule 22, MVP first). Shared-memory submission and completion rings with adaptive spin-then-park won the spike's local run, whose numbers are not verified; they are a post-MVP candidate, re-measured on GitHub and decided in the final-phase ticket JAM-997 (rule 20). The spike's test-only code is `testing/crossdb-ffi-spike` and `benchmarks/Crossdock.CrossDb.Transport.Spike` ([report](https://github.com/JesterXane/crossdock/blob/main/docs/spikes/ffi-async-transport.md)). The rest of rule 13's correctness machinery (deterministic simulation, the crash harness, TLA+ specs) arrives in DB 5, DB 7, DB 8 and DB 17; fuzzing is built (DB 6). The first format specifications (rule 14) are the test-only [probe journal](CrossDB-Probe-Journal-Format) (DB 2) and the [runtime trace](CrossDB-Runtime-Trace-Format) (DB 3); DB 10 added the format policy, the registry and its gate; the engine's own storage formats follow, from the page format (DB 13) on.

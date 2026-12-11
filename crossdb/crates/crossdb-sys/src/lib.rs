@@ -7,7 +7,8 @@
 //!   preallocation, the file system's type and network signals, and direct-I/O alignment.
 //! - [`sync_dir`]: makes directory entries durable.
 //! - [`AlignedBuf`]: heap buffers aligned for direct I/O.
-//! - [`Mapping`]: anonymous memory straight from the OS.
+//! - [`Mapping`]: anonymous memory straight from the OS; [`SharedFileMapping`] (DB 6): a file shared between
+//!   processes, seen as atomic words.
 //! - [`random_bytes`]: the OS's cryptographic random source.
 //! - [`fault`]: the [`FileIo`] trait, the fault-injecting [`fault::FaultyFile`], and (with the `fault-injection`
 //!   feature) a hook in the real calls.
@@ -30,6 +31,11 @@
 //!
 //! - [`isolation`] (Linux): starting a process in new namespaces through `clone3`, waiting on its pidfd, and the
 //!   mount, user-ID, capability, seccomp and signal calls of its init stage.
+//!
+//! Added by DB 17a (JAM-953) for the data-directory lock:
+//!
+//! - [`lock`]: process-exclusive file locks (Linux open file description locks, Windows `LockFileEx`) and the host
+//!   name.
 //!
 //! Supported targets: x86_64 and aarch64 Linux with glibc or musl, and x86_64 Windows. Anything else fails to compile.
 //! musl was added by ARCH 59 (JAM-727) for static binaries: its `off_t` is always 64 bits, so where glibc has a
@@ -64,6 +70,7 @@ use windows as os;
 
 pub mod aligned;
 pub mod clock;
+pub mod diag;
 pub mod events;
 pub mod fault;
 mod file;
@@ -73,6 +80,7 @@ pub mod iobuf;
 pub mod iocp;
 #[cfg(target_os = "linux")]
 pub mod isolation;
+pub mod lock;
 pub mod machine;
 mod mapping;
 pub mod net;
@@ -84,6 +92,6 @@ pub use aligned::{AlignError, AlignedBuf};
 pub use fault::FileIo;
 pub use file::{AlignmentHint, Create, DirectFile, OpenOptions, WindowsIo, random_bytes, sync_dir};
 pub use iobuf::IoBuf;
-pub use mapping::Mapping;
 #[cfg(target_os = "linux")]
 pub use mapping::{Advice, ReadOnlyMapping};
+pub use mapping::{Mapping, SharedFileMapping};

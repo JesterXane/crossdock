@@ -1,6 +1,6 @@
 # Tech Stack Review
 
-_Last updated: 2026-12-08, after JAM-940 (the stack review)._
+_Last updated: 2026-12-09, in ORM 1 (JAM-958): the ORM epic's stack prediction. First written after JAM-940 (the stack review)._
 
 This page says which language each part of Crossdock is built in, and why. The full record, with every source, is [`docs/stack-review.md`](https://github.com/JesterXane/crossdock/blob/main/docs/stack-review.md).
 
@@ -38,6 +38,7 @@ JAM-940 ended as a decision record. No benchmark was run for it. Every predictio
 | PIM (JAM-49) | C# (module exists) | Decided at epic start | C# meets. |
 | CRM (JAM-345) | C# today | Decided at epic start | C# meets. |
 | Platform (JAM-151) | C# today | Decided at epic start | C# meets; EF Core ties it to .NET. |
+| ORM (JAM-956) | Rust core, std only; C# wrapper | Decided (2026-12-09) | See [The ORM epic](#the-orm-epic). |
 
 ## What it means for contributors
 
@@ -45,7 +46,7 @@ JAM-940 ended as a decision record. No benchmark was run for it. Every predictio
 
 - Rule 12: Rust code in CrossDB, MSG and ARCH uses the standard library only. No crates. The allowlist is `docs/allowed-dependencies.md`.
 - Rules 13 to 16 now apply to all Rust code, not only CrossDB: correctness gates, formats that never change once shipped, a reason for every `unsafe` block, and logged, reversible self-tuning.
-- Rule 1: MSG and ARCH are outside the C# module graph. A C# module reaches them only through its client in `Crossdock.Contracts` and `Crossdock.Eventing`.
+- Rule 1: MSG and ARCH are outside the C# module graph. A C# module reaches them only through its client in `Crossdock.Wire` and `Crossdock.Eventing` (in `Crossdock.Contracts` until ARCH 2 split it).
 - Rule 19: the Rust standard library has no cryptography, TLS, time zones or Unicode normalization. In Rust, a feature that needs them doesn't ship until every rule 19 condition is met.
 
 **Layout (planned).**
@@ -63,6 +64,17 @@ JAM-940 ended as a decision record. No benchmark was run for it. Every predictio
 **Work order.** It doesn't change. MSG 9, this review, the CrossDB-first set, JAM-910, then MSG 10. The CrossDB-first set keeps its seven lanes. Its ARCH lane now builds in Rust.
 
 **Starting another epic.** Its first step is its own language decision. The research's notes and open questions for it are in [`docs/stack-review.md`](https://github.com/JesterXane/crossdock/blob/main/docs/stack-review.md#open-questions).
+
+## The ORM epic
+
+Created 2026-12-09 (JAM-956): Crossdock's own object-relational mapper replaces EF Core. It runs on CrossDB only, embedded or as a server. Its language was decided by the epic's design: **a Rust core** in the `orm/` workspace (standard library only, since ORM 1, JAM-958) and **a C# wrapper**, planned as `src/Crossdock.Orm` (ORM 9). The C# modules use the wrapper; MSG and ARCH, which are Rust, link the core.
+
+**Stack prediction** (rule 17, approved 2026-12-09 in ORM 1's design round; not verified, measured in rule 20's final phase):
+
+- **Hardest targets:** the cost of one C# to Rust call through the ORM's C ABI, and rows per second turned into read-only views or tracked entities.
+- **The core.** Rust with the standard library only puts no garbage collector or managed runtime in the data path and gives full control of memory layout, so the core is not expected to be capped by its language.
+- **The C# boundary** is the cost to watch. The planned mitigations are blittable P/Invoke through unmanaged function pointers and `[SuppressGCTransition]` for short calls, both documented by Microsoft ([function pointers](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/unsafe-code#function-pointers), [SuppressGCTransitionAttribute](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.suppressgctransitionattribute)); batching per unit of work rather than per value; and zero-copy reads of CrossDB's engine-owned columnar batches.
+- **Alternatives weighed.** An all-C# core would cross no ABI, but MSG and ARCH could not use it without hosting .NET. An all-Rust surface with no C# wrapper would leave the C# modules unable to call it.
 
 ## Open questions
 

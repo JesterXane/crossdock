@@ -1,0 +1,9 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+use kernel.{IdempotencyKey};
+
+service Store {
+  @command(retry: true)
+  put(1: key: IdempotencyKey) -> boolean;
+}

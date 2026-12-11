@@ -1,5 +1,6 @@
 //! `arch-chassis`: the service catalog model. A [`ServiceDescriptor`] declares what one project is: a bounded
-//! context's service, a shared library, or a host that wires services together. Its source format, `service.cxd`,
+//! context's service, a shared library, a context's contract package, the Kernel, or a host that wires services
+//! together. Its source format, `service.cxd`,
 //! is specified on the wiki page ARCH-Service-Descriptor-Format and parsed by `arch-descriptor`.
 //!
 //! References to other descriptors (libraries, consumed services, contracts) keep their source position, so the
@@ -92,6 +93,8 @@ impl ServiceDescriptor {
             Role::Service(_) => Kind::Service,
             Role::Library => Kind::Library,
             Role::Host { .. } => Kind::Host,
+            Role::Contracts { .. } => Kind::Contracts,
+            Role::Kernel => Kind::Kernel,
         }
     }
 
@@ -111,7 +114,8 @@ impl ServiceDescriptor {
             l.pos = zero;
         }
         match &mut self.role {
-            Role::Library => {}
+            Role::Library | Role::Kernel => {}
+            Role::Contracts { context } => context.pos = zero,
             Role::Host { services } => services.iter_mut().for_each(|s| s.pos = zero),
             Role::Service(s) => {
                 for c in &mut s.consumes {
@@ -132,16 +136,26 @@ pub enum Kind {
     Service,
     Library,
     Host,
+    Contracts,
+    Kernel,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Service, Kind::Library, Kind::Host];
+    pub const ALL: [Kind; 5] = [
+        Kind::Service,
+        Kind::Library,
+        Kind::Host,
+        Kind::Contracts,
+        Kind::Kernel,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Service => "service",
             Kind::Library => "library",
             Kind::Host => "host",
+            Kind::Contracts => "contracts",
+            Kind::Kernel => "kernel",
         }
     }
 }
@@ -157,8 +171,14 @@ impl fmt::Display for Kind {
 pub enum Role {
     /// A bounded context's service: a node on the context map.
     Service(Service),
-    /// A shared project that is not a bounded context (Contracts, Infrastructure, Eventing).
+    /// A shared technical project that is not a bounded context (Infrastructure, Eventing, Wire). Until ARCH 4 builds
+    /// the Chassis, every library is a Chassis library.
     Library,
+    /// A context's contract package, generated from `contracts/<package>.cxi`. `context` names the service whose
+    /// package it is.
+    Contracts { context: Ref },
+    /// The Kernel, `Crossdock.Kernel`: the few types every context shares. It is named `kernel` and uses nothing.
+    Kernel,
     /// A deployable that wires services together (`Crossdock.App`). `services` is checked against its references.
     Host { services: Vec<Ref> },
 }
@@ -318,7 +338,7 @@ pub enum Pattern {
     Conformist,
     /// The two contexts plan and change together.
     Partnership,
-    /// A documented shared language, such as the contracts in `Crossdock.Contracts`.
+    /// A documented shared language, such as a context's contract package (`Crossdock.Pim.Contracts`).
     PublishedLanguage,
 }
 

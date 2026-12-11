@@ -2,7 +2,8 @@
 //! `raw-dylib` so no import library from the Windows SDK is needed.
 //!
 //! Constants and layouts come from the Win32 documentation on learn.microsoft.com (`CreateFileW`, `VirtualAlloc`,
-//! `VirtualFree`, memory protection constants, system error codes, `BCryptGenRandom`, `FILE_INFO_BY_HANDLE_CLASS`,
+//! `VirtualFree`, `CreateFileMappingW`, `MapViewOfFile`, `UnmapViewOfFile`, memory protection constants, system
+//! error codes, `BCryptGenRandom`, `FILE_INFO_BY_HANDLE_CLASS`,
 //! `FILE_STORAGE_INFO`, `STORAGE_PROPERTY_QUERY`, `STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR`, `GetDriveTypeW`,
 //! `GetFinalPathNameByHandleW`). Values the documentation does not print (`IOCTL_STORAGE_QUERY_PROPERTY`,
 //! `STATUS_SUCCESS`) are checked against the running system by tests.
@@ -38,11 +39,17 @@ pub const FILE_FLAG_BACKUP_SEMANTICS: Dword = 0x0200_0000;
 
 pub const ERROR_HANDLE_EOF: i32 = 38;
 pub const ERROR_IO_PENDING: i32 = 997;
+pub const ERROR_LOCK_VIOLATION: i32 = 33;
+pub const LOCKFILE_FAIL_IMMEDIATELY: Dword = 0x1;
+pub const LOCKFILE_EXCLUSIVE_LOCK: Dword = 0x2;
+/// `COMPUTER_NAME_FORMAT::ComputerNameDnsHostname` (the enum counts from 0: `ComputerNameNetBIOS` = 0).
+pub const COMPUTER_NAME_DNS_HOSTNAME: i32 = 1;
 
 pub const MEM_COMMIT: Dword = 0x0000_1000;
 pub const MEM_RESERVE: Dword = 0x0000_2000;
 pub const MEM_RELEASE: Dword = 0x0000_8000;
 pub const PAGE_READWRITE: Dword = 0x04;
+pub const FILE_MAP_WRITE: Dword = 0x0002;
 
 pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 pub const STATUS_SUCCESS: i32 = 0;
@@ -109,7 +116,7 @@ pub struct StorageAccessAlignmentDescriptor {
 }
 
 // SAFETY: each declaration matches the documented Win32 prototype in `fileapi.h`, `ioapiset.h`, `memoryapi.h`,
-// `synchapi.h`, `winbase.h`, `processthreadsapi.h` and `fileapi.h`, with the `WINAPI` (`system`) calling convention:
+// `synchapi.h`, `winbase.h`, `processthreadsapi.h`, `fileapi.h` and `sysinfoapi.h`, with the `WINAPI` (`system`) calling convention:
 // `HANDLE` and pointers are pointer-sized, `BOOL` is `i32`, `DWORD` and `UINT` are `u32`, `SIZE_T` and `DWORD_PTR`
 // are `usize` and `LPCWSTR` is a pointer to NUL-terminated UTF-16.
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -198,8 +205,40 @@ unsafe extern "system" {
         protect: Dword,
     ) -> *mut c_void;
     pub fn VirtualFree(address: *mut c_void, size: usize, kind: Dword) -> Bool;
+    pub fn CreateFileMappingW(
+        file: Handle,
+        attributes: *mut c_void,
+        protect: Dword,
+        maximum_size_high: Dword,
+        maximum_size_low: Dword,
+        name: *const u16,
+    ) -> Handle;
+    pub fn MapViewOfFile(
+        mapping: Handle,
+        desired_access: Dword,
+        offset_high: Dword,
+        offset_low: Dword,
+        bytes: usize,
+    ) -> *mut c_void;
+    pub fn UnmapViewOfFile(base: *const c_void) -> Bool;
     pub fn GetCurrentThread() -> Handle;
     pub fn SetThreadAffinityMask(thread: Handle, mask: usize) -> usize;
+    pub fn LockFileEx(
+        file: Handle,
+        flags: Dword,
+        reserved: Dword,
+        bytes_low: Dword,
+        bytes_high: Dword,
+        overlapped: *mut Overlapped,
+    ) -> Bool;
+    pub fn UnlockFileEx(
+        file: Handle,
+        reserved: Dword,
+        bytes_low: Dword,
+        bytes_high: Dword,
+        overlapped: *mut Overlapped,
+    ) -> Bool;
+    pub fn GetComputerNameExW(name_type: i32, buffer: *mut u16, size: *mut Dword) -> Bool;
 }
 
 // SAFETY: matches `BCryptGenRandom` in `bcrypt.h`: an algorithm handle (pointer-sized, null with
@@ -515,6 +554,62 @@ pub fn pin_current_thread(cpu: usize) -> io::Result<()> {
     }
 }
 
+fn overlapped_at(at: u64) -> Overlapped {
+    Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: at as Dword,
+        offset_high: (at >> 32) as Dword,
+        h_event: std::ptr::null_mut(),
+    }
+}
+
+/// `LockFileEx` on byte `at` of `file`, exclusive and failing at once. Returns `Ok(false)` when another handle holds
+/// the byte (`ERROR_LOCK_VIOLATION`). `file` must be a synchronous handle, so the call completes before it returns.
+pub fn lock_byte(file: Handle, at: u64) -> io::Result<bool> {
+    let mut overlapped = overlapped_at(at);
+    // SAFETY: `file` is an open synchronous handle the caller owns; `overlapped` is live for the call, which on a
+    // synchronous handle completes before returning, and carries only the offset.
+    let ok = unsafe {
+        LockFileEx(
+            file,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+/// `UnlockFileEx` on byte `at` of `file`, which this handle locked with [`lock_byte`].
+pub fn unlock_byte(file: Handle, at: u64) -> io::Result<()> {
+    let mut overlapped = overlapped_at(at);
+    // SAFETY: as in `lock_byte`.
+    check(unsafe { UnlockFileEx(file, 0, 1, 0, &mut overlapped) })
+}
+
+/// The DNS host name (`GetComputerNameExW` with `ComputerNameDnsHostname`).
+pub fn host_name() -> io::Result<String> {
+    // 255 UTF-16 units and the NUL; a longer name fails with `ERROR_MORE_DATA`.
+    let mut buf = [0u16; 256];
+    let mut size = buf.len() as Dword;
+    // SAFETY: `buf` is writable for `size` UTF-16 units, the size passed; on success `size` is the length without
+    // the NUL.
+    check(unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, buf.as_mut_ptr(), &mut size) })?;
+    let len = (size as usize).min(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..len]))
+}
+
 pub fn fill_random(buf: &mut [u8]) -> io::Result<()> {
     for chunk in buf.chunks_mut(u32::MAX as usize) {
         // SAFETY: `chunk` is writable for its length, which fits in a `ULONG`; a null algorithm handle is valid
@@ -560,6 +655,47 @@ pub fn map_anonymous(len: usize) -> io::Result<*mut u8> {
 pub unsafe fn unmap(ptr: *mut u8, _len: usize) -> io::Result<()> {
     // SAFETY: the caller guarantees `ptr` is the base of a live `VirtualAlloc` region; `MEM_RELEASE` requires size 0.
     check(unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) })
+}
+
+/// A shared, read-write view of the first `len` bytes of `file` (DB 6, JAM-733): a section object over the file
+/// (`CreateFileMappingW`) and a view of it (`MapViewOfFile`). Returns the section handle, which must outlive the view,
+/// and the view's base address. Stores through the view reach the file's cache, so other processes mapping the same
+/// file see them, and they survive the death of the process that made them.
+pub fn map_shared_file(file: &std::fs::File, len: usize) -> io::Result<(OwnedHandle, *mut u8)> {
+    let size = len as u64;
+    // SAFETY: `file` is an open handle with read and write access for the duration of the call; null attributes and
+    // a null name create an unnamed section with default security. A failed call returns null.
+    let section = unsafe {
+        CreateFileMappingW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            PAGE_READWRITE,
+            (size >> 32) as Dword,
+            size as Dword,
+            std::ptr::null(),
+        )
+    };
+    if section.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `section` is the valid handle just returned, owned by nobody else; `OwnedHandle` closes it once.
+    let section = unsafe { OwnedHandle::from_raw_handle(section) };
+    // SAFETY: `section` is a live read-write section at least `len` bytes long, offset 0 is aligned to the allocation
+    // granularity, and a failed call returns null.
+    let view = unsafe { MapViewOfFile(section.as_raw_handle(), FILE_MAP_WRITE, 0, 0, len) };
+    if view.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((section, view.cast()))
+}
+
+/// # Safety
+///
+/// `ptr` must be the base address returned by [`map_shared_file`] that has not been unmapped, and no reference into
+/// the view may be used afterwards.
+pub unsafe fn unmap_view(ptr: *mut u8) -> io::Result<()> {
+    // SAFETY: the caller guarantees `ptr` is the base of a live view that nothing references any more.
+    check(unsafe { UnmapViewOfFile(ptr.cast()) })
 }
 
 // ---- glue for `crate::file` ----
