@@ -1,5 +1,86 @@
-# The system calls a dotnet-self-contained instance may make on aarch64 (JAM-727 decisions 15, 73, 74, 100 and
-# 122): one name per line, each in seccomp/aarch64.tbl. A manifest may add calls with a reason (field 18).
+# The system calls a dotnet-self-contained instance may make on aarch64 (JAM-727 decisions 15, 73, 74, 100
+# and 122): one name per line, each in seccomp/aarch64.tbl. A manifest may add calls with a reason (field 18).
 #
-# Not recorded yet. Until it is, the runner refuses to start a dotnet-self-contained instance on aarch64 rather than
-# run it unfiltered. CI's ARCH job records it on its aarch64 leg; a person reviews it before it is copied here.
+# Recorded with `arch-run record` by CI's ARCH job on its aarch64 leg (run 48806257149, commit b602c38) from
+# Crossdock.App: startup and migrations, GET / and GET /api/pim/v1/items, then a stop by SIGTERM. Reviewed
+# and approved by the user (decision 126).
+accept4
+bind
+brk
+clone3
+close
+epoll_create1
+epoll_ctl
+epoll_pwait
+execve
+exit
+exit_group
+faccessat
+fadvise64
+fchmod
+fcntl
+flock
+fstat
+fsync
+ftruncate
+futex
+get_mempolicy
+getcwd
+getdents64
+geteuid
+getpid
+getrandom
+getrusage
+getsid
+getsockname
+gettid
+inotify_add_watch
+inotify_init1
+inotify_rm_watch
+ioctl
+listen
+madvise
+membarrier
+memfd_create
+mkdirat
+mknodat
+mmap
+mprotect
+msync
+munmap
+newfstatat
+openat
+pipe2
+ppoll
+prctl
+pread64
+prlimit64
+pwrite64
+read
+readlinkat
+recvfrom
+rseq
+rt_sigaction
+rt_sigprocmask
+rt_sigreturn
+sched_get_priority_max
+sched_get_priority_min
+sched_getaffinity
+sched_getparam
+sched_getscheduler
+sched_setaffinity
+sched_setscheduler
+sched_yield
+sendmsg
+sendto
+set_robust_list
+set_tid_address
+setsockopt
+shutdown
+sigaltstack
+socket
+statfs
+sysinfo
+uname
+unlinkat
+write

@@ -261,6 +261,10 @@ pub struct Conn {
     seq: u32,
 }
 
+/// `ENODEV` (`asm-generic/errno-base.h`): no such device.
+#[cfg(target_os = "linux")]
+const ENODEV: i32 = 19;
+
 #[cfg(target_os = "linux")]
 impl Conn {
     pub fn open() -> std::io::Result<Conn> {
@@ -309,10 +313,28 @@ impl Conn {
         }
     }
 
+    /// Deletes link `index`; `false` if it was already gone (`ENODEV`). A veth pair also goes by itself when the
+    /// network namespace holding one end is destroyed, which the kernel does asynchronously after its last process
+    /// exits, so a link found a moment ago can be gone by the time the delete arrives.
+    pub fn delete(&mut self, index: i32, what: &str) -> std::io::Result<bool> {
+        let seq = self.next();
+        self.sock.send(&del_link(seq, index))?;
+        match self.receive_any(seq, what)? {
+            Reply::Ack => Ok(true),
+            Reply::Error(ENODEV) => Ok(false),
+            Reply::Error(e) => {
+                let os = std::io::Error::from_raw_os_error(e);
+                Err(std::io::Error::new(os.kind(), format!("{what}: {os}")))
+            }
+            other => Err(std::io::Error::other(format!(
+                "{what}: unexpected reply {other:?}"
+            ))),
+        }
+    }
+
     /// A link's index, or `None` if there is no such link (`ENODEV`). The kernel answers with the link, then the
     /// acknowledgement `NLM_F_ACK` asked for; for a missing link the error is the only answer.
     pub fn find(&mut self, name: &str) -> std::io::Result<Option<i32>> {
-        const ENODEV: i32 = 19;
         let what = format!("find {name}");
         let seq = self.next();
         self.sock.send(&get_link(seq, name))?;

@@ -254,12 +254,13 @@ fn host_network(host: &str, peer: &str, pid: u32, address: [u8; 4]) -> io::Resul
 }
 
 /// Deletes the host end of an instance's veth pair, which deletes its peer and the route too. A missing link is not
-/// an error: it went with the instance's network namespace.
+/// an error, whether it was gone before the lookup or between the lookup and the delete: it went with the instance's
+/// network namespace.
 pub fn remove_host_link(host: &str) -> io::Result<()> {
     let mut c = rtnl::Conn::open()?;
     match c.find(host)? {
         None => Ok(()),
-        Some(index) => c.request("delete the veth pair", |s| rtnl::del_link(s, index)),
+        Some(index) => c.delete(index, "delete the veth pair").map(|_| ()),
     }
 }
 
