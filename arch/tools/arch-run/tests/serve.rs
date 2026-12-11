@@ -182,6 +182,15 @@ impl Node {
             ])
             .arg(self.dir.join("arch-run"))
             .args(&self.args));
+        self.wait_for_serve();
+    }
+    /// Starts the stopped unit again, as `systemctl start` brings back an installed runner: its instances keep the
+    /// transient unit loaded (`KillMode=process`), so `systemd-run` cannot create it a second time.
+    fn restart_serve(&self) {
+        run(Command::new("systemctl").args(["start", &self.unit]));
+        self.wait_for_serve();
+    }
+    fn wait_for_serve(&self) {
         let until = Instant::now() + Duration::from_secs(30);
         while Instant::now() < until {
             if client::exchange(&self.socket, &Request::Status(None)).is_ok() {
@@ -687,7 +696,8 @@ fn stop_and_restart_with_a_secret() {
     let id = [0x86; 16];
     let secret = Secret {
         name: "token".into(),
-        value: b"not-a-real-secret".to_vec(),
+        // The probe's read step prints the file as it is; the newline ends the line before "up".
+        value: b"not-a-real-secret\n".to_vec(),
     };
     assert!(matches!(
         node.start(id, "probe-unit", "r1", vec![], vec![secret]),
@@ -756,7 +766,7 @@ fn a_restarted_runner_reattaches_to_its_instances() {
         Path::new(&format!("/proc/{pid}")).exists(),
         "the instance survived its runner"
     );
-    node.start_serve();
+    node.restart_serve();
     let runner = fs::read_to_string(format!("/proc/{}/cgroup", node.main_pid())).unwrap();
     assert!(runner.trim_end().ends_with("/runner"), "{runner}");
     let s = node.status(id);
