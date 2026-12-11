@@ -136,8 +136,11 @@ fn a_rollback_leaves_no_trace_now_or_after_a_crash() {
         db.engine.wal().read_at(abort).unwrap().body,
         RecordBody::Abort
     ));
-    // The committed page did not change at all: not even its LSN.
-    assert_eq!(db.engine.cache().page(page(0)).unwrap().unwrap(), before);
+    // The committed page's content did not change; only its LSN moved to the abort record (DB 14 decision 19).
+    let after = db.engine.cache().page(page(0)).unwrap().unwrap();
+    let mut expected = before.to_vec();
+    crossdb_page::header::set_lsn(&mut expected, abort);
+    assert_eq!(after.to_vec(), expected);
     assert_eq!(read_rows(&db.engine), ["a", "b"]);
     assert!(db.engine.cache().active().is_empty());
     assert_eq!(names(&db, "txn.rollback").len(), 1);
@@ -148,6 +151,45 @@ fn a_rollback_leaves_no_trace_now_or_after_a_crash() {
     assert_eq!(read_rows(&db.engine), ["a", "b"]);
     drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A rollback after its changes were flushed and checkpointed, but before its CLRs were: the next checkpoint begins
+/// past the changes, so restart must not redo the CLRs on pages that never held them (no-steal, DB 14 decision 19).
+#[test]
+fn a_rollback_that_spans_a_checkpoint_survives_a_clean_restart_and_a_crash() {
+    for crash in [false, true] {
+        let dir = scratch("rollback-checkpoint");
+        let db = open(&dir);
+        seed(&db.engine, &["a", "b"]);
+        let mut w = db.engine.begin_write().unwrap();
+        for i in 0..40 {
+            w.insert(page(0), &tuple(format!("doomed {i}").as_bytes()))
+                .unwrap();
+        }
+        db.engine.checkpoint().unwrap();
+        w.insert(page(0), &tuple(b"doomed, after the checkpoint"))
+            .unwrap();
+        w.rollback().unwrap();
+        assert_eq!(read_rows(&db.engine), ["a", "b"]);
+        if crash {
+            db.engine.checkpoint().unwrap();
+            drop(db);
+        } else {
+            db.engine.close().unwrap();
+        }
+
+        let db = open(&dir);
+        assert!(db.engine.recovery().losers.is_empty());
+        assert_eq!(read_rows(&db.engine), ["a", "b"]);
+        let mut w = db.engine.begin_write().unwrap();
+        w.insert(page(0), &tuple(b"c")).unwrap();
+        w.commit().unwrap();
+        drop(db);
+        let db = open(&dir);
+        assert_eq!(read_rows(&db.engine), ["a", "b", "c"]);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]

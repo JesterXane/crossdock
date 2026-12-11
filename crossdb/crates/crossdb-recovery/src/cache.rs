@@ -548,7 +548,8 @@ impl PageCache {
 
     /// Appends transaction `txn`'s abort record and ends it. For the writer, its private copies are dropped, except
     /// the pages it formatted that did not exist before: undoing a format logs no CLR (decision 9), so recovery would
-    /// leave them as empty pages, and they are published as such (DB 28a decision 17).
+    /// leave them as empty pages, and they are published as such (DB 28a decision 17). The current versions of the
+    /// other pages it touched take the abort record's LSN and become dirty from its recovery LSN (DB 14 decision 19).
     pub(crate) fn abort(&self, txn: u64) -> Result<u64, RecoveryError> {
         let mut inner = lock(&self.inner);
         let Some(t) = inner.txns.get(&txn).copied() else {
@@ -564,9 +565,19 @@ impl PageCache {
             let mut dropped = Vec::new();
             for (id, rec_lsn) in w.pages {
                 let key = inner.current(&self.pool, id);
-                if self.get_locked(key)?.is_empty() {
+                let current = self.get_locked(key)?;
+                if current.is_empty() {
                     created.push((id, rec_lsn));
                 } else {
+                    // The current version never held the writer's changes (no-steal), and its CLRs undid them all,
+                    // so it already is the page as of the abort record. Stamping that LSN and marking it dirty from
+                    // the writer's recovery LSN keeps restart from redoing CLRs on a page that lacks their changes:
+                    // until it is written, checkpoints start redo before the changes; once written, redo skips the
+                    // aborted records for it (DB 14 decision 19).
+                    let mut bytes = current.to_vec();
+                    drop(current);
+                    set_lsn(&mut bytes, lsn);
+                    self.pool.set(key, bytes, Some(rec_lsn))?;
                     dropped.push(id);
                 }
             }

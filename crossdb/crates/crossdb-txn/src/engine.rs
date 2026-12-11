@@ -325,6 +325,14 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// Stops and joins the background writer, so an engine dropped without [`Engine::close`] (a crash) has let go of
+    /// the pool, and with it the data directory, when the drop returns (DB 14 decision 20).
+    fn drop(&mut self) {
+        self.cache.pool().stop_writer();
+    }
+}
+
 /// A read transaction: a snapshot of the latest commit when it began (decision 1). It never waits for the writer
 /// and never sees its uncommitted changes. Dropping it releases the snapshot.
 pub struct ReadTxn<'e> {
