@@ -115,7 +115,10 @@ fn gen_functions(check: bool) -> ExitCode {
     let out = functions::rust(&overloads);
     let path = functions_table_path();
     if check {
-        let now = std::fs::read_to_string(&path).unwrap_or_default();
+        // A Windows checkout may have CRLF line endings; the generated text always has LF (as crossdb-errgen).
+        let now = std::fs::read_to_string(&path)
+            .map(|s| s.replace("\r\n", "\n"))
+            .unwrap_or_default();
         if now == out {
             finish(&[], || {
                 format!(
