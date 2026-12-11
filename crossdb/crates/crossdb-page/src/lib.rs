@@ -7,9 +7,11 @@
 //! - [`doublewrite`]: `crossdb.dwb`, the ring of page images that repairs a torn page (`doublewrite/1`).
 //! - [`store`]: [`PageStore`], which writes pages through the doublewrite file and repairs torn pages on open.
 //! - [`log`]: [`LogFlush`], the write-ahead log as the page store sees it, to keep the WAL rule (DB 16).
+//! - [`checkpoint`]: [`CheckpointSource`], the active transactions and dirty pages a checkpoint writes (DB 17).
 //! - [`golden`]: the examples behind the golden files.
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
 pub mod data_file;
 pub mod doublewrite;
 mod error;
@@ -19,6 +21,7 @@ pub mod log;
 pub mod row;
 pub mod store;
 
+pub use checkpoint::{ActiveTxn, Capture, CheckpointSource};
 pub use error::PageError;
 pub use header::{PageHeader, PageId, PageType};
 pub use log::LogFlush;

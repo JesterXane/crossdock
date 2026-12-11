@@ -1,0 +1,523 @@
+//! The bound tree (user decision 8): one statement's relations and expressions in their own arena, every name
+//! resolved, every expression typed with its nullability and collation, and every node with the span of the text
+//! it was bound from.
+//!
+//! A relation ([`Rel`]) is an operator ([`RelOp`]), its input relations, its expressions, and its output columns. A
+//! column reference ([`ExprKind::Column`]) names the relation that produces the column and how many query levels
+//! out it is (0 for the query it is in, 1 for the query around that, as a correlated subquery's references are).
+
+use std::sync::Arc;
+
+use crossdb_catalog::{Ident, PropertyGraph, Table};
+use crossdb_crossql::span::Span;
+use crossdb_types::ty::Type;
+
+use crate::collation::Coll;
+use crate::functions::Overload;
+use crate::types::Ty;
+
+/// A relation's index in its [`Tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RelId(pub u32);
+
+/// An expression's index in its [`Tree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExprId(pub u32);
+
+/// What a graph value's column carries beyond its type (result model R1): the graph and the pattern's labels.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Model {
+    pub graph: Option<String>,
+    pub labels: Vec<String>,
+}
+
+/// A relation's output column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    /// The column's name, if it has one (`SELECT 1 + 1` has none).
+    pub name: Option<Ident>,
+    /// The range variable (table alias) that qualifies it, if any.
+    pub qualifier: Option<Ident>,
+    pub ty: Type,
+    pub nullable: bool,
+    /// For a `TEXT` column.
+    pub collation: Option<Coll>,
+    pub model: Model,
+}
+
+/// An expression node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub nullable: bool,
+    /// For a `TEXT` expression.
+    pub collation: Option<Coll>,
+    pub model: Model,
+    pub span: Span,
+}
+
+/// An operator applied to argument expressions. Its result type is the node's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Not,
+    Neg,
+    And,
+    Or,
+    Xor,
+    Eq,
+    NotEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Concat,
+    Overlaps,
+    /// `IS [NOT] NULL`.
+    IsNull,
+    IsTrue,
+    IsFalse,
+    IsUnknown,
+    /// `IS [NOT] JSON [kind]`.
+    IsJson,
+    /// `IS [NOT] DISTINCT FROM`.
+    IsDistinctFrom,
+    /// `x IS [NOT] LABELED l`, `x : l`: the label expression as text.
+    Labeled(String),
+    IsDirected,
+    IsTyped(Type),
+    IsSourceOf,
+    IsDestinationOf,
+    /// `a IS ANCESTOR OF b`.
+    IsAncestorOf,
+    IsDescendantOf,
+    /// `LEVEL OF h`.
+    LevelOf,
+    /// `x BETWEEN [SYMMETRIC] lo AND hi`.
+    Between {
+        symmetric: bool,
+    },
+    /// `x IN (list)`: the first argument, then the list.
+    InList,
+    Like,
+    SimilarTo,
+    LikeRegex,
+    /// `d HAS path`.
+    Has(String),
+    /// `d NAVIGATE path [AS type]`.
+    Navigate(String),
+    /// `x.field`: a field of a row, record or document, or a graph element's property.
+    Member(String),
+    Subscript,
+    AtTimeZone,
+    AtLocal,
+    Extract(String),
+    Substring,
+    /// `TRIM([side] [chars] FROM x)`: the side.
+    Trim(Option<String>),
+    Overlay,
+    CurrentDatetime(String),
+    Row,
+    Array,
+    List,
+    Record(Vec<String>),
+    Path,
+    /// `CASE`: `[operand,] (when, then)*, [else]`.
+    Case {
+        operand: bool,
+        else_: bool,
+    },
+    /// A SQL/JSON function, by name.
+    Json(&'static str),
+    /// A typed literal (`DATE '...'`), by its type word.
+    Typed(String),
+    Interval,
+    /// `DEFAULT` in an `INSERT` or `UPDATE`.
+    Default,
+}
+
+/// How a subquery is used.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubqueryKind {
+    Scalar,
+    Exists,
+    /// `x IN (query)`.
+    In,
+    /// `x op ALL|ANY (query)`: the comparison and the quantifier.
+    Quantified(Box<Op>, String),
+    /// `ARRAY(query)`.
+    Array,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    /// A literal: its source text.
+    Literal(String),
+    /// A parameter, by its index in [`Statement::params`].
+    Param(usize),
+    /// A column of relation `rel`, `levels` queries out.
+    Column {
+        levels: u32,
+        rel: RelId,
+        index: usize,
+    },
+    /// `@` in a NAVIGATE filter.
+    Current,
+    Op {
+        op: Op,
+        args: Vec<ExprId>,
+        negated: bool,
+    },
+    /// A built-in function call.
+    Call {
+        function: &'static Overload,
+        args: Vec<ExprId>,
+        distinct: bool,
+        filter: Option<ExprId>,
+        order_by: Vec<SortKey>,
+        within: Option<SortKey>,
+        over: Option<Window>,
+    },
+    /// A conversion, written (`CAST`) or implicit.
+    Cast { expr: ExprId, implicit: bool },
+    /// `COLLATE name`.
+    Collate(ExprId),
+    Subquery {
+        kind: SubqueryKind,
+        rel: RelId,
+        operand: Option<ExprId>,
+    },
+}
+
+/// One `ORDER BY` key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SortKey {
+    pub expr: ExprId,
+    pub ascending: bool,
+    pub nulls_first: Option<bool>,
+}
+
+/// A window: partitions, order and frame (as written).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub partition_by: Vec<ExprId>,
+    pub order_by: Vec<SortKey>,
+    pub frame: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Left,
+    Right,
+    Full,
+    Cross,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetKind {
+    Union,
+    Except,
+    Intersect,
+}
+
+/// A bound graph pattern element: its variable, whether it is a node or an edge, the element tables it can be,
+/// and its labels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternElement {
+    pub variable: Option<Ident>,
+    pub edge: bool,
+    /// The labels the pattern names for it.
+    pub labels: Vec<String>,
+    /// The element tables of the graph it may come from.
+    pub tables: Vec<Ident>,
+}
+
+/// A relation operator and what it carries. Inputs and expressions are on the [`Rel`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RelOp {
+    /// A table scan.
+    Table(Arc<Table>),
+    /// One row with no columns: `SELECT` with no `FROM`.
+    OneRow,
+    /// `VALUES`: the expressions row by row.
+    Values {
+        rows: usize,
+    },
+    /// Keeps the rows whose first expression is true.
+    Filter,
+    /// The expressions are the output columns.
+    Project {
+        distinct: bool,
+    },
+    /// The input's columns, then the expressions (`EXTEND`, window functions).
+    Extend,
+    /// `[LATERAL] left JOIN right [ON expr]`.
+    Join {
+        kind: JoinKind,
+        lateral: bool,
+    },
+    /// The first `keys` expressions are the grouping keys, the rest the aggregates; `sets` are the grouping sets as
+    /// lists of key positions (one set of every key for a plain `GROUP BY`).
+    Aggregate {
+        keys: usize,
+        sets: Vec<Vec<usize>>,
+    },
+    Sort(Vec<(bool, Option<bool>)>),
+    /// `LIMIT` / `OFFSET` / `FETCH`: which of limit and offset the expressions hold, in that order.
+    Limit {
+        limit: bool,
+        offset: bool,
+        with_ties: bool,
+    },
+    SetOp {
+        kind: SetKind,
+        all: bool,
+        by_name: bool,
+        outer: Option<String>,
+    },
+    /// A common table expression's body, named.
+    Cte {
+        name: Ident,
+        recursive: bool,
+    },
+    /// A reference to a common table expression (its [`RelOp::Cte`] relation is the first input).
+    CteRef,
+    /// `UNNEST`: one column per expression, plus the ordinality.
+    Unnest {
+        ordinality: bool,
+        outer: bool,
+    },
+    JsonTable,
+    /// A graph pattern match: its graph, elements and whether it is optional. The input, if any, is the relation
+    /// it is correlated with.
+    Match {
+        graph: Arc<PropertyGraph>,
+        elements: Vec<PatternElement>,
+        optional: bool,
+    },
+    /// `ANCESTORS OF` / `DESCENDANTS OF`.
+    Hierarchy {
+        ancestors: bool,
+        inclusive: bool,
+        depth: bool,
+    },
+    Pivot,
+    Unpivot {
+        include_nulls: bool,
+    },
+    MatchRecognize,
+    Sample {
+        method: String,
+    },
+    /// `ASSERT`: the conditions and an optional message.
+    Assert,
+    Describe,
+    /// `TEE` or `FORK`: each input is a branch.
+    Tee,
+    Fork,
+    /// `IF`: each input is a branch; the expressions are the conditions.
+    If,
+    /// The statement ends here with no result (`FINISH`).
+    Finish,
+    /// Data change on a table: the input is the new rows (`INSERT`) or the rows to change.
+    Insert {
+        table: Arc<Table>,
+        columns: Vec<usize>,
+    },
+    Update {
+        table: Arc<Table>,
+        columns: Vec<usize>,
+    },
+    Delete {
+        table: Arc<Table>,
+    },
+    Merge {
+        table: Arc<Table>,
+    },
+    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`).
+    GraphChange {
+        graph: Arc<PropertyGraph>,
+        what: String,
+    },
+    /// The pipe's `CREATE TABLE`: the input's rows go into the new table.
+    CreateTableAs {
+        name: Ident,
+    },
+    /// A GQL `LET` or `FOR`: extends its input.
+    Let,
+}
+
+/// A relation node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rel {
+    pub op: RelOp,
+    pub inputs: Vec<RelId>,
+    pub exprs: Vec<ExprId>,
+    pub columns: Vec<Column>,
+    pub span: Span,
+}
+
+/// A statement's arena.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tree {
+    pub rels: Vec<Rel>,
+    pub exprs: Vec<Expr>,
+}
+
+impl Tree {
+    pub fn push_rel(&mut self, r: Rel) -> RelId {
+        self.rels.push(r);
+        RelId(u32::try_from(self.rels.len() - 1).expect("fewer than 2^32 relations"))
+    }
+
+    pub fn push_expr(&mut self, e: Expr) -> ExprId {
+        self.exprs.push(e);
+        ExprId(u32::try_from(self.exprs.len() - 1).expect("fewer than 2^32 expressions"))
+    }
+
+    pub fn rel(&self, id: RelId) -> &Rel {
+        &self.rels[id.0 as usize]
+    }
+
+    pub fn rel_mut(&mut self, id: RelId) -> &mut Rel {
+        &mut self.rels[id.0 as usize]
+    }
+
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        &self.exprs[id.0 as usize]
+    }
+
+    pub fn expr_mut(&mut self, id: ExprId) -> &mut Expr {
+        &mut self.exprs[id.0 as usize]
+    }
+}
+
+/// A parameter and its type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    /// `$name`, `$1`, or `?` with its position (`?1`, `?2`, ...).
+    pub name: String,
+    pub ty: Ty,
+    /// The first place it is used.
+    pub span: Span,
+}
+
+/// A privilege a statement needs (user decision 12): the object, the privilege and the columns it touches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Privilege {
+    pub object: ObjectRef,
+    pub action: Action,
+    /// The columns, for a column privilege; empty for the whole object.
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ObjectRef {
+    Table(String),
+    Graph(String),
+    Index(String),
+    Schema(String),
+}
+
+/// The SQL privileges (ISO/IEC 9075-2, "privileges"), and the DDL actions DB 103 grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Action {
+    Select,
+    Insert,
+    Update,
+    Delete,
+    Truncate,
+    References,
+    Create,
+    Alter,
+    Drop,
+}
+
+/// What a schema statement does, ready for a catalog to apply (`crate::apply`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ddl {
+    CreateTable {
+        table: Table,
+        or_replace: bool,
+        if_not_exists: bool,
+    },
+    AlterTable {
+        from: crossdb_catalog::Name,
+        table: Table,
+    },
+    DropTable {
+        name: crossdb_catalog::Name,
+        if_exists: bool,
+    },
+    CreateIndex {
+        index: crossdb_catalog::Index,
+        if_not_exists: bool,
+    },
+    DropIndex {
+        name: crossdb_catalog::Name,
+        if_exists: bool,
+    },
+    CreateGraph {
+        graph: PropertyGraph,
+        if_not_exists: bool,
+    },
+    AlterGraph(PropertyGraph),
+    DropGraph {
+        name: crossdb_catalog::Name,
+        if_exists: bool,
+    },
+    /// `CREATE SCHEMA` and `DROP SCHEMA`: schemas come with DB 25, so nothing to apply yet.
+    Schema,
+}
+
+/// What kind of statement it is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// A query: its result relations (more than one with `TEE` or `FORK`).
+    Query,
+    /// Data change.
+    Change,
+    Ddl(Box<Ddl>),
+    /// Transaction control: the statement's first words.
+    Transaction(String),
+    /// Session settings.
+    Session,
+}
+
+impl Kind {
+    /// A DDL statement's kind.
+    pub fn ddl(d: Ddl) -> Kind {
+        Kind::Ddl(Box::new(d))
+    }
+}
+
+/// A bound statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Statement {
+    pub kind: Kind,
+    pub tree: Tree,
+    /// The relation whose rows the statement returns (or changes), if any.
+    pub root: Option<RelId>,
+    /// The result relations, in order: one for a plain query, several with `TEE` or `FORK`.
+    pub results: Vec<RelId>,
+    pub params: Vec<Param>,
+    /// The privileges the statement needs, sorted, each once.
+    pub privileges: Vec<Privilege>,
+    pub span: Span,
+}
+
+impl Statement {
+    /// The result relations' columns, in order.
+    pub fn result_columns(&self) -> Vec<&[Column]> {
+        self.results
+            .iter()
+            .map(|r| self.tree.rel(*r).columns.as_slice())
+            .collect()
+    }
+}

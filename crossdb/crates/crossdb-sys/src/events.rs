@@ -350,6 +350,30 @@ pub enum Event {
         segments: u64,
         limit: u64,
     },
+    /// DB 17: crash recovery started. `checkpoint` is the latest checkpoint record's LSN (0 for none) and `start`
+    /// the LSN where analysis reads from.
+    RecoveryStarted { checkpoint: u64, start: u64 },
+    /// DB 17: crash recovery finished: `losers` transactions undone, `records_redone` records applied to
+    /// `pages_redone` pages, `log_bytes` of log read, in `duration_us` microseconds.
+    RecoveryFinished {
+        losers: u64,
+        records_redone: u64,
+        pages_redone: u64,
+        log_bytes: u64,
+        duration_us: u64,
+    },
+    /// DB 17: recovery rolled back transaction `txn`, which had not committed: `clrs` compensation records, then its
+    /// abort record at `abort_lsn`.
+    RecoveryLoserUndone { txn: u64, clrs: u64, abort_lsn: u64 },
+    /// DB 17: a checkpoint record was written at `lsn` and named by the control file. `trigger` is `time`, `log`,
+    /// `shutdown`, `recovery` or `request`.
+    CheckpointTaken {
+        lsn: u64,
+        begin: u64,
+        trigger: &'static str,
+        txns: u64,
+        pages: u64,
+    },
 }
 
 impl Event {
@@ -384,6 +408,10 @@ impl Event {
             Event::WalHoldSet { .. } => "wal.hold_set",
             Event::WalHoldReleased { .. } => "wal.hold_released",
             Event::WalHoldBlocking { .. } => "wal.hold_blocking",
+            Event::RecoveryStarted { .. } => "recovery.started",
+            Event::RecoveryFinished { .. } => "recovery.finished",
+            Event::RecoveryLoserUndone { .. } => "recovery.loser_undone",
+            Event::CheckpointTaken { .. } => "checkpoint.taken",
         }
     }
 
@@ -695,6 +723,45 @@ impl Event {
                 f.push(("lsn", lsn.to_string()));
                 f.push(("segments", segments.to_string()));
                 f.push(("limit", limit.to_string()));
+            }
+            Event::RecoveryStarted { checkpoint, start } => {
+                f.push(("checkpoint", checkpoint.to_string()));
+                f.push(("start", start.to_string()));
+            }
+            Event::RecoveryFinished {
+                losers,
+                records_redone,
+                pages_redone,
+                log_bytes,
+                duration_us,
+            } => {
+                f.push(("losers", losers.to_string()));
+                f.push(("records_redone", records_redone.to_string()));
+                f.push(("pages_redone", pages_redone.to_string()));
+                f.push(("log_bytes", log_bytes.to_string()));
+                f.push(("duration_us", duration_us.to_string()));
+            }
+            Event::RecoveryLoserUndone {
+                txn,
+                clrs,
+                abort_lsn,
+            } => {
+                f.push(("txn", txn.to_string()));
+                f.push(("clrs", clrs.to_string()));
+                f.push(("abort_lsn", abort_lsn.to_string()));
+            }
+            Event::CheckpointTaken {
+                lsn,
+                begin,
+                trigger,
+                txns,
+                pages,
+            } => {
+                f.push(("lsn", lsn.to_string()));
+                f.push(("begin", begin.to_string()));
+                f.push(("trigger", trigger.to_string()));
+                f.push(("txns", txns.to_string()));
+                f.push(("pages", pages.to_string()));
             }
         }
         f

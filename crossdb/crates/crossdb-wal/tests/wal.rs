@@ -81,7 +81,7 @@ fn wal_events(sink: &RecordingSink) -> Vec<Event> {
 /// Writes `n` durable transactions of one insert each and returns the LSN after the last.
 fn fill(wal: &Wal, first_txn: u64, n: u64, body: &[u8]) -> u64 {
     for t in first_txn..first_txn + n {
-        let a = wal.append(t, 0, &insert(t, 0, body)).unwrap();
+        let a = wal.append(t, 0, &insert(t, 0, body)).unwrap().lsn;
         wal.commit(t, a, Durability::Durable).unwrap();
     }
     wal.flushed_lsn()
@@ -92,12 +92,12 @@ fn records_read_back_in_order_across_a_reopen() {
     let dir = scratch("roundtrip");
     let (wal, _) = open(&dir, small());
     assert!(wal.opened().created);
-    let a = wal.append(1, 0, &insert(0, 0, b"order 1000")).unwrap();
-    let b = wal.append(1, a, &insert(0, 1, b"order 1001")).unwrap();
+    let a = wal.append(1, 0, &insert(0, 0, b"order 1000")).unwrap().lsn;
+    let b = wal.append(1, a, &insert(0, 1, b"order 1001")).unwrap().lsn;
     let c = wal.commit(1, b, Durability::Durable).unwrap();
     assert_eq!(a, 40, "the first record follows the first batch's header");
     assert!(wal.flushed_lsn() > c);
-    let d = wal.append(2, 0, &insert(1, 0, b"order 1002")).unwrap();
+    let d = wal.append(2, 0, &insert(1, 0, b"order 1002")).unwrap().lsn;
     let e = wal.abort(2, d).unwrap();
     // Not yet flushed, still readable from the open batch.
     assert_eq!(wal.read_at(e).unwrap().body, RecordBody::Abort);
@@ -151,7 +151,7 @@ fn eight_threads_commit_durably_and_every_commit_survives_a_reopen() {
                 let mut lsns = Vec::new();
                 for i in 0..per_thread {
                     let txn = t * 1000 + i + 1;
-                    let a = wal.append(txn, 0, &insert(t, i as u32, b"x")).unwrap();
+                    let a = wal.append(txn, 0, &insert(t, i as u32, b"x")).unwrap().lsn;
                     let c = wal.commit(txn, a, Durability::Durable).unwrap();
                     // Acknowledged means durable.
                     assert!(wal.flushed_lsn() > c);
@@ -229,7 +229,7 @@ fn a_record_larger_than_a_segment_spans_segments_and_reads_back() {
     let (wal, _) = open(&dir, small());
     wal.set_hold("test.reader", 0).unwrap();
     let body: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
-    let a = wal.append(1, 0, &insert(0, 0, &body)).unwrap();
+    let a = wal.append(1, 0, &insert(0, 0, &body)).unwrap().lsn;
     wal.commit(1, a, Durability::Durable).unwrap();
     let after = fill(&wal, 2, 3, b"small");
     assert!(after > 2 * SEG);
@@ -456,7 +456,7 @@ fn the_wal_rule_flushes_the_log_before_a_page_is_written() {
     let log: Arc<dyn LogFlush> = wal.clone();
     let (pages, _) = PageStore::open(storage, None, Some(log)).unwrap();
     let id = PageId::new(16, 0).unwrap();
-    let lsn = wal.append(1, 0, &insert(0, 0, b"logged")).unwrap();
+    let lsn = wal.append(1, 0, &insert(0, 0, b"logged")).unwrap().lsn;
     assert!(wal.flushed_lsn() <= lsn);
     let mut page = RowPage::init(vec![0u8; id.size()], id, lsn);
     page.insert(b"logged", 0).unwrap();

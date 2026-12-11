@@ -102,7 +102,9 @@ pub fn bucket_lower(i: i32, scale: u8) -> f64 {
 }
 
 impl Histogram {
-    fn new(scale: u8, shards: usize) -> Histogram {
+    /// A histogram at `scale` (at most [`MAX_SCALE`]) with `shards` shards, kept outside the registry: for a metric
+    /// with attributes, whose owner reports each attribute set's [`Histogram::snapshot`] from a source.
+    pub fn new(scale: u8, shards: usize) -> Histogram {
         let scale = scale.min(MAX_SCALE);
         let buckets = 64usize << scale;
         Histogram {

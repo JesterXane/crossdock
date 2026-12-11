@@ -245,7 +245,7 @@ fn group_commit(wal: &Arc<Wal>, first_txn: u64, per_thread: u64) -> Result<()> {
                     let txn = first_txn + t * per_thread + i;
                     let body = insert(t, i as u32, format!("order {txn}").as_bytes())
                         .map_err(|e| e.to_string())?;
-                    let a = wal.append(txn, 0, &body).map_err(|e| e.to_string())?;
+                    let a = wal.append(txn, 0, &body).map_err(|e| e.to_string())?.lsn;
                     let c = wal
                         .commit(txn, a, Durability::Durable)
                         .map_err(|e| e.to_string())?;
@@ -316,7 +316,7 @@ fn demo(work: &Path) -> Result<()> {
         let log: Arc<dyn LogFlush> = wal.clone();
         let (pages, _) = PageStore::open(storage, None, Some(log))?;
         let id = PageId::new(16, 100).ok_or("id")?;
-        let lsn = wal.append(1000, 0, &insert(100, 0, b"order 1000")?)?;
+        let lsn = wal.append(1000, 0, &insert(100, 0, b"order 1000")?)?.lsn;
         println!(
             "  appended txn 1000's insert at LSN {lsn}; flushed LSN {} (not yet durable)",
             wal.flushed_lsn()
@@ -374,9 +374,13 @@ fn demo(work: &Path) -> Result<()> {
     {
         let (kept, torn) = {
             let wal = open(work, None, options())?;
-            let a = wal.append(1002, 0, &insert(101, 0, b"order 1002, kept")?)?;
+            let a = wal
+                .append(1002, 0, &insert(101, 0, b"order 1002, kept")?)?
+                .lsn;
             let kept = wal.commit(1002, a, Durability::Durable)?;
-            let b = wal.append(1003, 0, &insert(101, 1, b"order 1003, torn")?)?;
+            let b = wal
+                .append(1003, 0, &insert(101, 1, b"order 1003, torn")?)?
+                .lsn;
             wal.commit(1003, b, Durability::Durable)?;
             (kept, b)
         };
@@ -394,7 +398,7 @@ fn demo(work: &Path) -> Result<()> {
             _ => return Err("the torn tail was not cut".into()),
         }
         println!("  txn 1002's commit (LSN {kept}) is kept; txn 1003 is gone");
-        let a = wal.append(1004, 0, &insert(101, 1, b"order 1004")?)?;
+        let a = wal.append(1004, 0, &insert(101, 1, b"order 1004")?)?.lsn;
         let c = wal.commit(1004, a, Durability::Durable)?;
         println!("  {GREEN}txn 1004 is written where the cut was{RESET}: LSN {a} to {c}");
     }
@@ -472,7 +476,7 @@ fn by_hand_commit(dir: &Path, text: &str, durability: Durability) -> Result<()> 
     let wal = open(dir, None, options())?;
     let records = kept_records(&wal)?;
     let txn = records.iter().map(|r| r.txn).max().unwrap_or(0) + 1;
-    let a = wal.append(txn, 0, &insert(txn, 0, text.as_bytes())?)?;
+    let a = wal.append(txn, 0, &insert(txn, 0, text.as_bytes())?)?.lsn;
     let c = wal.commit(txn, a, durability)?;
     println!(
         "txn {txn}: insert at LSN {a}, commit ({}) at LSN {c}; flushed LSN {}",

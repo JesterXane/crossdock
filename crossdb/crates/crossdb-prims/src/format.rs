@@ -579,8 +579,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("data-file", 1),
         ("doublewrite", 1),
         ("uca-sortkey", 1),
-        ("wal-segment", 1),
-        ("wal-control", 1),
+        // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2.
+        ("wal-segment", 2),
+        ("wal-control", 2),
         ("crossdb-ir-text", 1),
     ],
 }];
