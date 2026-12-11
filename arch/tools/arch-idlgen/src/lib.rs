@@ -9,6 +9,7 @@ pub mod cli;
 pub mod cs;
 pub mod project;
 pub mod rs;
+pub mod snapshot;
 
 use std::fs;
 use std::io;
@@ -142,10 +143,10 @@ pub fn generated_files(root: &Path) -> Vec<String> {
         for d in dirs.flatten() {
             let name = d.file_name().to_string_lossy().into_owned();
             let parts: Vec<&str> = name.split('.').collect();
-            let package_dir = (parts.len() == 3 && parts[0] == "Crossdock" && parts[2] == "Contracts")
-                || name == "Crossdock.Kernel";
-            if package_dir && let Ok(files) = fs::read_dir(d.path())
-            {
+            let package_dir =
+                (parts.len() == 3 && parts[0] == "Crossdock" && parts[2] == "Contracts")
+                    || name == "Crossdock.Kernel";
+            if package_dir && let Ok(files) = fs::read_dir(d.path()) {
                 for f in files.flatten() {
                     candidates.push(format!("src/{name}/{}", f.file_name().to_string_lossy()));
                 }

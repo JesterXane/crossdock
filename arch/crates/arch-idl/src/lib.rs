@@ -7,6 +7,7 @@
 //! C# and Rust from a model are in `arch-idlgen`.
 #![forbid(unsafe_code)]
 
+pub mod api;
 mod ast;
 mod canonical;
 mod check;

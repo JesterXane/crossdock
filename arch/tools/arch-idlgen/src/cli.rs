@@ -1,4 +1,4 @@
-//! The command line: `arch-idlgen generate` and `arch-idlgen check`.
+//! The command line: `arch-idlgen generate`, `arch-idlgen snapshot` and `arch-idlgen check`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,9 +10,13 @@ usage:
   arch-idlgen generate [--root <repo>] [--contracts <dir>] [--out <dir>]
       Reads every .cxi file in the contracts folder, checks them, and writes each package's C# project, service.cxd,
       C# code, Cargo manifest and Rust code. Writes only the files that change.
+  arch-idlgen snapshot [--root <repo>] [--contracts <dir>]
+      Writes each package's snapshot, contracts/<package>.api. Refuses a package whose version is not the one its
+      changes since its last snapshot need.
   arch-idlgen check [--root <repo>] [--contracts <dir>] [--out <dir>] [--github]
       Writes nothing; fails if a .cxi file has an error, or if a generated file differs, is missing, or belongs to a
-      package that no longer exists.
+      package that no longer exists; if a package has no snapshot, or its version is not the one its changes since
+      its snapshot need; or if contracts/kernel.changes has no block for the Kernel's version.
 --root       the repository root (default: the current folder)
 --contracts  the folder of .cxi files (default: <root>/contracts)
 --out        where the generated files go (default: <root>)
@@ -25,7 +29,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let _ = writeln!(err, "{USAGE}");
         return 2;
     };
-    if command != "generate" && command != "check" {
+    if !matches!(command.as_str(), "generate" | "snapshot" | "check") {
         let _ = writeln!(err, "arch-idlgen: unknown command '{command}'\n{USAGE}");
         return 2;
     }
@@ -44,7 +48,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 contracts = Some(PathBuf::from(v));
                 i += 1;
             }
-            ("--out", Some(v)) => {
+            ("--out", Some(v)) if command != "snapshot" => {
                 out_dir = Some(PathBuf::from(v));
                 i += 1;
             }
@@ -83,6 +87,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             return 1;
         }
     };
+    if command == "snapshot" {
+        return snapshot(&contracts, &model, out, err);
+    }
     let sources: Vec<String> = paths.iter().map(|p| label(&root, p)).collect();
     let outputs: Vec<Output> = crate::all_outputs(&model, &sources);
     if command == "generate" {
@@ -114,6 +121,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
     } else {
         let findings = crate::compare(&out_dir, &outputs);
+        let problems = crate::snapshot::check(&contracts, &model);
+        for p in &problems {
+            let _ = writeln!(out, "arch-idlgen: {p}");
+            if github {
+                let _ = writeln!(out, "::error::{p}");
+            }
+        }
         for f in &findings {
             let _ = writeln!(out, "arch-idlgen: {f}");
             if github {
@@ -123,21 +137,65 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 let _ = writeln!(out, "::error file={p}::{f}");
             }
         }
-        if findings.is_empty() {
+        if findings.is_empty() && problems.is_empty() {
             let _ = writeln!(
                 out,
-                "arch-idlgen check: OK. {} package(s); {} generated file(s) are current.",
+                "arch-idlgen check: OK. {} package(s); {} generated file(s) are current; versions match their snapshots.",
                 model.files.len(),
                 outputs.len()
             );
             0
         } else {
+            if !findings.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "arch-idlgen check: {} generated-file finding(s). Run `arch-idlgen generate` and commit the result.",
+                    findings.len()
+                );
+            }
+            if !problems.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "arch-idlgen check: {} snapshot or version finding(s).",
+                    problems.len()
+                );
+            }
+            1
+        }
+    }
+}
+
+/// `arch-idlgen snapshot`.
+fn snapshot(
+    contracts: &Path,
+    model: &arch_idl::Model,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match crate::snapshot::write(contracts, model) {
+        Ok((written, refused)) => {
+            let mut wrote = 0;
+            for w in &written {
+                if let crate::snapshot::Written::Wrote(name) = w {
+                    let _ = writeln!(out, "wrote contracts/{name}");
+                    wrote += 1;
+                }
+            }
+            for p in &refused {
+                let _ = writeln!(out, "arch-idlgen: refused: {p}");
+            }
             let _ = writeln!(
                 out,
-                "arch-idlgen check: {} finding(s). Run `arch-idlgen generate` and commit the result.",
-                findings.len()
+                "arch-idlgen: {} snapshot(s) written, {} unchanged, {} refused.",
+                wrote,
+                written.len() - wrote,
+                refused.len()
             );
-            1
+            i32::from(!refused.is_empty())
+        }
+        Err(e) => {
+            let _ = writeln!(err, "arch-idlgen: cannot write a snapshot: {e}");
+            2
         }
     }
 }

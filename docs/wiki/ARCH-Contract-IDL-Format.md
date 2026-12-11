@@ -266,16 +266,16 @@ A package's **public surface** is its checked model plus the public C# of its ha
 **The IDL snapshot**, `contracts/<package>.api`, is the package as it was last released, printed as canonical `.cxi`. It is itself a format-1 file that `arch-idl` reads:
 
 - the header comment `// Snapshot of contracts/<package>.cxi, written by arch-idlgen snapshot. Do not edit.`, then the package's doc comment, `@owner`, `package` line and `use` lines in source order;
-- then the package constants, records, enums and services in source order, each preceded by its doc comment; fields, values, parameters and reserved numbers in source order; one declaration per block, with a blank line between blocks;
+- then the package constants, then the records, enums and services, each group in source order and each item preceded by its doc comment; in a service, its constants before its methods; fields, values, parameters and reserved numbers in source order; one constant or declaration per block, with a blank line between blocks;
 - two-space indentation, one field, value, constant or method per line, a single space around `:`, `->`, `!` and `=`, and no comments other than doc comments.
 
 `arch-idlgen snapshot` writes it. `arch-idlgen check` reads it, compares it with the live `.cxi` member by member (records by name, fields and parameters by number, enum values by number, methods and constants by name), and finds the smallest bump the difference needs:
 
 | Bump | Changes |
 | -- | -- |
-| **major** | removing a record, enum, service, method, constant, field, parameter or enum value; renumbering; changing a type; renaming anything (the generated names are the C# and Rust API); adding a required (non-optional) field or parameter; adding or removing `@command`; changing a constant's value |
+| **major** | removing a record, enum, service, method, constant, field, parameter or enum value; renumbering; changing a type; renaming anything (the generated names are the C# and Rust API); adding a required (non-optional) field or parameter; adding or removing `@command`; changing a constant's value; removing a reserved number, which would let it be reused |
 | **minor** | adding a record, enum, service, method, constant, optional field or parameter, or enum value; adding, changing or removing `@cache` |
-| **patch** | doc comments only |
+| **patch** | doc comments; adding a reserved number (approved by the user on 2026-12-11) |
 
 With no difference, the version must equal the snapshot's. With a difference, it must be exactly the next version of the needed size: from `1.2.3`, `2.0.0` (major), `1.3.0` (minor) or `1.2.4` (patch). `@owner` and `use` lines are not part of the surface. A package with no snapshot fails `check` until `arch-idlgen snapshot` writes one. Each failure names the package, the bump it needs and the first change that needs it.
 
@@ -306,7 +306,7 @@ When a file has more than one error after parsing, the one reported is the one w
 - A golden file's `use` is resolved from `<package>.cxi` in the same directory (approved by the user on 2026-12-10). The file-name rule is checked only for `contracts/`, so a golden case may have any file name.
 - Each valid `<name>.cxi` has `<name>.model` (the canonical checked model, one fact per line), and the files the generator writes for it: `<name>.cs`, `<name>.rs` (`contract.rs`), `<name>.lib.rs`, `<name>.csproj`, `<name>.service.cxd` and `<name>.Cargo.toml`. `sample.cxi` uses `sample_base.cxi`, and `wiki-example.cxi` (this page's example) uses `kernel.cxi`. The set includes `sample.cxi`, which uses every construct on this page (approved by the user on 2026-12-10), and `sample-crlf.cxi`, a copy of `sample.cxi` with CRLF line endings. It must read to the same model, and generate the same files as `sample.cxi`, except that its headers name `sample-crlf.cxi`.
 - Each invalid `<name>.cxi` has `<name>.error`: the code and `line:column` every reader must report. Every error code on this page is pinned by at least one file.
-- `tests/Crossdock.ContractIdl.Tests` compiles the golden `.cs` files against `Crossdock.Kernel` and checks their `[ContractField]` numbers by reflection. `arch/testing/arch-idl-compile` includes the golden `.rs` files as modules and uses them. So the golden output is known to build (approved by the user on 2026-12-10).
+- `tests/Crossdock.ContractIdl.Tests` compiles the golden `.cs` files against `Crossdock.Kernel` and checks their `[ContractField]` numbers by reflection. `arch/testing/arch-idl-compile` includes the golden `.rs` files as modules and uses them; the golden `sample_base.rs` and `kernel.rs` are compiled by `arch-idl-compile-base` and `arch-idl-compile-kernel`, which it depends on under the generated crates' names (`contract-sample-base`, `contract-kernel`). So the golden output is known to build (approved by the user on 2026-12-10).
 
 ## Fuzzing
 

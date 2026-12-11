@@ -82,7 +82,11 @@ pub fn service_cxd(file: &File, source: &str) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "# {}", line(source));
     if file.name.text == KERNEL {
-        let _ = writeln!(o, "format: 1\nkind: kernel\nname: {KERNEL}\nowner: {}", file.owner());
+        let _ = writeln!(
+            o,
+            "format: 1\nkind: kernel\nname: {KERNEL}\nowner: {}",
+            file.owner()
+        );
         return o;
     }
     let _ = writeln!(

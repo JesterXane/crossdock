@@ -62,7 +62,15 @@ dependencies = [
 name = "arch-idl-compile"
 version = "0.1.0"
 dependencies = [
+ "arch-idl-compile-kernel",
  "contract-sample-base",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-idl-compile-kernel"
+version = "0.1.0"
+dependencies = [
  "crossdb-types",
 ]
 

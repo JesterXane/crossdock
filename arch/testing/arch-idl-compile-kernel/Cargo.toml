@@ -1,0 +1,17 @@
+[package]
+name = "arch-idl-compile-kernel"
+description = "Compiles the golden Rust that arch-idlgen generates for the golden kernel.cxi (ARCH 2, JAM-669). arch-idl-compile depends on it under the generated crate's name, contract-kernel, so the sample's paths resolve without clashing with the real arch/contracts/kernel crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

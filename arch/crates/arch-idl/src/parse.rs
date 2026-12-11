@@ -11,9 +11,9 @@ use crate::{Error, Pos, code};
 /// The keywords: never identifiers.
 pub const KEYWORDS: [&str; 30] = [
     "package", "use", "record", "enum", "service", "const", "reserved", "list", "map", "true",
-    "false",
-    "decimal", "boolean", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
-    "float32", "float64", "text", "binary", "uuid", "date", "time", "instant", "duration",
+    "false", "decimal", "boolean", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32",
+    "uint64", "float32", "float64", "text", "binary", "uuid", "date", "time", "instant",
+    "duration",
 ];
 
 /// The longest identifier, in bytes.

@@ -4,7 +4,9 @@
 use std::fmt::Write as _;
 
 use arch_idl::names::{camel, cs_ident, pascal};
-use arch_idl::{Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
+use arch_idl::{
+    Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type,
+};
 
 use crate::project::cs_project;
 
@@ -13,8 +15,7 @@ const CACHE_ATTR: &str = "global::Crossdock.Kernel.CacheHint";
 const COMMAND_ATTR: &str = "global::Crossdock.Kernel.Command";
 const RESULT: &str = "global::Crossdock.Kernel.Result";
 /// On every generated type, so a test can tell generated types from hand-written ones by reflection.
-const GENERATED: &str =
-    "[global::System.CodeDom.Compiler.GeneratedCode(\"arch-idlgen\", \"1\")]";
+const GENERATED: &str = "[global::System.CodeDom.Compiler.GeneratedCode(\"arch-idlgen\", \"1\")]";
 
 /// `Crossdock.Pim.Contracts` for package `pim`; `Crossdock.Kernel` for the Kernel.
 pub fn namespace(package: &str) -> String {

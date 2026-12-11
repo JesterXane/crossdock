@@ -75,17 +75,34 @@ fn excerpt(text: &str, from: &str, to: &str) {
     }
 }
 
-/// A scratch repository root and, beside it, a contracts folder holding the two golden sample files. The contracts
-/// folder is outside the root, so the generated headers name `sample.cxi` as the golden files do.
+/// The golden packages the demo uses: the sample, the package it builds on, and the golden Kernel.
+const PACKAGES: [&str; 3] = ["sample", "sample_base", "kernel"];
+
+/// Writes the golden packages into `dir` under `prefix`, with a `kernel.changes` for the golden Kernel's version, as
+/// `arch-idlgen check` requires (ARCH 2).
+fn write_packages(dir: &Scratch, prefix: &str) {
+    for p in PACKAGES {
+        dir.write(
+            &format!("{prefix}{p}.cxi"),
+            &fs::read_to_string(golden().join(format!("{p}.cxi"))).expect("golden file"),
+        );
+    }
+    let kernel = arch_idl::read_case(&golden(), "kernel").expect("golden kernel");
+    dir.write(
+        &format!("{prefix}kernel.changes"),
+        &format!(
+            "## {} (2026-12-11)\n\nThe golden Kernel.\n",
+            kernel.files[0].version_text()
+        ),
+    );
+}
+
+/// A scratch repository root and, beside it, a contracts folder holding the golden packages. The contracts folder is
+/// outside the root, so the generated headers name `sample.cxi` as the golden files do.
 fn sample_folders() -> (Scratch, Scratch) {
     let root = Scratch::empty("idlgen-demo-root").expect("scratch folder");
     let contracts = Scratch::empty("idlgen-demo-contracts").expect("scratch folder");
-    for f in ["sample.cxi", "sample_base.cxi"] {
-        contracts.write(
-            f,
-            &fs::read_to_string(golden().join(f)).expect("golden file"),
-        );
-    }
+    write_packages(&contracts, "");
     (root, contracts)
 }
 
@@ -111,7 +128,7 @@ fn step(name: &str) -> bool {
             true
         }
         "generate" => {
-            title("2. arch-idlgen generate: two packages, six files each");
+            title("2. arch-idlgen generate: three packages, six files each");
             let (root, contracts) = sample_folders();
             let code = idlgen(&[
                 "generate",
@@ -128,16 +145,15 @@ fn step(name: &str) -> bool {
             excerpt(
                 &cs,
                 "public sealed record Item(",
-                "    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string Sku,",
+                "    [property: global::Crossdock.Kernel.ContractField(2)] string Sku,",
             );
             note("\nRust, arch/contracts/sample/src/contract.rs (`type` is a Rust keyword):");
             excerpt(&rs, "pub struct Item {", "}");
             // Each generated file equals its golden file.
-            let model = arch_idl::read_case(&golden(), "sample").unwrap();
-            let base = arch_idl::read_case(&golden(), "sample_base").unwrap();
             let mut same = 0;
             let mut total = 0;
-            for (m, name) in [(&model, "sample"), (&base, "sample_base")] {
+            for name in PACKAGES {
+                let m = &arch_idl::read_case(&golden(), name).unwrap();
                 let outputs = arch_idlgen::package_outputs(m, &m.files[0], &format!("{name}.cxi"));
                 for (o, (_, suffix)) in outputs.iter().zip(arch_idlgen::KINDS) {
                     total += 1;
@@ -153,7 +169,7 @@ fn step(name: &str) -> bool {
             println!(
                 "\n{same} of {total} generated files are byte-identical to the golden files in arch/crates/arch-idl/golden/idl/v1/."
             );
-            code == 0 && same == total && total == 12
+            code == 0 && same == total && total == 18
         }
         "compile" => {
             title("3. The golden C# and Rust compile, and their tests use every generated type");
@@ -184,12 +200,7 @@ fn step(name: &str) -> bool {
                 "4. A broken .cxi: field `ratings` reuses number 8, which `children` already has",
             );
             let root = Scratch::empty("idlgen-demo-broken").expect("scratch folder");
-            for f in ["sample.cxi", "sample_base.cxi"] {
-                root.write(
-                    &format!("contracts/{f}"),
-                    &fs::read_to_string(golden().join(f)).expect("golden file"),
-                );
-            }
+            write_packages(&root, "contracts/");
             root.replace(
                 "contracts/sample.cxi",
                 "  9: ratings: list<int32?>;",
@@ -207,7 +218,7 @@ fn step(name: &str) -> bool {
                 a.extend(args.iter().map(|x| x.to_string()));
                 arch_idlgen::cli::run(&a, &mut std::io::sink(), &mut std::io::sink())
             };
-            let generated = quiet("generate") == 0;
+            let generated = quiet("generate") == 0 && quiet("snapshot") == 0;
             root.replace(
                 "arch/contracts/sample/src/contract.rs",
                 "    pub sku: ::std::string::String,\n",

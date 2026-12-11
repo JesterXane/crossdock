@@ -6,7 +6,9 @@
 use std::fmt::Write as _;
 
 use arch_idl::names::{pascal, rust_ident, screaming};
-use arch_idl::{Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type};
+use arch_idl::{
+    Base, Const, ConstValue, DeclKind, Field, File, Ident, Model, Scalar, Target, Type,
+};
 
 /// `contract-sample-base` for package `sample_base`.
 pub fn crate_name(package: &str) -> String {

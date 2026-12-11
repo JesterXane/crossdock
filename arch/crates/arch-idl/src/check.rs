@@ -181,7 +181,10 @@ impl Ctx<'_> {
                 self.err(
                     code::RESERVED_NAME,
                     d.name.pos,
-                    format!("`{class}` is the C# class of package `{}`'s constants", f.name.text),
+                    format!(
+                        "`{class}` is the C# class of package `{}`'s constants",
+                        f.name.text
+                    ),
                 );
             }
         }
@@ -425,7 +428,10 @@ impl Ctx<'_> {
                 self.err(
                     code::DUPLICATE_NAME,
                     c.name.pos,
-                    format!("a constant or method named `{}` (C# `{cs}`) is already in this scope", c.name.text),
+                    format!(
+                        "a constant or method named `{}` (C# `{cs}`) is already in this scope",
+                        c.name.text
+                    ),
                 );
             }
             let scalar = match (&c.ty.base, c.ty.optional) {

@@ -188,7 +188,10 @@ pub struct Const {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstValue {
     /// A number, negative if written with `-`.
-    Int { negative: bool, digits: NumLit },
+    Int {
+        negative: bool,
+        digits: NumLit,
+    },
     Str(String),
     Bool(bool),
 }
