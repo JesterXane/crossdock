@@ -1,0 +1,8 @@
+format: 1
+kind: contracts
+name: pim-contracts
+context: pim
+owner: crossdock-core
+libraries:
+  - kernel
+  - partners-contracts

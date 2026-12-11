@@ -31,8 +31,10 @@ pub fn write(d: &ServiceDescriptor) -> String {
     l(format!("format: {}", d.format));
     l(format!("kind: {}", d.kind()));
     l(format!("name: {}", d.name.name));
-    if let Role::Service(s) = &d.role {
-        l(format!("context: {}", text(&s.context)));
+    match &d.role {
+        Role::Service(s) => l(format!("context: {}", text(&s.context))),
+        Role::Contracts { context } => l(format!("context: {}", context.name)),
+        _ => {}
     }
     l(format!("owner: {}", d.owner));
     if let Role::Service(s) = &d.role {
@@ -45,7 +47,7 @@ pub fn write(d: &ServiceDescriptor) -> String {
         }
     }
     match &d.role {
-        Role::Library => {}
+        Role::Library | Role::Contracts { .. } | Role::Kernel => {}
         Role::Host { services } => {
             l("services:".into());
             for x in services {

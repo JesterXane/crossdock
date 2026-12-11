@@ -1,0 +1,7 @@
+format 1
+kind contracts
+name pim-contracts @3:7
+owner crossdock-core
+library kernel @7:5
+library partners-contracts @8:5
+context pim @4:10
