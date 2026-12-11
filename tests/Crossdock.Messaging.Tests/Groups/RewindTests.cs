@@ -1,4 +1,4 @@
-using Crossdock.Contracts;
+using Crossdock.Kernel;
 using Crossdock.Messaging.Groups;
 using Crossdock.Messaging.Groups.DeadLetters;
 using Crossdock.Messaging.Groups.Offsets;

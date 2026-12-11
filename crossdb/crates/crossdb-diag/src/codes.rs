@@ -92,6 +92,10 @@ pub enum Code {
     WalForeignSegment,
     /// Write-ahead log segments exist but the log's control file does not. (XX001.)
     WalControlMissing,
+    /// The write-ahead log's control file names a checkpoint record that the log does not hold or that is not valid. (XX001.)
+    CheckpointMissing,
+    /// Recovery needs a part of the write-ahead log that is no longer kept. (XX001.)
+    RecoveryLogGap,
 }
 
 impl Code {
@@ -140,6 +144,8 @@ impl Code {
         Code::TelemetryFileCorrupt,
         Code::WalForeignSegment,
         Code::WalControlMissing,
+        Code::CheckpointMissing,
+        Code::RecoveryLogGap,
     ];
 
     /// The stable name: the Problem Details `code`.
@@ -188,6 +194,8 @@ impl Code {
             Code::TelemetryFileCorrupt => "TelemetryFileCorrupt",
             Code::WalForeignSegment => "WalForeignSegment",
             Code::WalControlMissing => "WalControlMissing",
+            Code::CheckpointMissing => "CheckpointMissing",
+            Code::RecoveryLogGap => "RecoveryLogGap",
         }
     }
 
@@ -237,6 +245,8 @@ impl Code {
             Code::TelemetryFileCorrupt => "XX001",
             Code::WalForeignSegment => "XX001",
             Code::WalControlMissing => "XX001",
+            Code::CheckpointMissing => "XX001",
+            Code::RecoveryLogGap => "XX001",
         }
     }
 
@@ -286,6 +296,8 @@ impl Code {
             Code::TelemetryFileCorrupt => false,
             Code::WalForeignSegment => false,
             Code::WalControlMissing => false,
+            Code::CheckpointMissing => false,
+            Code::RecoveryLogGap => false,
         }
     }
 
@@ -335,6 +347,8 @@ impl Code {
             Code::TelemetryFileCorrupt => "An OTLP telemetry file failed a check before its last complete record.",
             Code::WalForeignSegment => "A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file.",
             Code::WalControlMissing => "Write-ahead log segments exist but the log's control file does not.",
+            Code::CheckpointMissing => "The write-ahead log's control file names a checkpoint record that the log does not hold or that is not valid.",
+            Code::RecoveryLogGap => "Recovery needs a part of the write-ahead log that is no longer kept.",
         }
     }
 

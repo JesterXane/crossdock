@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Text.RegularExpressions;
-using Crossdock.Contracts.Pim;
+using Crossdock.Pim.Contracts;
 using Crossdock.Pim.Data.Seed;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -28,13 +28,15 @@ public partial class QueryPlanTests(ITestOutputHelper output)
         await using (var scope = host.Scope())
         {
             var catalog = scope.Get<IItemCatalog>();
-            await catalog.GetByIdAsync(PimSeed.ItemId(2));
+            await catalog.GetByIdAsync(new ItemId(PimSeed.ItemId(2)));
             await catalog.GetBySkuAsync("HK-1005");
             await catalog.GetBySkuAsync("NOPE");
-            var first = await catalog.ListAsync(null, 7);
-            var second = await catalog.ListAsync(first.Value.NextCursor, 7);
-            await catalog.ListAsync(second.Value.NextCursor, 7);
-            await catalog.ConvertAsync(PimSeed.ItemId(5), 1, "PALLET", "EA");
+            await catalog.GetManyBySkuAsync(["HK-1005"]);
+            await catalog.GetManyBySkuAsync(["HK-1001", "HK-1002", "MRO-2001", "NOPE"]);
+            var first = await catalog.ListItemsAsync(null, 7);
+            var second = await catalog.ListItemsAsync(first.Value.NextCursor, 7);
+            await catalog.ListItemsAsync(second.Value.NextCursor, 7);
+            await catalog.ConvertAsync(new ItemId(PimSeed.ItemId(5)), 1, "PALLET", "EA");
             await catalog.ConvertBySkuAsync("HK-1001", 37, "EA", "CASE");
             await catalog.ConvertBySkuAsync("HK-1001", 1, "XCS", "EA");
         }

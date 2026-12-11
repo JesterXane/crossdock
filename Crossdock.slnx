@@ -8,7 +8,9 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
-    <Project Path="src/Crossdock.Contracts/Crossdock.Contracts.csproj" />
+    <Project Path="src/Crossdock.Kernel/Crossdock.Kernel.csproj" />
+    <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
+    <Project Path="src/Crossdock.Wire/Crossdock.Wire.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
   </Folder>

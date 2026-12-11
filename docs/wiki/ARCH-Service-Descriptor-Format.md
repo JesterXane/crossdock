@@ -1,6 +1,6 @@
 # ARCH Service Descriptor Format
 
-_Last updated: 2026-12-09, during JAM-668 (ARCH 1). Format 1 was approved by the user on 2026-12-09._
+_Last updated: 2026-12-11, during JAM-669 (ARCH 2). Format 1 was approved by the user on 2026-12-09. ARCH 2 added the kinds `contracts` and `kernel` and the new rule 1 check (approved by the user on 2026-12-11); every earlier file reads the same._
 
 A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
 
@@ -20,7 +20,8 @@ owner: crossdock-core
 tier: 2
 
 libraries:
-  - contracts
+  - kernel
+  - pim-contracts
   - infrastructure
 
 stores:
@@ -89,22 +90,24 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 
 `kind` decides which keys are allowed:
 
-| Key | `service` | `library` | `host` | Type |
-| -- | -- | -- | -- | -- |
-| `format` | required | required | required | `1` |
-| `kind` | required | required | required | `service`, `library` or `host` |
-| `name` | required | required | required | word, unique across the repo |
-| `context` | required | – | – | text |
-| `owner` | required | required | required | word |
-| `tier` | required | – | – | tier |
-| `libraries` | optional | optional | optional | list of words, each a `library` name |
-| `stores` | optional | – | – | list, below |
-| `publishes` | optional | – | – | list, below |
-| `consumes` | optional | – | – | list, below |
-| `slo` | optional | – | – | block, below |
-| `services` | – | – | required | list of words, each a `service` name |
+| Key | `service` | `library` | `host` | `contracts` | `kernel` | Type |
+| -- | -- | -- | -- | -- | -- | -- |
+| `format` | required | required | required | required | required | `1` |
+| `kind` | required | required | required | required | required | `service`, `library`, `host`, `contracts` or `kernel` |
+| `name` | required | required | required | required | required | word, unique across the repo |
+| `context` | required | – | – | required | – | `service`: text. `contracts`: word, the name of the `service` whose package it is |
+| `owner` | required | required | required | required | required | word |
+| `tier` | required | – | – | – | – | tier |
+| `libraries` | optional | optional | optional | optional | – | list of words, each the name of a `library`, `contracts` or `kernel` descriptor |
+| `stores` | optional | – | – | – | – | list, below |
+| `publishes` | optional | – | – | – | – | list, below |
+| `consumes` | optional | – | – | – | – | list, below |
+| `slo` | optional | – | – | – | – | block, below |
+| `services` | – | – | required | – | – | list of words, each a `service` name |
 
-- **`kind: library`** is a shared project that is not a bounded context: today Contracts, Infrastructure and Eventing. It has no tier and is not a node on the context map.
+- **`kind: library`** is a shared technical project that is not a bounded context: today Infrastructure, Eventing and Wire. Until ARCH 4 builds the Chassis, every library counts as a **Chassis library** (approved by the user on 2026-12-11). It has no tier and is not a node on the context map.
+- **`kind: contracts`** is a context's contract package, generated from `contracts/<package>.cxi` ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format)), for example `pim-contracts` with `context: pim`. It is not a node on the context map; the Services page lists it under its context.
+- **`kind: kernel`** is the Kernel, `Crossdock.Kernel`: the few types every context shares. There is at most one, named `kernel`, and it uses nothing.
 - **`kind: host`** is a deployable that wires services together: today `Crossdock.App`. Its `services` list is checked against its project references. It is not a node on the context map and is left out of the cycle check.
 
 **`stores` items.** `- relational: <word>`, `- log: <word>` or `- files: <word>`. The word names the store (for example a database or a topic namespace).
@@ -132,9 +135,10 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 Parsing checks one file. `arch-fitness` then checks the whole set:
 
 - every `.csproj` under `src/` has exactly one descriptor next to it. So does every Cargo package under `arch/`, `msg/` and `orm/` whose layer its workspace lists as deployable, in the root `Cargo.toml`'s `[workspace.metadata.arch] deployable-layers` (amended 2026-12-09, user-approved: tooling, test, tool and demo crates need none; `arch/` lists no deployable layer). Every descriptor has exactly one project next to it;
-- names are unique, and every name a descriptor refers to (`libraries`, `from`, `services`, consumed `api` and `events`) exists with the right kind;
+- names are unique, and every name a descriptor refers to (`libraries`, `from`, `services`, consumed `api` and `events`, a `contracts` descriptor's `context`) exists with the right kind;
 - declared equals actual: each project's references to other described projects are exactly its `libraries`, plus, for a host, its `services`. A service consuming another service by `sync` or `async` does not add a project reference: under rule 1 modules talk through contracts;
-- rule 1: a service's `libraries` are a subset of `contracts`, `infrastructure` and `eventing`; Eventing uses only Contracts and Infrastructure; Infrastructure uses nothing;
+- rule 1 (services own their boundaries; ARCH 2): a service uses only the Kernel, Chassis libraries and contract packages (its own or another context's), never another service. A contract package uses only the Kernel and other contract packages. A Chassis library uses only the Kernel and other Chassis libraries, never a contract package. The Kernel uses nothing. A host may use anything;
+- no cycles between libraries, contract packages and the Kernel through `libraries`;
 - no cycles between services through `consumes`;
 - no `sync` consume from a tier-1 service to a tier-3 service.
 

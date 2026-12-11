@@ -11,18 +11,21 @@ namespace Crossdock.Pim.Contracts;
 /// An item with every pack level.
 /// </summary>
 /// <param name="RetiredOn">Set only once the item is retired.</param>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Item(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Guid Id,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string Sku,
-    [property: global::Crossdock.Contracts.Wire.ContractField(3)] string BaseUnitCode,
-    [property: global::Crossdock.Contracts.Wire.ContractField(4)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Pim.Contracts.PackLevel> PackLevels,
-    [property: global::Crossdock.Contracts.Wire.ContractField(5)] global::System.DateOnly? RetiredOn);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Guid Id,
+    [property: global::Crossdock.Kernel.ContractField(2)] string Sku,
+    [property: global::Crossdock.Kernel.ContractField(3)] string BaseUnitCode,
+    [property: global::Crossdock.Kernel.ContractField(4)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Pim.Contracts.PackLevel> PackLevels,
+    [property: global::Crossdock.Kernel.ContractField(5)] global::System.DateOnly? RetiredOn);
 
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record PackLevel(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] string LevelRoleCode,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] decimal BaseUnitQuantity,
-    [property: global::Crossdock.Contracts.Wire.ContractField(3)] global::Crossdock.Kernel.Contracts.Money? ListPrice);
+    [property: global::Crossdock.Kernel.ContractField(1)] string LevelRoleCode,
+    [property: global::Crossdock.Kernel.ContractField(2)] decimal BaseUnitQuantity,
+    [property: global::Crossdock.Kernel.ContractField(3)] global::Crossdock.Kernel.Money? ListPrice);
 
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public enum CatalogErrorCode
 {
     ItemNotFound = 1,
@@ -30,26 +33,28 @@ public enum CatalogErrorCode
     InvalidLimit = 3,
 }
 
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record CatalogError(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::Crossdock.Pim.Contracts.CatalogErrorCode Code,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string Message);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::Crossdock.Pim.Contracts.CatalogErrorCode Code,
+    [property: global::Crossdock.Kernel.ContractField(2)] string Message);
 
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public interface IItemCatalog
 {
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Pim.Contracts.CatalogError>> GetBySkuAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] string sku,
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Pim.Contracts.CatalogError>> GetBySkuAsync(
+        [global::Crossdock.Kernel.ContractField(1)] string sku,
         global::System.Threading.CancellationToken cancellationToken = default);
 
     /// <summary>
     /// One call for up to 1,000 SKUs.
     /// </summary>
-    [global::Crossdock.Contracts.Wire.CacheHint(maxAgeSeconds: 60)]
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Pim.Contracts.CatalogError>> GetManyBySkuAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<string> skus,
+    [global::Crossdock.Kernel.CacheHint(maxAgeSeconds: 60)]
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Pim.Contracts.CatalogError>> GetManyBySkuAsync(
+        [global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<string> skus,
         global::System.Threading.CancellationToken cancellationToken = default);
 
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::Crossdock.Kernel.Contracts.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Pim.Contracts.CatalogError>> ListItemsAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] string? cursor,
-        [global::Crossdock.Contracts.Wire.ContractField(2)] int limit,
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Pim.Contracts.CatalogError>> ListItemsAsync(
+        [global::Crossdock.Kernel.ContractField(1)] string? cursor,
+        [global::Crossdock.Kernel.ContractField(2)] int limit,
         global::System.Threading.CancellationToken cancellationToken = default);
 }

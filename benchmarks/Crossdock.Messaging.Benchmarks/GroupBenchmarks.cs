@@ -295,6 +295,6 @@ internal static class GroupBenchmarks
     private static double Percentile(double[] sorted, double percentile) =>
         sorted.Length == 0 ? 0 : sorted[Math.Clamp((int)Math.Ceiling(percentile * sorted.Length) - 1, 0, sorted.Length - 1)];
 
-    private static T Ok<T>(Crossdock.Contracts.Result<T, ConsumerError> result) where T : notnull =>
+    private static T Ok<T>(Crossdock.Kernel.Result<T, ConsumerError> result) where T : notnull =>
         result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
 }

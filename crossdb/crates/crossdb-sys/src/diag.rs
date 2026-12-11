@@ -114,7 +114,11 @@ impl Event {
             | Event::CollationVersions { .. }
             | Event::WalSegmentRecycled { .. }
             | Event::WalHoldSet { .. }
-            | Event::WalHoldReleased { .. } => Severity::Info,
+            | Event::WalHoldReleased { .. }
+            | Event::RecoveryStarted { .. }
+            | Event::RecoveryFinished { .. }
+            | Event::RecoveryLoserUndone { .. }
+            | Event::CheckpointTaken { .. } => Severity::Info,
         }
     }
 
@@ -312,6 +316,29 @@ mod tests {
                 segments: 17,
                 limit: 16,
             },
+            Event::RecoveryStarted {
+                checkpoint: 8256,
+                start: 8192,
+            },
+            Event::RecoveryFinished {
+                losers: 1,
+                records_redone: 12,
+                pages_redone: 3,
+                log_bytes: 16384,
+                duration_us: 840,
+            },
+            Event::RecoveryLoserUndone {
+                txn: 7,
+                clrs: 2,
+                abort_lsn: 20480,
+            },
+            Event::CheckpointTaken {
+                lsn: 24640,
+                begin: 24576,
+                trigger: "recovery",
+                txns: 0,
+                pages: 3,
+            },
         ]
     }
 
@@ -342,11 +369,19 @@ mod tests {
         assert_eq!(events()[1].severity(), Severity::Error);
         assert_eq!(events()[0].severity(), Severity::Info);
         assert_eq!(events()[6].severity(), Severity::Warn);
-        let wal = events();
-        let blocking = wal.last().unwrap();
-        assert_eq!(blocking.name(), "wal.hold_blocking");
+        let all = events();
+        let blocking = all
+            .iter()
+            .find(|e| e.name() == "wal.hold_blocking")
+            .unwrap();
         assert_eq!(blocking.severity(), Severity::Warn);
-        assert_eq!(wal[wal.len() - 2].severity(), Severity::Info);
+        // DB 17's recovery and checkpoint events are all INFO.
+        for e in all
+            .iter()
+            .filter(|e| e.name().starts_with("recovery.") || e.name().starts_with("checkpoint."))
+        {
+            assert_eq!(e.severity(), Severity::Info, "{}", e.name());
+        }
         assert_eq!(
             Diagnostic::code(&StorageProblem::NoAlignment),
             Code::StorageNoAlignment

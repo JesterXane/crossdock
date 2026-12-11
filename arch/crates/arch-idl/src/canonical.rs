@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::ast::{Base, DeclKind, Field, File, Ident, Type};
+use crate::ast::{Base, Const, DeclKind, Field, File, Ident, Type};
 use crate::check::{Model, Target};
 
 /// The canonical model of package `file`, which must be in `model`.
@@ -18,6 +18,9 @@ pub fn canonical(model: &Model, file: &File) -> String {
         for n in &u.names {
             let _ = writeln!(o, "use {} {}", u.package.text, n.text);
         }
+    }
+    for c in &file.consts {
+        constant(&mut o, model, file, 0, c);
     }
     for d in &file.decls {
         match &d.kind {
@@ -48,6 +51,9 @@ pub fn canonical(model: &Model, file: &File) -> String {
             DeclKind::Service(s) => {
                 let _ = writeln!(o, "service {}", d.name.text);
                 docs(&mut o, 1, &d.doc);
+                for c in &s.consts {
+                    constant(&mut o, model, file, 1, c);
+                }
                 for m in &s.methods {
                     let result = type_text(model, file, &[], &m.result);
                     match &m.error {
@@ -62,6 +68,9 @@ pub fn canonical(model: &Model, file: &File) -> String {
                     docs(&mut o, 2, &m.doc);
                     if let Some(s) = m.cache_max_age_seconds() {
                         let _ = writeln!(o, "    cache-max-age-seconds {s}");
+                    }
+                    if m.is_command() {
+                        let _ = writeln!(o, "    command");
                     }
                     for p in &m.params {
                         field(&mut o, model, file, &[], 2, "param", p);
@@ -91,6 +100,18 @@ fn field(
         f.name.text
     );
     docs(o, depth + 1, &f.doc);
+}
+
+fn constant(o: &mut String, model: &Model, file: &File, depth: usize, c: &Const) {
+    let t = type_text(model, file, &[], &c.ty);
+    let _ = writeln!(
+        o,
+        "{}const {} {t} {}",
+        "  ".repeat(depth),
+        c.name.text,
+        c.value.text()
+    );
+    docs(o, depth + 1, &c.doc);
 }
 
 fn docs(o: &mut String, depth: usize, lines: &[String]) {

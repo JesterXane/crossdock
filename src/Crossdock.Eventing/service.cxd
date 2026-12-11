@@ -5,5 +5,6 @@ name: eventing
 owner: crossdock-core
 
 libraries:
-  - contracts
+  - kernel
+  - wire
   - infrastructure

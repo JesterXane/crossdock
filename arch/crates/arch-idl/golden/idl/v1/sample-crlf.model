@@ -3,8 +3,15 @@ owner crossdock-core
   doc "Every construct of contract IDL format 1, in one package."
   doc ""
   doc "The golden tests generate C# and Rust from it, and both compile."
+use kernel IdempotencyKey
 use sample_base Money
 use sample_base Page
+const max_items uint16 1000
+  doc "The most items one call returns."
+const min_temperature int8 -40
+  doc "The lowest temperature, in degrees."
+const greeting text "hello \"world\""
+const enabled boolean true
 record AllScalars
   doc "Every scalar type, once each."
   field 1 flag boolean
@@ -64,6 +71,8 @@ enum SampleErrorCode
   value 2 invalid
 service ItemStore
   doc "Reads items."
+  const default_limit int32 100
+    doc "The default page size."
   method get -> Item ! SampleError
     doc "One item."
     param 1 id uuid
@@ -82,3 +91,8 @@ service ItemStore
     param 2 class int32
   method ping -> Empty
     cache-max-age-seconds 86400
+  method put -> Item ! SampleError
+    doc "Stores an item once per key."
+    command
+    param 1 key kernel.IdempotencyKey
+    param 2 item Item

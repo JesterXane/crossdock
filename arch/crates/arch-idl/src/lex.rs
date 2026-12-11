@@ -16,7 +16,7 @@ pub(crate) enum Tok {
     Str(String),
     /// One doc-comment line: the text after `///` and at most one space.
     Doc(String),
-    /// `;` `:` `,` `.` `{` `}` `<` `>` `(` `)` `?` `!` `@` or `->`.
+    /// `;` `:` `,` `.` `{` `}` `<` `>` `(` `)` `?` `!` `@` `=` `-` or `->`.
     Punct(&'static str),
     Eof,
 }
@@ -27,8 +27,8 @@ pub(crate) struct Token {
     pub pos: Pos,
 }
 
-const PUNCT: [&str; 13] = [
-    ";", ":", ",", ".", "{", "}", "<", ">", "(", ")", "?", "!", "@",
+const PUNCT: [&str; 15] = [
+    ";", ":", ",", ".", "{", "}", "<", ">", "(", ")", "?", "!", "@", "=", "-",
 ];
 
 struct Lexer<'a> {

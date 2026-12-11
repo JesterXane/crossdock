@@ -8,48 +8,72 @@
 namespace Crossdock.Sample.Contracts;
 
 /// <summary>
+/// The constants of package sample.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public static class SampleConstants
+{
+    /// <summary>
+    /// The most items one call returns.
+    /// </summary>
+    public const ushort MaxItems = 1000;
+
+    /// <summary>
+    /// The lowest temperature, in degrees.
+    /// </summary>
+    public const sbyte MinTemperature = -40;
+
+    public const string Greeting = "hello \"world\"";
+
+    public const bool Enabled = true;
+}
+
+/// <summary>
 /// Every scalar type, once each.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record AllScalars(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] bool Flag,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] sbyte Tiny,
-    [property: global::Crossdock.Contracts.Wire.ContractField(3)] short Small,
-    [property: global::Crossdock.Contracts.Wire.ContractField(4)] int Medium,
-    [property: global::Crossdock.Contracts.Wire.ContractField(5)] long Large,
-    [property: global::Crossdock.Contracts.Wire.ContractField(6)] byte Utiny,
-    [property: global::Crossdock.Contracts.Wire.ContractField(7)] ushort Usmall,
-    [property: global::Crossdock.Contracts.Wire.ContractField(8)] uint Umedium,
-    [property: global::Crossdock.Contracts.Wire.ContractField(9)] ulong Ularge,
-    [property: global::Crossdock.Contracts.Wire.ContractField(10)] float Single,
-    [property: global::Crossdock.Contracts.Wire.ContractField(11)] double Double,
-    [property: global::Crossdock.Contracts.Wire.ContractField(12)] decimal Price,
-    [property: global::Crossdock.Contracts.Wire.ContractField(13)] string Name,
-    [property: global::Crossdock.Contracts.Wire.ContractField(14)] byte[] Blob,
-    [property: global::Crossdock.Contracts.Wire.ContractField(15)] global::System.Guid Id,
-    [property: global::Crossdock.Contracts.Wire.ContractField(16)] global::System.DateOnly Day,
-    [property: global::Crossdock.Contracts.Wire.ContractField(17)] global::System.TimeOnly Clock,
-    [property: global::Crossdock.Contracts.Wire.ContractField(18)] global::System.DateTimeOffset At,
-    [property: global::Crossdock.Contracts.Wire.ContractField(19)] global::System.TimeSpan Wait);
+    [property: global::Crossdock.Kernel.ContractField(1)] bool Flag,
+    [property: global::Crossdock.Kernel.ContractField(2)] sbyte Tiny,
+    [property: global::Crossdock.Kernel.ContractField(3)] short Small,
+    [property: global::Crossdock.Kernel.ContractField(4)] int Medium,
+    [property: global::Crossdock.Kernel.ContractField(5)] long Large,
+    [property: global::Crossdock.Kernel.ContractField(6)] byte Utiny,
+    [property: global::Crossdock.Kernel.ContractField(7)] ushort Usmall,
+    [property: global::Crossdock.Kernel.ContractField(8)] uint Umedium,
+    [property: global::Crossdock.Kernel.ContractField(9)] ulong Ularge,
+    [property: global::Crossdock.Kernel.ContractField(10)] float Single,
+    [property: global::Crossdock.Kernel.ContractField(11)] double Double,
+    [property: global::Crossdock.Kernel.ContractField(12)] decimal Price,
+    [property: global::Crossdock.Kernel.ContractField(13)] string Name,
+    [property: global::Crossdock.Kernel.ContractField(14)] byte[] Blob,
+    [property: global::Crossdock.Kernel.ContractField(15)] global::System.Guid Id,
+    [property: global::Crossdock.Kernel.ContractField(16)] global::System.DateOnly Day,
+    [property: global::Crossdock.Kernel.ContractField(17)] global::System.TimeOnly Clock,
+    [property: global::Crossdock.Kernel.ContractField(18)] global::System.DateTimeOffset At,
+    [property: global::Crossdock.Kernel.ContractField(19)] global::System.TimeSpan Wait);
 
 /// <summary>
 /// Composite types, a keyword as a name, numbers out of order and reserved numbers.
 /// </summary>
 /// <param name="RetiredOn">Set only once the item is retired.</param>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Item(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Guid Id,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string Sku,
-    [property: global::Crossdock.Contracts.Wire.ContractField(3)] global::System.DateOnly? RetiredOn,
-    [property: global::Crossdock.Contracts.Wire.ContractField(4)] global::System.Collections.Generic.IReadOnlyList<string> Tags,
-    [property: global::Crossdock.Contracts.Wire.ContractField(5)] global::System.Collections.Generic.IReadOnlyDictionary<global::System.Guid, long> StockBySite,
-    [property: global::Crossdock.Contracts.Wire.ContractField(6)] global::Crossdock.SampleBase.Contracts.Money? Price,
-    [property: global::Crossdock.Contracts.Wire.ContractField(7)] global::Crossdock.Sample.Contracts.ItemKind Type,
-    [property: global::Crossdock.Contracts.Wire.ContractField(8)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Sample.Contracts.Item> Children,
-    [property: global::Crossdock.Contracts.Wire.ContractField(9)] global::System.Collections.Generic.IReadOnlyList<int?> Ratings,
-    [property: global::Crossdock.Contracts.Wire.ContractField(10)] global::System.Collections.Generic.IReadOnlyDictionary<string, global::System.Collections.Generic.IReadOnlyList<global::Crossdock.SampleBase.Contracts.Money>> PricesByCode);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Guid Id,
+    [property: global::Crossdock.Kernel.ContractField(2)] string Sku,
+    [property: global::Crossdock.Kernel.ContractField(3)] global::System.DateOnly? RetiredOn,
+    [property: global::Crossdock.Kernel.ContractField(4)] global::System.Collections.Generic.IReadOnlyList<string> Tags,
+    [property: global::Crossdock.Kernel.ContractField(5)] global::System.Collections.Generic.IReadOnlyDictionary<global::System.Guid, long> StockBySite,
+    [property: global::Crossdock.Kernel.ContractField(6)] global::Crossdock.SampleBase.Contracts.Money? Price,
+    [property: global::Crossdock.Kernel.ContractField(7)] global::Crossdock.Sample.Contracts.ItemKind Type,
+    [property: global::Crossdock.Kernel.ContractField(8)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Sample.Contracts.Item> Children,
+    [property: global::Crossdock.Kernel.ContractField(9)] global::System.Collections.Generic.IReadOnlyList<int?> Ratings,
+    [property: global::Crossdock.Kernel.ContractField(10)] global::System.Collections.Generic.IReadOnlyDictionary<string, global::System.Collections.Generic.IReadOnlyList<global::Crossdock.SampleBase.Contracts.Money>> PricesByCode);
 
 /// <summary>
 /// What kind of item it is.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public enum ItemKind
 {
     /// <summary>
@@ -62,22 +86,26 @@ public enum ItemKind
 /// <summary>
 /// A generic record of this package.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Pair<A, B>(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] A First,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] B Second);
+    [property: global::Crossdock.Kernel.ContractField(1)] A First,
+    [property: global::Crossdock.Kernel.ContractField(2)] B Second);
 
 /// <summary>
 /// A record with no fields.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record Empty();
 
 /// <summary>
 /// Why a call failed.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed record SampleError(
-    [property: global::Crossdock.Contracts.Wire.ContractField(1)] global::Crossdock.Sample.Contracts.SampleErrorCode Code,
-    [property: global::Crossdock.Contracts.Wire.ContractField(2)] string Message);
+    [property: global::Crossdock.Kernel.ContractField(1)] global::Crossdock.Sample.Contracts.SampleErrorCode Code,
+    [property: global::Crossdock.Kernel.ContractField(2)] string Message);
 
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public enum SampleErrorCode
 {
     NotFound = 1,
@@ -87,39 +115,54 @@ public enum SampleErrorCode
 /// <summary>
 /// Reads items.
 /// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public interface IItemStore
 {
     /// <summary>
+    /// The default page size.
+    /// </summary>
+    public const int DefaultLimit = 100;
+
+    /// <summary>
     /// One item.
     /// </summary>
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::Crossdock.Sample.Contracts.Item, global::Crossdock.Sample.Contracts.SampleError>> GetAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Guid id,
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Sample.Contracts.Item, global::Crossdock.Sample.Contracts.SampleError>> GetAsync(
+        [global::Crossdock.Kernel.ContractField(1)] global::System.Guid id,
         global::System.Threading.CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Up to 1,000 items in one call.
     /// </summary>
     /// <param name="ids">The items to read.</param>
-    [global::Crossdock.Contracts.Wire.CacheHint(maxAgeSeconds: 60)]
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Sample.Contracts.Item>, global::Crossdock.Sample.Contracts.SampleErrorCode>> GetManyAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<global::System.Guid> ids,
+    [global::Crossdock.Kernel.CacheHint(maxAgeSeconds: 60)]
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Sample.Contracts.Item>, global::Crossdock.Sample.Contracts.SampleErrorCode>> GetManyAsync(
+        [global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<global::System.Guid> ids,
         global::System.Threading.CancellationToken cancellationToken = default);
 
     global::System.Threading.Tasks.Task<global::Crossdock.Sample.Contracts.Item?> FindAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] string sku,
+        [global::Crossdock.Kernel.ContractField(1)] string sku,
         global::System.Threading.CancellationToken cancellationToken = default);
 
-    global::System.Threading.Tasks.Task<global::Crossdock.Contracts.Result<global::Crossdock.SampleBase.Contracts.Page<global::Crossdock.Sample.Contracts.Item>, global::Crossdock.Sample.Contracts.SampleError>> ListPageAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] string? cursor,
-        [global::Crossdock.Contracts.Wire.ContractField(2)] int limit,
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.SampleBase.Contracts.Page<global::Crossdock.Sample.Contracts.Item>, global::Crossdock.Sample.Contracts.SampleError>> ListPageAsync(
+        [global::Crossdock.Kernel.ContractField(1)] string? cursor,
+        [global::Crossdock.Kernel.ContractField(2)] int limit,
         global::System.Threading.CancellationToken cancellationToken = default);
 
     global::System.Threading.Tasks.Task<global::Crossdock.Sample.Contracts.Pair<global::Crossdock.SampleBase.Contracts.Money, global::Crossdock.Sample.Contracts.Empty>> PairAsync(
-        [global::Crossdock.Contracts.Wire.ContractField(1)] string @ref,
-        [global::Crossdock.Contracts.Wire.ContractField(2)] int @class,
+        [global::Crossdock.Kernel.ContractField(1)] string @ref,
+        [global::Crossdock.Kernel.ContractField(2)] int @class,
         global::System.Threading.CancellationToken cancellationToken = default);
 
-    [global::Crossdock.Contracts.Wire.CacheHint(maxAgeSeconds: 86400)]
+    [global::Crossdock.Kernel.CacheHint(maxAgeSeconds: 86400)]
     global::System.Threading.Tasks.Task<global::Crossdock.Sample.Contracts.Empty> PingAsync(
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stores an item once per key.
+    /// </summary>
+    [global::Crossdock.Kernel.Command]
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Sample.Contracts.Item, global::Crossdock.Sample.Contracts.SampleError>> PutAsync(
+        [global::Crossdock.Kernel.ContractField(1)] global::Crossdock.Kernel.IdempotencyKey key,
+        [global::Crossdock.Kernel.ContractField(2)] global::Crossdock.Sample.Contracts.Item item,
         global::System.Threading.CancellationToken cancellationToken = default);
 }

@@ -10,7 +10,8 @@
 #   4. runs the tests: the parsers, the golden files, 20,000 fuzz inputs per target, and arch-fitness on this
 #      repository;
 #   5. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
-#      Services wiki pages are up to date.
+#      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
+#   6. on Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -105,3 +106,21 @@ jobs:
       # Rust that arch-idlgen generates from them are committed and current.
       - name: Generated contract packages are up to date
         run: cargo run -q -p arch-idlgen --locked -- check --root .. --github
+
+      # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
+      # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
+      # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
+      - name: Set up .NET (ARCH 2 demo)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: ARCH 2 demo, scenes 1 to 4
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          DOTNET_NOLOGO: "1"
+        run: |
+          for n in 1 2 3 4; do
+            cargo run -q -p arch-contracts-demo --locked -- --scene "$n"
+          done

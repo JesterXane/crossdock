@@ -116,7 +116,7 @@ internal static class ReplayBenchmarks
         var first = Stopwatch.GetElapsedTime(start).TotalSeconds;
 
         start = Stopwatch.GetTimestamp();
-        var rewound = await broker.ScopedAsync<ReplayCommands, Crossdock.Contracts.Result<GroupRewound, ReplayError>>(c =>
+        var rewound = await broker.ScopedAsync<ReplayCommands, Crossdock.Kernel.Result<GroupRewound, ReplayError>>(c =>
             c.HandleAsync(new RewindGroup("rp-replay-group", new SubscriptionTarget.Topic("rp-replay"), new RewindTo.Earliest())));
         if (rewound.IsFailure)
             throw new InvalidOperationException(rewound.Error.Message);
@@ -135,7 +135,7 @@ internal static class ReplayBenchmarks
         await broker.GroupAsync(c => c.HandleAsync(new Subscribe(group, new SubscriptionTarget.Topic(name))));
         if (shadow)
         {
-            var created = await broker.ScopedAsync<ShadowCommands, Crossdock.Contracts.Result<ShadowCreated, ShadowError>>(c =>
+            var created = await broker.ScopedAsync<ShadowCommands, Crossdock.Kernel.Result<ShadowCreated, ShadowError>>(c =>
                 c.HandleAsync(new CreateShadow(group, group + "-shadow")));
             if (created.IsFailure)
                 throw new InvalidOperationException(created.Error.Message);
@@ -165,6 +165,6 @@ internal static class ReplayBenchmarks
     private static string Row(string label, double seconds) =>
         string.Create(CultureInfo.InvariantCulture, $"| {label} | {Total:N0} | {seconds:N2} | {Total / seconds:N0} |");
 
-    private static T Ok<T>(Crossdock.Contracts.Result<T, ConsumerError> result) where T : notnull =>
+    private static T Ok<T>(Crossdock.Kernel.Result<T, ConsumerError> result) where T : notnull =>
         result.IsSuccess ? result.Value : throw new InvalidOperationException(result.Error.Message);
 }

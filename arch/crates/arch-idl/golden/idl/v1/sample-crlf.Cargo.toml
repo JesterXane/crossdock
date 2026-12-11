@@ -16,4 +16,5 @@ doctest = false
 
 [dependencies]
 crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+contract-kernel = { path = "../kernel" }
 contract-sample-base = { path = "../sample_base" }

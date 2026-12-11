@@ -25,6 +25,8 @@ const SERVICE_KEYS: [&str; 11] = [
     "slo",
 ];
 const LIBRARY_KEYS: [&str; 5] = ["format", "kind", "name", "owner", "libraries"];
+const CONTRACTS_KEYS: [&str; 6] = ["format", "kind", "name", "context", "owner", "libraries"];
+const KERNEL_KEYS: [&str; 4] = ["format", "kind", "name", "owner"];
 const HOST_KEYS: [&str; 6] = ["format", "kind", "name", "owner", "libraries", "services"];
 const SYNC_KEYS: [&str; 9] = [
     "from",
@@ -209,14 +211,20 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
     }
 
     let kind_field = root.required("kind")?;
-    let kind = typed(kind_field, "service, library or host", |t| {
-        let v = values::plain(t)?;
-        Kind::ALL.into_iter().find(|k| k.as_str() == v)
-    })?;
+    let kind = typed(
+        kind_field,
+        "service, library, host, contracts or kernel",
+        |t| {
+            let v = values::plain(t)?;
+            Kind::ALL.into_iter().find(|k| k.as_str() == v)
+        },
+    )?;
     root.only(match kind {
         Kind::Service => &SERVICE_KEYS,
         Kind::Library => &LIBRARY_KEYS,
         Kind::Host => &HOST_KEYS,
+        Kind::Contracts => &CONTRACTS_KEYS,
+        Kind::Kernel => &KERNEL_KEYS,
     })?;
 
     let name_field = root.required("name")?;
@@ -227,6 +235,13 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         )?,
         text(name_field)?.pos,
     );
+    if kind == Kind::Kernel && name.name != "kernel" {
+        return Err(Error::new(
+            code::BAD_VALUE,
+            name.pos,
+            format!("the Kernel is named 'kernel', not '{}'", name.name),
+        ));
+    }
     let owner = word(
         root.required("owner")?,
         "an owner name (a letter, then letters, digits, '_' and '-')",
@@ -241,6 +256,16 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
             services: word_list(root.required("services")?, "a service name")?,
         },
         Kind::Service => Role::Service(service(&root)?),
+        Kind::Contracts => {
+            let f = root.required("context")?;
+            Role::Contracts {
+                context: Ref::new(
+                    word(f, "the name of the service whose package it is")?,
+                    text(f)?.pos,
+                ),
+            }
+        }
+        Kind::Kernel => Role::Kernel,
     };
     Ok(ServiceDescriptor {
         format,

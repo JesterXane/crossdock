@@ -49,11 +49,15 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 - `src/Crossdock.App`: the host. It wires the modules together.
 - `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim,Messaging}`: one class library per module. `Crossdock.Pim` is the product information management module. `Crossdock.Messaging` is the message broker: its segmented log storage engine (files on disk) and its topic metadata tables.
-- `src/Crossdock.Contracts`: shared commands, events, DTOs and the `Result<T, TError>` type.
+- `src/Crossdock.Kernel`: the Kernel, the few types every context shares: `Result<T, TError>` and the contract attributes (hand-written), plus `Error<C>`, `Page<T>`, `Money`, `Quantity` and `IdempotencyKey`, generated from `contracts/kernel.cxi`.
+- `src/Crossdock.{Context}.Contracts`: one contract package per context, generated from `contracts/<context>.cxi` by `arch-idlgen`, for example `src/Crossdock.Pim.Contracts` (`IItemCatalog` and its records). A context gets its package with its first published type.
+- `src/Crossdock.Wire`: the bus contracts, hand-written: `IWireMessage` and `[WireField]`, the event contracts (`Crossdock.Wire.Events`) and the request/reply contracts (`Crossdock.Wire.Requests`).
+- `contracts/`: the contract IDL sources (`*.cxi`, wiki ARCH-Contract-IDL-Format), their snapshots (`*.api`, and the C# surfaces `*.cs.api`) and `kernel.changes`. The generated Rust crates go in `arch/contracts/`.
 - `src/Crossdock.Infrastructure`: cross-cutting technical code shared by modules.
 - `src/Crossdock.Orm` (planned, ORM 9): the ORM's C# wrapper. It calls the Rust core through the ORM's C ABI.
 - `src/Crossdock.Eventing`: the transactional outbox and inbox that carry events between modules, and the wire codec's attribute reader (`WireMessages`).
 - `tests/Crossdock.Tests`: xUnit tests for the app and the global rules. The normalization, query-plan, no-database-code and change-log tests scan every module's DbContext.
+- `tests/Crossdock.ContractIdl.Tests`: the contract packages' .NET tests: the golden generated C# compiles, the C# surface snapshots (`CROSSDOCK_SNAPSHOT_WRITE=1` rewrites them) and the Kernel's allowed type list.
 - `tests/Crossdock.{Module}.Tests`: one test project per module, for example `tests/Crossdock.Pim.Tests` and `tests/Crossdock.Messaging.Tests`.
 - `benchmarks/`: BenchmarkDotNet projects (`Crossdock.Pim.Benchmarks`, `Crossdock.Messaging.Benchmarks`), run by hand, not in CI.
 - `tools/Crossdock.PostMerge`: post-merge automation (not part of the app). Tests: `tests/Crossdock.PostMerge.Tests`.
@@ -76,10 +80,16 @@ Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
 Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** the agent and the user check it. **[goal]** an aim that is measured and reported.
 
-1. **Modules reference `Contracts`, `Infrastructure` and `Eventing` only.** [CI: `arch-fitness`] A module never references another module. Modules talk through contracts and the outbox event bus. `Crossdock.Infrastructure` holds cross-cutting technical code only (change tracking, UUIDv7 keys, normalization annotations, the wire codec); it references no project and holds no business logic. `Crossdock.Eventing` holds the outbox and inbox that carry events between modules; it references `Contracts` and `Infrastructure` only and holds no business logic. MSG and ARCH are Rust, outside the C# module graph; C# modules reach them only through their client in Contracts/Eventing. Each project declares the projects it uses in its `service.cxd`; `arch-fitness` fails if the declaration and the project file differ, or if either breaks this rule.
+1. **Services own their boundaries.** [CI: `arch-fitness`] A service references only the Kernel, the Chassis, its own contracts and other contexts' contract packages, never another context's implementation, database or internals. Every dependency is declared in its descriptor, and the build fails on any undeclared or cyclic dependency.
+   - Until ARCH 4 folds them into the Chassis, `Crossdock.Infrastructure`, `Crossdock.Eventing` and `Crossdock.Wire` count as Chassis libraries. They hold no business logic.
+   - The Kernel (`Crossdock.Kernel`) holds only the few types every context shares, and may not grow business types (a test). A Kernel change needs a reason in `contracts/kernel.changes`.
+   - Each context's contract package (`Crossdock.<Context>.Contracts`) is generated from `contracts/<context>.cxi` and versioned; a change without the right version bump fails `arch-idlgen check`.
+   - By descriptor kind: a `service` uses the Kernel, libraries and contract packages; a `contracts` package uses the Kernel and other contract packages; a `library` uses the Kernel and other libraries; the Kernel uses nothing.
+   - MSG and ARCH are Rust, outside the C# module graph; C# modules reach them only through their client in Wire and Eventing.
+   - Each project declares the projects it uses in its `service.cxd`; `arch-fitness` fails if the declaration and the project file differ, or if either breaks this rule.
 2. **Every feature ships with a test.** [process]
 3. **Model calls live in one module.** [process] The model never changes data directly. It creates a proposal. The proposal goes through the same validation as a human command, and a human approves it. That module does not exist yet; it is named when the agent work starts. Until then, add no model calls anywhere.
-4. **Event handlers are idempotent.** [process] Handling the same event twice has no extra effect.
+4. **Every handler of an event, command or RPC write is idempotent by key, and the key propagates.** [process] Handling the same event, command or write twice has no extra effect. A command's key is the Kernel's `IdempotencyKey` (IDL `@command`). ARCH 17 builds the cross-hop machinery.
 5. **Every relational table is normalized.** [CI: `NormalizationTests`, `DeclaredQueryPathPlanTests`] This applies to every module and to event payloads (no serialized blobs, no JSON columns).
    - Every table is in **BCNF** at least: every determinant is a candidate key. That covers 1NF, 2NF and 3NF.
    - A table with multi-valued or join dependencies is also in **4NF and 5NF**.

@@ -844,10 +844,17 @@ fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(1)
 }
 
-/// The `wal-segment/1` example's two segments decode to it (wiki: CrossDB-Storage-Format, "Write-ahead log (DB 16)").
-fn check_wal_segment(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
-    use crossdb_wal::golden::{build_segments, segments_example, summarize_segments};
-    let expected = segments_example();
+/// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
+/// (DB 16)" and "Checkpoint records (DB 17)").
+fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_wal::golden::{
+        build_segments, segments_example, segments_example_v2, summarize_segments,
+    };
+    let expected = if g.version == 1 {
+        segments_example()
+    } else {
+        segments_example_v2()
+    };
     let mut files = Vec::new();
     for (name, _) in build_segments(&expected) {
         let bytes = read(dir, &name)?;
@@ -874,9 +881,13 @@ fn check_wal_segment(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(files.len())
 }
 
-/// Every `wal-control/1` example decodes to its fields (wiki: CrossDB-Storage-Format, "The control file").
-fn check_wal_control(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
-    let examples = crossdb_wal::golden::control_examples();
+/// Every `wal-control/1` and `/2` example decodes to its fields (wiki: CrossDB-Storage-Format, "The control file").
+fn check_wal_control(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = if g.version == 1 {
+        crossdb_wal::golden::control_examples()
+    } else {
+        crossdb_wal::golden::control_examples_v2()
+    };
     for (name, expected) in &examples {
         let bytes = read(dir, name)?;
         let found = crossdb_wal::golden::summarize_control(&bytes)
@@ -1181,6 +1192,16 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "wal-control",
         version: 1,
+        check: check_wal_control,
+    },
+    Golden {
+        id: "wal-segment",
+        version: 2,
+        check: check_wal_segment,
+    },
+    Golden {
+        id: "wal-control",
+        version: 2,
         check: check_wal_control,
     },
 ];

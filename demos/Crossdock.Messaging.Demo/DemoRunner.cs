@@ -276,13 +276,13 @@ internal static class DemoRunner
 
     /// <summary>The caller timed out with a typed error at exactly tick 2, and the late reply was recorded, not delivered.</summary>
     public static bool Succeeded(RpcTimeoutOutcome o) =>
-        o is { WaitingOneMillisecondBefore: true, Error: Contracts.Messaging.RequestErrorCode.TimedOut, EndedAtTick: 2, StillAfterLateReply: Contracts.Messaging.RequestErrorCode.TimedOut }
+        o is { WaitingOneMillisecondBefore: true, Error: Wire.Requests.RequestErrorCode.TimedOut, EndedAtTick: 2, StillAfterLateReply: Wire.Requests.RequestErrorCode.TimedOut }
         && o.EndRow is { } end && end.Contains("TIMED_OUT", StringComparison.Ordinal) && end.Contains("by system", StringComparison.Ordinal)
         && o.LateRow is { } late && late.Contains("TIMED_OUT", StringComparison.Ordinal) && late.Contains("replied by svc:stock-1", StringComparison.Ordinal);
 
     /// <summary>The cancelled request was never delivered: the other two were answered, and the skip and the cancel are audited.</summary>
     public static bool Succeeded(RpcCancelOutcome o) =>
-        o is { CancelledResult: Contracts.Messaging.RequestErrorCode.Cancelled, Skips: 1 }
+        o is { CancelledResult: Wire.Requests.RequestErrorCode.Cancelled, Skips: 1 }
         && o.Handled.SequenceEqual(["SKU-0101", "SKU-0103"]) && o.Answered.SequenceEqual(["SKU-0101", "SKU-0103"])
         && o.EndRow is { } end && end.Contains("CANCELLED  by demo:web-user", StringComparison.Ordinal);
 
