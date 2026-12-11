@@ -65,7 +65,7 @@ fn the_demo_shows_all_four_scenes() {
             "2. A rollback leaves no trace",
             "the writer sees        0: order 1001 CANCELLED | 1: order 1005 placed",
             "clrs=3",
-            "ok: the committed page is byte for byte what it was, page LSN included",
+            "ok: the committed page is byte for byte what it was, its LSN now the abort record's",
             "3. A reader keeps its snapshot while the writer commits",
             "old reader (after)     0: order 1001 placed",
             "new reader             0: order 1001 shipped",

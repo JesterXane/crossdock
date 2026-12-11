@@ -11,6 +11,7 @@ publish.workspace = true
 layer = "demo"
 
 [dependencies]
+crossdb-buffer = { path = "../../crates/crossdb-buffer" }
 crossdb-diag = { path = "../../crates/crossdb-diag" }
 crossdb-io = { path = "../../crates/crossdb-io" }
 crossdb-page = { path = "../../crates/crossdb-page" }

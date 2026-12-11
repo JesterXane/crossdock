@@ -2576,10 +2576,10 @@ Start with `crates/crossdb-recovery/src/recover.rs`: `recover` (`:147`) is the w
 
 1. **Analysis.** `Wal::latest_checkpoint` (`crates/crossdb-wal/src/wal.rs:617`) returns the checkpoint the control file names. Its active transactions and dirty pages seed two tables. The loop reads from the checkpoint's begin LSN (or the scan start when there is none): a commit or abort removes the transaction, a change or CLR adds or updates it, and a page seen for the first time is dirty from that record's batch LSN (`LogReader::batch`, `wal.rs:1574`).
 2. **Redo.** It reads from the lowest recovery LSN and hands each change or CLR whose page is dirty to `PageCache::redo` (`crates/crossdb-recovery/src/cache.rs:481`), which applies it only when the page's LSN is below the record's LSN, and sets the page's LSN to it.
-3. **Undo.** Every loser goes into one max-heap keyed by its undo-next LSN. Each step (`undo_step`, `recover.rs:79`) reads one record with `Wal::read_at`, applies its inverse (`apply::inverse`, `apply.rs:48`) and logs a CLR (`PageCache::compensate`, `cache.rs:516`). A transaction whose undo-next reaches 0 gets its abort record (`PageCache::abort`, `cache.rs:558`).
+3. **Undo.** Every loser goes into one max-heap keyed by its undo-next LSN. Each step (`undo_step`, `recover.rs:79`) reads one record with `Wal::read_at`, applies its inverse (`apply::inverse`, `apply.rs:48`) and logs a CLR (`PageCache::compensate`, `cache.rs:516`). A transaction whose undo-next reaches 0 gets its abort record (`PageCache::abort`, `cache.rs:559`).
 4. A checkpoint ends recovery (`checkpoint::take`, `checkpoint.rs:87`), so the next crash starts from here.
 
-A checkpoint: `take` asks the log for the begin LSN (`Wal::checkpoint_begin`, `wal.rs:599`), captures the two tables (`PageCache::capture`, `cache.rs:590`, through `CheckpointSource` in `crates/crossdb-page/src/checkpoint.rs`), and writes them (`Wal::write_checkpoint`, `wal.rs:607`): append, flush, then the control file. `Checkpointer::run` (`checkpoint.rs:174`) does the same from a thread, by time or by log size.
+A checkpoint: `take` asks the log for the begin LSN (`Wal::checkpoint_begin`, `wal.rs:599`), captures the two tables (`PageCache::capture`, `cache.rs:601`, through `CheckpointSource` in `crates/crossdb-page/src/checkpoint.rs`), and writes them (`Wal::write_checkpoint`, `wal.rs:607`): append, flush, then the control file. `Checkpointer::run` (`checkpoint.rs:174`) does the same from a thread, by time or by log size.
 
 A live change: `PageCache::change` (`cache.rs:304`) appends the record, applies it, marks the page dirty and updates the transaction table under one lock. `PageCache::rollback` (`cache.rs:432`) runs undo for one transaction.
 
@@ -2636,12 +2636,12 @@ DB 28a (JAM-1004) puts transactions on top of DB 17's page cache: one writer at 
 
 Start with `crates/crossdb-txn/src/engine.rs`, then the versions in `crates/crossdb-recovery/src/cache.rs`.
 
-1. **Open.** `Engine::open` (`engine.rs:139`) opens the log and the page store, runs DB 17's `recover`, and starts the checkpointer.
-2. **A write.** `Engine::begin_write` (`engine.rs:282`) takes the writer's turn from `WriterQueue::acquire` (`queue.rs:40`), picks the ID (the log's next LSN + 1) and registers the writer with `PageCache::begin_private` (`cache.rs:254`). `WriteTxn::insert` (`engine.rs:405`) reads the page as the writer sees it, picks the lowest dead slot or a new one, and calls `PageCache::change` (`cache.rs:304`). `PageCache::logged` (`cache.rs:333`) applies the change to the writer's private copy of the page, appends the record, and keeps the copy with the batch LSN of the writer's first change to that page.
-3. **A commit.** `WriteTxn::commit_with` (`engine.rs:455`) calls `PageCache::commit_pages` (`cache.rs:395`), which, under the cache's lock, appends the commit record, increments the commit sequence number and publishes every private page as a new version (`Inner::publish`, `cache.rs:107`). Then, for a durable commit, it waits for the flush.
-4. **A read.** `Engine::begin_read` (`engine.rs:212`) pins the current sequence number (`PageCache::pin`, `cache.rs:208`). `ReadTxn::page` checks the age limit (`ReadTxn::check`, `engine.rs:329`), then reads with `PageCache::page_at` (`cache.rs:228`): per page, the newest version at or below the pin. Dropping the `ReadTxn` unpins (`cache.rs:216`), and `Inner::collect` (`cache.rs:87`) drops the versions nothing can see any more.
-5. **A rollback.** `WriteTxn::rollback` or `Drop` (`engine.rs:534`) runs `WriteTxn::undo` (`engine.rs:505`): DB 17's `rollback` writes a CLR per change to the private copies, then `PageCache::abort` (`cache.rs:558`) writes the abort record and drops the copies.
-6. **A checkpoint** captures the committed dirty pages and the writer's private pages (`cache.rs:590`).
+1. **Open.** `Engine::open` (`engine.rs:144`) opens the log and the page store, runs DB 17's `recover`, and starts the checkpointer.
+2. **A write.** `Engine::begin_write` (`engine.rs:294`) takes the writer's turn from `WriterQueue::acquire` (`queue.rs:40`), picks the ID (the log's next LSN + 1) and registers the writer with `PageCache::begin_private` (`cache.rs:270`). `WriteTxn::insert` (`engine.rs:429`) reads the page as the writer sees it, picks the lowest dead slot or a new one, and calls `PageCache::change` (`cache.rs:320`). `PageCache::logged` (`cache.rs:349`) applies the change to the writer's private copy of the page, appends the record, and keeps the copy with the batch LSN of the writer's first change to that page.
+3. **A commit.** `WriteTxn::commit_with` (`engine.rs:479`) calls `PageCache::commit_pages` (`cache.rs:404`), which, under the cache's lock, appends the commit record, increments the commit sequence number and publishes every private page as a new version (`PageCache::publish`, `cache.rs:245`; since DB 14 the versions are in the buffer pool). Then, for a durable commit, it waits for the flush.
+4. **A read.** `Engine::begin_read` (`engine.rs:224`) pins the current sequence number (`PageCache::pin`, `cache.rs:178`). `ReadTxn::page` checks the age limit (`ReadTxn::check`, `engine.rs:353`), then reads with `PageCache::page_at` (`cache.rs:198`): per page, the newest version at or below the pin. Dropping the `ReadTxn` unpins (`cache.rs:186`), and `PageCache::collect` (`cache.rs:222`) drops the versions nothing can see any more.
+5. **A rollback.** `WriteTxn::rollback` or `Drop` (`engine.rs:558`) runs `WriteTxn::undo` (`engine.rs:529`): DB 17's `rollback` writes a CLR per change to the private copies, then `PageCache::abort` (`cache.rs:553`) writes the abort record and drops the copies. Since DB 14 (decision 19) it also gives each page it dropped a copy of the abort record's LSN, on the unchanged current version, and marks it dirty from the writer's recovery LSN. Without that, a checkpoint taken after a mid-transaction log flush could begin after the changes but before their CLRs, and restart would redo CLRs on pages that never held the changes (`a_rollback_that_spans_a_checkpoint_survives_a_clean_restart_and_a_crash`).
+6. **A checkpoint** captures the committed dirty pages and the writer's private pages (`cache.rs:601`).
 
 ### 2. Designs and why
 
@@ -2654,7 +2654,7 @@ Start with `crates/crossdb-txn/src/engine.rs`, then the versions in `crates/cros
 
 ### 3. Stack concepts
 
-- **`Arc<Vec<u8>>` versions.** A published version is shared, never changed. Readers clone the `Arc` instead of the bytes ([`Arc`](https://doc.rust-lang.org/std/sync/struct.Arc.html)).
+- **`Arc<Vec<u8>>` versions.** A published version is shared, never changed. Readers clone the `Arc` instead of the bytes (since DB 14, inside the buffer pool's `PageRef`) ([`Arc`](https://doc.rust-lang.org/std/sync/struct.Arc.html)).
 - **`Condvar::wait_timeout` for the queue.** Each waiter sleeps on one [`Condvar`](https://doc.rust-lang.org/std/sync/struct.Condvar.html) with what is left of its deadline. It goes only when its ticket is at the front of the `VecDeque` and nobody holds the turn. A waiter that times out leaves the queue and wakes the others, so the next in line can go.
 - **`Drop` for rollback.** [`Drop`](https://doc.rust-lang.org/std/ops/trait.Drop.html) runs when a `WriteTxn` goes out of scope, so an early return or a `?` rolls the transaction back and frees the writer's turn.
 - **Lifetimes as a shutdown check.** `close(self)` takes the engine by value, and the borrow checker refuses that while a borrowed transaction exists ([The Rust Book, ch. 10.3](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
@@ -2687,5 +2687,84 @@ Start with `crates/crossdb-txn/src/engine.rs`, then the versions in `crates/cros
 ### 8. Exercises (with answers)
 
 1. Run `cargo run -p crossdb-txn-demo -- shell ../tdir`, then type `begin`, `insert hi`, `snap`, `commit`, `read 0`, `read` and `quit`. *Snapshot 0 shows no rows; a new reader shows `hi`.*
-2. In `Inner::collect` (`cache.rs:87`), use `self.seq` instead of the oldest pin, then run `cargo test -p crossdb-txn --test txn a_reader_keeps`. *The test fails: an old reader's version is dropped while it still reads.*
-3. In `PageCache::capture` (`cache.rs:590`), skip the writer's pages, then run `cargo test -p crossdb-txn --test txn a_checkpoint_lists`. *The test fails on the capture's page list.*
+2. In `PageCache::collect` (`cache.rs:222`), use `inner.seq` instead of the oldest pin, then run `cargo test -p crossdb-txn --test txn a_reader_keeps`. *The test fails: an old reader's version is dropped while it still reads.*
+3. In `PageCache::capture` (`cache.rs:601`), skip the writer's pages, then run `cargo test -p crossdb-txn --test txn a_checkpoint_lists`. *The test fails on the capture's page list.*
+
+## DB 14: the buffer manager
+
+DB 14 (JAM-741) puts a buffer pool under DB 28a's page versions, so CrossDB works on data larger than memory. Pages are kept under a byte budget and evicted when it is full. The writer's private pages, and the old versions readers still need, spill to scratch files instead of failing. This is an MVP ticket under rule 22, so this chapter is short; the benchmarks and the spike wait (JAM-1044, JAM-1043).
+
+### 1. Code map and flow
+
+Start with `crates/crossdb-buffer/src/pool.rs`, then see how `crates/crossdb-recovery/src/cache.rs` uses it.
+
+1. **Open.** `Engine::open` builds the pool (`engine.rs:157`; `BufferPool::new`, `pool.rs:246`), which empties `spill/`. It then recovers through the pool and starts the background writer (`engine.rs:160`; `pool.rs:932`).
+2. **A read.** `PageCache::page_at` (`cache.rs:198`) names the version under the cache's lock (`Inner::at`, `cache.rs:73`), then reads it with `PageCache::read` (`cache.rs:134`) after releasing that lock.
+   - `BufferPool::get` (`pool.rs:565`) returns a `PageRef` on a hit.
+   - On a miss it makes room (`make_room`, `pool.rs:402`) and marks the frame loading. It reads the data file or spill slot with the pool's mutex released, then installs the bytes (`install`, `pool.rs:351`).
+3. **Eviction.** `make_room` asks `victim` (`pool.rs:380`), the clock-sweep, for a frame. `evict` (`pool.rs:507`) then writes it back (`write_back`, `pool.rs:482`), spills it (`spill`, `pool.rs:451`) or just drops it.
+4. **A change.** `PageCache::logged` (`cache.rs:349`) reads the page, applies the change and appends the record. It stores the result with `BufferPool::set` (`pool.rs:653`): as a private copy for the writer, else as the current version, dirty from the record's batch.
+5. **A commit.** `PageCache::commit_pages` (`cache.rs:404`) publishes each private page with `PageCache::publish` (`cache.rs:245`).
+   - That calls `BufferPool::publish` (`pool.rs:717`), which keeps the old version only if a pin can see it.
+   - Then `end_txn` (`pool.rs:840`) deletes the transaction's spill files.
+6. **Background writing.** Past `dirty_start`, `nudge` (`pool.rs:321`) wakes the writer thread. `write_down` (`pool.rs:895`) writes the oldest dirty pages until they are under `dirty_stop`.
+7. **Close.** `Engine::close` (`engine.rs:319`) stops the writer, flushes and takes the shutdown checkpoint. It then calls `BufferPool::close` (`pool.rs:987`), which empties `spill/`. An engine dropped without `close` (a crash in the tests) stops and joins the writer in `Drop for Engine` (`engine.rs:328`, decision 20), so the data directory's lock is released when the drop returns.
+
+### 2. Designs and why
+
+- **A classic pool** (decision 1). A table maps (page, version) to a frame, as in PostgreSQL's shared buffers. The alternatives were pointer swizzling (LeanStore) and virtual-memory translation (vmcache). Both need `unsafe`, and the DB 14a spike measures them after the MVP ships.
+- **Clock-sweep** (decision 3) approximates least-recently-used without moving entries on every hit: a hit only raises a small counter.
+- **Guards, not copies** (decision 8).
+  - A `PageRef` is an `Arc` of the frame's bytes, and the frame is pinned while `Arc::strong_count` is above 1.
+  - So the pool needs no explicit unpin call, and a guard dropped on any path unpins.
+- **Load outside the lock** (decision 9).
+  - A miss reserves its room first, so the budget holds even while the read is in flight.
+  - A second reader of the same frame waits on a condition variable instead of reading the page twice.
+- **Spilling instead of stealing** (decisions 5 and 6).
+  - Under no-steal, a private page cannot go to its data file, and old versions are not in the data file at all.
+  - So both go to `spill/` files. Nothing reads these after a crash: the WAL has everything recovery needs.
+- **The WAL rule stays in one place.** The pool writes only through `PageStore::write`, which already flushes the log past the pages' LSNs (DB 13, DB 16).
+- **Writing never fails for room.**
+  - A change is already logged when it reaches the pool, so failing then would leave the log and memory disagreeing.
+  - With nothing to evict, `bypass` (`pool.rs:696`) writes the page to its spill file or data file instead.
+
+### 3. Stack concepts
+
+- **`Arc::strong_count` as a pin count** ([`Arc`](https://doc.rust-lang.org/std/sync/struct.Arc.html)). The pool holds one reference, and each guard adds one.
+- **`Condvar`** ([docs](https://doc.rust-lang.org/std/sync/struct.Condvar.html)).
+  - Readers wait on `loaded` while another thread reads a frame in.
+  - The background writer waits on its signal with `wait_timeout`, so it also wakes once every period.
+- **`Weak`** ([docs](https://doc.rust-lang.org/std/sync/struct.Weak.html)). The writer thread holds a weak reference, so it does not keep the pool alive, and dropping the pool stops it.
+- **Positional I/O on a shared file.** `DurableFile` reads take `&self` and an offset, so a spill slot can be read through an `Arc` handle with no lock held.
+
+### 4. Change it yourself
+
+- **Change the defaults:** `BufferOptions::default` (`pool.rs`): budget 128 MiB, ratios 10% and 5%, period 1 second. The engine passes them in through `EngineOptions::buffer`.
+- **Change the replacement policy:** edit `victim` (`pool.rs:380`) only. Then run `cargo test -p crossdb-buffer` and `cargo test -p crossdb-txn --test buffer`.
+- **Change the spill layout:** never in place, because `spill/1` is a registered format (rule 14). A new layout is `spill/2`, with its own wiki section and golden files, and a reader that still reads version 1.
+
+### 5. Explain it
+
+**2 minutes:** "The database keeps pages in a fixed amount of memory. When memory is full, a clock hand goes round the pages and evicts one nobody used recently. A changed page is written back first, and only after the log describing the change is on disk. A transaction too big for memory, and old page versions a long-running reader still needs, go to scratch files instead of failing. Readers hold guards, so a page in use is never evicted; if every page is in use, the read fails with an out-of-memory error."
+
+**10 minutes:** walk through `get`, `make_room`, `victim` and `evict`. Then show `publish` and when it keeps the old version. End with the background writer and the WAL rule.
+
+### 6. Q&A drill
+
+- *Can a page reach disk before its log record?* No. Every write goes through `PageStore::write`, which flushes the log past the page's LSN first. `a_dirty_page_reaches_its_data_file_only_on_write_back_and_only_after_its_log_records` checks it.
+- *What happens to spill files after a crash?* Nothing reads them: recovery rebuilds from the log, and the next open empties `spill/`.
+- *Why is `OutOfMemory` not transient?* It is the existing code 53200, which the user approved as not transient (decision 13). It means the budget is too small for the pages held at once.
+
+### 7. Glossary
+
+- **Frame:** one page version held in memory.
+- **Pin:** a live `PageRef` on a frame. A pinned frame is not evicted.
+- **Dirty page:** a current version changed since it was last written. Its recovery LSN is the batch of its first such change.
+- **Spill file:** a scratch file in `spill/` for private pages or old versions.
+- **Dirty ratio:** dirty bytes as a share of the budget. It triggers the background writer.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-buffer-demo -- shell ../bdir 2`, then type `write 6 a`, `snap`, `hold 6 b`, `spill`, `commit`, `snapread 0 3` and `quit`. *`spill` lists a `txn-` file, and snapshot 0 still shows `["a"]`.*
+2. In `victim` (`pool.rs:380`), remove the `f.pinned()` check, then run `cargo test -p crossdb-buffer --test pool a_read_fails`. *The test fails: a pinned frame is evicted and the read succeeds.*
+3. In `PageCache::publish` (`cache.rs:245`), set `keep_old` to `false`, then run `cargo test -p crossdb-txn --test buffer a_reader_keeps`. *The test fails: the reader's old version is gone.*

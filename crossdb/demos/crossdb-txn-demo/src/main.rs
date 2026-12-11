@@ -4,7 +4,8 @@
 //!    committed and the process "crashes" (the engine is dropped without closing, so its pages were never written);
 //!    recovery redoes the commit on the next open.
 //! 2. **A rollback leaves no trace.** A write transaction replaces, deletes and inserts, sees its own changes, then
-//!    rolls back: one CLR per change and an abort record; the committed page is byte for byte what it was.
+//!    rolls back: one CLR per change and an abort record; the committed page is byte for byte what it was, except
+//!    its page LSN, which moves to the abort record (DB 14 decision 19).
 //! 3. **A reader keeps its snapshot.** A read transaction begins; the writer commits a change; the old reader still
 //!    sees the old rows while a new reader sees the new ones. When the old reader ends, the old version is dropped.
 //! 4. **A second writer times out.** While one write transaction holds the writer's turn, a second waits first in,
@@ -215,9 +216,19 @@ fn demo(dir: &Path) -> Result<()> {
         r.abort_lsn.unwrap_or(0)
     );
     print_rows("after the rollback", &read(&engine)?);
+    // The page's content is unchanged; only its LSN moves to the abort record (DB 14 decision 19).
+    let after = engine.cache().page(page())?;
+    let unchanged = match (&before, &after, r.abort_lsn) {
+        (Some(b), Some(a), Some(lsn)) => {
+            let mut expected = b.to_vec();
+            crossdb_page::header::set_lsn(&mut expected, lsn);
+            a.to_vec() == expected
+        }
+        _ => false,
+    };
     check(
-        engine.cache().page(page())? == before && read(&engine)? == rows_before,
-        "the committed page is byte for byte what it was, page LSN included",
+        unchanged && read(&engine)? == rows_before,
+        "the committed page is byte for byte what it was, its LSN now the abort record's",
     )?;
 
     scene(3, "A reader keeps its snapshot while the writer commits");

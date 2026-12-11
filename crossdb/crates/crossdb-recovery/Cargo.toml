@@ -11,6 +11,8 @@ publish.workspace = true
 layer = "storage"
 
 [dependencies]
+# The buffer pool that holds the pages (DB 14).
+crossdb-buffer = { path = "../crossdb-buffer" }
 # DB 11's error model and telemetry hub (error codes, metrics).
 crossdb-diag = { path = "../crossdb-diag" }
 # Files and the data directory (DB 2, DB 17a).

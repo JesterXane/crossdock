@@ -1,0 +1,1000 @@
+//! [`BufferPool`]: the pages in memory under a byte budget (DB 14 decisions 1 to 9, 12 and 13).
+//!
+//! A frame holds one version of one page, named by a [`Key`]: a committed version (the commit sequence number that
+//! published it) or the one write transaction's private copy. The newest committed version of a page is its
+//! **current** version; the data file holds it, or will once it is written back. Older committed versions are kept
+//! only while a reader's snapshot needs them (DB 28a).
+//!
+//! **Eviction** is clock-sweep (PostgreSQL's policy, decision 3): each resident frame has a usage count of 0 to 5 that
+//! a hit raises; the hand sweeps the frames, lowers each count it passes, and evicts the first unpinned frame at 0. A
+//! frame is pinned while a [`PageRef`] to it is alive (decision 8). What eviction does depends on the frame:
+//!
+//! - a clean current version is dropped: it is read back from its data file;
+//! - a dirty current version is written back first, through the page store, which flushes the log past the page's
+//!   LSN before the write (the WAL rule);
+//! - an old version or a private page is written to a spill file (`spill/1`, decisions 5, 6 and 10) unless a spill
+//!   file already holds these bytes, then dropped.
+//!
+//! **Loads** run with the pool's mutex released, with the frame marked loading: another reader of the same frame
+//! waits for it (a stall), others go on (decision 9). Evictions and writes run under the mutex. A load that finds no
+//! room because every frame it could evict is pinned fails with `OutOfMemory` (decision 13). Writing a page into the
+//! pool never fails for room: when nothing can be evicted, a private page goes straight to its spill file and a
+//! committed page straight to its data file.
+//!
+//! **The background writer** (decision 12) wakes when dirty pages pass `dirty_start` of the budget, and at least
+//! every `writer_period`, and writes the dirty pages with the lowest recovery LSNs until they are under `dirty_stop`.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crossdb_diag::Telemetry;
+use crossdb_io::{DurableFile, Storage};
+use crossdb_page::{PageError, PageId, PageStore, RowPage};
+use crossdb_sys::events::Event;
+
+use crate::error::BufferError;
+use crate::spill::{self, Kind, SpillFile};
+use crate::stats::{PoolStats, Stats, bump};
+
+/// The highest usage count a frame reaches (PostgreSQL's `BM_MAX_USAGE_COUNT`).
+pub const MAX_USAGE: u8 = 5;
+/// How many dirty pages the background writer writes per batch, between which it lets other threads in.
+const WRITER_BATCH: usize = 16;
+
+/// Which version of a page a frame holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Slot {
+    /// The committed version published by commit sequence number `seq` (0 for the version read from the data file
+    /// before any commit in this pool changed the page).
+    Committed(u64),
+    /// Write transaction `txn`'s private copy (no-steal: never written to the data files).
+    Private(u64),
+}
+
+/// A frame's name: a page and which version of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key {
+    pub page: PageId,
+    pub slot: Slot,
+}
+
+impl Key {
+    pub fn committed(page: PageId, seq: u64) -> Key {
+        Key {
+            page,
+            slot: Slot::Committed(seq),
+        }
+    }
+
+    pub fn private(page: PageId, txn: u64) -> Key {
+        Key {
+            page,
+            slot: Slot::Private(txn),
+        }
+    }
+}
+
+/// A pinned page: while it is alive its frame is not evicted (decision 8). Its bytes never change: a later change to
+/// the page makes a new buffer. Empty for a page that does not exist.
+#[derive(Clone)]
+pub struct PageRef(Arc<Vec<u8>>);
+
+impl Deref for PageRef {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for PageRef {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PageRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PageRef({} bytes)", self.0.len())
+    }
+}
+
+impl PartialEq for PageRef {
+    fn eq(&self, other: &PageRef) -> bool {
+        self.0[..] == other.0[..]
+    }
+}
+
+impl Eq for PageRef {}
+
+/// How the pool runs.
+#[derive(Debug, Clone)]
+pub struct BufferOptions {
+    /// The memory budget in bytes: every resident version and private page counts, of every size class (decision
+    /// 4). Default 128 MiB, PostgreSQL's `shared_buffers` default.
+    pub budget: u64,
+    /// The share of the budget in dirty pages that wakes the background writer. Default 0.10 (decision 12; Linux's
+    /// `dirty_background_ratio` default is 10%).
+    pub dirty_start: f64,
+    /// The share of the budget in dirty pages the background writer writes down to. Default 0.05.
+    pub dirty_stop: f64,
+    /// The background writer checks at least this often. Default 1 second.
+    pub writer_period: Duration,
+}
+
+impl Default for BufferOptions {
+    fn default() -> BufferOptions {
+        BufferOptions {
+            budget: 128 << 20,
+            dirty_start: 0.10,
+            dirty_stop: 0.05,
+            writer_period: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Where a frame's bytes are kept when it is not resident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Home {
+    /// The page's data file (or nowhere, for a page never written: it reads as not existing). Only current versions.
+    Data,
+    /// Memory only: an old version or a private page not spilled yet. Always resident.
+    Memory,
+    /// A spill file's slot holds exactly these bytes.
+    Spill { file: SpillId, slot: u64 },
+}
+
+/// A spill file: what it holds, its owner and its size class.
+type SpillId = (Kind, u64, u8);
+
+struct Frame {
+    /// The bytes, when resident.
+    bytes: Option<Arc<Vec<u8>>>,
+    home: Home,
+    /// For a current version not yet written back: the batch LSN of its first change since it was last written (its
+    /// recovery LSN).
+    dirty: Option<u64>,
+    usage: u8,
+    /// A thread is reading the bytes in, with the mutex released.
+    loading: bool,
+    /// The frame's place in the clock, when it is resident and not empty.
+    ring: Option<usize>,
+}
+
+impl Frame {
+    fn len(&self) -> u64 {
+        self.bytes.as_ref().map_or(0, |b| b.len() as u64)
+    }
+
+    fn pinned(&self) -> bool {
+        self.bytes
+            .as_ref()
+            .is_some_and(|b| Arc::strong_count(b) > 1)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    frames: HashMap<Key, Frame>,
+    /// Each page's current committed version.
+    current: HashMap<PageId, u64>,
+    /// The clock: the resident, non-empty frames.
+    ring: Vec<Key>,
+    hand: usize,
+    /// Bytes of resident frames, plus the room reserved by loads in progress.
+    used: u64,
+    dirty: u64,
+    spilled: u64,
+    spills: HashMap<SpillId, SpillFile>,
+    /// The write transactions that have spilled (for the first-spill event).
+    spilled_txns: HashSet<u64>,
+}
+
+/// How the background writer is told to look.
+#[derive(Default)]
+struct Signal {
+    state: Mutex<(bool, bool)>, // (wake, stop)
+    cv: Condvar,
+}
+
+/// The pages of one data directory in memory under a byte budget.
+pub struct BufferPool {
+    store: Arc<PageStore>,
+    options: BufferOptions,
+    state: Mutex<State>,
+    loaded: Condvar,
+    stats: Arc<Stats>,
+    signal: Arc<Signal>,
+    writer: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn sealed(bytes: &[u8]) -> Vec<u8> {
+    let mut b = bytes.to_vec();
+    RowPage::trusted(&mut b[..]).seal();
+    b
+}
+
+/// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a `ROW` page.
+fn read_data(store: &PageStore, id: PageId) -> Result<Vec<u8>, BufferError> {
+    match store.read(id) {
+        Ok(b) => {
+            RowPage::open(&b[..], id, 0)?;
+            Ok(b)
+        }
+        Err(PageError::NeverWritten { .. }) => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Where a load reads from.
+enum Source {
+    Data,
+    Spill(Arc<DurableFile>, u8, u64),
+}
+
+impl BufferPool {
+    /// A pool over `store`, which should be opened with the write-ahead log as its log so that writes keep the WAL
+    /// rule. Empties `spill/` (decision 11). With `telemetry`, the pool's metrics go to its registry. The background
+    /// writer is not started: see [`BufferPool::start_writer`].
+    pub fn new(
+        store: Arc<PageStore>,
+        options: BufferOptions,
+        telemetry: Option<&Arc<Telemetry>>,
+    ) -> Result<Arc<BufferPool>, BufferError> {
+        if options.budget == 0 {
+            return Err(BufferError::invalid("the buffer budget must be above zero"));
+        }
+        if !(options.dirty_stop >= 0.0
+            && options.dirty_stop < options.dirty_start
+            && options.dirty_start <= 1.0)
+        {
+            return Err(BufferError::invalid(format!(
+                "the dirty ratios must satisfy 0 <= stop < start <= 1, not stop {} and start {}",
+                options.dirty_stop, options.dirty_start
+            )));
+        }
+        if options.writer_period.is_zero() {
+            return Err(BufferError::invalid(
+                "the background writer's period must be above zero",
+            ));
+        }
+        spill::empty_dir(store.storage())?;
+        let stats = Arc::new(Stats::default());
+        stats
+            .budget
+            .store(options.budget, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = telemetry {
+            let stats = Arc::clone(&stats);
+            t.metrics().add_source(move |out| stats.points(out));
+        }
+        Ok(Arc::new(BufferPool {
+            store,
+            options,
+            state: Mutex::new(State::default()),
+            loaded: Condvar::new(),
+            stats,
+            signal: Arc::new(Signal::default()),
+            writer: Mutex::new(None),
+        }))
+    }
+
+    pub fn store(&self) -> &Arc<PageStore> {
+        &self.store
+    }
+
+    pub fn options(&self) -> &BufferOptions {
+        &self.options
+    }
+
+    fn storage(&self) -> &Storage {
+        self.store.storage()
+    }
+
+    /// The pool's numbers now.
+    pub fn stats(&self) -> PoolStats {
+        self.stats.snapshot()
+    }
+
+    fn emit(&self, e: &Event) {
+        self.storage().events().emit(e);
+    }
+
+    fn gauges(&self, st: &State) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.stats.bytes_used.store(st.used, Relaxed);
+        self.stats.dirty_bytes.store(st.dirty, Relaxed);
+        self.stats.spilled_bytes.store(st.spilled, Relaxed);
+    }
+
+    fn dirty_limit(&self, share: f64) -> u64 {
+        (self.options.budget as f64 * share) as u64
+    }
+
+    /// Wakes the background writer when the dirty pages pass `dirty_start`.
+    fn nudge(&self, st: &State) {
+        if st.dirty > self.dirty_limit(self.options.dirty_start) {
+            let mut s = lock(&self.signal.state);
+            s.0 = true;
+            self.signal.cv.notify_one();
+        }
+    }
+
+    // The clock.
+
+    fn ring_push(st: &mut State, key: Key) {
+        let i = st.ring.len();
+        st.ring.push(key);
+        st.frames.get_mut(&key).expect("a frame").ring = Some(i);
+    }
+
+    fn ring_remove(st: &mut State, key: Key) {
+        let Some(i) = st.frames.get_mut(&key).and_then(|f| f.ring.take()) else {
+            return;
+        };
+        st.ring.swap_remove(i);
+        if let Some(&moved) = st.ring.get(i) {
+            st.frames.get_mut(&moved).expect("a frame").ring = Some(i);
+        }
+        if st.hand >= st.ring.len() {
+            st.hand = 0;
+        }
+    }
+
+    /// Makes `bytes` the resident bytes of the frame `key` (which exists and has none), counted and in the clock.
+    fn install(st: &mut State, key: Key, bytes: Arc<Vec<u8>>) {
+        let len = bytes.len() as u64;
+        let f = st.frames.get_mut(&key).expect("a frame");
+        let dirty = f.dirty.is_some();
+        f.bytes = Some(bytes);
+        f.usage = 1;
+        st.used += len;
+        if dirty {
+            st.dirty += len;
+        }
+        if len > 0 {
+            Self::ring_push(st, key);
+        }
+    }
+
+    /// Takes the frame's resident bytes out of the count and the clock.
+    fn uninstall(st: &mut State, key: Key) -> Option<Arc<Vec<u8>>> {
+        Self::ring_remove(st, key);
+        let f = st.frames.get_mut(&key).expect("a frame");
+        let bytes = f.bytes.take()?;
+        let len = bytes.len() as u64;
+        st.used -= len;
+        if f.dirty.is_some() {
+            st.dirty -= len;
+        }
+        Some(bytes)
+    }
+
+    /// The clock-sweep: the first unpinned frame at usage 0, lowering the counts it passes.
+    fn victim(st: &mut State) -> Option<Key> {
+        let n = st.ring.len();
+        for _ in 0..n * (usize::from(MAX_USAGE) + 1) + 1 {
+            if st.ring.is_empty() {
+                return None;
+            }
+            let key = st.ring[st.hand % st.ring.len()];
+            st.hand = (st.hand + 1) % st.ring.len();
+            let f = st.frames.get_mut(&key).expect("a frame in the clock");
+            if f.pinned() || f.loading {
+                continue;
+            }
+            if f.usage > 0 {
+                f.usage -= 1;
+                continue;
+            }
+            return Some(key);
+        }
+        None
+    }
+
+    /// Makes room for `need` more bytes, evicting until they fit; `OutOfMemory` when nothing more can be evicted.
+    fn make_room(&self, st: &mut State, need: u64) -> Result<(), BufferError> {
+        while st.used + need > self.options.budget {
+            let Some(key) = Self::victim(st) else {
+                let pinned = st
+                    .frames
+                    .values()
+                    .filter(|f| f.pinned())
+                    .map(Frame::len)
+                    .sum();
+                self.emit(&Event::BufferFull {
+                    needed: need,
+                    budget: self.options.budget,
+                    pinned,
+                });
+                return Err(BufferError::OutOfMemory {
+                    needed: need,
+                    budget: self.options.budget,
+                    pinned,
+                });
+            };
+            self.evict(st, key)?;
+        }
+        Ok(())
+    }
+
+    /// The spill file of `kind`, `owner` and `class`, created on first use.
+    fn spill_file(&self, st: &mut State, id: SpillId) -> Result<(), BufferError> {
+        if !st.spills.contains_key(&id) {
+            let f = SpillFile::create(self.storage(), id.0, id.1, id.2)?;
+            if id.0 == Kind::Private && st.spilled_txns.insert(id.1) {
+                self.emit(&Event::BufferSpill {
+                    txn: id.1,
+                    class: id.2,
+                    file: f.name().to_string(),
+                });
+            }
+            st.spills.insert(id, f);
+        }
+        Ok(())
+    }
+
+    fn spill_id(key: Key) -> SpillId {
+        match key.slot {
+            Slot::Private(txn) => (Kind::Private, txn, key.page.class()),
+            Slot::Committed(_) => (Kind::Versions, 0, key.page.class()),
+        }
+    }
+
+    /// Writes `bytes` (page `key`'s) to its spill file and returns the home that names the slot.
+    fn spill(&self, st: &mut State, key: Key, bytes: &[u8]) -> Result<Home, BufferError> {
+        let id = Self::spill_id(key);
+        self.spill_file(st, id)?;
+        let slot = st
+            .spills
+            .get_mut(&id)
+            .expect("created")
+            .write(&sealed(bytes))?;
+        st.spilled += bytes.len() as u64;
+        bump(&self.stats.spills, 1);
+        Ok(Home::Spill { file: id, slot })
+    }
+
+    /// Frees the spill slot a frame's home names, if any.
+    fn unspill(st: &mut State, key: Key) {
+        let f = st.frames.get_mut(&key).expect("a frame");
+        if let Home::Spill { file, slot } = f.home {
+            f.home = match key.slot {
+                Slot::Private(_) => Home::Memory,
+                Slot::Committed(seq) if st.current.get(&key.page) == Some(&seq) => Home::Data,
+                Slot::Committed(_) => Home::Memory,
+            };
+            if let Some(s) = st.spills.get_mut(&file) {
+                s.free(slot);
+                st.spilled -= key.page.size() as u64;
+            }
+        }
+    }
+
+    /// Writes the dirty current versions `keys` through the page store in one batch (the store keeps the WAL rule),
+    /// and marks them clean.
+    fn write_back(&self, st: &mut State, keys: &[Key]) -> Result<usize, BufferError> {
+        let pages: Vec<(Key, Vec<u8>)> = keys
+            .iter()
+            .filter_map(|k| {
+                let f = st.frames.get(k)?;
+                f.dirty?;
+                f.bytes.as_ref().map(|b| (*k, sealed(b)))
+            })
+            .collect();
+        if pages.is_empty() {
+            return Ok(0);
+        }
+        let refs: Vec<&[u8]> = pages.iter().map(|(_, b)| &b[..]).collect();
+        self.store.write(&refs)?;
+        for (k, _) in &pages {
+            let f = st.frames.get_mut(k).expect("a frame");
+            f.dirty = None;
+            st.dirty -= f.len();
+        }
+        bump(&self.stats.writebacks, pages.len() as u64);
+        self.gauges(st);
+        Ok(pages.len())
+    }
+
+    /// Evicts frame `key`: writes it back or spills it if no copy elsewhere holds its bytes, then drops them.
+    fn evict(&self, st: &mut State, key: Key) -> Result<(), BufferError> {
+        let f = &st.frames[&key];
+        match f.home {
+            Home::Data if f.dirty.is_some() => {
+                self.write_back(st, &[key])?;
+            }
+            Home::Memory => {
+                let bytes = Arc::clone(f.bytes.as_ref().expect("a frame in the clock is resident"));
+                let home = self.spill(st, key, &bytes)?;
+                st.frames.get_mut(&key).expect("a frame").home = home;
+            }
+            Home::Data | Home::Spill { .. } => {}
+        }
+        Self::uninstall(st, key);
+        bump(&self.stats.evictions, 1);
+        self.gauges(st);
+        Ok(())
+    }
+
+    fn wait_loaded<'a>(&self, mut st: MutexGuard<'a, State>, key: Key) -> MutexGuard<'a, State> {
+        while st.frames.get(&key).is_some_and(|f| f.loading) {
+            st = self.loaded.wait(st).unwrap_or_else(|p| p.into_inner());
+        }
+        st
+    }
+
+    // Reading.
+
+    /// Makes page `page`'s current version known to the pool, as the version read from its data file, unless it
+    /// already has one. Returns the current version's sequence number. Reads nothing.
+    pub fn declare(&self, page: PageId) -> u64 {
+        let mut st = lock(&self.state);
+        if let Some(&seq) = st.current.get(&page) {
+            return seq;
+        }
+        st.current.insert(page, 0);
+        st.frames.insert(
+            Key::committed(page, 0),
+            Frame {
+                bytes: None,
+                home: Home::Data,
+                dirty: None,
+                usage: 0,
+                loading: false,
+                ring: None,
+            },
+        );
+        0
+    }
+
+    /// Page `page`'s current committed version's sequence number, if the pool knows the page.
+    pub fn current(&self, page: PageId) -> Option<u64> {
+        lock(&self.state).current.get(&page).copied()
+    }
+
+    /// The bytes of frame `key`, pinned: from memory (a hit), else read from its data file or spill file (a miss)
+    /// with the mutex released. `None` when the pool has no such frame. `OutOfMemory` when the bytes do not fit and
+    /// every frame that could be evicted is pinned.
+    pub fn get(&self, key: Key) -> Result<Option<PageRef>, BufferError> {
+        let mut st = lock(&self.state);
+        loop {
+            let Some(f) = st.frames.get_mut(&key) else {
+                return Ok(None);
+            };
+            if let Some(b) = &f.bytes {
+                f.usage = (f.usage + 1).min(MAX_USAGE);
+                bump(&self.stats.hits, 1);
+                return Ok(Some(PageRef(Arc::clone(b))));
+            }
+            if f.loading {
+                bump(&self.stats.stalls, 1);
+                st = self.loaded.wait(st).unwrap_or_else(|p| p.into_inner());
+                continue;
+            }
+            break;
+        }
+        if st.frames[&key].home == Home::Memory {
+            // Only a failed `set` leaves a memory-only frame without its bytes.
+            return Err(BufferError::invalid(format!(
+                "page {} has lost its bytes: an earlier write of it failed",
+                key.page
+            )));
+        }
+        bump(&self.stats.misses, 1);
+        let need = key.page.size() as u64;
+        self.make_room(&mut st, need)?;
+        st.used += need;
+        let f = st.frames.get_mut(&key).expect("checked above");
+        f.loading = true;
+        let source = match f.home {
+            Home::Data => Source::Data,
+            Home::Spill { file, slot } => {
+                Source::Spill(st.spills[&file].handle(), key.page.class(), slot)
+            }
+            Home::Memory => unreachable!("checked above"),
+        };
+        self.gauges(&st);
+        drop(st);
+        let read = match source {
+            Source::Data => read_data(&self.store, key.page),
+            Source::Spill(file, class, slot) => {
+                spill::read_slot(&file, class, slot, key.page).map_err(BufferError::from)
+            }
+        };
+        let mut st = lock(&self.state);
+        st.used -= need;
+        st.frames
+            .get_mut(&key)
+            .expect("a loading frame stays")
+            .loading = false;
+        self.loaded.notify_all();
+        let bytes = match read {
+            Ok(b) => Arc::new(b),
+            Err(e) => {
+                self.gauges(&st);
+                return Err(e);
+            }
+        };
+        Self::install(&mut st, key, Arc::clone(&bytes));
+        self.gauges(&st);
+        Ok(Some(PageRef(bytes)))
+    }
+
+    /// Whether frame `key` is resident now.
+    pub fn is_resident(&self, key: Key) -> bool {
+        lock(&self.state)
+            .frames
+            .get(&key)
+            .is_some_and(|f| f.bytes.is_some())
+    }
+
+    /// Whether a spill file holds frame `key`'s bytes.
+    pub fn is_spilled(&self, key: Key) -> bool {
+        lock(&self.state)
+            .frames
+            .get(&key)
+            .is_some_and(|f| matches!(f.home, Home::Spill { .. }))
+    }
+
+    // Writing.
+
+    /// Sets frame `key`'s bytes: a private page, or a page's current version changed in place (by recovery, or by a
+    /// change with no writer). A current version becomes dirty from `rec_lsn` (the lower one wins); a private page
+    /// is never dirty. The frame is created if it does not exist, except a committed one, which must be the current
+    /// version. Never fails for room: when nothing can be evicted, the page goes to its spill file (a private page) or
+    /// its data file (a current version) instead.
+    pub fn set(&self, key: Key, bytes: Vec<u8>, rec_lsn: Option<u64>) -> Result<(), BufferError> {
+        let mut st = self.wait_loaded(lock(&self.state), key);
+        match key.slot {
+            Slot::Committed(seq) => {
+                if st.current.get(&key.page) != Some(&seq) {
+                    return Err(BufferError::invalid(format!(
+                        "page {} version {seq} is not its current version",
+                        key.page
+                    )));
+                }
+            }
+            Slot::Private(_) => {
+                st.frames.entry(key).or_insert(Frame {
+                    bytes: None,
+                    home: Home::Memory,
+                    dirty: None,
+                    usage: 0,
+                    loading: false,
+                    ring: None,
+                });
+            }
+        }
+        Self::uninstall(&mut st, key);
+        Self::unspill(&mut st, key);
+        if let Slot::Committed(_) = key.slot {
+            let f = st.frames.get_mut(&key).expect("checked above");
+            if let Some(r) = rec_lsn {
+                f.dirty = Some(f.dirty.map_or(r, |d| d.min(r)));
+            }
+        }
+        let len = bytes.len() as u64;
+        match self.make_room(&mut st, len) {
+            Ok(()) => Self::install(&mut st, key, Arc::new(bytes)),
+            Err(BufferError::OutOfMemory { .. }) => self.bypass(&mut st, key, &bytes)?,
+            Err(e) => return Err(e),
+        }
+        self.gauges(&st);
+        self.nudge(&st);
+        Ok(())
+    }
+
+    /// Keeps frame `key`'s `bytes` without memory: a private page or an old version in its spill file, a current
+    /// version in its data file (written now, clean). The frame is not resident afterwards.
+    fn bypass(&self, st: &mut State, key: Key, bytes: &[u8]) -> Result<(), BufferError> {
+        let current =
+            matches!(key.slot, Slot::Committed(seq) if st.current.get(&key.page) == Some(&seq));
+        if current {
+            self.store.write(&[&sealed(bytes)])?;
+            bump(&self.stats.writebacks, 1);
+            let f = st.frames.get_mut(&key).expect("a frame");
+            f.home = Home::Data;
+            f.dirty = None;
+        } else {
+            let home = self.spill(st, key, bytes)?;
+            st.frames.get_mut(&key).expect("a frame").home = home;
+        }
+        Ok(())
+    }
+
+    /// Publishes write transaction `txn`'s private copy of `page` as the page's committed version `seq`, its new
+    /// current version, dirty from `rec_lsn` (or the old current version's recovery LSN, if lower: its changes are
+    /// not written either). With `keep_old`, the old current version stays as an old version that a reader's snapshot
+    /// needs: it is read in first if it was evicted, while the data file still holds it. Without, it is dropped.
+    /// Never fails for room.
+    pub fn publish(
+        &self,
+        page: PageId,
+        txn: u64,
+        seq: u64,
+        rec_lsn: u64,
+        keep_old: bool,
+    ) -> Result<(), BufferError> {
+        let from = Key::private(page, txn);
+        let to = Key::committed(page, seq);
+        let mut st = self.wait_loaded(lock(&self.state), from);
+        if !st.frames.contains_key(&from) {
+            return Err(BufferError::invalid(format!(
+                "transaction {txn} has no private copy of page {page}"
+            )));
+        }
+        let mut rec = rec_lsn;
+        if let Some(&old_seq) = st.current.get(&page) {
+            let old = Key::committed(page, old_seq);
+            st = self.wait_loaded(st, old);
+            if let Some(d) = st.frames.get(&old).and_then(|f| f.dirty) {
+                rec = rec.min(d);
+            }
+            if keep_old {
+                self.retire(&mut st, old)?;
+            } else {
+                Self::remove_locked(&mut st, old);
+            }
+        }
+        st.current.insert(page, seq);
+        // Move the private frame to its committed name.
+        let mut f = st.frames.remove(&from).expect("checked above");
+        if let Some(i) = f.ring {
+            st.ring[i] = to;
+        }
+        let spilled = match f.home {
+            Home::Spill { file, slot } => Some((file, slot)),
+            _ => None,
+        };
+        f.home = Home::Data;
+        f.dirty = None;
+        let resident = f.bytes.clone();
+        st.frames.insert(to, f);
+        if let Some((file, slot)) = spilled {
+            let s = st.spills.get_mut(&file).expect("a spill file");
+            s.free(slot);
+            st.spilled -= page.size() as u64;
+        }
+        match resident {
+            Some(b) => {
+                let f = st.frames.get_mut(&to).expect("inserted");
+                f.dirty = Some(rec);
+                st.dirty += b.len() as u64;
+            }
+            None => {
+                // The private copy was spilled: read it back from its slot before the slot is reused.
+                let (file, slot) = spilled.expect("a private page is resident or spilled");
+                let handle = st.spills[&file].handle();
+                let bytes = spill::read_slot(&handle, page.class(), slot, page)?;
+                st.frames.get_mut(&to).expect("inserted").dirty = Some(rec);
+                match self.make_room(&mut st, bytes.len() as u64) {
+                    Ok(()) => Self::install(&mut st, to, Arc::new(bytes)),
+                    Err(BufferError::OutOfMemory { .. }) => self.bypass(&mut st, to, &bytes)?,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        self.gauges(&st);
+        self.nudge(&st);
+        Ok(())
+    }
+
+    /// Makes current version `key` an old version kept for readers: memory-only (or spilled), not dirty. Reads it in
+    /// from its data file first if it was evicted; when nothing can be evicted to make room, it goes straight to the
+    /// versions spill file.
+    fn retire(&self, st: &mut State, key: Key) -> Result<(), BufferError> {
+        let Some(f) = st.frames.get_mut(&key) else {
+            return Ok(());
+        };
+        if let Some(b) = &f.bytes {
+            let len = b.len() as u64;
+            if f.dirty.take().is_some() {
+                st.dirty -= len;
+            }
+            if f.home == Home::Data {
+                f.home = Home::Memory;
+            }
+            return Ok(());
+        }
+        if f.home != Home::Data {
+            return Ok(());
+        }
+        let bytes = read_data(&self.store, key.page)?;
+        let f = st.frames.get_mut(&key).expect("a frame");
+        f.home = Home::Memory;
+        f.dirty = None;
+        bump(&self.stats.misses, 1);
+        match self.make_room(st, bytes.len() as u64) {
+            Ok(()) => Self::install(st, key, Arc::new(bytes)),
+            Err(BufferError::OutOfMemory { .. }) => self.bypass(st, key, &bytes)?,
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    fn remove_locked(st: &mut State, key: Key) {
+        if !st.frames.contains_key(&key) {
+            return;
+        }
+        Self::uninstall(st, key);
+        Self::unspill(st, key);
+        st.frames.remove(&key);
+    }
+
+    /// Drops frame `key` (an old version no snapshot needs, or a private page): from memory and its spill slot.
+    pub fn remove(&self, key: Key) {
+        let mut st = self.wait_loaded(lock(&self.state), key);
+        Self::remove_locked(&mut st, key);
+        self.gauges(&st);
+    }
+
+    /// Ends write transaction `txn`: drops its private pages `pages` that were not published and deletes its spill
+    /// files.
+    pub fn end_txn(
+        &self,
+        txn: u64,
+        pages: impl IntoIterator<Item = PageId>,
+    ) -> Result<(), BufferError> {
+        let mut st = lock(&self.state);
+        for page in pages {
+            let key = Key::private(page, txn);
+            st = self.wait_loaded(st, key);
+            Self::remove_locked(&mut st, key);
+        }
+        let files: Vec<SpillId> = st
+            .spills
+            .keys()
+            .filter(|(k, o, _)| *k == Kind::Private && *o == txn)
+            .copied()
+            .collect();
+        for id in files {
+            let f = st.spills.remove(&id).expect("listed");
+            debug_assert_eq!(f.used(), 0, "every private page was dropped or published");
+            let name = f.name().to_string();
+            drop(f);
+            spill::remove(self.storage(), &name)?;
+        }
+        st.spilled_txns.remove(&txn);
+        self.gauges(&st);
+        Ok(())
+    }
+
+    /// The dirty current versions and their recovery LSNs, for a checkpoint.
+    pub fn dirty_pages(&self) -> Vec<(PageId, u64)> {
+        let st = lock(&self.state);
+        let mut v: Vec<(PageId, u64)> = st
+            .frames
+            .iter()
+            .filter_map(|(k, f)| f.dirty.map(|r| (k.page, r)))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Writes every dirty current version (a checkpoint or a clean close). Returns how many were written.
+    pub fn flush(&self) -> Result<usize, BufferError> {
+        let mut st = lock(&self.state);
+        let keys: Vec<Key> = st
+            .frames
+            .iter()
+            .filter(|(_, f)| f.dirty.is_some())
+            .map(|(k, _)| *k)
+            .collect();
+        self.write_back(&mut st, &keys)
+    }
+
+    /// One round of the background writer: when the dirty pages pass `dirty_start` of the budget, writes those with
+    /// the lowest recovery LSNs, a batch at a time, until they are under `dirty_stop`. Returns how many it wrote.
+    pub fn write_down(&self) -> Result<usize, BufferError> {
+        let stop = self.dirty_limit(self.options.dirty_stop);
+        let mut st = lock(&self.state);
+        if st.dirty <= self.dirty_limit(self.options.dirty_start) {
+            return Ok(0);
+        }
+        let mut written = 0;
+        while st.dirty > stop {
+            let mut dirty: Vec<(u64, Key)> = st
+                .frames
+                .iter()
+                .filter_map(|(k, f)| f.dirty.map(|r| (r, *k)))
+                .collect();
+            if dirty.is_empty() {
+                break;
+            }
+            dirty.sort();
+            // The oldest pages, as many as bring the dirty bytes down to `stop`, at most a batch.
+            let mut left = st.dirty;
+            let mut keys = Vec::new();
+            for (_, k) in &dirty {
+                if left <= stop || keys.len() == WRITER_BATCH {
+                    break;
+                }
+                left -= st.frames[k].len();
+                keys.push(*k);
+            }
+            written += self.write_back(&mut st, &keys)?;
+            // Let other threads in between batches.
+            drop(st);
+            st = lock(&self.state);
+        }
+        Ok(written)
+    }
+
+    /// Starts the background writer thread (decision 12). It stops when [`BufferPool::stop_writer`] is called or the
+    /// pool is dropped.
+    pub fn start_writer(self: &Arc<Self>) -> Result<(), BufferError> {
+        let mut w = lock(&self.writer);
+        if w.is_some() {
+            return Ok(());
+        }
+        lock(&self.signal.state).1 = false;
+        let pool: Weak<BufferPool> = Arc::downgrade(self);
+        let signal = Arc::clone(&self.signal);
+        let period = self.options.writer_period;
+        let handle = std::thread::Builder::new()
+            .name("crossdb-bgwriter".to_string())
+            .spawn(move || {
+                loop {
+                    {
+                        let mut s = lock(&signal.state);
+                        if !s.0 && !s.1 {
+                            s = signal
+                                .cv
+                                .wait_timeout(s, period)
+                                .unwrap_or_else(|p| p.into_inner())
+                                .0;
+                        }
+                        if s.1 {
+                            return;
+                        }
+                        s.0 = false;
+                    }
+                    let Some(pool) = pool.upgrade() else {
+                        return;
+                    };
+                    // A failed write leaves its pages dirty: eviction or the next flush meets the error again.
+                    let _ = pool.write_down();
+                }
+            })
+            .map_err(BufferError::from)?;
+        *w = Some(handle);
+        Ok(())
+    }
+
+    /// Stops the background writer and waits for it.
+    pub fn stop_writer(&self) {
+        {
+            let mut s = lock(&self.signal.state);
+            s.1 = true;
+            self.signal.cv.notify_all();
+        }
+        if let Some(h) = lock(&self.writer).take()
+            && h.thread().id() != std::thread::current().id()
+        {
+            let _ = h.join();
+        }
+    }
+
+    /// Closes the pool: stops the background writer and empties `spill/` (decision 11). Dirty pages are not written:
+    /// flush first.
+    pub fn close(&self) -> Result<(), BufferError> {
+        self.stop_writer();
+        let mut st = lock(&self.state);
+        st.spills.clear();
+        spill::empty_dir(self.storage())?;
+        Ok(())
+    }
+}
+
+impl Drop for BufferPool {
+    fn drop(&mut self) {
+        self.stop_writer();
+    }
+}

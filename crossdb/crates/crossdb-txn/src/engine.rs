@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crossdb_buffer::{BufferOptions, BufferPool, PageRef};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
 use crossdb_page::row::{RECORD_VERSION, RowPage, TUPLE_HEADER_LEN};
@@ -31,6 +32,9 @@ pub struct EngineOptions {
     /// How old a read transaction may get before `SnapshotTooOld`. Default 15 minutes (decision 5), the default of
     /// Oracle's `UNDO_RETENTION` (900 seconds).
     pub snapshot_age: Duration,
+    /// The buffer pool: its byte budget (default 128 MiB) and its background writer's dirty ratios (DB 14 decisions
+    /// 4 and 12).
+    pub buffer: BufferOptions,
 }
 
 impl Default for EngineOptions {
@@ -40,6 +44,7 @@ impl Default for EngineOptions {
             checkpoints: CheckpointOptions::default(),
             writer_wait: Duration::from_secs(5),
             snapshot_age: Duration::from_secs(15 * 60),
+            buffer: BufferOptions::default(),
         }
     }
 }
@@ -68,7 +73,7 @@ pub fn tuple(body: &[u8]) -> Vec<u8> {
     t
 }
 
-fn rows_of(bytes: Option<Vec<u8>>) -> Vec<Row> {
+fn rows_of(bytes: Option<PageRef>) -> Vec<Row> {
     let Some(bytes) = bytes else {
         return Vec::new();
     };
@@ -149,8 +154,10 @@ impl Engine {
         let wal = Arc::new(Wal::open(storage.clone(), telemetry, options.wal.clone())?);
         let log: Arc<dyn LogFlush> = wal.clone();
         let (store, _) = PageStore::open(storage, telemetry, Some(log))?;
-        let cache = Arc::new(PageCache::new(Arc::new(store), wal.clone()));
+        let pool = BufferPool::new(Arc::new(store), options.buffer.clone(), telemetry)?;
+        let cache = Arc::new(PageCache::new(pool.clone(), wal.clone()));
         let recovery = recover(&wal, &cache, telemetry)?;
+        pool.start_writer()?;
         let checkpointer = Checkpointer::start(
             wal.clone(),
             cache.clone(),
@@ -183,6 +190,11 @@ impl Engine {
 
     pub fn cache(&self) -> &Arc<PageCache> {
         &self.cache
+    }
+
+    /// The buffer pool that holds the pages (DB 14).
+    pub fn pool(&self) -> &Arc<BufferPool> {
+        self.cache.pool()
     }
 
     pub fn options(&self) -> &EngineOptions {
@@ -301,11 +313,23 @@ impl Engine {
         })
     }
 
-    /// Closes the engine cleanly: writes the committed pages, then takes the shutdown checkpoint (DB 17), so the
-    /// next open has nothing to redo. Every transaction has ended: they borrow the engine.
+    /// Closes the engine cleanly: stops the background writer, writes the committed pages, then takes the shutdown
+    /// checkpoint (DB 17), so the next open has nothing to redo, and empties `spill/` (DB 14 decision 11). Every
+    /// transaction has ended: they borrow the engine.
     pub fn close(self) -> Result<Option<Taken>, TxnError> {
+        self.pool().stop_writer();
         self.cache.flush()?;
-        Ok(self.checkpointer.take(Trigger::Shutdown)?)
+        let taken = self.checkpointer.take(Trigger::Shutdown)?;
+        self.pool().close()?;
+        Ok(taken)
+    }
+}
+
+impl Drop for Engine {
+    /// Stops and joins the background writer, so an engine dropped without [`Engine::close`] (a crash) has let go of
+    /// the pool, and with it the data directory, when the drop returns (DB 14 decision 20).
+    fn drop(&mut self) {
+        self.cache.pool().stop_writer();
     }
 }
 
@@ -339,7 +363,7 @@ impl ReadTxn<'_> {
     }
 
     /// Page `id` as of the snapshot (page LSN included, not sealed); `None` when it did not exist.
-    pub fn page(&self, id: PageId) -> Result<Option<Vec<u8>>, TxnError> {
+    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
         self.check()?;
         Ok(self.engine.cache.page_at(self.seq, id)?)
     }
@@ -370,7 +394,7 @@ impl WriteTxn<'_> {
     }
 
     /// Page `id` as this transaction sees it: with its own changes.
-    pub fn page(&self, id: PageId) -> Result<Option<Vec<u8>>, TxnError> {
+    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
         Ok(self.engine.cache.page_for(self.txn, id)?)
     }
 
@@ -379,7 +403,7 @@ impl WriteTxn<'_> {
         Ok(rows_of(self.page(id)?))
     }
 
-    fn existing(&self, id: PageId) -> Result<Vec<u8>, TxnError> {
+    fn existing(&self, id: PageId) -> Result<PageRef, TxnError> {
         self.page(id)?
             .ok_or_else(|| TxnError::invalid(format!("page {id} does not exist: format it first")))
     }

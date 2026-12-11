@@ -1,0 +1,20 @@
+[package]
+name = "crossdb-buffer-demo"
+description = "CrossDB demo: a data set ten times a tiny buffer budget reads back correctly, the background writer keeps dirty pages under the ratio with the log flushed first, a writer larger than the budget spills while a reader keeps its old versions, and every frame pinned gives OutOfMemory; plus an interactive shell (DB 14 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-buffer = { path = "../../crates/crossdb-buffer" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

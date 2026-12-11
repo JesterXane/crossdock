@@ -12,6 +12,7 @@ layer = "test"
 
 [dependencies]
 crossdb-bench-format = { path = "../crossdb-bench-format" }
+crossdb-buffer = { path = "../../crates/crossdb-buffer" }
 crossdb-diag-store = { path = "../../crates/crossdb-diag-store" }
 crossdb-io = { path = "../../crates/crossdb-io" }
 crossdb-types = { path = "../../crates/crossdb-types" }
