@@ -32,8 +32,8 @@ Eventing     (src/Crossdock.Eventing, outside the module) the outbox and inbox i
 - A **topic** is a set of partition logs. Exchanges and queues are built on topics: an exchange's log and a queue's pointers are topics too (see [Architecture](Architecture)).
 - **Groups** read topics and queues. **Scheduling** publishes into topics, or through exchanges for queues and exchanges.
 - Metadata (topics, exchanges, queues, groups, audits) lives in SQLite through EF Core (`Data/`). The messages themselves live in the logs on disk.
-- Almost everything is internal to the module, and there is no HTTP endpoint yet. The public surface is Contracts interfaces only: `IRequester` since MSG 8 (`src/Crossdock.Contracts/Messaging/RequestReply.cs`), so another module can send a request without referencing Messaging, and since MSG 9 `IEventPublisher` and `IEventSubscriber` (`src/Crossdock.Contracts/Messaging/Events.cs:79, 160`), which the outbox dispatcher and the inbox handler runners in `src/Crossdock.Eventing` call. The binary codec for request, reply and event bodies lives in `src/Crossdock.Infrastructure/Wire/`; the adapter that reads the Contracts declarations, `WireMessages`, moved in MSG 9 from `RequestReply/` to `src/Crossdock.Eventing/Wire/WireMessages.cs`, so request/reply and the outbox share one registry of layouts and upgrades (its comment, lines 9-15).
-- **Eventing** (`src/Crossdock.Eventing`, MSG 9) is a shared project, not a module: it references `Contracts` and `Infrastructure` only (`src/Crossdock.Eventing/Crossdock.Eventing.csproj`; checked by `tests/Crossdock.Tests/ModuleBoundaryTests.cs:23`), and Messaging references it (`Crossdock.Messaging.csproj`). A module that publishes or handles events maps its tables with `ApplyOutbox` / `ApplyInbox` and registers `AddOutbox` / `AddEventHandler`; no production module does yet (the tests and the demo use their own DbContexts).
+- Almost everything is internal to the module, and there is no HTTP endpoint yet. The public surface is Wire interfaces only (in `Crossdock.Contracts` until ARCH 2 moved them to `Crossdock.Wire`): `IRequester` since MSG 8 (`src/Crossdock.Wire/Requests.cs`), so another module can send a request without referencing Messaging, and since MSG 9 `IEventPublisher` and `IEventSubscriber` (`src/Crossdock.Wire/Events.cs:82, 174`), which the outbox dispatcher and the inbox handler runners in `src/Crossdock.Eventing` call. The binary codec for request, reply and event bodies lives in `src/Crossdock.Infrastructure/Wire/`; the adapter that reads the Wire declarations, `WireMessages`, moved in MSG 9 from `RequestReply/` to `src/Crossdock.Eventing/Wire/WireMessages.cs`, so request/reply and the outbox share one registry of layouts and upgrades (its comment, lines 9-15).
+- **Eventing** (`src/Crossdock.Eventing`, MSG 9) is a shared project, not a module: it references `Kernel`, `Wire` and `Infrastructure` only since ARCH 2 (`Contracts` and `Infrastructure` before; `src/Crossdock.Eventing/Crossdock.Eventing.csproj`; checked by `arch-fitness` since ARCH 1), and Messaging references it (`Crossdock.Messaging.csproj`). A module that publishes or handles events maps its tables with `ApplyOutbox` / `ApplyInbox` and registers `AddOutbox` / `AddEventHandler`; no production module does yet (the tests and the demo use their own DbContexts).
 
 ### Folders and main classes
 
@@ -51,7 +51,7 @@ Eventing     (src/Crossdock.Eventing, outside the module) the outbox and inbox i
 | `Groups/Priority/` | `LaneScheduler`, `LaneCycle`, `LaneWeights`, `PriorityLane` | MSG 7: priority lanes. |
 | `Scheduling/` | `MessageScheduler`, `SchedulingCommands`, `DelayFormat`, `DueIndex`, `DueTimer`, `ScheduleAudit`, `ReservedHeaders`, `TimeToLive`, `SchedulerStartupService` | MSG 7: delayed and scheduled delivery, TTL, reserved headers. |
 | `RequestReply/` | `RequestReplyBroker`, `RequesterInstance`, `PendingReplies`, `Requester`, `RequestDeliveries` / `IncomingRequest`, `RequestCancellations`, `CancelLog`, `RpcHeaders`, `ReplyInbox`, `RequestReplyAudit`, `RequestReplyServices` | MSG 8: request/reply: inboxes, correlation, timeouts, cancellation and the responder side. The codec adapter `WireMessages` was here until MSG 9 moved it to `src/Crossdock.Eventing/Wire/`. |
-| `Events/` | `EventBus`, `EventBusSubscription`, `EventHeaders` | MSG 9: the broker side of the outbox and inbox. `EventBus` implements the Contracts `IEventPublisher` and `IEventSubscriber` (`Events/EventBus.cs:24`); `EventHeaders` writes and reads the reserved `__event.*` headers (table in its comment, `Events/EventHeaders.cs:11-24`). |
+| `Events/` | `EventBus`, `EventBusSubscription`, `EventHeaders` | MSG 9: the broker side of the outbox and inbox. `EventBus` implements the Wire `IEventPublisher` and `IEventSubscriber` (`Events/EventBus.cs:24`); `EventHeaders` writes and reads the reserved `__event.*` headers (table in its comment, `Events/EventHeaders.cs:11-24`). |
 | `Data/` | `MessagingDbContext`, `Entities/`, `Migrations/` | The module's tables (prefix `messaging_`) and migrations. |
 | `Startup/` | `MessagingDatabaseMigrator` | Applies the migrations and creates the data directory at startup (`Startup/MessagingDatabaseMigrator.cs:12-16`). |
 | root | `MessagingModule.cs` | `AddMessagingModule`: registers everything. |
@@ -59,7 +59,7 @@ Eventing     (src/Crossdock.Eventing, outside the module) the outbox and inbox i
 ### Wiring and startup
 
 - `MessagingModule.AddMessagingModule` registers the services (`MessagingModule.cs`). The broker's clock is `TimeProvider`; the real clock is registered only if nothing else was (`MessagingModule.cs:84`, `TryAddSingleton`).
-- Since MSG 9 it registers `EventBus` as a singleton and as the Contracts `IEventPublisher` and `IEventSubscriber` (`MessagingModule.cs:133-135`). The outbox and inbox services themselves are registered by the module that uses them, with `AddOutbox<TContext>` and `AddEventHandler<TContext, TEvent, THandler>` (`src/Crossdock.Eventing/EventingServiceCollectionExtensions.cs:23, 44`). The tests and the demo register them at `tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:325-339` and `demos/Crossdock.Messaging.Demo/Scenarios/OutboxScenarios.cs:188-198`.
+- Since MSG 9 it registers `EventBus` as a singleton and as the Wire `IEventPublisher` and `IEventSubscriber` (`MessagingModule.cs:133-135`). The outbox and inbox services themselves are registered by the module that uses them, with `AddOutbox<TContext>` and `AddEventHandler<TContext, TEvent, THandler>` (`src/Crossdock.Eventing/EventingServiceCollectionExtensions.cs:23, 44`). The tests and the demo register them at `tests/Crossdock.Messaging.Tests/Events/EventsTestKit.cs:325-339` and `demos/Crossdock.Messaging.Demo/Scenarios/OutboxScenarios.cs:188-198`.
 - Hosted services start in this order (`MessagingModule.cs:138-145`): `MessagingDatabaseMigrator`, `ExchangeStartupService`, `SchedulerStartupService`, `RequestReplyStartupService`, `RequestReplyMaintenanceService`, `LogCleanerService`, `AutoscalerService`, `GroupCoordinatorService`. ASP.NET Core starts hosted services in registration order and waits for each `StartAsync` before the next ([hosted services](https://learn.microsoft.com/en-us/aspnet/core/fundamentals/host/hosted-services)).
 
 ### Tests, demos and benchmarks
@@ -468,8 +468,8 @@ Ticket JAM-163. Proof of done: `docs/proof/JAM-163.md`. Line numbers are for the
 
 | Read in this order | What it is |
 | -- | -- |
-| `src/Crossdock.Contracts/Messaging/RequestReply.cs` | What a caller sees: `IRequest<TReply>`, `RequestTarget` (Topic, Queue, Exchange), `SendOptions`, `RequestErrorCode`, `RequestError`, `IPendingRequest<TReply>` and `IRequester` (120 lines) |
-| `src/Crossdock.Contracts/Wire/IWireMessage.cs` | `IWireMessage` (static abstract `WireName` and `WireVersion`) and `[WireField(ordinal)]` |
+| `src/Crossdock.Wire/Requests.cs` | What a caller sees: `IRequest<TReply>`, `RequestTarget` (Topic, Queue, Exchange), `SendOptions`, `RequestErrorCode`, `RequestError`, `IPendingRequest<TReply>` and `IRequester` (120 lines; namespace `Crossdock.Wire.Requests` since ARCH 2) |
+| `src/Crossdock.Wire/IWireMessage.cs` | `IWireMessage` (static abstract `WireName` and `WireVersion`) and `[WireField(ordinal)]` |
 | `RequestReply/RequestReplyBroker.cs` | The core (823 lines): startup, attach, send, cancel, reply, drain and the read position, the dead-letter reply, maintenance and inbox expiry. Its class comment (lines 33-52) is the design in one page. |
 | `RequestReply/PendingReplies.cs` | One instance's waiting callers by correlation id, with one timer for all deadlines, and the memory of ended waits that classifies late replies |
 | `RequestReply/RequesterInstance.cs` | One app instance's handle: its inbox, its pending table, its heartbeat |
@@ -479,7 +479,7 @@ Ticket JAM-163. Proof of done: `docs/proof/JAM-163.md`. Line numbers are for the
 | `RequestReply/RpcHeaders.cs` | The `__rpc.` headers (table in the comment, lines 23-37) |
 | `RequestReply/RequestReplyAudit.cs` | Writes the exception rows in the background, in batches; retries a failed batch with backoff and never drops one |
 | `Groups/Offsets/OffsetRecord.cs`, `Groups/Offsets/OffsetsStore.cs` | Record type 5 of `__consumer_offsets`: an inbox's read position (`OffsetRecord.InboxReadType`, `OffsetsStore.InboxReadPositions`) |
-| `RequestReply/WireMessages.cs`, `src/Crossdock.Infrastructure/Wire/` | The codec: the adapter that reads the Contracts declarations, and the codec itself (`WireSchema.cs`, `WireValueCodecs.cs`, `WireBuffers.cs`) |
+| `RequestReply/WireMessages.cs`, `src/Crossdock.Infrastructure/Wire/` | The codec: the adapter that reads the Wire declarations, and the codec itself (`WireSchema.cs`, `WireValueCodecs.cs`, `WireBuffers.cs`) |
 | `Groups/GroupRuntime.cs:1027-1031, 1108-1123`; `Groups/GroupRuntime.DeadLetters.cs:588-596` | Where a consumer group skips a cancelled request and sends the dead-letter reply |
 
 #### Flow 1: one round trip
@@ -612,6 +612,8 @@ A reply inbox is a log, and its owner reads it with a `TopicReader`, which keeps
 
 #### The codec: declarations in Contracts, code in Infrastructure
 
+_Since ARCH 2 (JAM-669) `Crossdock.Contracts` is split: the declarations below are in `Crossdock.Wire` (`src/Crossdock.Wire/IWireMessage.cs`) and the request types in `Crossdock.Wire.Requests`. This chapter says Contracts as it was written for MSG 8._
+
 Request and reply types are Contracts types. So the module that sends a request and the module that answers it share the types without referencing each other (rule 1).
 
 - Contracts holds only declarations (`IWireMessage`, `[WireField]`).
@@ -662,7 +664,7 @@ For each change, run `dotnet build`, then `dotnet test tests/Crossdock.Messaging
 
 #### B. Add a request error code
 
-1. Add the value to `RequestErrorCode` (`src/Crossdock.Contracts/Messaging/RequestReply.cs:40-74`), with its doc comment.
+1. Add the value to `RequestErrorCode` (`src/Crossdock.Wire/Requests.cs:40-74`), with its doc comment.
 2. Return it from `RequestReplyBroker` (for example in `SendRawAsync`). If it comes from a new way for a wait to end, map that in `RequestOutcomes.Map` (`Requester.cs:47`).
 3. Add a test in `RequestWireTests`, next to the other refusals.
 4. Contracts are shared, so check every module that switches on the enum.
@@ -823,7 +825,7 @@ Add to the 2-minute version:
 
 ## MSG 9: transactional outbox and inbox
 
-Ticket JAM-164. Proof of done: `docs/proof/JAM-164.md`. Line numbers are for the JAM-164 branch. Paths that start with `src/Crossdock.Eventing/` are the shared Eventing project; `src/Crossdock.Contracts/Messaging/Events.cs` is the Contracts side; paths without `src/`, `tests/`, `demos/` or `benchmarks/` are in the Messaging module, as everywhere on this page. External claims cite official sources, listed at the end of this chapter as [E1] to [E23]; [R…] and [S…] are the MSG 8 and MSG 7 chapters' sources.
+Ticket JAM-164. Proof of done: `docs/proof/JAM-164.md`. Line numbers are for the JAM-164 branch. Paths that start with `src/Crossdock.Eventing/` are the shared Eventing project; `src/Crossdock.Wire/Events.cs` (in `src/Crossdock.Contracts/Messaging/` until ARCH 2) is the contract side; paths without `src/`, `tests/`, `demos/` or `benchmarks/` are in the Messaging module, as everywhere on this page. External claims cite official sources, listed at the end of this chapter as [E1] to [E23]; [R…] and [S…] are the MSG 8 and MSG 7 chapters' sources.
 
 ### 1. Code map and flow
 
@@ -831,7 +833,7 @@ Ticket JAM-164. Proof of done: `docs/proof/JAM-164.md`. Line numbers are for the
 
 | Read in this order | What it is |
 | -- | -- |
-| `src/Crossdock.Contracts/Messaging/Events.cs` | What a module sees: `IEvent` (lines 10-17), `IEventHandler<TEvent>` (25-32), `EventContext` (42-43), and the two ports the Eventing project calls and Messaging implements: `IEventPublisher` with `OutgoingEvent`, `EventPublished` and `EventPublishErrorCode` (45-84), and `IEventSubscriber` with `EventSubscription`, `EventDelivery`, `RedeliverablePosition`, `EventSubscribeErrorCode` and `IEventSubscription` (86-177) |
+| `src/Crossdock.Wire/Events.cs` | What a module sees: `IEvent` (lines 10-17), `IEventHandler<TEvent>` (25-32), `EventContext` (42-43), and the two ports the Eventing project calls and Messaging implements: `IEventPublisher` with `OutgoingEvent`, `EventPublished` and `EventPublishErrorCode` (44-85), and `IEventSubscriber` with `EventSubscription`, `EventDelivery`, `RedeliverablePosition`, `EventSubscribeErrorCode` and `IEventSubscription` (87-177) |
 | `src/Crossdock.Eventing/EventingModel.cs` | The tables, opt-in per module: `ApplyOutbox` (lines 45-74), `ApplyInbox` (76-118), `OutboxEvent<TEvent>` (126-127) and `OutboxEventDraining<TEvent>` (135-136), which map an event version's tables as EF property bags (`MapEvent`, 152-200), and `OutboxPrefixOf` (142-150), the one place the outbox's table prefix is read from |
 | `src/Crossdock.Eventing/Outbox/EventLayout.cs` | How an event type becomes tables, mapped by convention from its `[WireField]`s (the class comment, lines 58-73), how the writer splits an event into rows (`Split`, 134-144) and how the dispatcher rebuilds it (`Rebuild`, 147-154) |
 | `src/Crossdock.Eventing/Outbox/OutboxWriter.cs` | `AddAsync`: stages the event in the caller's unit of work (77 lines) |

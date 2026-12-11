@@ -46,7 +46,7 @@ JAM-940 ended as a decision record. No benchmark was run for it. Every predictio
 
 - Rule 12: Rust code in CrossDB, MSG and ARCH uses the standard library only. No crates. The allowlist is `docs/allowed-dependencies.md`.
 - Rules 13 to 16 now apply to all Rust code, not only CrossDB: correctness gates, formats that never change once shipped, a reason for every `unsafe` block, and logged, reversible self-tuning.
-- Rule 1: MSG and ARCH are outside the C# module graph. A C# module reaches them only through its client in `Crossdock.Contracts` and `Crossdock.Eventing`.
+- Rule 1: MSG and ARCH are outside the C# module graph. A C# module reaches them only through its client in `Crossdock.Wire` and `Crossdock.Eventing` (in `Crossdock.Contracts` until ARCH 2 split it).
 - Rule 19: the Rust standard library has no cryptography, TLS, time zones or Unicode normalization. In Rust, a feature that needs them doesn't ship until every rule 19 condition is met.
 
 **Layout (planned).**

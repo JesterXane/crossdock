@@ -154,7 +154,7 @@ The names follow DB 23's type system ([CrossDB Storage Format](CrossDB-Storage-F
 
 - Each method has numbered **parameters**, with the same rules as record fields (approved by the user on 2026-12-10). ARCH 7 sends them as an implicit request record, so a new optional parameter is a compatible change. The generated C# and Rust methods take an ordinary parameter list.
 - `-> T` is the result type and is required. `! E` names the error type, a record or enum. With `! E`, the C# method returns `Task<Result<T, E>>` and the Rust method returns `Result<T, E>`. Without it, they return `Task<T>` and `T`.
-- With `! E`, neither the result nor the error may be optional, and the error must be a record or an enum (`bad-result`). `Crossdock.Contracts.Result<T, TError>` requires both to be non-null (`where T : notnull`), so "not found" is an error value, as in today's PIM contract. An optional result without an error (`-> Item?`) is allowed. Approved by the user on 2026-12-10.
+- With `! E`, neither the result nor the error may be optional, and the error must be a record or an enum (`bad-result`). `Crossdock.Kernel.Result<T, TError>` requires both to be non-null (`where T : notnull`), so "not found" is an error value, as in today's PIM contract. An optional result without an error (`-> Item?`) is allowed. Approved by the user on 2026-12-10.
 ### Constants
 
 Added to format 1 by ARCH 2 (approved by the user on 2026-12-11). A **constant** is a named value that both languages know at compile time, such as a page size limit.
