@@ -45,6 +45,8 @@ pub struct Inputs {
     pub root: PathBuf,
     pub grammar: String,
     pub errors: String,
+    /// The built-in function list (DB 36), for the reference page's function table.
+    pub functions: String,
     pub page: String,
     pub files: Vec<Loaded>,
     /// Every file the demo reads, with its bytes, for [`Inputs::unchanged`].
@@ -60,6 +62,7 @@ impl Inputs {
     pub fn load(root: &Path) -> Result<Inputs, String> {
         let grammar_path = root.join("crates/crossdb-crossql/grammar/crossql-1.ebnf");
         let errors_path = root.join("crates/crossdb-crossql/grammar/errors-1.txt");
+        let functions_path = root.join("crates/crossdb-crossql/grammar/functions-1.txt");
         let page_path = Self::wiki(root).join("CrossDB-CrossQL-Reference.md");
         let golden = root.join(check::GOLDEN);
         let mut problems = Vec::new();
@@ -67,7 +70,12 @@ impl Inputs {
         if !problems.is_empty() {
             return Err(problems.join("\n"));
         }
-        let mut paths = vec![grammar_path.clone(), errors_path.clone(), page_path.clone()];
+        let mut paths = vec![
+            grammar_path.clone(),
+            errors_path.clone(),
+            functions_path.clone(),
+            page_path.clone(),
+        ];
         paths.extend(files.iter().map(|f| golden.join(&f.name)));
         let snapshot = paths
             .into_iter()
@@ -81,6 +89,7 @@ impl Inputs {
             root: root.to_path_buf(),
             grammar: read(&grammar_path)?,
             errors: read(&errors_path)?,
+            functions: read(&functions_path)?,
             page: read(&page_path)?,
             files,
             snapshot,
@@ -100,7 +109,8 @@ impl Inputs {
         let c = self.catalogue(&self.errors).map_err(|e| vec![e])?;
         let report = gates::grammar(&self.grammar, &c, &self.files)?;
         let cases = gates::corpus(&self.files, &Self::wiki(&self.root), &c)?;
-        let page = gates::page(&self.grammar, &self.errors, &self.page).map_err(|e| vec![e])?;
+        let page = gates::page(&self.grammar, &self.errors, &self.functions, &self.page)
+            .map_err(|e| vec![e])?;
         if let Some((line, _, _)) = gates::first_difference(&self.page, &page) {
             return Err(vec![format!("the reference page differs from line {line}")]);
         }
@@ -177,7 +187,7 @@ impl Inputs {
     /// number, the committed text and the text the gate expects.
     pub fn out_of_sync(&self) -> Result<(usize, String, String), String> {
         let edited = replace_once(&self.errors, OUT_OF_SYNC.0, OUT_OF_SYNC.1)?;
-        let page = gates::page(&self.grammar, &edited, &self.page)?;
+        let page = gates::page(&self.grammar, &edited, &self.functions, &self.page)?;
         gates::first_difference(&self.page, &page)
             .map(|(n, a, b)| (n, a.to_string(), b.to_string()))
             .ok_or_else(|| "the page still matches".into())

@@ -1,4 +1,39 @@
-//! CrossDB catalog: catalog and transactional DDL (planned: DB 25).
+//! CrossDB catalog: the objects the catalog describes, the read-only [`Catalog`] interface the binder reads (DB 36,
+//! JAM-763), and [`MemoryCatalog`], an in-memory implementation built by API calls.
 //!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: catalog.
+//! DB 36 was built before the durable catalog (DB 25), so the binder depends only on this interface (user decisions
+//! 5 and 6). DB 25 adds a durable implementation and transactional DDL; ORM 4 implements the interface from its
+//! compiled schema. Layer: catalog.
+//!
+//! - [`name`]: names and how they match (unquoted names by default case folding, quoted names exactly).
+//! - [`object`]: tables, columns, keys, rule 5's declarations, indexes and property graphs.
+//! - [`memory`]: the in-memory catalog.
 #![forbid(unsafe_code)]
+
+pub mod memory;
+pub mod name;
+pub mod object;
+
+use std::sync::Arc;
+
+pub use memory::{CatalogError, MemoryCatalog};
+pub use name::{Ident, Name};
+pub use object::{
+    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, Key, Label, Property,
+    PropertyGraph, Rule5, Table,
+};
+
+/// What the binder reads from a catalog. Every method is a lookup by name; nothing changes the catalog.
+///
+/// Table names have no default schema before DB 25 (user decision 24): a name matches a table created with the same
+/// parts. A temporary table hides a permanent table with the same name.
+pub trait Catalog {
+    /// The table with this name: the temporary one if there is one, else the permanent one.
+    fn table(&self, name: &Name) -> Option<Arc<Table>>;
+    /// The index with this name.
+    fn index(&self, name: &Name) -> Option<Arc<Index>>;
+    /// The property graph with this name.
+    fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>>;
+    /// The indexes on the table with this name, in the order they were created.
+    fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>>;
+}

@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-catalog"
-description = "CrossDB catalog: catalog and transactional DDL (planned: DB 25)."
+description = "CrossDB catalog: the read-only catalog interface the binder reads (DB 36) and an in-memory catalog; the durable catalog and transactional DDL are planned (DB 25)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,9 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "catalog"
+
+[dependencies]
+# Column types (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+# Default case folding for unquoted names (DB 24). Platform layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
