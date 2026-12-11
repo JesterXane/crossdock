@@ -461,7 +461,7 @@ Every CrossQL error carries:
 - the **model** the error belongs to (`relational`, `graph`, `document`, `hierarchy`), where there is one;
 - a **message**, and an optional "did you mean".
 
-Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
+Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog), `lower` (the bound statement doesn't fit the logical IR's limits, [CrossDB-IR-Text-Format](CrossDB-IR-Text-Format#lowering)) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
 
 ### Lex and parse errors
 
@@ -527,6 +527,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
 | `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
 | `CQ-LEX-0003` | `42601` | lex | - | no token starts with this character |
+| `CQ-LOWER-0001` | `54001` | lower | - | the statement's logical IR would exceed a limit of the IR |
+| `CQ-LOWER-0002` | `54001` | lower | - | the statement's expressions nest more than 256 levels deep |
 | `CQ-NAME-0001` | `42P01` | bind | relational | no table has this name |
 | `CQ-NAME-0002` | `42703` | bind | - | no column has this name |
 | `CQ-NAME-0003` | `42702` | bind | - | the column name matches more than one column |

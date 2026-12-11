@@ -5,8 +5,8 @@
 # One error per line: <code> <sqlstate> <stage> <model> <message>. Codes are CQ-<AREA>-<NNNN>, in ascending order,
 # and never reused or renumbered once merged. SQLSTATEs are the values and condition names in PostgreSQL's
 # Appendix A (https://www.postgresql.org/docs/current/errcodes-appendix.html). Stages: lex (the lexical grammar
-# rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), run
-# (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
+# rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), lower (the
+# bound statement doesn't fit the logical IR's limits), run (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
 CQ-AUTH-0001 42501 bind - the session isn't allowed this access to the object
 CQ-COLL-0001 42P21 bind - the operands have different explicit collations
 CQ-COLL-0002 42P22 bind - the operands have different implicit collations: add COLLATE
@@ -46,6 +46,8 @@ CQ-JSON-0002 22032 run document the text isn't valid JSON
 CQ-LEX-0001 42601 lex - the character string has no closing quote
 CQ-LEX-0002 42601 lex - the delimited identifier has no closing quote
 CQ-LEX-0003 42601 lex - no token starts with this character
+CQ-LOWER-0001 54001 lower - the statement's logical IR would exceed a limit of the IR
+CQ-LOWER-0002 54001 lower - the statement's expressions nest more than 256 levels deep
 CQ-NAME-0001 42P01 bind relational no table has this name
 CQ-NAME-0002 42703 bind - no column has this name
 CQ-NAME-0003 42702 bind - the column name matches more than one column

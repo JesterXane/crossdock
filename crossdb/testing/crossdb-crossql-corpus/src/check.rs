@@ -291,7 +291,7 @@ fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Out
             },
         },
         // Later stages need a query the grammar accepts.
-        Stage::Bind | Stage::Run => accept(lexer, a, &c.query, d).map_err(|m| {
+        Stage::Bind | Stage::Lower | Stage::Run => accept(lexer, a, &c.query, d).map_err(|m| {
             format!(
                 "{code} is a {} error, so the grammar must accept the query: {m}",
                 entry.stage.name()

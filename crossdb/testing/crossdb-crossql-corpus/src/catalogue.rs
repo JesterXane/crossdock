@@ -19,6 +19,8 @@ pub enum Stage {
     Parse,
     /// While resolving names and types against the catalog.
     Bind,
+    /// While lowering the bound statement to the logical IR.
+    Lower,
     /// While running.
     Run,
 }
@@ -29,14 +31,21 @@ impl Stage {
             Stage::Lex => "lex",
             Stage::Parse => "parse",
             Stage::Bind => "bind",
+            Stage::Lower => "lower",
             Stage::Run => "run",
         }
     }
 
     fn parse(s: &str) -> Option<Stage> {
-        [Stage::Lex, Stage::Parse, Stage::Bind, Stage::Run]
-            .into_iter()
-            .find(|st| st.name() == s)
+        [
+            Stage::Lex,
+            Stage::Parse,
+            Stage::Bind,
+            Stage::Lower,
+            Stage::Run,
+        ]
+        .into_iter()
+        .find(|st| st.name() == s)
     }
 }
 
@@ -90,7 +99,7 @@ pub fn read(text: &str) -> Result<Catalogue, String> {
         }
         let Some(stage) = Stage::parse(stage) else {
             return Err(format!(
-                "line {n}: {stage:?} is not a stage (lex, parse, bind, run)"
+                "line {n}: {stage:?} is not a stage (lex, parse, bind, lower, run)"
             ));
         };
         if !MODELS.contains(&model) {
