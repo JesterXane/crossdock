@@ -1,6 +1,6 @@
 //! Isolation tests (JAM-727 decision 21): the real init stage, started by `spawn::launch` in six new namespaces, a
-//! cgroup and a veth pair, running the static `arch-run-probe`. They need root on Linux, so they are ignored unless
-//! asked for:
+//! cgroup and a veth pair, running the static `arch-run-probe`, and `arch-run record` run on a signed probe artifact.
+//! They need root on Linux, so they are ignored unless asked for:
 //!
 //! ```text
 //! cargo build --target x86_64-unknown-linux-musl -p arch-run-probe
@@ -285,4 +285,118 @@ fn stop_sends_sigterm_through_init() {
     let (lines, exit, status) = finish(l, cg, &log, &host_if);
     assert_eq!(stdout(&lines), ["up"], "{status}");
     assert_eq!(exit, Exit::Signal(15));
+}
+
+/// `arch-run record` end to end (decisions 99, 104, 105 and 110): a signed probe artifact, started through the same
+/// start code `serve` uses, with the recording filter; the calls the probe made come back as names.
+#[test]
+#[ignore = "needs root on Linux and ARCH_RUN_PROBE; see the file's header"]
+fn record_lists_the_calls_the_probe_makes() {
+    use arch_artifact::manifest::{Manifest, Runtime};
+    use arch_artifact::{build, keyfile, signed, store::Store};
+    let probe =
+        std::env::var("ARCH_RUN_PROBE").expect("set ARCH_RUN_PROBE to the static arch-run-probe");
+    let dir = std::env::temp_dir().join(format!("arch-run-rec-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let files = dir.join("files");
+    fs::create_dir_all(&files).unwrap();
+    fs::copy(&probe, files.join("probe")).unwrap();
+    fs::set_permissions(files.join("probe"), fs::Permissions::from_mode(0o555)).unwrap();
+    // As in `Rig`: a binary every instance's user can reach.
+    fs::copy(env!("CARGO_BIN_EXE_arch-run"), dir.join("arch-run")).unwrap();
+    fs::set_permissions(dir.join("arch-run"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let top = Path::new("/sys/fs/cgroup");
+    let enabled = fs::read_to_string(top.join("cgroup.subtree_control")).unwrap();
+    if !enabled.split_whitespace().any(|c| c == "io") {
+        fs::write(top.join("cgroup.subtree_control"), "+io").unwrap();
+    }
+
+    let key = keyfile::create(&dir.join("signing.key")).unwrap();
+    fs::write(
+        dir.join("trusted"),
+        format!("{}\n", signed::hex(&key.public_key())),
+    )
+    .unwrap();
+    let source = Store::open(&dir.join("source")).unwrap();
+    let spec = Manifest {
+        unit: "probe-unit".into(),
+        release: "r1".into(),
+        runtime: Runtime::StaticNative,
+        entry: "probe".into(),
+        args: ["say", "recorded", "exit", "0"]
+            .map(str::to_string)
+            .to_vec(),
+        env: vec![],
+        resources: Resources {
+            cpu_weight: 100,
+            cpu_quota_us: 0,
+            cpu_period_us: 100_000,
+            memory_max: 256 << 20,
+            io_weight: 100,
+            pids_max: 64,
+        },
+        ports: vec![],
+        identity: "probe-unit.crossdock".into(),
+        extra_syscalls: vec![],
+        files: vec![],
+    };
+    let m = build::from_dir(&files, &source, spec).unwrap();
+    let path = source.artifact_path("probe-unit", "r1");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, signed::seal(&m, &key).unwrap()).unwrap();
+
+    let out = dir.join("recorded.list");
+    let d = |p: &str| dir.join(p).to_string_lossy().into_owned();
+    let run = std::process::Command::new(dir.join("arch-run"))
+        .args([
+            "record",
+            "--trusted-keys",
+            &d("trusted"),
+            "--store",
+            &d("store"),
+            "--source",
+            &d("source"),
+        ])
+        .args([
+            "--state",
+            &d("state"),
+            "--instance-subnet",
+            "10.251.1.0/30",
+            "--first-uid",
+            "3100000000",
+        ])
+        .args([
+            "--unit",
+            "probe-unit",
+            "--release",
+            "r1",
+            "--out",
+            &d("recorded.list"),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    let listed = fs::read_to_string(&out).unwrap_or_default();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(run.status.success(), "{stdout}\n{stderr}");
+    let names: Vec<&str> = listed.lines().filter(|l| !l.starts_with('#')).collect();
+    // The probe prints a line and exits: at least write and exit_group, whatever else its start-up makes.
+    for call in ["write", "exit_group"] {
+        assert!(names.contains(&call), "{call} missing from {names:?}");
+    }
+    assert!(
+        names.windows(2).all(|w| w[0] < w[1]),
+        "sorted and de-duplicated"
+    );
+    assert!(
+        stdout.contains("+ write"),
+        "the empty checked-in list lacks it: {stdout}"
+    );
+    assert!(stdout.contains("entry exit: Code(0)"), "{stdout}");
+    assert!(
+        !Path::new("/sys/fs/cgroup/arch-run-record").exists(),
+        "its cgroup is removed"
+    );
 }
