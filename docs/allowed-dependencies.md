@@ -8,6 +8,18 @@ This is the allowlist for CLAUDE.md rule 12 (build from scratch). Everything tha
 - The Microsoft packages already in use: `Microsoft.AspNetCore.OpenApi`, `System.IO.Hashing`, the `Microsoft.EntityFrameworkCore.*` packages and `Microsoft.Extensions.TimeProvider.Testing`.
 - For CrossDB, MSG (the broker), ARCH and the ORM's Rust core (`orm/`, JAM-958), the Rust standard library only, with no crates. Everything else in the app is C# on .NET. Each other epic gets its own language decision when it starts, and any frontend gets its own stack review when one is built (JAM-940, 2026-12-08).
 
+- In a `dotnet-self-contained` artifact (ARCH 59, JAM-727 decisions 112, 113 and 115, user-approved 2026-12-11), the shared libraries a self-contained .NET publish loads from the system, and their licence notices, from five pinned Ubuntu 24.04 packages (decision 118 added the fifth). `arch/tools/arch-run/dotnet-runtime-libs.sh` downloads them from `http://archive.ubuntu.com/ubuntu/`, checks each SHA-256 and copies only the libraries listed:
+
+  | Package (path in the archive) | SHA-256 | Libraries copied | Licence |
+  | -- | -- | -- | -- |
+  | `pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb` | `e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f` | `ld-linux-x86-64.so.2`, `libc.so.6`, `libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1` | GNU LGPL 2.1 or later (the package's `copyright` file) |
+  | `pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `aa7fadbe33b78bcf99885318040601c550c208929565b179891d9a3cc2aa68cd` | `libgcc_s.so.1` | GNU GPL 3 with the GCC Runtime Library Exception 3.1 (the `gcc-14-base` package's `copyright` file; https://www.gnu.org/licenses/gcc-exception-3.1.html) |
+  | `pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0` | `libstdc++.so.6` | GNU GPL 3 with the GCC Runtime Library Exception 3.1 |
+  | `pool/main/i/icu/libicu74_74.2-1ubuntu3.3_amd64.deb` | `8f7ffb2b03dbad52edd6244b80ea17a08c6ac72852a0755c799cfa0ad29548d0` | `libicuuc.so.74`, `libicui18n.so.74`, `libicudata.so.74` | The ICU licence, MIT-style (the package's `copyright` file: `License: MIT`, Copyright Unicode, Inc.) |
+  | `pool/main/g/gcc-14/gcc-14-base_14.2.0-4ubuntu2~24.04.1_amd64.deb` | `b95c172411a7fdae70307cf33a9f5320ba5e056b556454543dd5b679d5ce1c4f` | None: only its `copyright` file, the notice of `libgcc-s1` and `libstdc++6` | As above |
+
+  Each copy carries its licence notices (decision 118): the script copies the `copyright` files of `libc6`, `gcc-14-base` and `libicu74` to `usr/share/doc/<package>/copyright` in the artifact.
+
 YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 
 ## Build, test and CI tools (never ship)

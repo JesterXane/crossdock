@@ -14,7 +14,9 @@
 #      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
 #   7. on Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
 #   8. on Linux, runs the process runner's isolation tests as root (JAM-727 decision 21), last and in their own
-#      target directory, so no root-owned file is left where the steps before write.
+#      target directory, so no root-owned file is left where the steps before write;
+#   9. on Linux, records the seccomp allow-lists with `arch-run record` as root (JAM-727 decision 111) and uploads
+#      them as the workflow artifact seccomp-recorded-lists, for review before they are committed.
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ARCH
@@ -181,3 +183,105 @@ jobs:
             "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" \
             ARCH_RUN_PROBE="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/debug/arch-run-probe" \
             cargo test -p arch-run --test isolation --locked -- --ignored --test-threads 1
+
+      # ARCH 59 (JAM-727 decisions 111, 116 and 117): records the system calls each runtime's instances make, with
+      # `arch-run record` as root, and uploads the lists for review. They are committed by hand to
+      # tools/arch-run/seccomp/ once reviewed; this step never writes them. static-native.list holds crossdb-server's
+      # calls only; the probe's are recorded so the isolation tests can name its extra calls in their manifests
+      # (decision 117). The app is built with the pinned system libraries (dotnet-runtime-libs.sh), serves two HTTP
+      # requests, then gets SIGINT, so its shutdown is recorded too. Runs even if the isolation tests failed.
+      - name: Record the seccomp allow-lists (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/arch-run-record
+          DOTNET_NOLOGO: "1"
+        run: |
+          set -euo pipefail
+          t=$CARGO_TARGET_DIR
+          w=/tmp/arch-record
+          sudo rm -rf "$w"
+          mkdir -m 755 "$w" "$w/probe" "$w/server" "$w/lists"
+          cargo build -q -p arch-run -p arch-artifact --locked
+          cargo build -q -p arch-run-probe --locked --target x86_64-unknown-linux-musl
+          (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target x86_64-unknown-linux-musl)
+          dotnet publish ../src/Crossdock.App -c Release -r linux-x64 --self-contained -o "$w/app" -v quiet
+          tools/arch-run/dotnet-runtime-libs.sh "$w/app"
+          # A binary every instance's user can reach, as in the isolation tests.
+          install -m 555 "$t/debug/arch-run" "$w/arch-run"
+          install -m 555 "$t/x86_64-unknown-linux-musl/debug/arch-run-probe" "$w/probe/arch-run-probe"
+          install -m 555 "$t/x86_64-unknown-linux-musl/release/crossdb-server" "$w/server/crossdb-server"
+          cat > "$w/probe.cxd" <<'EOF'
+          format: 3
+          kind: service
+          name: arch-run-probe
+          context: Test
+          owner: arch
+          tier: 3
+          run:
+            runtime: static-native
+            entry: arch-run-probe
+            cpu:
+              weight: 100
+              period: 100ms
+            memory: 64MiB
+            io-weight: 100
+            pids: 16
+            identity: arch-run-probe.crossdock
+          EOF
+          art="$t/debug/arch-artifact"
+          "$art" keygen --out "$w/signing.key" | tail -n 1 > "$w/trusted"
+          "$art" build --descriptor ../crossdb/crates/crossdb-server/service.cxd --dir "$w/server" --release r1 \
+            --key "$w/signing.key" --source "$w/source"
+          "$art" build --descriptor ../src/Crossdock.App/service.cxd --dir "$w/app" --release r1 \
+            --key "$w/signing.key" --source "$w/source"
+          enabled=$(cat /sys/fs/cgroup/cgroup.subtree_control)
+          case " $enabled " in *" io "*) ;; *) echo +io | sudo tee /sys/fs/cgroup/cgroup.subtree_control ;; esac
+          # One record run: unit, release, out file, then any extra flags. Each run has a state directory of its own.
+          record() {
+            sudo "$w/arch-run" record --trusted-keys "$w/trusted" --store "$w/store" --source "$w/source" \
+              --state "$w/state-$3" --instance-subnet 10.251.2.0/30 --first-uid 3200000000 \
+              --unit "$1" --release "$2" --out "$w/lists/$3.list" "${@:4}"
+          }
+          record crossdb-server r1 crossdb-server
+          # The probe, twice: every command the isolation tests use, then an abort (the crash test).
+          for run in "all:say out err e lines 3 whoami hostname pid procs links ls / read /proc/self/status alloc 1 sleep 100 exit 0" \
+                     "crash:say before crash"; do
+            name=${run%%:*}
+            cp "$w/probe.cxd" "$w/probe-$name.cxd"
+            printf '  args:\n' >> "$w/probe-$name.cxd"
+            for a in ${run#*:}; do printf '    - %s\n' "$a" >> "$w/probe-$name.cxd"; done
+            "$art" build --descriptor "$w/probe-$name.cxd" --dir "$w/probe" --release "$name" \
+              --key "$w/signing.key" --source "$w/source"
+            record arch-run-probe "$name" "probe-$name" || true
+          done
+          # The app: slot 0 of 10.251.2.0/30 is 10.251.2.1. Its /data volume is made and chowned by the runner.
+          mkdir -m 755 "$w/data"
+          record app r1 app --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
+          rec=$!
+          ok=0
+          for _ in $(seq 1 120); do
+            if curl -sf -o /dev/null http://10.251.2.1:8080/; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" = 1 ]; then
+            curl -sf -o /dev/null -w "GET / %{http_code}\n" http://10.251.2.1:8080/
+            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8080/api/pim/v1/items
+          else
+            echo "::error::the app did not answer on 10.251.2.1:8080 within 120 s"
+          fi
+          # Only the recorder: anchored on its path, so neither sudo (which would forward a second SIGINT, and the
+          # second kills the instance) nor init ("arch-run init") matches. The first SIGINT stops the app with SIGTERM.
+          sudo pkill -INT -f "^$w/arch-run record " || true
+          wait "$rec" || true
+          cat "$w/app-record.out"
+          sudo chown -R "$(id -u):$(id -g)" "$w/lists"
+          ls -l "$w/lists"
+          [ "$ok" = 1 ] && [ -s "$w/lists/app.list" ] && [ -s "$w/lists/crossdb-server.list" ]
+
+      - name: Upload the recorded allow-lists (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seccomp-recorded-lists
+          path: /tmp/arch-record/lists/
+          if-no-files-found: warn
