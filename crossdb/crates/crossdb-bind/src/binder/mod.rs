@@ -358,7 +358,7 @@ pub fn bind_statement(
     session: &mut Session,
     given: &[(String, Type)],
 ) -> Result<Statement> {
-    rules::check(src, &st.ast)?;
+    rules::check(src, st.dialect == Dialect::Gql, &st.ast)?;
     let mut b = Binder {
         catalog,
         src,

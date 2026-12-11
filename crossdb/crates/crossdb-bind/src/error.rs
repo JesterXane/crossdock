@@ -72,6 +72,8 @@ codes! {
     Syn0005 "CQ-SYN-0005" "42601" "-" "adjacent string literals must be separated by a line break";
     Syn0006 "CQ-SYN-0006" "42601" "-" "a MATCH_RECOGNIZE quantifier must follow a pattern primary";
     Syn0008 "CQ-SYN-0008" "42601" "-" "a path pattern mixes | and |+| without parentheses";
+    Syn0009 "CQ-SYN-0009" "42601" "-" "an escape names no Unicode character";
+    Syn0010 "CQ-SYN-0010" "42601" "-" "a binary string needs an even number of hex digits";
     Type0001 "CQ-TYPE-0001" "42804" "-" "the types don't match";
     Type0002 "CQ-TYPE-0002" "42P18" "-" "the parameter's type can't be inferred";
 }

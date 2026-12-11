@@ -86,6 +86,8 @@ CQ-SYN-0005 42601 bind - adjacent string literals must be separated by a line br
 CQ-SYN-0006 42601 bind - a MATCH_RECOGNIZE quantifier must follow a pattern primary
 CQ-SYN-0007 54001 parse - the statement nests more than 256 levels deep
 CQ-SYN-0008 42601 bind - a path pattern mixes | and |+| without parentheses
+CQ-SYN-0009 42601 bind - an escape names no Unicode character
+CQ-SYN-0010 42601 bind - a binary string needs an even number of hex digits
 CQ-TXN-0001 25001 run - a transaction is already active
 CQ-TXN-0002 25P01 run - no transaction is active
 CQ-TXN-0003 3B001 run - no savepoint has this name

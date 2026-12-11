@@ -5,17 +5,21 @@
 //!   standard says and PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html)
 //!   documents;
 //! - a `MATCH_RECOGNIZE` quantifier must follow a pattern primary (`CQ-SYN-0006`). One `?` right after a
-//!   quantifier makes it reluctant (`a*?`), as in row pattern recognition.
+//!   quantifier makes it reluctant (`a*?`), as in row pattern recognition;
+//! - every escape in a string, delimited name or quoted parameter names a Unicode scalar value (`CQ-SYN-0009`), and
+//!   a binary string has an even number of hex digits (`CQ-SYN-0010`) (DB 37 decisions 40 and 41). The values come
+//!   from `crossdb_crossql::literal`.
 
 use crossdb_crossql::ast::{
     self, Ast, ColumnOption, Expr, JsonTableColumn, JsonTablePath, Literal, LiteralKind, Node,
     PipeStep, RowPattern, RowPatternItem,
 };
+use crossdb_crossql::literal;
 use crossdb_crossql::span::Span;
 
 use crate::error::{BindError, Code};
 
-fn strings(src: &str, l: &Literal) -> Result<(), BindError> {
+fn strings(src: &str, gql: bool, l: &Literal) -> Result<(), BindError> {
     if !matches!(
         l.kind,
         LiteralKind::String | LiteralKind::National | LiteralKind::Unicode | LiteralKind::Binary
@@ -33,28 +37,48 @@ fn strings(src: &str, l: &Literal) -> Result<(), BindError> {
             ));
         }
     }
+    if l.kind == LiteralKind::Binary {
+        if literal::binary(l.parts.iter().map(|p| p.text(src))).is_err() {
+            let span = l.parts[0].to(*l.parts.last().expect("a part"));
+            return Err(BindError::new(
+                Code::Syn0010,
+                span,
+                "a binary string needs an even number of hex digits",
+            ));
+        }
+        return Ok(());
+    }
+    for p in &l.parts {
+        if literal::string(p.text(src), gql).is_err() {
+            return Err(bad_escape(*p));
+        }
+    }
     Ok(())
 }
 
-fn json_path(src: &str, p: &JsonTablePath) -> Result<(), BindError> {
+fn bad_escape(span: Span) -> BindError {
+    BindError::new(Code::Syn0009, span, "an escape names no Unicode character")
+}
+
+fn json_path(src: &str, gql: bool, p: &JsonTablePath) -> Result<(), BindError> {
     match p {
-        JsonTablePath::String(l) => strings(src, l),
+        JsonTablePath::String(l) => strings(src, gql, l),
         JsonTablePath::Param(_) => Ok(()),
     }
 }
 
-fn json_columns(src: &str, cols: &[JsonTableColumn]) -> Result<(), BindError> {
+fn json_columns(src: &str, gql: bool, cols: &[JsonTableColumn]) -> Result<(), BindError> {
     for c in cols {
         match c {
             JsonTableColumn::Ordinality(_) => {}
             JsonTableColumn::Regular { path, .. } => {
                 if let Some(p) = path {
-                    json_path(src, p)?;
+                    json_path(src, gql, p)?;
                 }
             }
             JsonTableColumn::Nested { path, columns, .. } => {
-                json_path(src, path)?;
-                json_columns(src, columns)?;
+                json_path(src, gql, path)?;
+                json_columns(src, gql, columns)?;
             }
         }
     }
@@ -113,34 +137,38 @@ fn pattern(p: &RowPattern) -> Result<(), BindError> {
 }
 
 /// Checks the text rules over every node of the statement.
-pub fn check(src: &str, a: &Ast) -> Result<(), BindError> {
+/// `gql`: the statement was read with the GQL rules, where a backslash in a string starts an escape.
+pub fn check(src: &str, gql: bool, a: &Ast) -> Result<(), BindError> {
+    if let Some(s) = a.bad_escapes().first() {
+        return Err(bad_escape(*s));
+    }
     for n in a.nodes() {
         match n {
-            Node::Expr(Expr::Literal(l)) => strings(src, l)?,
-            Node::Expr(Expr::Typed { value: Some(l), .. }) => strings(src, l)?,
-            Node::Expr(Expr::Interval { value, .. }) => strings(src, value)?,
+            Node::Expr(Expr::Literal(l)) => strings(src, gql, l)?,
+            Node::Expr(Expr::Typed { value: Some(l), .. }) => strings(src, gql, l)?,
+            Node::Expr(Expr::Interval { value, .. }) => strings(src, gql, value)?,
             Node::ColumnDefinition(c) => {
                 for o in &c.options {
                     if let ColumnOption::Reason { text, .. } = o {
-                        strings(src, text)?;
+                        strings(src, gql, text)?;
                     }
                 }
             }
             Node::JsonTable(t) => {
-                json_path(src, &t.path)?;
-                json_columns(src, &t.columns)?;
+                json_path(src, gql, &t.path)?;
+                json_columns(src, gql, &t.columns)?;
             }
             Node::PipeStep(PipeStep::Unpivot { sources, .. }) => {
                 for s in sources {
                     if let Some(l) = &s.label {
-                        strings(src, l)?;
+                        strings(src, gql, l)?;
                     }
                 }
             }
             Node::PipeStep(PipeStep::ExportData {
                 to: ast::ExportTarget::String(l),
                 ..
-            }) => strings(src, l)?,
+            }) => strings(src, gql, l)?,
             Node::PipeStep(PipeStep::MatchRecognize { spec, .. }) => pattern(&spec.pattern)?,
             _ => {}
         }

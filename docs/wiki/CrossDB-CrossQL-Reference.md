@@ -72,6 +72,9 @@ The lexical rules are the capitalized rules of the [grammar](#grammar). By defau
 ### Literals
 
 - Character strings are `'...'` with `''` for a quote. `N'...'` is a national string, `U&'...'` takes Unicode escapes, `X'...'` is a binary string. Two string literals separated only by whitespace that includes a line break are one string. PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) documents this rule and says it "is specified by SQL".
+- `U&'...'` and `U&"..."` take `\XXXX` (4 hex digits), `\+XXXXXX` (6) and a doubled escape character for itself; `UESCAPE 'c'` picks another escape character, which can't be a hex digit, `+`, a quote or whitespace, as PostgreSQL's [Lexical Structure](https://www.postgresql.org/docs/current/sql-syntax-lexical.html) documents. Under `DIALECT GQL`, strings, `"..."` and `` `...` `` names take GQL's backslash escapes (`\\`, `\'`, `\"`, `` \` ``, `\t`, `\b`, `\n`, `\r`, `\f`, `\uXXXX`, `\UXXXXXX`); `@'...'` keeps every backslash. An escape that names no Unicode character (a surrogate, a value above `10FFFF`, or digits that aren't hex) is `CQ-SYN-0009`.
+- `X'...'` holds pairs of hex digits, with spaces ignored; its continuation parts continue the digits. An odd number of digits is `CQ-SYN-0010`.
+- Adjacent parts are joined after each part is decoded by its own form.
 - Exact numbers are `12`, `12.5`, `.5`; approximate numbers have an exponent, `1.5E3`.
 - Typed literals: `DATE '2026-12-09'`, `TIME '...'`, `TIMESTAMP '...'`, `INTERVAL '3' DAY`, and GQL's `DATETIME '...'` and `DURATION '...'`.
 
@@ -567,6 +570,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |
 | `CQ-SYN-0007` | `54001` | parse | - | the statement nests more than 256 levels deep |
 | `CQ-SYN-0008` | `42601` | bind | - | a path pattern mixes \| and \|+\| without parentheses |
+| `CQ-SYN-0009` | `42601` | bind | - | an escape names no Unicode character |
+| `CQ-SYN-0010` | `42601` | bind | - | a binary string needs an even number of hex digits |
 | `CQ-TXN-0001` | `25001` | run | - | a transaction is already active |
 | `CQ-TXN-0002` | `25P01` | run | - | no transaction is active |
 | `CQ-TXN-0003` | `3B001` | run | - | no savepoint has this name |
@@ -704,6 +709,8 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | Adjacent string literals are separated by a line break | `CQ-SYN-0005` |
 | A `MATCH_RECOGNIZE` quantifier follows a pattern primary | `CQ-SYN-0006` |
 | A path pattern doesn't mix `\|` and `\|+\|` without parentheses | `CQ-SYN-0008` |
+| Every escape in a string, a quoted name or a quoted parameter names a Unicode character ([Literals](#literals)) | `CQ-SYN-0009` |
+| A binary string has an even number of hex digits | `CQ-SYN-0010` |
 | A simplified path pattern has a rewrite into edge patterns ([Path patterns](#path-patterns)) | `CQ-GRAPH-0007` |
 | A graph quantifier's lower bound is at most its upper bound | `CQ-GRAPH-0008` |
 | `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
