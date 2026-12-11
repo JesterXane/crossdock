@@ -16,6 +16,7 @@ crossdb-buffer = { path = "../../crates/crossdb-buffer" }
 crossdb-diag-store = { path = "../../crates/crossdb-diag-store" }
 crossdb-io = { path = "../../crates/crossdb-io" }
 crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-mvcc = { path = "../../crates/crossdb-mvcc" }
 crossdb-types = { path = "../../crates/crossdb-types" }
 crossdb-unicode = { path = "../../crates/crossdb-unicode" }
 crossdb-page = { path = "../../crates/crossdb-page" }

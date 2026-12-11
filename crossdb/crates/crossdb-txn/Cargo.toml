@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-txn"
-description = "CrossDB transactions: single-writer transactions (DB 28a)."
+description = "CrossDB transactions: single-writer transactions (DB 28a) with multi-version reads (DB 28)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ crossdb-buffer = { path = "../crossdb-buffer" }
 crossdb-diag = { path = "../crossdb-diag" }
 # The data directory (DB 2, DB 17a).
 crossdb-io = { path = "../crossdb-io" }
+# The version store: row versions for old snapshots (DB 28).
+crossdb-mvcc = { path = "../crossdb-mvcc" }
 # Pages, `ROW` pages and the page store (DB 13).
 crossdb-page = { path = "../crossdb-page" }
 # Recovery, checkpoints, rollback and the page cache with its committed page versions (DB 17, decision 13).

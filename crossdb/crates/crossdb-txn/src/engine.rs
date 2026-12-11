@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use crossdb_buffer::{BufferOptions, BufferPool, PageRef};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
+use crossdb_mvcc::{Mvcc, MvccOptions};
 use crossdb_page::row::{RECORD_VERSION, RowPage, TUPLE_HEADER_LEN};
 use crossdb_page::{LogFlush, PageId, PageStore};
 use crossdb_recovery::{
-    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, recover,
+    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, clear_version_flag,
+    recover,
 };
 use crossdb_sys::events::Event;
 use crossdb_wal::{Durability, PageChange, RowOp, Wal, WalOptions};
@@ -35,6 +37,9 @@ pub struct EngineOptions {
     /// The buffer pool: its byte budget (default 128 MiB) and its background writer's dirty ratios (DB 14 decisions
     /// 4 and 12).
     pub buffer: BufferOptions,
+    /// The version store (DB 28): the page-copy threshold and the pruner. Its `alert_bytes` is ignored: the engine
+    /// sets the size alert to 25% of [`BufferOptions::budget`] (DB 28 decision 10).
+    pub mvcc: MvccOptions,
 }
 
 impl Default for EngineOptions {
@@ -45,6 +50,7 @@ impl Default for EngineOptions {
             writer_wait: Duration::from_secs(5),
             snapshot_age: Duration::from_secs(15 * 60),
             buffer: BufferOptions::default(),
+            mvcc: MvccOptions::default(),
         }
     }
 }
@@ -73,6 +79,7 @@ pub fn tuple(body: &[u8]) -> Vec<u8> {
     t
 }
 
+/// The live tuples of a page, with the has-older-versions flag cleared: it is the version store's hint, not data.
 fn rows_of(bytes: Option<PageRef>) -> Vec<Row> {
     let Some(bytes) = bytes else {
         return Vec::new();
@@ -82,7 +89,7 @@ fn rows_of(bytes: Option<PageRef>) -> Vec<Row> {
         .filter_map(|n| {
             p.tuple_bytes(n).map(|t| Row {
                 slot: n,
-                tuple: t.to_vec(),
+                tuple: clear_version_flag(t),
             })
         })
         .collect()
@@ -129,6 +136,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Engine {
     wal: Arc<Wal>,
     cache: Arc<PageCache>,
+    mvcc: Arc<Mvcc>,
     checkpointer: Checkpointer,
     queue: WriterQueue,
     readers: Mutex<Readers>,
@@ -151,13 +159,25 @@ impl Engine {
                 "the snapshot age limit must be above zero",
             ));
         }
+        if options.mvcc.copy_percent > 100 {
+            return Err(TxnError::invalid(
+                "the version store's page-copy share must be at most 100%",
+            ));
+        }
         let wal = Arc::new(Wal::open(storage.clone(), telemetry, options.wal.clone())?);
         let log: Arc<dyn LogFlush> = wal.clone();
-        let (store, _) = PageStore::open(storage, telemetry, Some(log))?;
+        let (store, _) = PageStore::open(storage.clone(), telemetry, Some(log))?;
         let pool = BufferPool::new(Arc::new(store), options.buffer.clone(), telemetry)?;
         let cache = Arc::new(PageCache::new(pool.clone(), wal.clone()));
+        let mut mvcc_options = options.mvcc.clone();
+        mvcc_options.alert_bytes = options.buffer.budget / 4;
+        let mvcc = Arc::new(Mvcc::new(mvcc_options, Some(storage), telemetry));
+        cache.set_versions(mvcc.clone())?;
         let recovery = recover(&wal, &cache, telemetry)?;
         pool.start_writer()?;
+        mvcc.start_pruner().map_err(|e| {
+            TxnError::invalid(format!("the version store's pruner did not start: {e}"))
+        })?;
         let checkpointer = Checkpointer::start(
             wal.clone(),
             cache.clone(),
@@ -167,6 +187,7 @@ impl Engine {
         Ok(Engine {
             wal,
             cache,
+            mvcc,
             checkpointer,
             queue: WriterQueue::new(),
             readers: Mutex::new(Readers {
@@ -190,6 +211,11 @@ impl Engine {
 
     pub fn cache(&self) -> &Arc<PageCache> {
         &self.cache
+    }
+
+    /// The version store: the row versions old snapshots read (DB 28).
+    pub fn mvcc(&self) -> &Arc<Mvcc> {
+        &self.mvcc
     }
 
     /// The buffer pool that holds the pages (DB 14).
@@ -317,6 +343,7 @@ impl Engine {
     /// checkpoint (DB 17), so the next open has nothing to redo, and empties `spill/` (DB 14 decision 11). Every
     /// transaction has ended: they borrow the engine.
     pub fn close(self) -> Result<Option<Taken>, TxnError> {
+        self.mvcc.stop_pruner();
         self.pool().stop_writer();
         self.cache.flush()?;
         let taken = self.checkpointer.take(Trigger::Shutdown)?;
@@ -326,9 +353,11 @@ impl Engine {
 }
 
 impl Drop for Engine {
-    /// Stops and joins the background writer, so an engine dropped without [`Engine::close`] (a crash) has let go of
-    /// the pool, and with it the data directory, when the drop returns (DB 14 decision 20).
+    /// Stops and joins the background writer and the version store's pruner, so an engine dropped without
+    /// [`Engine::close`] (a crash) has let go of the pool, and with it the data directory, when the drop returns (DB 14
+    /// decision 20).
     fn drop(&mut self) {
+        self.mvcc.stop_pruner();
         self.cache.pool().stop_writer();
     }
 }
@@ -362,7 +391,9 @@ impl ReadTxn<'_> {
         Ok(())
     }
 
-    /// Page `id` as of the snapshot (page LSN included, not sealed); `None` when it did not exist.
+    /// Page `id` as of the snapshot (page LSN included, not sealed); `None` when it did not exist. Where newer
+    /// commits changed rows of the page, it is rebuilt from the row versions (DB 28 decision 14), so prefer
+    /// [`ReadTxn::rows`] and [`ReadTxn::row`].
     pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
         self.check()?;
         Ok(self.engine.cache.page_at(self.seq, id)?)
@@ -370,7 +401,21 @@ impl ReadTxn<'_> {
 
     /// The live tuples of page `id` as of the snapshot, in slot order; empty when it did not exist.
     pub fn rows(&self, id: PageId) -> Result<Vec<Row>, TxnError> {
-        Ok(rows_of(self.page(id)?))
+        self.check()?;
+        Ok(self
+            .engine
+            .cache
+            .rows_at(self.seq, id)?
+            .into_iter()
+            .map(|(slot, tuple)| Row { slot, tuple })
+            .collect())
+    }
+
+    /// The live tuple in slot `slot` of page `id` as of the snapshot (header included, flags clear); `None` when
+    /// the slot held none or the page did not exist.
+    pub fn row(&self, id: PageId, slot: u32) -> Result<Option<Vec<u8>>, TxnError> {
+        self.check()?;
+        Ok(self.engine.cache.row_at(self.seq, id, slot)?)
     }
 }
 
@@ -435,7 +480,7 @@ impl WriteTxn<'_> {
             id,
             slot,
             RowOp::Insert {
-                new: tuple.to_vec(),
+                new: clear_version_flag(tuple),
             },
         )?;
         Ok(slot)
@@ -445,7 +490,7 @@ impl WriteTxn<'_> {
         let bytes = self.existing(id)?;
         RowPage::trusted(&bytes[..])
             .tuple_bytes(slot)
-            .map(<[u8]>::to_vec)
+            .map(clear_version_flag)
             .ok_or_else(|| TxnError::invalid(format!("page {id} has no live tuple in slot {slot}")))
     }
 
@@ -457,7 +502,7 @@ impl WriteTxn<'_> {
             slot,
             RowOp::Replace {
                 old,
-                new: tuple.to_vec(),
+                new: clear_version_flag(tuple),
             },
         )
     }
