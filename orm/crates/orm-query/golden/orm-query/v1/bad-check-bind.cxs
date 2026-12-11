@@ -1,0 +1,19 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+/// A CHECK that calls a function CrossQL does not have.
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+
+  check sku_len `length(sku) = 14`
+}
+

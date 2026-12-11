@@ -142,6 +142,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "orm-query"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-types",
+ "orm-compile",
+ "orm-schema",
+]
+
+[[package]]
 name = "orm-schema"
 version = "0.1.0"
 

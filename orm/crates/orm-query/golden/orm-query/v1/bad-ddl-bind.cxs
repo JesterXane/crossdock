@@ -1,0 +1,9 @@
+format 1
+
+schema s
+
+/// A boolean default on an integer column: the compiler emits it, and CrossDB refuses it.
+table t {
+  id  uuid   key
+  n   int32  default true
+}

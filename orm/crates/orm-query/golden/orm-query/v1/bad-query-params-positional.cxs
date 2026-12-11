@@ -1,0 +1,18 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+}
+
+/// A positional marker.
+query q(sku text) = `SELECT name FROM item WHERE sku = ?`
