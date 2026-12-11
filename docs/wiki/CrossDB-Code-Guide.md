@@ -2362,4 +2362,4 @@ The WAL rule is in `crossdb-page`: `PageStore::keep_wal_rule` (`crates/crossdb-p
 
 1. Run `cargo run -p crossdb-wal-demo`. *Step 1 prints 200 commits made durable in far fewer flushes.*
 2. In `PageStore::keep_wal_rule` (`crates/crossdb-page/src/store.rs:498`), return `Ok(())` at once, then run `cargo test -p crossdb-wal --test wal the_wal_rule`. *The test fails: "the page write flushed the log first".*
-3. In `after_flush` (`wal.rs:1153`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: releasing the hold no longer frees any segment.*
+3. In `Inner::release_hold` (`wal.rs:1263`), remove the call to `recycle`, then run `cargo test -p crossdb-wal --test wal a_hold_keeps`. *The test fails: after the release every segment is still there, so the segment count does not drop.*
