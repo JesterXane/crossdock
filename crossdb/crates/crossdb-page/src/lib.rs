@@ -12,6 +12,7 @@
 //! - [`golden`]: the examples behind the golden files.
 #![forbid(unsafe_code)]
 
+pub mod alloc;
 pub mod btree;
 pub mod checkpoint;
 pub mod data_file;
@@ -30,11 +31,13 @@ pub fn check_page(bytes: &[u8], expected: PageId, base: u64) -> Result<PageHeade
     match header.page_type {
         PageType::Row => RowPage::open(bytes, expected, base).map(|_| header),
         PageType::Btree => BtreePage::open(bytes, expected, base).map(|_| header),
+        PageType::Alloc => AllocPage::open(bytes, expected, base).map(|_| header),
         // `read_header` refuses every type this binary cannot read.
         other => unreachable!("an unreadable page type {other:?}"),
     }
 }
 
+pub use alloc::{AllocError, AllocPage};
 pub use btree::{BtreePage, LeafKind, NodeError, NodeKind, NodeSpec};
 pub use checkpoint::{ActiveTxn, Capture, CheckpointSource};
 pub use error::PageError;

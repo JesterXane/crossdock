@@ -129,7 +129,7 @@ fn the_segment_example_covers_every_record_kind_and_row_operation_and_spans_two_
 }
 
 #[test]
-fn the_version_3_example_covers_every_btree_operation_in_records_and_a_clr() {
+fn the_version_3_example_covers_every_btree_and_alloc_operation_in_records_and_a_clr() {
     let e = segments_example_v3();
     let v2: Vec<_> = segments_example_v2().batches.concat();
     let all: Vec<_> = e.batches.concat();
@@ -150,6 +150,13 @@ fn the_version_3_example_covers_every_btree_operation_in_records_and_a_clr() {
             "format", "insert", "insert", "replace", "delete", "rewrite", "rewrite"
         ]
     );
+    let alloc: Vec<_> = all[v2.len()..]
+        .iter()
+        .filter_map(|r| r.body.change())
+        .filter(|c| c.op.page_type() == 10)
+        .map(|c| (c.op.name(), c.slot))
+        .collect();
+    assert_eq!(alloc, [("format", 0), ("set", 1), ("set", 2), ("clear", 2)]);
     assert!(matches!(
         all.last().map(|r| &r.body),
         Some(RecordBody::Commit)

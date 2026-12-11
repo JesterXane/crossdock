@@ -2,6 +2,7 @@
 //! of what a file holds; the writer builds the file's bytes from it, and every later reader must decode the
 //! committed bytes back to the same summary.
 
+use crate::alloc::{AllocPage, bits_per_page};
 use crate::btree::{BtreePage, LeafKind, NodeKind, NodeSpec};
 use crate::data_file;
 use crate::doublewrite::{self, RING_AT};
@@ -262,6 +263,56 @@ pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
                     (text_key("d"), id(16, 21).raw().to_le_bytes().to_vec()),
                     (vec![1, b'q'], id(16, 22).raw().to_le_bytes().to_vec()),
                 ],
+            },
+        ),
+    ]
+}
+
+/// What an `ALLOC` page holds: its ID, its LSN and its set bits after bit 0, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllocSummary {
+    pub id: PageId,
+    pub lsn: u64,
+    pub bits: Vec<u64>,
+}
+
+/// Builds the page a summary describes: formatted, then each bit set in order.
+pub fn build_alloc(s: &AllocSummary) -> Vec<u8> {
+    let mut p = AllocPage::init(vec![0u8; s.id.size()], s.id, s.lsn);
+    for &bit in &s.bits {
+        p.set(bit).expect("the example's bits are valid");
+    }
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `ALLOC` page.
+pub fn summarize_alloc<B: AsRef<[u8]>>(p: &AllocPage<B>) -> AllocSummary {
+    AllocSummary {
+        id: p.id(),
+        lsn: p.header().lsn,
+        bits: p.set_bits().skip(1).collect(),
+    }
+}
+
+/// The `page-alloc/1` examples, by file name.
+pub fn alloc_examples() -> Vec<(&'static str, AllocSummary)> {
+    let b16 = bits_per_page(16);
+    vec![
+        (
+            "empty-16k.page",
+            AllocSummary {
+                id: PageId::new(14, 0).expect("valid"),
+                lsn: 0,
+                bits: vec![],
+            },
+        ),
+        (
+            "scattered-64k.page",
+            AllocSummary {
+                id: PageId::new(16, b16).expect("valid"),
+                lsn: 0x0001_0000_0000_2a40,
+                bits: vec![1, 2, 3, 7, 8, 63, 64, 65, 1000, b16 - 1],
             },
         ),
     ]

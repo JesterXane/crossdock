@@ -151,6 +151,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `otlp-file/1` | crossdb-diag-store | [CrossDB OTLP File Format](CrossDB-OTLP-File-Format) | `crates/crossdb-diag-store/golden/otlp-file/v1/` | `pending:JAM-1008` |
 | `page-row/1` | crossdb-page | [ROW pages](#row-pages-page-row1) | `crates/crossdb-page/golden/page-row/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `page-btree/1` | crossdb-page | [BTREE pages](#btree-pages-page-btree1) | `crates/crossdb-page/golden/page-btree/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
+| `page-alloc/1` | crossdb-page | [ALLOC pages](#alloc-pages-page-alloc1) | `crates/crossdb-page/golden/page-alloc/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `data-file/1` | crossdb-page | [Data files](#data-files-data-file1) | `crates/crossdb-page/golden/data-file/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `doublewrite/1` | crossdb-page | [The doublewrite file](#the-doublewrite-file-doublewrite1) | `crates/crossdb-page/golden/doublewrite/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
@@ -165,7 +166,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); `ROW` (1), `BTREE` (7) and `ALLOC` (10) are readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -173,7 +174,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 18's `page-btree/1` (JAM-745) joined it the same way; its fuzz target is pending on JAM-1053. DB 18 also added `wal-segment/3`, and epoch 1 now writes it instead of version 2, for the same reason as DB 17's change (it follows from DB 18 decision 66 and DB 17 decision 19's precedent); its fuzz target is pending on JAM-1053.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 18's `page-btree/1` and `page-alloc/1` (JAM-745) joined it the same way; their fuzz targets are pending on JAM-1053. DB 18 also added `wal-segment/3`, and epoch 1 now writes it instead of version 2, for the same reason as DB 17's change (it follows from DB 18 decision 66 and DB 17 decision 19's precedent); its fuzz target is pending on JAM-1053.
 
 ## Primitive format IDs
 
@@ -548,6 +549,7 @@ DB 13 (JAM-740) defines the page every table and index is stored in, the files t
 | -- | -- |
 | `page-row/1` | the [common page header](#common-page-header) followed by the [`ROW` page body](#row-pages-page-row1) |
 | `page-btree/1` | DB 18 (JAM-745): the common page header followed by the [`BTREE` node body](#btree-pages-page-btree1) |
+| `page-alloc/1` | DB 18 (JAM-745): the common page header followed by the [`ALLOC` bitmap body](#alloc-pages-page-alloc1) |
 | `data-file/1` | a [data file](#data-files-data-file1): `crossdb.data.<n>`, holding the pages of one size class |
 | `doublewrite/1` | the [doublewrite file](#the-doublewrite-file-doublewrite1): `crossdb.dwb`, one per data directory |
 
@@ -583,7 +585,7 @@ Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where
 
 The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
 
-**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE` and reserves `LOCATOR` and `CSR`, whose formats it specifies before it writes them.
+**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE` and `ALLOC` and reserves `LOCATOR` and `CSR`, whose formats it specifies before it writes them.
 
 | ID | Page type | Status |
 | -- | -- | -- |
@@ -593,9 +595,10 @@ The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits
 | 4 | `TILE` | reserved |
 | 5 | `DOC` | reserved; planned in DB 18 as `page-doc/1`, the overflow pages of large documents |
 | 6 | `LOG` | reserved |
-| 7 | `BTREE`: B+tree nodes | `page-btree/1`, DB 18 (draft, in review) |
+| 7 | `BTREE`: B+tree nodes | `page-btree/1`, DB 18 |
 | 8 | `LOCATOR` | reserved; planned in DB 18 as `page-locator/1`, UID to coordinate |
 | 9 | `CSR` | reserved; planned in DB 18 as `page-csr/1`, the adjacency index |
+| 10 | `ALLOC`: page allocation bitmaps | `page-alloc/1`, DB 18 |
 
 ### ROW pages (`page-row/1`)
 
@@ -737,6 +740,25 @@ A `BTREE` page passes the common header's checks, then:
 - for codec 0: `136 + 8c ≤ t ≤ page_len − align8(l) − align8(h)`; every entry lies within `t` and the fences, is 8-byte aligned, and no two entries overlap; each slot's key head matches its suffix; keys (prefix plus suffix) strictly increase by slot and lie within the fences (`low ≤ k < high` in a leaf, `low < k < high` in an inner node); an inner node's values are 8 bytes, each a page ID of the node's size class; each leaf value has its kind's fixed part; the free space, the gaps and all padding are zero;
 - for codec 1: the compressed image decodes to exactly `page_len − 136` bytes and the decoded node passes the codec 0 checks; the deltas lie before `page_len`, their operations are 1 or 2, their reserved bytes and padding are zero, and their keys lie within the fences; the free space is zero.
 
+### ALLOC pages (`page-alloc/1`)
+
+Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 69 and 70; rule 14). An `ALLOC` page records which pages of its size class are in use, one bit per page. SQL Server keeps allocation the same way, in bitmap pages of its own: each GAM page has one bit per 64 KiB extent and covers about 4 GiB ([Page and Extent Architecture Guide](https://learn.microsoft.com/en-us/sql/relational-databases/pages-and-extents-architecture-guide)). Unlike a GAM bit, which is 1 for a free extent, an `ALLOC` bit is 1 for a page in use, and it covers one page, not an extent. Allocating or freeing a page is a logged change to its `ALLOC` page in the transaction that needs it, so it commits and rolls back with that transaction.
+
+**Placement.** Each `ALLOC` page of size class `n` covers `B = 8 × (2^n − 88)` pages: 130,368 for 16 KiB pages, 523,584 for 64 KiB pages. `ALLOC` page `k` is page index `k × B` of its class and covers indexes `k × B` up to `(k + 1) × B − 1`, its own index included. Those indexes are reserved for `ALLOC` pages: no other page is written there.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..80 | first index | `u64`: `k × B`, the page's own index |
+| 80..84 | allocated count | `u32`: how many bits are set |
+| 84..88 | reserved | zero |
+| 88..page_len | bitmap | bit `i` (byte `88 + i / 8`, bit `i mod 8`, least significant first) is set when page index `first + i` is in use |
+
+Bit 0 is the `ALLOC` page itself and is always set. An `ALLOC` page that was never written (an all-zero page) means no page in its range is in use; the allocator formats it before it hands out its first page.
+
+**Allocating and freeing.** A page is allocated by setting its bit and freed by clearing it, each a logged change ([ALLOC operations](#alloc-operations-db-18)). The allocator hands out the lowest free index of the class, starting from `ALLOC` page 0 and formatting the next `ALLOC` page when every earlier range is full. A freed page's bytes are left as they are; the page cache keeps the versions pinned readers still need, so a page freed and reused at once never changes what an older snapshot reads. Callers that choose page IDs themselves (the `ROW` page API) do not use the allocator and must not use indexes it reserves or owns.
+
+**Checks.** An `ALLOC` page passes the common header's checks, then: its first index equals its own page index and is a multiple of `B`; bit 0 is set; the allocated count equals the number of set bits; the reserved bytes are zero.
+
 ### Data files (`data-file/1`)
 
 `crossdb.data.<n>` holds the pages of size class `n`, where `<n>` is written in decimal (`crossdb.data.16` for 64 KiB pages).
@@ -801,13 +823,14 @@ A data file or the doublewrite file is never created in place, so a crash never 
 
 Every page read checks, in this order, and rejects the page with its page ID, the byte offset and the field:
 
-- the page prefix: the page type ID is known (`ROW` or `BTREE`), the page version is 1, `page_len` is `2^n` for the size class requested;
+- the page prefix: the page type ID is known (`ROW`, `BTREE` or `ALLOC`), the page version is 1, `page_len` is `2^n` for the size class requested;
 - the checksum;
 - the page ID equals the ID the page was read for: a page written to the wrong place still has a valid checksum, and only this check catches it;
 - the size class matches the page ID's top 5 bits plus 12;
 - reserved bytes, the flags, the nonce and the tag are zero;
 - for `ROW`: `88 + 8s ≤ t ≤ page_len`; every live slot lies within `t..page_len`, is 8-byte aligned and at least 8 bytes long, and no two live tuples overlap; every dead slot is exactly offset 0 and length `0x8000_0000`; each tuple's record version is 1, its reserved bits are zero and its body length is its slot's length minus 8; the free space and the gaps between tuples are zero;
-- for `BTREE`: the rules in [BTREE pages, Checks](#checks).
+- for `BTREE`: the rules in [BTREE pages, Checks](#checks);
+- for `ALLOC`: the rules in [ALLOC pages](#alloc-pages-page-alloc1).
 
 **Repair and quarantine.** A page that fails its checksum or page ID check (or another field of the page prefix) on a read emits `page.checksum_failed`, with the data file, the page ID, its offset, the problem (`checksum`, `misdirected` with the page ID found, or the field's name) and, for a misdirected page, the ID its bytes name. The read error itself carries both checksums. Then, holding the ring's lock so no write of the page is half done:
 
@@ -824,6 +847,7 @@ Under `crossdb/crates/crossdb-page/golden/`:
 | -- | -- |
 | `page-row/v1/` | an empty 64 KiB `ROW` page; a 64 KiB page with live tuples, a dead slot and an MVCC-flagged tuple; a 4 KiB page; a 1 MiB page with a page LSN set |
 | `page-btree/v1/` | DB 18: an empty 16 KiB root leaf; a 16 KiB secondary leaf with siblings, prefix-sharing fences, a non-unique key under two UIDs and `INCLUDE` bytes; a 4 KiB primary leaf with an infinite low fence; a 16 KiB co-access leaf; a 64 KiB inner node at level 2 with a truncated separator |
+| `page-alloc/v1/` | DB 18: a freshly formatted 16 KiB `ALLOC` page 0; a 64 KiB `ALLOC` page 1 (first index 523,584) with scattered bits set |
 | `data-file/v1/` | a class-16 data file holding two pages |
 | `doublewrite/v1/` | a doublewrite file whose ring holds two batches, the second one wrapped to the ring's start |
 
@@ -915,7 +939,7 @@ A transaction's first record begins it; there is no begin record (decision 14).
 | Bytes (from the body's start) | Field | Value |
 | -- | -- | -- |
 | 0..8 | page ID | `u64` ([page IDs](#size-classes-and-page-ids)) |
-| 8..10 | page type ID | `u16`: `1` (`ROW`); in a batch that starts in a `wal-segment/3` segment, also `7` (`BTREE`) |
+| 8..10 | page type ID | `u16`: `1` (`ROW`); in a batch that starts in a `wal-segment/3` segment, also `7` (`BTREE`) and `10` (`ALLOC`) |
 | 10 | operation | `u8`, from the page type's table |
 | 11 | reserved | zero |
 | 12..16 | slot | `u32` |
@@ -950,7 +974,7 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14
 | 4 | replace | the old entry | the new entry, with the same key | put the new value in `slot` | put the old value in `slot` |
 | 5 | rewrite | the old body | the new body | make bytes `72..page_len` the new body | make them the old body |
 
-A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed, inside one system transaction (decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
+A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed. One caused by a user's write is logged in that writer's transaction and commits or rolls back with it; structure work done between user transactions (bulk load, the online build, scheduler jobs) runs in a system transaction of its own (decision 68, amending decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
 
 A logged **entry**:
 
@@ -984,6 +1008,18 @@ A logged **node header** (the format operation):
 | .. | padding | zero, to a multiple of 8 |
 
 Its length is exactly `40 + align8(l) + align8(h)`; when both fences are finite, the low fence sorts before the high fence. The codec of a formatted node is 0.
+
+### ALLOC operations (DB 18)
+
+Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 69 and 70; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to an [`ALLOC` page](#alloc-pages-page-alloc1) carries no bytes: its slot is the bit number, and both its lengths are 0.
+
+| Operation | Name | Redo | Undo |
+| -- | -- | -- | -- |
+| 1 | format | make the page an empty `ALLOC` page of its size class: first index its own index, bit 0 set, count 1; slot must be 0, and the page's index a multiple of `B` | none: the page held no data, and no CLR is logged (as for `ROW`) |
+| 2 | set | set bit `slot`, which must be clear; `slot` is from 1 to `B − 1` | clear bit `slot` |
+| 3 | clear | clear bit `slot`, which must be set; `slot` is from 1 to `B − 1` | set bit `slot` |
+
+The slot is a `u32`, so in size classes 30 and 31 (1 and 2 GiB pages), where `B` passes `2^32`, a record can name only bits below `2^32`; the allocator does not hand out a page whose bit is above that.
 
 ### Checkpoint records (DB 17)
 

@@ -4,6 +4,7 @@
 //! [`FormatError`] naming the field and its byte offset, and never panics. In batches and records the offset is the
 //! LSN: the byte's position in the log's stream.
 
+use crossdb_page::alloc;
 use crossdb_page::btree::{HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
 use crossdb_page::header::HEADER_LEN;
 use crossdb_page::row::check_tuple;
@@ -63,6 +64,8 @@ pub const MAX_HOLD_NAME: usize = 64;
 pub const ROW_PAGE_TYPE: u16 = 1;
 /// The page type ID of `BTREE` pages, logged from `wal-segment/3` (DB 18).
 pub const BTREE_PAGE_TYPE: u16 = 7;
+/// The page type ID of `ALLOC` pages, logged from `wal-segment/3` (DB 18).
+pub const ALLOC_PAGE_TYPE: u16 = 10;
 /// A logged node header's fixed part (wiki: "BTREE operations").
 pub const NODE_HEADER_FIXED_LEN: usize = 40;
 /// The record version this binary writes and reads.
@@ -359,16 +362,52 @@ impl BtreeOp {
     }
 }
 
+/// An `ALLOC` page operation (wiki: "ALLOC operations (DB 18)"). The change's slot is the bit; no bytes are logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllocOp {
+    /// Make the page an empty `ALLOC` page. Its slot is 0.
+    Format,
+    /// Set the slot's bit, which is clear.
+    Set,
+    /// Clear the slot's bit, which is set.
+    Clear,
+}
+
+impl AllocOp {
+    pub fn code(&self) -> u8 {
+        match self {
+            AllocOp::Format => 1,
+            AllocOp::Set => 2,
+            AllocOp::Clear => 3,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            AllocOp::Format => "format",
+            AllocOp::Set => "set",
+            AllocOp::Clear => "clear",
+        }
+    }
+}
+
 /// An operation on a page of one type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageOp {
     Row(RowOp),
+    Alloc(AllocOp),
     Btree(BtreeOp),
 }
 
 impl From<RowOp> for PageOp {
     fn from(op: RowOp) -> PageOp {
         PageOp::Row(op)
+    }
+}
+
+impl From<AllocOp> for PageOp {
+    fn from(op: AllocOp) -> PageOp {
+        PageOp::Alloc(op)
     }
 }
 
@@ -384,6 +423,7 @@ impl PageOp {
         match self {
             PageOp::Row(_) => ROW_PAGE_TYPE,
             PageOp::Btree(_) => BTREE_PAGE_TYPE,
+            PageOp::Alloc(_) => ALLOC_PAGE_TYPE,
         }
     }
 
@@ -391,6 +431,7 @@ impl PageOp {
         match self {
             PageOp::Row(o) => o.code(),
             PageOp::Btree(o) => o.code(),
+            PageOp::Alloc(o) => o.code(),
         }
     }
 
@@ -398,6 +439,7 @@ impl PageOp {
         match self {
             PageOp::Row(o) => o.name(),
             PageOp::Btree(o) => o.name(),
+            PageOp::Alloc(o) => o.name(),
         }
     }
 
@@ -405,7 +447,7 @@ impl PageOp {
     pub fn min_segment_version(&self) -> u16 {
         match self {
             PageOp::Row(_) => 1,
-            PageOp::Btree(_) => BTREE_SEGMENT_VERSION,
+            PageOp::Btree(_) | PageOp::Alloc(_) => BTREE_SEGMENT_VERSION,
         }
     }
 
@@ -417,6 +459,7 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Replace { key, old, .. }) => encode_entry(key, old),
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.clone(),
             PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => Vec::new(),
+            PageOp::Alloc(_) => Vec::new(),
         }
     }
 
@@ -429,6 +472,7 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Replace { key, new, .. }) => encode_entry(key, new),
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.clone(),
             PageOp::Btree(BtreeOp::Delete { .. }) => Vec::new(),
+            PageOp::Alloc(_) => Vec::new(),
         }
     }
 
@@ -439,6 +483,7 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Replace { key, old, .. }) => entry_len(key, old),
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.len(),
             PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => 0,
+            PageOp::Alloc(_) => 0,
         }
     }
 
@@ -450,6 +495,7 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Replace { key, new, .. }) => entry_len(key, new),
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.len(),
             PageOp::Btree(BtreeOp::Delete { .. }) => 0,
+            PageOp::Alloc(_) => 0,
         }
     }
 }
@@ -819,6 +865,9 @@ fn decode_change(b: &[u8], base: u64, segment_version: u16) -> Result<PageChange
         BTREE_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
             decode_btree_change(b, base, page)
         }
+        ALLOC_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
+            decode_alloc_change(b, base, page)
+        }
         _ => Err(fail(
             base,
             8,
@@ -949,6 +998,71 @@ fn decode_btree_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, 
         page,
         slot,
         op: PageOp::Btree(op),
+    })
+}
+
+/// Decodes an `ALLOC` change body (wiki: "ALLOC operations (DB 18)").
+fn decode_alloc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let code = b[10];
+    let op = match code {
+        1 => AllocOp::Format,
+        2 => AllocOp::Set,
+        3 => AllocOp::Clear,
+        _ => {
+            return Err(fail(
+                base,
+                10,
+                "operation",
+                Problem::NotAllowed { value: code.into() },
+            ));
+        }
+    };
+    let (slot, old, new) = change_parts(b, base)?;
+    if !old.is_empty() {
+        return Err(fail(
+            base,
+            16,
+            "old length",
+            Problem::NotAllowed {
+                value: old.len() as u64,
+            },
+        ));
+    }
+    if !new.is_empty() {
+        return Err(fail(
+            base,
+            20,
+            "new length",
+            Problem::NotAllowed {
+                value: new.len() as u64,
+            },
+        ));
+    }
+    let bits = alloc::bits_per_page(page.class());
+    let ok = match op {
+        AllocOp::Format => slot == 0,
+        AllocOp::Set | AllocOp::Clear => slot != 0 && u64::from(slot) < bits,
+    };
+    if !ok {
+        return Err(fail(
+            base,
+            12,
+            "slot",
+            Problem::NotAllowed { value: slot.into() },
+        ));
+    }
+    if !alloc::is_alloc_place(page) {
+        return Err(fail(
+            base,
+            0,
+            "page ID",
+            Problem::NotAllowed { value: page.raw() },
+        ));
+    }
+    Ok(PageChange {
+        page,
+        slot,
+        op: PageOp::Alloc(op),
     })
 }
 
@@ -2183,5 +2297,65 @@ mod tests {
             new.pop();
         }
         assert_eq!(err(&enc(&c)), (20, "new length"));
+    }
+
+    #[test]
+    fn alloc_changes_round_trip_only_from_segment_version_3() {
+        let page = PageId::new(14, 130_368).unwrap();
+        for (slot, op) in [
+            (0, AllocOp::Format),
+            (7, AllocOp::Set),
+            (130_367, AllocOp::Clear),
+        ] {
+            let c = PageChange {
+                page,
+                slot,
+                op: op.into(),
+            };
+            check_change(&c).unwrap();
+            let mut b = Vec::new();
+            encode_change(&mut b, &c);
+            assert_eq!(b.len(), CHANGE_FIXED_LEN);
+            assert_eq!(decode_change(&b, 0, 3).unwrap(), c, "{}", c.op.name());
+            assert_eq!(decode_change(&b, 0, 2).unwrap_err().field, "page type");
+            assert_eq!(c.op.min_segment_version(), 3);
+        }
+    }
+
+    #[test]
+    fn every_alloc_rule_is_checked_with_its_offset_and_field() {
+        let page = PageId::new(14, 0).unwrap();
+        let enc = |slot: u32, op: AllocOp, page: PageId| {
+            let mut b = Vec::new();
+            encode_change(
+                &mut b,
+                &PageChange {
+                    page,
+                    slot,
+                    op: op.into(),
+                },
+            );
+            b
+        };
+        let err = |b: &[u8]| {
+            let e = decode_change(b, 0, 3).unwrap_err();
+            (e.offset, e.field)
+        };
+        let mut b = enc(1, AllocOp::Set, page);
+        b[10] = 4;
+        assert_eq!(err(&b), (10, "operation"));
+        assert_eq!(err(&enc(1, AllocOp::Format, page)), (12, "slot"));
+        assert_eq!(err(&enc(0, AllocOp::Set, page)), (12, "slot"));
+        assert_eq!(err(&enc(130_368, AllocOp::Clear, page)), (12, "slot"));
+        let off = PageId::new(14, 5).unwrap();
+        assert_eq!(err(&enc(1, AllocOp::Set, off)), (0, "page ID"));
+        let mut b = enc(1, AllocOp::Set, page);
+        b[16] = 8;
+        b.extend_from_slice(&[0u8; 8]);
+        assert_eq!(err(&b), (16, "old length"));
+        let mut b = enc(1, AllocOp::Set, page);
+        b[20] = 8;
+        b.extend_from_slice(&[0u8; 8]);
+        assert_eq!(err(&b), (20, "new length"));
     }
 }

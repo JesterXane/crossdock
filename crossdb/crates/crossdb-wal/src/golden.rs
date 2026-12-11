@@ -19,7 +19,7 @@ use crossdb_page::{BtreePage, LeafKind, NodeSpec, PageId};
 use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
-    BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage, Hold,
+    AllocOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage, Hold,
     MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp, SEGMENT_DATA_AT,
     SegmentHeader, check_batch, decode_control, decode_segment_header, encode_control_version,
     encode_record, encode_segment_header, padded, record_len, seal_batch, segment_name,
@@ -468,14 +468,15 @@ fn segments_example_in(version: u16) -> SegmentsExample {
 }
 
 /// The `wal-segment/3` example (DB 18): the records of [`segments_example_v2`], plus a fifth batch in which
-/// transaction 6 changes `BTREE` page 1 of the 4 KiB class:
+/// transaction 6 allocates and changes `BTREE` page 1 of the 4 KiB class:
 ///
-/// 1. formats it as a leaf of a secondary index between fences `b` and `y`, with a right sibling;
-/// 2. inserts `c` and then `m` at slots 0 and 1;
-/// 3. replaces `c`'s value with one carrying `INCLUDE` bytes;
-/// 4. deletes `m`;
-/// 5. rewrites the whole body (a split's left half: the high fence lowered to `k`);
-/// 6. rolls the rewrite back with a CLR (undo-next: the delete) and commits.
+/// 1. formats `ALLOC` page 0 of the class, sets bits 1 and 2, and clears bit 2 again;
+/// 2. formats the node as a leaf of a secondary index between fences `b` and `y`, with a right sibling;
+/// 3. inserts `c` and then `m` at slots 0 and 1;
+/// 4. replaces `c`'s value with one carrying `INCLUDE` bytes;
+/// 5. deletes `m`;
+/// 6. rewrites the whole body (a split's left half: the high fence lowered to `k`);
+/// 7. rolls the rewrite back with a CLR (undo-next: the delete) and commits.
 pub fn segments_example_v3() -> SegmentsExample {
     segments_example_in(3)
 }
@@ -501,6 +502,22 @@ fn btree_batch(l: &mut Layout) {
     after.insert(b"c", &with_include).expect("the example fits");
     let (old_body, new_body) = (before.body().to_vec(), after.body().to_vec());
     let add = |l: &mut Layout, slot, op| l.add(6, RecordBody::Change(btree_change(1, slot, op)));
+    let alloc = PageId::new(12, 0).expect("a valid example ID");
+    for (slot, op) in [
+        (0, AllocOp::Format),
+        (1, AllocOp::Set),
+        (2, AllocOp::Set),
+        (2, AllocOp::Clear),
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: alloc,
+                slot,
+                op: op.into(),
+            }),
+        );
+    }
     add(l, 0, BtreeOp::Format { spec: spec(b"y") });
     add(
         l,

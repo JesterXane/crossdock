@@ -852,6 +852,28 @@ fn check_page_btree(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-alloc/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ALLOC pages").
+fn check_page_alloc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{alloc_examples, summarize_alloc};
+    let examples = alloc_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::AllocPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_alloc(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
 fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let (name, expected) = crossdb_page::golden::data_file_example();
@@ -1276,6 +1298,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "page-btree",
         version: 1,
         check: check_page_btree,
+    },
+    Golden {
+        id: "page-alloc",
+        version: 1,
+        check: check_page_alloc,
     },
     Golden {
         id: "data-file",

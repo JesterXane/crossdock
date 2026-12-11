@@ -93,7 +93,7 @@ impl fmt::Display for PageId {
     }
 }
 
-/// The page type IDs. 0 is invalid. [`PageType::Row`] (DB 13) and [`PageType::Btree`] (DB 18) have formats; the
+/// The page type IDs. 0 is invalid. [`PageType::Row`] (DB 13), [`PageType::Btree`] and [`PageType::Alloc`] (DB 18) have formats; the
 /// others are reserved so their numbers never change (DB 13 decision 9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
@@ -107,14 +107,16 @@ pub enum PageType {
     Btree = 7,
     Locator = 8,
     Csr = 9,
+    Alloc = 10,
 }
 
 impl PageType {
-    /// The page type with ID `id`, if it is one this binary can read: `ROW` and `BTREE`.
+    /// The page type with ID `id`, if it is one this binary can read: `ROW`, `BTREE` and `ALLOC`.
     pub fn readable(id: u16) -> Option<PageType> {
         match id {
             1 => Some(PageType::Row),
             7 => Some(PageType::Btree),
+            10 => Some(PageType::Alloc),
             _ => None,
         }
     }
@@ -130,6 +132,7 @@ impl PageType {
             PageType::Btree => "BTREE",
             PageType::Locator => "LOCATOR",
             PageType::Csr => "CSR",
+            PageType::Alloc => "ALLOC",
         }
     }
 }

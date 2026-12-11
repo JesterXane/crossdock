@@ -1,4 +1,4 @@
-//! Golden files of `page-row/1`, `page-btree/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
+//! Golden files of `page-row/1`, `page-btree/1`, `page-alloc/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
 //! to the summaries in [`crossdb_page::golden`], and the writer must still write them byte for byte. To regenerate
 //! after an intentional change of the *writer* (never of v1's bytes), run
 //! `cargo test -p crossdb-page --test golden -- --ignored write_golden_files` and review the diff.
@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use crossdb_prims::xxhash::xxh64;
 
 use crossdb_page::golden::{
-    btree_examples, build_btree, build_data_file, build_doublewrite, build_row, data_file_example,
-    doublewrite_example, row_examples, summarize_btree, summarize_data_file, summarize_doublewrite,
-    summarize_row,
+    alloc_examples, btree_examples, build_alloc, build_btree, build_data_file, build_doublewrite,
+    build_row, data_file_example, doublewrite_example, row_examples, summarize_alloc,
+    summarize_btree, summarize_data_file, summarize_doublewrite, summarize_row,
 };
-use crossdb_page::{BtreePage, RowPage};
+use crossdb_page::{AllocPage, BtreePage, RowPage};
 
 fn dir(format: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,6 +37,12 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
         assert_eq!(summarize_btree(&p), s, "{name}");
         assert_eq!(build_btree(&s), bytes, "{name}");
     }
+    for (name, s) in alloc_examples() {
+        let bytes = std::fs::read(dir("page-alloc").join(name)).unwrap();
+        let p = AllocPage::open(&bytes[..], s.id, 0).unwrap();
+        assert_eq!(summarize_alloc(&p), s, "{name}");
+        assert_eq!(build_alloc(&s), bytes, "{name}");
+    }
     let (name, d) = data_file_example();
     let bytes = std::fs::read(dir("data-file").join(name)).unwrap();
     assert_eq!(summarize_data_file(&bytes, d.class).unwrap(), d);
@@ -47,29 +53,38 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
     assert_eq!(build_doublewrite(&w), bytes);
 }
 
-/// Writes the `page-btree/1` files that are missing, never overwriting one (wiki: "Golden files"). Run with
+/// Writes the `page-btree/1` and `page-alloc/1` files that are missing, never overwriting one (wiki: "Golden files"). Run with
 /// `CROSSDB_WRITE_GOLDEN=1`.
 #[test]
-fn write_missing_btree_golden_files() {
+fn write_missing_new_golden_files() {
     if std::env::var_os("CROSSDB_WRITE_GOLDEN").is_none() {
         return;
     }
-    let d = dir("page-btree");
-    std::fs::create_dir_all(&d).unwrap();
-    let mut digests = std::fs::read_to_string(d.join("DIGESTS")).unwrap_or_default();
-    for (name, s) in btree_examples() {
-        let path = d.join(name);
-        if !path.exists() {
-            let bytes = build_btree(&s);
-            std::fs::write(path, &bytes).unwrap();
-            digests.push_str(&format!(
-                "{name} len={} xxh64={:016x}\n",
-                bytes.len(),
-                xxh64(&bytes, 0)
-            ));
+    let btree: Vec<_> = btree_examples()
+        .into_iter()
+        .map(|(n, s)| (n, build_btree(&s)))
+        .collect();
+    let alloc: Vec<_> = alloc_examples()
+        .into_iter()
+        .map(|(n, s)| (n, build_alloc(&s)))
+        .collect();
+    for (format, files) in [("page-btree", btree), ("page-alloc", alloc)] {
+        let d = dir(format);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut digests = std::fs::read_to_string(d.join("DIGESTS")).unwrap_or_default();
+        for (name, bytes) in files {
+            let path = d.join(name);
+            if !path.exists() {
+                std::fs::write(path, &bytes).unwrap();
+                digests.push_str(&format!(
+                    "{name} len={} xxh64={:016x}\n",
+                    bytes.len(),
+                    xxh64(&bytes, 0)
+                ));
+            }
         }
+        std::fs::write(d.join("DIGESTS"), digests).unwrap();
     }
-    std::fs::write(d.join("DIGESTS"), digests).unwrap();
 }
 
 #[test]

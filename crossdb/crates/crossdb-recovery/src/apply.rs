@@ -1,9 +1,9 @@
-//! Applying a logged `ROW` or `BTREE` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
+//! Applying a logged `ROW`, `BTREE` or `ALLOC` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
 //! a change or a CLR's change; undo applies a change's inverse and logs it as a CLR.
 
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
-use crossdb_page::{BtreePage, NodeError, PageId, PageType, PutError};
-use crossdb_wal::{BtreeOp, PageChange, PageOp, RowOp};
+use crossdb_page::{AllocPage, BtreePage, NodeError, PageId, PageType, PutError};
+use crossdb_wal::{AllocOp, BtreeOp, PageChange, PageOp, RowOp};
 
 /// `tuple` (header included) with its has-older-versions flag clear. The flag is an in-memory hint of DB 28's version
 /// store (decision 8): it is never logged, and a page read from its data file has it cleared, so logged images and
@@ -31,6 +31,7 @@ pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Res
     match &change.op {
         PageOp::Row(op) => apply_row(id, bytes, change.slot, op),
         PageOp::Btree(op) => apply_btree(id, bytes, change.slot, op),
+        PageOp::Alloc(op) => apply_alloc(id, bytes, change.slot, *op),
     }
 }
 
@@ -126,6 +127,30 @@ fn apply_btree(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &BtreeOp) -> Resu
     }
 }
 
+/// Applies an `ALLOC` operation (wiki: "ALLOC operations (DB 18)"): a set needs a clear bit, a clear a set one.
+fn apply_alloc(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: AllocOp) -> Result<(), String> {
+    if op == AllocOp::Format {
+        let mut fresh = vec![0u8; id.size()];
+        AllocPage::init(&mut fresh[..], id, 0);
+        *bytes = fresh;
+        return Ok(());
+    }
+    if bytes.is_empty() {
+        return Err("the page does not exist and this is not its format record".into());
+    }
+    if stored_type(bytes) != PageType::Alloc as u16 {
+        return Err(format!("page {id} is not an ALLOC page"));
+    }
+    let mut page = AllocPage::trusted(&mut bytes[..]);
+    let bit = u64::from(slot);
+    match op {
+        AllocOp::Format => unreachable!("handled above"),
+        AllocOp::Set => page.set(bit),
+        AllocOp::Clear => page.clear(bit),
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// The change that undoes `change`, or `None` for a format record: undoing a format changes nothing and logs no CLR
 /// (the formatted page is left empty and unreferenced).
 pub(crate) fn inverse(change: &PageChange) -> Option<PageChange> {
@@ -159,6 +184,12 @@ pub(crate) fn inverse(change: &PageChange) -> Option<PageChange> {
                 old: new.clone(),
                 new: old.clone(),
             },
+        }
+        .into(),
+        PageOp::Alloc(op) => match op {
+            AllocOp::Format => return None,
+            AllocOp::Set => AllocOp::Clear,
+            AllocOp::Clear => AllocOp::Set,
         }
         .into(),
     };
