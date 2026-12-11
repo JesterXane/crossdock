@@ -13,5 +13,7 @@ layer = "platform"
 [dependencies]
 # leb128/1 and zigzag/1 for descriptors and documents, and the format table. Same layer.
 crossdb-prims = { path = "../crossdb-prims" }
+# Collation sort keys for collated TEXT key columns (DB 24). Same layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
 # OS randomness for UUIDv7 (file::random_bytes). Same layer.
 crossdb-sys = { path = "../crossdb-sys" }

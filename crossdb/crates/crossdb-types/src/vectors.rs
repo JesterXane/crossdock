@@ -180,6 +180,7 @@ fn parse_key_column(line: usize, s: &str) -> Result<(KeyColumn, Option<Value>), 
             ty,
             descending,
             nulls_last,
+            collation: None,
         },
         v,
     ))

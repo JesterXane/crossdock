@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-unicode-demo"
-description = "CrossDB demo: case rules, UAX 29 segmentation, collation names, version flagging and UAX 31 identifiers (DB 24a and DB 24b visual demo)."
+description = "CrossDB demo: case rules, UAX 29 segmentation, collation names, version flagging, UAX 31 identifiers, collation, sort keys, collated row keys and Unicode telemetry (DB 24a, DB 24b and DB 24 visual demo)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,4 +11,7 @@ publish.workspace = true
 layer = "demo"
 
 [dependencies]
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-types = { path = "../../crates/crossdb-types" }
 crossdb-unicode = { path = "../../crates/crossdb-unicode" }

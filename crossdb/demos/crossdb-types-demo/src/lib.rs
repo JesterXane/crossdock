@@ -303,6 +303,7 @@ pub fn encode_lines(ty: &str, text: &str) -> Vec<String> {
             ty: t.clone(),
             descending: desc,
             nulls_last: false,
+            collation: None,
         }];
         match key::encode(&col, &row) {
             Ok(bytes) => {

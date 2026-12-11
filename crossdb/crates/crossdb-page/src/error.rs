@@ -38,6 +38,14 @@ pub enum PageError {
     /// The quarantine log could not be read or written, or a release named a page that is not quarantined
     /// (`UnitNotQuarantined`).
     QuarantineLog(crossdb_diag::Error),
+    /// The page has a page LSN, but the store was opened without a write-ahead log, so the WAL rule cannot be kept
+    /// (`PageLogMissing`, DB 16 decision 25).
+    LogMissing {
+        page: PageId,
+        lsn: u64,
+    },
+    /// The write-ahead log could not be flushed past a page's LSN before the page was written.
+    Log(crossdb_diag::Error),
 }
 
 impl PageError {
@@ -50,8 +58,13 @@ impl PageError {
         match self {
             PageError::Format { page, .. } => *page,
             PageError::Misdirected { expected, .. } => Some(*expected),
-            PageError::NeverWritten { page } | PageError::Quarantined { page } => Some(*page),
-            PageError::BadId { .. } | PageError::Io(_) | PageError::QuarantineLog(_) => None,
+            PageError::NeverWritten { page }
+            | PageError::Quarantined { page }
+            | PageError::LogMissing { page, .. } => Some(*page),
+            PageError::BadId { .. }
+            | PageError::Io(_)
+            | PageError::QuarantineLog(_)
+            | PageError::Log(_) => None,
         }
     }
 }
@@ -79,6 +92,11 @@ impl fmt::Display for PageError {
             PageError::BadId { raw } => write!(f, "{raw:#x} is not a page ID"),
             PageError::Io(e) => write!(f, "{e}"),
             PageError::QuarantineLog(e) => write!(f, "{e}"),
+            PageError::LogMissing { page, lsn } => write!(
+                f,
+                "page {page}: page LSN {lsn} but the page store has no write-ahead log"
+            ),
+            PageError::Log(e) => write!(f, "write-ahead log: {e}"),
         }
     }
 }
@@ -88,7 +106,7 @@ impl std::error::Error for PageError {
         match self {
             PageError::Format { error, .. } => Some(error),
             PageError::Io(e) => Some(e),
-            PageError::QuarantineLog(e) => Some(e),
+            PageError::QuarantineLog(e) | PageError::Log(e) => Some(e),
             _ => None,
         }
     }
@@ -102,7 +120,8 @@ impl From<io::Error> for PageError {
 
 /// Error codes (DB 13 decision 21): a page whose checksum fails is `PageChecksumMismatch`, a misdirected write
 /// `PageMisdirected`, a page never written `PageNeverWritten`, a quarantined page `PageQuarantined`; any other broken
-/// field has its `FormatError` code, a bad ID is `InvalidArgument`, and I/O has its `io_code`.
+/// field has its `FormatError` code, a bad ID is `InvalidArgument`, and I/O has its `io_code`. A page LSN with no log
+/// is `PageLogMissing` (DB 16 decision 26); a log failure keeps the log's code.
 impl Diagnostic for PageError {
     fn code(&self) -> Code {
         match self {
@@ -120,7 +139,8 @@ impl Diagnostic for PageError {
             PageError::Quarantined { .. } => Code::PageQuarantined,
             PageError::BadId { .. } => Code::InvalidArgument,
             PageError::Io(e) => io_code(e),
-            PageError::QuarantineLog(e) => e.code(),
+            PageError::QuarantineLog(e) | PageError::Log(e) => e.code(),
+            PageError::LogMissing { .. } => Code::PageLogMissing,
         }
     }
 
@@ -138,6 +158,7 @@ impl Diagnostic for PageError {
                 },
             )),
             PageError::BadId { raw } => out.push(Field::new("raw", format!("{raw:#x}"))),
+            PageError::LogMissing { lsn, .. } => out.push(Field::new("lsn", *lsn)),
             _ => {}
         }
     }

@@ -13,6 +13,10 @@
 //!
 //! Every page event (`page.*`) is printed as its key=value line as it happens.
 //!
+//! The pages carry LSNs 1 to 5 as version numbers. DB 16's WAL rule refuses such pages in a store with no
+//! write-ahead log, so the demo opens its store with [`StandInLog`], an in-memory stand-in that only records how far
+//! it was asked to flush (DB 16, approved by the user on 2026-12-10).
+//!
 //! For trying it by hand: `write <dir> <class> <index> <text>` writes a one-tuple page, `read <dir> <class> <index>`
 //! reads one, `flip <dir> <class> <index> <byte>` flips a bit of one on disk, `tear <dir> <class> <index> <text>`
 //! writes a new version of one torn in half, and `release <dir> <class> <index> <reason>` releases a quarantined
@@ -22,12 +26,15 @@
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossdb_diag::Telemetry;
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::telemetry::Config;
 use crossdb_io::{Mode, Storage, StorageOptions};
-use crossdb_page::{PageError, PageId, PageStore, Recovery, RowPage, data_file, doublewrite};
+use crossdb_page::{
+    LogFlush, PageError, PageId, PageStore, Recovery, RowPage, data_file, doublewrite,
+};
 use crossdb_sys::events::{Event, EventSink};
 
 const BOLD: &str = "\x1b[1m";
@@ -102,6 +109,24 @@ impl EventSink for PageEvents {
     }
 }
 
+/// A stand-in for the write-ahead log, in memory: it writes nothing and only records how far it was asked to flush,
+/// so the store's WAL rule lets this demo's pages (LSNs 1 to 5) through. DB 16's `crossdb-wal-demo` uses the real log.
+#[derive(Default)]
+struct StandInLog {
+    flushed: AtomicU64,
+}
+
+impl LogFlush for StandInLog {
+    fn flushed_lsn(&self) -> u64 {
+        self.flushed.load(Ordering::Relaxed)
+    }
+
+    fn flush_past(&self, lsn: u64) -> std::result::Result<(), crossdb_diag::Error> {
+        self.flushed.fetch_max(lsn + 1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 fn open(dir: &Path) -> Result<(PageStore, Recovery)> {
     open_with(dir, None)
 }
@@ -113,7 +138,8 @@ fn open_with(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Result<(PageStor
         StorageOptions::new(Mode::Embedded),
         Arc::new(PageEvents),
     )?;
-    Ok(PageStore::open(storage, telemetry)?)
+    let log: Arc<dyn LogFlush> = Arc::new(StandInLog::default());
+    Ok(PageStore::open(storage, telemetry, Some(log))?)
 }
 
 fn show_recovery(r: &Recovery) {
@@ -193,6 +219,9 @@ fn demo(work: &Path) -> Result<()> {
         "{BOLD}CrossDB DB 13: variable-size pages, checked on every read, repaired or quarantined{RESET}"
     );
     println!("{DIM}data directory: {}{RESET}", work.display());
+    println!(
+        "{DIM}write-ahead log: an in-memory stand-in (the page LSNs are version numbers here; DB 16 has the real log){RESET}"
+    );
 
     step(
         1,

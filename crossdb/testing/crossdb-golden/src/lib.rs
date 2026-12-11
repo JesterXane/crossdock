@@ -844,6 +844,56 @@ fn check_doublewrite(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(1)
 }
 
+/// The `wal-segment/1` example's two segments decode to it (wiki: CrossDB-Storage-Format, "Write-ahead log (DB 16)").
+fn check_wal_segment(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_wal::golden::{build_segments, segments_example, summarize_segments};
+    let expected = segments_example();
+    let mut files = Vec::new();
+    for (name, _) in build_segments(&expected) {
+        let bytes = read(dir, &name)?;
+        files.push((name, bytes));
+    }
+    let found = summarize_segments(&files).map_err(|e| {
+        fail(
+            dir,
+            &e.file,
+            e.offset,
+            e.error.field,
+            e.error.problem.to_string(),
+        )
+    })?;
+    if found != expected {
+        return Err(fail(
+            dir,
+            &files[0].0,
+            0,
+            "log",
+            format!("decodes to {found:?}, expected {expected:?}"),
+        ));
+    }
+    Ok(files.len())
+}
+
+/// Every `wal-control/1` example decodes to its fields (wiki: CrossDB-Storage-Format, "The control file").
+fn check_wal_control(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_wal::golden::control_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let found = crossdb_wal::golden::summarize_control(&bytes)
+            .map_err(|e| fail(dir, name, e.offset, e.field, e.problem.to_string()))?;
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "control file",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// row-record/1 (DB 23): every vector in `rows.txt` encodes to its bytes and its bytes decode to its values.
 fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let text = String::from_utf8(read(dir, "rows.txt")?)
@@ -866,6 +916,81 @@ fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
         crossdb_types::vectors::check_key(k).map_err(|p| fail(dir, "keys.txt", 0, "vector", p))?;
     }
     Ok(keys.len())
+}
+
+/// uca-sortkey/1 (DB 24, wiki CrossDB-Sort-Key-Format): in every file, each text's sort key under the file's
+/// collation (named on its first line) is the key written after `;`.
+fn check_uca_sortkey(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    for name in &names {
+        let text = String::from_utf8(read(dir, name)?)
+            .map_err(|_| fail(dir, name, 0, "file", "not UTF-8"))?;
+        let mut collation = None;
+        for (at, line) in lines_at(text.as_bytes()) {
+            if let Some(rest) = line.strip_prefix("# uca-sortkey/1 golden file: collation ") {
+                let n = rest.split(' ').next().unwrap_or("");
+                collation = Some(
+                    crossdb_unicode::collation::Collation::resolve(n)
+                        .map_err(|e| fail(dir, name, at, "collation", e.to_string()))?,
+                );
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let c = collation.as_ref().ok_or_else(|| {
+                fail(
+                    dir,
+                    name,
+                    at,
+                    "collation",
+                    "a data line before the collation line",
+                )
+            })?;
+            let (cps, key) = line
+                .split_once(';')
+                .ok_or_else(|| fail(dir, name, at, "line", "no ';'"))?;
+            let mut s = String::new();
+            for h in cps.split_whitespace() {
+                let ch = u32::from_str_radix(h, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        fail(dir, name, at, "text", format!("{h} is not a scalar value"))
+                    })?;
+                s.push(ch);
+            }
+            let got: String = c
+                .sort_key(&s)
+                .ok_or_else(|| {
+                    fail(
+                        dir,
+                        name,
+                        at,
+                        "collation",
+                        "a binary collation has no sort key",
+                    )
+                })?
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect();
+            if got != key {
+                return Err(fail(
+                    dir,
+                    name,
+                    at,
+                    "sort key",
+                    format!("computed {got}, the file has {key}"),
+                ));
+            }
+        }
+    }
+    Ok(names.len())
 }
 
 /// Every bench-accepts file parses and writes back byte for byte (wiki: CrossDB-Bench-Result-Format).
@@ -1042,6 +1167,21 @@ pub const GOLDEN: &[Golden] = &[
         id: "doublewrite",
         version: 1,
         check: check_doublewrite,
+    },
+    Golden {
+        id: "uca-sortkey",
+        version: 1,
+        check: check_uca_sortkey,
+    },
+    Golden {
+        id: "wal-segment",
+        version: 1,
+        check: check_wal_segment,
+    },
+    Golden {
+        id: "wal-control",
+        version: 1,
+        check: check_wal_control,
     },
 ];
 

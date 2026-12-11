@@ -149,10 +149,13 @@ The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear m
 | `page-row/1` | crossdb-page | [ROW pages](#row-pages-page-row1) | `crates/crossdb-page/golden/page-row/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `data-file/1` | crossdb-page | [Data files](#data-files-data-file1) | `crates/crossdb-page/golden/data-file/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `doublewrite/1` | crossdb-page | [The doublewrite file](#the-doublewrite-file-doublewrite1) | `crates/crossdb-page/golden/doublewrite/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
+| `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
+| `wal-segment/1` | crossdb-wal | [Write-ahead log](#write-ahead-log-db-16) | `crates/crossdb-wal/golden/wal-segment/v1/` | `pending:JAM-1034` (DB 16 decision 1: the targets land in JAM-1034) |
+| `wal-control/1` | crossdb-wal | [The control file](#the-control-file-wal-control1) | `crates/crossdb-wal/golden/wal-control/v1/` | `pending:JAM-1034` (DB 16 decision 1: the targets land in JAM-1034) |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Five file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Seven file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -160,7 +163,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1 | DB 10 (JAM-737) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034.
 
 ## Primitive format IDs
 
@@ -513,7 +516,7 @@ Every value's key bytes are prefix-free (no value's bytes are a proper prefix of
 | `TIMESTAMP WITH TIME ZONE` | the UTC ticks as `TIMESTAMP`; the offset is not in the key |
 | `FLOATn` | the bits, after −0 becomes +0 and every NaN becomes the positive quiet NaN with an all-zero payload except its top bit; then a negative value has every bit inverted and any other value has its sign bit flipped; big-endian. NaN sorts after +∞, as in PostgreSQL ([Floating-Point Types](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-FLOAT)) |
 | `DECIMAL` | zero is `15`. Otherwise the value is 0.d1…dn × 10^E with d1 ≠ 0 and dn ≠ 0: a positive value is `16`, then E as `ord-int`, then the digits two at a time as bytes `0x01 + 10·a + b` (the last pair `0x01 + 10·dn + 0` if n is odd), then `00`; a negative value is `14` followed by the same bytes after E, inverted. The scale is not in the key, so 1.0 and 1.00 have one key |
-| `TEXT`, `BINARY` | the bytes, with each `00` written `00 FF`, then `00 01`. `TEXT` uses the binary collation (code point order, which is UTF-8 byte order). A column with another collation stores the collation's sort key in the same way (DB 24); the text is then read from the record, not the key |
+| `TEXT`, `BINARY` | the bytes, with each `00` written `00 FF`, then `00 01`. `TEXT` uses the binary collation (code point order, which is UTF-8 byte order). A column with another collation stores the collation's sort key ([`uca-sortkey/1`](CrossDB-Sort-Key-Format)) in the same way (DB 24); the text is then read from the record, not the key |
 | `UUID` | the 16 bytes as stored (RFC 9562 order), so UUIDv7 keys sort by their timestamp |
 | `HIERARCHY` | the components' `ord-int` codes, then `00`, so a node sorts before its descendants and siblings in component order |
 | `NODE`, `EDGE` | graph ID (8 bytes, big-endian), label ID (4 bytes, big-endian), then the element's key bytes escaped as `TEXT` is (`00` → `00 FF`, end `00 01`) |
@@ -525,7 +528,7 @@ Every value's key bytes are prefix-free (no value's bytes are a proper prefix of
 
 `JSON` and `DOCUMENT` have no key encoding: they cannot be key columns, and `ORDER BY` on them is `CQ-TYPE-0001`.
 
-**Decoding a key.** A decoder needs the key columns' types and directions. It rejects a marker other than `00`, `01` or `02`, a key that ends early, an escape other than `00 FF` or `00 01`, a non-canonical `ord-int` or decimal, a value out of its type's range, and bytes left over after the last column. Decoding gives a value equal to the one encoded; a `DECIMAL` gets the column's scale, a float's −0 and NaN payload come back as +0 and the canonical NaN, and a value with a time zone comes back with offset +00:00. The record keeps the exact value.
+**Decoding a key.** A decoder needs the key columns' types and directions. It rejects a marker other than `00`, `01` or `02`, a key that ends early, an escape other than `00 FF` or `00 01`, a non-canonical `ord-int` or decimal, a value out of its type's range, and bytes left over after the last column. Decoding gives a value equal to the one encoded; a `DECIMAL` gets the column's scale, a float's −0 and NaN payload come back as +0 and the canonical NaN, and a value with a time zone comes back with offset +00:00. The record keeps the exact value. A collated `TEXT` column (one whose key column names a collation other than a code point collation; DB 24, `KeyColumn::collation` in `crossdb/crates/crossdb-types/src/key.rs`) holds the `uca-sortkey/1` sort key, not the text, so it decodes to the sort key's bytes as a `BINARY` value; the text is read from the record. Its comparisons in SQL (`sql_eq_collated`, `sql_cmp_collated`) compare the same sort keys.
 
 ## Pages (DB 13)
 
@@ -703,3 +706,165 @@ Under `crossdb/crates/crossdb-page/golden/`:
 | `doublewrite/v1/` | a doublewrite file whose ring holds two batches, the second one wrapped to the ring's start |
 
 `crossdb-golden` decodes each one and compares it with the examples in `crossdb-page`, and the writer's tests check it still writes the same bytes.
+
+## Write-ahead log (DB 16)
+
+DB 16 (JAM-743) defines the write-ahead log (WAL): every change to a page is written here, and made durable, before the page itself may be written. Two format versions, each in `crossdb/formats.txt` and owned by `crossdb-wal`:
+
+| Format | What it is |
+| -- | -- |
+| `wal-segment/1` | a [segment file](#segment-files): `wal/crossdb.wal.<LSN>`, holding 64 MiB of the log's [batches](#batches) and [records](#records) |
+| `wal-control/1` | the [control file](#the-control-file-wal-control1): `wal/crossdb.walctl`, where reading starts and the [retention holds](#retention-holds) |
+
+Both join write epoch 1. All integers are little-endian and every field is naturally aligned ([Byte conventions](#byte-conventions)). The files live in the `wal/` folder of the data directory.
+
+### Log sequence numbers
+
+- The log is one endless stream of bytes. A **log sequence number (LSN)** is a byte position in that stream, from 0. A record's LSN is the position of its first byte (DB 16 decision 3).
+- The stream is cut into **segments** of `S` bytes, where `S` is a power of two of at least 64 KiB, fixed when the log is created and stored in every segment header and in the control file. CrossDB creates `S` = 64 MiB (decision 7). Byte `L` of the stream is in the segment that starts at `L − (L mod S)`, at offset `4096 + (L mod S)` in that segment's file.
+- The **flushed LSN** is the position just past the last durable batch, including its padding: everything before it survives a crash. A page whose page LSN (bytes 16..24 of its [header](#common-page-header)) is at or past the flushed LSN may not be written in place (the **WAL rule**, decision 11). Page LSN 0 means "never logged": no record has LSN 0, because the first batch's header is there.
+
+### Segment files
+
+`wal/crossdb.wal.<start>` holds the stream's bytes from `start` to `start + S`, where `<start>` is the segment's start LSN as 16 lowercase hex digits (`crossdb.wal.0000000004000000` is the second 64 MiB segment).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBWAL01`, checksum `crc32c/1`, file version 1, header length 56 ([File prefix](#file-prefix)) |
+| 32..40 | start LSN | `u64`, a multiple of `S`; the same as in the file's name |
+| 40..48 | segment size | `u64`, `S` |
+| 48..56 | log ID | `u64`: the same in every segment and the control file of one log |
+| 56..4096 | padding | zero |
+| 4096..4096 + S | log bytes | stream bytes `start..start + S` |
+
+The log ID is chosen when the log is created, from `std::collections::hash_map::RandomState` (seeded by the operating system's random source), so a segment copied from another log is refused.
+
+**Creating, preallocating and recycling.** A segment is created like a data file ([Creating files](#creating-files)): written as `<name>.new` at its full length, flushed, renamed into place, and the `wal/` folder flushed. The next segment is always created before the current one fills, so a commit never waits for a file to be created (decision 8). A segment no longer needed ([Retention](#retention-holds)) is **recycled** instead of deleted: it is renamed to the next future segment's name, and its header is rewritten with the new start LSN and flushed. The old batches left inside it can never be read as new ones (their LSNs and the [checksum chain](#batches) do not match). A segment whose header's start LSN differs from its name (a crash during recycling) is a spare: its header is rewritten before it is used. A segment past the end of the log whose header does not decode, or whose length is wrong, holds nothing the log needs: it is resized and its header rewritten the same way (decision 34). A damaged segment at or before the end of the log is an error.
+
+### Batches
+
+Each group-commit flush writes one **batch** (decision 6). A batch starts at an LSN that is a multiple of 4096, and is followed by zero padding to the next multiple of 4096, where the next batch starts (decision 21). A flushed byte is therefore never written again: a torn write can only damage the batch being written, which was not yet acknowledged. A batch may run past the end of its segment into the next one, so a record of any size fits (decision 22); its checksum covers the stream's bytes, wherever they are stored.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | checksum | [`xxh3-64/1`](#xxh3-641-and-xxh3-1281), seed 0, of the batch's bytes `8..batch length`, stored as a `u64` |
+| 8..16 | LSN | `u64`: the batch's own position in the stream |
+| 16..24 | batch length | `u64`: the header and records, without the padding; at least 72 |
+| 24..32 | previous checksum | `u64`: the checksum of the batch before this one; 0 for the log's first batch |
+| 32..36 | record count | `u32`, `c`, at least 1 |
+| 36..40 | reserved | zero |
+| 40..batch length | records | `c` [records](#records), one after another, each 8-byte aligned |
+| batch length.. | padding | zero, to the next multiple of 4096 |
+
+Why `xxh3-64/1`: a batch can be as large as the records in it, up to gigabytes for a large tuple, where a 64-bit checksum's lower odds of missing a random corruption are wanted; it matches the pages' checksum ([Checksums](#checksums); DB 16 decision 6).
+
+**The checksum chain.** Each batch names the checksum of the batch before it (decision 23). A crash during one write can leave a complete later batch behind a torn one, because the operating system may persist a write's blocks in any order. When the log is reopened and new batches are written from the cut, such a leftover batch fails the chain, wherever it lies.
+
+### Records
+
+Every record starts with a 32-byte header:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0 | kind | `u8`, from the table below |
+| 1 | record version | `u8`, `1` |
+| 2..8 | reserved | zero |
+| 8..16 | record length | `u64`: the whole record, header included; a multiple of 8, at least 32 |
+| 16..24 | transaction ID | `u64`, at least 1: the transaction that wrote it |
+| 24..32 | previous LSN | `u64`: the LSN of the same transaction's previous record; 0 for its first record (ARIES's undo chain) |
+| 32..record length | body | by kind |
+
+A transaction's first record begins it; there is no begin record (decision 14).
+
+| Kind | Record | Body |
+| -- | -- | -- |
+| 0 | invalid | |
+| 1 | page change | a [change body](#change-bodies) |
+| 2 | commit | none: the transaction committed |
+| 3 | abort | none: the transaction's rollback is complete (every change undone by a CLR) |
+| 4 | compensation (CLR) | `u64` undo-next LSN (the next record of the transaction still to undo; 0 when none is left), then a change body: the change that undid one earlier change. A CLR is redone, never undone |
+| 5 | checkpoint | reserved: DB 17 specifies it. A version 1 reader rejects it |
+
+**Change bodies.** A change is logical within its page (decision 13): it names the page and an operation of the page's type, carrying the bytes both to redo it and to undo it (decision 4). There are no full-page images: torn pages are the [doublewrite file](#the-doublewrite-file-doublewrite1)'s job (decision 5).
+
+| Bytes (from the body's start) | Field | Value |
+| -- | -- | -- |
+| 0..8 | page ID | `u64` ([page IDs](#size-classes-and-page-ids)) |
+| 8..10 | page type ID | `u16`; `1` (`ROW`) is the only one in version 1 |
+| 10 | operation | `u8`, from the page type's table |
+| 11 | reserved | zero |
+| 12..16 | slot | `u32` |
+| 16..20 | old length | `u32` |
+| 20..24 | new length | `u32` |
+| 24..32 | reserved | zero |
+| 32.. | old bytes | `old length` bytes, zero-padded to a multiple of 8 |
+| .. | new bytes | `new length` bytes, zero-padded to a multiple of 8 |
+
+The fixed part is 32 bytes, so every tuple starts 8-byte aligned and a record's length is a multiple of 8 (decision 30: the draft's 28-byte fixed part could not give one). The record's length must equal its header, body and padding exactly.
+
+**`ROW` operations.** A tuple's bytes are the whole [tuple](#row-pages-page-row1), its 8-byte header included, so the MVCC flag is logged with it.
+
+| Operation | Name | Old bytes | New bytes | Redo | Undo |
+| -- | -- | -- | -- | -- | -- |
+| 1 | format | none | none | make the page an empty `ROW` page of its size class; slot must be 0 | none: the page held no data |
+| 2 | insert | none | the tuple | put the tuple in `slot`, which is a dead slot or the next new one | mark `slot` dead |
+| 3 | delete | the tuple | none | mark `slot` dead | put the old tuple back in `slot` |
+| 4 | replace | the old tuple | the new tuple | put the new tuple in `slot` | put the old tuple in `slot` |
+
+Redoing any change also sets the page's LSN to the record's LSN. Compaction inside a page moves tuples without changing their slots, so it is never logged.
+
+### The control file (`wal-control/1`)
+
+`wal/crossdb.walctl` says where reading the log starts, and holds the retention holds. It is never changed in place: each change writes a new file as `crossdb.walctl.new`, flushes it and renames it into place ([Creating files](#creating-files)).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBWCTL1`, checksum `crc32c/1`, file version 1, header length `64 + 80h` |
+| 32..40 | log ID | `u64`, the same as in every segment |
+| 40..48 | segment size | `u64`, `S` |
+| 48..56 | scan start | `u64`: the LSN of a batch from which the log can be read to its end; 0 for a new log |
+| 56..60 | hold count | `u32`, `h`, at most 64 |
+| 60..64 | reserved | zero |
+| 64..64 + 80h | holds | `h` holds of 80 bytes, sorted by name |
+
+A **hold** is:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | LSN | `u64`: the oldest LSN its holder still needs |
+| 8 | name length | `u8`, from 1 to 64 |
+| 9..16 | reserved | zero |
+| 16..80 | name | the name's bytes (ASCII letters, digits, `.`, `_` and `-`), zero-padded |
+
+The scan start is moved forward when a batch is first flushed in a new segment, to that batch's LSN, so opening the log reads at most about one segment. DB 17 adds the checkpoint in version 2 of this file.
+
+### Retention holds
+
+A **retention hold** keeps the log from a given LSN onward for a named holder: a CDC consumer, a backup, a replica (decision 10). Setting and releasing a hold rewrite the control file before they return. Moving a hold forward is kept in memory and written with the next control-file change: a hold on disk that is older than in memory only keeps more log.
+
+A segment may be recycled once its whole range is before the scan start and before every hold (and, from DB 17, before the checkpoint's redo start). At most 2 segments are kept ahead of the one being written (the next one and one spare); a segment no longer needed beyond that is deleted, and the `wal/` folder flushed (decision 31).
+
+A hold **keeps** the whole segments from its own LSN up to the oldest of the scan start and every other hold. When that count first exceeds the WAL option `hold_blocking_segments` (default 16, decision 27), the `wal.hold_blocking` event is emitted (WARN); it is emitted again only after the count has fallen back under the limit (decision 32). The **archive hook** is told when a segment is complete (the flushed LSN has passed its end), with its file name; a holder that copies segments (backups, DB 112) keeps a hold until its copy is done.
+
+### Opening and reading the log
+
+**Opening** (decision 19):
+
+1. Read the control file, and check every segment's header against it (log ID, segment size, start LSN against the name).
+2. Read batches from the scan start, in order. A batch is accepted if its LSN is its position, its length fits, its checksum matches, its previous checksum is the checksum of the batch accepted before it, its padding is zero, and every record in it is valid ([Reading a record](#opening-and-reading-the-log), below).
+3. The first batch that is not accepted is the **end of the log** (the torn tail, if a crash cut a write short). Zero the rest of its segment and flush it. The next batch is written there, naming the last accepted batch's checksum.
+
+**Reading a record** checks: the kind is 1 to 4; the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW`, the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), each tuple's own header is valid ([ROW pages](#row-pages-page-row1)) and the record's length is exact. A reader rejects a record with the field and its byte offset, and never panics.
+
+A **log reader** starts at any batch's LSN (the scan start, a hold's batch, or later a checkpoint) and returns the records in order, checking each batch as above. Undo follows a transaction's previous-LSN chain backward and reads each record directly by its LSN; those bytes are before the flushed LSN and were checked when they were read forward or written. The decoders' fuzz targets are machinery, in JAM-1034 (rule 22).
+
+### Golden files
+
+Under `crossdb/crates/crossdb-wal/golden/`:
+
+| Directory | Files |
+| -- | -- |
+| `wal-segment/v1/` | two segments of a log with `S` = 64 KiB (the smallest size, so the files stay small): batches with every record kind and `ROW` operation, a batch that spans from the first segment into the second, and padding |
+| `wal-control/v1/` | a control file with no holds; a control file with two holds |
+
+`crossdb-golden` decodes each one and compares it with the examples in `crossdb-wal`, and the writer's tests check it still writes the same bytes.

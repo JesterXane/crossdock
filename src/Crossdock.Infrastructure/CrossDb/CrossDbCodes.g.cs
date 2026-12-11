@@ -30,10 +30,14 @@ public static class CrossDbCodes
     public const string DiskFull = "DiskFull";
     /// <summary>Memory could not be allocated for the request. (53200.)</summary>
     public const string OutOfMemory = "OutOfMemory";
+    /// <summary>A retention hold could not be set because the log already has the most holds it allows. (54000.)</summary>
+    public const string WalHoldLimitReached = "WalHoldLimitReached";
     /// <summary>The data directory is locked by another CrossDB process. (55006.)</summary>
     public const string DirectoryInUse = "DirectoryInUse";
     /// <summary>The unit named for release from quarantine is not quarantined. (55000.)</summary>
     public const string UnitNotQuarantined = "UnitNotQuarantined";
+    /// <summary>The retention hold named for moving or release does not exist. (55000.)</summary>
+    public const string WalHoldUnknown = "WalHoldUnknown";
     /// <summary>The operation was canceled before it finished. (57014.)</summary>
     public const string OperationCanceled = "OperationCanceled";
     /// <summary>The engine is shutting down and refused the operation. (57P01.)</summary>
@@ -62,6 +66,8 @@ public static class CrossDbCodes
     public const string TelemetryExportFailed = "TelemetryExportFailed";
     /// <summary>A condition that should be impossible happened; it is a CrossDB bug. (XX000.)</summary>
     public const string InternalError = "InternalError";
+    /// <summary>A page with a log sequence number was written to a page store opened without a write-ahead log. (XX000.)</summary>
+    public const string PageLogMissing = "PageLogMissing";
     /// <summary>A page's stored checksum does not match its bytes; the page is quarantined. (XX001.)</summary>
     public const string PageChecksumMismatch = "PageChecksumMismatch";
     /// <summary>The page asked for is quarantined because it failed its checksum or ID check. (XX001.)</summary>
@@ -84,6 +90,10 @@ public static class CrossDbCodes
     public const string QuarantineLogCorrupt = "QuarantineLogCorrupt";
     /// <summary>An OTLP telemetry file failed a check before its last complete record. (XX001.)</summary>
     public const string TelemetryFileCorrupt = "TelemetryFileCorrupt";
+    /// <summary>A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file. (XX001.)</summary>
+    public const string WalForeignSegment = "WalForeignSegment";
+    /// <summary>Write-ahead log segments exist but the log's control file does not. (XX001.)</summary>
+    public const string WalControlMissing = "WalControlMissing";
 
     /// <summary>Every code by name, in registry order.</summary>
     public static IReadOnlyDictionary<string, CrossDbCode> All { get; } = new Dictionary<string, CrossDbCode>(StringComparer.Ordinal)
@@ -99,8 +109,10 @@ public static class CrossDbCodes
         [QueueFull] = new("QueueFull", "53000", true, "A bounded engine queue was full; the work was not started."),
         [DiskFull] = new("DiskFull", "53100", false, "A write failed because the volume has no free space."),
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),
+        [WalHoldLimitReached] = new("WalHoldLimitReached", "54000", false, "A retention hold could not be set because the log already has the most holds it allows."),
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
         [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
+        [WalHoldUnknown] = new("WalHoldUnknown", "55000", false, "The retention hold named for moving or release does not exist."),
         [OperationCanceled] = new("OperationCanceled", "57014", false, "The operation was canceled before it finished."),
         [Shutdown] = new("Shutdown", "57P01", false, "The engine is shutting down and refused the operation."),
         [IoError] = new("IoError", "58030", false, "The operating system reported an I/O error."),
@@ -115,6 +127,7 @@ public static class CrossDbCodes
         [StorageProbeMismatch] = new("StorageProbeMismatch", "58000", false, "A page the self-test wrote and flushed read back different."),
         [TelemetryExportFailed] = new("TelemetryExportFailed", "58030", true, "A telemetry exporter could not write or send its signals."),
         [InternalError] = new("InternalError", "XX000", false, "A condition that should be impossible happened; it is a CrossDB bug."),
+        [PageLogMissing] = new("PageLogMissing", "XX000", false, "A page with a log sequence number was written to a page store opened without a write-ahead log."),
         [PageChecksumMismatch] = new("PageChecksumMismatch", "XX001", false, "A page's stored checksum does not match its bytes; the page is quarantined."),
         [PageQuarantined] = new("PageQuarantined", "XX001", false, "The page asked for is quarantined because it failed its checksum or ID check."),
         [PageMisdirected] = new("PageMisdirected", "XX001", false, "A page's bytes name another page: a misdirected write; the page is quarantined."),
@@ -126,6 +139,8 @@ public static class CrossDbCodes
         [EncodingInvalid] = new("EncodingInvalid", "XX001", false, "Stored bytes are not a valid encoding (for example a truncated or non-canonical varint)."),
         [QuarantineLogCorrupt] = new("QuarantineLogCorrupt", "XX001", false, "The quarantine registry's log failed a check before its last complete record."),
         [TelemetryFileCorrupt] = new("TelemetryFileCorrupt", "XX001", false, "An OTLP telemetry file failed a check before its last complete record."),
+        [WalForeignSegment] = new("WalForeignSegment", "XX001", false, "A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file."),
+        [WalControlMissing] = new("WalControlMissing", "XX001", false, "Write-ahead log segments exist but the log's control file does not."),
     };
 
     /// <summary>The exception for a code's SQLSTATE class.</summary>
@@ -136,6 +151,7 @@ public static class CrossDbCodes
         "23" => new CrossDbIntegrityException(code, message, traceId, inner),
         "40" => new CrossDbSerializationException(code, message, traceId, inner),
         "53" => new CrossDbResourceException(code, message, traceId, inner),
+        "54" => new CrossDbProgramLimitException(code, message, traceId, inner),
         "55" => new CrossDbObjectStateException(code, message, traceId, inner),
         "57" => new CrossDbInterventionException(code, message, traceId, inner),
         "58" => new CrossDbSystemException(code, message, traceId, inner),
@@ -162,6 +178,10 @@ public sealed class CrossDbSerializationException(CrossDbCode code, string messa
 
 /// <summary>A CrossDB error in SQLSTATE class 53 (Insufficient resources).</summary>
 public sealed class CrossDbResourceException(CrossDbCode code, string message, string? traceId, Exception? inner)
+    : CrossDbException(code, message, traceId, inner);
+
+/// <summary>A CrossDB error in SQLSTATE class 54 (Program limit exceeded).</summary>
+public sealed class CrossDbProgramLimitException(CrossDbCode code, string message, string? traceId, Exception? inner)
     : CrossDbException(code, message, traceId, inner);
 
 /// <summary>A CrossDB error in SQLSTATE class 55 (Object not in prerequisite state).</summary>

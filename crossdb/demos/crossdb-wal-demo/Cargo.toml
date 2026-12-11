@@ -1,0 +1,18 @@
+[package]
+name = "crossdb-wal-demo"
+description = "CrossDB demo: eight threads commit through one group-committed write-ahead log; the WAL rule flushes the log before a page is written; a relaxed commit is flushed by the timer; a torn tail is cut on reopen; a retention hold keeps segments until it is released; the WAL metrics (DB 16 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

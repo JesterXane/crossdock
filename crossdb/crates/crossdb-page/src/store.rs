@@ -13,6 +13,10 @@
 //! (`quarantine.cdbq`, decision 22): reads of it return [`PageError::Quarantined`] without touching the disk, and
 //! writes to it are refused, until [`PageStore::release`] releases it.
 //!
+//! The WAL rule (DB 16 decisions 11 and 25): before pages are written, the write-ahead log passed to
+//! [`PageStore::open`] is flushed past the highest page LSN among them. A store opened without a log writes only pages
+//! whose LSN is 0 (never logged), and refuses any other with [`PageError::LogMissing`].
+//!
 //! Events go to the [`Storage`]'s event sink (decisions 20 and 27); metrics, when a telemetry hub is passed to
 //! [`PageStore::open`], to the hub's registry (decisions 23 and 26).
 
@@ -33,6 +37,7 @@ use crate::data_file;
 use crate::doublewrite::{self, BLOCK, Image, RING_AT, Scan};
 use crate::error::PageError;
 use crate::header::{FIRST_PAGE_AT, MAX_CLASS, MIN_CLASS, PageId, read_header};
+use crate::log::LogFlush;
 
 /// What recovery found when the store opened.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -111,6 +116,7 @@ pub struct PageStore {
     ring: Mutex<Ring>,
     quarantine: Mutex<QuarantineLog>,
     stats: Arc<Stats>,
+    log: Option<Arc<dyn LogFlush>>,
 }
 
 fn options() -> OpenOptions {
@@ -181,10 +187,12 @@ fn checksum_failed(id: PageId, e: &PageError) -> Event {
 impl PageStore {
     /// Opens the page store of `storage`'s directory: creates or checks `crossdb.dwb`, opens the quarantine log, then
     /// runs recovery. With `telemetry`, the page metrics are added to its registry and the quarantine log reports a
-    /// torn tail to it.
+    /// torn tail to it. With `log`, every write keeps the WAL rule through it; without one, only pages whose LSN is 0
+    /// can be written (DB 16 decision 25).
     pub fn open(
         storage: Storage,
         telemetry: Option<&Arc<Telemetry>>,
+        log: Option<Arc<dyn LogFlush>>,
     ) -> Result<(PageStore, Recovery), PageError> {
         let (file, size) = if exists(&storage, doublewrite::FILE_NAME)? {
             let file = storage.open_file(doublewrite::FILE_NAME, &options())?;
@@ -231,6 +239,7 @@ impl PageStore {
             }),
             quarantine: Mutex::new(quarantine),
             stats,
+            log,
         };
         let recovery = store.recover()?;
         Ok((store, recovery))
@@ -484,6 +493,27 @@ impl PageStore {
         Ok(ids)
     }
 
+    /// Keeps the WAL rule for `pages` (already checked by [`PageStore::ids`]): flushes the log past the highest page
+    /// LSN when it is not yet durable, or refuses a page with an LSN when the store has no log.
+    fn keep_wal_rule(&self, ids: &[PageId], pages: &[&[u8]]) -> Result<(), PageError> {
+        let Some((id, lsn)) = ids
+            .iter()
+            .zip(pages)
+            .map(|(id, p)| (*id, crate::header::u64_at(p, 16)))
+            .max_by_key(|&(_, lsn)| lsn)
+        else {
+            return Ok(());
+        };
+        if lsn == 0 {
+            return Ok(());
+        }
+        match &self.log {
+            None => Err(PageError::LogMissing { page: id, lsn }),
+            Some(log) if lsn >= log.flushed_lsn() => log.flush_past(lsn).map_err(PageError::Log),
+            Some(_) => Ok(()),
+        }
+    }
+
     /// Appends one batch holding `pages` to the ring and flushes it (step 1). The caller holds the ring's lock until
     /// the pages are flushed in place, so no batch is overwritten (by a wrap or a grow) while its pages may still be
     /// torn.
@@ -522,13 +552,15 @@ impl PageStore {
 
     /// Writes `pages`, each a sealed page whose header names its ID, through the doublewrite file: a crash at any
     /// point leaves every page either intact or repairable on the next open. A quarantined page is refused with
-    /// [`PageError::Quarantined`], and then nothing is written.
+    /// [`PageError::Quarantined`], and then nothing is written. The WAL rule is kept first: the log is flushed past the
+    /// pages' highest LSN, or, with no log, a page whose LSN is not 0 is refused with [`PageError::LogMissing`].
     pub fn write(&self, pages: &[&[u8]]) -> Result<(), PageError> {
         if pages.is_empty() {
             return Ok(());
         }
         let mut ring = self.ring.lock().expect("ring lock");
         let ids = self.ids(pages)?;
+        self.keep_wal_rule(&ids, pages)?;
         self.write_batch(&mut ring, &ids, pages)?;
         let mut touched = BTreeSet::new();
         for (id, page) in ids.iter().zip(pages) {
@@ -549,6 +581,7 @@ impl PageStore {
     pub fn write_torn(&self, pages: &[&[u8]], cut: usize) -> Result<(), PageError> {
         let mut ring = self.ring.lock().expect("ring lock");
         let ids = self.ids(pages)?;
+        self.keep_wal_rule(&ids, pages)?;
         self.write_batch(&mut ring, &ids, pages)?;
         let id = ids[0];
         let at = id.offset().ok_or(PageError::BadId { raw: id.raw() })?;
