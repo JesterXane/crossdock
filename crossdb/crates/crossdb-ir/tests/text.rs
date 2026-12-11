@@ -352,3 +352,22 @@ fn revised_forms_are_checked() {
         "{msg}"
     );
 }
+
+#[test]
+fn parameter_markers_quote_only_the_names_that_need_it() {
+    let ok = golden("relational-12.cxir");
+    assert!(ok.contains("param $\"Customer\" UUID"));
+    let needless = ok.replace("param $min ", "param $\"min\" ");
+    let (line, _, m) = read_err(&needless);
+    assert_eq!(line, 5);
+    assert!(m.contains("needs no quotes"), "{m}");
+    let zero = ok.replace("param $2 ", "param $02 ");
+    let (_, _, m) = read_err(&zero);
+    assert!(m.contains("parameter marker"), "{m}");
+    let upper = ok.replace("param $min ", "param $Min ");
+    let (_, _, m) = read_err(&upper);
+    assert!(m.contains("parameter marker"), "{m}");
+    let undeclared = ok.replace("eq(#1, $\"Customer\")", "eq(#1, $\"Client\")");
+    let (_, _, m) = read_err(&undeclared);
+    assert!(m.contains("$\"Client\" is not declared"), "{m}");
+}

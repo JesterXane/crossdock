@@ -537,9 +537,20 @@ impl Ir {
                     want_bool(*w, "when")?;
                 }
             }
-            Op::Apply { kind, out, .. } => {
-                if (*kind == ApplyKind::Scalar) != out.is_some() {
-                    return invalid("Apply has out exactly when its kind is scalar");
+            Op::Apply { kind, on, out, .. } => {
+                if matches!(kind, ApplyKind::Scalar | ApplyKind::Mark) != out.is_some() {
+                    return invalid("Apply has out exactly when its kind is scalar or mark");
+                }
+                if (*kind == ApplyKind::Mark) != on.is_some() {
+                    return invalid("Apply has on exactly when its kind is mark");
+                }
+                if let Some(e) = on {
+                    want_bool(*e, "on")?;
+                }
+                if let (ApplyKind::Mark, Some(o)) = (kind, out)
+                    && self.cols[o.index()].ty != Type::Boolean
+                {
+                    return invalid("a mark Apply's out is BOOLEAN");
                 }
             }
             Op::Values { cols, rows } => {
@@ -774,12 +785,12 @@ impl Ir {
             Op::Apply { kind, .. } => {
                 let jk = match kind {
                     ApplyKind::Inner => JoinKind::Inner,
-                    ApplyKind::Left | ApplyKind::Scalar => JoinKind::Left,
+                    ApplyKind::Left | ApplyKind::Scalar | ApplyKind::Mark => JoinKind::Left,
                     ApplyKind::Semi => JoinKind::Semi,
                     ApplyKind::Anti => JoinKind::Anti,
                 };
                 let mut p = self.join_props(jk, None, ins[0], ins[1]);
-                if *kind == ApplyKind::Scalar {
+                if matches!(kind, ApplyKind::Scalar | ApplyKind::Mark) {
                     // One value per outer row: the outer side's keys and bounds stand.
                     p.keys = ins[0].keys.clone();
                     p.card = ins[0].card;
@@ -1460,7 +1471,9 @@ impl Ir {
             Op::Apply { kind, out, .. } => match kind {
                 ApplyKind::Inner | ApplyKind::Left => with(input(0), input(1)),
                 ApplyKind::Semi | ApplyKind::Anti => input(0),
-                ApplyKind::Scalar => with(input(0), out.iter().copied().collect()),
+                ApplyKind::Scalar | ApplyKind::Mark => {
+                    with(input(0), out.iter().copied().collect())
+                }
             },
             Op::Aggregate {
                 group,

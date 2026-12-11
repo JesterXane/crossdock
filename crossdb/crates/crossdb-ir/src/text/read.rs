@@ -286,26 +286,19 @@ impl<'a> Fields<'a> {
 impl Reader {
     fn param_line(&mut self, c: &mut Cursor<'_>) -> Result<(), ReadError> {
         c.expect(" $")?;
-        let r = c.rest();
-        let end = r.find(' ').unwrap_or(r.len());
-        let marker = &r[..end];
-        let ok = marker.chars().all(|x| x.is_ascii_digit()) || crate::op::is_plain_ident(marker);
-        if marker.is_empty() || !ok || (marker.len() > 1 && marker.starts_with('0')) {
-            return c.err("expected a parameter marker: digits or a lowercase name");
-        }
-        c.at += end;
+        let marker = read_marker(c)?;
         c.expect(" ")?;
         let (ty, nullable) = split_type(c)?;
         c.end()?;
         let id = self
             .ir
             .add_param(Param {
-                marker: marker.to_owned(),
+                marker: marker.clone(),
                 ty,
                 nullable,
             })
             .map_err(|e| ir_err(c, e))?;
-        self.params.insert(marker.to_owned(), id);
+        self.params.insert(marker, id);
         Ok(())
     }
 
@@ -443,17 +436,11 @@ impl Reader {
             }
             Some('$') => {
                 c.at += 1;
-                let r = c.rest();
-                let end = r
-                    .find(|x: char| !(x.is_ascii_alphanumeric() || x == '_'))
-                    .unwrap_or(r.len());
-                let m = &r[..end];
-                let p = self
-                    .params
-                    .get(m)
-                    .copied()
-                    .ok_or_else(|| c.error(format!("parameter ${m} is not declared")))?;
-                c.at += end;
+                let at = *c;
+                let m = read_marker(c)?;
+                let p = self.params.get(&m).copied().ok_or_else(|| {
+                    at.error(format!("parameter ${} is not declared", marker_text(&m)))
+                })?;
                 Expr::Param(p)
             }
             _ => {
@@ -709,8 +696,14 @@ impl Reader {
             "Apply" => {
                 let kind = self.word_of(f.req("kind")?, ApplyKind::from_word, "apply kind")?;
                 let params = self.cols(f.req("params")?)?;
+                let on = f.opt("on").map(|c| self.expr_whole(c)).transpose()?;
                 let out = f.opt("out").map(|c| self.col_whole(c)).transpose()?;
-                Op::Apply { kind, params, out }
+                Op::Apply {
+                    kind,
+                    params,
+                    on,
+                    out,
+                }
             }
             "Aggregate" => {
                 let group = self.cols(f.req("group")?)?;
@@ -1960,4 +1953,36 @@ fn edge_parts<'a>(c: &mut Cursor<'a>) -> Result<(Cursor<'a>, EdgeDir), ReadError
         .ok_or_else(|| close_at.error("expected the end of the edge, such as `]->`"))?;
     c.at += dir.delims().1.len();
     Ok((inner, dir))
+}
+
+/// A positional marker: decimal digits with no leading zero.
+pub(crate) fn is_number_marker(m: &str) -> bool {
+    !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()) && (m.len() == 1 || !m.starts_with('0'))
+}
+
+/// A marker after `$`: a number, a plain name, or a double-quoted name that needs the quotes.
+fn read_marker(c: &mut Cursor<'_>) -> Result<String, ReadError> {
+    if c.peek() == Some('"') {
+        let m = c.dquoted()?;
+        if is_number_marker(&m) || crate::op::is_plain_ident(&m) {
+            return c.err("a parameter marker that needs no quotes is written without them");
+        }
+        return Ok(m);
+    }
+    let r = c.rest();
+    let end = r
+        .find(|x: char| !(x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_'))
+        .unwrap_or(r.len());
+    let m = &r[..end];
+    if !(is_number_marker(m) || crate::op::is_plain_ident(m)) {
+        return c.err("expected a parameter marker: a number, a name, or a double-quoted name");
+    }
+    c.at += end;
+    Ok(m.to_owned())
+}
+
+fn marker_text(m: &str) -> String {
+    let mut s = String::new();
+    super::write::write_marker(&mut s, m);
+    s.split_off(1)
 }

@@ -159,3 +159,29 @@ fn card_arithmetic() {
     );
     assert_eq!(any.times(Card::NONE), Card::NONE);
 }
+
+#[test]
+fn a_mark_apply_adds_a_nullable_boolean_and_keeps_the_outer_rows() {
+    let base = "col #1 \"a\" INT64 not-null\ncol #2 \"b\" INT64 null\ncol #3 \"m\" BOOLEAN null\n\
+                %1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = Values cols(#2) rows((lit(INT64, 2)))\n";
+    let ok =
+        format!("{base}%3 = Apply %1 %2 kind(mark) params() on(eq(#1, #2)) out(#3)\nreturn %3\n");
+    let props = props_of(&ok, 3);
+    assert_eq!(nonnull(&props), "#1", "{props}");
+    assert!(props.contains("card: 1"), "{props}");
+
+    let no_on = format!("{base}%3 = Apply %1 %2 kind(mark) params() out(#3)\nreturn %3\n");
+    let m = read_err(&no_on);
+    assert!(m.contains("on"), "{m}");
+
+    let on_elsewhere =
+        format!("{base}%3 = Apply %1 %2 kind(semi) params() on(eq(#1, #2))\nreturn %3\n");
+    let m = read_err(&on_elsewhere);
+    assert!(m.contains("on"), "{m}");
+
+    let not_bool = "col #1 \"a\" INT64 not-null\ncol #2 \"b\" INT64 null\ncol #3 \"m\" INT64 null\n\
+                    %1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = Values cols(#2) rows((lit(INT64, 2)))\n\
+                    %3 = Apply %1 %2 kind(mark) params() on(eq(#1, #2)) out(#3)\nreturn %3\n";
+    let m = read_err(not_bool);
+    assert!(m.contains("BOOLEAN"), "{m}");
+}

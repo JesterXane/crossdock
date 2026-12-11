@@ -45,7 +45,7 @@ The writer's output is canonical, and `write(read(file)) == file` for every gold
 
 - **Nodes** are numbered `%1`, `%2`, … in post-order: a depth-first walk from the `return` list, left to right, visiting each node's inputs in order before the node itself. A node reached a second time (a shared subplan, DB 37 decision 4) keeps its first number and is not printed again.
 - **Columns** are numbered `#1`, `#2`, … in the order their defining nodes are printed, and within a node in the order the node's fields name them. Each column is defined by exactly one node: a `Scan` defines its table's columns; a `Project` its computed columns; and so on (the "Outputs" column of the [catalogue](#operator-catalogue)).
-- **Parameters** keep their markers: `$1`, `$2`, … for positional ones, `$name` for named ones. `param` lines are sorted: positional ones by number, then named ones by name.
+- **Parameters** keep their markers: `$1`, `$2`, … for positional ones, `$name` for named ones. `param` lines are sorted: numbered ones by number, then named ones by name (compared as strings of Unicode scalar values).
 
 Because numbering depends only on the shape of the IR, a pipe query and the SQL query it is equivalent to print the same bytes (DB 37 decision 21). With `--no-names`, the writer prints every column name as `""`, so aliases don't count.
 
@@ -53,7 +53,7 @@ The reader accepts any numbering and any field spelling the grammar allows; `rea
 
 ## Params
 
-`param $<marker> <type> <nullability>`. `<marker>` is a number with no leading zero, or a lowercase name. `<nullability>` is `null` or `not-null`. The type is the parameter's resolved type (DB 36 decision 26).
+`param $<marker> <type> <nullability>`. `<marker>` is a number with no leading zero, or a name printed as the [names](#columns) rule says: plain when it is a lowercase letter or `_` followed by lowercase letters, digits and `_`, otherwise in double quotes (`$"Customer"`, `$"order id"`) (DB 37 decision 39). Names are exact: `$Customer` and `$customer` are different parameters. `<nullability>` is `null` or `not-null`. The type is the parameter's resolved type (DB 36 decision 26).
 
 ## Columns
 
@@ -215,7 +215,7 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `Filter` | 1 | `pred(e)` | passes |
 | `Project` | 1 | `out(#a, #b := e, …)` | the listed columns, in order; defines each `#b := e` |
 | `Join` | 2 | `kind(inner|left|right|full|cross|semi|anti)`, `on(e)?` (none for `cross`, required otherwise) | both inputs' columns; `semi` and `anti`: the left's |
-| `Apply` | 2 (outer, inner) | `kind(inner|left|semi|anti|scalar)`, `params(#a, …)`, `out(#s)?` (exactly for `scalar`) | outer, then inner (`inner`, `left`); outer (`semi`, `anti`); outer, then `#s` (`scalar`: the subquery's one value, with a max-one-row check). `params` are exactly the outer columns the inner side uses |
+| `Apply` | 2 (outer, inner) | `kind(inner|left|semi|anti|scalar|mark)`, `params(#a, …)`, `on(e)?` (exactly for `mark`), `out(#s)?` (exactly for `scalar` and `mark`) | outer, then inner (`inner`, `left`); outer (`semi`, `anti`); outer, then `#s` (`scalar`: the subquery's one value, with a max-one-row check; `mark`: a `BOOLEAN` mark, see below). `params` are exactly the outer columns the inner side uses |
 | `Aggregate` | 1 | `group(#a, …)`, `sets((#a, …), …)?`, `grouping(#g)?`, `aggs(#x := f(args) [distinct] [filter(e)] [order(…)], …)` | `group`, `grouping`, then `aggs` |
 | `Window` | 1 | `funcs(#x := f(args) over(partition(#a, …) order(…) [frame('…')]), …)` | passes; defines `funcs` |
 | `Sort` | 1 | `keys(#a asc|desc nulls-first|nulls-last, …)` | passes |
@@ -230,6 +230,8 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `MatchRecognize` | 1 | `partition(…)`, `order(…)`, `measures(#x := '…', …)`, `rows(one|all)`, `skip('…')`, `pattern('…')`, `define(v := '…', …)` | `partition` (one row per match) or the input (all rows), then `measures` |
 | `Assert` | 1 | `cond(e)`, `payload(e, …)?` | passes |
 | `Choose` | 2 or more | `when(e, …)`, `map(…)` | the `map` targets. One condition per input, or one fewer (the last input is the else). Lowers the pipe `IF` |
+
+A `mark` Apply (DB 37 decision 38) is HyPer's mark join ([Neumann, Leis and Kemper, "The Complete Story of Joins (in HyPer)", BTW 2017](https://www.btw2017.informatik.uni-stuttgart.de/slidesandpapers/F1-10-37/paper_web.pdf)): for each outer row, `#s` is `TRUE` if `on` is true for some inner row, else `NULL` if `on` is null for some inner row, else `FALSE` (also when the inner side is empty). `on` may use the outer and inner columns. It gives SQL's three-valued `EXISTS`, `IN`, `ANY` and `ALL` where they are values.
 
 `TEE` and `FORK` lower to several roots that share their input. `DESCRIBE` lowers to `Values`, one row per column of its input (DB 37 decision 29). `WITH` lowers to a shared node, not an operator. `ASOF` reads lower to `AsOf` over a `Scan`.
 
@@ -318,6 +320,40 @@ Every statement lowers into the IR (DB 37 decision 10).
 
 None of them outputs columns.
 
+## Lowering
+
+`crossdb-lower` turns one DB 36 bound statement into one IR (DB 37 decisions 10 and 12). The rules below fix the shape it builds, so a pipe query and its SQL equivalent print the same bytes (decision 21).
+
+**Columns and expressions**
+
+- Every bound relation's output column becomes an IR column, except where a node passes its input's column on. A base-table column records `base` (decision 14).
+- A literal lowers to `lit(T, v)`, `T` its bound type and `v` its value: string escapes are resolved by `crossdb-crossql`'s decoder (decision 36) and the text parsed as `T`. A literal whose text isn't a valid `T` lowers to `cast(lit(TEXT, '…'), T)`, which fails when it runs (`CQ-RUN-0003`, decision 37). `NULL` is `null(T)`; a string literal with no type of its own is `TEXT`.
+- An implicit conversion is a `cast` (decision 6). A parameter keeps its marker; a positional `?` is numbered `$1`, `$2`, … in order.
+- A binder operator lowers to its [function](#expressions); a negated form is `not(…)` around it, except `is_not_null` and `is_not_distinct`. A simple `CASE` lowers to `eq` conditions.
+
+**Queries**
+
+- `SELECT` lowers bottom-up: `Scan` or `Values` for each source, `Join` for joins (a `LATERAL` join is an `Apply`), `Filter`, `Aggregate`, `Window`, `Project`, `Distinct`, `Sort`, then `Limit`.
+- `Aggregate` groups by columns. A grouping key that is an expression is computed by a `Project` under it. Window functions are computed by a `Window` node under the `Project` that uses them.
+- A `WITH` query is lowered once and shared by every reference (decision 4); `WITH RECURSIVE` lowers to `RecursiveUnion` with a `WorkTable`.
+- A subquery lowers to an `Apply` under the node whose expression holds it, and the expression names its output (decision 9). A scalar subquery is `scalar`. `EXISTS`, `NOT EXISTS` and `IN` that are top-level conjuncts of a `WHERE` are `semi` or `anti`; anywhere else, `EXISTS`, `IN`, `ANY` and `ALL` are `mark` (decision 38): `x IN q` and `x op ANY q` are `mark` with `on(op(x, #c))`, and `x op ALL q` is `not` of the `mark` with `on(not(op(x, #c)))`. `ARRAY(q)` is `scalar` over an `Aggregate` with `fn.array_agg`.
+- Pipe steps lower to the operators they name; `IF` to `Choose`, `TEE` and `FORK` to several roots, `FINISH` to `Project out()`, `DESCRIBE` to `Values` (decision 29), and `ASSERT` to `Assert`.
+
+**Graphs and documents**
+
+- A graph pattern lowers to one `Match` (decision 15), its element filters, path filters and `WHERE` as the bound tree holds them (decision 30). A `Match` with an input is correlated through it.
+- `JSON_TABLE` lowers to `JsonTable`; one whose context reads another source's columns is the inner side of an `Apply`.
+- GQL writes lower to `GraphChange` (decision 28).
+
+**Data change, schema and sessions**
+
+- `INSERT` lowers to `Insert` over its rows; `UPDATE` and `DELETE` to `Update` and `Delete` over a `Scan` with its `rowid`; `MERGE` to `Merge` over the target's `Scan` and the source.
+- DDL lowers to its operator, with its CrossQL text clauses printed from the catalog objects DB 36 built. Transaction and session statements lower to `Transaction` and `Session`, one node per session item.
+
+**Errors**
+
+A statement whose IR would exceed a limit is `CQ-LOWER-0001` (54001), and one whose expressions nest deeper than 256 is `CQ-LOWER-0002` (54001), each located at the statement. Anything else that stops lowering is an internal error (`XX000`): the binder gave a shape lowering doesn't accept.
+
 ## Errors
 
 A read error names the line, the column (counted in Unicode scalar values from 1) and what was expected. The format is test-only, so its errors have no CrossQL code. The reader rejects, among others:
@@ -339,4 +375,4 @@ The reader is test-only and reads only files from this repository, so rule 19's 
 
 | Version | Since | Change |
 | -- | -- | -- |
-| 1 | DB 37 (JAM-764) | First version. Revised before its first merge for DB 37 decisions 26 to 30: the functions of the binder's operators, structured paths and patterns, `JsonTable` and `GraphChange`. |
+| 1 | DB 37 (JAM-764) | First version. Revised before its first merge for DB 37 decisions 26 to 30 (the functions of the binder's operators, structured paths and patterns, `JsonTable` and `GraphChange`), 35 (path counts are expressions), 38 (the `mark` Apply) and 39 (parameter names). |

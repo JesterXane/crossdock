@@ -166,7 +166,7 @@ word_enum!(
 );
 word_enum!(
     /// `Apply`'s `kind`.
-    ApplyKind { Inner = "inner", Left = "left", Semi = "semi", Anti = "anti", Scalar = "scalar" }
+    ApplyKind { Inner = "inner", Left = "left", Semi = "semi", Anti = "anti", Scalar = "scalar", Mark = "mark" }
 );
 word_enum!(
     /// `SetOp`'s `kind`.
@@ -351,6 +351,8 @@ pub enum Op {
     Apply {
         kind: ApplyKind,
         params: Vec<ColId>,
+        /// A `mark` Apply's condition (DB 37 decision 38).
+        on: Option<ExprId>,
         out: Option<ColId>,
     },
     Aggregate {
@@ -940,7 +942,7 @@ impl Op {
             }
             Op::Filter { pred } => v.push(*pred),
             Op::Project { out } => ret(&mut v, out),
-            Op::Join { on, .. } => v.extend(on.iter().copied()),
+            Op::Join { on, .. } | Op::Apply { on, .. } => v.extend(on.iter().copied()),
             Op::Aggregate { aggs, .. } => {
                 for a in aggs {
                     agg(&mut v, a);

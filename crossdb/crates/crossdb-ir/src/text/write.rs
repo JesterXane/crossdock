@@ -84,12 +84,9 @@ pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
     let mut params: Vec<_> = ir.params().collect();
     params.sort_by_key(|a| param_order(&a.1.marker));
     for (_, prm) in params {
-        out.push_str(&format!(
-            "param ${} {} {}\n",
-            prm.marker,
-            prm.ty,
-            nullability(prm.nullable)
-        ));
+        out.push_str("param ");
+        write_marker(&mut out, &prm.marker);
+        out.push_str(&format!(" {} {}\n", prm.ty, nullability(prm.nullable)));
     }
     let mut cols: Vec<ColId> = (0..ir.col_count() as u32)
         .map(ColId)
@@ -119,10 +116,21 @@ pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
 }
 
 /// Positional markers by number, then named ones by name.
-fn param_order(m: &str) -> (u8, u64, String) {
-    match m.parse::<u64>() {
-        Ok(n) => (0, n, String::new()),
-        Err(_) => (1, 0, m.to_owned()),
+fn param_order(m: &str) -> (u8, usize, String) {
+    if super::read::is_number_marker(m) {
+        (0, m.len(), m.to_owned())
+    } else {
+        (1, 0, m.to_owned())
+    }
+}
+
+/// `$` and the marker: a number or plain name as is, any other name in double quotes.
+pub(crate) fn write_marker(out: &mut String, m: &str) {
+    out.push('$');
+    if super::read::is_number_marker(m) {
+        out.push_str(m);
+    } else {
+        crate::op::write_ident(out, m);
     }
 }
 
@@ -215,10 +223,7 @@ impl Printer<'_> {
     fn expr_into(&self, s: &mut String, e: ExprId) {
         match self.ir.expr(e) {
             Expr::Col(c) => s.push_str(&self.col(*c)),
-            Expr::Param(p) => {
-                s.push('$');
-                s.push_str(&self.ir.param(*p).marker);
-            }
+            Expr::Param(p) => write_marker(s, &self.ir.param(*p).marker),
             Expr::Lit { ty, value: Some(v) } => {
                 s.push_str(&format!("lit({ty}, {})", element_text(Some(v))))
             }
@@ -723,9 +728,17 @@ impl Printer<'_> {
                     field(&mut parts, "on", self.expr(*e));
                 }
             }
-            Op::Apply { kind, params, out } => {
+            Op::Apply {
+                kind,
+                params,
+                on,
+                out,
+            } => {
                 field(&mut parts, "kind", kind.word().to_owned());
                 field(&mut parts, "params", self.cols(params));
+                if let Some(e) = on {
+                    field(&mut parts, "on", self.expr(*e));
+                }
                 if let Some(o) = out {
                     field(&mut parts, "out", self.col(*o));
                 }
