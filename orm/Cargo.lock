@@ -3,8 +3,101 @@
 version = 4
 
 [[package]]
+name = "crossdb-bind"
+version = "0.1.0"
+dependencies = [
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-catalog"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-crossql"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-prims",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-diag"
+version = "0.1.0"
+
+[[package]]
+name = "crossdb-ir"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "crossdb-lower"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-types",
+]
+
+[[package]]
+name = "crossdb-opt"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-diag",
+ "crossdb-ir",
+]
+
+[[package]]
 name = "crossdb-policy"
 version = "0.1.0"
+
+[[package]]
+name = "crossdb-prims"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-sys"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+]
+
+[[package]]
+name = "crossdb-types"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-unicode"
+version = "0.1.0"
+dependencies = [
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "orm-compile"
@@ -34,6 +127,18 @@ version = "0.1.0"
 dependencies = [
  "crossdb-policy",
  "orm-gates",
+]
+
+[[package]]
+name = "orm-plan-paths"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-lower",
+ "crossdb-opt",
+ "orm-compile",
 ]
 
 [[package]]
