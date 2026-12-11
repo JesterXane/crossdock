@@ -61,6 +61,13 @@ dependencies = [
 [[package]]
 name = "crossdb-buffer"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-prims",
+ "crossdb-sys",
+]
 
 [[package]]
 name = "crossdb-catalog"
@@ -217,6 +224,7 @@ name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
  "crossdb-bench-format",
+ "crossdb-buffer",
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
  "crossdb-io",
