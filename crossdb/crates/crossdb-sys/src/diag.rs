@@ -99,6 +99,8 @@ impl Event {
             | Event::CollationIndexStale { .. } => Severity::Warn,
             // DB 16: one retention hold keeps too much of the log.
             Event::WalHoldBlocking { .. } => Severity::Warn,
+            // DB 28a: the caller got a transient error (WriterBusy, SnapshotTooOld); nothing was lost.
+            Event::TxnBusy { .. } | Event::TxnSnapshotTooOld { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -118,7 +120,9 @@ impl Event {
             | Event::RecoveryStarted { .. }
             | Event::RecoveryFinished { .. }
             | Event::RecoveryLoserUndone { .. }
-            | Event::CheckpointTaken { .. } => Severity::Info,
+            | Event::CheckpointTaken { .. }
+            | Event::TxnCommit { .. }
+            | Event::TxnRollback { .. } => Severity::Info,
         }
     }
 
@@ -338,6 +342,22 @@ mod tests {
                 trigger: "recovery",
                 txns: 0,
                 pages: 3,
+            },
+            Event::TxnCommit {
+                txn: 24705,
+                lsn: 28672,
+                pages: 2,
+                durability: "durable",
+            },
+            Event::TxnRollback {
+                txn: 28801,
+                clrs: 2,
+                abort_lsn: 32768,
+            },
+            Event::TxnBusy { waited_ms: 5000 },
+            Event::TxnSnapshotTooOld {
+                age_ms: 900_001,
+                limit_ms: 900_000,
             },
         ]
     }

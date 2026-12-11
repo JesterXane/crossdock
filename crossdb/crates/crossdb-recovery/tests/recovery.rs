@@ -144,7 +144,7 @@ fn a_runtime_rollback_undoes_insert_replace_and_delete_with_clrs() {
         )
         .unwrap();
     assert_eq!(rows(&db.cache, 0), ["a, replaced", "c"]);
-    let abort = db.cache.rollback(2).unwrap();
+    let abort = db.cache.rollback(2).unwrap().abort_lsn;
     assert_eq!(rows(&db.cache, 0), ["a", "b"]);
     assert!(db.cache.active().is_empty());
     let r = db.wal.read_at(abort).unwrap();
@@ -383,5 +383,43 @@ fn recovery_and_checkpoint_metrics_reach_the_telemetry_hub() {
     assert_eq!(phases, 3);
     let _: PageId = page(0);
     drop(db); // Windows refuses to delete files that are still open
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_writers_changes_stay_private_until_commit_and_pins_keep_old_versions() {
+    let dir = scratch("versions");
+    let (db, _) = open(&dir, None);
+    format(&db.cache, 1, 0);
+    insert(&db.cache, 1, 0, "v1");
+    db.cache.commit(1, Durability::Durable).unwrap();
+    let old = db.cache.pin();
+    db.cache.begin_private(2).unwrap();
+    // A second writer, and changes by any other transaction, are refused while transaction 2 is the writer.
+    assert!(db.cache.begin_private(3).is_err());
+    let other = PageChange {
+        page: page(0),
+        slot: 1,
+        op: RowOp::Insert { new: tuple(b"x") },
+    };
+    assert!(db.cache.change(3, other.clone()).is_err());
+    db.cache.change(2, other).unwrap();
+    assert_eq!(rows(&db.cache, 0), ["v1"]);
+    let mine = db.cache.page_for(2, page(0)).unwrap().unwrap();
+    assert_eq!(
+        crossdb_page::row::RowPage::trusted(&mine[..]).slot_count(),
+        2
+    );
+    // Nothing private is written by a flush.
+    db.cache.flush().unwrap();
+    assert_eq!(db.cache.commit_pages(2, Durability::Durable).unwrap().1, 1);
+    assert_eq!(rows(&db.cache, 0), ["v1", "x"]);
+    let at = db.cache.page_at(old, page(0)).unwrap().unwrap();
+    assert_eq!(crossdb_page::row::RowPage::trusted(&at[..]).slot_count(), 1);
+    assert_eq!(db.cache.versions(page(0)), 2);
+    db.cache.unpin(old);
+    assert_eq!(db.cache.versions(page(0)), 1);
+    assert!(db.cache.page_at(old, page(0)).is_err());
+    drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
 }
