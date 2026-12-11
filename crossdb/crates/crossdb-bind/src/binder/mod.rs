@@ -26,8 +26,8 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use crate::bound::{
-    Action, Column, ExprId, Kind, Model, ObjectRef, Param, Privilege, Rel, RelId, RelOp, Statement,
-    Tree,
+    Action, Column, ExprId, Kind, Model, ObjectRef, Param, Privilege, Rel, RelId, RelOp,
+    SessionAction, SessionItem, Statement, Tree, TxnAction,
 };
 use crate::error::{BindError, Code};
 use crate::types::Ty;
@@ -496,19 +496,50 @@ impl Binder<'_> {
                 (Kind::ddl(self.alter_graph(name, action)?), None)
             }
             S::Drop(d) => (Kind::ddl(self.drop(d, span)?), None),
-            S::StartTransaction { then, .. } => {
+            S::StartTransaction { modes, then } => {
                 if let Some(p) = then {
                     let _ = self.gql_statement(*p)?;
                 }
-                (Kind::Transaction("START TRANSACTION".into()), None)
+                (
+                    Kind::Transaction(self.transaction(TxnAction::Start, None, modes, false)),
+                    None,
+                )
             }
-            S::Commit { .. } => (Kind::Transaction("COMMIT".into()), None),
-            S::Rollback { .. } => (Kind::Transaction("ROLLBACK".into()), None),
-            S::Savepoint(_) => (Kind::Transaction("SAVEPOINT".into()), None),
-            S::Release(_) => (Kind::Transaction("RELEASE SAVEPOINT".into()), None),
-            S::SetTransaction(_) => (Kind::Transaction("SET TRANSACTION".into()), None),
+            S::Commit { chain } => (
+                Kind::Transaction(self.transaction(
+                    TxnAction::Commit,
+                    None,
+                    &[],
+                    *chain == Some(true),
+                )),
+                None,
+            ),
+            S::Rollback {
+                chain,
+                to_savepoint,
+            } => (
+                Kind::Transaction(self.transaction(
+                    TxnAction::Rollback,
+                    to_savepoint.as_ref(),
+                    &[],
+                    *chain == Some(true),
+                )),
+                None,
+            ),
+            S::Savepoint(n) => (
+                Kind::Transaction(self.transaction(TxnAction::Savepoint, Some(n), &[], false)),
+                None,
+            ),
+            S::Release(n) => (
+                Kind::Transaction(self.transaction(TxnAction::Release, Some(n), &[], false)),
+                None,
+            ),
+            S::SetTransaction(modes) => (
+                Kind::Transaction(self.transaction(TxnAction::Set, None, modes, false)),
+                None,
+            ),
             S::SetSessionDialect { dialect, version } => {
-                match dialect {
+                let item = match dialect {
                     Dialect::Tsql => {
                         return Err(self.err(
                             Code::Dial0002,
@@ -526,16 +557,43 @@ impl Binder<'_> {
                                 "DIALECT CROSSQL 1 is the only version",
                             ));
                         }
+                        "DIALECT CROSSQL 1"
                     }
-                    Dialect::Gql => {}
+                    Dialect::Gql => "DIALECT GQL",
+                };
+                (
+                    Kind::Session(vec![SessionItem {
+                        action: SessionAction::Set,
+                        item: Some(item.into()),
+                        value: None,
+                        table: None,
+                    }]),
+                    None,
+                )
+            }
+            S::SetSessionCharacteristics(modes) => {
+                let t = self.transaction(TxnAction::Set, None, modes, false);
+                let mut words = Vec::new();
+                if let Some(i) = t.isolation {
+                    words.push(format!("ISOLATION LEVEL {i}"));
                 }
-                (Kind::Session, None)
+                if let Some(ro) = t.read_only {
+                    words.push(if ro { "READ ONLY" } else { "READ WRITE" }.to_owned());
+                }
+                (
+                    Kind::Session(vec![SessionItem {
+                        action: SessionAction::Set,
+                        item: Some(format!(
+                            "CHARACTERISTICS AS TRANSACTION {}",
+                            words.join(", ")
+                        )),
+                        value: None,
+                        table: None,
+                    }]),
+                    None,
+                )
             }
-            S::SetSessionCharacteristics(_) => (Kind::Session, None),
-            S::Session(cmds) => {
-                self.session_commands(cmds)?;
-                (Kind::Session, None)
-            }
+            S::Session(cmds) => (Kind::Session(self.session_commands(cmds)?), None),
         })
     }
 

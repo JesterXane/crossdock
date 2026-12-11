@@ -83,8 +83,12 @@ pub enum Op {
     IsTrue,
     IsFalse,
     IsUnknown,
-    /// `IS [NOT] JSON [kind]`.
-    IsJson,
+    /// `IS [NOT] JSON [kind] [WITH UNIQUE KEYS]`: the kind word (`VALUE`, `ARRAY`, `OBJECT`, `SCALAR`), and whether
+    /// keys must be unique.
+    IsJson {
+        kind: Option<String>,
+        unique: bool,
+    },
     /// `IS [NOT] DISTINCT FROM`.
     IsDistinctFrom,
     /// `x IS [NOT] LABELED l`, `x : l`: the label expression as text.
@@ -107,10 +111,10 @@ pub enum Op {
     Like,
     SimilarTo,
     LikeRegex,
-    /// `d HAS path`.
-    Has(String),
-    /// `d NAVIGATE path [AS type]`.
-    Navigate(String),
+    /// `d HAS path`. The arguments are the document, then the path's expressions in order.
+    Has(DocPath),
+    /// `d NAVIGATE path [AS type]`. The arguments are as for `Has`.
+    Navigate(DocPath),
     /// `x.field`: a field of a row, record or document, or a graph element's property.
     Member(String),
     Subscript,
@@ -132,13 +136,82 @@ pub enum Op {
         operand: bool,
         else_: bool,
     },
-    /// A SQL/JSON function, by name.
-    Json(&'static str),
-    /// A typed literal (`DATE '...'`), by its type word.
-    Typed(String),
-    Interval,
+    /// A SQL/JSON function, by name, and its options. The arguments are: for `JSON_VALUE`, `JSON_QUERY` and
+    /// `JSON_EXISTS`, the context, the path, the `PASSING` values, then the `DEFAULT` expressions of `on_empty` and
+    /// `on_error`; for `JSON_OBJECT` and `JSON_OBJECTAGG`, keys and values in turn; for `JSON_ARRAYAGG`, the value,
+    /// then the `ORDER BY` keys; otherwise the values.
+    Json {
+        name: &'static str,
+        detail: Box<JsonDetail>,
+    },
+    /// A typed literal (`DATE '...'`): its type word and its string literal's source text, if written.
+    Typed {
+        word: String,
+        value: Option<String>,
+    },
+    /// `INTERVAL '...' qualifier`: the string literal's source text and the qualifier as written
+    /// (`DAY(2) TO SECOND(3)`).
+    Interval {
+        value: String,
+        qualifier: String,
+    },
     /// `DEFAULT` in an `INSERT` or `UPDATE`.
     Default,
+}
+
+/// A SQL/JSON `ON EMPTY` or `ON ERROR` behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonOn {
+    Error,
+    Null,
+    Default(ExprId),
+    EmptyArray,
+    EmptyObject,
+    True,
+    False,
+    Unknown,
+}
+
+/// A SQL/JSON function's options (DB 37 decision 26).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JsonDetail {
+    /// The arguments written with `FORMAT JSON`.
+    pub format_json: Vec<ExprId>,
+    /// The `PASSING` names, one per `PASSING` value.
+    pub passing: Vec<String>,
+    pub on_empty: Option<JsonOn>,
+    pub on_error: Option<JsonOn>,
+    /// `WITHOUT`, `CONDITIONAL` or `UNCONDITIONAL` (`WITH` alone) `WRAPPER`.
+    pub wrapper: Option<String>,
+    /// `KEEP QUOTES` (true) or `OMIT QUOTES`.
+    pub keep_quotes: Option<bool>,
+    /// `NULL ON NULL` (true) or `ABSENT ON NULL`.
+    pub null_on_null: Option<bool>,
+    /// `WITH UNIQUE KEYS` (true) or `WITHOUT UNIQUE KEYS`.
+    pub unique_keys: Option<bool>,
+    /// `JSON_ARRAYAGG`'s `ORDER BY`.
+    pub order_by: Vec<SortKey>,
+}
+
+/// A document path (DB 37 decision 26): `LAX` or `STRICT`, and its steps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocPath {
+    pub strict: bool,
+    pub steps: Vec<DocStep>,
+}
+
+/// One step of a document path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocStep {
+    /// `.name`.
+    Member(String),
+    /// `.*`.
+    Wildcard,
+    /// `[*]` (`indexes` is `None`) or `[i, j TO k]`, with an optional `WHERE` filter over `@`.
+    Elements {
+        indexes: Option<Vec<(ExprId, Option<ExprId>)>>,
+        filter: Option<ExprId>,
+    },
 }
 
 /// How a subquery is used.
@@ -476,6 +549,51 @@ pub enum Ddl {
     Schema,
 }
 
+/// A transaction statement's action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnAction {
+    Start,
+    Commit,
+    Rollback,
+    Savepoint,
+    Release,
+    Set,
+}
+
+/// A transaction control statement (DB 37 decision 26): what it does and its modes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transaction {
+    pub action: TxnAction,
+    /// The savepoint, for `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT`.
+    pub name: Option<Ident>,
+    /// The isolation level as CrossQL writes it: `READ COMMITTED`, `SERIALIZABLE`, ...
+    pub isolation: Option<String>,
+    /// `READ ONLY` (true) or `READ WRITE` (false).
+    pub read_only: Option<bool>,
+    /// `AND CHAIN`.
+    pub chain: bool,
+}
+
+/// A session statement's action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionAction {
+    Set,
+    Reset,
+    Close,
+}
+
+/// One session command (DB 37 decision 26). A GQL session statement can hold several.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionItem {
+    pub action: SessionAction,
+    /// What is set or reset, in CrossQL's words: `GRAPH supply`, `TIME ZONE '+01:00'`, `VALUE $p`, ...
+    pub item: Option<String>,
+    /// The value a `SESSION SET VALUE` assigns.
+    pub value: Option<ExprId>,
+    /// The query a `SESSION SET TABLE` assigns.
+    pub table: Option<RelId>,
+}
+
 /// What kind of statement it is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
@@ -484,10 +602,10 @@ pub enum Kind {
     /// Data change.
     Change,
     Ddl(Box<Ddl>),
-    /// Transaction control: the statement's first words.
-    Transaction(String),
-    /// Session settings.
-    Session,
+    /// Transaction control.
+    Transaction(Transaction),
+    /// Session settings, one item per command.
+    Session(Vec<SessionItem>),
 }
 
 impl Kind {

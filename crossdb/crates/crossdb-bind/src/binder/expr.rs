@@ -9,7 +9,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, ident};
 use crate::bound::{
-    Action, Expr, ExprId, ExprKind, Model, ObjectRef, Op, SortKey, SubqueryKind, Window,
+    Action, DocPath, DocStep, Expr, ExprId, ExprKind, JsonDetail, JsonOn, Model, ObjectRef, Op,
+    SortKey, SubqueryKind, Window,
 };
 use crate::collation::{self, Coll};
 use crate::error::Code;
@@ -444,6 +445,30 @@ impl Binder<'_> {
         }
     }
 
+    /// A literal's source text, from its first token to its last.
+    fn literal_text(&self, l: &ast::Literal) -> String {
+        match (l.parts.first(), l.parts.last()) {
+            (Some(a), Some(b)) => self.src[a.start as usize..b.end as usize].to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// An interval qualifier as written: `DAY(2) TO SECOND(3)`.
+    fn qualifier_text(&self, q: &ast::IntervalQualifier) -> String {
+        let mut s = q.start.text().to_owned();
+        if let Some(p) = q.start_precision {
+            s.push_str(&format!("({})", self.text(p)));
+        }
+        if let Some(e) = &q.end {
+            s.push_str(" TO ");
+            s.push_str(e.text());
+            if let Some(p) = q.end_precision {
+                s.push_str(&format!("({})", self.text(p)));
+            }
+        }
+        s
+    }
+
     /// The type an AST type names.
     pub fn ast_type(&self, t: ast::Id<ast::Type>) -> Result<Type> {
         let span = self.ast.span(t);
@@ -730,13 +755,9 @@ impl Binder<'_> {
             E::Has { expr, not, path } => {
                 let b = self.document_operand(*expr, span, cx)?;
                 let mut args = vec![b];
-                args.extend(self.document_path(path, cx)?);
-                let e = self.op(
-                    Op::Has(self.text(path.span).into()),
-                    args,
-                    Ty::Known(Type::Boolean),
-                    span,
-                );
+                let (xs, p) = self.document_path(path, cx)?;
+                args.extend(xs);
+                let e = self.op(Op::Has(p), args, Ty::Known(Type::Boolean), span);
                 self.negate(e, *not);
                 Ok(e)
             }
@@ -749,17 +770,13 @@ impl Binder<'_> {
             E::Navigate { base, path, ty } => {
                 let b = self.document_operand(*base, span, cx)?;
                 let mut args = vec![b];
-                args.extend(self.document_path(path, cx)?);
+                let (xs, p) = self.document_path(path, cx)?;
+                args.extend(xs);
                 let t = match ty {
                     Some(t) => self.ast_type(*t)?,
                     None => Type::Document,
                 };
-                let e = self.op(
-                    Op::Navigate(self.text(path.span).into()),
-                    args,
-                    Ty::Known(t),
-                    span,
-                );
+                let e = self.op(Op::Navigate(p), args, Ty::Known(t), span);
                 self.tree.expr_mut(e).nullable = true;
                 Ok(e)
             }
@@ -967,7 +984,7 @@ impl Binder<'_> {
                     span,
                 ))
             }
-            E::Typed { ty, .. } => {
+            E::Typed { ty, value } => {
                 let t = match ty.text() {
                     "DATE" => Type::Date,
                     "TIME" => Type::Time,
@@ -976,7 +993,10 @@ impl Binder<'_> {
                 };
                 Ok(self.mk(
                     ExprKind::Op {
-                        op: Op::Typed(ty.text().into()),
+                        op: Op::Typed {
+                            word: ty.text().into(),
+                            value: value.as_ref().map(|l| self.literal_text(l)),
+                        },
                         args: vec![],
                         negated: false,
                     },
@@ -985,7 +1005,7 @@ impl Binder<'_> {
                     span,
                 ))
             }
-            E::Interval { qualifier, .. } => {
+            E::Interval { value, qualifier } => {
                 let ym = |k: &crossdb_crossql::keywords::Kw| matches!(k.text(), "YEAR" | "MONTH");
                 let t = if ym(&qualifier.start) && qualifier.end.as_ref().is_none_or(ym) {
                     Type::IntervalYm
@@ -994,7 +1014,10 @@ impl Binder<'_> {
                 };
                 Ok(self.mk(
                     ExprKind::Op {
-                        op: Op::Interval,
+                        op: Op::Interval {
+                            value: self.literal_text(value),
+                            qualifier: self.qualifier_text(qualifier),
+                        },
                         args: vec![],
                         negated: false,
                     },
@@ -1095,40 +1118,61 @@ impl Binder<'_> {
     }
 
     /// The expressions inside a document path: subscript indexes, and filters bound with `@` and bare fields.
-    fn document_path(&mut self, path: &ast::DocumentPath, cx: Cx) -> Result<Vec<ExprId>> {
+    /// A document path's expressions, in order, and its structure.
+    fn document_path(
+        &mut self,
+        path: &ast::DocumentPath,
+        cx: Cx,
+    ) -> Result<(Vec<ExprId>, DocPath)> {
         let mut out = Vec::new();
+        let mut steps = Vec::new();
+        let plain = Cx {
+            navigate: false,
+            ..cx
+        };
         for s in &path.steps {
-            if let ast::DocumentStep::Subscript(sub) = s {
-                for (a, b) in sub.indexes.iter().flatten() {
-                    out.push(self.integer(
-                        *a,
-                        Cx {
-                            navigate: false,
-                            ..cx
-                        },
-                    )?);
-                    if let Some(b) = b {
-                        out.push(self.integer(
-                            *b,
-                            Cx {
-                                navigate: false,
-                                ..cx
-                            },
-                        )?);
+            steps.push(match s {
+                ast::DocumentStep::Member(m) => DocStep::Member(m.value.to_string()),
+                ast::DocumentStep::Wildcard => DocStep::Wildcard,
+                ast::DocumentStep::Subscript(sub) => {
+                    let mut indexes = None;
+                    if let Some(ix) = &sub.indexes {
+                        let mut v = Vec::new();
+                        for (a, b) in ix {
+                            let a = self.integer(*a, plain)?;
+                            out.push(a);
+                            let b = match b {
+                                Some(b) => {
+                                    let b = self.integer(*b, plain)?;
+                                    out.push(b);
+                                    Some(b)
+                                }
+                                None => None,
+                            };
+                            v.push((a, b));
+                        }
+                        indexes = Some(v);
                     }
-                }
-                if let Some(f) = sub.filter {
-                    let nav = Cx {
-                        navigate: true,
-                        aggregates: false,
-                        windows: false,
-                        ..cx
+                    let filter = match sub.filter {
+                        Some(f) => {
+                            let nav = Cx {
+                                navigate: true,
+                                aggregates: false,
+                                windows: false,
+                                ..cx
+                            };
+                            let f = self.boolean(f, nav)?;
+                            out.push(f);
+                            Some(f)
+                        }
+                        None => None,
                     };
-                    out.push(self.boolean(f, nav)?);
+                    DocStep::Elements { indexes, filter }
                 }
-            }
+            });
         }
-        Ok(out)
+        let strict = path.mode.as_ref().is_some_and(|m| m.text() == "STRICT");
+        Ok((out, DocPath { strict, steps }))
     }
 
     fn element_operand(&self, e: ExprId) -> Result<()> {
@@ -1333,7 +1377,7 @@ impl Binder<'_> {
                 };
                 self.op(o, vec![e], b, span)
             }
-            IsTest::Json { .. } => {
+            IsTest::Json { kind, unique } => {
                 match self.ty(e).clone() {
                     Ty::Known(Type::Text | Type::Json | Type::Document) => {}
                     Ty::Unknown => self.set_type(e, &Type::Text),
@@ -1344,7 +1388,15 @@ impl Binder<'_> {
                         ));
                     }
                 }
-                self.op(Op::IsJson, vec![e], b, span)
+                self.op(
+                    Op::IsJson {
+                        kind: kind.as_ref().map(|k| k.text().to_owned()),
+                        unique: *unique == Some(true),
+                    },
+                    vec![e],
+                    b,
+                    span,
+                )
             }
             IsTest::Labeled(l) => {
                 self.element_operand(e)?;
@@ -1844,15 +1896,54 @@ impl Binder<'_> {
         Ok(out)
     }
 
-    fn behaviors(&mut self, bs: &[ast::JsonBehavior], to: &Type, cx: Cx) -> Result<Vec<ExprId>> {
+    /// Binds `ON EMPTY` and `ON ERROR` behaviors into `d`, returning their `DEFAULT` expressions in order.
+    fn behaviors(
+        &mut self,
+        bs: &[ast::JsonBehavior],
+        to: &Type,
+        cx: Cx,
+        d: &mut JsonDetail,
+    ) -> Result<Vec<ExprId>> {
         let mut out = Vec::new();
         for b in bs {
-            if let Some(d) = b.default {
-                let e = self.expr(d, cx)?;
-                out.push(self.coerce(e, to)?);
+            let on = match b.kind.text() {
+                "DEFAULT" => match b.default {
+                    Some(x) => {
+                        let e = self.expr(x, cx)?;
+                        let e = self.coerce(e, to)?;
+                        out.push(e);
+                        JsonOn::Default(e)
+                    }
+                    None => JsonOn::Null,
+                },
+                "NULL" => JsonOn::Null,
+                "EMPTY" => match b.empty.as_ref().map(|k| k.text()) {
+                    Some("OBJECT") => JsonOn::EmptyObject,
+                    _ => JsonOn::EmptyArray,
+                },
+                "TRUE" => JsonOn::True,
+                "FALSE" => JsonOn::False,
+                "UNKNOWN" => JsonOn::Unknown,
+                _ => JsonOn::Error,
+            };
+            if b.on.text() == "EMPTY" {
+                d.on_empty = Some(on);
+            } else {
+                d.on_error = Some(on);
             }
         }
         Ok(out)
+    }
+
+    /// The `PASSING` names into `d`, and the values.
+    fn passing_detail(
+        &mut self,
+        ps: &[(ast::Id<ast::Expr>, ast::Ident)],
+        cx: Cx,
+        d: &mut JsonDetail,
+    ) -> Result<Vec<ExprId>> {
+        d.passing = ps.iter().map(|(_, n)| n.value.to_string()).collect();
+        self.passing(ps, cx)
     }
 
     fn json_value(&mut self, v: ast::Id<ast::Expr>, cx: Cx) -> Result<ExprId> {
@@ -1866,6 +1957,7 @@ impl Binder<'_> {
     fn json(&mut self, j: ast::Id<ast::JsonFunction>, span: Span, cx: Cx) -> Result<ExprId> {
         use ast::JsonFunction as J;
         let ast = self.ast;
+        let mut d = JsonDetail::default();
         let (name, args, ty, aggregate): (&'static str, Vec<ExprId>, Type, bool) = match &ast[j] {
             J::Value {
                 context,
@@ -1874,16 +1966,17 @@ impl Binder<'_> {
                 returning,
                 behaviors,
             } => {
-                let mut a = vec![
-                    self.json_context(context, cx)?,
-                    self.json_path_arg(*path, cx)?,
-                ];
-                a.extend(self.passing(passing, cx)?);
+                let c = self.json_context(context, cx)?;
+                if context.format_json {
+                    d.format_json.push(c);
+                }
+                let mut a = vec![c, self.json_path_arg(*path, cx)?];
+                a.extend(self.passing_detail(passing, cx, &mut d)?);
                 let t = match returning {
                     Some(t) => self.ast_type(*t)?,
                     None => Type::Text,
                 };
-                a.extend(self.behaviors(behaviors, &t, cx)?);
+                a.extend(self.behaviors(behaviors, &t, cx, &mut d)?);
                 ("JSON_VALUE", a, t, false)
             }
             J::Query {
@@ -1891,29 +1984,35 @@ impl Binder<'_> {
                 path,
                 passing,
                 returning,
+                wrapper,
+                quotes,
                 behaviors,
-                ..
             } => {
-                let mut a = vec![
-                    self.json_context(context, cx)?,
-                    self.json_path_arg(*path, cx)?,
-                ];
-                a.extend(self.passing(passing, cx)?);
+                let c = self.json_context(context, cx)?;
+                if context.format_json {
+                    d.format_json.push(c);
+                }
+                let mut a = vec![c, self.json_path_arg(*path, cx)?];
+                a.extend(self.passing_detail(passing, cx, &mut d)?);
                 let t = self.json_output(returning, Type::Document, span)?;
-                a.extend(self.behaviors(behaviors, &t, cx)?);
+                a.extend(self.behaviors(behaviors, &t, cx, &mut d)?);
+                d.wrapper = wrapper.as_ref().map(wrapper_word);
+                d.keep_quotes = quotes.as_ref().map(|q| q.keep);
                 ("JSON_QUERY", a, t, false)
             }
             J::Exists {
                 context,
                 path,
                 passing,
-                ..
+                behavior,
             } => {
-                let mut a = vec![
-                    self.json_context(context, cx)?,
-                    self.json_path_arg(*path, cx)?,
-                ];
-                a.extend(self.passing(passing, cx)?);
+                let c = self.json_context(context, cx)?;
+                if context.format_json {
+                    d.format_json.push(c);
+                }
+                let mut a = vec![c, self.json_path_arg(*path, cx)?];
+                a.extend(self.passing_detail(passing, cx, &mut d)?);
+                a.extend(self.behaviors(behavior.as_slice(), &Type::Boolean, cx, &mut d)?);
                 ("JSON_EXISTS", a, Type::Boolean, false)
             }
             J::Object { members, options } => {
@@ -1921,16 +2020,26 @@ impl Binder<'_> {
                 for m in members {
                     let k = self.expr(m.key, cx)?;
                     a.push(self.coerce(k, &Type::Text)?);
-                    a.push(self.json_value(m.value, cx)?);
+                    let v = self.json_value(m.value, cx)?;
+                    if m.format_json {
+                        d.format_json.push(v);
+                    }
+                    a.push(v);
                 }
+                json_options(options, &mut d);
                 let t = self.json_output(&options.returning, Type::Document, span)?;
                 ("JSON_OBJECT", a, t, false)
             }
             J::Array { elements, options } => {
                 let mut a = Vec::new();
-                for (e, _) in elements {
-                    a.push(self.json_value(*e, cx)?);
+                for (e, f) in elements {
+                    let v = self.json_value(*e, cx)?;
+                    if *f {
+                        d.format_json.push(v);
+                    }
+                    a.push(v);
                 }
+                json_options(options, &mut d);
                 let t = self.json_output(&options.returning, Type::Document, span)?;
                 ("JSON_ARRAY", a, t, false)
             }
@@ -1958,18 +2067,20 @@ impl Binder<'_> {
                     ..cx
                 };
                 let k = self.expr(member.key, inner)?;
-                let a = vec![
-                    self.coerce(k, &Type::Text)?,
-                    self.json_value(member.value, inner)?,
-                ];
+                let v = self.json_value(member.value, inner)?;
+                if member.format_json {
+                    d.format_json.push(v);
+                }
+                let a = vec![self.coerce(k, &Type::Text)?, v];
+                json_options(options, &mut d);
                 let t = self.json_output(&options.returning, Type::Document, span)?;
                 ("JSON_OBJECTAGG", a, t, true)
             }
             J::ArrayAgg {
                 expr,
+                format_json,
                 order_by,
                 options,
-                ..
             } => {
                 self.json_aggregate_allowed(span, cx)?;
                 let inner = Cx {
@@ -1978,31 +2089,57 @@ impl Binder<'_> {
                     in_aggregate: true,
                     ..cx
                 };
-                let mut a = vec![self.json_value(*expr, inner)?];
-                for k in self.sort_keys(order_by, inner)? {
-                    a.push(k.expr);
+                let v = self.json_value(*expr, inner)?;
+                if *format_json {
+                    d.format_json.push(v);
                 }
+                let mut a = vec![v];
+                let keys = self.sort_keys(order_by, inner)?;
+                a.extend(keys.iter().map(|k| k.expr));
+                d.order_by = keys;
+                json_options(options, &mut d);
                 let t = self.json_output(&options.returning, Type::Document, span)?;
                 ("JSON_ARRAYAGG", a, t, true)
             }
             J::Serialize {
-                expr, returning, ..
+                expr,
+                format_json,
+                returning,
             } => {
-                let a = vec![self.expr(*expr, cx)?];
+                let v = self.expr(*expr, cx)?;
+                if *format_json {
+                    d.format_json.push(v);
+                }
                 let t = self.json_output(returning, Type::Text, span)?;
-                ("JSON_SERIALIZE", a, t, false)
+                ("JSON_SERIALIZE", vec![v], t, false)
             }
             J::Scalar(e) => {
                 let a = vec![self.json_value(*e, cx)?];
                 ("JSON_SCALAR", a, Type::Document, false)
             }
-            J::Parse { expr, .. } => {
+            J::Parse {
+                expr,
+                format_json,
+                unique_keys,
+            } => {
                 let e = self.expr(*expr, cx)?;
-                let a = vec![self.coerce(e, &Type::Text)?];
-                ("JSON", a, Type::Document, false)
+                let v = self.coerce(e, &Type::Text)?;
+                if *format_json {
+                    d.format_json.push(v);
+                }
+                d.unique_keys = *unique_keys;
+                ("JSON", vec![v], Type::Document, false)
             }
         };
-        let e = self.op(Op::Json(name), args, Ty::Known(ty), span);
+        let e = self.op(
+            Op::Json {
+                name,
+                detail: Box::new(d),
+            },
+            args,
+            Ty::Known(ty),
+            span,
+        );
         if aggregate {
             self.tree.expr_mut(e).nullable = true;
             self.aggregates.push(e);
@@ -2033,4 +2170,18 @@ pub(crate) fn comparison(op: BinaryOp) -> Option<Op> {
         BinaryOp::GtEq => Op::GtEq,
         _ => return None,
     })
+}
+
+/// `WITHOUT`, `CONDITIONAL` or `UNCONDITIONAL`: `WITH ARRAY WRAPPER` alone is unconditional.
+pub(crate) fn wrapper_word(w: &ast::JsonWrapper) -> String {
+    match (&w.with, w.condition.as_ref().map(|k| k.text())) {
+        (false, _) => "WITHOUT".into(),
+        (true, Some("CONDITIONAL")) => "CONDITIONAL".into(),
+        (true, _) => "UNCONDITIONAL".into(),
+    }
+}
+
+fn json_options(o: &ast::JsonOptions, d: &mut JsonDetail) {
+    d.null_on_null = o.null_on_null;
+    d.unique_keys = o.unique_keys;
 }

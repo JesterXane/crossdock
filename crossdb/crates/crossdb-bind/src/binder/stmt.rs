@@ -11,7 +11,10 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, Scope, ident, name};
-use crate::bound::{Action, Column, Ddl, ExprId, Kind, ObjectRef, RelId, RelOp};
+use crate::bound::{
+    Action, Column, Ddl, ExprId, Kind, ObjectRef, RelId, RelOp, SessionAction, SessionItem,
+    Transaction, TxnAction,
+};
 use crate::error::Code;
 use crate::types::{self, Ty};
 
@@ -1409,27 +1412,110 @@ impl Binder<'_> {
     // -----------------------------------------------------------------------------------------------------------
     // Session
 
-    pub fn session_commands(&mut self, cmds: &[ast::SessionCommand]) -> Result<()> {
+    /// A transaction statement's detail (DB 37 decision 26). The last isolation and access mode written win.
+    pub fn transaction(
+        &self,
+        action: TxnAction,
+        name: Option<&ast::Ident>,
+        modes: &[ast::TransactionMode],
+        chain: bool,
+    ) -> Transaction {
+        let mut isolation = None;
+        let mut read_only = None;
+        for m in modes {
+            match m {
+                ast::TransactionMode::Isolation(k) => {
+                    isolation = Some(
+                        match k.text() {
+                            "UNCOMMITTED" => "READ UNCOMMITTED",
+                            "COMMITTED" => "READ COMMITTED",
+                            "REPEATABLE" => "REPEATABLE READ",
+                            _ => "SERIALIZABLE",
+                        }
+                        .to_owned(),
+                    )
+                }
+                ast::TransactionMode::ReadOnly => read_only = Some(true),
+                ast::TransactionMode::ReadWrite => read_only = Some(false),
+            }
+        }
+        Transaction {
+            action,
+            name: name.map(super::ident),
+            isolation,
+            read_only,
+            chain,
+        }
+    }
+
+    fn catalog_ref_text(&self, r: &ast::CatalogRef) -> String {
+        let span = match r {
+            ast::CatalogRef::Name(n) => n.span,
+            ast::CatalogRef::Path { span, .. } | ast::CatalogRef::Special { span, .. } => *span,
+        };
+        self.text(span).to_owned()
+    }
+
+    fn param_text(p: &ast::Param) -> String {
+        match p {
+            ast::Param::Named { name, substituted } => {
+                format!("{}{name}", if *substituted { "$$" } else { "$" })
+            }
+            ast::Param::Positional => "?".into(),
+        }
+    }
+
+    /// Binds GQL session commands, applying the session graph to the session, and returns each command's detail.
+    pub fn session_commands(&mut self, cmds: &[ast::SessionCommand]) -> Result<Vec<SessionItem>> {
+        let mut items = Vec::new();
         for c in cmds {
-            match c {
+            let item = |action, item: Option<String>| SessionItem {
+                action,
+                item,
+                value: None,
+                table: None,
+            };
+            let ine = |b: bool| if b { "IF NOT EXISTS " } else { "" };
+            items.push(match c {
                 ast::SessionCommand::Set(s) => match s {
                     ast::SessionSet::Graph {
-                        parameter: None,
+                        property,
+                        parameter,
                         graph,
-                        ..
                     } => {
                         let g = self.graph_ref(graph)?;
-                        self.session.graph = Some(g.name.clone());
+                        let word = if *property { "PROPERTY GRAPH" } else { "GRAPH" };
+                        let what = match parameter {
+                            None => {
+                                self.session.graph = Some(g.name.clone());
+                                format!("{word} {}", self.catalog_ref_text(graph))
+                            }
+                            Some((if_not_exists, p)) => format!(
+                                "{word} {}{} = {}",
+                                ine(*if_not_exists),
+                                Self::param_text(p),
+                                self.catalog_ref_text(graph)
+                            ),
+                        };
+                        item(SessionAction::Set, Some(what))
                     }
-                    ast::SessionSet::Graph {
-                        parameter: Some(_),
-                        graph,
-                        ..
+                    ast::SessionSet::Schema(r) => item(
+                        SessionAction::Set,
+                        Some(format!("SCHEMA {}", self.catalog_ref_text(r))),
+                    ),
+                    ast::SessionSet::TimeZone(l) => {
+                        let text: Vec<&str> = l.parts.iter().map(|p| self.text(*p)).collect();
+                        item(
+                            SessionAction::Set,
+                            Some(format!("TIME ZONE {}", text.join(" "))),
+                        )
+                    }
+                    ast::SessionSet::Value {
+                        if_not_exists,
+                        parameter,
+                        ty,
+                        value,
                     } => {
-                        self.graph_ref(graph)?;
-                    }
-                    ast::SessionSet::Schema(_) | ast::SessionSet::TimeZone(_) => {}
-                    ast::SessionSet::Value { ty, value, .. } => {
                         let x =
                             self.with_scope(Scope::default(), |b| b.expr(*value, Cx::plain()))?;
                         if let Some(t) = ty {
@@ -1438,9 +1524,33 @@ impl Binder<'_> {
                         } else if *self.ty(x) == Ty::Unknown {
                             self.set_type(x, &Type::Text);
                         }
+                        SessionItem {
+                            action: SessionAction::Set,
+                            item: Some(format!(
+                                "VALUE {}{}",
+                                ine(*if_not_exists),
+                                Self::param_text(parameter)
+                            )),
+                            value: Some(x),
+                            table: None,
+                        }
                     }
-                    ast::SessionSet::Table { body, .. } => {
-                        self.with_scope(Scope::default(), |b| b.gql_body(body))?;
+                    ast::SessionSet::Table {
+                        if_not_exists,
+                        parameter,
+                        body,
+                    } => {
+                        let r = self.with_scope(Scope::default(), |b| b.gql_body(body))?;
+                        SessionItem {
+                            action: SessionAction::Set,
+                            item: Some(format!(
+                                "TABLE {}{}",
+                                ine(*if_not_exists),
+                                Self::param_text(parameter)
+                            )),
+                            value: None,
+                            table: Some(r),
+                        }
                     }
                 },
                 ast::SessionCommand::Reset { words, parameter } => {
@@ -1453,11 +1563,21 @@ impl Binder<'_> {
                     if graph || all {
                         self.session.graph = None;
                     }
+                    let mut parts: Vec<String> =
+                        words.iter().map(|w| w.text().to_owned()).collect();
+                    parts.extend(parameter.iter().map(Self::param_text));
+                    item(
+                        SessionAction::Reset,
+                        (!parts.is_empty()).then(|| parts.join(" ")),
+                    )
                 }
-                ast::SessionCommand::Close => self.session.graph = None,
-            }
+                ast::SessionCommand::Close => {
+                    self.session.graph = None;
+                    item(SessionAction::Close, None)
+                }
+            });
         }
-        Ok(())
+        Ok(items)
     }
 }
 
