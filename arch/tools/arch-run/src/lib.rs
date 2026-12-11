@@ -2,12 +2,14 @@
 //! in their own Linux namespaces and cgroups, and takes its orders over a local socket (wiki ARCH-Run-API-Format).
 //!
 //! - [`api`]: the run API's frames and messages, format 1.
+//! - [`client`] (Unix): the client commands `start`, `stop`, `restart`, `status`, `watch` and `remove`.
 //! - [`cgroup`]: cgroup v2 limits and counters for instances, in the runner's delegated subtree.
 //! - [`iosupport`]: whether the kernel applies `io.weight` on the devices instances write to (decisions 88 and 89).
 //! - [`flags`]: the command-line flags of `arch-run`'s commands.
 //! - [`metrics`]: the runner's own metrics, written as OpenMetrics text (decisions 102, 106 and 107).
 //! - [`handoff`]: what the runner tells an instance's init stage, and the status init reports back.
 //! - [`init`] (Linux): the init stage, PID 1 of an instance's namespaces.
+//! - [`recorder`] (Linux): the `arch-run record` command.
 //! - [`root`]: an instance's root directory, built from store links.
 //! - [`rtnl`]: rtnetlink requests for routed veth networking.
 //! - [`record`]: what `arch-run record` writes and prints from the calls it saw (decisions 73 and 98).
@@ -23,6 +25,8 @@
 
 pub mod api;
 pub mod cgroup;
+#[cfg(unix)]
+pub mod client;
 pub mod flags;
 pub mod handoff;
 #[cfg(target_os = "linux")]
@@ -30,6 +34,8 @@ pub mod init;
 pub mod iosupport;
 pub mod metrics;
 pub mod record;
+#[cfg(target_os = "linux")]
+pub mod recorder;
 pub mod root;
 pub mod rtnl;
 pub mod runlog;

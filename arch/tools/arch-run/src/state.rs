@@ -364,7 +364,8 @@ pub fn id_hex(id: &InstanceId) -> String {
     arch_artifact::signed::hex(id)
 }
 
-fn parse_id(stem: &str) -> Option<InstanceId> {
+/// Reads 32 lower-case hex digits as an instance ID.
+pub fn parse_id(stem: &str) -> Option<InstanceId> {
     if stem.len() != 32
         || !stem
             .bytes()
