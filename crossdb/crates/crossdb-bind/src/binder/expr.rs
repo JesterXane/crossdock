@@ -1176,7 +1176,7 @@ impl Binder<'_> {
             }
             UnaryOp::LevelOf => {
                 self.hierarchy_operand(x)?;
-                Ok(self.op(Op::LevelOf, vec![x], Ty::Known(Type::Int32), span))
+                Ok(self.op(Op::LevelOf, vec![x], Ty::Known(Type::Int64), span))
             }
         }
     }

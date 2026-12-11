@@ -78,7 +78,19 @@ fn op_name(op: &RelOp) -> String {
 /// An expression as text: its source text and its type.
 pub fn expr(st: &Statement, src: &str, e: ExprId) -> String {
     let x = st.tree.expr(e);
-    let text = x.span.text(src);
+    // A column reference is shown by the column's name: a step that passes its input through has no text of its
+    // own for each column.
+    let text = match &x.kind {
+        ExprKind::Column { rel, index, .. } => {
+            let c = &st.tree.rel(*rel).columns[*index];
+            match (&c.qualifier, &c.name) {
+                (Some(q), Some(n)) => format!("{q}.{n}"),
+                (None, Some(n)) => n.to_string(),
+                (_, None) => "?column?".to_string(),
+            }
+        }
+        _ => x.span.text(src).to_string(),
+    };
     let kind = match &x.kind {
         ExprKind::Column { levels, rel, index } => {
             let outer = if *levels > 0 {

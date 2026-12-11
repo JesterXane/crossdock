@@ -15,7 +15,7 @@
 #      installs and starts a pinned PostgreSQL (DB 6, JAM-733), so the logic tests require their reference engines;
 #      runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
-#      DB 4 primitives demo (the dispatch table of each runner) the DB 167 CrossQL demo and the DB 35 parser demo; and runs the DB 2 demo against the network storage
+#      DB 4 primitives demo (the dispatch table of each runner) the DB 167 CrossQL demo, the DB 35 parser demo and the DB 36 binder demo; and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
 #   6. writes the deterministic traces of the golden workloads and uploads them. The traces job then checks that
 #      all three legs made byte-identical traces, equal to the committed golden files.
@@ -165,12 +165,17 @@ jobs:
       # DB 35 (JAM-762): check-parser runs the corpus through the parser (crossdb-crossql): every valid query
       # parses, is printed, and parses back to the same tree; every lex or parse error lands on its code and exact
       # span.
-      - name: CrossQL grammar, parser, corpus and reference page
+      # DB 36 (JAM-763): check-binder runs the corpus through the binder (crossdb-bind): every bind error lands on
+      # its code and exact span, every other case binds with its expected result columns; gen-functions --check
+      # fails when the binder's overload table differs from grammar/functions-1.txt.
+      - name: CrossQL grammar, parser, binder, corpus and reference page
         run: |
           cargo build -q --release -p crossdb-crossql-corpus --locked
           ./target/release/crossdb-crossql-corpus check-grammar
           ./target/release/crossdb-crossql-corpus check-parser
           ./target/release/crossdb-crossql-corpus check-corpus
+          ./target/release/crossdb-crossql-corpus check-binder
+          ./target/release/crossdb-crossql-corpus gen-functions --check
           ./target/release/crossdb-crossql-corpus render-grammar --check
 
       # DB 11 (JAM-738): the Rust and C# error-code tables and the wiki page CrossDB-Error-Codes must equal what
@@ -360,6 +365,12 @@ jobs:
       # It exits 1 if a scene does not behave as it should.
       - name: Parser demo
         run: cargo run -q --release -p crossdb-parse-demo --locked
+
+      # DB 36 (JAM-763): the binder demo: a pipe query over tables and a property graph bound against the catalog,
+      # expression types and collations, a script of bind mistakes, the corpus through the binder, an authorizer
+      # refusal and the bind metrics through DB 11. It exits 1 if a scene does not behave as it should.
+      - name: Binder demo
+        run: cargo run -q --release -p crossdb-bind-demo --locked
 
       # DB 24 (JAM-751): the Unicode demo's ten scenes against the pinned standards data: case rules, segmentation,
       # collation names, version flagging, identifiers, equality and normalization, language order, sort keys with the

@@ -47,6 +47,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-bind-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-crossql-corpus",
+ "crossdb-diag",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-buffer"
 version = "0.1.0"
 

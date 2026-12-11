@@ -991,7 +991,15 @@ impl Binder<'_> {
         let many = sets.len() > 1;
         let mut cols = Vec::new();
         for k in keys {
-            let mut c = self.column_of(*k, None);
+            // A key that is a plain column keeps its name, so the bound tree reads `customer_id`, not `?column?`.
+            let named = match self.tree.expr(*k).kind {
+                ExprKind::Column { rel, index, .. } => {
+                    Some(self.tree.rel(rel).columns[index].clone())
+                }
+                _ => None,
+            };
+            let mut c = self.column_of(*k, named.as_ref().and_then(|n| n.name.clone()));
+            c.qualifier = named.and_then(|n| n.qualifier);
             c.nullable |= many;
             cols.push(c);
         }

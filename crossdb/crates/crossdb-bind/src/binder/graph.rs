@@ -827,6 +827,22 @@ impl Binder<'_> {
                         let tables: Vec<usize> = (0..list.len())
                             .filter(|&i| f.labels.is_none_or(|l| self.label_matches(l, &list[i])))
                             .collect();
+                        // An inserted element must land in an element table (user decision 35).
+                        if let Some(l) = f.labels
+                            && tables.is_empty()
+                        {
+                            let kind = if edge { "edge" } else { "node" };
+                            let at = self.ast.span(l);
+                            return Err(self.err(
+                                Code::Graph0006,
+                                at,
+                                format!(
+                                    "no {kind} table of graph {} has the label {}",
+                                    g.name,
+                                    self.text(at)
+                                ),
+                            ));
+                        }
                         for (pname, v) in f.properties.iter().flatten() {
                             let x = self.expr(*v, Cx::plain())?;
                             let pi = ident(pname);

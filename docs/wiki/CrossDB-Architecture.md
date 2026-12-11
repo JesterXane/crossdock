@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-page-demo` (DB 13) and `crossdb-wal-demo` (DB 16). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-page-demo` (DB 13) and `crossdb-wal-demo` (DB 16). |
 
 ## Layers
 
@@ -38,14 +38,14 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery`, `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
-| 3 | catalog | `crossdb-catalog` | DB 25 |
-| 4 | query | `crossdb-crossql`, `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo`, `crossdb-wal-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-page-demo`, `crossdb-wal-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17a, DB 23, DB 24a, DB 35, DB 36, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -398,6 +398,21 @@ DB 35 (JAM-762) built the engine's reader for CrossQL 1 in `crossdb-crossql`, a 
 | Demo | `crossdb/demos/crossdb-parse-demo` | Five scenes (a multi-model query's tree, fingerprints, a script of mistakes, the corpus, the parse metrics) and a REPL with `\metrics` | its own tests, including the REPL through stdin |
 
 Code that calls the parser runs it on a thread with at least 4 MiB of stack, which the 256-level limit needs.
+
+## CrossQL binder (DB 36)
+
+DB 36 (JAM-763) built semantic analysis for CrossQL 1: `crossdb-bind`, a `query`-layer crate, turns one parsed statement and a catalog into a bound tree. Every name is resolved to a catalog object, a column or a graph element; every expression has a type, nullability and collation; every function call has its overload; and the statement lists the privileges it needs. The rules it applies are on the reference page: [Types and conversions](CrossDB-CrossQL-Reference#types-and-conversions), [Name resolution](CrossDB-CrossQL-Reference#name-resolution), [Functions](CrossDB-CrossQL-Reference#functions) and [Binder rules](CrossDB-CrossQL-Reference#binder-rules).
+
+| Piece | Where | What it does | Tested against |
+| -- | -- | -- | -- |
+| Catalog interface | `crossdb/crates/crossdb-catalog` | The read-only `Catalog` trait (tables, columns, keys, indexes, property graphs, rule 5 declarations), names and identifiers with case folding, and `MemoryCatalog`; DB 25 adds the durable catalog, ORM 4 implements the trait from its compiled schema | unit tests |
+| Binder | `crossdb/crates/crossdb-bind/src/binder/` | Scopes and name resolution (`mod.rs`), expressions, casts, collations and calls (`expr.rs`), queries, joins and grouping (`query.rs`), pipe steps (`pipe.rs`), graph patterns and GQL (`graph.rs`), data change and DDL (`stmt.rs`) | `check-binder`; the demo's scenes |
+| Bound tree | `src/bound.rs` | Relations and expressions in one arena per statement, each with its span; result columns, parameters with their types, privileges, and the schema change a DDL statement makes | `check-binder` |
+| Type, collation and function rules | `src/types.rs`, `src/collation.rs`, `src/functions.rs` | Common types and implicit conversions, literal types, SQL Server's decimal precision and scale, `SUM` and `AVG` results; ISO SQL collation derivation; overload resolution over the table generated from `grammar/functions-1.txt` (`src/functions_table.rs`) | unit tests; `gen-functions --check` |
+| Authorizer and metrics | `src/auth.rs`, `src/metrics.rs` | The `Authorizer` hook (`CQ-AUTH-0001`, allow-all until DB 103); `bind_observed`: `crossql.bind.duration` and `crossql.bind.errors` by code, SQLSTATE and model, in a DB 11 metrics registry | unit tests; the demo's scene 5 |
+| Scripts | `src/script.rs`, `src/apply.rs` | Binds a script's statements in order, applying each schema change to a `MemoryCatalog` | the corpus setups |
+| `check-binder` | `crossdb/testing/crossdb-crossql-corpus/src/binder.rs` | Every corpus case through the binder: bind errors get their code and exact span; other cases bind, with their expected result columns. Two frozen cases whose expectation is wrong are listed as overrides, and their corrected cases are in `expr-02.cqc` and `ddl-03.cqc` | CI, `crossdb.yml` |
+| Demo | `crossdb/demos/crossdb-bind-demo` | Five scenes (a multi-model query bound, expression types, a script of mistakes, the corpus, the authorizer and the bind metrics) and a REPL with `\metrics` | its own tests, including the REPL through stdin |
 
 ## Errors, diagnostics and telemetry (DB 11)
 

@@ -4,7 +4,7 @@ _Last updated: 2026-12-10, during JAM-960 (ORM 3): rule 5's declarations added a
 
 **CrossQL** is CrossDB's query language. It combines SQL, pipe syntax, graph queries (GQL and SQL/PGQ), document paths and hierarchy steps in one language, so a single query can join tables, follow a graph, read inside documents and walk a tree. This page is the **specification of CrossQL 1**: its grammar, its meaning, its result model and its errors.
 
-**Status: specified, not yet built.** No CrossQL parser or executor exists yet: DB 35 (parser), DB 36 (binder) and DB 37 (plans) implement this page, and DB 167a runs queries end to end. What exists today is the grammar file and its checker, the error catalogue and the conformance corpus (see [Conformance](#conformance)). Every statement below about what a query *does* is a requirement on those tickets.
+**Status: read and checked, not yet run.** The parser (DB 35, see [Parser](#parser)) and the binder (DB 36, see [Binder](#binder)) are built, with the grammar file and its checker, the error catalogue and the conformance corpus (see [Conformance](#conformance)). Planned: plans (DB 37) and running queries end to end (DB 167a). Every statement below about what a query *does* when it runs is a requirement on those tickets.
 
 For the engine, see [CrossDB Architecture](CrossDB-Architecture). The conformance corpus's file format is on [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format).
 
@@ -501,6 +501,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0003` | `0A000` | bind | graph | GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables |
 | `CQ-GRAPH-0004` | `42804` | bind | graph | a variable bound to a node is used as an edge, or the other way round |
 | `CQ-GRAPH-0005` | `42712` | bind | graph | a MATCH pattern variable has the name of a column or alias visible to the step |
+| `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
@@ -1505,12 +1506,14 @@ The **conformance corpus** pins down what CrossQL 1 accepts, rejects and returns
 | `cargo run -p crossdb-crossql-corpus -- check-corpus` | The corpus files: names, ids, references, spec anchors on this page, error codes against the catalogue |
 | `cargo run -p crossdb-crossql-corpus -- render-grammar --check` | The generated sections of this page match the grammar file and the error catalogue |
 | `cargo run -p crossdb-crossql-corpus -- check-parser` | Every setup and case through the parser (DB 35): every valid query, and every query whose error is a `bind` or `run` error, parses; each is printed and parses back to the same tree; every `lex` and `parse` error case gets its code and exact span as the parser's first diagnostic. T-SQL cases wait for DB 50 |
+| `cargo run -p crossdb-crossql-corpus -- check-binder` | Every case through the binder (DB 36), after its setups are bound into an in-memory catalog: every `bind` error case gets its code and exact span; every valid case, and every case whose error is a `run` error, binds, with the result columns the case lists. Two frozen cases are overrides, listed with their reasons in `src/binder.rs`; their corrected cases are in `expr-02.cqc` and `ddl-03.cqc`, and `expr-02.cqc`, `query-02.cqc` and `gql-02.cqc` add cases for `CQ-QRY-0006`, `CQ-QRY-0007`, `CQ-COLL-0001`, `CQ-COLL-0002` and `CQ-GRAPH-0006`. `CQ-AUTH-0001` has no corpus case, since corpus sessions are allowed everything; a unit test in `crossdb-bind` covers it. T-SQL cases wait for DB 50 |
+| `cargo run -p crossdb-crossql-corpus -- gen-functions --check` | The binder's overload table matches `grammar/functions-1.txt` |
 
-The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. The parser (`check-parser`) tells the `lex` and `parse` codes apart; the `bind` and `run` checks need DB 36 and DB 167a, which must pass the same corpus.
+The checker's recognizer only knows the grammar: it can't tell two `parse` errors apart, and it can't run `bind` or `run` checks. The parser (`check-parser`) tells the `lex` and `parse` codes apart; the binder (`check-binder`) checks the `bind` codes; the `run` checks need DB 167a, which must pass the same corpus.
 
 ## Parser
 
-DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-crossql`. This section describes how it reads text; the language is the rest of this page. Planned: the binder (DB 36) checks names and types on its tree.
+DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-crossql`. This section describes how it reads text; the language is the rest of this page. The binder (DB 36, [Binder](#binder)) checks names and types on its tree.
 
 - **Lexer** (`src/lex.rs`). Hand-written, one pass over the script. It follows [Lexical structure](#lexical-structure), switches to the GQL lexical rules for GQL statements, and records whether each token touches the one before it (for graph arrows). Identifier characters come from `crossdb_unicode::ident` (DB 24b).
 - **Parser** (`src/parse/`). Hand-written recursive descent: one function per grammar rule or small group of rules, choosing a branch by one token except at the [LL(1) exceptions](#ll1-exceptions), where it looks two or three tokens ahead. It parses every statement of this page, in both dialects; T-SQL statements wait for DB 50.
@@ -1644,6 +1647,23 @@ Every resolved collation has a version: format 2, plus an XXH3-128 hash of every
 - Rebuilds run on request. Automatic rebuild is planned (JAM-946).
 - Versions are not yet written to disk. When the catalog stores them (DB 25), their encoding becomes a registered format (rule 14).
 - The versions and the stale indexes are reported as the events `unicode.tables`, `collation.versions` and `collation.index_stale` (DB 24), through DB 11's exporters.
+
+## Binder
+
+DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-bind`, over the catalog interface in `crossdb/crates/crossdb-catalog`. It takes one parsed statement and a catalog and returns a bound tree: every name resolved, every expression typed with its nullability and collation, every call resolved to an overload, and the privileges the statement needs. Its errors are the `bind` codes of the [error catalogue](#error-catalogue), each with the span of the text it is about. How the code works is in the [Code Guide](CrossDB-Code-Guide#db-36-the-crossql-binder).
+
+- **Tables.** A table name matches a table created with the same name parts; a temporary table hides a permanent one of the same name. There is no default schema or search path yet (planned: DB 25). A `REFERENCES` target is checked only when the catalog has it; a missing one is left to DB 25.
+- **Parameters.** The caller may give a parameter's type, as PostgreSQL's Parse message may ([Message Formats](https://www.postgresql.org/docs/current/protocol-message-formats.html)). The rest take the type of their context, and a parameter with neither is `CQ-TYPE-0002`.
+- **Numeric literals.** An integer is `INT32` if it fits, else `INT64`, `INT128`, `INT256`; a number with a point is `DECIMAL` with its own digits (`12.5` is `DECIMAL(3, 1)`); a number with an exponent is `FLOAT64`. An integer too large for `INT256` is `CQ-RUN-0002`.
+- **Arithmetic.** Mixed numbers follow DuckDB's implicit casts ([Typecasting](https://duckdb.org/docs/stable/sql/data_types/typecasting)), extended to the 128- and 256-bit integers and the extra float widths. `DECIMAL` results follow SQL Server's precision and scale rules with the same 38-digit cap ([Precision, scale, and length](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql)). `SUM` and `AVG` are in [Functions](#functions).
+- **Collations.** Each `TEXT` expression has a collation and a derivation, as the SQL standard defines and PostgreSQL implements ([Collation Concepts](https://www.postgresql.org/docs/current/collation.html)): explicit (`COLLATE`), implicit (from a column) or none. Two different explicit collations are `CQ-COLL-0001`; two different implicit ones, where a collation is needed, are `CQ-COLL-0002`. A name that doesn't resolve is `CQ-COLL-0003`. `COLLATE` on a non-`TEXT` expression is `CQ-TYPE-0001`.
+- **Grouping.** In a query with `GROUP BY`, aggregates or `HAVING`, every output reads grouping keys or aggregates only (`CQ-QRY-0001`). A window function runs over the grouped rows, so its arguments and window may use aggregates and grouping keys too. An aggregate where aggregates aren't allowed is `CQ-QRY-0006`.
+- **Column lists.** A derived table's or common table expression's column list with more names than the query has columns is `CQ-QRY-0007`; fewer names rename the first columns, as in PostgreSQL.
+- **Graphs.** A pattern label the graph doesn't have is accepted: no element table has it, so the pattern matches no rows. A GQL `INSERT` of an element whose label no element table of its kind has is `CQ-GRAPH-0006`, since the element would have no table to go in. An edge table's endpoint key with no `REFERENCES` is matched to a foreign key of the edge table; if none matches, it is `CQ-NAME-0002`.
+- **Names the binder gives.** An expression with no alias and no column name has no name. `UNNEST` gives a column `unnest`, and `ordinality` with `WITH ORDINALITY`. `PIVOT` with one aggregate names each column by its value alias; with several, `<aggregate alias>_<value alias>` (`agg1`, `agg2`, … for an aggregate with no alias). `LEVEL OF`, a hierarchy step's depth column and a recursive query's `SEARCH ... SET` column are `INT64`.
+- **Privileges.** Each privilege the statement needs is listed (action, object and, for column privileges, the columns), and an `Authorizer` decides; a refusal is `CQ-AUTH-0001` over the statement. Until roles and grants exist (planned: DB 103), every session is allowed everything.
+- **`EXPORT DATA`** is `CQ-PIPE-0007` until DB 85 and DB 127 (`CQ-PIPE-0008` is not reported yet).
+- **Metrics.** `bind_observed` records `crossql.bind.duration` (a histogram, in nanoseconds) and `crossql.bind.errors` (a counter by `code`, `sqlstate` and `model`) in a DB 11 metrics registry.
 
 ## Version history
 

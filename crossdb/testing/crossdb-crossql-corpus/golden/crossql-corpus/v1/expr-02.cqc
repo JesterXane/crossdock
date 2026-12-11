@@ -22,3 +22,31 @@ SELECT COUNT(*) AS n,
        FIRST_VALUE(total) OVER (ORDER BY id) AS first_total
 FROM customer_orders
 ====
+
+case expr-aggregate-in-where
+spec CrossDB-CrossQL-Reference#binder
+given customer-orders
+expect error 42803 CQ-QRY-0006 1:38-1:48
+SELECT id FROM customer_orders WHERE SUM(total) > 100
+====
+
+case expr-collation-explicit-conflict
+spec CrossDB-CrossQL-Reference#binder
+given supply-tables
+expect error 42P21 CQ-COLL-0001 1:32-1:80
+SELECT id FROM customers WHERE name COLLATE "und-u-ks-level1" = id COLLATE "sv"
+====
+
+case expr-collation-implicit-conflict
+spec CrossDB-CrossQL-Reference#binder
+expect error 42P22 CQ-COLL-0002 2:30-2:36
+CREATE TABLE names (k BIGINT PRIMARY KEY, a TEXT COLLATE "sv", b TEXT COLLATE "de");
+SELECT k FROM names ORDER BY a || b
+====
+
+case expr-collation-implicit-and-explicit
+spec CrossDB-CrossQL-Reference#binder
+expect valid
+CREATE TABLE names (k BIGINT PRIMARY KEY, a TEXT COLLATE "sv", b TEXT COLLATE "de");
+SELECT k FROM names ORDER BY a || b COLLATE "sv"
+====

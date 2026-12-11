@@ -36,6 +36,7 @@ CQ-GRAPH-0002 42704 bind graph MATCH has no graph: give MATCH ON, USE, or a sess
 CQ-GRAPH-0003 0A000 bind graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
 CQ-GRAPH-0004 42804 bind graph a variable bound to a node is used as an edge, or the other way round
 CQ-GRAPH-0005 42712 bind graph a MATCH pattern variable has the name of a column or alias visible to the step
+CQ-GRAPH-0006 42704 bind graph no element table of the graph has this label
 CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS

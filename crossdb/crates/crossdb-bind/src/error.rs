@@ -44,6 +44,7 @@ codes! {
     Graph0003 "CQ-GRAPH-0003" "0A000" "graph" "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables";
     Graph0004 "CQ-GRAPH-0004" "42804" "graph" "a variable bound to a node is used as an edge, or the other way round";
     Graph0005 "CQ-GRAPH-0005" "42712" "graph" "a MATCH pattern variable has the name of a column or alias visible to the step";
+    Graph0006 "CQ-GRAPH-0006" "42704" "graph" "no element table of the graph has this label";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";

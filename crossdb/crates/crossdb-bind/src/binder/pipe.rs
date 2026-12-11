@@ -354,7 +354,7 @@ impl Binder<'_> {
                     let mut cols = b.columns(rel).to_vec();
                     cols.push(Self::column(Some(ident(alias)), Type::Hierarchy, false));
                     if let Some(d) = depth_alias {
-                        cols.push(Self::column(Some(ident(d)), Type::Int32, false));
+                        cols.push(Self::column(Some(ident(d)), Type::Int64, false));
                     }
                     Ok(b.rel(
                         RelOp::Hierarchy {
