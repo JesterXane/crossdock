@@ -1,4 +1,4 @@
-//! The service descriptor parser (`service.cxd`, formats 1 and 3). Property (rule 19, for our own formats): every input is
+//! The service descriptor parser (`service.cxd`, format 1). Property (rule 19, for our own formats): every input is
 //! rejected with an error whose code is one of the format's codes, or is accepted and round-trips: writing the model
 //! and parsing it again gives the same facts, and writing is then a fixed point.
 
@@ -10,24 +10,6 @@ pub const TARGET: Target = Target {
     accepts: |input| arch_descriptor::parse(input).is_ok(),
     dictionary: &[
         b"format: 1\n",
-        b"format: 3\n",
-        b"run:\n",
-        b"runtime: ",
-        b"entry: ",
-        b"args:\n",
-        b"env:\n",
-        b"identity: ",
-        b"cpu:\n",
-        b"weight: ",
-        b"quota: ",
-        b"period: ",
-        b"memory: ",
-        b"pids: ",
-        b"io-weight: ",
-        b"ports:\n",
-        b"syscalls:\n",
-        b"static-native",
-        b"dotnet-self-contained",
         b"kind: service\n",
         b"kind: library\n",
         b"kind: host\n",

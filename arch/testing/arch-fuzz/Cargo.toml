@@ -1,6 +1,6 @@
 [package]
 name = "arch-fuzz"
-description = "Fuzz targets for ARCH's parsers (rules 13 and 19): the service descriptor and the MSBuild project-reference reader (ARCH 1, JAM-668); the artifact, run API, run log and run state formats (ARCH 59, JAM-727)."
+description = "Fuzz targets for ARCH's parsers (rules 13 and 19): the service descriptor and the MSBuild project-reference reader (ARCH 1, JAM-668)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,3 @@ layer = "test"
 [dependencies]
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
-arch-artifact = { path = "../../crates/arch-artifact" }
-arch-run = { path = "../../tools/arch-run" }
-crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }

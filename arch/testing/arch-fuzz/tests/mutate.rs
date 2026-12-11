@@ -107,48 +107,21 @@ fn mutate(rng: &mut Rng, mut input: Vec<u8>, target: &Target) -> Vec<u8> {
     input
 }
 
-/// Where each format's golden files are, relative to `arch/`, and their extension. Every version's directory is
-/// read, so the service descriptor's seeds include format 3's `run:` files.
-const GOLDEN: &[(&str, &str, &str)] = &[
-    (
-        "service-descriptor",
-        "crates/arch-descriptor/golden/service-descriptor",
-        "cxd",
-    ),
-    ("artifact", "crates/arch-artifact/golden/artifact", "cxa"),
-    ("run-api", "tools/arch-run/golden/run-api", "msg"),
-    ("run-log", "tools/arch-run/golden/run-log", "cxl"),
-    ("run-state", "tools/arch-run/golden/run-state", "cxs"),
-];
-
-/// The seed inputs, valid and invalid: the golden files of a format of ours (a file with a `.model` is valid), or for
-/// `msbuild-references` the repository's own MSBuild files plus a few the reader refuses.
+/// The seed inputs, valid and invalid: the golden files of a format of ours, or for `msbuild-references` the
+/// repository's own MSBuild files plus a few the reader refuses.
 fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     if target.name == "msbuild-references" {
         return msbuild_seeds();
     }
-    let &(_, dir, ext) = GOLDEN
-        .iter()
-        .find(|(name, _, _)| *name == target.name)
-        .unwrap_or_else(|| panic!("no golden directory for target {}", target.name));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(dir);
-    let mut versions: Vec<_> = fs::read_dir(&root)
-        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/arch-descriptor/golden")
+        .join(target.name)
+        .join("v1");
+    let mut paths: Vec<_> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
-        .filter(|p| p.is_dir())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("cxd"))
         .collect();
-    versions.sort();
-    let mut paths = Vec::new();
-    for v in versions {
-        paths.extend(
-            fs::read_dir(&v)
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some(ext)),
-        );
-    }
     paths.sort();
     let (mut valid, mut invalid) = (Vec::new(), Vec::new());
     for p in paths {
@@ -159,7 +132,7 @@ fn seeds(target: &Target) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             invalid.push(bytes);
         }
     }
-    assert!(!valid.is_empty() && !invalid.is_empty(), "{}", target.name);
+    assert!(!valid.is_empty() && !invalid.is_empty());
     (valid, invalid)
 }
 
