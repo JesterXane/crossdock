@@ -14,6 +14,17 @@
 //! A partition is checked through its whole disk, whose `queue` and `io.cost.qos` line apply to it. A path on a
 //! file system with no block device (major number 0: tmpfs, proc and the like) writes to no disk, so it adds no
 //! device to check. The runner never turns iocost on itself (decision 88).
+//!
+//! A stacked device (device mapper, as for LVM and dm-crypt, or md) is checked through the disks under it, found
+//! through its `slaves` directory, down to disks with none (decision 88, amended 2026-12-11). In the Linux source
+//! (v7.4-rc6): iocost throttles a bio through `rq_qos_throttle`, which `blk_mq_submit_bio` calls on the
+//! request-based path (`block/blk-mq.c`), and a device-mapper device is bio-based. Device mapper remaps each bio to a
+//! clone submitted to the disks of its table: a target sets the disk with `bio_set_dev` (`drivers/md/dm-linear.c`),
+//! which associates the clone with a cgroup through `bio_associate_blkg` (`include/linux/bio.h`), and
+//! `dm_submit_bio_remap` copies the original bio's association (`bio_clone_blkg_association`,
+//! `drivers/md/dm.c`). `bd_link_disk_holder` links each such disk into the holder's `slaves` directory, for example
+//! `/sys/block/dm-0/slaves/sda` (`block/holder.c`). So `io.weight` is applied on the disks under the stack, and
+//! they are what must have iocost or BFQ.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,15 +87,66 @@ fn whole_disk(roots: &Roots, device: (u32, u32)) -> Result<(u32, u32), String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| format!("{}: no parent disk", dir.display()))?;
-    let text = fs::read_to_string(parent.join("dev"))
-        .map_err(|e| format!("{}: {e}", parent.join("dev").display()))?;
+    read_dev(&parent.join("dev"))
+}
+
+/// How deep a stack of devices may go before the check gives up (a guard against a cycle in a broken `/sys`).
+const MAX_STACK: usize = 16;
+
+/// The disks `device` writes to: its whole disk, or, when that disk is stacked on others (a `slaves` directory with
+/// entries), the disks under them, recursively, in the order `/sys` lists them, without repeats.
+fn disks_under(roots: &Roots, device: (u32, u32)) -> Result<Vec<(u32, u32)>, String> {
+    let mut out = Vec::new();
+    collect_disks(roots, device, 0, &mut out)?;
+    Ok(out)
+}
+
+fn collect_disks(
+    roots: &Roots,
+    device: (u32, u32),
+    depth: usize,
+    out: &mut Vec<(u32, u32)>,
+) -> Result<(), String> {
+    if depth > MAX_STACK {
+        return Err(format!(
+            "block device {}:{} is stacked more than {MAX_STACK} deep",
+            device.0, device.1
+        ));
+    }
+    let disk = whole_disk(roots, device)?;
+    let slaves = roots
+        .sys
+        .join("dev/block")
+        .join(format!("{}:{}", disk.0, disk.1))
+        .join("slaves");
+    let mut under: Vec<PathBuf> = match fs::read_dir(&slaves) {
+        Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+        Err(_) => Vec::new(),
+    };
+    if under.is_empty() {
+        if !out.contains(&disk) {
+            out.push(disk);
+        }
+        return Ok(());
+    }
+    under.sort();
+    for entry in under {
+        let dev = read_dev(&entry.join("dev"))?;
+        collect_disks(roots, dev, depth + 1, out)?;
+    }
+    Ok(())
+}
+
+/// A `dev` file's `maj:min`.
+fn read_dev(path: &Path) -> Result<(u32, u32), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (a, b) = text
         .trim()
         .split_once(':')
-        .ok_or_else(|| format!("{}: not maj:min", parent.join("dev").display()))?;
+        .ok_or_else(|| format!("{}: not maj:min", path.display()))?;
     match (a.parse(), b.parse()) {
         (Ok(a), Ok(b)) => Ok((a, b)),
-        _ => Err(format!("{}: not maj:min", parent.join("dev").display())),
+        _ => Err(format!("{}: not maj:min", path.display())),
     }
 }
 
@@ -111,8 +173,8 @@ fn check_disk(roots: &Roots, disk: (u32, u32)) -> Result<(), String> {
     }
 }
 
-/// The check (decision 88): `io.weight` in `instance_cgroup`, then the block device of every number in `devices`
-/// (see [`devices_of`]). The error names what is missing, then [`REQUIREMENT`].
+/// The check (decision 88): `io.weight` in `instance_cgroup`, then the disks under the block device of every number
+/// in `devices` (see [`devices_of`]). The error names what is missing, then [`REQUIREMENT`].
 pub fn check(roots: &Roots, instance_cgroup: &Path, devices: &[u64]) -> Result<(), String> {
     let fail = |what: String| Err(format!("{what}; {REQUIREMENT}"));
     if !instance_cgroup.join("io.weight").exists() {
@@ -124,16 +186,23 @@ pub fn check(roots: &Roots, instance_cgroup: &Path, devices: &[u64]) -> Result<(
         if device.0 == 0 {
             continue;
         }
-        let disk = match whole_disk(roots, device) {
+        let disks = match disks_under(roots, device) {
             Ok(d) => d,
             Err(e) => return fail(e),
         };
-        if seen.contains(&disk) {
-            continue;
-        }
-        seen.push(disk);
-        if let Err(e) = check_disk(roots, disk) {
-            return fail(e);
+        for disk in disks {
+            if seen.contains(&disk) {
+                continue;
+            }
+            seen.push(disk);
+            if let Err(e) = check_disk(roots, disk) {
+                let e = if disk == device {
+                    e
+                } else {
+                    format!("{e}, under block device {}:{}", device.0, device.1)
+                };
+                return fail(e);
+            }
         }
     }
     Ok(())
@@ -238,6 +307,65 @@ mod tests {
         check(&roots, &inst, &[disk]).unwrap();
         // A file system with no block device (major 0) adds nothing to check.
         check(&roots, &inst, &[42]).unwrap();
+        fs::remove_dir_all(roots.cgroup.parent().unwrap()).unwrap();
+    }
+
+    // CI run 48852944755: a runner whose /tmp was /dev/mapper/cow-root (252:0), a device-mapper device with no
+    // scheduler, failed the check although the disk under it could have iocost.
+    #[cfg(unix)]
+    #[test]
+    fn a_stacked_device_is_checked_through_the_disks_under_it() {
+        let (roots, inst) = tree("stacked");
+        fs::write(inst.join("io.weight"), "default 100\n").unwrap();
+        let block = roots.sys.join("dev/block");
+        // dm-0 (252:0) on sda1 (8:1, a partition of sda, 8:0) and on dm-1 (252:1), which sits on sdb (8:16).
+        for d in ["252:0", "252:1", "8:16/queue"] {
+            fs::create_dir_all(block.join(d)).unwrap();
+        }
+        fs::create_dir_all(block.join("8:0/sda1")).unwrap();
+        fs::write(block.join("8:0/dev"), "8:0\n").unwrap();
+        fs::write(block.join("8:0/sda1/partition"), "1\n").unwrap();
+        std::os::unix::fs::symlink(block.join("8:0/sda1"), block.join("8:1")).unwrap();
+        for (holder, name, dev) in [
+            ("252:0", "sda1", "8:1"),
+            ("252:0", "dm-1", "252:1"),
+            ("252:1", "sdb", "8:16"),
+        ] {
+            let entry = block.join(holder).join("slaves").join(name);
+            fs::create_dir_all(&entry).unwrap();
+            fs::write(entry.join("dev"), format!("{dev}\n")).unwrap();
+        }
+        let dm0 = 252u64 << 8;
+        // Entries in name order: dm-1 (and so sdb) before sda1, whose whole disk is sda.
+        assert_eq!(
+            disks_under(&roots, (252, 0)).unwrap(),
+            vec![(8, 16), (8, 0)]
+        );
+        // Neither disk yet: the error names the first and the device it is under.
+        let e = check(&roots, &inst, &[dm0]).unwrap_err();
+        assert!(
+            e.contains("8:16") && e.contains("under block device 252:0"),
+            "{e}"
+        );
+        // BFQ on sdb only: sda, under dm-0 through its partition, still fails.
+        fs::write(block.join("8:16/queue/scheduler"), "none [bfq]\n").unwrap();
+        let e = check(&roots, &inst, &[dm0]).unwrap_err();
+        assert!(e.contains("block device 8:0 "), "{e}");
+        // iocost on sda as well: the stack passes. The dm devices themselves have no scheduler at all.
+        fs::write(roots.cgroup.join("io.cost.qos"), "8:0 enable=1 ctrl=auto\n").unwrap();
+        check(&roots, &inst, &[dm0]).unwrap();
+        fs::remove_dir_all(roots.cgroup.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stack_that_loops_is_refused() {
+        let (roots, _) = tree("loop");
+        let entry = roots.sys.join("dev/block/252:0/slaves/dm-0");
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join("dev"), "252:0\n").unwrap();
+        let e = disks_under(&roots, (252, 0)).unwrap_err();
+        assert!(e.contains("stacked more than 16 deep"), "{e}");
         fs::remove_dir_all(roots.cgroup.parent().unwrap()).unwrap();
     }
 }
