@@ -94,6 +94,10 @@ public static class CrossDbCodes
     public const string WalForeignSegment = "WalForeignSegment";
     /// <summary>Write-ahead log segments exist but the log's control file does not. (XX001.)</summary>
     public const string WalControlMissing = "WalControlMissing";
+    /// <summary>The write-ahead log's control file names a checkpoint record that the log does not hold or that is not valid. (XX001.)</summary>
+    public const string CheckpointMissing = "CheckpointMissing";
+    /// <summary>Recovery needs a part of the write-ahead log that is no longer kept. (XX001.)</summary>
+    public const string RecoveryLogGap = "RecoveryLogGap";
 
     /// <summary>Every code by name, in registry order.</summary>
     public static IReadOnlyDictionary<string, CrossDbCode> All { get; } = new Dictionary<string, CrossDbCode>(StringComparer.Ordinal)
@@ -141,6 +145,8 @@ public static class CrossDbCodes
         [TelemetryFileCorrupt] = new("TelemetryFileCorrupt", "XX001", false, "An OTLP telemetry file failed a check before its last complete record."),
         [WalForeignSegment] = new("WalForeignSegment", "XX001", false, "A write-ahead log segment's log ID, segment size or start LSN does not match the log's control file."),
         [WalControlMissing] = new("WalControlMissing", "XX001", false, "Write-ahead log segments exist but the log's control file does not."),
+        [CheckpointMissing] = new("CheckpointMissing", "XX001", false, "The write-ahead log's control file names a checkpoint record that the log does not hold or that is not valid."),
+        [RecoveryLogGap] = new("RecoveryLogGap", "XX001", false, "Recovery needs a part of the write-ahead log that is no longer kept."),
     };
 
     /// <summary>The exception for a code's SQLSTATE class.</summary>

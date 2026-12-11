@@ -72,10 +72,10 @@ These apply to every format, unless a primitive's own definition says otherwise 
 - **Backward compatibility is mandatory.** Every binary reads every version of every format that was ever registered.
 - A **write epoch** is a numbered set of writable versions, one per format. The table of epochs is a constant in `crossdb-prims::format` (`EPOCHS`), shown in the [registry](#epochs). A binary knows the epochs up to its own, `E_bin`.
 - **Forward compatibility is one release back.** A binary of epoch `E_bin` writes every unit of a file in the versions of that file's write epoch, not its own newest versions, as long as the file's epoch is `E_bin` or `E_bin − 1`. A file that the new binary has written can therefore still be opened by the previous release, until the operator **finalizes** the upgrade.
-- **Finalize** is an explicit, logged operator command. It raises a file's write epoch to `E_bin` (and is written to the WAL once DB 16 exists). After it, an older binary refuses the file cleanly, with an error that names the file's epoch and its own.
+- **Finalize** is an explicit, logged operator command (planned, DB 17b, JAM-1036). It raises a file's write epoch to `E_bin` (and is written to the WAL once DB 16 exists). After it, an older binary refuses the file cleanly, with an error that names the file's epoch and its own.
 - A binary opens a file whose epoch is older than `E_bin − 1` read-only, until it is finalized. It refuses any file whose epoch is newer than `E_bin`.
 - **Upgrade-on-write:** after finalize, every unit written is written in the new epoch's versions. Units that aren't written keep their old version and are read by that version's decoder.
-- **Background rewriter** (planned, DB 17): right after finalize, a throttled background task rewrites every unit still in an older version. An I/O budget protects foreground latency; it is a fixed default until the resource governor (DB 48) sets it. Every run is written to the decision log (rule 16) and can be paused or stopped. Rule 16 asks that automatic physical changes can be undone. For an upgrade, undo means pausing or stopping a run. The rewritten units are not converted back, because after finalize no older binary may read the file anyway.
+- **Background rewriter** (planned, DB 17b, JAM-1036, after the MVP ships; split from DB 17 by the user on 2026-12-11, DB 17 decision 2): right after finalize, a throttled background task rewrites every unit still in an older version. An I/O budget protects foreground latency; it is a fixed default until the resource governor (DB 48) sets it. Every run is written to the decision log (rule 16) and can be paused or stopped. Rule 16 asks that automatic physical changes can be undone. For an upgrade, undo means pausing or stopping a run. The rewritten units are not converted back, because after finalize no older binary may read the file anyway.
 
 ### Golden files
 
@@ -155,15 +155,15 @@ The fuzz-target field may instead be `pending:JAM-<digits>`, naming the Linear m
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Seven file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Seven file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
 | Epoch | Writable versions | Since |
 | -- | -- | -- |
-| 1 | every format above at version 1 | DB 10 (JAM-737) |
+| 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035.
 
 ## Primitive format IDs
 
@@ -709,14 +709,16 @@ Under `crossdb/crates/crossdb-page/golden/`:
 
 ## Write-ahead log (DB 16)
 
-DB 16 (JAM-743) defines the write-ahead log (WAL): every change to a page is written here, and made durable, before the page itself may be written. Two format versions, each in `crossdb/formats.txt` and owned by `crossdb-wal`:
+DB 16 (JAM-743) defines the write-ahead log (WAL): every change to a page is written here, and made durable, before the page itself may be written. Four format versions, each in `crossdb/formats.txt` and owned by `crossdb-wal` (the second two from DB 17, JAM-744):
 
 | Format | What it is |
 | -- | -- |
 | `wal-segment/1` | a [segment file](#segment-files): `wal/crossdb.wal.<LSN>`, holding 64 MiB of the log's [batches](#batches) and [records](#records) |
 | `wal-control/1` | the [control file](#the-control-file-wal-control1): `wal/crossdb.walctl`, where reading starts and the [retention holds](#retention-holds) |
+| `wal-segment/2` | DB 17 (JAM-744, decision 15): the same layout as version 1, with file version 2 in the segment header; its records may also be [checkpoint records](#checkpoint-records-db-17) (kind 5). Written from DB 17 on; version 1 segments are still read, and a kind-5 record in one is rejected |
+| `wal-control/2` | DB 17 (decision 10): the [control file](#the-control-file-wal-control2) with the latest checkpoint's LSN. Written from DB 17 on; version 1 is still read |
 
-Both join write epoch 1. All integers are little-endian and every field is naturally aligned ([Byte conventions](#byte-conventions)). The files live in the `wal/` folder of the data directory.
+All four join write epoch 1. All integers are little-endian and every field is naturally aligned ([Byte conventions](#byte-conventions)). The files live in the `wal/` folder of the data directory.
 
 ### Log sequence numbers
 
@@ -730,7 +732,7 @@ Both join write epoch 1. All integers are little-endian and every field is natur
 
 | Bytes | Field | Value |
 | -- | -- | -- |
-| 0..32 | file prefix | magic `CDBWAL01`, checksum `crc32c/1`, file version 1, header length 56 ([File prefix](#file-prefix)) |
+| 0..32 | file prefix | magic `CDBWAL01`, checksum `crc32c/1`, file version 1 (`wal-segment/1`) or 2 (`wal-segment/2`), header length 56 ([File prefix](#file-prefix)) |
 | 32..40 | start LSN | `u64`, a multiple of `S`; the same as in the file's name |
 | 40..48 | segment size | `u64`, `S` |
 | 48..56 | log ID | `u64`: the same in every segment and the control file of one log |
@@ -783,7 +785,7 @@ A transaction's first record begins it; there is no begin record (decision 14).
 | 2 | commit | none: the transaction committed |
 | 3 | abort | none: the transaction's rollback is complete (every change undone by a CLR) |
 | 4 | compensation (CLR) | `u64` undo-next LSN (the next record of the transaction still to undo; 0 when none is left), then a change body: the change that undid one earlier change. A CLR is redone, never undone |
-| 5 | checkpoint | reserved: DB 17 specifies it. A version 1 reader rejects it |
+| 5 | checkpoint | a [checkpoint body](#checkpoint-records-db-17) (DB 17), only in a batch that starts in a `wal-segment/2` segment (decision 17). Its transaction ID and previous LSN are 0 |
 
 **Change bodies.** A change is logical within its page (decision 13): it names the page and an operation of the page's type, carrying the bytes both to redo it and to undo it (decision 4). There are no full-page images: torn pages are the [doublewrite file](#the-doublewrite-file-doublewrite1)'s job (decision 5).
 
@@ -806,12 +808,48 @@ The fixed part is 32 bytes, so every tuple starts 8-byte aligned and a record's 
 
 | Operation | Name | Old bytes | New bytes | Redo | Undo |
 | -- | -- | -- | -- | -- | -- |
-| 1 | format | none | none | make the page an empty `ROW` page of its size class; slot must be 0 | none: the page held no data |
+| 1 | format | none | none | make the page an empty `ROW` page of its size class; slot must be 0 | none: the page held no data, and no CLR is logged (DB 17) |
 | 2 | insert | none | the tuple | put the tuple in `slot`, which is a dead slot or the next new one | mark `slot` dead |
 | 3 | delete | the tuple | none | mark `slot` dead | put the old tuple back in `slot` |
 | 4 | replace | the old tuple | the new tuple | put the new tuple in `slot` | put the old tuple in `slot` |
 
 Redoing any change also sets the page's LSN to the record's LSN. Compaction inside a page moves tuples without changing their slots, so it is never logged.
+
+### Checkpoint records (DB 17)
+
+Approved by the user on 2026-12-11 (DB 17, JAM-744, decision 16; rule 14). Checkpoint records are written in [`wal-segment/2`](#segment-files) segments (decision 15). A **fuzzy checkpoint** (DB 17 decisions 3 and 4) is taken while transactions keep running. It notes the log's current end as its **begin LSN** (no record is written for the start), captures the active transactions and the dirty page table, writes one kind-5 record with them, flushes it, and then stores that record's LSN in the [control file](#the-control-file-wal-control2) as the latest checkpoint.
+
+The record's header has transaction ID 0 and previous LSN 0: a checkpoint belongs to no transaction. It is valid only in a batch that starts in a `wal-segment/2` segment (decision 17, approved by the user on 2026-12-11). Every segment created or recycled from DB 17 on is version 2; when a log written before DB 17 is opened, its last, partly written segment is still version 1, and the writer takes no checkpoint until the log's end is in a version 2 segment. Until then, recovery reads from the scan start. Its body:
+
+| Bytes (from the body's start) | Field | Value |
+| -- | -- | -- |
+| 0..8 | begin LSN | `u64`: the LSN of the batch that was open (holding the log's end) when the checkpoint began: a multiple of 4096, less than the record's own LSN (decision 18) |
+| 8..12 | transaction count | `u32`, `t` |
+| 12..16 | page count | `u32`, `p` |
+| 16..16 + 32t | transactions | `t` entries of 32 bytes, sorted by transaction ID, no ID twice |
+| .. | dirty pages | `p` entries of 16 bytes, sorted by page ID, no page twice |
+
+A **transaction entry** is one transaction that had written a record and had not yet written its commit or abort record when the tables were captured:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | transaction ID | `u64`, at least 1 |
+| 8..16 | first LSN | `u64`: its first record (decision 6) |
+| 16..24 | last LSN | `u64`: its latest record; at least the first LSN |
+| 24..32 | undo-next LSN | `u64`: the next of its records still to undo; equal to the last LSN unless it is rolling back, then the undo-next LSN of its latest CLR (0 when nothing is left to undo) |
+
+A **dirty page entry** is one page whose in-memory copy is newer than the copy on disk:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | page ID | `u64` ([page IDs](#size-classes-and-page-ids)) |
+| 8..16 | recovery LSN | `u64`: the LSN of the batch that holds the first change since the page was last written: a multiple of 4096 (decision 18) |
+
+The record's length is exactly `32 + 16 + 32t + 16p`, a multiple of 8. **Reading a checkpoint record** checks, besides the header: transaction ID and previous LSN 0; the begin LSN is a multiple of 4096 and below the record's LSN; the entries are sorted with no duplicates; every transaction ID is at least 1; first LSN ≤ last LSN, and the undo-next LSN is at most the last LSN; every page ID's size class is 12 to 31 and every recovery LSN is a multiple of 4096; the length is exact.
+
+Why batch LSNs (decision 18, approved by the user on 2026-12-11): the log can only be read, checked, from a batch's LSN; a record's own LSN is usually inside a batch, and the start of that batch cannot be found from it. Starting at the batch's LSN reads a few records before the change, which redo skips by the page-LSN check.
+
+**Where recovery starts** (DB 17 decision 7). Analysis reads from the checkpoint's begin LSN. Redo starts at the lowest recovery LSN in the dirty page table after analysis, or at the begin LSN if that is lower. Undo reads back as far as the oldest losing transaction's first LSN. The log therefore keeps every segment from the oldest of the begin LSN, the lowest recovery LSN and the oldest active transaction's first LSN (decision 6), as well as whatever the holds keep. With no checkpoint, recovery reads from the scan start, and a log written before DB 17 has no active transaction older than it.
 
 ### The control file (`wal-control/1`)
 
@@ -838,11 +876,29 @@ A **hold** is:
 
 The scan start is moved forward when a batch is first flushed in a new segment, to that batch's LSN, so opening the log reads at most about one segment. DB 17 adds the checkpoint in version 2 of this file.
 
+### The control file (`wal-control/2`)
+
+Approved by the user on 2026-12-11 (DB 17 decisions 10 and 16; rule 14). Version 2 adds the latest checkpoint's LSN. CrossDB writes version 2 from DB 17 on. A version 1 file still opens, read as "no checkpoint", and is rewritten as version 2 by the next change to the control file. The version 1 golden files stay and are still read.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBWCTL1`, checksum `crc32c/1`, file version 2, header length `80 + 80h` |
+| 32..40 | log ID | `u64`, as in version 1 |
+| 40..48 | segment size | `u64`, `S` |
+| 48..56 | scan start | `u64`, as in version 1 |
+| 56..60 | hold count | `u32`, `h`, at most 64 |
+| 60..64 | reserved | zero |
+| 64..72 | checkpoint LSN | `u64`: the LSN of the latest complete [checkpoint record](#checkpoint-records-db-17); 0 when there is none |
+| 72..80 | reserved | zero |
+| 80..80 + 80h | holds | `h` holds of 80 bytes, as in version 1, sorted by name |
+
+A non-zero checkpoint LSN must name a valid kind-5 record at or after the start of the oldest kept segment; otherwise opening fails with `CheckpointMissing` (decision 11). The control file is written only after the checkpoint record is flushed, so a crash between the two leaves the previous checkpoint in place.
+
 ### Retention holds
 
 A **retention hold** keeps the log from a given LSN onward for a named holder: a CDC consumer, a backup, a replica (decision 10). Setting and releasing a hold rewrite the control file before they return. Moving a hold forward is kept in memory and written with the next control-file change: a hold on disk that is older than in memory only keeps more log.
 
-A segment may be recycled once its whole range is before the scan start and before every hold (and, from DB 17, before the checkpoint's redo start). At most 2 segments are kept ahead of the one being written (the next one and one spare); a segment no longer needed beyond that is deleted, and the `wal/` folder flushed (decision 31).
+A segment may be recycled once its whole range is before the scan start and before every hold, and, from DB 17, before what the latest checkpoint keeps: the oldest of its begin LSN, its lowest recovery LSN and its oldest active transaction's first LSN ([Where recovery starts](#checkpoint-records-db-17)). A recycled segment's header is rewritten as `wal-segment/2`. At most 2 segments are kept ahead of the one being written (the next one and one spare); a segment no longer needed beyond that is deleted, and the `wal/` folder flushed (decision 31).
 
 A hold **keeps** the whole segments from its own LSN up to the oldest of the scan start and every other hold. When that count first exceeds the WAL option `hold_blocking_segments` (default 16, decision 27), the `wal.hold_blocking` event is emitted (WARN); it is emitted again only after the count has fallen back under the limit (decision 32). The **archive hook** is told when a segment is complete (the flushed LSN has passed its end), with its file name; a holder that copies segments (backups, DB 112) keeps a hold until its copy is done.
 
@@ -854,7 +910,7 @@ A hold **keeps** the whole segments from its own LSN up to the oldest of the sca
 2. Read batches from the scan start, in order. A batch is accepted if its LSN is its position, its length fits, its checksum matches, its previous checksum is the checksum of the batch accepted before it, its padding is zero, and every record in it is valid ([Reading a record](#opening-and-reading-the-log), below).
 3. The first batch that is not accepted is the **end of the log** (the torn tail, if a crash cut a write short). Zero the rest of its segment and flush it. The next batch is written there, naming the last accepted batch's checksum.
 
-**Reading a record** checks: the kind is 1 to 4; the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW`, the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), each tuple's own header is valid ([ROW pages](#row-pages-page-row1)) and the record's length is exact. A reader rejects a record with the field and its byte offset, and never panics.
+**Reading a record** checks: the kind is 1 to 4, or 5 in a batch that starts in a `wal-segment/2` segment ([Reading a checkpoint record](#checkpoint-records-db-17)); the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW`, the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), each tuple's own header is valid ([ROW pages](#row-pages-page-row1)) and the record's length is exact. A reader rejects a record with the field and its byte offset, and never panics.
 
 A **log reader** starts at any batch's LSN (the scan start, a hold's batch, or later a checkpoint) and returns the records in order, checking each batch as above. Undo follows a transaction's previous-LSN chain backward and reads each record directly by its LSN; those bytes are before the flushed LSN and were checked when they were read forward or written. The decoders' fuzz targets are machinery, in JAM-1034 (rule 22).
 
@@ -866,5 +922,7 @@ Under `crossdb/crates/crossdb-wal/golden/`:
 | -- | -- |
 | `wal-segment/v1/` | two segments of a log with `S` = 64 KiB (the smallest size, so the files stay small): batches with every record kind and `ROW` operation, a batch that spans from the first segment into the second, and padding |
 | `wal-control/v1/` | a control file with no holds; a control file with two holds |
+| `wal-segment/v2/` | DB 17: two segments of a log with `S` = 64 KiB, with the records of version 1 and checkpoint records: one with no transactions or pages, and one with active transactions (one rolling back) and dirty pages |
+| `wal-control/v2/` | DB 17: a control file with no checkpoint and no holds; one with a checkpoint LSN and two holds |
 
 `crossdb-golden` decodes each one and compares it with the examples in `crossdb-wal`, and the writer's tests check it still writes the same bytes.

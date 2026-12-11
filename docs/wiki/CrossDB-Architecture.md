@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-page-demo` (DB 13) and `crossdb-wal-demo` (DB 16). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16) and `crossdb-recovery-demo` (DB 17). |
 
 ## Layers
 
@@ -36,7 +36,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | Rank | Layer | Crates (empty shells unless marked built) | Planned in |
 | -- | -- | -- | -- |
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
-| 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery`, `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
+| 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
 | 3 | catalog | `crossdb-catalog` | DB 25 |
 | 4 | query | `crossdb-crossql`, `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo`, `crossdb-wal-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 35, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -163,6 +163,10 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `selftest.passed` | the self-test passed (`pages`, `page_size`, `micros`) |
 | `storage.in_use` | `Storage::open` refused a directory another open file holds (DB 17a): `pid`, `host`, `mode`, `version` and `since` from the holder record, or `holder=unreadable` |
 | `selftest.failed` | it failed (`problems`, `detail`, `action`: `refused` or `warned`) |
+| `recovery.started` | recovery began (DB 17): `checkpoint` (the checkpoint record's LSN, 0 for none) and `start` (where analysis reads from) |
+| `recovery.loser_undone` | recovery rolled back one transaction that had not committed (DB 17): `txn`, `clrs` (the CLRs this run wrote for it) and `abort_lsn` |
+| `recovery.finished` | redo and undo are done (DB 17): `losers`, `records_redone`, `pages_redone`, `log_bytes` and `duration_us` |
+| `checkpoint.taken` | a checkpoint was written (DB 17): `lsn`, `begin`, `trigger` (`time`, `log`, `shutdown`, `recovery` or `request`), `txns` and `pages` |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
 | `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
 
@@ -298,7 +302,7 @@ Rule 14 says formats are forever. DB 10 (JAM-737) made that checkable. The polic
 
 | Piece | Where | What it does |
 | -- | -- | -- |
-| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 26 format versions are registered. |
+| Format registry | `crossdb/formats.txt` | One line per format version: crate, wiki page, golden directory, source files and fuzz target. 28 format versions are registered. |
 | Framing module | `crossdb-prims::format` (`crates/crossdb-prims/src/format.rs`) | The 32-byte file prefix and 16-byte page prefix, checksum slots (`crc32c/1` or `xxh3-64/1`), `VersionTable` dispatch, the write-epoch table (`EPOCHS`), `access` (read-write or read-only until finalized), and per-thread counters of reads, writes and upgrades per format version (`count`, `stats`). Every rejection names the byte offset and the field. |
 | Golden harness | `crossdb/testing/crossdb-golden` | Walks the registry, checks every golden directory's `DIGESTS` and decodes every golden file with its format's decoder. It fails if a registered version has no check, or a check has no registry line. |
 | Format gate | `crossdb-policy formats` (`tools/crossdb-policy/src/formats.rs`) | The static checks (registry fields, wiki page and anchor, golden directory, `DIGESTS`, orphan golden files). With `--base <commit>` it also compares with that commit through `git`: committed golden files are frozen, and a change to a format's source files needs its wiki page and golden directory, or a `Format-unchanged: <id>/<version> <reason>` commit trailer. |
@@ -457,7 +461,25 @@ DB 16 (JAM-743) built `crossdb-wal`: the write-ahead log, with group commit. The
 | Golden files | `crates/crossdb-wal/golden/`, `src/golden.rs` | Two 64 KiB segments with every record kind and `ROW` operation and a batch spanning both; two control files. Read by `crossdb-golden` and by `tests/golden.rs`, which also checks the writer still writes them. |
 | Demo | `crossdb/demos/crossdb-wal-demo` | Group commit across eight threads, the WAL rule, a relaxed commit flushed by the timer, a torn tail cut on reopen, a hold kept then released, the WAL metrics; `commit`, `dump`, `tear`, `hold` and `release` by hand. |
 
-Checkpoints, redo and undo come with DB 17; until then the log is written and read, and nothing replays it. The decoders' fuzz targets and the benchmarks are deferred (rules 20 and 22; JAM-1034).
+Checkpoints, redo and undo came with DB 17 (below). The decoders' fuzz targets and the benchmarks are deferred (rules 20 and 22; JAM-1034).
+
+## Recovery and checkpoints (DB 17)
+
+DB 17 (JAM-744) built `crossdb-recovery`: ARIES recovery (analysis, redo, undo) and fuzzy checkpoints, on the log of DB 16 and the pages of DB 13. The byte layouts are on [CrossDB Storage Format, "Checkpoint records (DB 17)"](CrossDB-Storage-Format#checkpoint-records-db-17). The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Checkpoint formats | `crates/crossdb-wal/src/format.rs`, `wal.rs` | `wal-segment/2`: the version 1 layout, whose records may also be checkpoint records (kind 5: the begin LSN, the active transactions and the dirty page table). `wal-control/2`: the control file with the latest checkpoint's LSN. Every segment created or recycled is version 2; version 1 files are still read. `Wal::checkpoint_begin` returns the open batch's LSN, or `None` while the log's end is in a version 1 segment. `Wal::write_checkpoint` appends the record in its own transaction-less slot, flushes it, then names it in the control file. `Wal::open` checks that the control file's checkpoint is a valid checkpoint record (`CheckpointMissing` otherwise). |
+| Retention | `wal.rs` (`keeps`) | A segment is kept while the latest checkpoint needs it: the oldest of its begin LSN, its dirty pages' recovery LSNs and its active transactions' first LSNs. |
+| The checkpoint source | `crates/crossdb-page/src/checkpoint.rs` | `CheckpointSource::capture` returns the active transactions (`ActiveTxn`) and the dirty pages with their recovery LSNs, as one consistent `Capture`. DB 14's buffer manager implements it (planned). |
+| Page cache | `crates/crossdb-recovery/src/cache.rs` | `PageCache`, the stand-in for DB 14 (decision 3): under one lock, `change` appends the record, applies it to the page in memory, marks the page dirty with the record's batch LSN and updates the transaction table; `capture` takes the same lock. `commit` and `rollback` end a transaction; `flush` writes the dirty pages through the page store, which keeps the WAL rule. It never evicts. |
+| Checkpointer | `crates/crossdb-recovery/src/checkpoint.rs` | `Checkpointer::start` runs the thread `crossdb-checkpointer`, which takes a checkpoint every `interval` (5 minutes by default) or after `log_bytes` of log (1 GiB by default), whichever comes first. `take(Trigger)` takes one now, for example `Trigger::Shutdown` before a clean shutdown. A checkpoint deferred because the log's end is still in a version 1 segment returns `Ok(None)`. |
+| Recovery | `crates/crossdb-recovery/src/recover.rs` | `recover(wal, cache, telemetry)`: analysis reads from the latest checkpoint's begin LSN (or the scan start), seeded with its tables; redo reads from the lowest recovery LSN and applies a change or CLR when the page's LSN is below the record's LSN; undo rolls back every loser together, newest record first, writing a CLR per change and then an abort record. A checkpoint ends recovery. `rollback` undoes one live transaction the same way. Undoing a page format writes no CLR. `RecoveryReport` returns the LSNs, the winners, the losers (`Undone`), the counts, the phase times and the checkpoint. |
+| Events, errors and metrics | `recover.rs`, `checkpoint.rs`, `src/stats.rs`, `src/error.rs` | Events: `recovery.started`, `recovery.loser_undone`, `recovery.finished` and `checkpoint.taken` (INFO). `RecoveryError` implements `Diagnostic`: the log's and the pages' own codes, `RecoveryLogGap` (XX001) when recovery needs log that is no longer kept, `FormatFieldInvalid` when a logged change does not apply to its page, and `CheckpointMissing` (XX001) from the log. With a telemetry hub: the histogram `crossdb.recovery.phase.duration` (by `phase`: analysis, redo, undo), the counters `crossdb.recovery.log_bytes`, `crossdb.recovery.pages_redone` and `crossdb.recovery.txns_undone`, the counter `crossdb.checkpoint.count` (by `trigger`), the gauge `crossdb.checkpoint.lsn` and the histogram `crossdb.checkpoint.duration`. |
+| Tests | `crates/crossdb-recovery/tests/` | `recovery.rs`: a new directory, committed changes redone and a loser undone, pages already written not redone, a live rollback with CLRs, a change that does not apply refused, a fuzzy checkpoint with an older loser, a log gap, the checkpointer by time and by log size, and the metrics. `kill.rs`: a child process killed after a commit, mid-batch, during a checkpoint, during the undo of a loser of 12,000 changes and during a second redo of 12,001 commits, then reopened: no acknowledged commit is lost. `crossdb-wal/tests/checkpoint.rs`: the checkpoint record, the control file, the retention floor and a version 1 log. |
+| Demo | `crossdb/demos/crossdb-recovery-demo` | A child process commits orders, leaves a loser open, takes a checkpoint while commits go on and is killed; recovery's three phases; every acknowledged order read back and the loser's rows gone; the metrics and the segments the new checkpoint freed. `write`, `kill-during`, `checkpoint`, `recover` and `dump` by hand. |
+
+Recovery runs at open, before anything else uses the log and the pages; DB 14's buffer manager replaces `PageCache` (planned). The crash harness, simulation and fuzzing of the new formats are deferred until the MVP ships (rules 13 and 22; JAM-1035), as are the benchmarks (rule 20).
 
 ## CI
 
