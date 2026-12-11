@@ -101,3 +101,67 @@ mod tests {
         assert!(text.ends_with("openat\nread\nwrite\n") && text.contains("3 names"));
     }
 }
+
+/// What `/proc/<pid>/fd/<n>` reads as for a seccomp listener (the kernel names its anonymous inode
+/// `seccomp notify`, `kernel/seccomp.c`).
+pub const LISTENER_LINK: &str = "anon_inode:seccomp notify";
+
+/// The descriptor number of the seccomp listener a process holds, if any, read from `/proc/<pid>/fd`
+/// (`man 5 proc`). The entry installs its recording filter with a listener and then stops at its very next system
+/// call until the recorder answers (decision 99), so the descriptor is still there when the recorder looks.
+pub fn listener_fd(proc_root: &std::path::Path, pid: u32) -> std::io::Result<Option<i32>> {
+    let dir = proc_root.join(pid.to_string()).join("fd");
+    let mut found = None;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let Ok(target) = std::fs::read_link(e.path()) else {
+            // The descriptor was closed between the listing and the read.
+            continue;
+        };
+        if target.as_os_str() == LISTENER_LINK
+            && let Some(n) = e.file_name().to_str().and_then(|s| s.parse().ok())
+        {
+            found = Some(n);
+        }
+    }
+    Ok(found)
+}
+
+/// Lets every stopped call run and keeps its number, until no process holds the filter any more. A call made in
+/// another architecture's mode (x86_64's 32-bit entry points) is refused by the enforcing filter anyway, so only
+/// `arch`'s calls are kept; the others are counted.
+#[cfg(target_os = "linux")]
+pub fn collect(
+    listener: &crossdb_sys::isolation::Listener,
+    arch: Arch,
+) -> std::io::Result<(BTreeSet<u32>, u64)> {
+    let (mut seen, mut foreign) = (BTreeSet::new(), 0u64);
+    while let Some(n) = listener.recv()? {
+        if n.arch == arch.audit() {
+            seen.insert(n.nr as u32);
+        } else {
+            foreign += 1;
+        }
+        listener.resume(n.id)?;
+    }
+    Ok((seen, foreign))
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn the_listener_is_found_by_its_link_name() {
+        let root = std::env::temp_dir().join(format!("arch-run-procfd-{}", std::process::id()));
+        let fd = root.join("42").join("fd");
+        std::fs::create_dir_all(&fd).unwrap();
+        std::os::unix::fs::symlink("/dev/null", fd.join("0")).unwrap();
+        std::os::unix::fs::symlink("pipe:[123]", fd.join("1")).unwrap();
+        assert_eq!(listener_fd(&root, 42).unwrap(), None);
+        std::os::unix::fs::symlink(LISTENER_LINK, fd.join("7")).unwrap();
+        assert_eq!(listener_fd(&root, 42).unwrap(), Some(7));
+        assert!(listener_fd(&root, 43).is_err(), "no such process");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

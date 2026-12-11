@@ -1,0 +1,5 @@
+# The system calls a dotnet-self-contained instance may make (JAM-727 decisions 15, 73, 74 and 100): one name per line, from
+# seccomp/x86_64.tbl and seccomp/aarch64.tbl. A manifest may add calls with a reason (field 18).
+#
+# Not recorded yet. Until it is, the runner refuses to start a dotnet-self-contained instance rather than run it unfiltered.
+# It is filled from `arch-run record` runs of our real apps, then reviewed by a person (decision 98).

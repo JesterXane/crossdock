@@ -115,6 +115,7 @@ impl Rig {
                 gateway: GATEWAY,
             }),
             seccomp: vec![],
+            record: false,
             log_max_bytes: 1 << 20,
         };
         let launched = spawn::launch(Spec {

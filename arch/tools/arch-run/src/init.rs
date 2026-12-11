@@ -320,6 +320,9 @@ fn entry_child(h: &Handoff, last_cap: u32, out: &PipeWriter, err: &PipeWriter) -
         )?;
         step(|| "set user and group".into(), iso::set_ids(h.uid, h.gid))?;
         step(|| "no_new_privs".into(), iso::set_no_new_privs())?;
+        // Kept open until the exec, which closes it (the kernel makes it close-on-exec): the recorder copies it
+        // first, because the next call this process makes stops until the recorder lets it run (decision 99).
+        let mut _listener = None;
         if !h.seccomp.is_empty() {
             let prog: Vec<iso::SockFilter> = h
                 .seccomp
@@ -331,7 +334,14 @@ fn entry_child(h: &Handoff, last_cap: u32, out: &PipeWriter, err: &PipeWriter) -
                     k: i.k,
                 })
                 .collect();
-            step(|| "seccomp".into(), iso::install_seccomp(&prog))?;
+            if h.record {
+                _listener = Some(step(
+                    || "seccomp recording filter".into(),
+                    iso::install_seccomp_listener(&prog),
+                )?);
+            } else {
+                step(|| "seccomp".into(), iso::install_seccomp(&prog))?;
+            }
         }
         // Rust's runtime ignores SIGPIPE, and an ignored signal stays ignored across exec.
         step(|| "reset SIGPIPE".into(), iso::reset_signal(iso::SIGPIPE))?;

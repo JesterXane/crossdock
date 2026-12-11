@@ -224,6 +224,13 @@ unsafe extern "C" {
     pub fn statvfs(path: *const c_char, buf: *mut StatvfsBuf) -> c_int;
     pub fn statfs(path: *const c_char, buf: *mut StatfsBuf) -> c_int;
     pub fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+    pub fn getsockopt(
+        fd: c_int,
+        level: c_int,
+        name: c_int,
+        value: *mut c_void,
+        len: *mut u32,
+    ) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     pub fn ioctl(fd: c_int, request: std::ffi::c_ulong, ...) -> c_int;
 }

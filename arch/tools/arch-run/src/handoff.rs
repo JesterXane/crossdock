@@ -45,6 +45,9 @@ pub struct Handoff {
     pub gid: u32,
     pub net: Option<Net>,
     pub seccomp: Vec<Insn>,
+    /// `arch-run record` (decisions 99 and 104): the entry installs `seccomp` as a user-notification filter with a
+    /// listener, which the recorder copies with `pidfd_getfd`, instead of as the enforcing filter.
+    pub record: bool,
     /// The run log's size cap (`--log-max-bytes`): init writes the log (decision 80).
     pub log_max_bytes: u64,
 }
@@ -67,6 +70,7 @@ impl fmt::Debug for Handoff {
                 "seccomp",
                 &format_args!("<{} instructions>", self.seccomp.len()),
             )
+            .field("record", &self.record)
             .field("log_max_bytes", &self.log_max_bytes)
             .finish()
     }
@@ -204,6 +208,7 @@ impl Handoff {
             w.u8(i.jf);
             w.u32(i.k);
         }
+        w.u8(self.record as u8);
         w.u64(self.log_max_bytes);
         w.0
     }
@@ -270,6 +275,7 @@ impl Handoff {
                 k: r.u32()?,
             });
         }
+        let record = r.bool()?;
         let log_max_bytes = r.u64()?;
         if !r.0.is_empty() {
             return Err(DecodeError("trailing bytes"));
@@ -286,6 +292,7 @@ impl Handoff {
             gid,
             net,
             seccomp,
+            record,
             log_max_bytes,
         })
     }
@@ -414,6 +421,7 @@ mod tests {
                     k: 0x7fff_0000,
                 },
             ],
+            record: false,
             log_max_bytes: 1 << 30,
         }
     }
@@ -428,6 +436,22 @@ mod tests {
         bare.secrets.clear();
         bare.seccomp.clear();
         assert_eq!(Handoff::decode(&bare.encode()).unwrap(), bare);
+        let mut recording = sample();
+        recording.record = true;
+        assert_eq!(Handoff::decode(&recording.encode()).unwrap(), recording);
+    }
+
+    #[test]
+    fn the_record_flag_is_only_0_or_1() {
+        let mut b = sample().encode();
+        // The flag is the byte before the 8-byte log cap.
+        let at = b.len() - 9;
+        assert_eq!(b[at], 0);
+        b[at] = 2;
+        assert_eq!(
+            Handoff::decode(&b).unwrap_err(),
+            DecodeError("flag is not 0 or 1")
+        );
     }
 
     #[test]

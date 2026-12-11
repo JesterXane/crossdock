@@ -936,6 +936,64 @@ pub fn wait_readable(fd: BorrowedFd<'_>, timeout_ms: i32) -> io::Result<bool> {
     Ok(n > 0 && p.revents != 0)
 }
 
+/// One descriptor for [`poll`]: the events to wait for, and those that happened. A number that is not an open
+/// descriptor is not unsafe to poll: the kernel reports `POLLNVAL` for it (`man 2 poll`).
+pub use crate::linux::PollFd as PollEntry;
+
+/// `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP` and `POLLNVAL` (`<poll.h>`; the same values on x86_64 and aarch64).
+pub const POLL_IN: i16 = POLLIN;
+pub const POLL_OUT: i16 = 0x004;
+pub const POLL_ERR: i16 = 0x008;
+pub const POLL_HUP: i16 = 0x010;
+pub const POLL_NVAL: i16 = 0x020;
+
+/// Waits up to `timeout_ms` (-1: no limit) until one of `fds` is ready, and returns how many are. Each entry's
+/// `revents` is set. `EINTR` returns 0, as if the time ran out.
+pub fn poll(fds: &mut [PollEntry], timeout_ms: i32) -> io::Result<usize> {
+    for f in fds.iter_mut() {
+        f.revents = 0;
+    }
+    // SAFETY: `fds` is a live slice of `struct pollfd` (PollFd is `#[repr(C)]` with its layout) and nfds is its
+    // length; the kernel writes only the `revents` fields.
+    let n = unsafe { sys::poll(fds.as_mut_ptr(), fds.len() as c_ulong, timeout_ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(EINTR) {
+            Ok(0)
+        } else {
+            Err(e)
+        };
+    }
+    Ok(n as usize)
+}
+
+/// The user ID of the process at the other end of a connected Unix domain socket, as the kernel recorded it when
+/// the connection was made (`SO_PEERCRED`, `man 7 unix`). `SOL_SOCKET` is 1 and `SO_PEERCRED` 17 on x86_64 and
+/// aarch64 (`asm-generic/socket.h`); `struct ucred` is a pid, a uid and a gid, 4 bytes each (`man 7 unix`).
+pub fn peer_uid(socket: BorrowedFd<'_>) -> io::Result<u32> {
+    const SOL_SOCKET: c_int = 1;
+    const SO_PEERCRED: c_int = 17;
+    let mut cred = [0u32; 3];
+    let mut len = std::mem::size_of_val(&cred) as u32;
+    // SAFETY: getsockopt writes at most `len` (12) bytes into `cred`, a live 12-byte buffer, and the new length into
+    // `len`; the socket is borrowed for the call.
+    check(unsafe {
+        sys::getsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            cred.as_mut_ptr().cast(),
+            &mut len,
+        )
+    })?;
+    if len as usize != std::mem::size_of_val(&cred) {
+        return Err(io::Error::other(format!(
+            "SO_PEERCRED returned {len} bytes, not 12"
+        )));
+    }
+    Ok(cred[1])
+}
+
 /// Makes standard input, output or error (`target` 0 to 2) a copy of `fd`, as a child does before exec. Only these
 /// three numbers are allowed: they belong to the process as a whole, so replacing one closes no descriptor another
 /// part of the program owns.
@@ -1331,6 +1389,35 @@ mod tests {
             "the resumed call ran and returned the real pid"
         );
         assert_eq!(child.wait().unwrap(), WaitStatus::Exited(0));
+    }
+
+    #[test]
+    fn poll_reports_the_readable_descriptor_and_peer_uid_is_our_own() {
+        use std::io::Write;
+        let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (r, _w) = std::io::pipe().unwrap();
+        let mut fds = [
+            PollEntry {
+                fd: a.as_raw_fd(),
+                events: POLL_IN,
+                revents: 0,
+            },
+            PollEntry {
+                fd: r.as_raw_fd(),
+                events: POLL_IN,
+                revents: 0,
+            },
+        ];
+        assert_eq!(poll(&mut fds, 0).unwrap(), 0);
+        b.write_all(b"x").unwrap();
+        assert_eq!(poll(&mut fds, 1000).unwrap(), 1);
+        assert_eq!(fds[0].revents & POLL_IN, POLL_IN);
+        assert_eq!(fds[1].revents, 0);
+        // `/proc/self` is owned by the process's effective user (`man 5 proc`).
+        let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert_eq!(peer_uid(a.as_fd()).unwrap(), me);
+        let (pr, _pw) = std::io::pipe().unwrap();
+        assert!(peer_uid(pr.as_fd()).is_err(), "a pipe is not a socket");
     }
 
     #[test]
