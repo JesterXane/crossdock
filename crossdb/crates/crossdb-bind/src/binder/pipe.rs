@@ -5,11 +5,15 @@ use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph};
 use crossdb_crossql::ast::{self, PipeStep};
+use crossdb_crossql::lex::Dialect;
+use crossdb_crossql::literal;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Result, Scope, ident, name};
-use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::bound::{
+    Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind, UnpivotGroup,
+};
 use crate::error::Code;
 use crate::types::{self, Ty};
 
@@ -639,12 +643,12 @@ impl Binder<'_> {
             self.read_columns(*a, rel, &mut used);
         }
         self.read_columns(vs[0], rel, &mut used);
-        let mut cols: Vec<Column> = self
-            .columns(rel)
+        let group: Vec<usize> = (0..self.columns(rel).len())
+            .filter(|i| !used.contains(i))
+            .collect();
+        let mut cols: Vec<Column> = group
             .iter()
-            .enumerate()
-            .filter(|(i, _)| !used.contains(i))
-            .map(|(_, c)| c.clone())
+            .map(|i| self.columns(rel)[*i].clone())
             .collect();
         for (k, (v, vn)) in values.iter().enumerate() {
             let vname = vn.as_ref().map(ident).unwrap_or_else(|| {
@@ -670,8 +674,15 @@ impl Binder<'_> {
                 c.qualifier = Some(q.clone());
             }
         }
+        let n = aggs.len();
         let exprs = aggs.iter().map(|a| a.0).chain(vs).collect();
-        Ok(self.rel(RelOp::Pivot, vec![rel], exprs, cols, span))
+        Ok(self.rel(
+            RelOp::Pivot { aggs: n, group },
+            vec![rel],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -686,6 +697,7 @@ impl Binder<'_> {
         span: Span,
     ) -> Result<RelId> {
         let mut used = BTreeSet::new();
+        let mut groups = Vec::new();
         let mut value_types: Vec<Option<Type>> = vec![None; columns.len()];
         let mut label_ty = None;
         for s in sources {
@@ -701,9 +713,11 @@ impl Binder<'_> {
                     ),
                 ));
             }
+            let mut group = Vec::new();
             for (k, c) in s.columns.iter().enumerate() {
                 let i = self.input_column(rel, c)?;
                 used.insert(i);
+                group.push(i);
                 let t = self.columns(rel)[i].ty.clone();
                 value_types[k] = Some(match value_types[k].take() {
                     None => t,
@@ -716,6 +730,30 @@ impl Binder<'_> {
                     })?,
                 });
             }
+            let label = match &s.label {
+                // DB 37 decision 44: the columns' names joined by `_`.
+                None => s
+                    .columns
+                    .iter()
+                    .map(|c| ident(c).text)
+                    .collect::<Vec<_>>()
+                    .join("_"),
+                Some(l) => match l.kind {
+                    ast::LiteralKind::Exact | ast::LiteralKind::Approximate => {
+                        self.text(l.parts[0]).to_string()
+                    }
+                    // The binder rules already decoded every string (CQ-SYN-0009).
+                    _ => literal::string_parts(
+                        l.parts.iter().map(|p| self.text(*p)),
+                        self.dialect == Dialect::Gql,
+                    )
+                    .unwrap_or_default(),
+                },
+            };
+            groups.push(UnpivotGroup {
+                columns: group,
+                label,
+            });
             let lt = match &s.label {
                 None => Type::Text,
                 Some(l) => match l.kind {
@@ -731,13 +769,10 @@ impl Binder<'_> {
                 Some(p) => types::common(&p, &lt).unwrap_or(Type::Text),
             });
         }
-        let mut cols: Vec<Column> = self
-            .columns(rel)
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !used.contains(i))
-            .map(|(_, c)| c.clone())
+        let kept: Vec<usize> = (0..self.columns(rel).len())
+            .filter(|i| !used.contains(i))
             .collect();
+        let mut cols: Vec<Column> = kept.iter().map(|i| self.columns(rel)[*i].clone()).collect();
         cols.push(Self::column(
             Some(ident(n)),
             label_ty.unwrap_or(Type::Text),
@@ -757,7 +792,11 @@ impl Binder<'_> {
             }
         }
         Ok(self.rel(
-            RelOp::Unpivot { include_nulls },
+            RelOp::Unpivot {
+                include_nulls,
+                kept,
+                groups,
+            },
             vec![rel],
             vec![],
             cols,

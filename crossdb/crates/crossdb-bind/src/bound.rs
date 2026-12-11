@@ -607,9 +607,18 @@ pub enum RelOp {
         inclusive: bool,
         depth: bool,
     },
-    Pivot,
+    /// `PIVOT`. The expressions are the `aggs` aggregate expressions, the `FOR` expression, then the values;
+    /// `group` lists the input columns that pass through, in order.
+    Pivot {
+        aggs: usize,
+        group: Vec<usize>,
+    },
+    /// `UNPIVOT`: `kept` lists the input columns that pass through, in order; each group's input columns fill the
+    /// value columns, and its label goes in the name column.
     Unpivot {
         include_nulls: bool,
+        kept: Vec<usize>,
+        groups: Vec<UnpivotGroup>,
     },
     MatchRecognize,
     Sample {
@@ -659,6 +668,13 @@ pub enum RelOp {
     },
     /// A GQL `LET` or `FOR`: extends its input.
     Let,
+}
+
+/// An `UNPIVOT` group: its input columns, and its label's text, decoded (DB 37 decision 44 for the default).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnpivotGroup {
+    pub columns: Vec<usize>,
+    pub label: String,
 }
 
 /// A relation node.

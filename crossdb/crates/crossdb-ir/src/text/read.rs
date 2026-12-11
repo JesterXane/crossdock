@@ -12,9 +12,9 @@ use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
 use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, JoinKind, JtCol, MatchMode,
-    MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PivotCell, QName, Quotes,
-    SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction, UnpivotGroup,
-    WinCall, Wrapper,
+    MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PatternMode, PivotCell, QName,
+    Quotes, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError,
+    TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::parse_element;
@@ -849,18 +849,23 @@ impl Reader {
                     x.expect(" := ")?;
                     Ok((c, x.squoted()?))
                 })?;
-                let rows = f.req("rows")?;
-                let all_rows = self.word_of(
-                    rows,
-                    |w| match w {
-                        "all" => Some(true),
-                        "one" => Some(false),
-                        _ => None,
-                    },
-                    "rows mode",
-                )?;
+                let rows = self.word_of(f.req("rows")?, RowsPerMatch::from_word, "rows mode")?;
                 let skip = self.string(f.req("skip")?)?;
+                let mode = f
+                    .opt("mode")
+                    .map(|c| self.word_of(c, PatternMode::from_word, "pattern mode"))
+                    .transpose()?;
                 let pattern = self.string(f.req("pattern")?)?;
+                let subsets = match f.opt("subsets") {
+                    None => Vec::new(),
+                    Some(mut sc) => sc.list(|x| {
+                        let n = x.ident()?;
+                        x.expect(" := ")?;
+                        let mut g = x.group()?;
+                        let vars = g.list(|y| y.ident())?;
+                        Ok((n, vars))
+                    })?,
+                };
                 let mut dc = f.req("define")?;
                 let define = dc.list(|x| {
                     let n = x.ident()?;
@@ -871,9 +876,11 @@ impl Reader {
                     partition,
                     order,
                     measures,
-                    all_rows,
+                    rows,
                     skip,
+                    mode,
                     pattern,
+                    subsets,
                     define,
                 }
             }

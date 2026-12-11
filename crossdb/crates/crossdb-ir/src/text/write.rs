@@ -861,9 +861,11 @@ impl Printer<'_> {
                 partition,
                 order,
                 measures,
-                all_rows,
+                rows,
                 skip,
+                mode,
                 pattern,
+                subsets,
                 define,
             } => {
                 field(&mut parts, "partition", self.cols(partition));
@@ -873,13 +875,22 @@ impl Printer<'_> {
                     .map(|(c, t)| format!("{} := {}", self.col(*c), Self::squote(t)))
                     .collect();
                 field(&mut parts, "measures", m.join(", "));
-                field(
-                    &mut parts,
-                    "rows",
-                    if *all_rows { "all" } else { "one" }.to_owned(),
-                );
+                field(&mut parts, "rows", rows.word().to_owned());
                 field(&mut parts, "skip", Self::squote(skip));
+                if let Some(m) = mode {
+                    field(&mut parts, "mode", m.word().to_owned());
+                }
                 field(&mut parts, "pattern", Self::squote(pattern));
+                if !subsets.is_empty() {
+                    let s: Vec<String> = subsets
+                        .iter()
+                        .map(|(n, vs)| {
+                            let vs: Vec<String> = vs.iter().map(|v| Self::ident(v)).collect();
+                            format!("{} := ({})", Self::ident(n), vs.join(", "))
+                        })
+                        .collect();
+                    field(&mut parts, "subsets", s.join(", "));
+                }
                 let d: Vec<String> = define
                     .iter()
                     .map(|(n, t)| format!("{} := {}", Self::ident(n), Self::squote(t)))

@@ -5,7 +5,9 @@
 use crate::expr::{Expr, Func, PathStep, values};
 use crate::graph::GraphAction;
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
-use crate::op::{ApplyKind, Behavior, JoinKind, JtCol, Op, PathSelect, QName, SetMap};
+use crate::op::{
+    ApplyKind, Behavior, JoinKind, JtCol, Op, PathSelect, QName, RowsPerMatch, SetMap,
+};
 use crate::props::{Card, Fd, Props, closure, normalize};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
@@ -1003,15 +1005,19 @@ impl Ir {
             }
             Op::MatchRecognize {
                 partition,
-                all_rows,
+                rows,
+                skip,
                 ..
             } => {
-                let mut p = if *all_rows {
+                let all_rows = rows.all();
+                // Past the last row, no input row is in two matches; any other skip can repeat rows.
+                let disjoint = skip.eq_ignore_ascii_case("PAST LAST ROW");
+                let mut p = if all_rows {
                     pass(0)
                 } else {
                     blank(&outputs, Card::ANY)
                 };
-                if !*all_rows {
+                if !all_rows {
                     let part = ColSet::from_cols(partition.iter().copied());
                     p.prov = ins[0]
                         .prov
@@ -1020,8 +1026,12 @@ impl Ir {
                         .cloned()
                         .collect();
                 }
-                p.card = ins[0].card.at_most();
-                p.keys = if *all_rows {
+                p.card = match (rows, disjoint) {
+                    (RowsPerMatch::AllWithUnmatched, true) => ins[0].card,
+                    (RowsPerMatch::One, _) | (_, true) => ins[0].card.at_most(),
+                    _ => Card::ANY,
+                };
+                p.keys = if all_rows && disjoint {
                     ins[0].keys.clone()
                 } else {
                     Vec::new()
@@ -1536,10 +1546,10 @@ impl Ir {
             Op::MatchRecognize {
                 partition,
                 measures,
-                all_rows,
+                rows,
                 ..
             } => {
-                let base = if *all_rows {
+                let base = if rows.all() {
                     input(0)
                 } else {
                     partition.clone()

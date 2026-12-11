@@ -176,6 +176,29 @@ word_enum!(
     ApplyKind { Inner = "inner", Left = "left", Semi = "semi", Anti = "anti", Scalar = "scalar", Mark = "mark" }
 );
 word_enum!(
+    /// `MatchRecognize`'s `rows`: one row per match, or every matched row, with or without empty matches and
+    /// unmatched rows (DB 37 decision 45).
+    RowsPerMatch {
+        One = "one",
+        All = "all",
+        AllShowEmpty = "all-show-empty",
+        AllOmitEmpty = "all-omit-empty",
+        AllWithUnmatched = "all-with-unmatched",
+    }
+);
+word_enum!(
+    /// `MatchRecognize`'s `mode`.
+    PatternMode { Initial = "initial", Seek = "seek" }
+);
+
+impl RowsPerMatch {
+    /// Every matched row, not one row per match.
+    pub fn all(self) -> bool {
+        self != RowsPerMatch::One
+    }
+}
+
+word_enum!(
     /// `SetOp`'s `kind`.
     SetKind { Union = "union", Intersect = "intersect", Except = "except" }
 );
@@ -419,9 +442,12 @@ pub enum Op {
         partition: Vec<ColId>,
         order: Vec<SortKey>,
         measures: Vec<(ColId, String)>,
-        all_rows: bool,
+        rows: RowsPerMatch,
         skip: String,
+        mode: Option<PatternMode>,
         pattern: String,
+        /// `SUBSET` names and the pattern variables each stands for.
+        subsets: Vec<(String, Vec<String>)>,
         define: Vec<(String, String)>,
     },
     Assert {
