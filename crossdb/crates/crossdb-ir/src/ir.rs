@@ -1,0 +1,1075 @@
+//! The arena (DB 37 decision 4): one per statement. Nodes, expressions, columns and parameters live in vectors
+//! and refer to each other by 32-bit ids. Nodes are immutable once added; their properties are derived when they
+//! are added (decision 7).
+
+use crate::expr::{Expr, Func};
+use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
+use crate::op::{ApplyKind, JoinKind, Op, QName, SetMap};
+use crate::props::{Card, Fd, Props, closure, normalize};
+use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
+use std::collections::BTreeSet;
+use std::fmt;
+
+/// The deepest expression nesting the IR accepts (wiki CrossDB-IR-Text-Format, "Expressions").
+pub const MAX_EXPR_DEPTH: usize = 256;
+
+/// A column's description (decision 14).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    /// The display name. May be empty.
+    pub name: String,
+    pub ty: Type,
+    pub nullable: bool,
+    /// The collation of a text column (DB 36 decision 9).
+    pub collation: Option<String>,
+    /// The base table and its column, for a stored column; the column is `rowid` for a row id.
+    pub base: Option<(QName, String)>,
+}
+
+/// A statement parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    /// The marker without `$`: `1`, `customer`.
+    pub marker: String,
+    pub ty: Type,
+    pub nullable: bool,
+}
+
+/// A node: its operator, its inputs and its derived properties.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub op: Op,
+    pub inputs: Vec<NodeId>,
+    pub props: Props,
+}
+
+/// Why the arena refused something. The text reader turns it into a located read error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IrError {
+    /// More than 2^32 - 1 nodes, expressions, columns or parameters (`CQ-LOWER-0001` when lowering).
+    TooLarge(&'static str),
+    /// An expression nested deeper than [`MAX_EXPR_DEPTH`] (`CQ-LOWER-0002` when lowering).
+    TooDeep,
+    /// Anything else that makes the IR invalid.
+    Invalid(String),
+}
+
+impl fmt::Display for IrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IrError::TooLarge(what) => write!(f, "too many {what} for one statement"),
+            IrError::TooDeep => write!(f, "expressions nest deeper than {MAX_EXPR_DEPTH}"),
+            IrError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for IrError {}
+
+fn invalid<T>(m: impl Into<String>) -> Result<T, IrError> {
+    Err(IrError::Invalid(m.into()))
+}
+
+/// The IR of one statement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ir {
+    nodes: Vec<Node>,
+    exprs: Vec<Expr>,
+    expr_depth: Vec<u16>,
+    cols: Vec<Column>,
+    /// The node that defines each column, once one has.
+    defined_by: Vec<Option<NodeId>>,
+    params: Vec<Param>,
+    /// `None` until set; `Some(vec![])` is `return none`.
+    returns: Option<Vec<NodeId>>,
+}
+
+fn next_id(len: usize, what: &'static str) -> Result<u32, IrError> {
+    u32::try_from(len).ok().filter(|n| *n < u32::MAX).ok_or(IrError::TooLarge(what))
+}
+
+impl Ir {
+    /// An empty arena.
+    pub fn new() -> Ir {
+        Ir::default()
+    }
+
+    /// Adds a parameter. Markers are unique.
+    pub fn add_param(&mut self, p: Param) -> Result<ParamId, IrError> {
+        if self.params.iter().any(|q| q.marker == p.marker) {
+            return invalid(format!("parameter ${} is declared twice", p.marker));
+        }
+        let id = next_id(self.params.len(), "parameters")?;
+        self.params.push(p);
+        Ok(ParamId(id))
+    }
+
+    /// Adds a column. A node must then define it.
+    pub fn add_col(&mut self, c: Column) -> Result<ColId, IrError> {
+        let id = next_id(self.cols.len(), "columns")?;
+        self.cols.push(c);
+        self.defined_by.push(None);
+        Ok(ColId(id))
+    }
+
+    /// Adds an expression, checking its children exist, its depth, and its argument types.
+    pub fn add_expr(&mut self, e: Expr) -> Result<ExprId, IrError> {
+        let id = next_id(self.exprs.len(), "expressions")?;
+        let mut depth = 0u16;
+        for c in expr_children(&e) {
+            let d = *self.expr_depth.get(c.index()).ok_or_else(|| IrError::Invalid("unknown expression".into()))?;
+            depth = depth.max(d);
+        }
+        if usize::from(depth) + 1 > MAX_EXPR_DEPTH {
+            return Err(IrError::TooDeep);
+        }
+        match &e {
+            Expr::Col(c) => {
+                self.col(*c)?;
+            }
+            Expr::Param(p) => {
+                if p.index() >= self.params.len() {
+                    return invalid("unknown parameter");
+                }
+            }
+            Expr::Lit { ty, value: Some(v) } => {
+                v.check(ty).map_err(|err| IrError::Invalid(format!("literal is not a {ty}: {err}")))?;
+            }
+            _ => {}
+        }
+        self.check_types(&e)?;
+        self.exprs.push(e);
+        self.expr_depth.push(depth + 1);
+        Ok(ExprId(id))
+    }
+
+    fn check_types(&self, e: &Expr) -> Result<(), IrError> {
+        let Expr::Call { func, ty, args } = e else {
+            if let Expr::Navigate { arg, .. } | Expr::Has { arg, .. } = e {
+                let t = self.expr_type(*arg);
+                if !matches!(t, Type::Document | Type::Json) {
+                    return invalid(format!("a path needs a DOCUMENT or JSON value, not {t}"));
+                }
+            }
+            return Ok(());
+        };
+        let (min, max) = func.arity();
+        if args.len() < min || max.is_some_and(|m| args.len() > m) {
+            return invalid(format!("{} takes {min}{} arguments, not {}", func.name(), arity_tail(max), args.len()));
+        }
+        if func.is_predicate() && *ty != Type::Boolean {
+            return invalid(format!("{} returns BOOLEAN", func.name()));
+        }
+        let types: Vec<Type> = args.iter().map(|a| self.expr_type(*a)).collect();
+        let all_same = |ts: &[Type]| ts.windows(2).all(|w| w[0] == w[1]);
+        match func {
+            Func::And | Func::Or | Func::Not => {
+                if let Some(t) = types.iter().find(|t| **t != Type::Boolean) {
+                    return invalid(format!("{} needs BOOLEAN arguments, not {t}", func.name()));
+                }
+            }
+            Func::Eq
+            | Func::Ne
+            | Func::Lt
+            | Func::Le
+            | Func::Gt
+            | Func::Ge
+            | Func::IsDistinct
+            | Func::IsNotDistinct
+            | Func::InList
+            | Func::Between => {
+                if !all_same(&types) {
+                    return invalid(format!("{} compares values of one type: {}", func.name(), type_list(&types)));
+                }
+            }
+            Func::Coalesce | Func::NullIf => {
+                if !all_same(&types) || types[0] != *ty {
+                    return invalid(format!("{} needs arguments of its type {ty}: {}", func.name(), type_list(&types)));
+                }
+            }
+            Func::Case => {
+                let n = args.len();
+                for (i, t) in types.iter().enumerate() {
+                    let is_cond = i % 2 == 0 && i + 1 < n;
+                    let want = if is_cond { &Type::Boolean } else { ty };
+                    if t != want {
+                        return invalid(format!("case argument {} is {t}, not {want}", i + 1));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Adds a node: checks its inputs, fields and column scopes, then derives its properties.
+    pub fn add_node(&mut self, op: Op, inputs: Vec<NodeId>) -> Result<NodeId, IrError> {
+        let id = next_id(self.nodes.len(), "nodes")?;
+        let (min, max) = op.arity();
+        if inputs.len() < min || max.is_some_and(|m| inputs.len() > m) {
+            return invalid(format!(
+                "{} takes {min}{} inputs, not {}",
+                op.name(),
+                arity_tail(max),
+                inputs.len()
+            ));
+        }
+        for i in &inputs {
+            if i.index() >= self.nodes.len() {
+                return invalid(format!("unknown input {i}"));
+            }
+        }
+        let defined = op.defined_cols();
+        let mut seen = ColSet::new();
+        for c in &defined {
+            self.col(*c)?;
+            if self.defined_by[c.index()].is_some() || seen.contains(*c) {
+                return invalid(format!("column {c} is defined twice"));
+            }
+            seen.insert(*c);
+        }
+        self.check_fields(&op, &inputs)?;
+        let props = self.derive(&op, &inputs)?;
+        for c in &defined {
+            self.defined_by[c.index()] = Some(NodeId(id));
+        }
+        self.nodes.push(Node { op, inputs, props });
+        Ok(NodeId(id))
+    }
+
+    /// Sets what the statement returns: nodes, or none.
+    pub fn set_return(&mut self, nodes: Vec<NodeId>) -> Result<(), IrError> {
+        for n in &nodes {
+            let node = self.nodes.get(n.index()).ok_or_else(|| IrError::Invalid(format!("unknown node {n}")))?;
+            if !node.props.outer.is_empty() {
+                return invalid(format!("{n} uses columns no node provides"));
+            }
+        }
+        self.returns = Some(nodes);
+        Ok(())
+    }
+
+    /// The returned nodes; `None` before [`Ir::set_return`].
+    pub fn returns(&self) -> Option<&[NodeId]> {
+        self.returns.as_deref()
+    }
+
+    /// A node.
+    pub fn node(&self, n: NodeId) -> &Node {
+        &self.nodes[n.index()]
+    }
+
+    /// Every node, in the order added.
+    pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &Node)> {
+        self.nodes.iter().enumerate().map(|(i, n)| (NodeId(i as u32), n))
+    }
+
+    /// An expression.
+    pub fn expr(&self, e: ExprId) -> &Expr {
+        &self.exprs[e.index()]
+    }
+
+    /// A column's description.
+    pub fn column(&self, c: ColId) -> &Column {
+        &self.cols[c.index()]
+    }
+
+    /// The number of columns.
+    pub fn col_count(&self) -> usize {
+        self.cols.len()
+    }
+
+    /// The number of nodes.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// A parameter.
+    pub fn param(&self, p: ParamId) -> &Param {
+        &self.params[p.index()]
+    }
+
+    /// Every parameter, in the order added.
+    pub fn params(&self) -> impl Iterator<Item = (ParamId, &Param)> {
+        self.params.iter().enumerate().map(|(i, p)| (ParamId(i as u32), p))
+    }
+
+    fn col(&self, c: ColId) -> Result<&Column, IrError> {
+        self.cols.get(c.index()).ok_or_else(|| IrError::Invalid(format!("unknown column {c}")))
+    }
+
+    /// An expression's result type.
+    pub fn expr_type(&self, e: ExprId) -> Type {
+        match &self.exprs[e.index()] {
+            Expr::Col(c) => self.cols[c.index()].ty.clone(),
+            Expr::Param(p) => self.params[p.index()].ty.clone(),
+            Expr::Lit { ty, .. } | Expr::Call { ty, .. } | Expr::Cast { ty, .. } => ty.clone(),
+            Expr::Collate { arg, .. } => self.expr_type(*arg),
+            Expr::Navigate { ty, .. } => ty.clone().unwrap_or(Type::Document),
+            Expr::Has { .. } => Type::Boolean,
+        }
+    }
+
+    /// The columns an expression refers to.
+    pub fn expr_cols(&self, e: ExprId) -> ColSet {
+        let mut out = ColSet::new();
+        let mut stack = vec![e];
+        while let Some(e) = stack.pop() {
+            let x = &self.exprs[e.index()];
+            if let Expr::Col(c) = x {
+                out.insert(*c);
+            }
+            stack.extend(expr_children(x));
+        }
+        out
+    }
+
+    /// The literal `u64` value of an expression, when it is a non-negative integer literal.
+    fn literal_count(&self, e: ExprId) -> Option<u64> {
+        match &self.exprs[e.index()] {
+            Expr::Lit { value: Some(v), .. } => match v {
+                Value::Int8(x) => u64::try_from(*x).ok(),
+                Value::Int16(x) => u64::try_from(*x).ok(),
+                Value::Int32(x) => u64::try_from(*x).ok(),
+                Value::Int64(x) => u64::try_from(*x).ok(),
+                Value::UInt8(x) => Some(u64::from(*x)),
+                Value::UInt16(x) => Some(u64::from(*x)),
+                Value::UInt32(x) => Some(u64::from(*x)),
+                Value::UInt64(x) => Some(*x),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn check_fields(&self, op: &Op, inputs: &[NodeId]) -> Result<(), IrError> {
+        let want_bool = |e: ExprId, what: &str| -> Result<(), IrError> {
+            let t = self.expr_type(e);
+            if t != Type::Boolean {
+                return invalid(format!("{} {what} is {t}, not BOOLEAN", op.name()));
+            }
+            Ok(())
+        };
+        match op {
+            Op::Filter { pred } => want_bool(*pred, "pred")?,
+            Op::Join { kind, on } => match (kind, on) {
+                (JoinKind::Cross, Some(_)) => return invalid("a cross Join has no on"),
+                (JoinKind::Cross, None) => {}
+                (_, None) => return invalid(format!("a {} Join needs on", kind.word())),
+                (_, Some(e)) => want_bool(*e, "on")?,
+            },
+            Op::Assert { cond, .. } => want_bool(*cond, "cond")?,
+            Op::Merge { on, returning, .. } => {
+                want_bool(*on, "on")?;
+                for o in returning {
+                    if let Some(e) = o.expr {
+                        self.want_col_type(o.col, e)?;
+                    }
+                }
+            }
+            Op::Choose { when, .. } => {
+                if when.len() != inputs.len() && when.len() + 1 != inputs.len() {
+                    return invalid("Choose needs one condition per input, or one fewer for an else");
+                }
+                for w in when {
+                    want_bool(*w, "when")?;
+                }
+            }
+            Op::Apply { kind, out, .. } => {
+                if (*kind == ApplyKind::Scalar) != out.is_some() {
+                    return invalid("Apply has out exactly when its kind is scalar");
+                }
+            }
+            Op::Values { cols, rows } => {
+                for r in rows {
+                    if r.len() != cols.len() {
+                        return invalid("a Values row has one value per column");
+                    }
+                    for (c, e) in cols.iter().zip(r) {
+                        self.want_col_type(*c, *e)?;
+                    }
+                }
+            }
+            Op::Project { out } | Op::Insert { returning: out, .. } | Op::Update { returning: out, .. } => {
+                for o in out {
+                    if let Some(e) = o.expr {
+                        self.want_col_type(o.col, e)?;
+                    }
+                }
+            }
+            Op::Delete { returning, .. } => {
+                for o in returning {
+                    if let Some(e) = o.expr {
+                        self.want_col_type(o.col, e)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Op::SetOp { map, .. } | Op::Choose { map, .. } = op {
+            self.check_map(map, inputs.len())?;
+        }
+        if let Op::RecursiveUnion { map, .. } = op {
+            self.check_map(map, 2)?;
+        }
+        Ok(())
+    }
+
+    fn check_map(&self, map: &[SetMap], n: usize) -> Result<(), IrError> {
+        for m in map {
+            if m.sources.len() != n {
+                return invalid("a column map names one source column per input");
+            }
+        }
+        Ok(())
+    }
+
+    fn want_col_type(&self, c: ColId, e: ExprId) -> Result<(), IrError> {
+        let (ct, et) = (&self.cols[c.index()].ty, self.expr_type(e));
+        if *ct != et {
+            return invalid(format!("column {c} is {ct}, but its expression is {et}"));
+        }
+        Ok(())
+    }
+
+    /// Derives a new node's properties, and checks that every column it uses is in scope.
+    fn derive(&self, op: &Op, inputs: &[NodeId]) -> Result<Props, IrError> {
+        let ins: Vec<&Props> = inputs.iter().map(|i| &self.nodes[i.index()].props).collect();
+        let visible: ColSet =
+            ins.iter().fold(ColSet::new(), |acc, p| acc.union(&p.output_set()));
+
+        // Columns the node uses: from its fields and its expressions. Those its inputs don't output are outer
+        // references, unless the node defines them.
+        let defined = ColSet::from_cols(op.defined_cols());
+        let mut used = ColSet::from_cols(op.used_cols());
+        for e in op.exprs() {
+            used = used.union(&self.expr_cols(e));
+        }
+        used = used.minus(&defined);
+        // A RecursiveUnion's `work` columns are the WorkTable's, inside its second input.
+        if let Op::RecursiveUnion { work, .. } = op {
+            used = used.minus(&ColSet::from_cols(work.iter().copied()));
+        }
+        let mut outer = used.minus(&visible);
+        match op {
+            Op::Apply { params, .. } => {
+                let outer_out = ins[0].output_set();
+                let params = ColSet::from_cols(params.iter().copied());
+                let inner_free = ins[1].outer.clone();
+                if inner_free.intersect(&outer_out) != params {
+                    return invalid(format!(
+                        "Apply params must be the inner side's references to the outer side: {}",
+                        cols_text(&inner_free.intersect(&outer_out))
+                    ));
+                }
+                outer = outer.minus(&params).union(&ins[0].outer).union(&inner_free.minus(&outer_out));
+            }
+            _ => {
+                for p in &ins {
+                    outer = outer.union(&p.outer);
+                }
+            }
+        }
+        if let Op::RecursiveUnion { work, .. } = op {
+            outer = outer.minus(&ColSet::from_cols(work.iter().copied()));
+        }
+
+        let outputs = self.outputs(op, &ins);
+        let pass = |i: usize| ins[i].clone();
+        let mut p = match op {
+            Op::Scan { table, cols, rowid, keys, fds } => {
+                let mut keys = keys.clone();
+                if let Some(r) = rowid {
+                    keys.push(ColSet::from_cols([*r]));
+                }
+                let fds: Vec<Fd> = fds.iter().map(|(l, r)| Fd { lhs: l.clone(), rhs: r.clone() }).collect();
+                let tables = BTreeSet::from([table.clone()]);
+                let prov = cols.iter().chain(rowid.iter()).map(|c| (*c, tables.clone())).collect();
+                Props {
+                    outputs: outputs.clone(),
+                    keys,
+                    fds,
+                    order: Vec::new(),
+                    card: Card::ANY,
+                    prov,
+                    rowids: if rowid.is_some() { tables } else { BTreeSet::new() },
+                    outer: ColSet::new(),
+                }
+            }
+            Op::Values { rows, .. } => {
+                let n = rows.len() as u64;
+                Props {
+                    outputs: outputs.clone(),
+                    keys: if n <= 1 { vec![ColSet::new()] } else { Vec::new() },
+                    fds: Vec::new(),
+                    order: Vec::new(),
+                    card: Card::exactly(n),
+                    prov: Vec::new(),
+                    rowids: BTreeSet::new(),
+                    outer: ColSet::new(),
+                }
+            }
+            Op::WorkTable { .. } => blank(&outputs, Card::ANY),
+            Op::Filter { pred } => {
+                let mut p = pass(0);
+                p.fds.extend(self.pred_fds(*pred));
+                p.card = p.card.at_most();
+                p
+            }
+            Op::Project { out } => {
+                let mut p = pass(0);
+                p.order = prefix_within(&p.order, &ColSet::from_cols(outputs.iter().copied()));
+                // A computed column is determined by the columns its expression reads.
+                for o in out {
+                    if let Some(e) = o.expr {
+                        p.fds.push(Fd { lhs: self.expr_cols(e), rhs: ColSet::from_cols([o.col]) });
+                    }
+                }
+                p
+            }
+            Op::Join { kind, on } => self.join_props(*kind, on.as_ref().copied(), ins[0], ins[1]),
+            Op::Apply { kind, .. } => {
+                let jk = match kind {
+                    ApplyKind::Inner => JoinKind::Inner,
+                    ApplyKind::Left | ApplyKind::Scalar => JoinKind::Left,
+                    ApplyKind::Semi => JoinKind::Semi,
+                    ApplyKind::Anti => JoinKind::Anti,
+                };
+                let mut p = self.join_props(jk, None, ins[0], ins[1]);
+                if *kind == ApplyKind::Scalar {
+                    // One value per outer row: the outer side's keys and bounds stand.
+                    p.keys = ins[0].keys.clone();
+                    p.card = ins[0].card;
+                }
+                p
+            }
+            Op::Aggregate { group, sets, grouping, aggs } => {
+                let g = ColSet::from_cols(group.iter().copied());
+                let rhs = ColSet::from_cols(aggs.iter().map(|a| a.col));
+                let mut p = blank(&outputs, Card::ANY);
+                p.prov = ins[0].prov.iter().filter(|x| g.contains(x.0)).cloned().collect();
+                p.fds = ins[0].fds.clone();
+                match sets {
+                    None => {
+                        p.keys = vec![g.clone()];
+                        p.fds.push(Fd { lhs: g.clone(), rhs });
+                        p.card = if group.is_empty() { Card::exactly(1) } else { ins[0].card.at_most() };
+                        if !group.is_empty() && ins[0].card.min > 0 {
+                            p.card.min = 1;
+                        }
+                    }
+                    Some(sets) => {
+                        let key = match grouping {
+                            Some(gc) => g.union(&ColSet::from_cols([*gc])),
+                            None => g.clone(),
+                        };
+                        p.keys = vec![key.clone()];
+                        p.fds.push(Fd { lhs: key, rhs });
+                        let empty_sets = sets.iter().filter(|s| s.is_empty()).count() as u64;
+                        p.card = Card { min: empty_sets, max: mul_opt(ins[0].card.max, sets.len() as u64, empty_sets) };
+                    }
+                }
+                p
+            }
+            Op::Window { .. } => {
+                let mut p = pass(0);
+                p.order = Vec::new();
+                p
+            }
+            Op::Sort { keys } => {
+                let mut p = pass(0);
+                p.order = keys.clone();
+                p
+            }
+            Op::Limit { count, offset, .. } => {
+                let mut p = pass(0);
+                if offset.is_some() {
+                    p.card = p.card.at_most();
+                }
+                if let Some(n) = count.and_then(|c| self.literal_count(c)) {
+                    if !matches!(op, Op::Limit { ties: true, .. }) {
+                        p.card = p.card.cap(n);
+                        if n <= 1 {
+                            p.keys.push(ColSet::new());
+                        }
+                    }
+                }
+                p
+            }
+            Op::Distinct { on } => {
+                let mut p = pass(0);
+                let key = match on {
+                    Some(on) => ColSet::from_cols(on.iter().copied()),
+                    None => ColSet::from_cols(outputs.iter().copied()),
+                };
+                p.keys.push(key);
+                p.card = Card { min: p.card.min.min(1), max: p.card.max };
+                p.order = Vec::new();
+                p
+            }
+            Op::SetOp { kind, all, map } => {
+                let mut p = blank(&outputs, Card::ANY);
+                p.prov = map_prov(map, &ins);
+                p.card = match kind {
+                    crate::op::SetKind::Union => {
+                        let c = ins.iter().skip(1).fold(ins[0].card, |acc, x| acc.plus(x.card));
+                        if *all { c } else { Card { min: c.min.min(1), max: c.max } }
+                    }
+                    _ => ins[0].card.at_most(),
+                };
+                if !*all {
+                    p.keys.push(ColSet::from_cols(outputs.iter().copied()));
+                }
+                p
+            }
+            Op::RecursiveUnion { all, map, .. } => {
+                let mut p = blank(&outputs, Card { min: ins[0].card.min, max: None });
+                p.prov = map_prov(map, &ins);
+                if !*all {
+                    p.keys.push(ColSet::from_cols(outputs.iter().copied()));
+                }
+                p
+            }
+            Op::Choose { map, .. } => {
+                let mut p = blank(&outputs, Card::ANY);
+                p.prov = map_prov(map, &ins);
+                let min = ins.iter().map(|x| x.card.min).min().unwrap_or(0);
+                let max = ins.iter().try_fold(0u64, |acc, x| x.card.max.map(|m| acc.max(m)));
+                p.card = Card { min, max };
+                p
+            }
+            Op::Sample { .. } | Op::Assert { .. } | Op::AsOf { .. } => {
+                let mut p = pass(0);
+                if matches!(op, Op::Sample { .. }) {
+                    p.card = p.card.at_most();
+                }
+                p
+            }
+            Op::Pivot { group, .. } => {
+                let g = ColSet::from_cols(group.iter().copied());
+                let mut p = blank(&outputs, ins[0].card.at_most());
+                p.keys = vec![g.clone()];
+                p.prov = ins[0].prov.iter().filter(|x| g.contains(x.0)).cloned().collect();
+                p
+            }
+            Op::Unpivot { cols, include_nulls, .. } => {
+                let mut p = pass(0);
+                let removed = ColSet::from_cols(cols.iter().copied());
+                p.prov.retain(|x| !removed.contains(x.0));
+                p.keys = Vec::new();
+                p.order = Vec::new();
+                p.card = Card {
+                    min: if *include_nulls { p.card.min.saturating_mul(cols.len() as u64) } else { 0 },
+                    max: mul_max_n(p.card.max, cols.len() as u64),
+                };
+                p
+            }
+            Op::MatchRecognize { partition, all_rows, .. } => {
+                let mut p = if *all_rows { pass(0) } else { blank(&outputs, Card::ANY) };
+                if !*all_rows {
+                    let part = ColSet::from_cols(partition.iter().copied());
+                    p.prov = ins[0].prov.iter().filter(|x| part.contains(x.0)).cloned().collect();
+                }
+                p.card = ins[0].card.at_most();
+                p.keys = if *all_rows { ins[0].keys.clone() } else { Vec::new() };
+                p.order = Vec::new();
+                p
+            }
+            Op::Match { optional, .. } => {
+                let mut p = if inputs.is_empty() { blank(&outputs, Card::ANY) } else { pass(0) };
+                p.keys = Vec::new();
+                p.order = Vec::new();
+                p.card = if *optional && !inputs.is_empty() {
+                    Card { min: ins[0].card.min, max: None }
+                } else {
+                    Card::ANY
+                };
+                p
+            }
+            Op::Expand { .. } | Op::PathSearch { .. } | Op::TreeDescendants { .. } | Op::TreeAncestors { .. } => {
+                let mut p = pass(0);
+                p.keys = Vec::new();
+                p.order = Vec::new();
+                p.card = Card::ANY;
+                if let Op::TreeDescendants { inclusive: true, .. } | Op::TreeAncestors { inclusive: true, .. } = op {
+                    p.card.min = ins[0].card.min;
+                }
+                p
+            }
+            Op::WcojJoin { .. } => {
+                let mut p = blank(&outputs, Card::ANY);
+                for x in &ins {
+                    p.prov.extend(x.prov.iter().cloned());
+                    p.rowids.extend(x.rowids.iter().cloned());
+                    p.fds.extend(x.fds.iter().cloned());
+                }
+                p.prov.sort_by_key(|x| x.0);
+                p.prov.dedup_by_key(|x| x.0);
+                p.card = ins.iter().skip(1).fold(ins[0].card, |acc, x| acc.times(x.card)).at_most();
+                p
+            }
+            Op::DocNavigate { src, out, .. } => {
+                let mut p = pass(0);
+                p.fds.push(Fd { lhs: ColSet::from_cols([*src]), rhs: ColSet::from_cols([*out]) });
+                p
+            }
+            Op::TimeBucket { src, out, .. } => {
+                let mut p = pass(0);
+                p.fds.push(Fd { lhs: ColSet::from_cols([*src]), rhs: ColSet::from_cols([*out]) });
+                p
+            }
+            Op::Unnest { outer: is_outer, ordinality, .. } => {
+                let mut p = pass(0);
+                p.keys = match ordinality {
+                    Some(o) => p.keys.iter().map(|k| k.union(&ColSet::from_cols([*o]))).collect(),
+                    None => Vec::new(),
+                };
+                p.order = Vec::new();
+                p.card = Card { min: if *is_outer { p.card.min } else { 0 }, max: None };
+                p
+            }
+            Op::TopKByScore { k, .. } => {
+                let mut p = pass(0);
+                p.order = Vec::new();
+                if let Some(n) = self.literal_count(*k) {
+                    p.card = p.card.cap(n);
+                } else {
+                    p.card = p.card.at_most();
+                }
+                p
+            }
+            Op::GapFill { .. } => {
+                let mut p = pass(0);
+                p.keys = Vec::new();
+                p.card = Card { min: p.card.min, max: None };
+                p.rowids = BTreeSet::new();
+                p.prov = Vec::new();
+                p
+            }
+            Op::Insert { .. } | Op::Update { .. } | Op::Delete { .. } | Op::Merge { .. } => {
+                let card = if matches!(op, Op::Merge { .. }) { ins[1].card.at_most() } else { ins[0].card.at_most() };
+                let mut p = blank(&outputs, card);
+                if outputs.is_empty() {
+                    p.card = Card::NONE;
+                }
+                p
+            }
+            _ => blank(&outputs, Card::NONE),
+        };
+
+        // Provenance and row ids: kept for passed columns, cleared for computed ones.
+        let out_set = ColSet::from_cols(outputs.iter().copied());
+        let mut prov: Vec<(ColId, BTreeSet<QName>)> = Vec::new();
+        for c in &outputs {
+            if let Some(src) = p.prov.iter().find(|x| x.0 == *c) {
+                prov.push(src.clone());
+            } else if !defined.contains(*c) {
+                if let Some(src) = ins.iter().find_map(|x| x.prov_of(*c)) {
+                    prov.push((*c, src.clone()));
+                }
+            }
+        }
+        p.prov = prov;
+        if !matches!(op, Op::Scan { .. }) {
+            // Row ids are carried only while some row-id column is still an output.
+            let carried: BTreeSet<QName> = ins.iter().flat_map(|x| x.rowids.iter().cloned()).collect();
+            p.rowids = carried
+                .into_iter()
+                .filter(|t| {
+                    outputs.iter().any(|c| {
+                        self.cols[c.index()].base.as_ref().is_some_and(|(bt, bc)| bt == t && bc == "rowid")
+                    })
+                })
+                .collect();
+        }
+        let all_fds = p.fds.clone();
+        let (keys, fds) = normalize(&out_set, std::mem::take(&mut p.keys), &all_fds);
+        p.keys = keys;
+        p.fds = fds;
+        if p.keys.iter().any(|k| k.is_empty()) {
+            p.card = p.card.cap(1);
+        }
+        p.order = prefix_within(&p.order, &out_set);
+        p.outputs = outputs;
+        p.outer = outer;
+        Ok(p)
+    }
+
+    fn join_props(&self, kind: JoinKind, on: Option<ExprId>, l: &Props, r: &Props) -> Props {
+        let semi = matches!(kind, JoinKind::Semi | JoinKind::Anti);
+        let mut outputs = l.outputs.clone();
+        if !semi {
+            outputs.extend(r.outputs.iter().copied());
+        }
+        let mut p = blank(&outputs, Card::ANY);
+        p.prov = l.prov.clone();
+        if !semi {
+            p.prov.extend(r.prov.iter().cloned());
+        }
+        let on_fds = on.map(|e| self.pred_fds(e)).unwrap_or_default();
+        if semi {
+            p.keys = l.keys.clone();
+            p.fds = l.fds.clone();
+            if kind == JoinKind::Semi {
+                p.fds.extend(on_fds.into_iter().filter(|f| f.lhs.is_subset(&l.output_set())));
+            }
+            p.card = l.card.at_most();
+            p.order = l.order.clone();
+            return p;
+        }
+        // Keys of a join: each pair of keys; and one side's keys alone when the other side is joined on one of
+        // its keys (each row matches at most one row there).
+        let all: Vec<Fd> = l.fds.iter().chain(r.fds.iter()).cloned().chain(on_fds.iter().cloned()).collect();
+        let mut keys = Vec::new();
+        for kl in &l.keys {
+            for kr in &r.keys {
+                keys.push(kl.union(kr));
+            }
+        }
+        let inner_like = matches!(kind, JoinKind::Inner | JoinKind::Cross);
+        let right_unique = r.keys.iter().any(|k| k.is_subset(&closure(&l.output_set(), &on_fds)));
+        let left_unique = l.keys.iter().any(|k| k.is_subset(&closure(&r.output_set(), &on_fds)));
+        if right_unique && matches!(kind, JoinKind::Inner | JoinKind::Left) {
+            keys.extend(l.keys.iter().cloned());
+        }
+        if left_unique && matches!(kind, JoinKind::Inner | JoinKind::Right) {
+            keys.extend(r.keys.iter().cloned());
+        }
+        p.keys = keys;
+        // Dependencies from the null-supplying side hold only where they don't come from the join predicate.
+        p.fds = match kind {
+            JoinKind::Inner | JoinKind::Cross => all,
+            JoinKind::Left => l.fds.iter().chain(r.fds.iter()).cloned().collect(),
+            JoinKind::Right => l.fds.iter().chain(r.fds.iter()).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let product = l.card.times(r.card);
+        p.card = match kind {
+            JoinKind::Cross => product,
+            JoinKind::Inner => {
+                let mut c = product.at_most();
+                if right_unique {
+                    c.max = min_opt(c.max, l.card.max);
+                }
+                if left_unique {
+                    c.max = min_opt(c.max, r.card.max);
+                }
+                c
+            }
+            // Every preserved row appears at least once, and at most once per matching row (or once alone).
+            JoinKind::Left => Card {
+                min: l.card.min,
+                max: if right_unique { l.card.max } else { times_at_least_one(l.card.max, r.card.max) },
+            },
+            JoinKind::Right => Card {
+                min: r.card.min,
+                max: if left_unique { r.card.max } else { times_at_least_one(r.card.max, l.card.max) },
+            },
+            _ => Card {
+                min: l.card.min.max(r.card.min),
+                max: product.max.and_then(|m| m.checked_add(l.card.max?)?.checked_add(r.card.max?)),
+            },
+        };
+        if inner_like {
+            p.order = l.order.clone();
+        }
+        p
+    }
+
+    /// Dependencies a predicate guarantees where it is true: `eq(#a, const)` makes `#a` constant; `eq(#a, #b)`
+    /// makes each determine the other. Only conjuncts count.
+    fn pred_fds(&self, pred: ExprId) -> Vec<Fd> {
+        let mut out = Vec::new();
+        let mut stack = vec![pred];
+        while let Some(e) = stack.pop() {
+            if let Expr::Call { func, args, .. } = &self.exprs[e.index()] {
+                match func {
+                    Func::And => stack.extend(args.iter().copied()),
+                    Func::Eq | Func::IsNotDistinct => {
+                        let (a, b) = (args[0], args[1]);
+                        match (&self.exprs[a.index()], &self.exprs[b.index()]) {
+                            (Expr::Col(x), Expr::Col(y)) => {
+                                out.push(Fd { lhs: ColSet::from_cols([*x]), rhs: ColSet::from_cols([*y]) });
+                                out.push(Fd { lhs: ColSet::from_cols([*y]), rhs: ColSet::from_cols([*x]) });
+                            }
+                            (Expr::Col(x), _) if self.expr_cols(b).is_empty() => {
+                                out.push(Fd { lhs: ColSet::new(), rhs: ColSet::from_cols([*x]) })
+                            }
+                            (_, Expr::Col(y)) if self.expr_cols(a).is_empty() => {
+                                out.push(Fd { lhs: ColSet::new(), rhs: ColSet::from_cols([*y]) })
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// The columns a node outputs, in order.
+    fn outputs(&self, op: &Op, ins: &[&Props]) -> Vec<ColId> {
+        let input = |i: usize| ins[i].outputs.clone();
+        let with = |mut v: Vec<ColId>, extra: Vec<ColId>| {
+            v.extend(extra);
+            v
+        };
+        match op {
+            Op::Scan { cols, rowid, .. } => with(cols.clone(), rowid.iter().copied().collect()),
+            Op::Values { cols, .. } | Op::WorkTable { cols } => cols.clone(),
+            Op::Project { out } => out.iter().map(|o| o.col).collect(),
+            Op::Join { kind, .. } => match kind {
+                JoinKind::Semi | JoinKind::Anti => input(0),
+                _ => with(input(0), input(1)),
+            },
+            Op::Apply { kind, out, .. } => match kind {
+                ApplyKind::Inner | ApplyKind::Left => with(input(0), input(1)),
+                ApplyKind::Semi | ApplyKind::Anti => input(0),
+                ApplyKind::Scalar => with(input(0), out.iter().copied().collect()),
+            },
+            Op::Aggregate { group, grouping, aggs, .. } => {
+                let mut v = group.clone();
+                v.extend(grouping.iter().copied());
+                v.extend(aggs.iter().map(|a| a.col));
+                v
+            }
+            Op::SetOp { map, .. } | Op::RecursiveUnion { map, .. } | Op::Choose { map, .. } => {
+                map.iter().map(|m| m.target).collect()
+            }
+            Op::Pivot { group, cells, .. } => with(group.clone(), cells.iter().map(|c| c.agg.col).collect()),
+            Op::Unpivot { cols, value, name, .. } => {
+                let removed = ColSet::from_cols(cols.iter().copied());
+                let mut v: Vec<ColId> = input(0).into_iter().filter(|c| !removed.contains(*c)).collect();
+                v.extend([*name, *value]);
+                v
+            }
+            Op::MatchRecognize { partition, measures, all_rows, .. } => {
+                let base = if *all_rows { input(0) } else { partition.clone() };
+                with(base, measures.iter().map(|m| m.0).collect())
+            }
+            Op::Match { .. } => {
+                let base = if ins.is_empty() { Vec::new() } else { input(0) };
+                with(base, op.defined_cols())
+            }
+            Op::WcojJoin { .. } => {
+                let mut v = Vec::new();
+                for x in ins {
+                    for c in &x.outputs {
+                        if !v.contains(c) {
+                            v.push(*c);
+                        }
+                    }
+                }
+                v
+            }
+            Op::Window { .. }
+            | Op::Expand { .. }
+            | Op::PathSearch { .. }
+            | Op::DocNavigate { .. }
+            | Op::Unnest { .. }
+            | Op::TreeDescendants { .. }
+            | Op::TreeAncestors { .. }
+            | Op::TopKByScore { .. }
+            | Op::TimeBucket { .. } => with(input(0), op.defined_cols()),
+            Op::Filter { .. }
+            | Op::Sort { .. }
+            | Op::Limit { .. }
+            | Op::Distinct { .. }
+            | Op::Sample { .. }
+            | Op::Assert { .. }
+            | Op::AsOf { .. }
+            | Op::GapFill { .. } => input(0),
+            Op::Insert { returning, .. }
+            | Op::Update { returning, .. }
+            | Op::Delete { returning, .. }
+            | Op::Merge { returning, .. } => returning.iter().map(|o| o.col).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn blank(outputs: &[ColId], card: Card) -> Props {
+    Props {
+        outputs: outputs.to_vec(),
+        keys: Vec::new(),
+        fds: Vec::new(),
+        order: Vec::new(),
+        card,
+        prov: Vec::new(),
+        rowids: BTreeSet::new(),
+        outer: ColSet::new(),
+    }
+}
+
+fn map_prov(map: &[SetMap], ins: &[&Props]) -> Vec<(ColId, BTreeSet<QName>)> {
+    let mut out = Vec::new();
+    for m in map {
+        let mut tables = BTreeSet::new();
+        let mut all = true;
+        for (i, s) in m.sources.iter().enumerate() {
+            match ins.get(i).and_then(|x| x.prov_of(*s)) {
+                Some(t) => tables.extend(t.iter().cloned()),
+                None => all = false,
+            }
+        }
+        if all && !tables.is_empty() {
+            out.push((m.target, tables));
+        }
+    }
+    out
+}
+
+fn prefix_within(order: &[crate::op::SortKey], cols: &ColSet) -> Vec<crate::op::SortKey> {
+    order.iter().take_while(|k| cols.contains(k.col)).copied().collect()
+}
+
+fn mul_opt(max: Option<u64>, sets: u64, empty_sets: u64) -> Option<u64> {
+    max.and_then(|m| m.checked_mul(sets)).map(|m| m.max(empty_sets))
+}
+
+fn mul_max_n(max: Option<u64>, n: u64) -> Option<u64> {
+    max.and_then(|m| m.checked_mul(n))
+}
+
+fn times_at_least_one(preserved: Option<u64>, other: Option<u64>) -> Option<u64> {
+    match (preserved, other) {
+        (Some(0), _) => Some(0),
+        (Some(p), Some(o)) => p.checked_mul(o.max(1)),
+        _ => None,
+    }
+}
+
+fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (x, None) | (None, x) => x,
+    }
+}
+
+fn arity_tail(max: Option<usize>) -> String {
+    match max {
+        None => " or more".to_owned(),
+        Some(m) => format!(" to {m}"),
+    }
+}
+
+fn type_list(ts: &[Type]) -> String {
+    ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+fn cols_text(s: &ColSet) -> String {
+    s.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// The child expressions of an expression.
+pub fn expr_children(e: &Expr) -> Vec<ExprId> {
+    match e {
+        Expr::Call { args, .. } => args.clone(),
+        Expr::Cast { arg, .. } | Expr::Collate { arg, .. } | Expr::Navigate { arg, .. } | Expr::Has { arg, .. } => {
+            vec![*arg]
+        }
+        _ => Vec::new(),
+    }
+}
