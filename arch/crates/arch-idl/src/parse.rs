@@ -2,15 +2,16 @@
 //! first `syntax` error. Numbers, annotations and names are only shaped here; [`crate::check`] reads them.
 
 use crate::ast::{
-    AnnoArg, AnnoValue, Annotation, Base, Decl, DeclKind, Enum, EnumValue, Field, File, Ident,
-    Method, NumLit, Record, Scalar, Service, Type, Use,
+    AnnoArg, AnnoValue, Annotation, Base, Const, ConstValue, Decl, DeclKind, Enum, EnumValue,
+    Field, File, Ident, Method, NumLit, Record, Scalar, Service, Type, Use,
 };
 use crate::lex::{Tok, Token};
 use crate::{Error, Pos, code};
 
 /// The keywords: never identifiers.
-pub const KEYWORDS: [&str; 29] = [
-    "package", "use", "record", "enum", "service", "reserved", "list", "map", "true", "false",
+pub const KEYWORDS: [&str; 30] = [
+    "package", "use", "record", "enum", "service", "const", "reserved", "list", "map", "true",
+    "false",
     "decimal", "boolean", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
     "float32", "float64", "text", "binary", "uuid", "date", "time", "instant", "duration",
 ];
@@ -275,15 +276,21 @@ impl Parser {
             uses.push(Use { package, names });
         }
         let mut decls = Vec::new();
+        let mut consts = Vec::new();
         loop {
             let (doc, first) = self.docs();
             let starts = self.is_punct("@")
                 || self.is_kw("record")
                 || self.is_kw("enum")
-                || self.is_kw("service");
+                || self.is_kw("service")
+                || self.is_kw("const");
             self.doc_must_attach(first, starts, "a declaration")?;
             if matches!(self.peek().tok, Tok::Eof) {
                 break;
+            }
+            if self.is_kw("const") {
+                consts.push(self.constant(doc)?);
+                continue;
             }
             if self.is_kw("use") {
                 return Err(syntax(
@@ -302,6 +309,50 @@ impl Parser {
             version: [major, minor, patch],
             uses,
             decls,
+            consts,
+        })
+    }
+
+    /// `const name: type = value;`, at the `const` keyword.
+    fn constant(&mut self, doc: Vec<String>) -> R<Const> {
+        self.kw("const")?;
+        let name = self.snake("a constant name")?;
+        self.punct(":")?;
+        let ty = self.ty()?;
+        self.punct("=")?;
+        let value_pos = self.peek().pos;
+        let value = match self.peek().tok.clone() {
+            Tok::Punct("-") => {
+                self.next();
+                ConstValue::Int {
+                    negative: true,
+                    digits: self.num("a number after `-`")?,
+                }
+            }
+            Tok::Num(text) => ConstValue::Int {
+                negative: false,
+                digits: NumLit {
+                    text,
+                    pos: self.next().pos,
+                },
+            },
+            Tok::Str(s) => {
+                self.next();
+                ConstValue::Str(s)
+            }
+            Tok::Ident(s) if s == "true" || s == "false" => {
+                self.next();
+                ConstValue::Bool(s == "true")
+            }
+            _ => return Err(self.unexpected("a number, a string, `true` or `false`")),
+        };
+        self.punct(";")?;
+        Ok(Const {
+            doc,
+            name,
+            ty,
+            value,
+            value_pos,
         })
     }
 
@@ -383,6 +434,7 @@ impl Parser {
             let name = self.pascal("a service name")?;
             self.punct("{")?;
             let mut methods = Vec::new();
+            let mut consts = Vec::new();
             loop {
                 let (mdoc, first) = self.docs();
                 let starts = self.is_punct("@") || matches!(self.peek().tok, Tok::Ident(_));
@@ -390,6 +442,10 @@ impl Parser {
                 if self.is_punct("}") {
                     self.next();
                     break;
+                }
+                if self.is_kw("const") {
+                    consts.push(self.constant(mdoc)?);
+                    continue;
                 }
                 let mannos = self.annotations()?;
                 let mname = self.snake("a method name or `}`")?;
@@ -434,10 +490,10 @@ impl Parser {
                 doc,
                 annotations,
                 name,
-                kind: DeclKind::Service(Service { methods }),
+                kind: DeclKind::Service(Service { methods, consts }),
             })
         } else {
-            Err(self.unexpected("`record`, `enum` or `service`"))
+            Err(self.unexpected("`record`, `enum`, `service` or `const`"))
         }
     }
 

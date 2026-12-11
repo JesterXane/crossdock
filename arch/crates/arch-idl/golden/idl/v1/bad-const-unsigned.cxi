@@ -1,0 +1,6 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+service Store {
+  const floor: uint32 = -1;
+}

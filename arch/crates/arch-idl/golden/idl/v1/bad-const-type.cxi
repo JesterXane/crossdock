@@ -1,0 +1,4 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+const rate: decimal(5, 2) = 1;

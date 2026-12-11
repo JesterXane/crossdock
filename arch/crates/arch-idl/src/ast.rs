@@ -63,6 +63,8 @@ pub struct File {
     pub version: [NumLit; 3],
     pub uses: Vec<Use>,
     pub decls: Vec<Decl>,
+    /// Package-level constants, in source order.
+    pub consts: Vec<Const>,
 }
 
 impl File {
@@ -167,6 +169,41 @@ impl EnumValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
     pub methods: Vec<Method>,
+    /// The service's constants, in source order.
+    pub consts: Vec<Const>,
+}
+
+/// `const name: type = value;` (added to format 1 by ARCH 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Const {
+    pub doc: Vec<String>,
+    pub name: Ident,
+    pub ty: Type,
+    pub value: ConstValue,
+    /// The value's first token.
+    pub value_pos: Pos,
+}
+
+/// A constant's value as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstValue {
+    /// A number, negative if written with `-`.
+    Int { negative: bool, digits: NumLit },
+    Str(String),
+    Bool(bool),
+}
+
+impl ConstValue {
+    /// The value in the canonical spelling: `-12`, `true`, or a quoted string.
+    pub fn text(&self) -> String {
+        match self {
+            ConstValue::Int { negative, digits } => {
+                format!("{}{}", if *negative { "-" } else { "" }, digits.text)
+            }
+            ConstValue::Str(s) => crate::canonical::quote(s),
+            ConstValue::Bool(b) => b.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +218,11 @@ pub struct Method {
 }
 
 impl Method {
+    /// Whether the method has `@command`.
+    pub fn is_command(&self) -> bool {
+        self.annotations.iter().any(|a| a.name.text == "command")
+    }
+
     /// The `@cache(max_age: ...)` hint in seconds. Only for a checked file.
     pub fn cache_max_age_seconds(&self) -> Option<u32> {
         let a = self.annotations.iter().find(|a| a.name.text == "cache")?;

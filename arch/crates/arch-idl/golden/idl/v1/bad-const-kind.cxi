@@ -1,0 +1,4 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+const name: int32 = "ten";
