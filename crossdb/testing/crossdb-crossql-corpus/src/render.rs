@@ -162,12 +162,14 @@ pub fn regions(
     source: &str,
     g: &Grammar,
     c: &Catalogue,
+    f: &[crate::functions::Overload],
 ) -> Result<BTreeMap<&'static str, String>, String> {
     Ok(BTreeMap::from([
         ("grammar", grammar(source)?),
         ("exceptions", exceptions(g)),
         ("keywords", keywords_region(g)),
         ("errors", errors(c)),
+        ("functions", crate::functions::markdown(f)),
     ]))
 }
 

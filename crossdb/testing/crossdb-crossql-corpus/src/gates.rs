@@ -87,6 +87,25 @@ pub fn parser_summary(run: &Run) -> String {
     )
 }
 
+/// `check-binder`: every corpus case through the binder. On failure, the problems.
+pub fn binder(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String>> {
+    let mut problems = Vec::new();
+    let run = crate::binder::against_binder(files, catalogue, &mut problems);
+    if problems.is_empty() {
+        Ok(run)
+    } else {
+        Err(problems)
+    }
+}
+
+/// The summary line `check-binder` prints.
+pub fn binder_summary(run: &Run) -> String {
+    format!(
+        "{} corpus cases bound or rejected with the expected code and span, {} left to the lexer, the parser or DB 50",
+        run.checked, run.skipped
+    )
+}
+
 /// `check-corpus`: file names and families, ids, references, spec anchors (against the pages in `wiki`) and error
 /// codes. On failure, the problems.
 pub fn corpus(files: &[Loaded], wiki: &Path, catalogue: &Catalogue) -> Result<usize, Vec<String>> {
@@ -108,12 +127,14 @@ pub fn cases(files: &[Loaded]) -> usize {
         .count()
 }
 
-/// The reference page with its generated regions (grammar, exceptions, reserved words, error catalogue) rewritten
-/// from `source` and `errors`. `render-grammar --check` fails when this differs from `page`.
-pub fn page(source: &str, errors: &str, page: &str) -> Result<String, String> {
+/// The reference page with its generated regions (grammar, exceptions, reserved words, error catalogue, functions)
+/// rewritten from `source`, `errors` and `functions`. `render-grammar --check` fails when this differs from `page`.
+pub fn page(source: &str, errors: &str, functions: &str, page: &str) -> Result<String, String> {
     let g = ebnf::parse(source).map_err(|e| format!("grammar: {e}"))?;
     let c = crate::catalogue::read(errors).map_err(|e| format!("error catalogue: {e}"))?;
-    let regions = render::regions(source, &g, &c)?;
+    let f =
+        crate::functions::read(functions).map_err(|e| format!("functions: {}", e.join("; ")))?;
+    let regions = render::regions(source, &g, &c, &f)?;
     render::apply(page, &regions).map_err(|e| format!("reference page: {e}"))
 }
 
