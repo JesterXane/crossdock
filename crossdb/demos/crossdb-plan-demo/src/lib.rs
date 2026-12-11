@@ -39,6 +39,9 @@ use crossdb_opt::{
     Access, Method, PlanError, PlanRow, Planned, ScanCheck, plan_statement, write_rows,
 };
 
+/// What planning one statement gave.
+pub type Outcome = Result<Planned, PlanError>;
+
 /// The stack the parser needs (`crossdb_crossql::parse::MAX_DEPTH`).
 pub const STACK: usize = 4 << 20;
 
@@ -245,7 +248,7 @@ pub fn forbid_scene() -> Result<ForbidScene, String> {
 }
 
 /// Scene 3: the exempt lookup and a query the exemption doesn't cover, both under FORBID.
-pub fn exempt_scene() -> Result<(Result<Planned, PlanError>, Result<Planned, PlanError>), String> {
+pub fn exempt_scene() -> Result<(Outcome, Outcome), String> {
     let mut cat = catalog()?;
     Ok((
         plan_one(EXEMPT_QUERY, &mut cat, ScanPolicy::Forbid)?,
@@ -542,10 +545,11 @@ impl Repl {
             match &r {
                 Ok(Planned::Explain(rows)) if self.rows => out.push_str(&write_rows(rows)),
                 Ok(Planned::Explain(rows)) => out.push_str(&tree(rows)),
-                Ok(Planned::Run(_)) => {
+                Ok(Planned::Run(_)) if matches!(bound.kind, Kind::Query | Kind::Change) => {
                     out.push_str(&outcome(&r));
                     out.push('\n');
                 }
+                Ok(Planned::Run(_)) => out.push_str("ok\n"),
                 Err(e) => {
                     out.push_str(&format!("refused: {}\n", plan_error(e)));
                     return out;

@@ -88,10 +88,7 @@ fn the_repl_keeps_schema_changes_and_the_scan_policy() {
         r.run("SELECT id FROM item WHERE name = 'bolt';")
             .starts_with("refused: CQ-PLAN-0001")
     );
-    assert_eq!(
-        r.run("SET SESSION SCAN POLICY ALLOW;"),
-        "runs: reads no table\n"
-    );
+    assert_eq!(r.run("SET SESSION SCAN POLICY ALLOW;"), "ok\n");
     assert!(
         r.run("SELECT id FROM item WHERE name = 'bolt';")
             .contains("item full-scan (FORBID would refuse it)")
