@@ -89,6 +89,7 @@ fn committed_changes_are_redone_and_a_loser_is_undone() {
     let (db, report) = open(&dir, None);
     assert!(report.losers.is_empty());
     assert_eq!(rows(&db.cache, 0), ["order 1001", "order 1002"]);
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -105,6 +106,7 @@ fn pages_written_before_the_crash_are_not_redone() {
     let (db, report) = open(&dir, None);
     assert_eq!(report.records_redone, 0, "the page LSN is the record's");
     assert_eq!(rows(&db.cache, 0), ["kept"]);
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -155,6 +157,7 @@ fn a_runtime_rollback_undoes_insert_replace_and_delete_with_clrs() {
     let (db, report) = open(&dir, None);
     assert!(report.losers.is_empty());
     assert_eq!(rows(&db.cache, 0), ["a", "b"]);
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -182,6 +185,7 @@ fn a_change_that_does_not_apply_is_refused_and_not_logged() {
         db.cache.commit(9, Durability::Durable).unwrap_err().code(),
         Code::InvalidArgument
     );
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -223,6 +227,7 @@ fn a_fuzzy_checkpoint_keeps_an_older_loser_and_recovery_starts_at_its_begin_lsn(
     assert_eq!(report.losers.len(), 1);
     assert_eq!(report.losers[0].txn, 2);
     assert!(rows(&db.cache, 0).is_empty());
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -249,6 +254,7 @@ fn a_change_to_a_page_with_no_format_record_is_a_log_gap() {
     let e = recover(&db.wal, &db.cache, None).unwrap_err();
     assert_eq!(e.code(), Code::RecoveryLogGap, "{e}");
     assert!(matches!(e, RecoveryError::LogGap { lsn, .. } if lsn == a.lsn));
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -310,6 +316,8 @@ fn the_checkpointer_takes_checkpoints_by_time_and_by_log_size() {
         triggers.contains(&"time") && triggers.contains(&"log"),
         "{triggers:?}"
     );
+    drop(by_log);
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -323,7 +331,7 @@ fn recovery_and_checkpoint_metrics_reach_the_telemetry_hub() {
     insert(&db.cache, 2, 0, "loser");
     db.cache.commit(1, Durability::Durable).unwrap();
     drop(db);
-    let (_db, report) = open(&dir, Some(&t));
+    let (db, report) = open(&dir, Some(&t));
     assert_eq!(report.losers.len(), 1);
     let snap = t.metrics().snapshot(0);
     let find = |name: &str, attr: Option<(&str, &str)>| {
@@ -374,5 +382,6 @@ fn recovery_and_checkpoint_metrics_reach_the_telemetry_hub() {
         .count();
     assert_eq!(phases, 3);
     let _: PageId = page(0);
+    drop(db); // Windows refuses to delete files that are still open
     std::fs::remove_dir_all(&dir).unwrap();
 }
