@@ -1,0 +1,18 @@
+crossdb-ir-text 1
+col #1 "c" NODE not-null
+col #2 "w" NODE not-null
+col #3 "o" NODE not-null
+col #4 "e" EDGE not-null
+col #5 "n" EDGE not-null
+col #6 "s" EDGE not-null
+%1 = Match graph(supply) pattern((#1 :"Customer"), (#2 :"Warehouse"))
+  {card: 0..inf; nonnull: #1, #2}
+%2 = GraphChange %1 graph(supply) action(insert) items((#3 :"Order"&"Open" {id := lit(INT64, 7), total := lit(DECIMAL(10, 2), 9.50)})-[#4 :"PLACED_BY"]->(#1), (#3)~[#5 :"NEAR"]~(#2), (#2)<-[#6 :"SERVES" {since := lit(INT32, 2026)}]-(#1))
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6}
+%3 = GraphChange %2 graph(supply) action(set) items(#3.status := lit(TEXT, 'open'), #1 := {name := lit(TEXT, 'Acme'), tier := lit(INT32, 1)}, #2 :"Busy")
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6}
+%4 = GraphChange %3 graph(supply) action(remove) items(#3.status, #2 :"Busy")
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6}
+%5 = GraphChange %4 graph(supply) action(delete) items(#4, #5) detach
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6}
+return %5

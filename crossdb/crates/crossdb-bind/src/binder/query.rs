@@ -8,7 +8,10 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Entry, Result, Scope, ident, name};
-use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::bound::{
+    Action, Column, CteCycle, CteSearch, ExprId, ExprKind, JoinKind, JsonDetail, JsonTableColumn,
+    JsonTableDetail, ObjectRef, RelId, RelOp, SetKind,
+};
 use crate::collation::Coll;
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -247,6 +250,8 @@ impl Binder<'_> {
                 RelOp::Cte {
                     name: name.clone(),
                     recursive: true,
+                    search: None,
+                    cycle: None,
                 },
                 vec![],
                 vec![],
@@ -285,6 +290,7 @@ impl Binder<'_> {
                     all: matches!(quantifier, Some(ast::SetQuantifier::All)),
                     by_name: false,
                     outer: None,
+                    pairs: (0..ucols.len()).map(|i| (Some(i), Some(i))).collect(),
                 },
                 vec![l, r],
                 vec![],
@@ -325,6 +331,8 @@ impl Binder<'_> {
                 RelOp::Cte {
                     name: name.clone(),
                     recursive: false,
+                    search: None,
+                    cycle: None,
                 },
                 vec![r],
                 vec![],
@@ -333,20 +341,48 @@ impl Binder<'_> {
             )
         };
         if let Some(s) = &t.search {
+            let mut by = Vec::new();
             for b in &s.by {
-                self.cte_column(body, b)?;
+                by.push(self.cte_column(body, b)?);
             }
             let c = Self::column(Some(ident(&s.set)), Type::Int64, false);
             self.tree.rel_mut(body).columns.push(c);
+            if let RelOp::Cte { search, .. } = &mut self.tree.rel_mut(body).op {
+                *search = Some(CteSearch {
+                    depth_first: s.depth_first,
+                    by,
+                });
+            }
         }
         if let Some(c) = &t.cycle {
             let mut fields = Vec::new();
+            let mut by = Vec::new();
             for n in &c.columns {
                 let i = self.cte_column(body, n)?;
+                by.push(i);
                 let col = &self.tree.rel(body).columns[i];
                 fields.push((n.value.to_string(), col.ty.clone()));
             }
-            let set = Self::column(Some(ident(&c.set)), Type::Boolean, false);
+            // `TO v DEFAULT d`: the cycle column takes the values' common type (`BOOLEAN` without them).
+            let (mark, mark_ty) = match &c.values {
+                Some((v, d)) => {
+                    let lit_span = |l: &ast::Literal| {
+                        let (a, b) = (l.parts[0], l.parts[l.parts.len() - 1]);
+                        a.to(b)
+                    };
+                    let v = self.literal(v, lit_span(v))?;
+                    let d = self.literal(d, lit_span(d))?;
+                    let span = self.span_of(v).to(self.span_of(d));
+                    let (es, ty) = self.unify(&[v, d], span, true)?;
+                    let ty = ty.known().cloned().unwrap_or(Type::Text);
+                    (Some((es[0], es[1])), ty)
+                }
+                None => (None, Type::Boolean),
+            };
+            if let RelOp::Cte { cycle, .. } = &mut self.tree.rel_mut(body).op {
+                *cycle = Some(CteCycle { by, mark });
+            }
+            let set = Self::column(Some(ident(&c.set)), mark_ty, false);
             let using = Self::column(
                 Some(ident(&c.using)),
                 Type::Array(Box::new(Type::Row(fields))),
@@ -550,7 +586,7 @@ impl Binder<'_> {
             }
         }
         let mut cols = Vec::new();
-        for (i, j) in pairs {
+        for &(i, j) in &pairs {
             let c = match (i.map(|i| &lc[i]), j.map(|j| &rc[j])) {
                 (Some(a), Some(b)) => {
                     let ty = types::common(&a.ty, &b.ty).ok_or_else(|| {
@@ -611,6 +647,7 @@ impl Binder<'_> {
                 all,
                 by_name,
                 outer,
+                pairs,
             },
             vec![l, r],
             vec![],
@@ -1629,33 +1666,59 @@ impl Binder<'_> {
             }
         }
         let mut exprs = vec![ctx];
-        for (e, _) in &jt.passing {
+        let mut passing = Vec::new();
+        for (e, n) in &jt.passing {
             let x = self.expr(*e, Cx::plain())?;
             if *self.ty(x) == Ty::Unknown {
                 self.set_type(x, &Type::Text);
             }
             exprs.push(x);
+            passing.push((n.value.to_string(), x));
         }
+        let path = self.json_table_path(&jt.path, span)?;
+        exprs.push(path);
         let mut cols = Vec::new();
-        self.json_table_columns(&jt.columns, &mut cols)?;
-        Ok(self.rel(RelOp::JsonTable, vec![], exprs, cols, span))
+        let columns = self.json_table_columns(&jt.columns, &mut cols, &mut exprs, span)?;
+        let detail = JsonTableDetail {
+            context: ctx,
+            format_json: jt.context.format_json,
+            path,
+            passing,
+            columns,
+            error_on_error: jt.on_error.as_ref().map(|k| k.text() == "ERROR"),
+        };
+        Ok(self.rel(
+            RelOp::JsonTable(Box::new(detail)),
+            vec![],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     fn json_table_columns(
         &mut self,
         cs: &[ast::JsonTableColumn],
         out: &mut Vec<Column>,
-    ) -> Result<()> {
+        exprs: &mut Vec<ExprId>,
+        span: Span,
+    ) -> Result<Vec<JsonTableColumn>> {
+        let mut detail = Vec::new();
         for c in cs {
-            match c {
+            detail.push(match c {
                 ast::JsonTableColumn::Ordinality(n) => {
-                    out.push(Self::column(Some(ident(n)), Type::Int64, false))
+                    out.push(Self::column(Some(ident(n)), Type::Int64, false));
+                    JsonTableColumn::Ordinality
                 }
                 ast::JsonTableColumn::Regular {
                     name: n,
                     ty,
+                    format_json,
                     exists,
-                    ..
+                    path,
+                    wrapper,
+                    quotes,
+                    behaviors,
                 } => {
                     let t = self.ast_type(*ty)?;
                     let t = if *exists
@@ -1667,13 +1730,35 @@ impl Binder<'_> {
                     } else {
                         t
                     };
+                    let path = match path {
+                        Some(p) => {
+                            let e = self.json_table_path(p, span)?;
+                            exprs.push(e);
+                            Some(e)
+                        }
+                        None => None,
+                    };
+                    let mut d = JsonDetail::default();
+                    exprs.extend(self.behaviors(behaviors, &t, Cx::plain(), &mut d)?);
                     out.push(Self::column(Some(ident(n)), t, true));
+                    JsonTableColumn::Regular {
+                        path,
+                        exists: *exists,
+                        format_json: *format_json,
+                        wrapper: wrapper.as_ref().map(super::expr::wrapper_word),
+                        keep_quotes: quotes.as_ref().map(|q| q.keep),
+                        on_empty: d.on_empty,
+                        on_error: d.on_error,
+                    }
                 }
-                ast::JsonTableColumn::Nested { columns, .. } => {
-                    self.json_table_columns(columns, out)?
+                ast::JsonTableColumn::Nested { path, columns, .. } => {
+                    let p = self.json_table_path(path, span)?;
+                    exprs.push(p);
+                    let columns = self.json_table_columns(columns, out, exprs, span)?;
+                    JsonTableColumn::Nested { path: p, columns }
                 }
-            }
+            });
         }
-        Ok(())
+        Ok(detail)
     }
 }

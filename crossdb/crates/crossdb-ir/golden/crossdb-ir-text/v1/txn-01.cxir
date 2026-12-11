@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = Transaction action(start) isolation('SERIALIZABLE') access(read-write)
+  {card: 0..0}
+return %1

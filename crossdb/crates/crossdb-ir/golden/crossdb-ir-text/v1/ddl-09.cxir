@@ -1,0 +1,4 @@
+crossdb-ir-text 1
+%1 = DropPropertyGraph name(supply) restrict
+  {card: 0..0}
+return %1

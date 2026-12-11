@@ -1,0 +1,7 @@
+crossdb-ir-text 1
+col #1 "id" UUID not-null base pim.product.id
+%1 = Scan table(pim.product) cols(#1) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+%2 = Session %1 action(set) item('TABLE $products')
+  {card: 0..0}
+return %2

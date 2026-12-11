@@ -1,0 +1,11 @@
+crossdb-ir-text 1
+param $1 JSON not-null
+col #1 "ord" INT64 not-null
+col #2 "sku" TEXT null
+col #3 "has_qty" BOOLEAN null
+col #4 "raw" JSON null
+col #5 "qty" INT64 null
+col #6 "tag" TEXT null
+%1 = JsonTable ctx($1) format-json path(lit(TEXT, '$.lines[*]')) passing('min' := lit(INT64, 1)) cols(#1 ordinality, #2 path(lit(TEXT, '$.sku')) on-empty(default, lit(TEXT, 'none')) on-error(error), #3 path(lit(TEXT, '$.qty')) exists on-error(false), #4 format-json wrapper(conditional) quotes(omit) on-empty(empty_array) on-error(null), #5 on-error(default, lit(INT64, 0)), nested(path(lit(TEXT, '$.tags[*]')) cols(#6 path(lit(TEXT, '$'))))) on-error(empty)
+  {card: 0..inf; nonnull: #1}
+return %1

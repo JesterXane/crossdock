@@ -7,6 +7,8 @@ crossdb/**/golden/** binary
 # The CrossQL corpus files (crossql-corpus/1, DB 167) are text: GitHub diffs them as text. Line endings are still
 # never converted (`binary` already unset `text`).
 crossdb/testing/crossdb-crossql-corpus/golden/** diff
+# The IR text files (crossdb-ir-text/1, DB 37) are text too.
+crossdb/crates/crossdb-ir/golden/** diff
 
 # ARCH golden files (rule 14; ARCH 1, JAM-668), the same: exact bytes. The descriptor set has an LF and a CRLF copy
 # of one file on purpose.

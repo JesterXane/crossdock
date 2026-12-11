@@ -193,6 +193,18 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("check-lower") => {
+            let mut problems = Vec::new();
+            let catalogue = read_catalogue(&mut problems).unwrap_or_default();
+            let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+            match gates::lower(&catalogue, &files) {
+                Ok(run) => finish(&problems, || gates::lower_summary(&run)),
+                Err(p) => {
+                    problems.extend(p);
+                    finish(&problems, String::new)
+                }
+            }
+        }
         Some("render-grammar") if args.len() <= 2 => {
             let check = match args.get(1).map(String::as_str) {
                 None => false,
@@ -335,6 +347,7 @@ fn usage() -> ExitCode {
         "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
         "  check-parser            run the corpus through the CrossQL parser (crossdb-crossql): codes and spans",
         "  check-binder            run the corpus through the binder (crossdb-bind): codes, spans and result columns",
+        "  check-lower             run the bound corpus through lowering (crossdb-lower): canonical IR or the lower code",
         "  gen-functions [--check] write crossdb-bind's overload table from functions-1.txt (or check it)",
         "  render-grammar [--check]  write the generated regions of CrossDB-CrossQL-Reference (or check them)",
         "  keywords                compute the NonReservedWord rule",
