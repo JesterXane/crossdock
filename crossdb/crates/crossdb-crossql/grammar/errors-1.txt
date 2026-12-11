@@ -7,6 +7,10 @@
 # Appendix A (https://www.postgresql.org/docs/current/errcodes-appendix.html). Stages: lex (the lexical grammar
 # rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), run
 # (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
+CQ-AUTH-0001 42501 bind - the session isn't allowed this access to the object
+CQ-COLL-0001 42P21 bind - the operands have different explicit collations
+CQ-COLL-0002 42P22 bind - the operands have different implicit collations: add COLLATE
+CQ-COLL-0003 42704 bind - no collation has this name
 CQ-DDL-0001 42P07 bind relational a table with this name already exists
 CQ-DDL-0002 42710 bind - an index or graph with this name already exists
 CQ-DDL-0003 2BP01 run relational other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse
@@ -59,6 +63,8 @@ CQ-QRY-0002 42601 bind relational the queries of a set operation have different 
 CQ-QRY-0003 42P19 bind relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
 CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't allowed
 CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
+CQ-QRY-0006 42803 bind relational an aggregate function is used where aggregates aren't allowed
+CQ-QRY-0007 42P10 bind relational the column list names more columns than the query has
 CQ-RUN-0001 22012 run - division by zero
 CQ-RUN-0002 22003 run - the number is out of range for its type
 CQ-RUN-0003 22P02 run - the text isn't a valid value of the target type
