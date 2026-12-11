@@ -194,7 +194,25 @@ impl Node {
     }
     /// Starts the runner's unit, as systemd starts an installed runner, and waits until it answers.
     fn start_serve(&self) {
-        run(Command::new("systemctl").args(["start", &self.unit]));
+        let out = Command::new("systemctl")
+            .args(["start", &self.unit])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "systemctl start {}: {}\n{}\n{}\n{}",
+            self.unit,
+            String::from_utf8_lossy(&out.stderr),
+            String::from_utf8_lossy(
+                &Command::new("systemctl")
+                    .args(["status", "--no-pager", "-l", &self.unit])
+                    .output()
+                    .unwrap()
+                    .stdout
+            ),
+            self.journal(),
+            self.cgroup_dump()
+        );
         let until = Instant::now() + Duration::from_secs(30);
         while Instant::now() < until {
             if client::exchange(&self.socket, &Request::Status(None)).is_ok() {
@@ -212,10 +230,55 @@ impl Node {
 
     fn journal(&self) -> String {
         Command::new("journalctl")
-            .args(["--no-pager", "-n", "60", "-u", &self.unit])
+            .args([
+                "--no-pager",
+                "-n",
+                "60",
+                "-o",
+                "short-precise",
+                "-u",
+                &self.unit,
+            ])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default()
+    }
+
+    /// Every cgroup under the unit's, with its type, processes and enabled controllers, for a failure message.
+    fn cgroup_dump(&self) -> String {
+        fn walk(dir: &Path, out: &mut String) {
+            let read = |f: &str| {
+                fs::read_to_string(dir.join(f))
+                    .unwrap_or_else(|e| format!("({e})"))
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            out.push_str(&format!(
+                "{}: type {}; procs [{}]; subtree_control [{}]\n",
+                dir.display(),
+                read("cgroup.type"),
+                read("cgroup.procs"),
+                read("cgroup.subtree_control")
+            ));
+            if let Ok(d) = fs::read_dir(dir) {
+                let mut subs: Vec<PathBuf> = d
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                subs.sort();
+                for sub in subs {
+                    walk(&sub, out);
+                }
+            }
+        }
+        let mut out = String::new();
+        walk(
+            &Path::new("/sys/fs/cgroup/system.slice").join(format!("{}.service", self.unit)),
+            &mut out,
+        );
+        out
     }
 
     /// The unit's delegated cgroup.
