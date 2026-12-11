@@ -317,14 +317,14 @@ Start with `crates/arch-artifact/src/signed.rs`: `open` (`:105`) is the trust bo
 
 One `arch-run start`, through `serve` (`tools/arch-run/src/serve.rs`):
 
-1. The daemon's loop (`Daemon::serve`, `serve.rs:707`) reads a frame of the run API (`api::decode`, `api.rs:431`) and `Daemon::start` (`:1013`) takes a slot: a uid range and an address (`slots.rs`). A worker thread (`worker`, `:403`) runs the slow part.
-2. `start::open_artifact` (`start.rs:168`) opens `artifacts/<unit>/<release>.cxa` from the source store, checks it, and copies any missing file into the node's store by its SHA-512 (`Store::fill_from`, `crates/arch-artifact/src/store.rs:146`).
-3. `start::start` (`start.rs:232`) compiles the seccomp filter (`seccomp::compile`, `seccomp.rs:157`), builds the root from hard links to the store (`root::build`, `root.rs:31`), creates the cgroup (`Tree::create`, `cgroup.rs:99`), opens the run log, and hands everything to `spawn::launch`.
+1. The daemon's loop (`Daemon::serve`, `serve.rs:709`) reads a frame of the run API (`api::decode`, `api.rs:431`) and `Daemon::start` (`:1015`) takes a slot: a uid range and an address (`slots.rs`). A worker thread (`worker`, `:405`) runs the slow part.
+2. `start::open_artifact` (`start.rs:170`) opens `artifacts/<unit>/<release>.cxa` from the source store, checks it, and copies any missing file into the node's store by its SHA-512 (`Store::fill_from`, `crates/arch-artifact/src/store.rs:146`).
+3. `start::start` (`start.rs:234`) compiles the seccomp filter (`seccomp::compile`, `seccomp.rs:157`), builds the root from hard links to the store (`root::build`, `root.rs:31`), creates the cgroup (`Tree::create`, `cgroup.rs:99`), opens the run log, and hands everything to `spawn::launch`.
 4. `spawn::launch` (`spawn.rs:170`) starts `arch-run init` with `clone3` in six new namespaces (`spawn_gated`, `crossdb/crates/crossdb-sys/src/isolation.rs:293`). While init waits at a gate, the runner writes its uid and gid maps, puts it in the cgroup, sets its `oom_score_adj`, opens the gate, builds the veth pair over rtnetlink (`rtnl.rs`), and writes the handoff (`handoff.rs`).
 5. `init::main` (`init.rs:56`) is PID 1 inside. `setup` (`:132`) mounts `/tmp`, a minimal `/dev`, `/proc`, the volumes and the secrets tmpfs, makes the root read-only and `pivot_root`s into it. `entry_child` (`:316`) drops the capability bounding set, becomes uid and gid 1000, sets `no_new_privs`, installs the seccomp filter and execs the entry. `supervise` (`:397`) writes each line of its output to the run log and, when it exits, the exit.
-6. The runner watches init's pidfd. When it is readable, `Daemon::run_ended` (`serve.rs:1361`) reaps init, takes the exit from the run log, reports an OOM kill from `memory.events`, and deletes the root and the host link.
+6. The runner watches init's pidfd. When it is readable, `Daemon::run_ended` (`serve.rs:1365`) reaps init, takes the exit from the run log, reports an OOM kill from `memory.events`, and deletes the root and the host link, named `cx<slot>` (`slots::host_interface`, `slots.rs:18`).
 
-At start, `Daemon::open` (`serve.rs:547`) takes over the instances' cgroup (`Tree::adopt_at`, `cgroup.rs:52`), and `Daemon::reattach` (`:635`) reads every state file (`state.rs`) and reattaches to each instance still running: its pidfd, and its init in its own cgroup.
+At start, `Daemon::open` (`serve.rs:549`) takes over the instances' cgroup (`Tree::adopt_at`, `cgroup.rs:52`), and `Daemon::reattach` (`:637`) reads every state file (`state.rs`) and reattaches to each instance still running: its pidfd, and its init in its own cgroup.
 
 ### 2. Designs and why
 
@@ -346,9 +346,9 @@ At start, `Daemon::open` (`serve.rs:547`) takes over the instances' cgroup (`Tre
 ### 4. Change it yourself
 
 - **Change an instance limit:** the manifest's `Resources` (`crates/arch-artifact/src/manifest.rs:35`) is written to cgroup files by `cgroup::settings` (`cgroup.rs:119`). A new limit is a new manifest field, so a new artifact format version (rule 14).
-- **Allow a system call for one program:** declare it in the program's `service.cxd`, as a `syscalls` item under `run` with a `reason` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)); the manifest carries it and `start::enforcing_filter` (`start.rs:146`) adds it.
+- **Allow a system call for one program:** declare it in the program's `service.cxd`, as a `syscalls` item under `run` with a `reason` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)); the manifest carries it and `start::enforcing_filter` (`start.rs:148`) adds it.
 - **Allow one for a whole profile:** re-record with `arch-run record` on both architectures and update `seccomp/<profile>.<arch>.list`, as the wiki Setup-and-Run page describes.
-- **Add a run API request:** specify it on ARCH-Run-API-Format first, add it to `Request` (`api.rs:54`), its encoding and decoding, a golden file, and a `Daemon::request` arm (`serve.rs:958`).
+- **Add a run API request:** specify it on ARCH-Run-API-Format first, add it to `Request` (`api.rs:54`), its encoding and decoding, a golden file, and a `Daemon::request` arm (`serve.rs:960`).
 
 ### 5. Explain it
 

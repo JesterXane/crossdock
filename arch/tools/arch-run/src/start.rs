@@ -68,6 +68,8 @@ pub struct Request<'a> {
     pub secrets: &'a [Secret],
     /// The run log's number: 1 for the first start, one more for each restart.
     pub start: u32,
+    /// The slot the instance holds (decision 71); it names the host end of the veth pair (decision 69).
+    pub slot: u32,
     pub uid_base: u32,
     pub address: [u8; 4],
     pub filter: Filter,
@@ -282,7 +284,7 @@ pub fn start(node: &Node, r: &Request<'_>, m: Manifest) -> Result<Started, Start
             exe: node.exe.clone(),
             uid_base: r.uid_base,
             address: r.address,
-            host_interface: host_interface(&hex),
+            host_interface: host_interface(r.slot),
             handoff,
             log: file,
             cgroup: &cgroup,
@@ -306,10 +308,10 @@ pub fn start(node: &Node, r: &Request<'_>, m: Manifest) -> Result<Started, Start
 }
 
 /// Deletes what a start left once its run has ended: the root (decision 72) and the host end of the veth pair.
-pub fn clean_up_run(state: &Path, id: &InstanceId) -> io::Result<()> {
+pub fn clean_up_run(state: &Path, id: &InstanceId, slot: u32) -> io::Result<()> {
     let hex = id_hex(id);
     root::remove(&root::dir(state, &hex))?;
-    spawn::remove_host_link(&host_interface(&hex))
+    spawn::remove_host_link(&host_interface(slot))
 }
 
 #[cfg(test)]
