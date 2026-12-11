@@ -1,0 +1,19 @@
+crossql-corpus 1
+# Column lists on derived tables and common table expressions (DB 36, JAM-763).
+
+case query-column-list-too-long
+spec CrossDB-CrossQL-Reference#binder
+expect error 42P10 CQ-QRY-0007 1:43-1:44
+SELECT * FROM (VALUES (1, 2)) AS t (a, b, c)
+====
+
+case query-column-list-shorter
+spec CrossDB-CrossQL-Reference#binder
+expect valid
+SELECT a, column2 FROM (VALUES (1, 2)) AS t (a)
+----
+order exact
+column a INT32
+column column2 INT32
+row 1, 2
+====

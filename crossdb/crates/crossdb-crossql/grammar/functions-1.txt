@@ -1,0 +1,123 @@
+# The CrossQL 1 built-in functions (DB 36, JAM-763; user decisions 11, 19 and 25). The binder's overload table
+# (crates/crossdb-bind/src/functions_table.rs) is generated from this file by `crossdb-crossql-corpus gen-functions`,
+# and the wiki page CrossDB-CrossQL-Reference, "Functions", is rendered from it by `render-grammar`. CI fails when
+# either differs from this file. CrossQL has no user-defined functions (CLAUDE.md rule 6).
+#
+# One overload per line: <name> <kind> (<params>) [within (<param>)] -> <result> <source>
+# - name: upper case; a call matches it by default case folding.
+# - kind: scalar; aggregate (also a window function with OVER); window (only with OVER); rowpattern (only in
+#   MATCH_RECOGNIZE's MEASURES and DEFINE).
+# - params: `*` (COUNT(*) only), or types separated by ", ". A type is a canonical type name, or a class:
+#   any (any type), T (any type; every T argument is converted to their common type, which is T),
+#   numeric (an integer, DECIMAL or float type), integer (an integer type), element (NODE or EDGE).
+#   A last parameter ending in `...` may repeat (one or more times).
+# - within: the type of the one WITHIN GROUP (ORDER BY ...) expression of an ordered-set aggregate.
+# - result: a canonical type name; T (with no T parameter: the type of the first numeric or integer argument);
+#   T ARRAY; or a rule: sum or avg (user decision 25: integers up to 64 bits sum
+#   to INT128, 128- and 256-bit integers to INT256, DECIMAL(p,s) to DECIMAL(38,s), floats to FLOAT64; the average of
+#   integers and floats is FLOAT64, of DECIMAL(p,s) DECIMAL(38,max(s,6))).
+# - source: where the function is specified. Each id is one of these:
+#   pg-agg   PostgreSQL, Aggregate Functions: https://www.postgresql.org/docs/current/functions-aggregate.html
+#   pg-win   PostgreSQL, Window Functions: https://www.postgresql.org/docs/current/functions-window.html
+#   pg-math  PostgreSQL, Mathematical Functions: https://www.postgresql.org/docs/current/functions-math.html
+#   pg-str   PostgreSQL, String Functions: https://www.postgresql.org/docs/current/functions-string.html
+#   pg-cond  PostgreSQL, Conditional Expressions: https://www.postgresql.org/docs/current/functions-conditional.html
+#   rpr      Row pattern recognition (ISO/IEC 9075-2), as Oracle documents MATCH_RECOGNIZE:
+#            https://docs.oracle.com/en/database/oracle/oracle-database/23/dwhsg/sql-pattern-matching-data-warehouses.html
+#   gql      GQL (ISO/IEC 39075): the names and meanings are not verified against the ISO text
+#   crossdb  CrossDB's own result rule (user decisions 14, 15 and 25)
+# Lines starting with '#' and empty lines are ignored. Lines are sorted by name, then in overload order.
+
+ABS scalar (numeric) -> T pg-math
+ACOS scalar (FLOAT64) -> FLOAT64 pg-math
+ANY_VALUE aggregate (T) -> T pg-agg
+ARRAY_AGG aggregate (T) -> T ARRAY pg-agg
+ASIN scalar (FLOAT64) -> FLOAT64 pg-math
+ATAN scalar (FLOAT64) -> FLOAT64 pg-math
+ATAN2 scalar (FLOAT64, FLOAT64) -> FLOAT64 pg-math
+AVG aggregate (numeric) -> avg crossdb
+BOOL_AND aggregate (BOOLEAN) -> BOOLEAN pg-agg
+BOOL_OR aggregate (BOOLEAN) -> BOOLEAN pg-agg
+CEIL scalar (numeric) -> T pg-math
+CEILING scalar (numeric) -> T pg-math
+CHARACTER_LENGTH scalar (TEXT) -> INT64 pg-str
+CHAR_LENGTH scalar (TEXT) -> INT64 pg-str
+CLASSIFIER rowpattern () -> TEXT rpr
+COALESCE scalar (T...) -> T pg-cond
+CONCAT scalar (TEXT...) -> TEXT pg-str
+COS scalar (FLOAT64) -> FLOAT64 pg-math
+COUNT aggregate (*) -> INT64 pg-agg
+COUNT aggregate (any) -> INT64 pg-agg
+CUME_DIST window () -> FLOAT64 pg-win
+DENSE_RANK window () -> INT64 pg-win
+EDGES scalar (PATH) -> EDGE ARRAY gql
+ELEMENT_ID scalar (element) -> TEXT gql
+EVERY aggregate (BOOLEAN) -> BOOLEAN pg-agg
+EXP scalar (FLOAT64) -> FLOAT64 pg-math
+FIRST rowpattern (T) -> T rpr
+FIRST_VALUE window (T) -> T pg-win
+FLOOR scalar (numeric) -> T pg-math
+GREATEST scalar (T...) -> T pg-cond
+LABELS scalar (element) -> TEXT ARRAY gql
+LAG window (T) -> T pg-win
+LAG window (T, INT64) -> T pg-win
+LAG window (T, INT64, T) -> T pg-win
+LAST rowpattern (T) -> T rpr
+LAST_VALUE window (T) -> T pg-win
+LEAD window (T) -> T pg-win
+LEAD window (T, INT64) -> T pg-win
+LEAD window (T, INT64, T) -> T pg-win
+LEAST scalar (T...) -> T pg-cond
+LISTAGG aggregate (TEXT) -> TEXT pg-agg
+LISTAGG aggregate (TEXT, TEXT) -> TEXT pg-agg
+LN scalar (FLOAT64) -> FLOAT64 pg-math
+LOG scalar (FLOAT64, FLOAT64) -> FLOAT64 pg-math
+LOG10 scalar (FLOAT64) -> FLOAT64 pg-math
+LOWER scalar (TEXT) -> TEXT pg-str
+LPAD scalar (TEXT, INT64) -> TEXT pg-str
+LPAD scalar (TEXT, INT64, TEXT) -> TEXT pg-str
+LTRIM scalar (TEXT) -> TEXT pg-str
+MATCH_NUMBER rowpattern () -> INT64 rpr
+MAX aggregate (T) -> T pg-agg
+MIN aggregate (T) -> T pg-agg
+MOD scalar (numeric, numeric) -> T pg-math
+MODE aggregate () within (T) -> T pg-agg
+NEXT rowpattern (T) -> T rpr
+NEXT rowpattern (T, INT64) -> T rpr
+NODES scalar (PATH) -> NODE ARRAY gql
+NTH_VALUE window (T, INT64) -> T pg-win
+NTILE window (INT64) -> INT64 pg-win
+NULLIF scalar (T, T) -> T pg-cond
+OCTET_LENGTH scalar (TEXT) -> INT64 pg-str
+OCTET_LENGTH scalar (BINARY) -> INT64 pg-str
+PATH_LENGTH scalar (PATH) -> INT64 gql
+PERCENTILE_CONT aggregate (FLOAT64) within (numeric) -> FLOAT64 pg-agg
+PERCENTILE_DISC aggregate (FLOAT64) within (T) -> T pg-agg
+PERCENT_RANK window () -> FLOAT64 pg-win
+PI scalar () -> FLOAT64 pg-math
+POSITION scalar (TEXT, TEXT) -> INT64 pg-str
+POWER scalar (FLOAT64, FLOAT64) -> FLOAT64 pg-math
+PREV rowpattern (T) -> T rpr
+PREV rowpattern (T, INT64) -> T rpr
+RANK window () -> INT64 pg-win
+REPLACE scalar (TEXT, TEXT, TEXT) -> TEXT pg-str
+ROUND scalar (numeric) -> T pg-math
+ROUND scalar (numeric, INT32) -> T pg-math
+ROW_NUMBER window () -> INT64 pg-win
+RPAD scalar (TEXT, INT64) -> TEXT pg-str
+RPAD scalar (TEXT, INT64, TEXT) -> TEXT pg-str
+RTRIM scalar (TEXT) -> TEXT pg-str
+SIGN scalar (numeric) -> T pg-math
+SIN scalar (FLOAT64) -> FLOAT64 pg-math
+SQRT scalar (FLOAT64) -> FLOAT64 pg-math
+STARTS_WITH scalar (TEXT, TEXT) -> BOOLEAN pg-str
+STDDEV_POP aggregate (numeric) -> FLOAT64 pg-agg
+STDDEV_SAMP aggregate (numeric) -> FLOAT64 pg-agg
+STRING_AGG aggregate (TEXT, TEXT) -> TEXT pg-agg
+SUM aggregate (numeric) -> sum crossdb
+TAN scalar (FLOAT64) -> FLOAT64 pg-math
+TRUNC scalar (numeric) -> T pg-math
+TRUNC scalar (numeric, INT32) -> T pg-math
+UPPER scalar (TEXT) -> TEXT pg-str
+VAR_POP aggregate (numeric) -> FLOAT64 pg-agg
+VAR_SAMP aggregate (numeric) -> FLOAT64 pg-agg

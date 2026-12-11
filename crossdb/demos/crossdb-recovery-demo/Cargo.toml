@@ -1,0 +1,19 @@
+[package]
+name = "crossdb-recovery-demo"
+description = "CrossDB demo: a child process commits while a fuzzy checkpoint runs and is killed with a transaction open; recovery's analysis, redo and undo bring back every acknowledged commit and roll back the loser; the recovery metrics and the segments the checkpoint freed (DB 17 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-recovery = { path = "../../crates/crossdb-recovery" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

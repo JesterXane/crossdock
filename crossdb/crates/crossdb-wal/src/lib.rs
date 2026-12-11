@@ -14,5 +14,7 @@ pub mod golden;
 pub mod wal;
 
 pub use error::WalError;
-pub use format::{Hold, PageChange, Record, RecordBody, RowOp};
-pub use wal::{ArchivedSegment, Durability, LogReader, Opened, Wal, WalOptions};
+pub use format::{
+    Checkpoint, CheckpointTxn, DirtyPage, Hold, PageChange, Record, RecordBody, RowOp,
+};
+pub use wal::{Appended, ArchivedSegment, Durability, LogReader, Opened, Wal, WalOptions};

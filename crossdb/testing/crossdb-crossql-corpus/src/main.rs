@@ -5,8 +5,8 @@
 use std::process::ExitCode;
 
 use crossdb_crossql_corpus::{
-    analysis, catalogue, check, ebnf, errors_path, gates, grammar_path, keywords, wiki_dir,
-    workspace_root,
+    analysis, catalogue, check, ebnf, errors_path, functions, functions_path, functions_table_path,
+    gates, grammar_path, keywords, wiki_dir, workspace_root,
 };
 
 fn read_catalogue(problems: &mut Vec<String>) -> Option<catalogue::Catalogue> {
@@ -44,7 +44,12 @@ fn render_grammar(check: bool) -> ExitCode {
     let page_path = wiki_dir().join("CrossDB-CrossQL-Reference.md");
     let result = (|| -> Result<(String, String), String> {
         let page = read(&page_path)?;
-        let out = gates::page(&read(&grammar_path())?, &read(&errors_path())?, &page)?;
+        let out = gates::page(
+            &read(&grammar_path())?,
+            &read(&errors_path())?,
+            &read(&functions_path())?,
+            &page,
+        )?;
         Ok((page, out))
     })();
     match result {
@@ -97,6 +102,48 @@ fn check_grammar() -> ExitCode {
     }
 }
 
+/// Writes the binder's overload table from the function list, or with `check`, fails if it differs.
+fn gen_functions(check: bool) -> ExitCode {
+    let text = match read(&functions_path()) {
+        Ok(t) => t,
+        Err(e) => return finish(&[e], String::new),
+    };
+    let overloads = match functions::read(&text) {
+        Ok(o) => o,
+        Err(p) => return finish(&p, String::new),
+    };
+    let out = functions::rust(&overloads);
+    let path = functions_table_path();
+    if check {
+        // A Windows checkout may have CRLF line endings; the generated text always has LF (as crossdb-errgen).
+        let now = std::fs::read_to_string(&path)
+            .map(|s| s.replace("\r\n", "\n"))
+            .unwrap_or_default();
+        if now == out {
+            finish(&[], || {
+                format!(
+                    "{} is up to date ({} overloads)",
+                    path.display(),
+                    overloads.len()
+                )
+            })
+        } else {
+            finish(
+                &[format!(
+                    "{} differs from functions-1.txt: run gen-functions",
+                    path.display()
+                )],
+                String::new,
+            )
+        }
+    } else {
+        match std::fs::write(&path, out) {
+            Ok(()) => finish(&[], || format!("wrote {}", path.display())),
+            Err(e) => finish(&[format!("{}: {e}", path.display())], String::new),
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -125,6 +172,26 @@ fn main() -> ExitCode {
             finish(&problems, || {
                 format!("{} files, {} cases", files.len(), gates::cases(&files))
             })
+        }
+        Some("gen-functions") if args.len() <= 2 => {
+            let check = match args.get(1).map(String::as_str) {
+                None => false,
+                Some("--check") => true,
+                Some(_) => return usage(),
+            };
+            gen_functions(check)
+        }
+        Some("check-binder") => {
+            let mut problems = Vec::new();
+            let catalogue = read_catalogue(&mut problems).unwrap_or_default();
+            let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+            match gates::binder(&catalogue, &files) {
+                Ok(run) => finish(&problems, || gates::binder_summary(&run)),
+                Err(p) => {
+                    problems.extend(p);
+                    finish(&problems, String::new)
+                }
+            }
         }
         Some("render-grammar") if args.len() <= 2 => {
             let check = match args.get(1).map(String::as_str) {
@@ -267,6 +334,8 @@ fn usage() -> ExitCode {
         "  check-corpus            check the corpus files: names, ids, references, spec anchors, error codes",
         "  check-grammar           check the grammar (LL(1), reserved words) and run the corpus through it",
         "  check-parser            run the corpus through the CrossQL parser (crossdb-crossql): codes and spans",
+        "  check-binder            run the corpus through the binder (crossdb-bind): codes, spans and result columns",
+        "  gen-functions [--check] write crossdb-bind's overload table from functions-1.txt (or check it)",
         "  render-grammar [--check]  write the generated regions of CrossDB-CrossQL-Reference (or check them)",
         "  keywords                compute the NonReservedWord rule",
         "  why-conflict RULE       the token sequences that still predict more than one branch",

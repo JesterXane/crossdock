@@ -1,0 +1,19 @@
+[package]
+name = "crossdb-bind-demo"
+description = "CrossDB demo: a multi-model CrossQL query bound against the catalog, expression types and collations, a script of bind mistakes, the conformance corpus through the binder, an authorizer refusal and the bind metrics, and an interactive --repl (DB 36 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-crossql-corpus = { path = "../../testing/crossdb-crossql-corpus" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-types = { path = "../../crates/crossdb-types" }

@@ -16,3 +16,9 @@ path = "src/main.rs"
 
 [dependencies]
 crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+# Canonical type names in the function list (DB 36). Platform layer.
+crossdb-types = { path = "../../crates/crossdb-types" }
+# The binder that check-binder runs the corpus through (DB 36). Query layer.
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+# The in-memory catalog the corpus setups are bound into (DB 36). Catalog layer.
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
