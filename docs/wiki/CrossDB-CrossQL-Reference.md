@@ -1,6 +1,6 @@
 # CrossDB CrossQL Reference
 
-_Last updated: 2026-12-10, during JAM-960 (ORM 3): rule 5's declarations added as a CrossQL 1 minor revision._
+_Last updated: 2026-12-11, during JAM-773 (DB 46): `EXPLAIN`, the scan policy and exempt query paths added as a CrossQL 1 minor revision._
 
 **CrossQL** is CrossDB's query language. It combines SQL, pipe syntax, graph queries (GQL and SQL/PGQ), document paths and hierarchy steps in one language, so a single query can join tables, follow a graph, read inside documents and walk a tree. This page is the **specification of CrossQL 1**: its grammar, its meaning, its result model and its errors.
 
@@ -125,7 +125,8 @@ A script is statements separated by `;`. Each statement is one of:
 | Data change | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, and GQL's `INSERT`, `SET`, `REMOVE`, `DELETE` on graphs |
 | Schema | `CREATE`, `ALTER` and `DROP` for tables, indexes, property graphs and schemas |
 | Transactions | `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `SET TRANSACTION` |
-| Session | `SET SESSION DIALECT`, `SET SESSION CHARACTERISTICS`, GQL's `SESSION SET`, `SESSION RESET`, `SESSION CLOSE` |
+| Session | `SET SESSION DIALECT`, `SET SESSION CHARACTERISTICS`, `SET SESSION SCAN POLICY`, GQL's `SESSION SET`, `SESSION RESET`, `SESSION CLOSE` |
+| Plans | `EXPLAIN [ANALYZE] statement` (see [Plans and EXPLAIN](#plans-and-explain)) |
 
 Rule 5's declarations (functional dependencies, business keys, query paths), rule 6's declarative engine policies and security statements (`GRANT`, `DENY`) are not in CrossQL 1. Their tickets (DB 25, 26, 47, 57, 83, 103, 104) add them in a later revision.
 
@@ -341,12 +342,14 @@ A table carries rule 5's declarations as table constraints and column options, s
 | `MULTIVALUED DEPENDENCY (a, …) ->> (b, …)` | table constraint | For each value of the left columns, the right columns' values are independent of the other columns' values (Fagin 1977). 4NF needs the left side to be a superkey. |
 | `JOIN DEPENDENCY (a, …), (b, …)[, …]` | table constraint | The table is the join of its projections on the listed components, at least two of them. 5NF needs it to be implied by the candidate keys (Fagin 1979). |
 | `PATH name (a, …)` | table constraint | A declared query path. It needs an index whose leading columns are its columns. |
+| `PATH name (a, …) ALLOW SCAN '…'` | table constraint | A declared query path that may be answered by a full scan, with the written reason (DB 46). See [Scan policy](#scan-policy). |
 | `NULLABLE REASON '…'` | column option | Why a nullable column is not in a subtype table. |
 | `ATOMIC REASON '…'` | column option | Why a `JSON`, `DOCUMENT` or list-like column holds one fact: a payload kept verbatim as received. |
 
 - Each table constraint may be named with `CONSTRAINT name`, and added with `ALTER TABLE … ADD`, like any other constraint.
 - `->` and `->>` are the touching tokens `-` `>` and `-` `>` `>`, as in graph arrows; a space inside them is `CQ-SYN-0003`.
 - `PATH` is already reserved (a type name), so a table element starting with `PATH` is never a column. `QUERY PATH` was considered and refused, because `query PATH` already reads as a column named `query` of type `PATH`.
+- `ALLOW SCAN` (DB 46, JAM-773) added the non-reserved words `ALLOW` and `SCAN`. The reason is a character string literal; an empty one is accepted by the grammar, and DB 57 decides whether to refuse it.
 - What the engine does with each declaration (storing it, the DDL-time BCNF check and its errors, `VERIFY DEPENDENCIES`) is specified by DB 57. Until then, the grammar accepts the clauses and nothing checks them.
 
 ### The pipe CREATE TABLE
@@ -356,6 +359,78 @@ A table carries rule 5's declarations as table constraints and column options, s
 ## Transactions and sessions
 
 `START TRANSACTION` with isolation level and access mode, `COMMIT [AND [NO] CHAIN]`, `ROLLBACK [TO SAVEPOINT]`, `SAVEPOINT` and `RELEASE SAVEPOINT` follow ISO SQL. GQL's `START TRANSACTION`, `COMMIT` and `ROLLBACK` forms after a GQL statement are accepted too. DB 28 to DB 34 build transactions.
+
+`SET SESSION SCAN POLICY FORBID | ALLOW` sets the session's [scan policy](#scan-policy). Every session starts with `FORBID`.
+
+## Plans and EXPLAIN
+
+DB 46 (JAM-773) built CrossDB's first physical planning step, the **access-path planner**, in `crossdb/crates/crossdb-opt`. It takes a statement's logical IR ([CrossDB IR Text Format](CrossDB-IR-Text-Format)) and the catalog, and decides how each table is read: a full scan, an index seek or an index range. `EXPLAIN` shows what it decided, and the scan policy refuses full scans. It is rule-based: the choices below are fixed rules, with no statistics or costs. DB 40 (JAM-767, planned) replaces them with costed choices and join ordering, and DB 41 (JAM-768, planned) runs the plan (DB 46 decisions 1, 13 and 17).
+
+### EXPLAIN
+
+`EXPLAIN statement` binds, lowers and plans the statement without running it, and returns its plan as a relation in the [`crossdb-plan/1`](CrossDB-Plan-Format) format: one row per plan node, with the operator, the table, the access, the index, the seek columns, the predicate and what the scan policy does with it. The form follows PostgreSQL's `EXPLAIN [ANALYZE] statement` ([PostgreSQL, EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)); PostgreSQL's parenthesized option list is not in CrossQL 1 (DB 46 decision 2).
+
+- Any statement can be explained, including schema, transaction and session statements, which give one row per IR node and read no table (DB 46 decision 31).
+- `EXPLAIN` never refuses a plan because of the scan policy: a full scan FORBID would refuse shows `scan_check` `refused` (DB 46 decision 28).
+- `EXPLAIN ANALYZE statement` is accepted by the grammar and refused by the binder with `CQ-PLAN-0003` until DB 46b (JAM-1057, planned) runs the statement and fills `actual_rows` (DB 46 decision 3).
+- `EXPLAIN EXPLAIN …` is `CQ-PLAN-0004` (DB 46 decision 18).
+- `EXPLAIN`, `ANALYZE` and the words of the scan policy are non-reserved.
+
+The same rows are available without SQL: the Rust plan API in `crossdb-opt` returns them for a lowered statement, and the C ABI call `crossdb_explain` (planned, DB 27, JAM-754) will return them as an ordinary result batch for `CrossDBCommand.ExplainAsync` (DB 54) (DB 46 decision 10).
+
+### Access paths
+
+The planner reads each `Scan` node, and each element table a graph `Match` reads, through one **access path** (DB 46 decision 13).
+
+**Candidates.** A table's candidates are its indexes (in creation order), its primary key and each of its `UNIQUE` constraints. A key is read as a unique ascending index on its columns in key order; it is named by its constraint name, or `PRIMARY KEY` or `UNIQUE (a, b)` when it has none (DB 46 decision 25). A business key or a `PATH` is not a candidate by itself: rule 5 requires an index for it.
+
+**Conjuncts.** The predicates that can restrict a read are split at `and` into conjuncts. A conjunct reaches a `Scan` from:
+
+- a `Filter` above it, through any number of `Filter` and `Project` nodes, through either input of an inner or cross `Join`, through the left input of a `Left`, `Semi` or `Anti` join, and through the right input of a `Right` join;
+- the `on` of an inner or cross `Join` above it on the same path, and the `on` of a `Left` (`Right`) join to its right (left) input.
+
+No conjunct passes a `Limit`, `Sample`, `Aggregate`, `Window`, `Distinct`, set operation, `Apply`'s left input, or the null-supplying side of an outer join from above, because restricting the read there would change the result.
+
+**Usable conjuncts.** A conjunct is usable for a read of table `t` when it is one of:
+
+- `eq(c, v)` or `eq(v, c)`: an **equality**;
+- `lt`, `le`, `gt` or `ge` between `c` and `v`, in either order, or `between(c, v1, v2)`: a **range**;
+
+where `c` is a column of this read of `t`, and `v` is a **value known before the read**: a constant, a parameter, a column the read doesn't produce, or `cast(…)` of one of these. Any other form, such as a function of `c`, `or`, `in`, `like` or `collate`, is not usable; it is still evaluated, by its `Filter`. A `v` that names columns of another input of a join makes the read a **lookup**: the join becomes an `IndexNestedLoopJoin` with this read as its inner side. A `v` that names an `Apply`'s outer columns makes the read a lookup per outer row.
+
+**Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
+
+**Joins.** For a `Join`, the planner first tries the right input as the inner side, then, for an inner or cross join, the left input. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
+
+**Graphs.** A `Match` reads its pattern's elements in order, and each element's element tables are planned like tables (DB 46 decision 15). A label expression selects the element tables whose labels satisfy it; an element with no label reads every node table or every edge table.
+
+- The **first node** of each path pattern is read with the conjuncts of its element filter and the `Match`'s filter, where a property is its element table's column (`member<T>(n, 'p')` with `p` mapped to a column) and a value known before the read may also name the `Match`'s input columns.
+- An **edge** after a node is a lookup on its endpoint columns for that node: the source columns for `-[ ]->`, the destination columns for `<-[ ]-`, and both, as two `ElementScan` rows, for an edge searched in either direction.
+- A **node** after an edge is a lookup on the vertex table's referenced columns (its key).
+- If the first node gets no seek but the last node of the path does, the path is read from its last element back to its first instead.
+- An alternation's branches are each read from the element before them; a quantified edge is read like an edge, once per hop.
+
+Document paths, hierarchy steps, `JSON_TABLE` and `UNNEST` work on the rows their input gives, so they read through their input's access paths.
+
+### Scan policy
+
+Rule 5 says no API query does a full table scan. The **scan policy** enforces it in the engine (DB 46 decisions 6, 7 and 14):
+
+- `SET SESSION SCAN POLICY FORBID` (the default for every session) refuses to run a statement whose plan reads a permanent table with a `full-scan`, unless an exempt path allows it. The error is `CQ-PLAN-0001`, SQLSTATE `42Z01`; its message names the table and the columns an index would need (the read's equality columns, or "no column is restricted"). It is raised when the statement is planned, before anything runs.
+- `SET SESSION SCAN POLICY ALLOW` lets full scans run. Tools and migrations opt out explicitly.
+- Temporary tables, `VALUES`, `WorkTable` and table functions are not checked.
+- **Exempt paths.** `PATH name (a, …) ALLOW SCAN 'reason'` allows a full scan of its table when the read has a usable equality on every column of the path. `EXPLAIN` shows `scan_check` `exempt` and `exemption` `name: reason`. The ORM's schema language gets the matching syntax in ORM 4 (JAM-961) (DB 46 decision 22).
+
+### Plan metrics
+
+The planner records these in a DB 11 metrics registry (DB 46 decision 12):
+
+| Metric | Kind | Labels |
+| -- | -- | -- |
+| `crossql.plan.duration` | histogram, in nanoseconds | `kind`: the statement kind |
+| `crossql.plan.refused` | counter | `table` |
+| `crossql.plan.exempt` | counter | `table`, `path` |
+| `crossql.plan.explain` | counter | |
 
 ## Types and conversions
 
@@ -464,7 +539,7 @@ Every CrossQL error carries:
 - the **model** the error belongs to (`relational`, `graph`, `document`, `hierarchy`), where there is one;
 - a **message**, and an optional "did you mean".
 
-Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog), `lower` (the bound statement doesn't fit the logical IR's limits, [CrossDB-IR-Text-Format](CrossDB-IR-Text-Format#lowering)) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
+Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog), `lower` (the bound statement doesn't fit the logical IR's limits, [CrossDB-IR-Text-Format](CrossDB-IR-Text-Format#lowering)), `plan` (the access-path planner and the scan policy, [Plans and EXPLAIN](#plans-and-explain)) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
 
 ### Lex and parse errors
 
@@ -1704,3 +1779,4 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 | CrossQL 1 | DB 167 (JAM-894) | First version. The Collations section moved here unchanged from CrossDB SQL Reference (DB 24a). |
 | CrossQL 1 | DB 35 (JAM-762) | The parser: [Lex and parse errors](#lex-and-parse-errors), [Parser](#parser), `check-parser`, and `CQ-SYN-0007` for statements nested more than 256 levels deep. |
 | CrossQL 1, minor revision | ORM 3 (JAM-960) | [Rule 5 declarations](#rule-5-declarations): `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `MULTIVALUED DEPENDENCY`, `JOIN DEPENDENCY` and `PATH` table constraints, and the `NULLABLE REASON` and `ATOMIC REASON` column options. New non-reserved words: `ATOMIC`, `BUSINESS`, `DEPENDENCY`, `FUNCTIONAL`, `MULTIVALUED`, `NULLABLE`, `REASON`. Corpus file `ddl-02.cqc`. |
+| CrossQL 1, minor revision | DB 46 (JAM-773) | [Plans and EXPLAIN](#plans-and-explain): `EXPLAIN [ANALYZE]`, `SET SESSION SCAN POLICY FORBID \| ALLOW`, `PATH … ALLOW SCAN '…'`, the `plan` stage and `CQ-PLAN-0001` to `CQ-PLAN-0004`. New non-reserved words: `ALLOW`, `ANALYZE`, `EXPLAIN`, `FORBID`, `POLICY`, `SCAN`. Corpus file `plan-01.cqc`. |
