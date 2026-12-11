@@ -2630,7 +2630,7 @@ A live change: `PageCache::change` (`cache.rs:304`) appends the record, applies 
 
 ## DB 28a: single-writer transactions
 
-DB 28a (JAM-1004) puts transactions on top of DB 17's page cache: one writer at a time, readers alongside it, each reader on a snapshot of the latest commit when it began. It adds no on-disk format. This is an MVP ticket under rule 22, so this chapter is short; the benchmarks wait for the final phase (rule 20), and MVCC with many writers is DB 28.
+DB 28a (JAM-1004) puts transactions on top of DB 17's page cache: one writer at a time, readers alongside it, each reader on a snapshot of the latest commit when it began. It adds no on-disk format. This is an MVP ticket under rule 22, so this chapter is short; the benchmarks wait for the final phase (rule 20). DB 28 (below) replaced its whole-page old versions with row undo.
 
 ### 1. Code map and flow
 
@@ -2768,3 +2768,70 @@ Start with `crates/crossdb-buffer/src/pool.rs`, then see how `crates/crossdb-rec
 1. Run `cargo run -p crossdb-buffer-demo -- shell ../bdir 2`, then type `write 6 a`, `snap`, `hold 6 b`, `spill`, `commit`, `snapread 0 3` and `quit`. *`spill` lists a `txn-` file, and snapshot 0 still shows `["a"]`.*
 2. In `victim` (`pool.rs:380`), remove the `f.pinned()` check, then run `cargo test -p crossdb-buffer --test pool a_read_fails`. *The test fails: a pinned frame is evicted and the read succeeds.*
 3. In `PageCache::publish` (`cache.rs:245`), set `keep_old` to `false`, then run `cargo test -p crossdb-txn --test buffer a_reader_keeps`. *The test fails: the reader's old version is gone.*
+
+## DB 28: multi-version reads
+
+DB 28 (JAM-755) keeps the row versions old snapshots read, instead of a whole old copy of every changed page. A commit keeps **row undo** (the before-images of the rows it changed) or, where that would be larger, a **page copy**. The writer is still one at a time. This is an MVP ticket under rule 22, so this chapter is short; the machinery waits for DB 28m (JAM-1054) and the optimization for the final phase (JAM-1055).
+
+### 1. Code map and flow
+
+Start with the trait `VersionStore` (`crates/crossdb-recovery/src/versions.rs:22`), then `PageCache::publish` (`crates/crossdb-recovery/src/cache.rs:416`), then `Mvcc` (`crates/crossdb-mvcc/src/store.rs`).
+
+1. **Open.** `Engine::open` builds `Mvcc` with the alert at 25% of the buffer budget (`engine.rs:174`), gives it to the cache with `PageCache::set_versions` (`cache.rs:170`) before recovery, and starts the pruner (`Mvcc::start_pruner`, `store.rs:284`).
+2. **A commit publishes a page.** `publish` (`cache.rs:416`) first asks whether any pin still needs the old current version: a pin at or after the newest kept copy's `until`. If one does and the old page existed, it diffs the slots (`changed_slots`, `cache.rs:816`) and sums the records' sizes. At or under half the page, it hands the records to `Mvcc::keep` (`store.rs:351`), notes the commit in `row_commits`, and sets the has-older-versions flag on the live slots that now have a chain. Over half, or for a new page, it keeps the old page as a copy, as DB 28a did.
+3. **A snapshot reads.** `ReadTxn::rows` and `ReadTxn::row` (`engine.rs:403`, `engine.rs:416`) call `PageCache::rows_at` and `row_at` (`cache.rs:313`, `cache.rs:339`). `read_at` (`cache.rs:262`) names the base: the oldest page version whose `until` is above the snapshot. A live tuple with its flag clear is read straight from the base. Otherwise the store's oldest record with `seq` above the snapshot and below the base's next commit fills the slot (`VersionStore::before`). `page_at` (`cache.rs:282`) rebuilds a whole page the same way.
+4. **Inline GC.** Each `pin` and `unpin` (`cache.rs:238`) runs `collect` (`cache.rs:382`): copies whose `until` is at or below the oldest pin go, and the store drops records whose `seq` is at or below it (`Mvcc::collect`, `store.rs:419`).
+5. **The pruner.** `prune_chain` (`store.rs:111`) keeps version `j` only if a pin lies in `[seq of version j-1, seq of version j)`: the snapshots that read exactly that version. The pruner thread runs it when a chain passes 8 versions and every second; `Mvcc::prune` (`store.rs:202`) runs it by hand and emits `mvcc.pruned`.
+6. **The size alert.** `gauges` (`store.rs:258`) runs after every change in size. Past `alert_bytes` it emits `txn.version_store_large` once, and again only after the store has dropped back under the limit.
+7. **Restart.** Versions live in memory, so a restart starts with none. `read_data` (`crates/crossdb-buffer/src/pool.rs:235`) clears the flag on every tuple a page brings from its data file.
+
+### 2. Designs and why
+
+- **Row undo by default** (decision 7): before-images kept apart from the table, as in HyPer ([Neumann, Mühlbauer and Kemper, SIGMOD 2015](https://db.in.tum.de/~muehlbau/papers/mvcc.pdf)), so a small change keeps a few bytes, not a 64 KiB page. The alternative of writing new versions into the table, as PostgreSQL does, needs [VACUUM](https://www.postgresql.org/docs/current/routine-vacuuming.html) to reclaim the old ones.
+- **A page copy when it is smaller** (decision 11). A new page has no rows to undo, and a change of over half the page would keep more bytes as records than as a copy.
+- **Only when needed.** Nothing is kept for a commit that no pinned snapshot can see, so a database with no long readers keeps no versions.
+- **A hook across the layers** (decision 15). `crossdb-recovery` is in the storage layer and cannot depend on `crossdb-mvcc` (transactions layer), so the cache calls a trait it owns, as DB 17 did with `CheckpointSource`.
+- **Not logged** (decision 8). Row versions serve snapshots that a crash ends anyway, so logging them would only slow commits. The flag is therefore a hint: it is cleared on load, masked in old-image checks (`same_tuple`, `crates/crossdb-recovery/src/apply.rs:21`) and removed from every tuple the engine logs or returns (`clear_version_flag`, `apply.rs:11`).
+- **A fixed record now** (decision 17). `version-record/1` is the layout DB 32 will persist, so it is specified, has golden files and goes through the format gate already.
+
+### 3. Stack concepts
+
+- **`OnceLock`** ([docs](https://doc.rust-lang.org/std/sync/struct.OnceLock.html)). The cache's version store is set once, after the cache is built and before any reader, without a lock on every read.
+- **Trait objects** ([`dyn`](https://doc.rust-lang.org/std/keyword.dyn.html)). `Arc<dyn VersionStore>` lets the storage layer call code from a higher layer it cannot name.
+- **`Condvar::wait_timeout_while`** ([docs](https://doc.rust-lang.org/std/sync/struct.Condvar.html#method.wait_timeout_while)). The pruner sleeps until a long chain or a stop is signalled, or the period passes.
+- **`Weak`** ([docs](https://doc.rust-lang.org/std/sync/struct.Weak.html)). The pruner thread upgrades a weak reference each round, so it does not keep the store alive.
+- **`BTreeMap::range`** ([docs](https://doc.rust-lang.org/std/collections/struct.BTreeMap.html#method.range)). "Is any pin at or after `covered`?" is one range lookup.
+
+### 4. Change it yourself
+
+- **Change the page-copy threshold:** `MvccOptions::copy_percent` (default 50), through `EngineOptions::mvcc`. 0 keeps a page copy for every change, as DB 28a did (`crates/crossdb-txn/tests/buffer.rs` uses that). Run `cargo test -p crossdb-txn`.
+- **Change the pruner's triggers:** `prune_chain` and `prune_every`. Run `cargo test -p crossdb-txn --test mvcc`.
+- **Change the record layout:** never in place: `version-record/1` is registered (rule 14). A new layout is `version-record/2`, with its own wiki section and golden files.
+
+### 5. Explain it
+
+**2 minutes:** "A reader sees the database as it was when it started. When the writer changes a row while a reader still needs the old one, the engine keeps the old row in memory, tagged with the commit that replaced it. A reader that finds a newer row walks back to the version it should see. If a commit changes most of a page, keeping the old page is cheaper, so it does that instead. Old versions are dropped as soon as no reader can see them, and a background pruner also drops versions between two readers that neither one needs."
+
+**10 minutes:** walk through `publish` and its two choices, then `read_at` and `row_at`, then `collect` and `prune_chain`, and end with the size alert and why nothing here is logged.
+
+### 6. Q&A drill
+
+- *What does a crash lose?* Only the versions, which only the snapshots the crash ended could read. Every commit is in the WAL. `a_crash_with_row_versions_held_recovers_every_commit` checks it.
+- *Why is the flag never trusted after a restart?* It is not logged, so a page written while it was set would carry a stale hint. `read_data` clears it, and `the_has_older_versions_flag_is_a_hint_that_never_reaches_disk_or_callers` checks that.
+- *Which versions does the pruner keep?* For each slot, exactly those some pinned snapshot reads (`the_pruner_removes_versions_between_snapshots`).
+
+### 7. Glossary
+
+- **Row undo:** the before-images of the rows a commit changed, kept for older snapshots.
+- **Page copy:** a whole old version of a page, kept instead of row undo.
+- **Chain:** the versions of one slot, oldest commit first.
+- **Pin:** the commit sequence number a snapshot reads at.
+- **Inline GC:** freeing versions at or below the oldest pin when pins change.
+- **Pruner:** the thread that frees versions no pin reads, including those between pins.
+- **Has-older-versions flag:** bit 0 of a tuple's flags; a hint that the slot has a chain.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-mvcc-demo -- shell ../mdir`, then type `begin`, `insert a1`, `commit`, `snap`, `begin`, `replace 0 a2`, `commit`, `chain 0`, `read 0`, `read` and `quit`. *`chain 0` shows one version (a1), snapshot 0 reads a1 and a new reader reads a2.*
+2. In `publish` (`cache.rs:416`), replace `undo <= st.copy_threshold(id.size())` with `false`, then run `cargo test -p crossdb-txn --test mvcc snapshots_at`. *The test fails: every commit keeps a page copy, so there are page versions but no row versions.*
+3. In `prune_chain` (`store.rs:111`), change `*p < v.seq` to `*p <= v.seq`, then run `cargo test -p crossdb-txn --test mvcc the_pruner`. *The test fails: the pruner frees 8 versions, not 9, because it keeps the newest one for the new snapshot, which reads the page itself.*

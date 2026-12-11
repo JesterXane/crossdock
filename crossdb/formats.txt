@@ -46,3 +46,4 @@ wal-control 1 crossdb-wal CrossDB-Storage-Format#the-control-file-wal-control1 c
 wal-segment 2 crossdb-wal CrossDB-Storage-Format#checkpoint-records-db-17 crates/crossdb-wal/golden/wal-segment/v2 crates/crossdb-wal/src/format.rs pending:JAM-1035
 wal-control 2 crossdb-wal CrossDB-Storage-Format#the-control-file-wal-control2 crates/crossdb-wal/golden/wal-control/v2 crates/crossdb-wal/src/format.rs pending:JAM-1035
 spill 1 crossdb-buffer CrossDB-Storage-Format#spill-file-spill1 crates/crossdb-buffer/golden/spill/v1 crates/crossdb-buffer/src/spill.rs pending:JAM-1043
+version-record 1 crossdb-mvcc CrossDB-Storage-Format#version-records-db-28 crates/crossdb-mvcc/golden/version-record/v1 crates/crossdb-mvcc/src/record.rs pending:JAM-1054

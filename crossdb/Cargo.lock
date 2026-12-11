@@ -244,6 +244,7 @@ dependencies = [
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
  "crossdb-io",
+ "crossdb-mvcc",
  "crossdb-page",
  "crossdb-prims",
  "crossdb-probe",
@@ -304,6 +305,27 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-mvcc"
 version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-prims",
+ "crossdb-recovery",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-mvcc-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-buffer",
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-txn",
+ "crossdb-wal",
+]
 
 [[package]]
 name = "crossdb-opt"
@@ -449,6 +471,7 @@ dependencies = [
  "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
+ "crossdb-mvcc",
  "crossdb-page",
  "crossdb-recovery",
  "crossdb-sys",

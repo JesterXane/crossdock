@@ -103,6 +103,8 @@ impl Event {
             Event::TxnBusy { .. } | Event::TxnSnapshotTooOld { .. } => Severity::Warn,
             // DB 14: a page found no room in the buffer pool (OutOfMemory).
             Event::BufferFull { .. } => Severity::Warn,
+            // DB 28: the version store is large; a long reader is holding versions.
+            Event::TxnVersionStoreLarge { .. } => Severity::Warn,
             // Exhaustive on purpose: a new event does not compile until its severity is chosen.
             Event::StorageDetected { .. }
             | Event::AlignmentDetermined { .. }
@@ -125,7 +127,8 @@ impl Event {
             | Event::CheckpointTaken { .. }
             | Event::TxnCommit { .. }
             | Event::TxnRollback { .. }
-            | Event::BufferSpill { .. } => Severity::Info,
+            | Event::BufferSpill { .. }
+            | Event::MvccPruned { .. } => Severity::Info,
         }
     }
 
@@ -371,6 +374,15 @@ mod tests {
                 needed: 65536,
                 budget: 262_144,
                 pinned: 262_144,
+            },
+            Event::TxnVersionStoreLarge {
+                bytes: 33_554_433,
+                limit: 33_554_432,
+                oldest_age_ms: 60_000,
+            },
+            Event::MvccPruned {
+                versions: 7,
+                bytes: 448,
             },
         ]
     }

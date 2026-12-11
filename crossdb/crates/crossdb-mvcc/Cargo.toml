@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-mvcc"
-description = "CrossDB transactions: MVCC version storage and garbage collection (planned: DB 28)."
+description = "CrossDB transactions: MVCC version storage and garbage collection (DB 28)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,17 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "transactions"
+
+[dependencies]
+# DB 11's telemetry hub (metrics).
+crossdb-diag = { path = "../crossdb-diag" }
+# The data directory's event sink (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Page IDs and `ROW` tuples (DB 13).
+crossdb-page = { path = "../crossdb-page" }
+# CRC-32C and format errors (DB 3, DB 10).
+crossdb-prims = { path = "../crossdb-prims" }
+# The `VersionStore` hook of the page cache (DB 28 decision 15).
+crossdb-recovery = { path = "../crossdb-recovery" }
+# Events.
+crossdb-sys = { path = "../crossdb-sys" }

@@ -49,8 +49,8 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 35 engine crates, 13 test crates, 5 tools and 19 demos.
-    assert_eq!(report.crates, 72);
+    // 35 engine crates, 13 test crates, 5 tools and 20 demos.
+    assert_eq!(report.crates, 73);
     assert!(report.source_files >= 41);
 }
 

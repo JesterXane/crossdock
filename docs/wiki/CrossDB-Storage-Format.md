@@ -158,6 +158,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `wal-segment/2` | crossdb-wal | [Checkpoint records](#checkpoint-records-db-17) | `crates/crossdb-wal/golden/wal-segment/v2/` | `pending:JAM-1035` (DB 17: the targets land in JAM-1035) |
 | `wal-control/2` | crossdb-wal | [The control file](#the-control-file-wal-control2) | `crates/crossdb-wal/golden/wal-control/v2/` | `pending:JAM-1035` (DB 17: the targets land in JAM-1035) |
 | `spill/1` | crossdb-buffer | [Spill file](#spill-file-spill1) | `crates/crossdb-buffer/golden/spill/v1/` | `pending:JAM-1043` (DB 14 decision 18: the target lands in DB 14a, JAM-1043) |
+| `version-record/1` | crossdb-mvcc | [Version records](#version-records-db-28) | `crates/crossdb-mvcc/golden/version-record/v1/` | `pending:JAM-1054` (DB 28: the target lands in DB 28m, JAM-1054) |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
@@ -169,7 +170,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054.
 
 ## Primitive format IDs
 
@@ -974,3 +975,35 @@ As in a [data file](#data-files-data-file1), the header is padded to 4 KiB, so e
 ### Golden files
 
 Under `crossdb/crates/crossdb-buffer/golden/spill/v1/`: a kind-1 file of class 16 (owner 4097) holding two private pages, and a kind-2 file of class 16 holding two versions of the same page. `crossdb-golden` decodes each one and compares it with the examples in `crossdb-buffer`, and the writer's tests check it still writes the same bytes.
+
+## Version records (DB 28)
+
+DB 28 (MVCC) keeps the row versions that older snapshots read. A commit that changes a page while a snapshot still needs the page's old version keeps either **row undo** (one record per changed slot) or a **page copy** of the whole old page: a page copy when the page did not exist before the commit, or when the commit's records for the page would pass half the page's size (DB 28 decision 11). Page copies are pages and use the page formats above, spilled in [`spill/1`](#spill-file-spill1) kind 2 like any old version.
+
+In DB 28 a version record lives in memory only and is never logged or written to a file (DB 28 decision 8). Its layout is fixed now because DB 32 persists exactly these bytes (DB 28 decision 17), so it is specified, versioned and has golden files (rule 14).
+
+### Version record (`version-record/1`)
+
+One record is one row version: the tuple a slot held just before commit `seq` replaced it. All integers are little-endian.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | seq | `u64`: the commit sequence number of the commit that replaced this version |
+| 8..16 | page | `u64`: the page ID, as stored in a [page header](#common-page-header); its class bits must name a class |
+| 16..20 | slot | `u32`: the slot number |
+| 20 | kind | `u8`: 1 = before-image (the slot held `tuple`), 2 = absent (the slot held no live tuple) |
+| 21..25 | len | `u32`: the tuple's length; 0 for kind 2 |
+| 25..25 + len | tuple | kind 1: the whole tuple, header included, as in [`ROW` pages](#row-pages-page-row1), with its has-older-versions flag (bit 0) clear |
+| 25 + len..29 + len | checksum | `crc32c/1` of bytes `0..25 + len` |
+
+A record is 29 bytes plus its tuple. The link to the next older version of the same slot is not part of the record; it is kept in memory.
+
+**Reading a record** fails, naming the field and its offset, when: the bytes are shorter than 29, or than 29 + `len`; there are bytes after the checksum; the checksum does not match; the page ID's class bits name no class; `kind` is neither 1 nor 2; a kind-1 tuple is not a valid `ROW` tuple or has its has-older-versions flag set; or a kind-2 record has `len` other than 0.
+
+**Which version a snapshot reads.** A snapshot pinned at commit `n` sees commits up to `n`. For a slot, it reads the record with the smallest `seq` above `n` among those the page's newer versions do not already cover; with none, it reads the slot from the page. Records with `seq` at or below the oldest pinned snapshot are freed at once (inline GC), and a background pruner frees the records no pinned snapshot reads, including those between two snapshots (DB 28 decision 12).
+
+**The has-older-versions flag** (bit 0 of a tuple's flags) marks a live tuple whose slot has row versions. It is a hint for readers of the current page: a clear flag means the slot has no older version. It is never logged: the engine clears it in every tuple it logs or returns, the WAL's old-image checks ignore it, and it is cleared on every tuple when a page is read from its data file, because the row versions do not survive a restart.
+
+### Golden files
+
+Under `crossdb/crates/crossdb-mvcc/golden/version-record/v1/`: `before-image.vr` (commit 42, page 7 of class 12, slot 3, a 15-byte body), `absent.vr` (commit 43, the same page, slot 4) and `empty-body.vr` (commit 2^64 − 2, the last page of class 31, slot 2^32 − 1, an empty body). `crossdb-golden` decodes each one, compares it with the examples in `crossdb-mvcc`, and checks that the encoder still writes the same bytes.

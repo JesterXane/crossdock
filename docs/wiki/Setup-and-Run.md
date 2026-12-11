@@ -75,6 +75,8 @@ cargo run -p crossdb-txn-demo -- shell <dir>                       # DB 28a by h
 cargo run -p crossdb-txn-demo -- rows <dir>                        # DB 28a by hand: recover <dir> and print its rows
 cargo run -p crossdb-buffer-demo                                    # the DB 14 demo: a data set 10x the budget; the background writer and the WAL rule; spilling; OutOfMemory
 cargo run -p crossdb-buffer-demo -- shell <dir> [pages]            # DB 14 by hand: write, hold, commit, rollback, read, scan, snapshots, pin, unpin, stats, spill, flush, crash (help lists them)
+cargo run -p crossdb-mvcc-demo                                      # the DB 28 demo: snapshots at several commits; the size alert; SnapshotTooOld; GC; row undo or a page copy, and the pruner
+cargo run -p crossdb-mvcc-demo -- shell <dir>                      # DB 28 by hand: write transactions, snapshots, row reads, stats, chains, prune (help lists them)
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline

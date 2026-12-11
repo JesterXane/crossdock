@@ -12,7 +12,7 @@ fn root() -> PathBuf {
 #[test]
 fn part_1_every_format_passes_and_is_counted() {
     let (outcomes, stats) = corpus(&root());
-    assert_eq!(outcomes.len(), 29); // 14 at DB 10, then lock-holder/1 (DB 17a), crossql-corpus/1 (DB 167), row-record/1 and row-key/1 (DB 23), quarantine-log/1 and otlp-file/1 (DB 11), page-row/1, data-file/1 and doublewrite/1 (DB 13), uca-sortkey/1 (DB 24), wal-segment/1 and wal-control/1 (DB 16), wal-segment/2 and wal-control/2 (DB 17), spill/1 (DB 14)
+    assert_eq!(outcomes.len(), 30); // 14 at DB 10, then lock-holder/1 (DB 17a), crossql-corpus/1 (DB 167), row-record/1 and row-key/1 (DB 23), quarantine-log/1 and otlp-file/1 (DB 11), page-row/1, data-file/1 and doublewrite/1 (DB 13), uca-sortkey/1 (DB 24), wal-segment/1 and wal-control/1 (DB 16), wal-segment/2 and wal-control/2 (DB 17), spill/1 (DB 14), version-record/1 (DB 28)
     assert!(outcomes.iter().all(|o| o.result.is_ok()), "{outcomes:#?}");
     let seq = stats
         .iter()

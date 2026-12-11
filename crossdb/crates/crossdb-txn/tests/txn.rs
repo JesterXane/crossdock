@@ -230,10 +230,15 @@ fn a_reader_keeps_its_snapshot_while_the_writer_commits() {
     // The old reader still sees v1; a new one sees the whole commit.
     assert_eq!(text(old.rows(page(0)).unwrap()), ["v1"]);
     assert_eq!(read_rows(&db.engine), ["v2", "v2, second row"]);
-    assert_eq!(db.engine.cache().versions(page(0)), 2);
-    drop(old);
-    // Nothing can see v1 any more: its version is dropped.
+    // A small change keeps row undo, not a page copy (DB 28 decision 11): one page version, and two row versions,
+    // slot 0's v1 and slot 1's "no tuple".
     assert_eq!(db.engine.cache().versions(page(0)), 1);
+    assert_eq!(db.engine.cache().row_undo_commits(page(0)), 1);
+    assert_eq!(db.engine.mvcc().stats().versions, 2);
+    drop(old);
+    // Nothing can see v1 any more: its row versions are dropped.
+    assert_eq!(db.engine.cache().row_undo_commits(page(0)), 0);
+    assert_eq!(db.engine.mvcc().stats().versions, 0);
     assert_eq!(db.engine.readers(), 0);
     drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -372,6 +377,7 @@ fn a_reader_past_the_age_limit_fails_with_snapshot_too_old() {
     w.commit().unwrap();
     assert_eq!(db.engine.readers(), 0);
     assert_eq!(db.engine.cache().versions(page(0)), 1);
+    assert_eq!(db.engine.mvcc().stats().versions, 0);
     assert!(idle.rows(page(0)).is_err());
     drop(idle);
     let snap = t.metrics().snapshot(0);
