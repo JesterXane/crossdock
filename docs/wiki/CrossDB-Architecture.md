@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16) and `crossdb-recovery-demo` (DB 17). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16), `crossdb-recovery-demo` (DB 17) and `crossdb-txn-demo` (DB 28a). |
 
 ## Layers
 
@@ -37,7 +37,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | -- | -- | -- | -- |
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
 | 1 | storage | `crossdb-buffer`, `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
-| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | DB 28, DB 30 |
+| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | `crossdb-txn`: single-writer transactions, built (DB 28a); MVCC (DB 28) and locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
 | 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir`, `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
@@ -45,7 +45,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 35, DB 36, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo`, `crossdb-txn-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 28a, DB 35, DB 36, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -167,10 +167,14 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `recovery.loser_undone` | recovery rolled back one transaction that had not committed (DB 17): `txn`, `clrs` (the CLRs this run wrote for it) and `abort_lsn` |
 | `recovery.finished` | redo and undo are done (DB 17): `losers`, `records_redone`, `pages_redone`, `log_bytes` and `duration_us` |
 | `checkpoint.taken` | a checkpoint was written (DB 17): `lsn`, `begin`, `trigger` (`time`, `log`, `shutdown`, `recovery` or `request`), `txns` and `pages` |
+| `txn.commit` | a write transaction committed (DB 28a): `txn`, `lsn` (its commit record; 0 when it changed nothing), `pages` (published) and `durability` (`durable` or `relaxed`) |
+| `txn.rollback` | a write transaction rolled back, on request or when dropped uncommitted (DB 28a): `txn`, `clrs` and `abort_lsn` (0 when it changed nothing) |
+| `txn.busy` | a write transaction gave up waiting for the writer's turn (DB 28a, WARN): `waited_ms` |
+| `txn.snapshot_too_old` | a read transaction passed the snapshot age limit and its snapshot was released (DB 28a, WARN): `age_ms` and `limit_ms` |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
 | `instance.poisoned` | a call was refused because the instance is poisoned (`reason`) |
 
-Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `NoopSink`, `RecordingSink` (tests), `WriterSink` (one line per event, for example to stderr) and, since DB 11, `crossdb_sys::diag::TelemetrySink`, which hands each event to the [telemetry hub](#errors-diagnostics-and-telemetry-db-11) at its severity (`Event::severity`: failures and `storage.in_use` are ERROR, a skipped runtime registration WARN, the rest INFO). Through the console exporter's key=value style its lines are byte-identical to `Event::kv_line` (test `console_lines_through_telemetry_are_byte_identical_to_kv_line`).
+Each event has a stable `key=value` line form (`Event::kv_line`). Sinks today: `NoopSink`, `RecordingSink` (tests), `WriterSink` (one line per event, for example to stderr) and, since DB 11, `crossdb_sys::diag::TelemetrySink`, which hands each event to the [telemetry hub](#errors-diagnostics-and-telemetry-db-11) at its severity (`Event::severity`: failures and `storage.in_use` are ERROR; a skipped runtime registration, `txn.busy` and `txn.snapshot_too_old` WARN; the rest INFO). Through the console exporter's key=value style its lines are byte-identical to `Event::kv_line` (test `console_lines_through_telemetry_are_byte_identical_to_kv_line`).
 
 ### Fault injection
 
@@ -495,6 +499,22 @@ DB 17 (JAM-744) built `crossdb-recovery`: ARIES recovery (analysis, redo, undo) 
 | Demo | `crossdb/demos/crossdb-recovery-demo` | A child process commits orders, leaves a loser open, takes a checkpoint while commits go on and is killed; recovery's three phases; every acknowledged order read back and the loser's rows gone; the metrics and the segments the new checkpoint freed. `write`, `kill-during`, `checkpoint`, `recover` and `dump` by hand. |
 
 Recovery runs at open, before anything else uses the log and the pages; DB 14's buffer manager replaces `PageCache` (planned). The crash harness, simulation and fuzzing of the new formats are deferred until the MVP ships (rules 13 and 22; JAM-1035), as are the benchmarks (rule 20).
+
+## Single-writer transactions (DB 28a)
+
+DB 28a (JAM-1004) built `crossdb-txn`: one write transaction at a time, with read transactions alongside it, each on a snapshot of the latest commit when it began. It adds no on-disk format: the log records, checkpoints and pages are DB 16's and DB 17's. The code:
+
+| Piece | Where | What it does |
+| -- | -- | -- |
+| Committed page versions | `crates/crossdb-recovery/src/cache.rs` | `PageCache` keeps each page's committed versions, each tagged with the commit sequence number that published it. The one writer (`begin_private`) changes private copies (no-steal), which only it sees (`page_for`). Its commit appends the commit record and publishes every private page as the versions of a new sequence number, under one lock. A reader pins a sequence number (`pin`) and reads, per page, the newest version at or below it (`page_at`); a version is dropped once no pin can see it (`unpin`). A rollback writes the CLRs to the private copies, then drops them. `flush` writes only committed versions; `capture` lists the private pages too, with the batch LSN of the writer's first change, so redo replays the writer's records before undo removes them. Without a writer, a change is applied in place, as recovery does. |
+| Engine | `crates/crossdb-txn/src/engine.rs` | `Engine::open(storage, telemetry, EngineOptions)` opens the log and the page store, recovers (DB 17) and starts the checkpointer. `begin_read` returns a `ReadTxn` (`page`, `rows`); `begin_write` returns a `WriteTxn` (`format`, `insert`, `replace`, `delete`, `page`, `rows`, `commit`, `commit_with`, `rollback`), whose ID is the log's next LSN + 1. Dropping an uncommitted `WriteTxn` rolls it back. `format` refuses a page that exists. `close` writes the committed pages and takes the shutdown checkpoint. |
+| Writer queue | `crates/crossdb-txn/src/queue.rs` | One writer at a time; the others wait first in, first out until `writer_wait` (5 seconds by default), then fail with `WriterBusy`. DB 30 replaces it with locks in `crossdb-lock` (planned). |
+| Snapshot age limit | `engine.rs` | A read transaction older than `snapshot_age` (15 minutes by default) fails its next read with `SnapshotTooOld`, and its snapshot is released; each begin and commit also releases the snapshots of idle readers past the limit. |
+| Events, errors and metrics | `engine.rs`, `src/stats.rs`, `src/error.rs` | Events: `txn.commit`, `txn.rollback` (INFO), `txn.busy` and `txn.snapshot_too_old` (WARN). `TxnError` implements `Diagnostic`, with the codes `WriterBusy` (55P03) and `SnapshotTooOld` (72000, class 72, `CrossDbSnapshotException` in .NET), both transient. With a telemetry hub: the counters `crossdb.txn.commits`, `crossdb.txn.rollbacks`, `crossdb.txn.busy` and `crossdb.txn.snapshot_too_old`, and the gauge `crossdb.txn.readers`. |
+| Tests | `crates/crossdb-txn/tests/txn.rs`, `crates/crossdb-recovery/tests/recovery.rs` | A commit survives a clean restart and a crash; a rollback leaves the committed page byte for byte unchanged, also after a crash; a dropped writer rolls back; a reader keeps its snapshot and old versions are dropped; readers on four threads never see a partial commit; the writer queue's deadline and order; the age limit; transaction IDs across restarts; empty transactions; `format` on an existing page; a page formatted by a rolled-back transaction; a checkpoint with private pages, then a crash; a relaxed commit; and `PageCache`'s versions and pins. |
+| Demo | `crossdb/demos/crossdb-txn-demo` | A commit that survives a restart and a crash, a rollback that leaves no trace, a reader that keeps its snapshot while the writer commits, and a second writer that times out with `WriterBusy`. `shell <dir>` and `rows <dir>` by hand. |
+
+MVCC with many writers is DB 28 (planned). The benchmarks are deferred to the final phase (rule 20).
 
 ## CI
 

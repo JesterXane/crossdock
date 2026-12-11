@@ -71,6 +71,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `DirectoryInUse` | `55006` | no | JAM-738 | The data directory is locked by another CrossDB process. |
 | `UnitNotQuarantined` | `55000` | no | JAM-738 | The unit named for release from quarantine is not quarantined. |
 | `WalHoldUnknown` | `55000` | no | JAM-743 | The retention hold named for moving or release does not exist. |
+| `WriterBusy` | `55P03` | yes | JAM-1004 | Another write transaction held the writer's turn past the deadline; the transaction did not start. |
 
 ## Class 57: Operator intervention
 
@@ -98,6 +99,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `StorageProbeFailed` | `58000` | no | JAM-738 | A step of the durability self-test's probe failed. |
 | `StorageProbeMismatch` | `58000` | no | JAM-738 | A page the self-test wrote and flushed read back different. |
 | `TelemetryExportFailed` | `58030` | yes | JAM-738 | A telemetry exporter could not write or send its signals. |
+
+## Class 72: Snapshot failure
+
+.NET exception: `CrossDbSnapshotException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `SnapshotTooOld` | `72000` | yes | JAM-1004 | A read transaction outlived the snapshot age limit; its snapshot was released. |
 
 ## Class XX: Internal error and data corruption
 
