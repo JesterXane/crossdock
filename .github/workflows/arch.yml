@@ -179,15 +179,28 @@ jobs:
       # write to (decision 88). This runner's kernel has iocost built in but off, so this step turns it on for the disk
       # holding /tmp, standing in for the machine's own setup (ARCH 37 provisioning in production). The runner itself
       # never enables iocost.
+      # Some runners put /tmp on a device-mapper volume (CI run 48852944755: /dev/mapper/cow-root), which has no
+      # scheduler and no iocost of its own; the disks under it are found the way arch-run finds them (iosupport.rs:
+      # a partition's whole disk, then a stacked device's slaves/, down to disks with none).
       - name: Enable iocost on the test disk (Linux)
         if: runner.os == 'Linux'
         run: |
-          src=$(findmnt -no SOURCE -T /tmp)
-          disk=$(lsblk -ndo PKNAME "$src")
-          [ -n "$disk" ] || disk=$(basename "$src")
-          dev=$(cat "/sys/class/block/$disk/dev")
-          echo "/tmp is on $src, disk $disk ($dev)"
-          echo "$dev enable=1" | sudo tee /sys/fs/cgroup/io.cost.qos
+          disks() {
+            local d="/sys/dev/block/$1" e found=
+            if [ -e "$d/partition" ]; then d=$(dirname "$(readlink -f "$d")"); fi
+            for e in "$d"/slaves/*; do
+              [ -e "$e" ] || continue
+              found=1
+              disks "$(cat "$e/dev")"
+            done
+            [ -n "$found" ] || cat "$d/dev"
+          }
+          dev=$(findmnt -no MAJ:MIN -T /tmp | tr -d ' ')
+          echo "/tmp is on $(findmnt -no SOURCE -T /tmp) ($dev)"
+          for disk in $(disks "$dev" | sort -u); do
+            echo "disk under it: $disk"
+            echo "$disk enable=1" | sudo tee /sys/fs/cgroup/io.cost.qos
+          done
           sudo cat /sys/fs/cgroup/io.cost.qos
 
       # ARCH 59 (JAM-727 decision 25): no third-party container runtime on the machine. The runner image ships Docker,

@@ -225,6 +225,7 @@ fn record_one(
             volumes,
             secrets,
             start: 1,
+            slot: 0,
             uid_base: plan.uid_base(0),
             address: plan.address(0),
             filter: Filter::Record,
@@ -253,7 +254,7 @@ fn record_one(
     });
     let finish = |s: &mut start::Started| -> Exit {
         let _ = s.launched.init.wait();
-        let _ = start::clean_up_run(&node.state, &id);
+        let _ = start::clean_up_run(&node.state, &id, 0);
         logged_exit(&s.log)
     };
     let entry = match s.launched.await_entry(START_LIMIT) {
