@@ -1,4 +1,4 @@
-//! The DB 24a visual demo (JAM-947): four scenes over `crossdb-unicode`.
+//! The DB 24a, DB 24b and DB 24 visual demo (JAM-947, JAM-1020, JAM-751): ten scenes over `crossdb-unicode`.
 //!
 //! 1. Case rules: language-specific and context-sensitive case mapping, and the three case-folding modes.
 //! 2. Segmentation: one string split into UAX 29 graphemes, words and sentences, and the pass counts of the
@@ -10,6 +10,10 @@
 //!    ID and XID properties differ, and the number of code points with ID_Start, ID_Continue, XID_Start,
 //!    XID_Continue and Pc counted against the UCD's totals.
 //!
+//! 6. to 10. (DB 24, JAM-751, in [`db24`]): equality and normalization, language order, sort keys with the
+//!    conformance files, collated row keys, and telemetry through DB 11's console exporter; scene 4 also shows
+//!    version format 2. `--repl` reads words and a collation and prints their NFC form, sort keys and order.
+//!
 //! Each scene returns its rows, so the tests check what the demo shows.
 #![forbid(unsafe_code)]
 
@@ -20,6 +24,8 @@ use crossdb_unicode::collation::{
     Base, Collation, CollationVersion, IndexCollation, affected, version::Change,
 };
 use crossdb_unicode::{ident, segment};
+
+pub mod db24;
 
 /// One row of a scene: a label, the input, the output, and whether it matched what the standard says.
 #[derive(Clone, Debug, PartialEq, Eq)]

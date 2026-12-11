@@ -1,0 +1,16 @@
+/// Shared types for the sample package (ARCH 7a golden file).
+@owner(team: "crossdock-core")
+package sample_base 1.0.0;
+
+/// An amount in one currency.
+record Money {
+  1: amount: decimal(18, 4);
+  /// The ISO 4217 currency code.
+  2: currency_code: text;
+}
+
+/// One page of a listing.
+record Page<T> {
+  1: items: list<T>;
+  2: next_cursor: text?;
+}

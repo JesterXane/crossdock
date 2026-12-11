@@ -1,0 +1,6 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+record A {
+  1: x: text;
+  /// Nothing follows.
+}

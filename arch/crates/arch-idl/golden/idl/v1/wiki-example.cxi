@@ -1,0 +1,43 @@
+/// PIM's published catalog contract.
+@owner(team: "crossdock-core")
+package pim 1.2.0;
+
+use kernel.{Money, Page};
+
+/// An item with every pack level.
+record Item {
+  1: id: uuid;
+  2: sku: text;
+  3: base_unit_code: text;
+  4: pack_levels: list<PackLevel>;
+  /// Set only once the item is retired.
+  5: retired_on: date?;
+  reserved 6;
+}
+
+record PackLevel {
+  1: level_role_code: text;
+  2: base_unit_quantity: decimal(18, 6);
+  3: list_price: Money?;
+}
+
+enum CatalogErrorCode {
+  1: item_not_found;
+  2: invalid_cursor;
+  3: invalid_limit;
+}
+
+record CatalogError {
+  1: code: CatalogErrorCode;
+  2: message: text;
+}
+
+service ItemCatalog {
+  get_by_sku(1: sku: text) -> Item ! CatalogError;
+
+  /// One call for up to 1,000 SKUs.
+  @cache(max_age: 60s)
+  get_many_by_sku(1: skus: list<text>) -> list<Item> ! CatalogError;
+
+  list_items(1: cursor: text?, 2: limit: int32) -> Page<Item> ! CatalogError;
+}

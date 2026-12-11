@@ -1,0 +1,13 @@
+und.txt len=2145 xxh64=e65d3b614b8386be
+ducet-shifted-identical.txt len=2862 xxh64=f5429b462ada912f
+und-primary-caselevel.txt len=2166 xxh64=e7f135b010b371b1
+und-upper-first.txt len=2156 xxh64=c2c38434f71c8a89
+und-numeric.txt len=2144 xxh64=0be6b2baa3fb62df
+sv.txt len=2134 xxh64=e79c30ac9efd8644
+de-phonebook.txt len=2199 xxh64=b1b18ace72d6894c
+cs.txt len=2134 xxh64=b5f351179e3c5e2a
+da.txt len=2298 xxh64=497a059ebaf74697
+tr.txt len=2134 xxh64=ff787d0ba3521060
+sql-ci-as.txt len=1958 xxh64=646a3a9889bbaadb
+sql-cs-ai.txt len=2168 xxh64=e855c9ca47e18c44
+sql-cs-as-ks-ws-vss.txt len=2256 xxh64=2fb9b4c10f12c552

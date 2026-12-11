@@ -13,3 +13,5 @@ layer = "platform"
 [dependencies]
 # XXH3-128 for collation version hashes. Same layer.
 crossdb-prims = { path = "../crossdb-prims" }
+# The typed events DB 24 reports (DB 2's `EventSink`). Same layer.
+crossdb-sys = { path = "../crossdb-sys" }

@@ -309,6 +309,33 @@ pub enum Event {
         page: String,
         reason: String,
     },
+    /// The Unicode tables this binary was built with (DB 24): built by `crossdb_unicode::collation::telemetry`.
+    UnicodeTables {
+        /// The Unicode Character Database version, for example `18.0.0`.
+        unicode_version: &'static str,
+        /// The CLDR release the collation data comes from, for example `49`.
+        cldr_version: &'static str,
+        /// The sort-key format collated keys are written in, `uca-sortkey/1`.
+        sort_key_format: &'static str,
+        /// The number of compiled CLDR tailorings.
+        tailorings: u32,
+    },
+    /// The current version of every shipped collation (DB 24): `(name, version)`, the version written
+    /// `<format>:<hash in hex>`.
+    CollationVersions {
+        versions: Vec<(&'static str, String)>,
+    },
+    /// An index whose keys were built under a collation version that is no longer current (DB 24); it must be
+    /// rebuilt before it is used.
+    CollationIndexStale {
+        index: u64,
+        collation: String,
+        recorded_version: String,
+        /// The name's version now; `None` when the name no longer resolves.
+        current_version: Option<String>,
+        /// `version-changed` or `no-longer-resolves`.
+        reason: &'static str,
+    },
     /// A write-ahead log segment no longer needed was renamed to a future segment's name for reuse (DB 16, JAM-743).
     WalSegmentRecycled { from: String, to: String },
     /// A retention hold was set: the log is kept from `lsn` onward for `name`.
@@ -350,6 +377,9 @@ impl Event {
             Event::PageTornRepaired { .. } => "page.torn_repaired",
             Event::PageQuarantined { .. } => "page.quarantined",
             Event::PageReleased { .. } => "page.released",
+            Event::UnicodeTables { .. } => "unicode.tables",
+            Event::CollationVersions { .. } => "collation.versions",
+            Event::CollationIndexStale { .. } => "collation.index_stale",
             Event::WalSegmentRecycled { .. } => "wal.segment_recycled",
             Event::WalHoldSet { .. } => "wal.hold_set",
             Event::WalHoldReleased { .. } => "wal.hold_released",
@@ -616,6 +646,37 @@ impl Event {
                 f.push(("page", page.clone()));
                 f.push(("reason", reason.clone()));
             }
+            Event::UnicodeTables {
+                unicode_version,
+                cldr_version,
+                sort_key_format,
+                tailorings,
+            } => {
+                f.push(("unicode_version", unicode_version.to_string()));
+                f.push(("cldr_version", cldr_version.to_string()));
+                f.push(("sort_key_format", sort_key_format.to_string()));
+                f.push(("tailorings", tailorings.to_string()));
+            }
+            Event::CollationVersions { versions } => {
+                for (name, version) in versions {
+                    f.push((name, version.clone()));
+                }
+            }
+            Event::CollationIndexStale {
+                index,
+                collation,
+                recorded_version,
+                current_version,
+                reason,
+            } => {
+                f.push(("index", index.to_string()));
+                f.push(("collation", collation.clone()));
+                f.push(("recorded_version", recorded_version.clone()));
+                if let Some(v) = current_version {
+                    f.push(("current_version", v.clone()));
+                }
+                f.push(("reason", reason.to_string()));
+            }
             Event::WalSegmentRecycled { from, to } => {
                 f.push(("from", from.clone()));
                 f.push(("to", to.clone()));
@@ -787,6 +848,38 @@ mod tests {
         );
         assert_eq!(quote("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote(""), "\"\"");
+    }
+
+    #[test]
+    fn unicode_events_have_stable_kv_lines() {
+        let tables = Event::UnicodeTables {
+            unicode_version: "18.0.0",
+            cldr_version: "49",
+            sort_key_format: "uca-sortkey/1",
+            tailorings: 13,
+        };
+        assert_eq!(
+            tables.kv_line(),
+            "event=unicode.tables unicode_version=18.0.0 cldr_version=49 sort_key_format=uca-sortkey/1 tailorings=13"
+        );
+        let versions = Event::CollationVersions {
+            versions: vec![("und", "2:ab".into()), ("sv", "2:cd".into())],
+        };
+        assert_eq!(
+            versions.kv_line(),
+            "event=collation.versions und=2:ab sv=2:cd"
+        );
+        let gone = Event::CollationIndexStale {
+            index: 7,
+            collation: "xx-u-co-old".into(),
+            recorded_version: "2:ab".into(),
+            current_version: None,
+            reason: "no-longer-resolves",
+        };
+        assert_eq!(
+            gone.kv_line(),
+            "event=collation.index_stale index=7 collation=xx-u-co-old recorded_version=2:ab reason=no-longer-resolves"
+        );
     }
 
     #[test]

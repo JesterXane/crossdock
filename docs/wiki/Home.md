@@ -22,10 +22,12 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [CrossDB Error Codes](CrossDB-Error-Codes): every error code CrossDB returns, with its SQLSTATE (generated from `crossdb/errors.txt`)
 - [CrossDB Quarantine Log Format](CrossDB-Quarantine-Log-Format): the log of quarantined pages and other units, byte by byte
 - [CrossDB OTLP File Format](CrossDB-OTLP-File-Format): the files the OTLP file exporter writes, byte by byte
+- [CrossDB Sort Key Format](CrossDB-Sort-Key-Format): `uca-sortkey/1`, the collation sort keys stored in collated indexes, byte by byte
 - [CrossDB Code Guide](CrossDB-Code-Guide): how the CrossDB workspace's code is organized, and a chapter per DB ticket that teaches it
 - [Context Map](Context-Map): the bounded contexts by tier and how they consume each other, generated from the service descriptors
 - [Services](Services): the service catalog: every service, library and host, with its owner, tier, data and contracts, generated from the descriptors
 - [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format): the `service.cxd` format every project declares itself in, and the checks `arch-fitness` runs on it
+- [ARCH Contract IDL Format](ARCH-Contract-IDL-Format): the `.cxi` format contract packages are written in, and the C# and Rust `arch-idlgen` generates from it
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [ORM Schema Format](ORM-Schema-Format): the schema language every module's `.cxs` file is written in (format 1): its grammar, types, policies, errors and canonical form
 - [ORM Code Guide](ORM-Code-Guide): how the `orm/` workspace's code is organized, and a chapter per ORM ticket that teaches it

@@ -1,0 +1,5 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+service S {
+  get(1: cancellation_token: text) -> boolean;
+}

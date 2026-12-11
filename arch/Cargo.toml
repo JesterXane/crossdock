@@ -6,11 +6,14 @@
 # else.
 #
 # Every member declares its layer in `[package.metadata.policy] layer`. A crate may depend on crates in its own
-# layer or a lower one: foundation < model < catalog < checks. `test` crates may depend on any layer, `tool` crates
+# layer or a lower one: contract < foundation < model < catalog < checks. `contract` holds the crates arch-idlgen
+# generates from contracts/*.cxi (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format), so they can use only each other
+# and crossdb-types. `test` crates may depend on any layer, `tool` crates
 # on tools only, `demo` crates on anything.
 
 [workspace]
 resolver = "3"
+# ARCH 2 adds "contracts/*" with the first generated package: Cargo rejects a member glob that matches nothing.
 members = ["crates/*", "testing/*", "tools/*", "demos/*"]
 
 [workspace.package]
@@ -21,7 +24,7 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["foundation", "model", "catalog", "checks"]
+layers = ["contract", "foundation", "model", "catalog", "checks"]
 fuzz-targets = "testing/arch-fuzz/src/targets"
 path-workspaces = ["../crossdb"]
 

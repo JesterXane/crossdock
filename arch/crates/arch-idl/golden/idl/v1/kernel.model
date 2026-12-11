@@ -1,0 +1,12 @@
+package kernel 1.0.0
+owner crossdock-core
+  doc "The Kernel's shared types, as the wiki example uses them."
+record Money
+  doc "An amount in one currency."
+  field 1 amount decimal(18, 4)
+  field 2 currency_code text
+record Page
+  doc "One page of a listing."
+  type-param T
+  field 1 items list<T>
+  field 2 next_cursor text?
