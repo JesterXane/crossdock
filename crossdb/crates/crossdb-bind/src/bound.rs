@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph, Table};
+pub use crossdb_crossql::ast::EdgeDirection;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
@@ -193,6 +194,132 @@ pub struct JsonDetail {
     pub order_by: Vec<SortKey>,
 }
 
+/// A GQL data-change statement's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphAction {
+    Insert,
+    Set,
+    Remove,
+    Delete,
+}
+
+impl GraphAction {
+    /// The statement's keyword.
+    pub fn word(self) -> &'static str {
+        match self {
+            GraphAction::Insert => "INSERT",
+            GraphAction::Set => "SET",
+            GraphAction::Remove => "REMOVE",
+            GraphAction::Delete => "DELETE",
+        }
+    }
+}
+
+/// One inserted element (DB 37 decision 26). A variable already bound refers to that element; a new one
+/// names the inserted element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InsertElement {
+    pub variable: Option<Ident>,
+    /// `None` for a node; `Right`, `Left` or `Undirected` for an edge.
+    pub direction: Option<EdgeDirection>,
+    pub labels: Vec<Ident>,
+    pub properties: Vec<(Ident, ExprId)>,
+}
+
+/// One item of a GQL data change (DB 37 decision 26). `var` is the element variable as an expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GraphItem {
+    /// A node, then edge and node in turn.
+    InsertPath(Vec<InsertElement>),
+    SetProperty {
+        var: ExprId,
+        property: Ident,
+        value: ExprId,
+    },
+    SetAll {
+        var: ExprId,
+        properties: Vec<(Ident, ExprId)>,
+    },
+    SetLabel {
+        var: ExprId,
+        label: Ident,
+    },
+    RemoveProperty {
+        var: ExprId,
+        property: Ident,
+    },
+    RemoveLabel {
+        var: ExprId,
+        label: Ident,
+    },
+    Delete(ExprId),
+}
+
+/// One `SET` clause (DB 37 decision 26): `columns` has one entry, with `path` naming the document
+/// members below it, or, for a row assignment `(a, b) = v`, several entries and an empty path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetItem {
+    pub columns: Vec<usize>,
+    pub path: Vec<String>,
+    pub value: ExprId,
+}
+
+/// One `MERGE` `WHEN` clause (DB 37 decision 26).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeWhen {
+    pub matched: bool,
+    pub cond: Option<ExprId>,
+    pub action: MergeAction,
+}
+
+/// What a `MERGE` clause does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MergeAction {
+    Update(Vec<SetItem>),
+    Delete,
+    /// The target columns, and the values (`None` for `DEFAULT VALUES`).
+    Insert {
+        columns: Vec<usize>,
+        values: Option<Vec<ExprId>>,
+    },
+}
+
+/// `JSON_TABLE`'s structure (DB 37 decision 26).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonTableDetail {
+    pub context: ExprId,
+    /// The context was written with `FORMAT JSON`.
+    pub format_json: bool,
+    /// The row path: a text literal or a parameter.
+    pub path: ExprId,
+    /// The `PASSING` names and values.
+    pub passing: Vec<(String, ExprId)>,
+    pub columns: Vec<JsonTableColumn>,
+    /// `ERROR ON ERROR` (true) or `EMPTY [ARRAY] ON ERROR`.
+    pub error_on_error: Option<bool>,
+}
+
+/// A `JSON_TABLE` column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonTableColumn {
+    /// `FOR ORDINALITY`.
+    Ordinality,
+    Regular {
+        path: Option<ExprId>,
+        exists: bool,
+        format_json: bool,
+        wrapper: Option<String>,
+        keep_quotes: Option<bool>,
+        on_empty: Option<JsonOn>,
+        on_error: Option<JsonOn>,
+    },
+    /// `NESTED PATH p COLUMNS (...)`.
+    Nested {
+        path: ExprId,
+        columns: Vec<JsonTableColumn>,
+    },
+}
+
 /// A document path (DB 37 decision 26): `LAX` or `STRICT`, and its steps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocPath {
@@ -366,7 +493,9 @@ pub enum RelOp {
         ordinality: bool,
         outer: bool,
     },
-    JsonTable,
+    /// `JSON_TABLE`. The expressions are the context, the `PASSING` values, then the paths and `DEFAULT`
+    /// expressions the detail names. The output columns are the detail's ordinality and regular columns, in order.
+    JsonTable(Box<JsonTableDetail>),
     /// A graph pattern match: its graph, elements and whether it is optional. The input, if any, is the relation
     /// it is correlated with.
     Match {
@@ -403,20 +532,28 @@ pub enum RelOp {
         table: Arc<Table>,
         columns: Vec<usize>,
     },
+    /// The `SET` clauses, in order; their values are also the node's expressions.
     Update {
         table: Arc<Table>,
-        columns: Vec<usize>,
+        set: Vec<SetItem>,
     },
     Delete {
         table: Arc<Table>,
     },
+    /// The input is the full join of target and source on `on`; the `WHEN` clauses are in order.
     Merge {
         table: Arc<Table>,
+        on: ExprId,
+        whens: Vec<MergeWhen>,
     },
-    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`).
+    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`). Every item's expressions are also the
+    /// node's expressions.
     GraphChange {
         graph: Arc<PropertyGraph>,
-        what: String,
+        action: GraphAction,
+        items: Vec<GraphItem>,
+        /// `DETACH DELETE` (true) or `NODETACH DELETE` (false); `None` otherwise.
+        detach: Option<bool>,
     },
     /// The pipe's `CREATE TABLE`: the input's rows go into the new table.
     CreateTableAs {

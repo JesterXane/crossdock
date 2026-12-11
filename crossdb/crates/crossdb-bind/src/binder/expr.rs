@@ -1896,8 +1896,30 @@ impl Binder<'_> {
         Ok(out)
     }
 
+    /// A `JSON_TABLE` path: a text literal or a parameter, as a `TEXT` expression.
+    pub(crate) fn json_table_path(&mut self, p: &ast::JsonTablePath, span: Span) -> Result<ExprId> {
+        let e = match p {
+            ast::JsonTablePath::String(l) => {
+                let at = match (l.parts.first(), l.parts.last()) {
+                    (Some(a), Some(b)) => Span {
+                        start: a.start,
+                        end: b.end,
+                    },
+                    _ => span,
+                };
+                self.literal(l, at)?
+            }
+            ast::JsonTablePath::Param(prm) => {
+                let i = self.param(prm, span)?;
+                let ty = self.params[i].ty.clone();
+                self.mk(ExprKind::Param(i), ty, true, span)
+            }
+        };
+        self.coerce(e, &Type::Text)
+    }
+
     /// Binds `ON EMPTY` and `ON ERROR` behaviors into `d`, returning their `DEFAULT` expressions in order.
-    fn behaviors(
+    pub(crate) fn behaviors(
         &mut self,
         bs: &[ast::JsonBehavior],
         to: &Type,

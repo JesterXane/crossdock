@@ -8,7 +8,10 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Entry, Result, Scope, ident};
-use crate::bound::{Column, ExprId, Kind, Model, Op, PatternElement, RelId, RelOp, SetKind};
+use crate::bound::{
+    Column, ExprId, GraphAction, GraphItem, InsertElement, Kind, Model, Op, PatternElement, RelId,
+    RelOp, SetKind,
+};
 use crate::error::Code;
 use crate::types::Ty;
 
@@ -763,66 +766,91 @@ impl Binder<'_> {
             GqlPart::Finish => Ok(self.rel(RelOp::Finish, vec![rel], vec![], vec![], span)),
             GqlPart::Remove(items) => {
                 let g = self.graph_for(graph, span)?;
+                let mut gi = Vec::new();
                 for it in items {
-                    let (ast::RemoveItem::Property { var, .. }
-                    | ast::RemoveItem::Label { var, .. }) = it;
-                    self.element_variable(var)?;
+                    gi.push(match it {
+                        ast::RemoveItem::Property { var, prop } => GraphItem::RemoveProperty {
+                            var: self.element_variable(var)?,
+                            property: ident(prop),
+                        },
+                        ast::RemoveItem::Label { var, label } => GraphItem::RemoveLabel {
+                            var: self.element_variable(var)?,
+                            label: ident(label),
+                        },
+                    });
                 }
-                Ok(self.graph_change(rel, &g, "REMOVE", vec![], span))
+                Ok(self.graph_change(rel, &g, GraphAction::Remove, gi, None, vec![], span))
             }
             GqlPart::Delete { detach, items } => {
                 let g = self.graph_for(graph, span)?;
                 let mut es = Vec::new();
+                let mut gi = Vec::new();
                 for e in items {
                     let x = self.expr(*e, Cx::plain())?;
                     es.push(x);
+                    gi.push(GraphItem::Delete(x));
                 }
-                let what = match detach {
-                    Some(k) => format!("{} DELETE", k.text()),
-                    None => "DELETE".into(),
-                };
-                Ok(self.graph_change(rel, &g, &what, es, span))
+                let detach = detach.as_ref().map(|k| k.text() == "DETACH");
+                Ok(self.graph_change(rel, &g, GraphAction::Delete, gi, detach, es, span))
             }
             GqlPart::Set(items) => {
                 let g = self.graph_for(graph, span)?;
                 let mut es = Vec::new();
+                let mut gi = Vec::new();
                 for it in items {
-                    match it {
+                    gi.push(match it {
                         ast::SetGraphItem::Property { var, prop, value } => {
                             let base = self.element_variable(var)?;
                             let (gg, tables, edge) = self.element_of(var)?;
                             let p = self.element_property(base, &gg, &tables, edge, prop)?;
                             let v = self.expr(*value, Cx::plain())?;
                             let t = self.ty(p).resolved();
-                            es.push(self.coerce(v, &t)?);
+                            let v = self.coerce(v, &t)?;
+                            es.push(v);
+                            GraphItem::SetProperty {
+                                var: base,
+                                property: ident(prop),
+                                value: v,
+                            }
                         }
                         ast::SetGraphItem::AllProperties { var, map } => {
-                            self.element_variable(var)?;
-                            for (_, v) in map {
+                            let base = self.element_variable(var)?;
+                            let mut properties = Vec::new();
+                            for (n, v) in map {
                                 let x = self.expr(*v, Cx::plain())?;
                                 if *self.ty(x) == Ty::Unknown {
                                     self.set_type(x, &Type::Text);
                                 }
                                 es.push(x);
+                                properties.push((ident(n), x));
+                            }
+                            GraphItem::SetAll {
+                                var: base,
+                                properties,
                             }
                         }
-                        ast::SetGraphItem::Label { var, .. } => {
-                            self.element_variable(var)?;
-                        }
-                    }
+                        ast::SetGraphItem::Label { var, label } => GraphItem::SetLabel {
+                            var: self.element_variable(var)?,
+                            label: ident(label),
+                        },
+                    });
                 }
-                Ok(self.graph_change(rel, &g, "SET", es, span))
+                Ok(self.graph_change(rel, &g, GraphAction::Set, gi, None, es, span))
             }
             GqlPart::Insert(paths) => {
                 let g = self.graph_for(graph, span)?;
                 let mut es = Vec::new();
+                let mut gi = Vec::new();
                 for p in paths {
-                    let fillers = p
-                        .nodes
-                        .iter()
-                        .map(|n| (false, n))
-                        .chain(p.edges.iter().map(|(_, e)| (true, e)));
-                    for (edge, f) in fillers {
+                    let mut path = Vec::new();
+                    // Source order: a node, then edge and node in turn.
+                    let mut seq = vec![(None, &p.nodes[0])];
+                    for ((d, e), n) in p.edges.iter().zip(&p.nodes[1..]) {
+                        seq.push((Some(*d), e));
+                        seq.push((None, n));
+                    }
+                    for (dir, f) in seq {
+                        let edge = dir.is_some();
                         let list = if edge { &g.edges } else { &g.vertices };
                         let tables: Vec<usize> = (0..list.len())
                             .filter(|&i| f.labels.is_none_or(|l| self.label_matches(l, &list[i])))
@@ -843,6 +871,7 @@ impl Binder<'_> {
                                 ),
                             ));
                         }
+                        let mut properties = Vec::new();
                         for (pname, v) in f.properties.iter().flatten() {
                             let x = self.expr(*v, Cx::plain())?;
                             let pi = ident(pname);
@@ -850,7 +879,11 @@ impl Binder<'_> {
                                 .iter()
                                 .find_map(|&i| list[i].property(&pi).map(|p| p.ty.clone()));
                             match t {
-                                Some(t) => es.push(self.coerce(x, &t)?),
+                                Some(t) => {
+                                    let x = self.coerce(x, &t)?;
+                                    es.push(x);
+                                    properties.push((pi, x));
+                                }
                                 None => {
                                     return Err(self.err(
                                         Code::Name0002,
@@ -860,9 +893,16 @@ impl Binder<'_> {
                                 }
                             }
                         }
+                        path.push(InsertElement {
+                            variable: f.variable.as_ref().map(ident),
+                            direction: dir,
+                            labels: self.label_set_names(f.labels),
+                            properties,
+                        });
                     }
+                    gi.push(GraphItem::InsertPath(path));
                 }
-                Ok(self.graph_change(rel, &g, "INSERT", es, span))
+                Ok(self.graph_change(rel, &g, GraphAction::Insert, gi, None, es, span))
             }
             GqlPart::Call(c) | GqlPart::OptionalCall(c) => {
                 let optional = matches!(&ast[p], GqlPart::OptionalCall(_));
@@ -889,11 +929,26 @@ impl Binder<'_> {
         }
     }
 
+    /// An `INSERT` label set's names: one name, or `&` between names.
+    fn label_set_names(&self, le: Option<ast::Id<LabelExpr>>) -> Vec<Ident> {
+        match le.map(|l| &self.ast[l]) {
+            Some(LabelExpr::Name(n)) => vec![ident(n)],
+            Some(LabelExpr::And(v)) => v
+                .iter()
+                .flat_map(|l| self.label_set_names(Some(*l)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn graph_change(
         &mut self,
         rel: RelId,
         g: &Arc<PropertyGraph>,
-        what: &str,
+        action: GraphAction,
+        items: Vec<GraphItem>,
+        detach: Option<bool>,
         exprs: Vec<ExprId>,
         span: Span,
     ) -> RelId {
@@ -907,7 +962,9 @@ impl Binder<'_> {
         self.rel(
             RelOp::GraphChange {
                 graph: g.clone(),
-                what: what.to_string(),
+                action,
+                items,
+                detach,
             },
             vec![rel],
             exprs,

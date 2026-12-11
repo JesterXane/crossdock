@@ -8,7 +8,10 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Entry, Result, Scope, ident, name};
-use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::bound::{
+    Action, Column, ExprId, ExprKind, JoinKind, JsonDetail, JsonTableColumn, JsonTableDetail,
+    ObjectRef, RelId, RelOp, SetKind,
+};
 use crate::collation::Coll;
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -1629,33 +1632,59 @@ impl Binder<'_> {
             }
         }
         let mut exprs = vec![ctx];
-        for (e, _) in &jt.passing {
+        let mut passing = Vec::new();
+        for (e, n) in &jt.passing {
             let x = self.expr(*e, Cx::plain())?;
             if *self.ty(x) == Ty::Unknown {
                 self.set_type(x, &Type::Text);
             }
             exprs.push(x);
+            passing.push((n.value.to_string(), x));
         }
+        let path = self.json_table_path(&jt.path, span)?;
+        exprs.push(path);
         let mut cols = Vec::new();
-        self.json_table_columns(&jt.columns, &mut cols)?;
-        Ok(self.rel(RelOp::JsonTable, vec![], exprs, cols, span))
+        let columns = self.json_table_columns(&jt.columns, &mut cols, &mut exprs, span)?;
+        let detail = JsonTableDetail {
+            context: ctx,
+            format_json: jt.context.format_json,
+            path,
+            passing,
+            columns,
+            error_on_error: jt.on_error.as_ref().map(|k| k.text() == "ERROR"),
+        };
+        Ok(self.rel(
+            RelOp::JsonTable(Box::new(detail)),
+            vec![],
+            exprs,
+            cols,
+            span,
+        ))
     }
 
     fn json_table_columns(
         &mut self,
         cs: &[ast::JsonTableColumn],
         out: &mut Vec<Column>,
-    ) -> Result<()> {
+        exprs: &mut Vec<ExprId>,
+        span: Span,
+    ) -> Result<Vec<JsonTableColumn>> {
+        let mut detail = Vec::new();
         for c in cs {
-            match c {
+            detail.push(match c {
                 ast::JsonTableColumn::Ordinality(n) => {
-                    out.push(Self::column(Some(ident(n)), Type::Int64, false))
+                    out.push(Self::column(Some(ident(n)), Type::Int64, false));
+                    JsonTableColumn::Ordinality
                 }
                 ast::JsonTableColumn::Regular {
                     name: n,
                     ty,
+                    format_json,
                     exists,
-                    ..
+                    path,
+                    wrapper,
+                    quotes,
+                    behaviors,
                 } => {
                     let t = self.ast_type(*ty)?;
                     let t = if *exists
@@ -1667,13 +1696,35 @@ impl Binder<'_> {
                     } else {
                         t
                     };
+                    let path = match path {
+                        Some(p) => {
+                            let e = self.json_table_path(p, span)?;
+                            exprs.push(e);
+                            Some(e)
+                        }
+                        None => None,
+                    };
+                    let mut d = JsonDetail::default();
+                    exprs.extend(self.behaviors(behaviors, &t, Cx::plain(), &mut d)?);
                     out.push(Self::column(Some(ident(n)), t, true));
+                    JsonTableColumn::Regular {
+                        path,
+                        exists: *exists,
+                        format_json: *format_json,
+                        wrapper: wrapper.as_ref().map(super::expr::wrapper_word),
+                        keep_quotes: quotes.as_ref().map(|q| q.keep),
+                        on_empty: d.on_empty,
+                        on_error: d.on_error,
+                    }
                 }
-                ast::JsonTableColumn::Nested { columns, .. } => {
-                    self.json_table_columns(columns, out)?
+                ast::JsonTableColumn::Nested { path, columns, .. } => {
+                    let p = self.json_table_path(path, span)?;
+                    exprs.push(p);
+                    let columns = self.json_table_columns(columns, out, exprs, span)?;
+                    JsonTableColumn::Nested { path: p, columns }
                 }
-            }
+            });
         }
-        Ok(())
+        Ok(detail)
     }
 }

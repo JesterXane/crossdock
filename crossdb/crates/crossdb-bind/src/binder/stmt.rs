@@ -12,8 +12,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, Scope, ident, name};
 use crate::bound::{
-    Action, Column, Ddl, ExprId, Kind, ObjectRef, RelId, RelOp, SessionAction, SessionItem,
-    Transaction, TxnAction,
+    Action, Column, Ddl, ExprId, Kind, MergeAction, MergeWhen, ObjectRef, RelId, RelOp,
+    SessionAction, SessionItem, SetItem, Transaction, TxnAction,
 };
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -227,7 +227,8 @@ impl Binder<'_> {
         set: &[ast::SetClause],
         exprs: &mut Vec<ExprId>,
         cols: &mut Vec<usize>,
-    ) -> Result<()> {
+    ) -> Result<Vec<SetItem>> {
+        let mut items = Vec::new();
         for s in set {
             match s {
                 ast::SetClause::Path { target, value } => {
@@ -240,16 +241,26 @@ impl Binder<'_> {
                     };
                     exprs.push(x);
                     cols.push(k);
+                    items.push(SetItem {
+                        columns: vec![k],
+                        path: target[1..].iter().map(|i| i.value.to_string()).collect(),
+                        value: x,
+                    });
                 }
                 ast::SetClause::Row { targets, value } => {
                     let ks = self.table_columns(t, targets)?;
                     let x = self.expr(*value, Cx::plain())?;
                     exprs.push(x);
-                    cols.extend(ks);
+                    cols.extend(ks.iter().copied());
+                    items.push(SetItem {
+                        columns: ks,
+                        path: vec![],
+                        value: x,
+                    });
                 }
             }
         }
-        Ok(())
+        Ok(items)
     }
 
     pub fn update(&mut self, u: &ast::Update, span: Span) -> Result<RelId> {
@@ -262,7 +273,7 @@ impl Binder<'_> {
             }
             let mut exprs = Vec::new();
             let mut cols = Vec::new();
-            b.set_clauses(&t, &u.set, &mut exprs, &mut cols)?;
+            let set = b.set_clauses(&t, &u.set, &mut exprs, &mut cols)?;
             b.need(
                 ObjectRef::Table(t.name.to_string()),
                 Action::Update,
@@ -274,7 +285,7 @@ impl Binder<'_> {
             Ok(b.rel(
                 RelOp::Update {
                     table: t.clone(),
-                    columns: cols,
+                    set,
                 },
                 vec![r],
                 exprs,
@@ -323,14 +334,20 @@ impl Binder<'_> {
                 span,
             );
             let mut exprs = Vec::new();
+            let mut whens = Vec::new();
             for w in &m.whens {
-                if let Some(a) = w.and {
-                    exprs.push(b.boolean(a, Cx::plain())?);
-                }
-                match &w.action {
+                let cond = match w.and {
+                    Some(a) => {
+                        let c = b.boolean(a, Cx::plain())?;
+                        exprs.push(c);
+                        Some(c)
+                    }
+                    None => None,
+                };
+                let action = match &w.action {
                     ast::MergeAction::Update(set) => {
                         let mut cols = Vec::new();
-                        b.set_clauses(&t, set, &mut exprs, &mut cols)?;
+                        let items = b.set_clauses(&t, set, &mut exprs, &mut cols)?;
                         b.need(
                             ObjectRef::Table(t.name.to_string()),
                             Action::Update,
@@ -339,6 +356,7 @@ impl Binder<'_> {
                                 .collect(),
                             span,
                         );
+                        MergeAction::Update(items)
                     }
                     ast::MergeAction::Delete => {
                         b.need(
@@ -347,6 +365,7 @@ impl Binder<'_> {
                             vec![],
                             span,
                         );
+                        MergeAction::Delete
                     }
                     ast::MergeAction::Insert { columns, values } => {
                         let targets: Vec<usize> = if columns.is_empty() {
@@ -354,6 +373,7 @@ impl Binder<'_> {
                         } else {
                             b.table_columns(&t, columns)?
                         };
+                        let mut bound = None;
                         if let Some(vs) = values {
                             if vs.len() != targets.len() {
                                 let s = b.ast.span(vs[0]).to(b.ast.span(*vs.last().expect("one")));
@@ -367,10 +387,14 @@ impl Binder<'_> {
                                     ),
                                 ));
                             }
+                            let mut xs = Vec::new();
                             for (v, k) in vs.iter().zip(&targets) {
                                 let x = b.expr(*v, Cx::plain())?;
-                                exprs.push(b.assign(x, &t.columns[*k].ty)?);
+                                let x = b.assign(x, &t.columns[*k].ty)?;
+                                exprs.push(x);
+                                xs.push(x);
                             }
+                            bound = Some(xs);
                         }
                         b.need(
                             ObjectRef::Table(t.name.to_string()),
@@ -381,11 +405,24 @@ impl Binder<'_> {
                                 .collect(),
                             span,
                         );
+                        MergeAction::Insert {
+                            columns: targets,
+                            values: bound,
+                        }
                     }
-                }
+                };
+                whens.push(MergeWhen {
+                    matched: w.matched,
+                    cond,
+                    action,
+                });
             }
             Ok(b.rel(
-                RelOp::Merge { table: t.clone() },
+                RelOp::Merge {
+                    table: t.clone(),
+                    on,
+                    whens,
+                },
                 vec![j],
                 exprs,
                 vec![],
