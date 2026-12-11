@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-ir-demo` (DB 37), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16), `crossdb-recovery-demo` (DB 17), `crossdb-txn-demo` (DB 28a) and `crossdb-buffer-demo` (DB 14). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-ir-demo` (DB 37), `crossdb-plan-demo` (DB 46), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16), `crossdb-recovery-demo` (DB 17), `crossdb-txn-demo` (DB 28a) and `crossdb-buffer-demo` (DB 14). |
 
 ## Layers
 
@@ -39,13 +39,13 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 1 | storage | `crossdb-buffer` (built, DB 14), `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | `crossdb-txn`: single-writer transactions, built (DB 28a); MVCC (DB 28) and locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt`, `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-ir-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo`, `crossdb-txn-demo`, `crossdb-buffer-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 14, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 28a, DB 35, DB 36, DB 37, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-ir-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo`, `crossdb-txn-demo`, `crossdb-buffer-demo`, `crossdb-plan-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 14, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 28a, DB 35, DB 36, DB 37, DB 46, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -454,6 +454,24 @@ Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` 
 - **Nonnull** (decision 25): a column's declared nullability holds where a node defines it. Above that, a column passed through keeps its input's fact, except on the padded side of an outer join or a left `Apply`, for a group column a grouping set leaves out, and through `GapFill` (only the bucket and partition columns stay). A filter, or the predicate of an inner or semi join, adds the columns whose direct comparison or `is_not_null` test rejects nulls.
 - **Provenance** (decision 16): the base tables each output column may come from, kept while the column passes through; **row ids**: the tables whose row-id column is still an output.
 - **Outer columns**: the columns a subtree uses that no node in it produces. An `Apply` must list exactly its inner side's references to its outer side as `params`, and a returned node may have none.
+
+## Access paths and EXPLAIN (DB 46)
+
+DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate: for each table a statement's IR reads, it picks an access path from the catalog's indexes and keys, and checks it against the session's scan policy. The rules are in the CrossQL Reference, [Plans and EXPLAIN](CrossDB-CrossQL-Reference#plans-and-explain). `EXPLAIN` returns the plan as [crossdb-plan/1](CrossDB-Plan-Format) rows. DB 41 (planned) builds the executor from these plans.
+
+| Piece | Where | What it does | Tested by |
+| -- | -- | -- | -- |
+| Plan | `crossdb/crates/crossdb-opt/src/plan.rs` | The physical plan over the IR: a node per IR node (copied per use when the IR shares one), with `Scan`'s access (`full-scan`, `index-seek`, `index-range`), `IndexNestedLoopJoin` and `ElementScan` | `tests/plan.rs` |
+| Access choice | `src/access.rs` | The candidates (indexes in creation order, then the primary key, then the unique keys); the conjuncts that use an index prefix by equality, then one range; the best candidate by matched columns, equalities and uniqueness; the scan check (`indexed`, `not-checked`, `exempt`, `refused`) and exempt paths | `tests/plan.rs` |
+| Builder | `src/build.rs` | Walks the IR from the root, passing conjuncts down to the reads they restrict and stopping at barriers; picks a join's inner side; plans a `Match`'s element tables; caps the plan at 1,000,000 nodes (`CQ-PLAN-0002`); `Plan::refusal` gives `CQ-PLAN-0001`, naming the table | `tests/plan.rs`; the node cap's unit test |
+| Rows | `src/rows.rs` | The plan as `crossdb-plan/1` rows in pre-order, and their COPY text form: `write_rows`, and `read_rows` with located errors | `tests/rows.rs`; `tests/golden.rs`; `crossdb-golden` |
+| Statements | `src/explain.rs` | `plan_statement`: an `EXPLAIN` gives its rows whatever the policy; any other statement is refused under `SCAN POLICY FORBID` if a read is refused | `tests/plan.rs` |
+| Planning metrics (rule 8) | `src/metrics.rs` | `plan_observed`: `crossql.plan.duration` by statement kind, `crossql.plan.refused` by table, `crossql.plan.exempt` by table and path, and `crossql.plan.explain`, in a DB 11 metrics registry | `tests/metrics.rs` |
+| Grammar and binder | `crossdb-crossql`, `crossdb-bind` | `EXPLAIN`, `SET SESSION SCAN POLICY FORBID \| ALLOW` (the session's `ScanPolicy`, `Forbid` by default) and `PATH … ALLOW SCAN 'reason'` (the catalog's `QueryPath`) | the corpus file `plan-01.cqc` |
+| Declared paths of a module | `orm/testing/orm-plan-paths` | Compiles `messaging.cxs`, binds its DDL and plans every declared path's lookup under `FORBID`: each is an index access | its own tests |
+| Demo | `crossdb/demos/crossdb-plan-demo` | Five scenes (`EXPLAIN` of a join and a `MATCH` as rows and a tree, `FORBID` refusing a scan until an index exists, an exempt path, a DDL script's declared paths, the planning metrics) and a REPL with `\rows` and `\metrics` | its own tests, including the REPL through stdin |
+
+The planner is rule-based: it keeps no statistics, so `estimate_rows` is null (DB 46a, planned), and `EXPLAIN ANALYZE` is `CQ-PLAN-0003` until DB 46b. Its performance work is deferred to the final phase (rule 20).
 
 ## Errors, diagnostics and telemetry (DB 11)
 

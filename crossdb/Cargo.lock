@@ -381,6 +381,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-plan-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-lower",
+ "crossdb-opt",
+]
+
+[[package]]
 name = "crossdb-policy"
 version = "0.1.0"
 

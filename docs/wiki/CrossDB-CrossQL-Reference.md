@@ -4,7 +4,7 @@ _Last updated: 2026-12-11, during JAM-773 (DB 46): `EXPLAIN`, the scan policy an
 
 **CrossQL** is CrossDB's query language. It combines SQL, pipe syntax, graph queries (GQL and SQL/PGQ), document paths and hierarchy steps in one language, so a single query can join tables, follow a graph, read inside documents and walk a tree. This page is the **specification of CrossQL 1**: its grammar, its meaning, its result model and its errors.
 
-**Status: read and checked, not yet run.** The parser (DB 35, see [Parser](#parser)) and the binder (DB 36, see [Binder](#binder)) are built, with the grammar file and its checker, the error catalogue and the conformance corpus (see [Conformance](#conformance)). Planned: plans (DB 37) and running queries end to end (DB 167a). Every statement below about what a query *does* when it runs is a requirement on those tickets.
+**Status: read and checked, not yet run.** The parser (DB 35, see [Parser](#parser)) and the binder (DB 36, see [Binder](#binder)) are built, with the grammar file and its checker, the error catalogue and the conformance corpus (see [Conformance](#conformance)). Each bound statement lowers to the logical IR (DB 37, [CrossDB IR Text Format](CrossDB-IR-Text-Format)), and its access paths are planned and checked against the scan policy, with `EXPLAIN` (DB 46, see [Plans and EXPLAIN](#plans-and-explain)). Planned: running queries end to end (DB 167a). Every statement below about what a query *does* when it runs is a requirement on those tickets.
 
 For the engine, see [CrossDB Architecture](CrossDB-Architecture). The conformance corpus's file format is on [CrossDB CrossQL Corpus Format](CrossDB-CrossQL-Corpus-Format).
 
