@@ -3,14 +3,17 @@
 //!
 //! The runner starts it with `clone3` and these descriptors: 0, 1 and 2 `/dev/null`, 3 the handoff (read to its end,
 //! which arrives only after the runner has written the uid and gid maps, moved init into the instance's cgroup and
-//! set its `oom_score_adj` to -1000), 4 the status pipe, 5 the run log, holding only its header. Init then:
+//! set its `oom_score_adj` to -1000), 4 the status pipe, 5 the run log, holding only its header, 6 the go-ahead pipe.
+//! Init then:
 //!
 //! 1. blocks CHLD, TERM, INT, HUP and QUIT, so they queue for `rt_sigtimedwait` (decision 66);
 //! 2. builds the mount tree: everything private, the root bind-mounted, `/tmp` and `/dev` as tmpfs, the device
 //!    nodes bind-mounted, a fresh `/proc`, the volumes, the secrets tmpfs; then the root read-only and `pivot_root`;
 //! 3. sets the host name, and the network over rtnetlink (decision 65);
 //! 4. forks the entry with its standard output and error on two pipes; the entry drops every capability, becomes uid
-//!    and gid 1000, sets `no_new_privs` and seccomp, unblocks every signal and execs;
+//!    and gid 1000, sets `no_new_privs` and seccomp, unblocks every signal and execs. Init writes "entry started" on
+//!    fd 4 and reads fd 6 until the runner's go-ahead byte or end of file (decision 105): it reaps nothing before
+//!    then, so the runner can read the entry's host pid from init's children list;
 //! 5. reads both pipes in two threads and appends each line to the run log (decision 80), forwards TERM, INT, HUP
 //!    and QUIT to the entry and reaps every child. When the entry exits, init kills every process left in the
 //!    namespace, so the pipes reach their end, writes the remaining lines, `dropped` and the `exit` record, syncs
@@ -55,6 +58,7 @@ pub fn main() -> ! {
     let handoff = iso::adopt_inherited_fd(3);
     let status = iso::adopt_inherited_fd(4);
     let log = iso::adopt_inherited_fd(5);
+    let go = iso::adopt_inherited_fd(6);
     let mut status = match status {
         Ok(fd) => File::from(fd),
         Err(_) => iso::exit_now(1),
@@ -81,8 +85,13 @@ pub fn main() -> ! {
         })
         .and_then(|w| {
             step(|| "block signals".into(), iso::block_signals(&blocked))?;
+            let go = step(|| "go-ahead descriptor".into(), go)?;
             setup(&handoff)?;
-            Ok((w, start_entry(&handoff, &status)?))
+            let entry = start_entry(&handoff, &status)?;
+            report(&mut status, &Status::EntryStarted);
+            // One byte, or end of file if the runner is gone; either way init goes on, so the entry is supervised.
+            let _ = File::from(go).read(&mut [0u8; 1]);
+            Ok((w, entry))
         });
     let (writer, entry) = match started {
         Ok(s) => s,

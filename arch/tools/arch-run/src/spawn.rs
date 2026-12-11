@@ -4,7 +4,7 @@
 //!
 //! 1. `clone3` into six new namespaces (`isolation::spawn_gated`); the child waits at a gate before it execs
 //!    `<exe> init` with descriptors 0 to 2 on `/dev/null`, 3 the handoff pipe, 4 the status pipe and 5 the run log
-//!    (its header already written);
+//!    (its header already written), 6 the go-ahead pipe (decision 105);
 //! 2. the uid and gid maps: inside 0 to 65,535 onto the slot's host range (`man 7 user_namespaces`);
 //! 3. the child into the instance's cgroup, and its `oom_score_adj` to -1000 so a group OOM kill spares it
 //!    (decision 82; [Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html), `memory.oom.group`);
@@ -18,12 +18,13 @@
 
 use crate::api::InstanceId;
 use crate::cgroup::Cgroup;
-use crate::handoff::Handoff;
+use crate::handoff::{Handoff, Status};
 use crate::rtnl;
 use crate::slots::{GATEWAY, UIDS_PER_INSTANCE};
 use crossdb_sys::isolation::{self as iso, Child};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, PipeReader, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -51,11 +52,106 @@ pub struct Spec<'a> {
     pub cgroup: &'a Cgroup,
 }
 
-/// A started instance: its init, and the read end of the status pipe.
+/// A started instance: its init, the read end of the status pipe and the write end of the go-ahead pipe.
 #[derive(Debug)]
 pub struct Launched {
     pub init: Child,
     pub status: PipeReader,
+    /// Init waits on this after "entry started" (decision 105).
+    go: PipeWriter,
+    /// Status bytes read but not yet decoded, and records decoded before "entry started".
+    partial: Vec<u8>,
+    early: Vec<Status>,
+}
+
+/// The entry's host pid, read from init's children list while init waits for the go-ahead (decision 105). Init has
+/// forked exactly one child by then, and reaps nothing before the go-ahead, so the list holds only the entry, alive or
+/// a zombie (`man 5 proc`, `/proc/pid/task/tid/children`).
+pub fn entry_pid(init: u32) -> io::Result<u32> {
+    let path = format!("/proc/{init}/task/{init}/children");
+    let text = fs::read_to_string(&path)?;
+    parse_children(&text)
+        .ok_or_else(|| io::Error::other(format!("{path}: expected one child, read {text:?}")))
+}
+
+fn parse_children(text: &str) -> Option<u32> {
+    let mut it = text.split_ascii_whitespace();
+    let pid = it.next()?.parse().ok()?;
+    it.next().is_none().then_some(pid)
+}
+
+/// How the wait for the entry ended ([`Launched::await_entry`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum EntryStart {
+    /// The entry was forked; its host pid. Init has been given the go-ahead.
+    Running(u32),
+    /// Init ended without forking the entry; what it wrote (normally one "setup failed").
+    Failed(Vec<Status>),
+}
+
+impl Launched {
+    /// Reads init's status records until "entry started", reads the entry's host pid and gives init the go-ahead
+    /// (decision 105). Records read on the way (the entry's own "setup failed" can come first) are kept for
+    /// [`Launched::rest_of_status`]. Times out after `limit` with `TimedOut`; the caller then stops the instance.
+    pub fn await_entry(&mut self, limit: Duration) -> io::Result<EntryStart> {
+        let end = Instant::now() + limit;
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Some((rec, n)) =
+                Status::decode_next(&self.partial).map_err(io::Error::other)?
+            {
+                self.partial.drain(..n);
+                if rec == Status::EntryStarted {
+                    let pid = entry_pid(self.init.pid() as u32);
+                    go_ahead(&mut self.go);
+                    return pid.map(EntryStart::Running);
+                }
+                self.early.push(rec);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "init did not start the entry",
+                ));
+            }
+            let mut fds = [iso::PollEntry {
+                fd: self.status.as_raw_fd(),
+                events: iso::POLL_IN,
+                revents: 0,
+            }];
+            if iso::poll(&mut fds, left.as_millis().min(i32::MAX as u128) as i32)? == 0 {
+                continue;
+            }
+            match self.status.read(&mut buf) {
+                Ok(0) => {
+                    if !self.partial.is_empty() {
+                        return Err(io::Error::other("init's status ends inside a record"));
+                    }
+                    return Ok(EntryStart::Failed(std::mem::take(&mut self.early)));
+                }
+                Ok(n) => self.partial.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Every status record not yet returned, once init has exited: those kept by [`Launched::await_entry`], then the
+    /// rest of the pipe to its end.
+    pub fn rest_of_status(&mut self) -> io::Result<Vec<Status>> {
+        self.status.read_to_end(&mut self.partial)?;
+        let mut all = std::mem::take(&mut self.early);
+        all.extend(
+            Status::decode_all(&std::mem::take(&mut self.partial)).map_err(io::Error::other)?,
+        );
+        Ok(all)
+    }
+}
+
+/// Lets init go on after "entry started" (decision 105). A failed write means init has ended; nothing is lost.
+fn go_ahead(go: &mut PipeWriter) {
+    let _ = go.write_all(b"g");
 }
 
 fn context<T>(what: &str, r: io::Result<T>) -> io::Result<T> {
@@ -75,6 +171,7 @@ pub fn launch(spec: Spec<'_>) -> io::Result<Launched> {
     let (handoff_r, mut handoff_w) = std::io::pipe()?;
     let (status_r, status_w) = std::io::pipe()?;
     let (gate_r, mut gate_w) = std::io::pipe()?;
+    let (go_r, go_w) = std::io::pipe()?;
     let fds: Vec<(OwnedFd, i32)> = vec![
         (dev_null()?, 0),
         (dev_null()?, 1),
@@ -82,6 +179,7 @@ pub fn launch(spec: Spec<'_>) -> io::Result<Launched> {
         (handoff_r.into(), 3),
         (status_w.into(), 4),
         (spec.log.into(), 5),
+        (go_r.into(), 6),
     ];
     let init = context(
         "clone3",
@@ -120,6 +218,9 @@ pub fn launch(spec: Spec<'_>) -> io::Result<Launched> {
         Ok(()) => Ok(Launched {
             init,
             status: status_r,
+            go: go_w,
+            partial: Vec::new(),
+            early: Vec::new(),
         }),
         Err(e) => {
             // If init had already ended (a failed exec exits 127), say so: it is usually the cause.
@@ -220,4 +321,18 @@ pub fn log_path(state: &Path, id: &InstanceId, start: u32) -> PathBuf {
         .join("logs")
         .join(crate::state::id_hex(id))
         .join(format!("{start}.cxl"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_children_list_must_hold_exactly_one_pid() {
+        assert_eq!(parse_children("4242 "), Some(4242));
+        assert_eq!(parse_children("4242"), Some(4242));
+        assert_eq!(parse_children(""), None);
+        assert_eq!(parse_children("1 2 "), None);
+        assert_eq!(parse_children("x"), None);
+    }
 }

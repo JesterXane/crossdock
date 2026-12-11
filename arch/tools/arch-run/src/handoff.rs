@@ -304,6 +304,10 @@ impl Handoff {
 pub enum Status {
     /// Setting up the instance failed before the entry ran; the text says which step and why.
     SetupFailed(String),
+    /// Init forked the entry and now waits on fd 6 for the runner's go-ahead before it reaps anything (decision
+    /// 105). Until then the entry, even one that has already ended, stays init's child, so the runner reads its host
+    /// pid from `/proc/<init>/task/<init>/children` without a race.
+    EntryStarted,
     /// The entry ended.
     Exited(Exit),
 }
@@ -324,6 +328,7 @@ impl Status {
                 w.u16(end as u16);
                 w.0.extend_from_slice(&t.as_bytes()[..end]);
             }
+            Status::EntryStarted => w.u8(3),
             Status::Exited(e) => {
                 w.u8(2);
                 match e {
@@ -347,28 +352,44 @@ impl Status {
         let mut r = R(b);
         let mut out = Vec::new();
         while !r.0.is_empty() {
-            out.push(match r.u8()? {
-                1 => {
-                    let n = r.u16()? as usize;
-                    if n > MAX_STATUS_TEXT {
-                        return Err(DecodeError("status text over the limit"));
-                    }
-                    let t = std::str::from_utf8(r.take(n)?)
-                        .map_err(|_| DecodeError("status text is not UTF-8"))?;
-                    Status::SetupFailed(t.to_string())
-                }
-                2 => {
-                    let (kind, v) = (r.u8()?, r.u8()?);
-                    Status::Exited(match (kind, v) {
-                        (1, c) => Exit::Code(c),
-                        (2, s @ 1..=64) => Exit::Signal(s),
-                        _ => return Err(DecodeError("bad exit")),
-                    })
-                }
-                _ => return Err(DecodeError("unknown status record")),
-            });
+            out.push(Self::decode_one(&mut r)?);
         }
         Ok(out)
+    }
+
+    /// Decodes the first record of `b`, for a reader that has not reached end of file: `None` while `b` holds only
+    /// part of a record, else the record and its length in bytes.
+    pub fn decode_next(b: &[u8]) -> Result<Option<(Status, usize)>, DecodeError> {
+        let mut r = R(b);
+        match Self::decode_one(&mut r) {
+            Ok(s) => Ok(Some((s, b.len() - r.0.len()))),
+            Err(DecodeError("truncated")) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn decode_one(r: &mut R<'_>) -> Result<Status, DecodeError> {
+        Ok(match r.u8()? {
+            1 => {
+                let n = r.u16()? as usize;
+                if n > MAX_STATUS_TEXT {
+                    return Err(DecodeError("status text over the limit"));
+                }
+                let t = std::str::from_utf8(r.take(n)?)
+                    .map_err(|_| DecodeError("status text is not UTF-8"))?;
+                Status::SetupFailed(t.to_string())
+            }
+            2 => {
+                let (kind, v) = (r.u8()?, r.u8()?);
+                Status::Exited(match (kind, v) {
+                    (1, c) => Exit::Code(c),
+                    (2, s @ 1..=64) => Exit::Signal(s),
+                    _ => return Err(DecodeError("bad exit")),
+                })
+            }
+            3 => Status::EntryStarted,
+            _ => return Err(DecodeError("unknown status record")),
+        })
     }
 }
 
@@ -497,6 +518,7 @@ mod tests {
             Status::Exited(Exit::Code(0)),
             Status::Exited(Exit::Code(255)),
             Status::Exited(Exit::Signal(9)),
+            Status::EntryStarted,
         ];
         let bytes: Vec<u8> = all.iter().flat_map(Status::encode).collect();
         assert_eq!(Status::decode_all(&bytes).unwrap(), all);
@@ -509,6 +531,20 @@ mod tests {
         }
         assert!(Status::decode_all(&[2, 2, 0]).is_err());
         assert!(Status::decode_all(&[9]).is_err());
+        // A reader that has not reached end of file waits for the rest of a record.
+        let enc = Status::SetupFailed("abc".into()).encode();
+        assert_eq!(Status::decode_next(&enc[..4]).unwrap(), None);
+        let mut two = enc.clone();
+        two.extend(Status::EntryStarted.encode());
+        assert_eq!(
+            Status::decode_next(&two).unwrap(),
+            Some((Status::SetupFailed("abc".into()), enc.len()))
+        );
+        assert_eq!(
+            Status::decode_next(&two[enc.len()..]).unwrap(),
+            Some((Status::EntryStarted, 1))
+        );
+        assert!(Status::decode_next(&[9]).is_err());
         assert!(Status::decode_all(&[1, 5, 0, b'a']).is_err());
     }
 }

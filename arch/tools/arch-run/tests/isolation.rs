@@ -129,6 +129,17 @@ impl Rig {
             cgroup: &cg,
         })
         .unwrap();
+        let mut launched = launched;
+        // Decision 105: the entry's host pid, then the go-ahead. A setup failure is left for `finish` to show.
+        if let spawn::EntryStart::Running(pid) =
+            launched.await_entry(Duration::from_secs(30)).unwrap()
+        {
+            assert_ne!(
+                pid,
+                launched.init.pid() as u32,
+                "the entry is init's child, not init"
+            );
+        }
         (launched, cg, log_path, host_if)
     }
 }
@@ -157,13 +168,11 @@ fn finish(
 ) -> (Vec<(Stream, String)>, Exit, String) {
     assert!(l.init.wait_exit(30_000).unwrap(), "init did not end");
     l.init.wait().unwrap();
-    let mut status = String::new();
-    let mut r = l.status;
-    let mut b = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut r, &mut b);
-    if let Ok(all) = arch_run::handoff::Status::decode_all(&b) {
-        status = format!("{all:?}");
-    }
+    let mut l = l;
+    let status = match l.rest_of_status() {
+        Ok(all) => format!("{all:?}"),
+        Err(e) => format!("{e}"),
+    };
     spawn::remove_host_link(host_if).unwrap();
     let _ = cg.remove();
     let read = runlog::read_file(log).unwrap().unwrap();
