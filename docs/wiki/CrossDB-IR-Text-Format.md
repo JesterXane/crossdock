@@ -112,15 +112,93 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | Typed null | `null(INT64)` |
 | Predicate | `<name>(<args>)`, for example `and(eq(#2, $1), gt(#4, lit(INT32, 0)))` |
 | Other call | `<name><<type>>(<args>)`, for example `add<INT64>(#1, #2)`, `fn.upper<TEXT>(#3)` |
+| Current element | `@`, inside a path filter |
 
-- **A literal's value** is written as DB 23 writes a value inside a composite (`crossdb_types::value::element_text`): numbers and booleans bare, every other scalar in single quotes.
-- **Predicates** return `BOOLEAN` and carry no type: `and`, `or`, `not`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_null`, `is_not_null`, `is_distinct`, `is_not_distinct`, `like`, `similar`, `in_list`, `between`, `is_descendant`, `is_ancestor`. `and`, `or` and `not` take `BOOLEAN` arguments; the comparisons, `in_list` and `between` take arguments of one type.
-- **Every other call** carries its result type in angle brackets: `add`, `sub`, `mul`, `div`, `mod`, `neg`, `concat`, `coalesce`, `nullif`, `level`, `case`, and the built-in functions of `grammar/functions-1.txt` (DB 36 decision 11) as `fn.<name>`. The type comes from the binder, so the IR never re-implements its typing rules. `coalesce` and `nullif` take arguments of their result type.
-- **`case<T>(c1, v1, c2, v2, …[, else])`** is a searched CASE: conditions are `BOOLEAN`, values are `T`, and an odd final argument is the `ELSE`. A simple CASE lowers to `eq` conditions.
-- **Special forms:** `cast(<expr>, <type>)`; `collate(<expr>, "<collation>")`; `navigate(<expr>, '<path>', lax|strict[, <type>])` for `NAVIGATE`, which is `DOCUMENT` without a type; `has(<expr>, '<path>')` for `HAS`. A path is CrossQL path syntax in single quotes, and its operand is a `DOCUMENT` or `JSON` value.
+- **A literal's value** is written as DB 23 writes a value inside a composite (`crossdb_types::value::element_text`): numbers and booleans bare, every other scalar in single quotes. CrossQL's typed literals (`DATE '…'`, `TIMESTAMP '…'`) and `INTERVAL` literals are literals here too, of their type.
+- **Predicates** return `BOOLEAN` and carry no type. **Every other call** carries its result type in angle brackets. The type comes from the binder, so the IR never re-implements its typing rules.
+- **Arguments** are expressions, followed in some functions by **modifiers**, in the fixed order the tables below give:
+  - a **word**, lowercase, written bare: `extract<INT32>(year, #3)`, `is_json(#2, object, unique)`;
+  - a **name** in single quotes, which is not a value: a field, a property, a record field or a `PASSING` name, `member<TEXT>(#4, 'zip')`;
+  - a **type**: `is_typed(#3, INT64)`;
+  - an **option group**, `word(…)`, holding words and expressions: `on_empty(default, lit(INT64, 0))`, `passing('a', #3)`.
+- `case<T>(c1, v1, c2, v2, …[, else])` is a searched CASE: conditions are `BOOLEAN`, values are `T`, and an odd final argument is the `ELSE`. A simple CASE lowers to `eq` conditions.
+- **Negation** is `not(…)` around the positive form: `NOT LIKE` is `not(like(…))`, `IS NOT TRUE` is `not(is_true(…))`. `IS NOT NULL` and `IS NOT DISTINCT FROM` have their own predicates.
+- **Special forms:** `cast(<expr>, <type>)`; `collate(<expr>, "<collation>")`.
 - Every implicit conversion is an explicit `cast` (DB 37 decision 6).
 - Subqueries never appear inside expressions. They lower to `Apply` (DB 37 decision 9), whose output column the expression then names.
 - Expressions nest at most 256 deep; a deeper statement is `CQ-LOWER-0002` when lowered, and a read error here.
+
+### Predicates
+
+| Function | Arguments |
+| -- | -- |
+| `and`, `or` | two or more `BOOLEAN` |
+| `xor` | two `BOOLEAN` |
+| `not`, `is_true`, `is_false`, `is_unknown` | one `BOOLEAN` |
+| `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_distinct`, `is_not_distinct` | two of one type |
+| `is_null`, `is_not_null` | one |
+| `between`, `between_symmetric` | three of one type: value, low, high |
+| `in_list` | a value, then one or more of its type |
+| `like`, `similar` | text, pattern, then an optional escape |
+| `like_regex` | text, pattern, then optional flags |
+| `overlaps` | two `ROW`s of two values each |
+| `is_descendant`, `is_ancestor` | two `HIERARCHY` |
+| `is_json` | text or a document; a word `value`, `object`, `array` or `scalar`; then the word `unique` for `WITH UNIQUE KEYS` |
+| `is_labeled` | a node or edge; the label expression as a name (`'Customer|Supplier'`) |
+| `is_directed` | an edge |
+| `is_typed` | a value; a type |
+| `is_source_of`, `is_destination_of` | a node, an edge |
+| `has` | a document; a [path](#paths) |
+| `json_exists` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)` and `on_error(error|true|false|unknown)` |
+
+### Other calls
+
+| Function | Arguments |
+| -- | -- |
+| `add`, `sub`, `mul`, `div`, `mod` | two |
+| `neg` | one |
+| `concat` | two |
+| `coalesce` | two or more, of the result type |
+| `nullif` | two, of the result type |
+| `level` | one `HIERARCHY` |
+| `case` | see above |
+| `member` | a document, record, row or graph element; a name |
+| `subscript` | an array, multiset or document; an index |
+| `at_time_zone` | a time or timestamp; a zone |
+| `at_local` | a time or timestamp |
+| `extract` | a word (`year`, `month`, `day`, `hour`, `minute`, `second`, `timezone_hour`, `timezone_minute`); a datetime or interval |
+| `substring` | text, start, then an optional length |
+| `trim` | a word `both`, `leading` or `trailing`; text; then optional characters |
+| `overlay` | text, the text placed, start, then an optional length |
+| `current_date`, `current_time`, `current_timestamp`, `local_time`, `local_timestamp` | none |
+| `row`, `array`, `list`, `path` | zero or more |
+| `record` | pairs of a name and a value |
+| `navigate` | a document; a [path](#paths) |
+| `format_json` | text: CrossQL's `FORMAT JSON` on a value |
+| `json_value` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `default` followed by an expression |
+| `json_query` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `empty_array`, `empty_object` |
+| `json_object` | pairs of a key and a value; then a word `null_on_null` or `absent_on_null`, then the word `unique` |
+| `json_array` | zero or more values; then a word `null_on_null` or `absent_on_null` |
+| `json_serialize`, `json_scalar` | one |
+| `json_parse` | text, then the word `unique` |
+| `default` | none: a column's default in `Insert`, `Update` and `Merge` |
+| `fn.<name>` | a built-in function of `grammar/functions-1.txt` (DB 36 decision 11) |
+
+`passing('<name>', e)` repeats once per `PASSING` item. The aggregates `json_objectagg` (key, value, then `null_on_null` or `absent_on_null`, then `unique`) and `json_arrayagg` (a value, then `null_on_null` or `absent_on_null`) appear only in `Aggregate`'s `aggs`, with any `ORDER BY` as their `order(…)`.
+
+### Paths
+
+`navigate<T>(d, lax|strict, <path>)` and `has(d, lax|strict, <path>)` follow CrossQL's document path (CrossDB CrossQL Reference, `NAVIGATE`). `<path>` is a run of steps with no spaces between them:
+
+| Step | Meaning |
+| -- | -- |
+| `.name` | a member (a name, plain or in double quotes) |
+| `.*` | every member |
+| `[*]` | every element |
+| `[e, e to e, …]` | the elements at these indexes and ranges (`INT64` expressions) |
+| `[* where p]`, `[e, … where p]` | those elements for which `p` holds; inside `p`, `@` is the element, and a bare name in CrossQL is `member<T>(@, 'name')` here |
+
+Example: `navigate<TEXT>(#2, lax, .shipping[lit(INT64, 0)].zip)`. A path with no `AS` type is `DOCUMENT`. `@` has type `DOCUMENT`.
 
 ## Operator catalogue
 
@@ -153,30 +231,51 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `Assert` | 1 | `cond(e)`, `payload(e, …)?` | passes |
 | `Choose` | 2 or more | `when(e, …)`, `map(…)` | the `map` targets. One condition per input, or one fewer (the last input is the else). Lowers the pipe `IF` |
 
-`TEE` and `FORK` lower to several roots that share their input. `DESCRIBE` lowers to `Values`. `WITH` lowers to a shared node, not an operator. `ASOF` reads lower to `AsOf` over a `Scan`.
+`TEE` and `FORK` lower to several roots that share their input. `DESCRIBE` lowers to `Values`, one row per column of its input (DB 37 decision 29). `WITH` lowers to a shared node, not an operator. `ASOF` reads lower to `AsOf` over a `Scan`.
 
 ### Graph
 
 | Operator | Inputs | Fields | Outputs |
 | -- | -- | -- | -- |
-| `Match` | 0 or 1 | `graph(g)`, `pattern('…')`, `vars(#v := node|edge|path, …)`, `mode(walk|trail|acyclic|simple)?`, `optional` | the input's columns, then `vars` |
+| `Match` | 0 or 1 | `graph(g)`, `pattern(<path pattern>, …)`, `keep(<prefix>)?`, `match-mode(repeatable-elements|different-edges)?`, `where(e)?`, `optional` | the input's columns, then each element and path variable the pattern defines, in pattern order |
 | `Expand` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `to(#m)`, `via(#e)?` | passes; defines `to`, `via` |
-| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `hops(min..max)` (`max` a number or `inf`), `mode(…)`, `select(all|any|shortest k)`, `to(#m)`, `path(#p)` | passes; defines `to`, `path` |
+| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `hops(min..max)` (`max` a number or `inf`), `mode(walk|trail|acyclic|simple)`, `select(all|any|shortest k)`, `to(#m)`, `path(#p)` | passes; defines `to`, `path` |
 | `WcojJoin` | 2 or more | `vars(#a, …)`, `order(#a, …)` | every input's columns, each once |
 
 Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into the others.
+
+**Patterns** are structured (DB 37 decision 30), in GQL's own notation ([ISO/IEC 39075:2024](https://www.iso.org/standard/76120.html), "Graph pattern"), with each variable written as the column it defines and every filter an IR expression:
+
+| Form | Text |
+| -- | -- |
+| Path pattern | `[#p = ][<prefix> ]<term>` |
+| Prefix | `all`, `any`, `any k`, `all-shortest`, `any-shortest`, `shortest k`, `shortest k groups`, each optionally followed by a path mode `walk`, `trail`, `simple` or `acyclic`; or a path mode alone |
+| Node | `(#v[ :<labels>][ where(e)])` |
+| Edge | `-[#v[ :<labels>][ where(e)]]->`, with GQL's seven directions: `-[ ]->`, `<-[ ]-`, `~[ ]~`, `<-[ ]->`, `<~[ ]~`, `~[ ]~>`, `-[ ]-` |
+| Concatenation | terms with nothing between them: `(#1)-[#2]->(#3)` |
+| Union | `a | b`; multiset alternation `a |+| b` |
+| Quantified | `<edge>{m,n}` or `<parenthesized>{m,n}`, with `n` a number or `inf`, as GQL allows; `*`, `+` and `?` are `{0,inf}`, `{1,inf}` and `{0,1}` |
+| Parenthesized | `[#p = ](<prefix-mode> <term>[ where(e)])` |
+
+- Every element defines a column, named or not, so `Match` outputs one per element; inside a quantifier the column is a group variable (a `LIST` of nodes or edges).
+- **Labels** use GQL's label expressions: names, `%`, `!x`, `x&y`, `x|y`, and parentheses, printed with the fewest parentheses that keep the meaning (`!` binds tightest, then `&`, then `|`).
+- A property map `{p: e}` lowers to `eq(member<T>(#v, 'p'), e)` in that element's `where`. An element's own `WHERE` stays on the element, since inside a quantifier it holds per iteration; the pattern's final `WHERE` is the `Match`'s `where`.
+- An element with no variable in CrossQL still gets a column; one that repeats a variable of the same pattern or of the input refers to that column instead of defining one.
 
 ### Documents, hierarchies, search and time series
 
 | Operator | Inputs | Fields | Outputs |
 | -- | -- | -- | -- |
-| `DocNavigate` | 1 | `src(#d)`, `path('…')`, `strict|lax`, `as(type)?`, `out(#x)` | passes; defines `out` |
+| `DocNavigate` | 1 | `src(#d)`, `lax|strict`, `path(<path>)`, `out(#x)` | passes; defines `out`, of the column's type ([paths](#paths)) |
+| `JsonTable` | 0 | `ctx(e)`, `format-json`, `path(e)`, `passing('<name>' := e, …)?`, `cols(<column>, …)`, `on-error(error|empty)?` (`EMPTY ARRAY` is `empty`) | defines the columns. A context that reads another table's columns is correlated through `Apply` |
 | `Unnest` | 1 | `src(e)`, `elem(#e)`, `ordinality(#o)?`, `outer` | passes; defines |
 | `TreeDescendants`, `TreeAncestors` | 1 | `src(#h)`, `out(#d)`, `depth(#n)?`, `max(e)?`, `inclusive` | passes; defines |
 | `TopKByScore` | 1 | `score(e)`, `k(e)`, `out(#s)` | passes; defines `out` |
 | `AsOf` | 1 | `at(e)` | passes: the input as of that time |
 | `TimeBucket` | 1 | `src(#t)`, `width(e)`, `origin(e)?`, `out(#b)` | passes; defines `out` |
 | `GapFill` | 1 | `bucket(#b)`, `from(e)`, `to(e)`, `width(e)`, `partition(…)?`, `fill(#a locf|null, …)` | passes |
+
+A `JsonTable` column is `#a ordinality`; or `#a path(e)?` followed by the flags and groups `exists`, `format-json`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on-empty(…)`, `on-error(…)`; or `nested(path(e) cols(…))`. A regular column's type is its `col` line's.
 
 `navigate` and `has` stay expressions wherever CrossQL writes them; `DocNavigate` is the operator the optimizer extracts when one path is computed once and reused (DB 37 decision 23).
 
@@ -188,10 +287,18 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 | `Update` | 1 (the rows, with their row ids) | `table(t)`, `rowid(#r)`, `set(column := e, …)`, `returning(…)?` | `returning` |
 | `Delete` | 1 | `table(t)`, `rowid(#r)`, `returning(…)?` | `returning` |
 | `Merge` | 2 (target, source) | `table(t)`, `rowid(#r)`, `on(e)`, `when(matched|not-matched [if(e)] then update(column := e, …)|delete|insert(column := e, …), …)`, `returning(…)?` | `returning` |
+| `GraphChange` | 1 (the bindings) | `graph(g)`, `action(insert|set|remove|delete)`, `items(…)`, `detach` | passes; `insert` also defines the variables of the elements it creates |
 | `Truncate` | 0 | `tables(t, …)` | none |
 | `Export` | 1 | `path(e)`, `format(name)`, `compression(name)?`, `overwrite` | none |
 
-`returning` is a `Project`-style list over the input's columns. GQL's graph writes lower to these operators on the tables the graph maps.
+`returning` is a `Project`-style list over the input's columns. A `Merge`'s `when` clauses are in their written order.
+
+GQL's graph writes lower to `GraphChange` (DB 37 decision 28). Its `items` by action:
+
+- `insert`: insert paths, `(#v :A&B {p := e, …})-[#e :R {…}]->(#w)`, with only the directions `-[ ]->`, `<-[ ]-` and `~[ ]~`. An element that names a column of the input refers to it; any other defines a column.
+- `set`: `#v.p := e` (one property), `#v := {p := e, …}` (all properties), `#v :L` (a label).
+- `remove`: `#v.p`, `#v :L`.
+- `delete`: the expressions to delete; `detach` for `DETACH DELETE`.
 
 ### Schema, transactions and sessions
 
@@ -231,4 +338,4 @@ The reader is test-only and reads only files from this repository, so rule 19's 
 
 | Version | Since | Change |
 | -- | -- | -- |
-| 1 | DB 37 (JAM-764) | First version. |
+| 1 | DB 37 (JAM-764) | First version. Revised before its first merge for DB 37 decisions 26 to 30: the functions of the binder's operators, structured paths and patterns, `JsonTable` and `GraphChange`. |
