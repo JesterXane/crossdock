@@ -1,11 +1,12 @@
 # Setup and Run
 
-_Last updated: 2026-12-12, during JAM-768 (DB 41)._
+_Last updated: 2026-12-12, during JAM-963 (ORM 6)._
 
 ## Prerequisites
 
 - .NET SDK 10.0.100 or later in the 10.0 band. `global.json` pins it with `rollForward: latestFeature`.
 - For CrossDB (`crossdb/`) and ARCH (`arch/`): [rustup](https://rustup.rs/). `crossdb/rust-toolchain.toml` and `arch/rust-toolchain.toml` pin Rust 1.100.1 with clippy and rustfmt, and rustup installs it the first time a cargo command runs in either folder. On Windows, Rust's MSVC target needs the Visual Studio C++ build tools. For the nightly Miri run, also `rustup toolchain install nightly-2026-12-06 --profile minimal -c miri -c rust-src`.
+- For the ORM (`orm/`), and for `dotnet build` itself since ORM 6 (JAM-963): the same rustup. `Crossdock.Pim`, `Crossdock.Messaging`, `tests/Crossdock.Orm.Generated.Tests` and `demos/Crossdock.Orm.Demo` list `.cxs` schema files as `OrmSchema` items, and the MSBuild target in `Directory.Build.targets` runs the ORM's compiler through cargo to generate their C# (wiki [ORM C# Output](ORM-CSharp-Output)). Without Rust, building them fails with one error `ORM-toolchain`. `orm/rust-toolchain.toml` pins the same Rust 1.100.1. On a new machine, run `cargo --version` once in `orm/` before the first `dotnet build`: it installs the pinned toolchain, which the parallel build would otherwise have several projects install at once. The first build also compiles the ORM's compiler (`orm-codegen-cli`, release mode); later builds skip any schema file whose hashes match its stamp.
 - Git, with Git LFS. The CrossDB tests and `crossdb-ucdgen` read the pinned Unicode and CLDR files in `crossdb/data/`, and the large ones are LFS files: run `git lfs install` once, then `git lfs pull --include="crossdb/data/**"`. The proof-of-done media in `docs/proof/media/` are LFS files too, but the build and tests never read them.
 
 On Windows:

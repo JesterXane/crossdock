@@ -82,6 +82,9 @@ jobs:
           chmod +x "$RUNNER_TEMP/rustup-init"
           "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the components orm/rust-toolchain.toml lists, once, here: otherwise each project the parallel
+          # build compiles has rustup install them at the same time, and the downloads collide.
+          (cd orm && "$HOME/.cargo/bin/cargo" --version)
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
