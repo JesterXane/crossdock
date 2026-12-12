@@ -38,3 +38,7 @@ policies.cxs len=1053 xxh64=be804ab9d682949a
 policies.sig len=370 xxh64=b711373211f0a66e
 queries.cxs len=1705 xxh64=a49784019ccce94d
 queries.sig len=1751 xxh64=f29b162c2c7448aa
+bad-query-returns-join.cxs len=435 xxh64=778cc80ecb7c3376
+bad-query-returns-join.error len=19 xxh64=7b3dee55195c7fb8
+query-returns-join.cxs len=736 xxh64=8cc5514a366b6af1
+query-returns-join.sig len=748 xxh64=3a24e530fb72535d

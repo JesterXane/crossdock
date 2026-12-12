@@ -345,5 +345,95 @@ fn check_returns(cx: &Context, st: &Statement, t: &str, pos: orm_schema::Pos) ->
             ));
         }
     }
-    Ok(())
+    let (entity, _) = origin::source(&st.tree, root, 0).expect("checked above");
+    check_joins(cx, st, root, entity, t).map_err(|why| Error::new(code::QUERY_RETURNS, pos, why))
+}
+
+/// Decision 18: under `returns t`, every join only filters. Its other side is one table, and its `ON` equates every
+/// column of one of that table's candidate keys (the primary key or a unique key) with a column of the rest, a
+/// parameter or a literal, so it
+/// matches at most one row and never repeats a row of `t`.
+fn check_joins(
+    cx: &Context,
+    st: &Statement,
+    rel: crossdb_bind::bound::RelId,
+    entity: crossdb_bind::bound::RelId,
+    t: &str,
+) -> Result<(), String> {
+    let tree = &st.tree;
+    let r = &tree.rels[rel.0 as usize];
+    if let RelOp::Join { kind, lateral } = &r.op {
+        let (left, right) = (r.inputs[0], r.inputs[1]);
+        let (mine, other) = if origin::contains(tree, left, entity) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let fail = |why: &str| Err(format!("returns {t}, but {why}"));
+        if *kind != crossdb_bind::bound::JoinKind::Inner || *lateral {
+            return fail("only an inner join that matches at most one row may join it");
+        }
+        let Some(table_rel) = origin::single_table(tree, other) else {
+            return fail("a join's other side isn't a single table");
+        };
+        let RelOp::Table(other_table) = &tree.rels[table_rel.0 as usize].op else {
+            unreachable!("single_table returns a table scan")
+        };
+        let name = other_table.name.last().text.clone();
+        let model = cx.model.tables.iter().find(|m| {
+            crossdb_catalog::Ident::new(m.name.as_str()).matches(other_table.name.last())
+        });
+        let mut pairs = Vec::new();
+        let all_eq = r
+            .exprs
+            .first()
+            .is_some_and(|&on| crate::policy::conjuncts(tree, on, &mut pairs));
+        let side = |e: &crossdb_bind::bound::Expr| match e.kind {
+            crossdb_bind::bound::ExprKind::Column {
+                levels: 0,
+                rel,
+                index,
+            } => origin::source(tree, rel, index),
+            _ => None,
+        };
+        let mut bound = Vec::new();
+        for (a, b) in pairs {
+            for (x, y) in [(a, b), (b, a)] {
+                // The other operand is a column of the rest of the query, a parameter or a literal.
+                let fixed = match y.kind {
+                    crossdb_bind::bound::ExprKind::Param(_)
+                    | crossdb_bind::bound::ExprKind::Literal(_) => true,
+                    _ => side(y).is_some_and(|(yr, _)| yr != table_rel),
+                };
+                if let Some((xr, xc)) = side(x)
+                    && xr == table_rel
+                    && fixed
+                {
+                    bound.push(xc);
+                }
+            }
+        }
+        let keyed = all_eq
+            && model.is_some_and(|m| {
+                m.candidate_keys()
+                    .any(|k| !k.is_empty() && k.iter().all(|c| bound.contains(c)))
+            });
+        if !keyed {
+            return Err(format!(
+                "returns {t}, but its join to {name} doesn't equate every column of a key of {name}, so it can repeat rows"
+            ));
+        }
+        return check_joins(cx, st, mine, entity, t);
+    }
+    match &r.op {
+        RelOp::Filter
+        | RelOp::Sort(_)
+        | RelOp::Limit { .. }
+        | RelOp::Extend
+        | RelOp::Project { .. } => r
+            .inputs
+            .first()
+            .map_or(Ok(()), |&i| check_joins(cx, st, i, entity, t)),
+        _ => Ok(()),
+    }
 }

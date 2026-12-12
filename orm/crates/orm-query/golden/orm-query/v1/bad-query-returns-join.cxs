@@ -1,0 +1,18 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+}
+
+/// returns brand, but the join matches every item of the brand, so a brand comes back once per item.
+query q(name text) returns brand = `FROM brand |> JOIN item ON item.brand_id = brand.id |> WHERE item.name = $name |> SELECT brand.id, brand.name`

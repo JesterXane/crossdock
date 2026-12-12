@@ -275,7 +275,7 @@ fn joins_on_a_foreign_key(cx: &Context, tree: &Tree, rel: RelId) -> bool {
 }
 
 /// Splits an `AND` tree into column equalities; false if any conjunct is something else.
-fn conjuncts<'t>(
+pub(crate) fn conjuncts<'t>(
     tree: &'t Tree,
     e: crossdb_bind::bound::ExprId,
     out: &mut Vec<(&'t Expr, &'t Expr)>,
