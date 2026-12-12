@@ -3,9 +3,11 @@
 //! - [`num`]: exact integer, decimal and float arithmetic, conversion and comparison;
 //! - [`time`]: the session time zone, datetime arithmetic, `EXTRACT` and `AT TIME ZONE`;
 //! - [`cast`]: the conversions of `CAST`;
-//! - [`text`]: `LIKE` and the string functions.
+//! - [`text`]: `LIKE` and the string functions;
+//! - [`doc`]: SQL values to and from JSON, and the JSON constructors.
 
 pub mod cast;
+pub mod doc;
 pub mod num;
 pub mod text;
 pub mod time;
