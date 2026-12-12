@@ -1,0 +1,10 @@
+format 1
+
+schema pim
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+query shout(id uuid) = `SELECT upper(name) FROM brand WHERE id = $id`

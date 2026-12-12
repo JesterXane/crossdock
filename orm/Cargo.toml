@@ -7,8 +7,9 @@
 #
 # Every member declares its layer in `[package.metadata.policy] layer`. A crate may depend on crates in its own layer
 # or a lower one. Besides the built-in `test`, `tool` and `demo` layers, each ORM ticket adds the layer of the crate it
-# creates (JAM-958 decision 3): `syntax` (ORM 2, JAM-959: the schema language's parser and printer) and
-# `compile` (ORM 3, JAM-960: the schema compiler).
+# creates (JAM-958 decision 3): `syntax` (ORM 2, JAM-959: the schema language's parser and printer),
+# `compile` (ORM 3, JAM-960: the schema compiler), `query` (ORM 4, JAM-961: the declared-query checker), and
+# `runtime` and `codegen` (ORM 5, JAM-962: what generated code uses, lowest; and the code generator, highest).
 
 [workspace]
 resolver = "3"
@@ -22,5 +23,5 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["syntax", "compile", "query"]
+layers = ["runtime", "syntax", "compile", "query", "codegen"]
 path-workspaces = ["../crossdb"]
