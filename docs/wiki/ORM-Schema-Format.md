@@ -447,10 +447,10 @@ Checker errors have the compiler's form, with the CrossQL code in place of the r
 
 ### Dynamic queries
 
-A query built at run time goes through the same checks (decision 11). `orm-query`'s builder starts from a table of a checked schema, and its `prepare()` returns the same signature as a declared query, or the same errors (decision 24):
+A query built at run time goes through the same checks (decision 11). `orm-query`'s builder (`orm/crates/orm-query/src/dynamic.rs`) starts from a table of a checked file (`Checked`, what `check_source` returns), and its `prepare()` returns the same signature as a declared query, or the same errors (decision 24):
 
 ```
-let q = Dynamic::from(&schema, "item")?
+let q = Dynamic::from(&checked, "item")?
     .join("fk_item_brand_id")?             // a declared foreign key
     .filter("brand.name", Cmp::Eq)?        // $p1, typed from the column
     .filter("item.discontinued_on", Cmp::IsNull)?
@@ -460,9 +460,10 @@ let q = Dynamic::from(&schema, "item")?
     .prepare()?;                           // parse, bind, plan under FORBID, signature
 ```
 
-- Each step is checked when it is called: an unknown table, column or foreign key is an error naming the step.
+- Each step is checked when it is called. A table the file doesn't have, a column not of a table in the query (columns are named `table.column`), an unknown foreign key, or a join whose tables are both, or neither, in the query already is `query-bind` (decision 30), with no CrossQL code, the position 0:0 and a message naming the step: `filter("item.nme"): item has no column nme`.
+- `join(fk)` follows a declared foreign key from either end: from the table that declares it to the table it references, or back. It is an inner join on the key's columns.
 - `Cmp` is `Eq`, `NotEq`, `Lt`, `LtEq`, `Gt`, `GtEq`, `IsNull` or `IsNotNull`. Each comparison other than the two null tests adds a parameter `$p1`, `$p2`, … in filter order, typed from its column and not accepting NULL. Filters are joined by `AND`.
-- `prepare()` renders a pipe query and checks it as a declared query with no `returns`, or with `returns` of the start table after `returns_entity()`. ORM 5 and ORM 9 expose the builder to Rust and C#.
+- `prepare()` renders a pipe query (`FROM`, then `|> JOIN`, `|> WHERE`, `|> ORDER BY`, `|> LIMIT` and `|> SELECT` steps; no `SELECT` without `returns_entity()` or `select`) and checks it as a declared query named `dynamic`, with no `returns`, or with `returns` of the start table after `returns_entity()`, which selects the start table's columns in schema order. Its errors are located in the rendered text (line 1, column 1 is its first byte), which `text()` returns. ORM 5 and ORM 9 expose the builder to Rust and C#.
 
 ## Canonical form
 
