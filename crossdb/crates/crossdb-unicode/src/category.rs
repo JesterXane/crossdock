@@ -5,9 +5,17 @@
 //! General_Category from `UnicodeData.txt` field 2, with `Cn` (Unassigned) for every code point the file does not
 //! list (UAX #44, <https://www.unicode.org/reports/tr44/>, section 5.7.1), and Block from `Blocks.txt`, with
 //! `No_Block` for every code point the file does not list (the file's `@missing` line).
+//!
+//! [`BinaryProperty`] gives the binary properties that the compatibility classes of UTS #18 (Unicode Regular
+//! Expressions, <https://www.unicode.org/reports/tr18/>, Annex C) are built from: `Alphabetic`, `Lowercase` and
+//! `Uppercase` from `DerivedCoreProperties.txt`, and `White_Space`, `Hex_Digit` and `Join_Control` from
+//! `PropList.txt`.
 
 pub use crate::generated::props::GeneralCategory;
-use crate::generated::props::{BLOCKS, GENERAL_CATEGORY, GENERAL_CATEGORY_NAMES};
+use crate::generated::props::{
+    ALPHABETIC, BLOCKS, GENERAL_CATEGORY, GENERAL_CATEGORY_NAMES, HEX_DIGIT, JOIN_CONTROL,
+    LOWERCASE, UPPERCASE, WHITE_SPACE,
+};
 use crate::table;
 
 /// The General_Category of `c`.
@@ -93,6 +101,36 @@ pub fn blocks() -> &'static [(u32, u32, &'static str)] {
     BLOCKS
 }
 
+/// A binary character property used by regular expression character classes (UTS #18, Annex C).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BinaryProperty {
+    Alphabetic,
+    Lowercase,
+    Uppercase,
+    WhiteSpace,
+    HexDigit,
+    JoinControl,
+}
+
+impl BinaryProperty {
+    /// The code point ranges with the property, in order.
+    pub fn ranges(self) -> &'static [(u32, u32)] {
+        match self {
+            BinaryProperty::Alphabetic => ALPHABETIC,
+            BinaryProperty::Lowercase => LOWERCASE,
+            BinaryProperty::Uppercase => UPPERCASE,
+            BinaryProperty::WhiteSpace => WHITE_SPACE,
+            BinaryProperty::HexDigit => HEX_DIGIT,
+            BinaryProperty::JoinControl => JOIN_CONTROL,
+        }
+    }
+
+    /// True if `c` has the property.
+    pub fn contains(self, c: char) -> bool {
+        table::in_ranges(self.ranges(), c as u32)
+    }
+}
+
 fn loose(s: &str) -> String {
     s.chars()
         .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
@@ -139,6 +177,18 @@ mod tests {
         }
         assert_eq!(next, 0x110000);
         assert!(general_category_ranges(GeneralCategory::Cn).contains(&(0x10FFFE, 0x10FFFF)));
+    }
+
+    #[test]
+    fn binary_properties() {
+        assert!(!BinaryProperty::Alphabetic.contains('\u{0301}'));
+        assert!(BinaryProperty::Alphabetic.contains('\u{0345}')); // Other_Alphabetic
+        assert!(BinaryProperty::Lowercase.contains('\u{00AA}')); // Other_Lowercase, gc Lo
+        assert!(BinaryProperty::Uppercase.contains('A'));
+        assert!(BinaryProperty::WhiteSpace.contains('\u{0085}'));
+        assert!(!BinaryProperty::WhiteSpace.contains('\u{200B}'));
+        assert!(BinaryProperty::HexDigit.contains('\u{FF21}'));
+        assert!(BinaryProperty::JoinControl.contains('\u{200D}'));
     }
 
     #[test]

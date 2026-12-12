@@ -241,6 +241,39 @@ fn props_file(ucd_dir: &Path) -> Result<String, String> {
         "SOFT_DOTTED",
         &ucd::property_file(&proplist, Some("Soft_Dotted"))?,
     );
+    // The properties of UTS 18 Annex C's compatibility classes (`[:alpha:]` and the rest), for regular expressions.
+    for (prop, table, file, text) in [
+        (
+            "Alphabetic",
+            "ALPHABETIC",
+            "DerivedCoreProperties.txt",
+            &derived,
+        ),
+        (
+            "Lowercase",
+            "LOWERCASE",
+            "DerivedCoreProperties.txt",
+            &derived,
+        ),
+        (
+            "Uppercase",
+            "UPPERCASE",
+            "DerivedCoreProperties.txt",
+            &derived,
+        ),
+        ("White_Space", "WHITE_SPACE", "PropList.txt", &proplist),
+        ("Hex_Digit", "HEX_DIGIT", "PropList.txt", &proplist),
+        ("Join_Control", "JOIN_CONTROL", "PropList.txt", &proplist),
+    ] {
+        bool_table(
+            &mut out,
+            &format!(
+                "{prop} ({file}), used by regular expression character classes (UTS 18, Annex C)."
+            ),
+            table,
+            &ucd::property_file(text, Some(prop))?,
+        );
+    }
     let emoji = read(ucd_dir, "emoji/emoji-data.txt")?;
     bool_table(
         &mut out,
@@ -360,7 +393,10 @@ fn general_category_table(out: &mut String, unicode_data: &str) -> Result<(), St
     out.push_str("}\n\n/// Every General_Category value with its short and long names, in UAX 44 Table 12's order.\n");
     out.push_str("pub static GENERAL_CATEGORY_NAMES: &[(GeneralCategory, &str, &str)] = &[\n");
     for (short, long) in GENERAL_CATEGORIES {
-        let _ = writeln!(out, "    (GeneralCategory::{short}, \"{short}\", \"{long}\"),");
+        let _ = writeln!(
+            out,
+            "    (GeneralCategory::{short}, \"{short}\", \"{long}\"),"
+        );
     }
     out.push_str("];\n\n/// Ranges of General_Category values (UnicodeData.txt); code points not covered are `Cn`.\n");
     out.push_str("pub static GENERAL_CATEGORY: &[(u32, u32, GeneralCategory)] = &[\n");
