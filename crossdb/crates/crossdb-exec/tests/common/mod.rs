@@ -211,3 +211,32 @@ pub fn plan_ops(db: &Arc<Db>, sql: &str) -> Vec<String> {
             .collect()
     })
 }
+
+/// Runs a data change on 4 workers: the rows it touched and the rows it returns.
+pub fn try_change(db: &Arc<Db>, sql: &str) -> Result<(u64, Vec<Row>), ExecError> {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    big_stack(move || {
+        let ir = db.lower(&sql)?;
+        let r = db.run_ir(&ir, 4)?;
+        Ok((r.affected.unwrap_or(0), r.rows.values()?))
+    })
+}
+
+/// Runs a data change and returns how many rows it touched.
+pub fn change(db: &Arc<Db>, sql: &str) -> u64 {
+    try_change(db, sql)
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        .0
+}
+
+/// Runs an IR text data change on 4 workers: the rows it touched and the rows it returns.
+pub fn try_ir_change(db: &Arc<Db>, text: &str) -> Result<(u64, Vec<Row>), ExecError> {
+    let db = Arc::clone(db);
+    let text = text.to_owned();
+    big_stack(move || {
+        let ir = crossdb_ir::text::read(&text).map_err(|e| ExecError::internal(e.to_string()))?;
+        let r = db.run_ir(&ir, 4)?;
+        Ok((r.affected.unwrap_or(0), r.rows.values()?))
+    })
+}

@@ -329,7 +329,7 @@ A `JsonTable` column is `#a ordinality`; or `#a path(e)?` followed by the flags 
 | `Truncate` | 0 | `tables(t, …)` | none |
 | `Export` | 1 | `path(e)`, `format(name)`, `compression(name)?`, `overwrite` | none |
 
-`returning` is a `Project`-style list over the input's columns. A `Merge`'s `when` clauses are in their written order.
+`returning` is a `Project`-style list over the input's columns (a `Merge`'s input is the target's columns, then the source's). Each input column whose `base` is a column of the changed table reads the row as written: the new values for `Insert`, `Update` and `Merge` (DB 42 decision 20), the deleted row for `Delete` and a `Merge` delete. A `Merge`'s `when` clauses are in their written order; a matched pair takes the first `matched` clause whose `if` holds, an unmatched source row the first `not-matched` clause.
 
 GQL's graph writes lower to `GraphChange` (DB 37 decision 28). Its `items` by action:
 

@@ -30,8 +30,10 @@ crossdb-buffer = { path = "../crossdb-buffer" }
 # DB 11's metrics registry, for the crossql.exec.* metrics (decision 10). Platform layer.
 crossdb-diag = { path = "../crossdb-diag" }
 
-[dev-dependencies]
-# Binding and lowering CrossQL text in the evaluator's tests.
+# DEFAULT, GENERATED and CHECK texts are compiled once per statement through DB 36's parser and binder and DB 37's
+# lowering (DB 42 decision 18). Query layer.
 crossdb-crossql = { path = "../crossdb-crossql" }
 crossdb-bind = { path = "../crossdb-bind" }
 crossdb-lower = { path = "../crossdb-lower" }
+
+[dev-dependencies]

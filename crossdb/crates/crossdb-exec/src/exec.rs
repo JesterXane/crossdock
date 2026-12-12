@@ -8,12 +8,15 @@
 //!
 //! An operator the executor doesn't run yet is `CQ-EXEC-0003`.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{ApplyKind, FrameUnits, JoinKind, Op, SetKind, SortKey};
+use crossdb_ir::op::{
+    ApplyKind, FrameUnits, JoinKind, MergeAction, MergeWhen, Op, OutItem, QName, SetKind, SortKey,
+};
 use crossdb_ir::{ColId, Expr, ExprId, Func, Ir, NodeId};
 use crossdb_opt::{Method, OrdCol, Order, Plan, PlanId, PlanOp};
 use crossdb_types::ty::Type;
@@ -21,6 +24,7 @@ use crossdb_types::value::Value;
 
 use crate::agg::AggDef;
 use crate::cancel::CancelToken;
+use crate::dml::{TableRules, rows_of};
 use crate::error::{ExecError, Result};
 use crate::eval::expr::{self, Env, Program, collation_of, column_collation};
 use crate::grant::QueryMemory;
@@ -34,7 +38,7 @@ use crate::progress::{Progress, QueryStats};
 use crate::sched::{ThreadWorkers, Workers};
 use crate::sort::{SortSpec, TopN, sort, top_n};
 use crate::sortagg::sorted_aggregate;
-use crate::source::{IndexRead, RangeEnd, Tables};
+use crate::source::{Changes, IndexRead, ROWID, RangeEnd, Row, RowId, TableSink, Tables};
 use crate::spill::SpillDir;
 use crate::vector::{BatchBuilder, ColumnMeta};
 use crate::window::{Bound, Offset, WinFrame, WinFunc, WindowSpec, window};
@@ -58,6 +62,8 @@ pub struct Options {
 pub struct QueryResult {
     pub columns: Vec<ColumnMeta>,
     pub rows: Rows,
+    /// For a data change: the rows it inserted, updated or deleted.
+    pub affected: Option<u64>,
 }
 
 /// The values of an outer row: its columns, their types and values.
@@ -77,6 +83,8 @@ struct Exec<'a> {
     ir: &'a Ir,
     plan: &'a Plan,
     tables: &'a dyn Tables,
+    /// The rows the last data change touched, for its result.
+    affected: Mutex<Option<u64>>,
 }
 
 /// Runs every root of `plan`, in order.
@@ -107,7 +115,12 @@ pub async fn execute(
         quiet: false,
         workers: workers.count(),
     };
-    let ex = Exec { ir, plan, tables };
+    let ex = Exec {
+        ir,
+        plan,
+        tables,
+        affected: Mutex::new(None),
+    };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
         workers,
@@ -127,9 +140,26 @@ pub async fn execute(
                 ColumnMeta::new(col.name.clone(), col.ty.clone(), col.nullable)
             })
             .collect();
-        out.push(QueryResult { columns, rows });
+        let affected = ex.affected.lock().unwrap_or_else(|p| p.into_inner()).take();
+        out.push(QueryResult {
+            columns,
+            rows,
+            affected,
+        });
     }
     Ok(out)
+}
+
+/// The row id at position `p` of an input row.
+fn row_id(row: &Row, p: usize) -> Result<RowId> {
+    match row.get(p) {
+        Some(Some(Value::Int64(id))) => Ok(*id),
+        _ => Err(ExecError::internal("a data change's input has no row id")),
+    }
+}
+
+fn row_ids(rows: &[Row], p: usize) -> Result<Vec<RowId>> {
+    rows.iter().map(|r| row_id(r, p)).collect()
 }
 
 fn not_supported(what: impl Into<String>) -> ExecError {
@@ -272,22 +302,19 @@ impl<'a> Exec<'a> {
             ));
         };
         let outputs = self.outputs(n);
-        if let Some(r) = rowid
-            && outputs.contains(r)
-        {
-            return Err(not_supported("reading row ids"));
-        }
         let src = self.tables.source(table).ok_or_else(|| {
             ExecError::internal(format!("the table {} has no source", table.0.join(".")))
         })?;
         let mut positions = Vec::with_capacity(outputs.len());
         let mut types = Vec::with_capacity(outputs.len());
         for c in outputs {
-            positions.push(
-                cols.iter().position(|x| x == c).ok_or_else(|| {
-                    ExecError::internal("a scan outputs a column it doesn't read")
-                })?,
-            );
+            positions.push(if Some(*c) == *rowid {
+                ROWID
+            } else {
+                cols.iter()
+                    .position(|x| x == c)
+                    .ok_or_else(|| ExecError::internal("a scan outputs a column it doesn't read"))?
+            });
             types.push(self.ir.column(*c).ty.clone());
         }
         let table_types = src.types();
@@ -536,8 +563,451 @@ impl<'a> Exec<'a> {
                 let flow = self.node(inputs[0], cx).await?;
                 self.match_recognize(n, flow, cx).await
             }
+            Op::Insert {
+                table,
+                map,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.insert(n, table, map, returning, flow, cx).await
+            }
+            Op::Update {
+                table,
+                rowid,
+                set,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.update(n, table, *rowid, set, returning, flow, cx)
+                    .await
+            }
+            Op::Delete {
+                table,
+                rowid,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.delete(n, table, *rowid, returning, flow, cx).await
+            }
+            Op::Merge {
+                table,
+                rowid,
+                on,
+                when,
+                returning,
+            } => {
+                let target = self.node(inputs[0], cx).await?;
+                let source = self.node(inputs[1], cx).await?;
+                self.merge(n, table, *rowid, *on, when, returning, target, source, cx)
+                    .await
+            }
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
+    }
+
+    /// The write side and the compiled rules of a data change's table.
+    fn target(&self, table: &QName) -> Result<(&'a dyn TableSink, TableRules)> {
+        let sink = self
+            .tables
+            .sink()
+            .ok_or_else(|| ExecError::internal("the tables are read-only"))?;
+        let def = sink.definition(table).ok_or_else(|| {
+            ExecError::internal(format!("the table {} has no definition", table.0.join(".")))
+        })?;
+        Ok((sink, TableRules::compile(table, &def)?))
+    }
+
+    /// A data change's input rows, with their layout and types.
+    async fn change_input(
+        &self,
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<(Vec<Row>, Vec<ColId>, Vec<Type>)> {
+        let layout = flow.layout.clone();
+        let types = flow.types.clone();
+        let rows = collect(flow, &cx.shared, cx.workers, "change", None).await?;
+        Ok((rows.values()?, layout, types))
+    }
+
+    /// Compiles `e` over `layout` and evaluates it for each value it is asked for, cast to column `p`'s type.
+    fn column_value(
+        &self,
+        rules: &TableRules,
+        p: usize,
+        prog: &Program,
+        row: &Row,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Value>> {
+        let v = prog.eval(row, &cx.shared.env)?;
+        rules.to_column(p, v, prog.ty(), &cx.shared.env)
+    }
+
+    /// RETURNING (decision 20): evaluated over the input row, with the target table's columns replaced by the
+    /// row as written (the new values, or the deleted row for a delete).
+    #[allow(clippy::too_many_arguments)]
+    fn returning(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rules: &TableRules,
+        items: &[OutItem],
+        layout: &[ColId],
+        types: &[Type],
+        rows: Vec<(Row, Row)>,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let outputs = self.outputs(n).to_vec();
+        let out_types: Vec<Type> = outputs
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        if items.is_empty() {
+            let rows = rows_of(out_types, &[])?;
+            return Ok(Flow::rows(Arc::new(rows), outputs, false));
+        }
+        // Each input position that holds a column of the target table, and its table position.
+        let mut base = Vec::new();
+        for (i, c) in layout.iter().enumerate() {
+            if let Some((t, col)) = &self.ir.column(*c).base
+                && t == table
+                && col != "rowid"
+                && let Ok(p) = rules.position(col)
+            {
+                base.push((i, p));
+            }
+        }
+        let mut progs = Vec::with_capacity(items.len());
+        for o in items {
+            progs.push(match o.expr {
+                Some(e) => Some(self.compile(e, layout)?),
+                None => None,
+            });
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for (mut input, written) in rows {
+            for (i, p) in &base {
+                let v = written[*p].clone();
+                input[*i] = match v {
+                    Some(v) if types[*i] != rules.types()[*p] => Some(crate::eval::cast::cast(
+                        &v,
+                        &rules.types()[*p],
+                        &types[*i],
+                        &cx.shared.env.cast_env(),
+                    )?),
+                    v => v,
+                };
+            }
+            let mut row = Vec::with_capacity(items.len());
+            for (o, prog) in items.iter().zip(&progs) {
+                row.push(match prog {
+                    Some(p) => p.eval(&input, &cx.shared.env)?,
+                    None => {
+                        let i = layout.iter().position(|c| *c == o.col).ok_or_else(|| {
+                            ExecError::internal("a returned column isn't in the input")
+                        })?;
+                        input[i].clone()
+                    }
+                });
+            }
+            out.push(row);
+        }
+        let layout: Vec<ColId> = items.iter().map(|o| o.col).collect();
+        let rows = rows_of(out_types, &out)?;
+        Ok(Flow::rows(Arc::new(rows), layout, false))
+    }
+
+    fn set_affected(&self, n: usize) {
+        *self.affected.lock().unwrap_or_else(|p| p.into_inner()) = Some(n as u64);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert(
+        &self,
+        n: NodeId,
+        table: &QName,
+        map: &[(ColId, String)],
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let mut mapped = Vec::with_capacity(map.len());
+        for (c, name) in map {
+            let i = layout
+                .iter()
+                .position(|x| x == c)
+                .ok_or_else(|| ExecError::internal("an inserted column isn't in the input"))?;
+            mapped.push((i, rules.position(name)?));
+        }
+        let env = &cx.shared.env;
+        let mut new = Vec::with_capacity(input.len());
+        for row in &input {
+            let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
+            for (i, p) in &mapped {
+                given[*p] = Some(rules.to_column(*p, row[*i].clone(), &types[*i], env)?);
+            }
+            new.push(rules.insert(sink, given, env)?);
+        }
+        sink.write(
+            table,
+            Changes {
+                insert: new.clone(),
+                ..Changes::default()
+            },
+        )?;
+        self.set_affected(new.len());
+        let pairs = input.into_iter().zip(new).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        set: &[(String, ExprId)],
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let rid = layout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the input"))?;
+        let mut sets = Vec::with_capacity(set.len());
+        for (name, e) in set {
+            sets.push((rules.position(name)?, self.compile(*e, &layout)?));
+        }
+        let ids = row_ids(&input, rid)?;
+        let old = sink.rows(table, &ids)?;
+        let mut update = Vec::with_capacity(input.len());
+        for ((row, old), id) in input.iter().zip(old).zip(&ids) {
+            let mut vals = Vec::with_capacity(sets.len());
+            for (p, prog) in &sets {
+                vals.push((*p, self.column_value(&rules, *p, prog, row, cx)?));
+            }
+            update.push((*id, rules.update(old, vals, &cx.shared.env)?));
+        }
+        let new: Vec<Row> = update.iter().map(|(_, r)| r.clone()).collect();
+        sink.write(
+            table,
+            Changes {
+                update,
+                ..Changes::default()
+            },
+        )?;
+        self.set_affected(new.len());
+        let pairs = input.into_iter().zip(new).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn delete(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let rid = layout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the input"))?;
+        // A row a join reaches twice is deleted, and returned, once.
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = Vec::new();
+        let mut ids = Vec::new();
+        for row in input {
+            let id = row_id(&row, rid)?;
+            if seen.insert(id) {
+                ids.push(id);
+                kept.push(row);
+            }
+        }
+        let old = sink.rows(table, &ids)?;
+        sink.write(
+            table,
+            Changes {
+                delete: ids,
+                ..Changes::default()
+            },
+        )?;
+        self.set_affected(kept.len());
+        let pairs = kept.into_iter().zip(old).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    /// MERGE (decision 9): each source row matches the target rows `on` is true for. A matched pair takes the
+    /// first `WHEN MATCHED` clause whose condition holds; an unmatched source row takes the first `WHEN NOT
+    /// MATCHED` clause. A target row matched by two source rows is `CQ-DML-0006`.
+    #[allow(clippy::too_many_arguments)]
+    async fn merge(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        on: ExprId,
+        when: &[MergeWhen],
+        returning: &[OutItem],
+        target: Flow,
+        source: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        enum Act {
+            Update(Vec<(usize, Program)>),
+            Delete,
+            Insert(Vec<(usize, Program)>),
+        }
+        struct Clause {
+            matched: bool,
+            cond: Option<Program>,
+            action: Act,
+        }
+        /// What one row of the merge does, in order, until the target rows it changes are read.
+        enum Step {
+            Update(RowId, Vec<(usize, Option<Value>)>, Row),
+            Delete(RowId, Row),
+            Insert(Row, Row),
+        }
+        let (sink, rules) = self.target(table)?;
+        let (trows, tlayout, ttypes) = self.change_input(target, cx).await?;
+        let (srows, slayout, stypes) = self.change_input(source, cx).await?;
+        let layout: Vec<ColId> = tlayout.iter().chain(&slayout).copied().collect();
+        let types: Vec<Type> = ttypes.iter().chain(&stypes).cloned().collect();
+        let rid = tlayout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the target"))?;
+        let env = &cx.shared.env;
+        let on = self.compile(on, &layout)?;
+        let compile_set = |set: &[(String, ExprId)]| -> Result<Vec<(usize, Program)>> {
+            set.iter()
+                .map(|(name, e)| Ok((rules.position(name)?, self.compile(*e, &layout)?)))
+                .collect()
+        };
+        let mut clauses = Vec::with_capacity(when.len());
+        for w in when {
+            clauses.push(Clause {
+                matched: w.matched,
+                cond: w.cond.map(|c| self.compile(c, &layout)).transpose()?,
+                action: match &w.action {
+                    MergeAction::Update(set) => Act::Update(compile_set(set)?),
+                    MergeAction::Delete => Act::Delete,
+                    MergeAction::Insert(set) => Act::Insert(compile_set(set)?),
+                },
+            });
+        }
+        let holds = |p: &Option<Program>, row: &Row| -> Result<bool> {
+            Ok(match p {
+                None => true,
+                Some(p) => p.eval(row, env)? == Some(Value::Boolean(true)),
+            })
+        };
+        let mut matched_by: HashMap<usize, usize> = HashMap::new();
+        let mut steps = Vec::new();
+        for (si, s) in srows.iter().enumerate() {
+            let mut any = false;
+            for (ti, t) in trows.iter().enumerate() {
+                let row: Row = t.iter().chain(s).cloned().collect();
+                if on.eval(&row, env)? != Some(Value::Boolean(true)) {
+                    continue;
+                }
+                any = true;
+                if matched_by.insert(ti, si).is_some() {
+                    return Err(ExecError::merge_many(
+                        "MERGE matched one target row with more than one source row",
+                    ));
+                }
+                for c in clauses.iter().filter(|c| c.matched) {
+                    if !holds(&c.cond, &row)? {
+                        continue;
+                    }
+                    let id = row_id(t, rid)?;
+                    match &c.action {
+                        Act::Update(set) => {
+                            let mut vals = Vec::with_capacity(set.len());
+                            for (p, prog) in set {
+                                vals.push((*p, self.column_value(&rules, *p, prog, &row, cx)?));
+                            }
+                            steps.push(Step::Update(id, vals, row));
+                        }
+                        Act::Delete => steps.push(Step::Delete(id, row)),
+                        Act::Insert(_) => {
+                            return Err(ExecError::internal("a WHEN MATCHED clause inserts"));
+                        }
+                    }
+                    break;
+                }
+            }
+            if any {
+                continue;
+            }
+            let row: Row = std::iter::repeat_n(None, tlayout.len())
+                .chain(s.iter().cloned())
+                .collect();
+            for c in clauses.iter().filter(|c| !c.matched) {
+                if !holds(&c.cond, &row)? {
+                    continue;
+                }
+                let Act::Insert(set) = &c.action else {
+                    return Err(ExecError::internal(
+                        "a WHEN NOT MATCHED clause doesn't insert",
+                    ));
+                };
+                let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
+                for (p, prog) in set {
+                    given[*p] = Some(self.column_value(&rules, *p, prog, &row, cx)?);
+                }
+                let new = rules.insert(sink, given, env)?;
+                steps.push(Step::Insert(row, new));
+                break;
+            }
+        }
+        // Read the target rows the matched clauses change, then complete the updated ones.
+        let ids: Vec<RowId> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Update(id, _, _) | Step::Delete(id, _) => Some(*id),
+                Step::Insert(..) => None,
+            })
+            .collect();
+        let mut old = sink.rows(table, &ids)?.into_iter();
+        let mut changes = Changes::default();
+        let mut pairs = Vec::with_capacity(steps.len());
+        for s in steps {
+            match s {
+                Step::Update(id, vals, row) => {
+                    let o = old
+                        .next()
+                        .ok_or_else(|| ExecError::internal("a missing target row"))?;
+                    let new = rules.update(o, vals, env)?;
+                    changes.update.push((id, new.clone()));
+                    pairs.push((row, new));
+                }
+                Step::Delete(id, row) => {
+                    let o = old
+                        .next()
+                        .ok_or_else(|| ExecError::internal("a missing target row"))?;
+                    changes.delete.push(id);
+                    pairs.push((row, o));
+                }
+                Step::Insert(row, new) => {
+                    changes.insert.push(new.clone());
+                    pairs.push((row, new));
+                }
+            }
+        }
+        sink.write(table, changes)?;
+        self.set_affected(pairs.len());
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
     }
 
     fn project(&self, n: NodeId, mut flow: Flow, cx: &Cx<'_>) -> Result<Flow> {

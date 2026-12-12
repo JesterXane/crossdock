@@ -505,10 +505,11 @@ fn key_exists(
             .is_some_and(|ids| ids.iter().any(|r| !removed.contains(&(*r as usize)))));
     }
     for (r, row) in rows.iter().enumerate() {
-        if let Some(row) = row {
-            if !removed.contains(&r) && encode(keys, &pick(row, cols))? == e {
-                return Ok(true);
-            }
+        if let Some(row) = row
+            && !removed.contains(&r)
+            && encode(keys, &pick(row, cols))? == e
+        {
+            return Ok(true);
         }
     }
     Ok(false)

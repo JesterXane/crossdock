@@ -21,6 +21,7 @@
 
 pub mod agg;
 pub mod cancel;
+pub mod dml;
 pub mod error;
 pub mod eval;
 pub mod exec;
