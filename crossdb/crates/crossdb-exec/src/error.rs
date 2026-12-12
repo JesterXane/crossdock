@@ -44,6 +44,8 @@ codes! {
     doc_many = "CQ-DOC-0003", "22034";
     doc_not_scalar = "CQ-DOC-0004", "2203F";
     doc_convert = "CQ-DOC-0005", "2203G";
+    /// `ERROR ON EMPTY`: the SQL/JSON path found no item.
+    doc_empty = "CQ-DOC-0008", "22035";
     /// The query was cancelled, or its deadline passed.
     cancelled = "CQ-EXEC-0001", "57014";
     /// The query needs more memory than its grant gives, and the operator can't spill.

@@ -247,6 +247,174 @@ fn documents_and_arrays() {
     assert_eq!(ok("s IS JSON"), Some(Value::Boolean(false)));
 }
 
+fn doc(s: &str) -> Option<Value> {
+    Some(Value::Document(Document::parse(s).unwrap()))
+}
+
+#[test]
+fn sql_json_query_functions() {
+    // JSON_VALUE: one scalar, as the RETURNING type (TEXT by default); JSON null is NULL.
+    assert_eq!(ok("JSON_VALUE(doc, '$.name')"), text("bolt"));
+    assert_eq!(
+        ok("JSON_VALUE(doc, '$.price' RETURNING DECIMAL(5, 2))"),
+        dec("1.25")
+    );
+    assert_eq!(
+        ok("JSON_VALUE(doc, '$.lines[last].qty' RETURNING INT32)"),
+        Some(Value::Int32(3))
+    );
+    assert_eq!(ok("JSON_VALUE(doc, '$.none')"), None);
+    assert_eq!(ok("JSON_VALUE(doc, '$.price * 2')"), text("2.5"));
+    assert_eq!(
+        ok("JSON_VALUE(doc, '$.lines[*] ? (@.qty > $q).sku' PASSING n - 5 AS q)"),
+        text("y")
+    );
+    // Empty results and errors: NULL by default, or as ON EMPTY and ON ERROR say.
+    assert_eq!(ok("JSON_VALUE(doc, '$.missing')"), None);
+    assert_eq!(
+        ok("JSON_VALUE(doc, '$.missing' DEFAULT 'none' ON EMPTY)"),
+        text("none")
+    );
+    assert_eq!(
+        code("JSON_VALUE(doc, '$.missing' ERROR ON EMPTY)"),
+        "CQ-DOC-0008"
+    );
+    assert_eq!(ok("JSON_VALUE(doc, '$.tags[*]')"), None);
+    assert_eq!(
+        code("JSON_VALUE(doc, '$.tags[*]' ERROR ON ERROR)"),
+        "CQ-DOC-0003"
+    );
+    assert_eq!(
+        code("JSON_VALUE(doc, '$.lines' ERROR ON ERROR)"),
+        "CQ-DOC-0004"
+    );
+    assert_eq!(
+        code("JSON_VALUE(doc, 'strict $.missing' ERROR ON ERROR)"),
+        "CQ-DOC-0001"
+    );
+    assert_eq!(
+        ok("JSON_VALUE(doc, 'strict $.missing' DEFAULT 'oops' ON ERROR)"),
+        text("oops")
+    );
+    assert_eq!(
+        code("JSON_VALUE(doc, '$.name' RETURNING INT32 ERROR ON ERROR)"),
+        "CQ-DOC-0005"
+    );
+    // A path that doesn't parse is an error whatever ON ERROR says.
+    assert_eq!(code("JSON_VALUE(doc, '$.')"), "CQ-JSON-0003");
+    // A text context item is read as JSON; NULL gives NULL.
+    assert_eq!(
+        ok("JSON_VALUE('{\"a\": [1, 2]}', '$.a.size()' RETURNING INT32)"),
+        Some(Value::Int32(2))
+    );
+    assert_eq!(ok("JSON_VALUE(CAST(NULL AS TEXT), '$')"), None);
+    // Datetimes: the item methods, a RETURNING datetime type and ISO 8601 text.
+    assert_eq!(
+        ok(
+            "JSON_VALUE('\"2024-01-31 10:30:00\"', '$.timestamp()' RETURNING TIMESTAMP ERROR ON ERROR)"
+        ),
+        Some(Value::Timestamp(
+            Timestamp::parse("2024-01-31 10:30:00").unwrap()
+        ))
+    );
+    assert_eq!(
+        ok("JSON_VALUE('\"2024-01-31 10:30:00\"', '$.timestamp()')"),
+        text("2024-01-31T10:30:00")
+    );
+    assert_eq!(
+        ok(
+            "JSON_VALUE('[1]', '$[0] ? ($d == \"2024-02-29\".date())' PASSING dt AS d RETURNING INT32)"
+        ),
+        Some(Value::Int32(1))
+    );
+
+    // JSON_QUERY: a DOCUMENT by default, with the wrapper deciding on several items (decision 47).
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.lines[0]')"),
+        doc(r#"{"qty":1,"sku":"x"}"#)
+    );
+    assert_eq!(ok("JSON_QUERY(doc, '$.name')"), doc(r#""bolt""#));
+    assert_eq!(ok("JSON_QUERY(doc, '$.tags[*]')"), None);
+    assert_eq!(
+        code("JSON_QUERY(doc, '$.tags[*]' ERROR ON ERROR)"),
+        "CQ-DOC-0003"
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.tags[*]' WITH WRAPPER)"),
+        doc(r#"["a","b","c"]"#)
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.tags[0]' WITH CONDITIONAL WRAPPER)"),
+        doc(r#""a""#)
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.tags[0]' WITH UNCONDITIONAL WRAPPER)"),
+        doc(r#"["a"]"#)
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.tags[0 to 1]' WITH CONDITIONAL WRAPPER)"),
+        doc(r#"["a","b"]"#)
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.missing' WITH CONDITIONAL WRAPPER)"),
+        None
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.name' RETURNING TEXT OMIT QUOTES)"),
+        text("bolt")
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.name' RETURNING TEXT)"),
+        text("\"bolt\"")
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.missing' EMPTY ARRAY ON EMPTY)"),
+        doc("[]")
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, 'strict $.missing' EMPTY OBJECT ON ERROR)"),
+        doc("{}")
+    );
+    assert_eq!(
+        ok("JSON_QUERY(doc, '$.lines.keyvalue() ? (@.key == \"sku\").value' WITH WRAPPER)"),
+        doc(r#"["x","y"]"#)
+    );
+
+    // JSON_EXISTS: FALSE on an error by default.
+    assert_eq!(
+        ok("JSON_EXISTS(doc, '$.tags[2]')"),
+        Some(Value::Boolean(true))
+    );
+    assert_eq!(
+        ok("JSON_EXISTS(doc, '$.tags[3]')"),
+        Some(Value::Boolean(false))
+    );
+    assert_eq!(
+        ok("JSON_EXISTS(doc, '$.lines ? (@.qty > 2)')"),
+        Some(Value::Boolean(true))
+    );
+    assert_eq!(
+        ok("JSON_EXISTS(doc, 'strict $.tags[3]')"),
+        Some(Value::Boolean(false))
+    );
+    assert_eq!(
+        ok("JSON_EXISTS(doc, 'strict $.tags[3]' UNKNOWN ON ERROR)"),
+        None
+    );
+    assert_eq!(
+        ok("JSON_EXISTS(doc, 'strict $.tags[3]' TRUE ON ERROR)"),
+        Some(Value::Boolean(true))
+    );
+    assert_eq!(
+        code("JSON_EXISTS(doc, 'strict $.tags[3]' ERROR ON ERROR)"),
+        "CQ-DOC-0002"
+    );
+    assert_eq!(
+        code("JSON_EXISTS(doc, '$.name + 1' ERROR ON ERROR)"),
+        "CQ-JSON-0004"
+    );
+}
+
 #[test]
 fn batches_keep_the_selection_vector() {
     // `n + 1` over a batch whose second row is filtered out: the typed loop, aligned with physical rows.

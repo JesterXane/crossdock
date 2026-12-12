@@ -20,6 +20,8 @@ use super::num::{self, Op, Rounding};
 use super::text::{self, LikePattern};
 use super::time::{self, TimeZone};
 use crate::error::{ExecError, Result};
+use crate::jsonpath::eval::{self as jsonpath, Out, PathValue};
+use crate::jsonpath::parse::{self as path_parse, Path};
 use crate::regex::Regex;
 use crate::vector::{Batch, Data, Vector};
 
@@ -119,8 +121,7 @@ enum A {
     Word(String),
     Name(String),
     Type(Type),
-    // Read by the SQL/JSON path functions, which the next change adds.
-    #[allow(dead_code)]
+    /// A named group of arguments (`passing`, `wrapper`, `quotes`, `on_empty`, `on_error`).
     Group(String, Vec<A>),
 }
 
@@ -143,6 +144,8 @@ enum Pre {
     /// A `LIKE_REGEX` or `SIMILAR TO` pattern with literal pattern, flags and escape, compiled once.
     Regex(Arc<Regex>),
     Zone(TimeZone),
+    /// A SQL/JSON path given as a literal, parsed once.
+    Path(Arc<Path>),
 }
 
 /// A compiled expression node.
@@ -375,6 +378,13 @@ impl Compiler<'_> {
                 }
                 Pre::None
             }
+            Func::JsonValue | Func::JsonQuery | Func::JsonExists => match lit(1) {
+                // A path that doesn't parse reports its error when the row is evaluated.
+                Some(Some(Value::Text(p))) => path_parse::parse(&p)
+                    .map(|p| Pre::Path(Arc::new(p)))
+                    .unwrap_or(Pre::None),
+                _ => Pre::None,
+            },
             Func::AtTimeZone => match lit(1) {
                 Some(Some(Value::Text(z))) => {
                     TimeZone::parse(&z).map(Pre::Zone).unwrap_or(Pre::None)
@@ -1168,10 +1178,7 @@ fn call(
             ));
         }
         Func::JsonValue | Func::JsonQuery | Func::JsonExists => {
-            return Err(ExecError::not_supported(format!(
-                "{} needs the SQL/JSON path engine, which is not built yet",
-                func.name()
-            )));
+            return json_path_call(func, ty, args, pre, cx);
         }
         Func::Named(name)
             if matches!(
@@ -1794,4 +1801,206 @@ fn named(
             name.to_uppercase()
         ))),
     }
+}
+
+/// The arguments of the named group, or `None` when the call has no such group.
+fn group<'a>(args: &'a [A], name: &str) -> Option<&'a [A]> {
+    args.iter().find_map(|a| match a {
+        A::Group(g, xs) if g == name => Some(xs.as_slice()),
+        _ => None,
+    })
+}
+
+/// What an `ON EMPTY` or `ON ERROR` clause says to do.
+enum On<'a> {
+    Error,
+    Null,
+    EmptyArray,
+    EmptyObject,
+    True,
+    False,
+    Default(&'a Node),
+}
+
+fn on<'a>(args: &'a [A], name: &str, default: On<'a>) -> On<'a> {
+    let Some(xs) = group(args, name) else {
+        return default;
+    };
+    match xs {
+        [A::Word(w), A::E(n)] if w == "default" => On::Default(n),
+        [A::Word(w), ..] => match w.as_str() {
+            "error" => On::Error,
+            "empty_array" => On::EmptyArray,
+            "empty_object" => On::EmptyObject,
+            "true" => On::True,
+            "false" => On::False,
+            // `NULL` and `UNKNOWN`.
+            _ => On::Null,
+        },
+        _ => default,
+    }
+}
+
+/// `JSON_VALUE`, `JSON_QUERY` and `JSON_EXISTS` (ISO/IEC 9075-2's SQL/JSON query functions, with PostgreSQL 17's
+/// behavior). A NULL context item or path gives NULL. The context item's text and the path's text are parsed
+/// first, and their errors are raised whatever `ON ERROR` says, as PostgreSQL raises them; the path's run and the
+/// conversion of its result to the `RETURNING` type follow `ON ERROR` (default `NULL`, `FALSE` for `JSON_EXISTS`).
+/// An empty result follows `ON EMPTY` (default `NULL`).
+fn json_path_call(func: &Func, ty: &Type, args: &[A], pre: &Pre, cx: &Cx) -> Result<Option<Value>> {
+    let vs = vals(args);
+    let (Some(ctx), Some(path_text)) = (eval(vs[0], cx)?, eval(vs[1], cx)?) else {
+        return Ok(None);
+    };
+    let ctx = match ctx {
+        Value::Document(d) => d,
+        Value::Any(a) => doc::as_doc(&a.value)?,
+        v => doc::parse(&cast::text_of(&v), false)?,
+    };
+    let parsed;
+    let path: &Path = match pre {
+        Pre::Path(p) => p,
+        _ => {
+            parsed = path_parse::parse(&cast::text_of(&path_text))?;
+            &parsed
+        }
+    };
+    let mut vars = Vec::new();
+    for a in args {
+        if let A::Group(g, xs) = a
+            && g == "passing"
+            && let [A::Name(n), A::E(x)] = xs.as_slice()
+        {
+            vars.push((n.clone(), PathValue::from_value(eval(x, cx)?.as_ref())?));
+        }
+    }
+    let env = jsonpath::Env {
+        zone: &cx.env.zone,
+        now: cx.env.now,
+    };
+    let default_error = if *func == Func::JsonExists {
+        On::False
+    } else {
+        On::Null
+    };
+    let on_error = on(args, "on_error", default_error);
+    let result = jsonpath::query(path, &ctx, &vars, env).and_then(|items| match func {
+        Func::JsonExists => Ok(Some(Some(Value::Boolean(!items.is_empty())))),
+        Func::JsonValue => json_value_result(items, ty, cx),
+        _ => json_query_result(items, ty, args),
+    });
+    let fallback = match result {
+        Ok(Some(v)) => return Ok(v),
+        Ok(None) => on(args, "on_empty", On::Null),
+        Err(e) => match on_error {
+            On::Error => return Err(e),
+            other => other,
+        },
+    };
+    Ok(match fallback {
+        On::Error => {
+            return Err(ExecError::doc_empty(format!(
+                "{} found no SQL/JSON item",
+                func.name()
+            )));
+        }
+        On::Null => None,
+        On::True => Some(Value::Boolean(true)),
+        On::False => Some(Value::Boolean(false)),
+        On::EmptyArray => Some(doc::json_result("[]".into(), ty)?),
+        On::EmptyObject => Some(doc::json_result("{}".into(), ty)?),
+        On::Default(n) => eval(n, cx)?,
+    })
+}
+
+/// A datetime item as JSON: a string in ISO 8601 form, as PostgreSQL's `JsonEncodeDateTime` writes it.
+fn out_doc(o: Out) -> Document {
+    match o {
+        Out::Doc(d) => d,
+        Out::Dt(v) => Document::String(jsonpath::encode_datetime(&v)),
+    }
+}
+
+/// `JSON_VALUE`'s result: `None` when the path found nothing, else the one scalar item as the `RETURNING` type.
+fn json_value_result(items: Vec<Out>, ty: &Type, cx: &Cx) -> Result<Option<Option<Value>>> {
+    let mut items = items.into_iter();
+    let Some(item) = items.next() else {
+        return Ok(None);
+    };
+    if items.next().is_some() {
+        return Err(ExecError::doc_many(
+            "JSON_VALUE's path found more than one SQL/JSON item",
+        ));
+    }
+    let v = match item {
+        Out::Dt(v)
+            if matches!(
+                ty,
+                Type::Date | Type::Time | Type::TimeTz | Type::Timestamp | Type::TimestampTz
+            ) =>
+        {
+            if cast::type_of(&v).as_ref() == Some(ty) {
+                return Ok(Some(Some(v)));
+            }
+            time::convert(&v, ty, &cx.env.zone, cx.env.now)?.ok_or_else(|| {
+                ExecError::doc_convert(format!("the item can't be converted to {}", ty.name()))
+            })?
+        }
+        o => {
+            let d = out_doc(o);
+            if matches!(d, Document::Object(_) | Document::Array(_)) {
+                return Err(ExecError::doc_not_scalar(
+                    "JSON_VALUE's path found an object or an array, not a scalar",
+                ));
+            }
+            return doc::from_doc(&d, ty).map(Some);
+        }
+    };
+    Ok(Some(Some(v)))
+}
+
+/// `JSON_QUERY`'s result: `None` when nothing is left to return, else the items as the `RETURNING` type, wrapped
+/// as the wrapper says (decision 47: `CONDITIONAL` wraps two or more items, `UNCONDITIONAL` any non-empty result).
+fn json_query_result(items: Vec<Out>, ty: &Type, args: &[A]) -> Result<Option<Option<Value>>> {
+    let wrapper = match group(args, "wrapper") {
+        Some([A::Word(w)]) => w.as_str(),
+        _ => "without",
+    };
+    let omit = matches!(group(args, "quotes"), Some([A::Word(w)]) if w == "omit");
+    let mut docs: Vec<Document> = items.into_iter().map(out_doc).collect();
+    let wrap = match wrapper {
+        "unconditional" => !docs.is_empty(),
+        "conditional" => docs.len() > 1,
+        _ => false,
+    };
+    let d = if wrap {
+        Document::Array(docs)
+    } else {
+        match docs.len() {
+            0 => return Ok(None),
+            1 => docs.pop().expect("one item"),
+            _ => {
+                return Err(ExecError::doc_many(
+                    "JSON_QUERY's path found more than one SQL/JSON item; use WITH WRAPPER to return them as an array",
+                ));
+            }
+        }
+    };
+    // OMIT QUOTES returns a string's content: as text, or read as JSON for a JSON or DOCUMENT result.
+    let text = match (&d, omit) {
+        (Document::String(s), true) => s.clone(),
+        _ => {
+            if *ty == Type::Document {
+                return Ok(Some(Some(Value::Document(d))));
+            }
+            d.to_text()
+        }
+    };
+    if *ty == Type::Text {
+        return Ok(Some(Some(Value::Text(text))));
+    }
+    let parsed = doc::parse(&text, false)?;
+    Ok(Some(Some(match ty {
+        Type::Document => Value::Document(parsed),
+        _ => Value::Json(parsed.to_text()),
+    })))
 }
