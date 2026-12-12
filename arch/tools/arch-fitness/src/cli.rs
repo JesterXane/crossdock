@@ -11,8 +11,8 @@ usage:
   arch-fitness check [--root <repo>] [--github]
       Runs the architecture fitness functions over the service.cxd descriptors and the projects they describe.
   arch-fitness pages [--root <repo>] [--check] [--github]
-      Writes the generated wiki pages docs/wiki/Context-Map.md and docs/wiki/Services.md.
-      --check  writes nothing; fails if either page differs from what would be written
+      Writes the generated wiki pages docs/wiki/Context-Map.md, docs/wiki/Services.md and docs/wiki/Problem-Types.md.
+      --check  writes nothing; fails if any page differs from what would be written
 --root    the repository root (default: the current folder)
 --github  also print a GitHub Actions error annotation for each finding
 Exit code: 0 if clean, 1 on findings, 2 on a usage or I/O error.";
@@ -104,7 +104,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 if check_only {
                     let _ = writeln!(
                         out,
-                        "arch-fitness: OK. The Context Map and Services pages are up to date."
+                        "arch-fitness: OK. The Context Map, Services and Problem Types pages are up to date."
                     );
                 }
                 0

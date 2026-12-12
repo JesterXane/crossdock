@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arch_chassis::{Kind, Mode, Published, Role, ServiceDescriptor, Tier};
+use arch_catalog_model::{Kind, Mode, Published, Role, ServiceDescriptor, Tier};
 
 use crate::discover::{Described, Project, Repo};
 use crate::{Finding, code};
@@ -152,7 +152,7 @@ fn names<'a>(repo: &'a Repo, out: &mut Vec<Finding>) -> BTreeMap<&'a str, &'a De
 /// Every name a descriptor refers to exists, with the right kind, and every consumed contract is published.
 fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
     let me = label(&d.desc);
-    let want = |r: &arch_chassis::Ref,
+    let want = |r: &arch_catalog_model::Ref,
                 kinds: &[Kind],
                 place: &str,
                 out: &mut Vec<Finding>|
@@ -269,7 +269,7 @@ fn declared_equals_actual(repo: &Repo, names: &BTreeMap<&str, &Described>, out: 
             continue;
         }
         let me = label(&d.desc);
-        let mut declared: BTreeMap<&str, (&arch_chassis::Ref, &str)> = BTreeMap::new();
+        let mut declared: BTreeMap<&str, (&arch_catalog_model::Ref, &str)> = BTreeMap::new();
         for l in &d.desc.libraries {
             declared.insert(&l.name, (l, "libraries"));
         }

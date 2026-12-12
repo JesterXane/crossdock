@@ -1,0 +1,24 @@
+# Test descriptor for arch-chassis's integration tests (not a service.cxd, so arch-fitness does not discover it).
+format: 3
+kind: service
+name: catalog-test
+context: Test
+owner: crossdock-core
+tier: 3
+
+stores:
+  - relational: catalog
+
+run:
+  runtime: static-native
+  entry: catalog-test
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 64MiB
+  io-weight: 100
+  pids: 16
+  ports:
+    - tcp 8081
+    - tcp 8080
+  identity: catalog-test.crossdock

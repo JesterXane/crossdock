@@ -2,7 +2,7 @@
 //! descriptor's name; durations become microseconds; env, ports and extra syscalls are sorted as the manifest needs.
 
 use crate::manifest::{ExtraSyscall, Manifest, Protocol, Resources, Runtime};
-use arch_chassis::{PortProtocol, ServiceDescriptor};
+use arch_catalog_model::{PortProtocol, ServiceDescriptor};
 
 /// Everything but the file list, which [`crate::build::from_dir`] fills in. `None` if the descriptor has no `run:`.
 pub fn spec(d: &ServiceDescriptor, release: &str) -> Option<Manifest> {
@@ -34,8 +34,8 @@ pub fn spec(d: &ServiceDescriptor, release: &str) -> Option<Manifest> {
         unit: d.name.name.clone(),
         release: release.to_string(),
         runtime: match r.runtime {
-            arch_chassis::Runtime::DotnetSelfContained => Runtime::DotnetSelfContained,
-            arch_chassis::Runtime::StaticNative => Runtime::StaticNative,
+            arch_catalog_model::Runtime::DotnetSelfContained => Runtime::DotnetSelfContained,
+            arch_catalog_model::Runtime::StaticNative => Runtime::StaticNative,
         },
         entry: r.entry.clone(),
         args: r.args.clone(),

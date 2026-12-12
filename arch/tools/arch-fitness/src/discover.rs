@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arch_chassis::ServiceDescriptor;
+use arch_catalog_model::ServiceDescriptor;
 use crossdb_policy::toml::{self, Value};
 use crossdb_policy::workspace::{self as cargo_ws, normalize};
 

@@ -116,7 +116,7 @@ pub struct StorageAccessAlignmentDescriptor {
 }
 
 // SAFETY: each declaration matches the documented Win32 prototype in `fileapi.h`, `ioapiset.h`, `memoryapi.h`,
-// `synchapi.h`, `winbase.h`, `processthreadsapi.h`, `fileapi.h` and `sysinfoapi.h`, with the `WINAPI` (`system`) calling convention:
+// `synchapi.h`, `winbase.h`, `processthreadsapi.h`, `fileapi.h`, `sysinfoapi.h` and `consoleapi.h`, with the `WINAPI` (`system`) calling convention:
 // `HANDLE` and pointers are pointer-sized, `BOOL` is `i32`, `DWORD` and `UINT` are `u32`, `SIZE_T` and `DWORD_PTR`
 // are `usize` and `LPCWSTR` is a pointer to NUL-terminated UTF-16.
 #[link(name = "kernel32", kind = "raw-dylib")]
@@ -243,6 +243,11 @@ unsafe extern "system" {
         overlapped: *mut Overlapped,
     ) -> Bool;
     pub fn GetComputerNameExW(name_type: i32, buffer: *mut u16, size: *mut Dword) -> Bool;
+    /// `SetConsoleCtrlHandler` (`consoleapi.h`): a `PHANDLER_ROUTINE` (`BOOL WINAPI (DWORD)`) and `BOOL Add`.
+    pub fn SetConsoleCtrlHandler(
+        handler: Option<unsafe extern "system" fn(Dword) -> Bool>,
+        add: Bool,
+    ) -> Bool;
 }
 
 // SAFETY: matches `BCryptGenRandom` in `bcrypt.h`: an algorithm handle (pointer-sized, null with

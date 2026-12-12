@@ -1,7 +1,7 @@
 //! The writer: a model back to format 1 or 3 text, in the key order of the wiki page's example. Parsing what it writes
 //! gives the same model apart from positions; the fuzz target checks that for every input the parser accepts.
 
-use arch_chassis::{Fallback, Mode, Published, Role, ServiceDescriptor};
+use arch_catalog_model::{Fallback, Mode, Published, Role, ServiceDescriptor};
 
 /// Text as an entry value: unquoted when that reads back the same, quoted otherwise.
 fn text(s: &str) -> String {
