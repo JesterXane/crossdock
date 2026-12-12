@@ -1,0 +1,15 @@
+[package]
+name = "orm-runtime"
+description = "What generated ORM Rust code uses: borrowed batches, dirty bits, the query execution traits and typed handles (ORM 5, JAM-962)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "runtime"
+
+[dependencies]
+# DB 23's value types and `row-key/1` decoder: generated code maps every schema type to std or to these (decision 5).
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

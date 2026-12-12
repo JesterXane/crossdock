@@ -384,3 +384,95 @@ Each declared query gets a typed signature (statement kind, rows, parameters, co
 2. Copy `queries.cxs`, delete the line `path by_kind (kind) allow scan "…"`, and check the copy. *Answer: `query-scan` at 50:7 on `units`: without the path, no index leads with `kind`.*
 3. In a copy of `queries.cxs`, change the `names` join to `ON b.name = i.name` and check it. Does it pass, and how does brand's read change? *Answer: it passes; declared queries may join on any columns. Brand's read becomes `index-seek ix_brand_uq_name (name)`. The same join in a projection is `policy-restricted`, which allows only foreign-key joins.*
 4. Build `Dynamic::from(&checked, "unit")?.filter("unit.kind", Cmp::Eq)?.prepare()?` (see `tests/dynamic.rs`). Which index does it read? *Answer: `ix_unit_path_by_kind`, the exempt path's index.*
+
+## ORM 5: Rust code generation (JAM-962)
+
+ORM 5 adds two crates. `orm-runtime`, at the new lowest layer `runtime`, is what generated code uses. `orm-codegen`, at the new highest layer `codegen`, reads a file that ORM 2 to ORM 4 accept and writes one Rust file: per table an entity with dirty bits, a borrowed view, a column enum and a handle module; per view query a row type; and a `queries` module with a typed function per declared query. The spec is [ORM Rust Output](ORM-Rust-Output).
+
+### Code map and flow
+
+| File | What it is |
+| -- | -- |
+| `orm/crates/orm-codegen/src/lib.rs` | The entry points: `generate_source` (line 86) checks a file with `orm_query::check_source`, then calls `rust::generate`; `generate_file` (line 92) does it on a 4 MiB thread; `build` (line 113) is what a `build.rs` calls. `Error` (line 30) has the one code `rust-name`; `Refusal` (line 62) is either ORM 4's refusal or the generator's. |
+| `orm/crates/orm-codegen/src/rust.rs` | The emitter. `generate` (line 408) first claims every generated name (`Names`), so any collision is refused before a line is written; then it writes, per table, `entity` (line 540), `view` (line 796) and `handles` (line 874), per view query a `view`, and per query `query` (line 942). The layout helpers at the top, `Expr` (line 37) and `Out` (line 94) with `expr`, `assign`, `assign_typed`, `sig` and `struct_lit`, apply rustfmt's width rules. |
+| `orm/crates/orm-codegen/src/names.rs` | `ident` (line 20; raw identifiers for keywords), `camel` (line 29), `upper` (line 45), and `Names::claim` (line 64), which refuses a second claim of one name in one scope. |
+| `orm/crates/orm-codegen/src/types.rs` | The type mapping: `rust` (line 49) gives each `Kind`'s owned type, how getters lend it (`Lend`) and its `Param` variant; `read` (line 91) the `BatchRef` call a view getter makes; `view_type` (line 134); `kind_expr` (line 144). |
+| `orm/crates/orm-runtime/src/batch.rs` | `BatchRef<'b>` (line 98), a borrowed batch in DB 41's layout; `check` (line 137) validates a batch against a row type's kinds; then the typed accessors (`i32_at`, `text`, `decimal_at`, …) that getters call. |
+| `orm/crates/orm-runtime/src/entity.rs` | `Bits<N>` (line 6), the dirty bits; `Same` (line 53), exact equality; `track` (line 140), which every setter calls; `Own` and `own`, which turn a view's borrowed text, bytes or element into the entity's owned field. |
+| `orm/crates/orm-runtime/src/exec.rs` | `Param`, the `Execute` (line 62), `ResultSet` and `RowKind` traits, `Rows` (its `new` at line 119 checks every batch) and `Batch`, and `query_rows`, `query_entities` (line 214) and `change`, which generated functions call. |
+| `orm/crates/orm-runtime/src/handle.rs` | `Table`, `Column` (line 19, `qualified` at line 64) and `ForeignKey`, with `const` constructors so handles are constants. |
+| `orm/crates/orm-runtime/src/kind.rs` | `Kind`, one variant per schema type, and `fits`, how DB 41 holds each kind. |
+| `orm/crates/orm-runtime/src/mem.rs` | `MemBatch` (line 54) builds a batch from `Value`s; `MemExecutor` (line 317) answers registered run texts and records each call. |
+| `orm/crates/orm-query/src/dynamic.rs` | `DynamicName` (line 66): the trait the builder's steps take, for strings and handles. |
+| `orm/crates/orm-codegen/snapshots/` and `tests/` | The six snapshots and `snapshots.rs` (byte compare plus `rustfmt --check`); `refusals.rs`, the `rust-name` errors. |
+| `orm/testing/orm-codegen-compile/` | `build.rs` generates the six snapshot schemas; `src/lib.rs` includes them; `tests/behavior.rs` runs them on `MemExecutor`; `tests/dynamic_handles.rs` drives the builder with handles. |
+| `orm/demos/orm-codegen-demo/` | The demo: `scene` runs `generate`, `dirty`, `views`, `queries` or `modules`; `generate_file` prints any file's Rust. |
+
+**Where to start reading:** `generate` in `rust.rs`, next to `snapshots/queries.rs`, the output for orm-query's golden `queries.cxs`. Then `track` in `entity.rs` and `check` in `batch.rs`.
+
+**The flow of one `returns` query.** `items_by_brand(brand uuid) returns item`:
+
+1. At build time, `build.rs` calls `orm_codegen::build("pim.cxs")`. ORM 4 checks the file and gives the query a signature: rows `Entity("item")`, one parameter `brand UUID`, and its run text.
+2. `query` writes `ITEMS_BY_BRAND` and `items_by_brand<E: Execute>(exec, brand: Uuid)`, whose body builds `[Param::Uuid(brand)]` and calls `query_entities::<ItemView<'static>, E, _>(…, Item::from_view)`.
+3. At run time, `query_entities` calls `exec.query(ITEMS_BY_BRAND, &params)`, wraps the result in `Rows::new`, which calls `BatchRef::check(ItemView::KINDS)` on every batch, then calls `Item::from_view` on each live row.
+4. `from_view` reads each column through the view's getters (`self.batch.uuid_at(0, self.row)`, `self.batch.text(1, self.row)`, …), copies text into `String`s with `own`, and sets the state to `Loaded`.
+5. Later, `item.set_name(v)` swaps the value in and calls `track`, which sets bit 2 and keeps `"Bolt"` in the boxed originals until the name is set back.
+
+### Designs and why
+
+- **Generated code depends on a small runtime, not on the generator** (decision 2). The crate that runs queries needs only `orm-runtime`; the parser, binder and planner run only in `build.rs`. The rejected option, a runtime inside `orm-codegen`, would link CrossDB's front end into every app.
+- **`build.rs` into `OUT_DIR`, not committed files** (decision 3). Generated code can't drift from its schema file, and cargo reruns the generator only when the file changes (`rerun-if-changed`). The snapshots in `orm-codegen` let a reviewer see the output anyway.
+- **Bits plus lazy originals** (decision 7). One bit per column answers "what changed" in a few word operations. Originals are boxed and allocated only on the first change, so a loaded entity that is only read costs no extra allocation. Reverting a change clears its bit (decision 8: exact equality), so ORM 8 won't write an `UPDATE` that changes nothing.
+- **A concrete borrowed batch, checked once** (decisions 1, 17 and 20). DB 41 isn't on `main`, so `BatchRef` borrows slices in DB 41's layout. `Rows::new` checks every batch once; after that, getters index slices without checks that can fail, and with no `unsafe`. The rejected option, unchecked UTF-8 behind `unsafe`, would turn an engine bug into undefined behavior.
+- **Two levels of iteration** (decision 18). A row borrows its batch, and Rust's `Iterator` can't yield items that borrow the iterator itself, so a flat `rows.iter()` over all batches isn't possible in safe Rust. `batches()` then `rows()`, plus `try_for_each`, give every row with the borrow checker's guarantees.
+- **The emitter writes rustfmt's layout** (decision 12). A build needs no rustfmt, and the snapshot test proves the output is rustfmt's. The cost is a small layout model of rustfmt's width rules, and the emitter keeps to constructs that model covers (a `let params = [...]` before each call, so no call ends in an array argument rustfmt would overflow).
+- **Refuse, don't rename** (decisions 4, 19 and 21). Names keep the schema's words; a collision is an error at the table or query, so the developer chooses the new name in the schema file.
+
+### Stack concepts
+
+- **Build scripts.** Cargo compiles and runs `build.rs` before the crate, and the script writes generated files to `OUT_DIR` ([The Cargo Book, Build Scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html)). `cargo:rerun-if-changed` limits reruns to the listed files.
+- **`include!`** pastes a file's tokens into the module where it is called ([std::include](https://doc.rust-lang.org/std/macro.include.html)); `concat!(env!("OUT_DIR"), "/pim.rs")` builds the path at compile time.
+- **Lifetimes and borrowing.** `ItemView<'b>` holds `&'b BatchRef<'b>`, so the compiler rejects any use of a view after its batch is dropped ([The Rust Book, Validating References with Lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
+- **Generic associated types.** `RowKind::Row<'b>` is a type with a lifetime parameter inside a trait, which lets one `'static` marker type name its row at any batch's lifetime ([The Rust Reference, Associated types](https://doc.rust-lang.org/reference/items/associated-items.html#associated-types)).
+- **Const generics.** `Bits<const N: usize>` is a fixed array whose length is a type parameter, so the dirty bits need no heap ([The Rust Reference, Const generics](https://doc.rust-lang.org/reference/items/generics.html#const-generics)).
+- **Raw identifiers.** `r#type` lets a keyword be a name ([The Rust Reference, Identifiers](https://doc.rust-lang.org/reference/identifiers.html)); `self`, `super` and `crate` can't be raw, hence `self_`.
+
+### Change it yourself
+
+- **Add a method to every entity.** Add its name to the fixed list in `check_entity_names` (`rust.rs`), so a column of that name is refused, and write it in `entity`. Run `ORM_SNAPSHOT_WRITE=1 cargo test -p orm-codegen`, review the snapshot diffs, then `cargo clippy --workspace --all-targets -- -D warnings`. If the snapshot test then reports "not in rustfmt's layout", the new code uses a construct the layout helpers don't model; restate it with the helpers or simpler lines.
+- **Change a type mapping.** Edit `rust`, `read` or `view_type` in `types.rs`, and the matching accessor in `batch.rs` if the batch side changes. The `types` snapshot shows every kind; `orm-codegen-compile` proves it compiles.
+- **Support a new schema type.** Add the `Kind` variant and its `of`, `ty`, `fits` and `is_encoded` arms in `kind.rs`, a `ColumnData` arm and an accessor in `batch.rs`, a `Param` variant in `exec.rs`, a `MemBatch` arm in `mem.rs`, the three functions in `types.rs`, a column in `snapshots/types.cxs`, and its row in ORM-Rust-Output's type table.
+
+### Explain it
+
+**In 2 minutes.** Our modules describe their tables and queries in schema files. ORM 5 turns each file into Rust at build time. Each table becomes a struct with typed getters and setters. A setter on a loaded row flips one bit and keeps the old value, so saving later writes only the changed columns, and setting a value back undoes the change. Queries become typed functions: the parameters have Rust types, and the results come back either as those structs or as views. A view reads straight out of the engine's columnar batch without copying, and the compiler guarantees it's never used after the batch is gone. The generated code is checked like hand-written code: it passes rustfmt and clippy, and tests run it.
+
+**In 10 minutes,** add: why a runtime crate separate from the generator (apps don't link the parser); how a batch is validated once so the getters can be simple slice reads with no `unsafe`; why rows are walked batch by batch (an iterator can't lend out items that borrow itself); the exact-equality rule that makes reverting a change free; how the emitter matches rustfmt's layout so builds need no formatter; and why collisions are errors rather than renames. Then show the demo's `dirty` and `views` scenes.
+
+### Q&A drill
+
+- *Why not derive the setters with a macro?* A procedural macro would need a crate such as `syn`, which rule 12 rules out, and a `macro_rules!` macro can't read the schema file. A build script generates plain code that is readable and debuggable.
+- *What stops a view from outliving its batch?* The lifetime `'b`: a view holds `&'b BatchRef<'b>`, and `Rows` owns the result the batches borrow from. Code that keeps a row after `rows` is dropped doesn't compile.
+- *What happens if the engine sends invalid UTF-8?* `Rows::new` calls `BatchRef::check`, which refuses it as `QueryError::Shape` before any getter runs (test `text_must_be_utf8` in `orm-runtime/tests/batch.rs`).
+- *Why are `1.0` and `1.00` different?* Equality is exact: same coefficient and scale (decision 8). The database stores the scale, so changing it is a real change.
+- *How do you know the output is rustfmt's?* `tests/snapshots.rs` runs `rustfmt --check` on every snapshot, including pim's and Messaging's full files.
+
+### Glossary
+
+- **Entity:** a generated struct for one table row that owns its values and tracks changes.
+- **View:** a generated struct that borrows one row of a batch; it owns nothing.
+- **Row type:** the view generated for a view query, with exactly its result columns.
+- **Dirty bit:** one bit per column, set while the column differs from its loaded value.
+- **Originals:** the loaded values of the changed columns, kept only while they differ.
+- **Batch:** up to 2048 rows held column by column, as DB 41's executor produces them.
+- **Selection vector:** the list of a batch's live rows, ascending, when some rows are filtered out.
+- **String view:** 16 bytes per text value: its length, then the bytes inline (up to 12) or a prefix and the bytes' place in a buffer.
+- **Handle:** a typed constant naming a table, column or foreign key, for the dynamic builder.
+- **`rust-name`:** the generator's error for a name generated Rust can't hold.
+
+### Exercises
+
+1. Run `cargo run -q -p orm-codegen-demo -- generate crates/orm-query/golden/orm-query/v1/queries.cxs` and find `set_discontinued_on`. Which bit does it pass to `track`? *Answer: 4, the column's position in `item`.*
+2. In a copy of `queries.cxs`, add a column `set_name text` to `item` and generate it. *Answer: `rust-name`: the getter of column `set_name` and the setter of column `name` both become `set_name`.*
+3. In `orm-runtime/tests/batch.rs`, change `a_valid_text_column_passes_inline_and_out_of_line` so the out-of-line view's prefix is `b"a sx"`. What does `check` say? *Answer: "a view outside its buffers": the prefix must match the buffer's first four bytes.*
+4. In `testing/orm-codegen-compile/tests/behavior.rs`, add `item.set_name("Bolt".into())` right after loading, and assert `item.changed().count()`. *Answer: 0: setting a column to the value it already has records nothing.*

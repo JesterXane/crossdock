@@ -78,7 +78,7 @@ fn select_lists_columns_and_numbers_parameters_in_filter_order() {
             .unwrap()
             .filter("item.discontinued_on", Cmp::GtEq)
             .unwrap()
-            .select(&["item.sku", "item.name"])
+            .select(&[&"item.sku", &"item.name"])
             .unwrap()
             .prepare()
             .unwrap();
@@ -106,7 +106,7 @@ fn a_join_from_the_referenced_side_follows_the_key_backwards() {
             .unwrap()
             .filter("brand.id", Cmp::Eq)
             .unwrap()
-            .select(&["item.sku"])
+            .select(&[&"item.sku"])
             .unwrap();
         assert!(
             q.text()
