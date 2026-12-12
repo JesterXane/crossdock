@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crossdb_access::{Snapshot, UidBlocks, Writer};
 use crossdb_buffer::{BufferOptions, BufferPool, PageRef};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
@@ -143,6 +144,8 @@ pub struct Engine {
     options: EngineOptions,
     stats: Option<Stats>,
     recovery: RecoveryReport,
+    /// The block of record UIDs being handed out (DB 18 decisions 31 and 87).
+    uids: Mutex<UidBlocks>,
 }
 
 impl Engine {
@@ -184,7 +187,7 @@ impl Engine {
             options.checkpoints.clone(),
             telemetry,
         )?;
-        Ok(Engine {
+        let engine = Engine {
             wal,
             cache,
             mvcc,
@@ -197,7 +200,10 @@ impl Engine {
             options,
             stats: telemetry.map(|t| Stats::new(t)),
             recovery,
-        })
+            uids: Mutex::new(UidBlocks::new()),
+        };
+        engine.create_anchor()?;
+        Ok(engine)
     }
 
     /// What recovery found and did when the engine opened.
@@ -235,6 +241,17 @@ impl Engine {
     /// How many write transactions are waiting for the writer's turn.
     pub fn writers_waiting(&self) -> usize {
         self.queue.waiting()
+    }
+
+    /// Creates the anchor (DB 18 decision 76) in its own write transaction when the data directory has none: a new
+    /// database. An existing one keeps its anchor.
+    fn create_anchor(&self) -> Result<(), TxnError> {
+        let mut w = self.begin_write()?;
+        if crossdb_access::anchor::exists(&w.pages())? {
+            return w.rollback().map(|_| ());
+        }
+        crossdb_access::anchor::create(&mut w.pages())?;
+        w.commit().map(|_| ())
     }
 
     /// How many read transactions are open.
@@ -378,6 +395,12 @@ impl ReadTxn<'_> {
         self.seq
     }
 
+    /// The pages as of the snapshot, for the access methods (DB 18): `SnapshotTooOld` once it is past the age limit.
+    pub fn pages(&self) -> Result<Snapshot<'_>, TxnError> {
+        self.check()?;
+        Ok(Snapshot::new(&self.engine.cache, self.seq))
+    }
+
     /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then.
     fn check(&self) -> Result<(), TxnError> {
         let age = self.began.elapsed();
@@ -436,6 +459,18 @@ pub struct WriteTxn<'e> {
 impl WriteTxn<'_> {
     pub fn txn(&self) -> u64 {
         self.txn
+    }
+
+    /// The pages as this transaction sees them, and its changes, for the access methods (DB 18).
+    pub fn pages(&mut self) -> Writer<'_> {
+        Writer::new(&self.engine.cache, self.txn)
+    }
+
+    /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction
+    /// when needed.
+    pub fn new_uid(&mut self) -> Result<u64, TxnError> {
+        let mut w = Writer::new(&self.engine.cache, self.txn);
+        Ok(lock(&self.engine.uids).take(&mut w)?)
     }
 
     /// Page `id` as this transaction sees it: with its own changes.

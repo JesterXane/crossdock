@@ -385,6 +385,48 @@ impl Btree {
         Ok(n.search(key).ok().map(|s| n.value(s).to_vec()))
     }
 
+    /// The entry of the row whose UID is `uid` in this primary tree, found through its Locator entry (decision 84):
+    /// `None` when the Locator has no entry for `uid`, or the row it leads to is not in this tree. The leaf's row is
+    /// confirmed by descending from this tree's root with its key, so a UID of another table finds nothing.
+    pub fn get_by_uid<P: Pages>(&self, p: &P, uid: u64) -> Result<Option<Entry>, AccessError> {
+        if self.kind != LeafKind::Primary {
+            return Err(AccessError::Invalid {
+                what: "only a primary tree finds rows by UID".into(),
+            });
+        }
+        let Some(raw) = crate::locator::Locator::get(p, uid)? else {
+            return Ok(None);
+        };
+        let Some(leaf) = PageId::from_raw(raw) else {
+            return Ok(None);
+        };
+        if leaf.class() != self.class() {
+            return Ok(None);
+        }
+        let Some(bytes) = p.page(leaf)? else {
+            return Ok(None);
+        };
+        if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
+            return Ok(None);
+        }
+        let n = node(&bytes);
+        if n.kind() != NodeKind::Leaf(LeafKind::Primary) {
+            return Ok(None);
+        }
+        let Some((key, value)) = n
+            .entries()
+            .find(|(_, v)| v.len() >= 8 && uid_of(v) == uid)
+            .map(|(k, v)| (k, v.to_vec()))
+        else {
+            return Ok(None);
+        };
+        drop(bytes);
+        if self.leaf_for(p, &key)? != leaf {
+            return Ok(None);
+        }
+        Ok(Some((key, value)))
+    }
+
     /// Inserts `key` with `value`; refused with [`AccessError::Duplicate`] when the key is present.
     pub fn insert<W: PagesMut>(
         &self,

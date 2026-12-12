@@ -389,7 +389,8 @@ fn a_reader_past_the_age_limit_fails_with_snapshot_too_old() {
             .unwrap_or_else(|| panic!("{name}"))
     };
     assert_eq!(get("crossdb.txn.snapshot_too_old"), MetricValue::Counter(2));
-    assert_eq!(get("crossdb.txn.commits"), MetricValue::Counter(2));
+    // Two here, plus the commit that created the anchor when the database was new (DB 18 decision 76).
+    assert_eq!(get("crossdb.txn.commits"), MetricValue::Counter(3));
     assert_eq!(get("crossdb.txn.readers"), MetricValue::Gauge(0));
     drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -525,7 +526,9 @@ fn a_relaxed_commit_is_visible_at_once_and_events_are_reported() {
     w.insert(page(0), &tuple(b"fast")).unwrap();
     let c = w.commit_with(Durability::Relaxed).unwrap();
     assert_eq!(read_rows(&db.engine), ["fast"]);
-    let commits = names(&db, "txn.commit");
+    let mut commits = names(&db, "txn.commit");
+    // The first commit created the anchor when the database was new (DB 18 decision 76).
+    assert!(commits.remove(0).contains("durability=durable"));
     assert_eq!(
         commits,
         [format!(

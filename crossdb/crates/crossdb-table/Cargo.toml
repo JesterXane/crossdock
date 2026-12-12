@@ -1,0 +1,33 @@
+[package]
+name = "crossdb-table"
+description = "CrossDB tables: rows of typed values in B+trees, with their secondary indexes, through the TableStore and Index traits (DB 18)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "transactions"
+
+[dependencies]
+# The B+tree, the Locator, the object directory and the page-access views (DB 18).
+crossdb-access = { path = "../crossdb-access" }
+# DB 11's error model (error codes).
+crossdb-diag = { path = "../crossdb-diag" }
+# Leaf kinds (DB 18).
+crossdb-page = { path = "../crossdb-page" }
+# Write transactions: the writer's pages and new UIDs (DB 28a, DB 18 decision 87).
+crossdb-txn = { path = "../crossdb-txn" }
+# Typed values, `row-key/1` and `row-record/1` (DB 24, DB 18 decision 83).
+crossdb-types = { path = "../crossdb-types" }
+# Collations of TEXT key columns (DB 24).
+crossdb-unicode = { path = "../crossdb-unicode" }
+
+[dev-dependencies]
+# Data directories for the tests (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Event sinks for the tests.
+crossdb-sys = { path = "../crossdb-sys" }
+# Small log segments for the tests.
+crossdb-wal = { path = "../crossdb-wal" }

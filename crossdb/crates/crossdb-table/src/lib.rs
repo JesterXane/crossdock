@@ -1,0 +1,15 @@
+//! CrossDB tables (DB 18): rows of typed values in a primary B+tree clustered by primary key, with their secondary
+//! indexes, behind the [`TableStore`] and [`Index`] traits (decision 56). Rows are named by UIDs, and each UID's
+//! Locator entry finds its row's leaf (decision 84).
+#![forbid(unsafe_code)]
+
+pub mod def;
+pub mod error;
+pub mod table;
+
+pub use crossdb_access::Direction;
+pub use def::{ColumnDef, IndexDef, KeyPart, TableDef};
+pub use error::TableError;
+pub use table::{
+    Index, IndexEntry, IndexScan, KeyBound, Row, RowScan, SecondaryIndex, Table, TableStore,
+};

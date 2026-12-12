@@ -495,6 +495,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-table"
+version = "0.1.0"
+dependencies = [
+ "crossdb-access",
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-txn",
+ "crossdb-types",
+ "crossdb-unicode",
+ "crossdb-wal",
+]
+
+[[package]]
 name = "crossdb-testreport"
 version = "0.1.0"
 
@@ -510,6 +525,7 @@ version = "0.1.0"
 name = "crossdb-txn"
 version = "0.1.0"
 dependencies = [
+ "crossdb-access",
  "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
