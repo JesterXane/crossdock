@@ -686,6 +686,22 @@ impl Batch {
         }
     }
 
+    /// A batch of `columns`, all of `len` physical rows, with a selection vector (`None`: every row live).
+    pub fn with_sel(
+        columns: Vec<Vector>,
+        elements: Arc<Elements>,
+        len: usize,
+        sel: Option<Vec<u32>>,
+    ) -> Batch {
+        debug_assert!(columns.iter().all(|c| c.len() == len));
+        Batch {
+            columns,
+            elements,
+            sel,
+            len,
+        }
+    }
+
     /// A batch with columns but no rows read from them (`SELECT 1` with no `FROM`, `COUNT(*)` inputs).
     pub fn rows_only(len: usize) -> Batch {
         Batch {

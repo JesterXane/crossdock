@@ -192,6 +192,7 @@ dependencies = [
  "crossdb-crossql",
  "crossdb-ir",
  "crossdb-lower",
+ "crossdb-opt",
  "crossdb-prims",
  "crossdb-rt",
  "crossdb-types",

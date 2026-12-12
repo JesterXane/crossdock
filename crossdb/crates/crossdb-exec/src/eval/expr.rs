@@ -79,7 +79,7 @@ impl Default for Env {
 }
 
 impl Env {
-    fn cast_env(&self) -> CastEnv {
+    pub(crate) fn cast_env(&self) -> CastEnv {
         CastEnv {
             zone: self.zone,
             now: self.now,
@@ -198,6 +198,26 @@ pub fn compile(ir: &Ir, e: ExprId, layout: &dyn Fn(ColId) -> Option<usize>) -> R
         root: c.node(e)?,
         ty: ir.expr_type(e),
     })
+}
+
+/// The collation a comparison of `args` uses (DB 36 decision 9's derivation, as [`compile`] does).
+pub fn collation_of(ir: &Ir, args: &[ExprId]) -> Result<Option<Arc<Collation>>> {
+    let layout = |_: ColId| None;
+    let c = Compiler {
+        ir,
+        layout: &layout,
+    };
+    for a in args {
+        if let Some(x) = c.collation(*a)? {
+            return Ok(Some(x));
+        }
+    }
+    Ok(None)
+}
+
+/// A column's collation.
+pub fn column_collation(ir: &Ir, c: ColId) -> Result<Option<Arc<Collation>>> {
+    ir.column(c).collation.as_deref().map(resolve).transpose()
 }
 
 struct Compiler<'a> {

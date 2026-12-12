@@ -1,0 +1,1213 @@
+//! Running a plan (DB 41 decisions 14, 22 and 23): DB 46's physical plan is lowered node by node into pipelines.
+//!
+//! Each plan node becomes a [`Flow`] whose layout names the IR column at each batch position. Scans become table
+//! sources with their access path; filters and projections become streaming steps; the hash join, the hash
+//! aggregation, `DISTINCT`, the sort, top-N, `LIMIT` and the set operations are pipeline breakers that run their
+//! inputs and hand on materialized rows. The index nested-loop join and `Apply` run their inner side once per
+//! outer row, with the outer row's columns as constants (decision 23).
+//!
+//! An operator the executor doesn't run yet is `CQ-EXEC-0003`.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crossdb_ir::expr::Arg;
+use crossdb_ir::op::{ApplyKind, JoinKind, Op, SetKind, SortKey};
+use crossdb_ir::{ColId, Expr, ExprId, Func, Ir, NodeId};
+use crossdb_opt::{Method, Plan, PlanId, PlanOp};
+use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
+
+use crate::agg::AggDef;
+use crate::cancel::CancelToken;
+use crate::error::{ExecError, Result};
+use crate::eval::expr::{self, Env, Program, collation_of, column_collation};
+use crate::grant::QueryMemory;
+use crate::hashagg::{AggInput, AggSource, AggSpec, hash_aggregate};
+use crate::join::{JoinSpec, hash_join};
+use crate::keys::SortCol;
+use crate::pipeline::{Flow, Item, RowSpool, Rows, Shared, Source, Step, collect};
+use crate::progress::{Progress, QueryStats};
+use crate::sched::{ThreadWorkers, Workers};
+use crate::sort::{SortSpec, TopN, sort, top_n};
+use crate::source::{IndexRead, RangeEnd, Tables};
+use crate::spill::SpillDir;
+use crate::vector::{BatchBuilder, ColumnMeta};
+
+/// The most rows top-N keeps (`OFFSET` plus `LIMIT`); a larger limit sorts in full (which can spill).
+pub const TOP_N_MAX: u64 = 32 * 1024;
+
+/// How a query runs.
+pub struct Options {
+    pub memory: Arc<QueryMemory>,
+    pub spill: SpillDir,
+    pub cancel: CancelToken,
+    pub progress: Arc<Progress>,
+    pub stats: Arc<QueryStats>,
+    /// `SCAN POLICY FORBID`: a plan with a refused full scan doesn't run (`CQ-PLAN-0001`).
+    pub forbid_scans: bool,
+}
+
+/// One statement's result.
+#[derive(Debug)]
+pub struct QueryResult {
+    pub columns: Vec<ColumnMeta>,
+    pub rows: Rows,
+}
+
+/// The values of an outer row: its columns, their types and values.
+type Outer = Arc<Vec<(ColId, Type, Option<Value>)>>;
+
+type Fut<'a> = Pin<Box<dyn Future<Output = Result<Flow>> + 'a>>;
+
+/// Where a node is lowered: the outer row's values, the workers and whether pipelines are listed.
+#[derive(Clone)]
+struct Cx<'w> {
+    outer: Outer,
+    workers: &'w dyn Workers,
+    shared: Shared,
+}
+
+struct Exec<'a> {
+    ir: &'a Ir,
+    plan: &'a Plan,
+    tables: &'a dyn Tables,
+}
+
+/// Runs every root of `plan`, in order.
+pub async fn execute(
+    ir: &Ir,
+    plan: &Plan,
+    tables: &dyn Tables,
+    env: Env,
+    workers: &dyn Workers,
+    opts: Options,
+) -> Result<Vec<QueryResult>> {
+    if opts.forbid_scans
+        && let Some(e) = plan.refusal()
+    {
+        return Err(ExecError {
+            code: e.code,
+            sqlstate: e.sqlstate,
+            message: e.message,
+        });
+    }
+    let shared = Shared {
+        env: Arc::new(env),
+        memory: opts.memory,
+        spill: opts.spill,
+        cancel: opts.cancel,
+        progress: opts.progress,
+        stats: opts.stats,
+        quiet: false,
+    };
+    let ex = Exec { ir, plan, tables };
+    let cx = Cx {
+        outer: Arc::new(Vec::new()),
+        workers,
+        shared,
+    };
+    let mut out = Vec::new();
+    for root in plan.roots() {
+        let n = ex.ir_node(*root);
+        let flow = ex.node(*root, &cx).await?;
+        let outputs = ir.node(n).props.outputs.clone();
+        let flow = ex.select(flow, &outputs)?;
+        let rows = collect(flow, &cx.shared, workers, "result", None).await?;
+        let columns = outputs
+            .iter()
+            .map(|c| {
+                let col = ir.column(*c);
+                ColumnMeta::new(col.name.clone(), col.ty.clone(), col.nullable)
+            })
+            .collect();
+        out.push(QueryResult { columns, rows });
+    }
+    Ok(out)
+}
+
+fn not_supported(what: impl Into<String>) -> ExecError {
+    ExecError::not_supported(format!("{} is not supported yet", what.into()))
+}
+
+/// Splits a predicate at `and`.
+fn conjuncts(ir: &Ir, e: ExprId, out: &mut Vec<ExprId>) {
+    if let Expr::Call {
+        func: Func::And,
+        args,
+        ..
+    } = ir.expr(e)
+    {
+        for a in args.iter().filter_map(Arg::expr) {
+            conjuncts(ir, a, out);
+        }
+    } else {
+        out.push(e);
+    }
+}
+
+impl<'a> Exec<'a> {
+    /// The IR node a plan node computes.
+    fn ir_node(&self, id: PlanId) -> NodeId {
+        match &self.plan.node(id).op {
+            PlanOp::Logical(n) => *n,
+            PlanOp::Scan { ir, .. }
+            | PlanOp::IndexNestedLoopJoin { ir, .. }
+            | PlanOp::ElementScan { ir, .. } => *ir,
+        }
+    }
+
+    fn outputs(&self, n: NodeId) -> &'a [ColId] {
+        &self.ir.node(n).props.outputs
+    }
+
+    fn card(&self, n: NodeId) -> (u64, Option<u64>) {
+        let c = self.ir.node(n).props.card;
+        (c.min, c.max)
+    }
+
+    fn compile(&self, e: ExprId, layout: &[ColId]) -> Result<Program> {
+        expr::compile(self.ir, e, &|c| layout.iter().position(|x| *x == c))
+    }
+
+    /// Evaluates `e` over the outer row only (a constant, a parameter or an outer column).
+    fn constant(&self, e: ExprId, cx: &Cx<'_>) -> Result<Option<Value>> {
+        let layout: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
+        let row: Vec<Option<Value>> = cx.outer.iter().map(|(_, _, v)| v.clone()).collect();
+        self.compile(e, &layout)?.eval(&row, &cx.shared.env)
+    }
+
+    /// Appends the outer row's columns the flow doesn't carry.
+    fn with_outer(&self, mut flow: Flow, cx: &Cx<'_>) -> Flow {
+        let missing: Vec<&(ColId, Type, Option<Value>)> = cx
+            .outer
+            .iter()
+            .filter(|(c, _, _)| flow.pos(*c).is_none())
+            .collect();
+        if !missing.is_empty() {
+            flow.steps.push(Step::Append(
+                missing
+                    .iter()
+                    .map(|(_, t, v)| (t.clone(), v.clone()))
+                    .collect(),
+            ));
+            for (c, t, _) in missing {
+                flow.layout.push(*c);
+                flow.types.push(t.clone());
+            }
+        }
+        flow
+    }
+
+    /// Projects the flow to `cols`.
+    fn select(&self, mut flow: Flow, cols: &[ColId]) -> Result<Flow> {
+        let mut pos = Vec::with_capacity(cols.len());
+        for c in cols {
+            pos.push(flow.pos(*c).ok_or_else(|| {
+                ExecError::internal(format!("column #{} isn't in its input", c.index() + 1))
+            })?);
+        }
+        flow.select(&pos);
+        Ok(flow)
+    }
+
+    /// Materializes a flow, keeping its layout.
+    async fn materialize(
+        &self,
+        flow: Flow,
+        cx: &Cx<'_>,
+        name: &str,
+    ) -> Result<(Arc<Rows>, Vec<ColId>, bool)> {
+        let layout = flow.layout.clone();
+        let ordered = flow.ordered;
+        let rows = collect(flow, &cx.shared, cx.workers, name, None).await?;
+        Ok((Arc::new(rows), layout, ordered))
+    }
+
+    fn node<'b>(&'b self, id: PlanId, cx: &'b Cx<'b>) -> Fut<'b> {
+        Box::pin(async move {
+            cx.shared.cancel.check()?;
+            let pn = self.plan.node(id);
+            match &pn.op {
+                PlanOp::Scan { ir: n, access } => self.scan(*n, access, cx),
+                PlanOp::IndexNestedLoopJoin { ir: n, inner } => {
+                    self.inl_join(*n, pn.inputs[0], pn.inputs[1], *inner, cx)
+                        .await
+                }
+                PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
+                PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
+            }
+        })
+    }
+
+    fn scan(&self, n: NodeId, access: &crossdb_opt::Access, cx: &Cx<'_>) -> Result<Flow> {
+        let Op::Scan {
+            table, cols, rowid, ..
+        } = &self.ir.node(n).op
+        else {
+            return Err(ExecError::internal(
+                "a scan plan node over another operator",
+            ));
+        };
+        let outputs = self.outputs(n);
+        if let Some(r) = rowid
+            && outputs.contains(r)
+        {
+            return Err(not_supported("reading row ids"));
+        }
+        let src = self.tables.source(table).ok_or_else(|| {
+            ExecError::internal(format!("the table {} has no source", table.0.join(".")))
+        })?;
+        let mut positions = Vec::with_capacity(outputs.len());
+        let mut types = Vec::with_capacity(outputs.len());
+        for c in outputs {
+            positions.push(
+                cols.iter().position(|x| x == c).ok_or_else(|| {
+                    ExecError::internal("a scan outputs a column it doesn't read")
+                })?,
+            );
+            types.push(self.ir.column(*c).ty.clone());
+        }
+        let table_types = src.types();
+        let read = self.index_read(access, cols, &table_types, cx)?;
+        let flow = Flow {
+            source: Source::Table {
+                table: src,
+                cols: positions,
+                read: read.map(Box::new),
+            },
+            steps: Vec::new(),
+            layout: outputs.to_vec(),
+            types,
+            ordered: false,
+            card: self.card(n),
+        };
+        Ok(self.with_outer(flow, cx))
+    }
+
+    /// The index read of an access path, from its conjuncts' known sides; `None` (a full scan, which the filters
+    /// above narrow) when the access is a full scan or a known side can't be evaluated here.
+    fn index_read(
+        &self,
+        access: &crossdb_opt::Access,
+        cols: &[ColId],
+        table_types: &[Type],
+        cx: &Cx<'_>,
+    ) -> Result<Option<IndexRead>> {
+        if access.method == Method::FullScan || access.seek_columns.is_empty() {
+            return Ok(None);
+        }
+        let ir = self.ir;
+        let col_pos = |e: ExprId| match ir.expr(e) {
+            Expr::Col(c) => cols.iter().position(|x| x == c),
+            _ => None,
+        };
+        // The known side's value, cast to the column's type when `exact` allows it.
+        let known = |e: ExprId, col: usize, exact: bool| -> Option<Option<Value>> {
+            let v = self.constant(e, cx).ok()?;
+            let from = ir.expr_type(e);
+            let to = &table_types[col];
+            match v {
+                None => Some(None),
+                Some(v) if from == *to => Some(Some(v)),
+                Some(_) if exact => None,
+                Some(v) => crate::eval::cast::cast(&v, &from, to, &cx.shared.env.cast_env())
+                    .ok()
+                    .map(Some),
+            }
+        };
+        let n = access.seek_columns.len();
+        let ranged = access.method == Method::IndexRange;
+        let eqs = if ranged { n - 1 } else { n };
+        let mut equal = Vec::with_capacity(eqs);
+        'cols: for &col in &access.seek_columns[..eqs] {
+            for &c in &access.predicate {
+                if let Expr::Call {
+                    func: Func::Eq,
+                    args,
+                    ..
+                } = ir.expr(c)
+                {
+                    let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+                    if let [a, b] = vals.as_slice() {
+                        let side = if col_pos(*a) == Some(col) {
+                            Some(*b)
+                        } else if col_pos(*b) == Some(col) {
+                            Some(*a)
+                        } else {
+                            None
+                        };
+                        if let Some(k) = side
+                            && let Some(v) = known(k, col, false)
+                        {
+                            equal.push(v);
+                            continue 'cols;
+                        }
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        let mut range = None;
+        if ranged {
+            let col = access.seek_columns[n - 1];
+            let mut lo = RangeEnd::Unbounded;
+            let mut hi = RangeEnd::Unbounded;
+            for &c in &access.predicate {
+                let Expr::Call { func, args, .. } = ir.expr(c) else {
+                    continue;
+                };
+                let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+                match (func, vals.as_slice()) {
+                    (Func::Lt | Func::Le | Func::Gt | Func::Ge, [a, b]) => {
+                        // Normalize to `col op value`.
+                        let (k, f) = if col_pos(*a) == Some(col) {
+                            (*b, func.clone())
+                        } else if col_pos(*b) == Some(col) {
+                            let flipped = match func {
+                                Func::Lt => Func::Gt,
+                                Func::Le => Func::Ge,
+                                Func::Gt => Func::Lt,
+                                _ => Func::Le,
+                            };
+                            (*a, flipped)
+                        } else {
+                            continue;
+                        };
+                        let Some(v) = known(k, col, true) else {
+                            continue;
+                        };
+                        let Some(v) = v else {
+                            // A comparison with NULL matches nothing.
+                            return Ok(Some(IndexRead {
+                                columns: access.seek_columns.clone(),
+                                equal: vec![None],
+                                range: None,
+                            }));
+                        };
+                        match f {
+                            Func::Lt => hi = RangeEnd::Excluded(v),
+                            Func::Le => hi = RangeEnd::Included(v),
+                            Func::Gt => lo = RangeEnd::Excluded(v),
+                            _ => lo = RangeEnd::Included(v),
+                        }
+                    }
+                    (Func::Between, [x, a, b]) if col_pos(*x) == Some(col) => {
+                        if let Some(Some(v)) = known(*a, col, true) {
+                            lo = RangeEnd::Included(v);
+                        }
+                        if let Some(Some(v)) = known(*b, col, true) {
+                            hi = RangeEnd::Included(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            range = Some((lo, hi));
+        }
+        Ok(Some(IndexRead {
+            columns: access.seek_columns.clone(),
+            equal,
+            range,
+        }))
+    }
+
+    async fn logical(&self, n: NodeId, inputs: &[PlanId], cx: &Cx<'_>) -> Result<Flow> {
+        let node = self.ir.node(n);
+        match &node.op {
+            Op::Filter { pred } => {
+                let mut flow = self.node(inputs[0], cx).await?;
+                let p = self.compile(*pred, &flow.layout)?;
+                flow.steps.push(Step::Filter(p));
+                flow.card = self.card(n);
+                Ok(flow)
+            }
+            Op::Project { .. } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.project(n, flow, cx)
+            }
+            Op::Values { cols, rows } => self.values(n, cols, rows, cx),
+            Op::Join { kind, on } => {
+                let left = self.node(inputs[0], cx).await?;
+                let right = self.node(inputs[1], cx).await?;
+                self.join(n, *kind, *on, left, right, cx).await
+            }
+            Op::Apply {
+                kind, params, out, ..
+            } => self.apply(n, *kind, params, *out, inputs, cx).await,
+            Op::Aggregate {
+                group,
+                sets,
+                grouping,
+                aggs,
+            } => {
+                if sets.is_some() || grouping.is_some() {
+                    return Err(not_supported("GROUPING SETS, ROLLUP and CUBE"));
+                }
+                let flow = self.node(inputs[0], cx).await?;
+                self.aggregate(n, group, aggs, flow, cx).await
+            }
+            Op::Distinct { on } => {
+                if on.is_some() {
+                    return Err(not_supported("DISTINCT ON"));
+                }
+                let flow = self.node(inputs[0], cx).await?;
+                let cols = self.outputs(self.ir_node(inputs[0])).to_vec();
+                self.aggregate(n, &cols, &[], flow, cx).await
+            }
+            Op::Sort { keys } => {
+                let flow = self.node(inputs[0], cx).await?;
+                let spec = self.sort_spec(keys, &flow)?;
+                let layout = flow.layout.clone();
+                let rows = sort(spec, flow, &cx.shared, cx.workers).await?;
+                Ok(self.with_outer(Flow::rows(Arc::new(rows), layout, true), cx))
+            }
+            Op::Limit {
+                count,
+                offset,
+                ties,
+            } => self.limit(n, *count, *offset, *ties, inputs[0], cx).await,
+            Op::SetOp { kind, all, map } => self.set_op(n, *kind, *all, map, inputs, cx).await,
+            Op::Window { .. } => Err(not_supported("the Window operator")),
+            Op::MatchRecognize { .. } => Err(not_supported("MATCH_RECOGNIZE")),
+            other => Err(not_supported(format!("the {} operator", other.name()))),
+        }
+    }
+
+    fn project(&self, n: NodeId, mut flow: Flow, cx: &Cx<'_>) -> Result<Flow> {
+        let Op::Project { out } = &self.ir.node(n).op else {
+            return Err(ExecError::internal("a project over another operator"));
+        };
+        let mut items = Vec::with_capacity(out.len());
+        let mut layout = Vec::with_capacity(out.len());
+        let mut types = Vec::with_capacity(out.len());
+        for o in out {
+            match o.expr {
+                None => {
+                    let p = flow.pos(o.col).ok_or_else(|| {
+                        ExecError::internal("a projected column isn't in its input")
+                    })?;
+                    items.push(Item::Col(p));
+                    types.push(flow.types[p].clone());
+                }
+                Some(e) => {
+                    let p = self.compile(e, &flow.layout)?;
+                    types.push(p.ty().clone());
+                    items.push(Item::Expr(p));
+                }
+            }
+            layout.push(o.col);
+        }
+        for (c, t, _) in cx.outer.iter() {
+            if !layout.contains(c)
+                && let Some(p) = flow.pos(*c)
+            {
+                items.push(Item::Col(p));
+                layout.push(*c);
+                types.push(t.clone());
+            }
+        }
+        flow.steps.push(Step::Project(items));
+        flow.layout = layout;
+        flow.types = types;
+        flow.card = self.card(n);
+        Ok(flow)
+    }
+
+    fn values(&self, n: NodeId, cols: &[ColId], rows: &[Vec<ExprId>], cx: &Cx<'_>) -> Result<Flow> {
+        let types: Vec<Type> = cols.iter().map(|c| self.ir.column(*c).ty.clone()).collect();
+        let mut batches = Vec::new();
+        let mut b = BatchBuilder::new(&types);
+        for row in rows {
+            let mut vals = Vec::with_capacity(row.len());
+            for e in row {
+                vals.push(self.constant(*e, cx)?);
+            }
+            if types.is_empty() {
+                batches.push(crate::vector::Batch::rows_only(1));
+                continue;
+            }
+            b.push_values(&vals)?;
+            if b.is_full() {
+                batches.push(b.finish());
+            }
+        }
+        if let Some(last) = b.take() {
+            batches.push(last);
+        }
+        let flow = Flow {
+            source: Source::Batches(Arc::new(batches)),
+            steps: Vec::new(),
+            layout: cols.to_vec(),
+            types,
+            ordered: false,
+            card: self.card(n),
+        };
+        Ok(self.with_outer(flow, cx))
+    }
+
+    async fn join(
+        &self,
+        n: NodeId,
+        kind: JoinKind,
+        on: Option<ExprId>,
+        left: Flow,
+        right: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
+        let node = ir.node(n);
+        let (ln, rn) = (node.inputs[0], node.inputs[1]);
+        let lout = self.outputs(ln);
+        let rout = self.outputs(rn);
+        let outer: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
+        let side = |e: ExprId, mine: &[ColId]| {
+            let cs = ir.expr_cols(e);
+            let mut any = false;
+            for c in cs.iter() {
+                if mine.contains(&c) {
+                    any = true;
+                } else if !outer.contains(&c) {
+                    return false;
+                }
+            }
+            any
+        };
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(ir, e, &mut conjs);
+        }
+        let (mut lk, mut rk, mut colls, mut residual) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut combined = left.layout.clone();
+        combined.extend(right.layout.iter().copied());
+        for c in conjs {
+            if let Expr::Call {
+                func: Func::Eq,
+                args,
+                ..
+            } = ir.expr(c)
+            {
+                let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+                if let [a, b] = vals.as_slice()
+                    && ir.expr_type(*a) == ir.expr_type(*b)
+                {
+                    let pair = if side(*a, lout) && side(*b, rout) {
+                        Some((*a, *b))
+                    } else if side(*b, lout) && side(*a, rout) {
+                        Some((*b, *a))
+                    } else {
+                        None
+                    };
+                    if let Some((l, r)) = pair {
+                        lk.push(self.compile(l, &left.layout)?);
+                        rk.push(self.compile(r, &right.layout)?);
+                        colls.push(collation_of(ir, &[*a, *b])?);
+                        continue;
+                    }
+                }
+            }
+            residual.push(self.compile(c, &combined)?);
+        }
+        // Decision 14: the smaller side by DB 37's cardinality is the build side.
+        let size = |x: NodeId| ir.node(x).props.card.max.unwrap_or(u64::MAX);
+        let build_left = size(ln) < size(rn);
+        let mut layout = left.layout.clone();
+        if !matches!(kind, JoinKind::Semi | JoinKind::Anti) {
+            layout.extend(right.layout.iter().copied());
+        }
+        let spec = JoinSpec {
+            kind,
+            build_left,
+            left_keys: lk,
+            right_keys: rk,
+            colls,
+            residual,
+            left_types: left.types.clone(),
+            right_types: right.types.clone(),
+        };
+        let rows = hash_join(spec, left, right, &cx.shared, cx.workers).await?;
+        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    /// Runs `inner` for an outer row: the outer row's columns join the context.
+    async fn run_inner(
+        &self,
+        inner: PlanId,
+        cols: &[ColId],
+        types: &[Type],
+        vals: Vec<Option<Value>>,
+        cx: &Cx<'_>,
+        stop_after: Option<u64>,
+    ) -> Result<Rows> {
+        let mut outer: Vec<(ColId, Type, Option<Value>)> = cx.outer.as_ref().clone();
+        for ((c, t), v) in cols.iter().zip(types).zip(vals) {
+            if !outer.iter().any(|(x, _, _)| x == c) {
+                outer.push((*c, t.clone(), v));
+            }
+        }
+        let one = ThreadWorkers(1);
+        let mut shared = cx.shared.clone();
+        shared.quiet = true;
+        let icx = Cx {
+            outer: Arc::new(outer),
+            workers: &one,
+            shared,
+        };
+        let flow = self.node(inner, &icx).await?;
+        let flow = self.select(flow, self.outputs(self.ir_node(inner)))?;
+        collect(flow, &icx.shared, &one, "nested side", stop_after).await
+    }
+
+    async fn inl_join(
+        &self,
+        n: NodeId,
+        left_id: PlanId,
+        right_id: PlanId,
+        inner: usize,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let Op::Join { kind, on } = &self.ir.node(n).op else {
+            return Err(ExecError::internal(
+                "an index nested-loop join over another operator",
+            ));
+        };
+        let kind = *kind;
+        let (outer_id, inner_id) = if inner == 1 {
+            (left_id, right_id)
+        } else {
+            (right_id, left_id)
+        };
+        let outer_flow = self.node(outer_id, cx).await?;
+        let (orows, olayout, _) = self
+            .materialize(outer_flow, cx, "index nested-loop join outer")
+            .await?;
+        let ilayout = self.outputs(self.ir_node(inner_id)).to_vec();
+        let itypes: Vec<Type> = ilayout
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        let (llayout, ltypes, rlayout, rtypes) = if inner == 1 {
+            (
+                olayout.clone(),
+                orows.types.clone(),
+                ilayout.clone(),
+                itypes.clone(),
+            )
+        } else {
+            (
+                ilayout.clone(),
+                itypes.clone(),
+                olayout.clone(),
+                orows.types.clone(),
+            )
+        };
+        let mut combined = llayout.clone();
+        combined.extend(rlayout.iter().copied());
+        let mut conds = Vec::new();
+        if let Some(e) = on {
+            let mut cs = Vec::new();
+            conjuncts(self.ir, *e, &mut cs);
+            for c in cs {
+                conds.push(self.compile(c, &combined)?);
+            }
+        }
+        let semi_anti = matches!(kind, JoinKind::Semi | JoinKind::Anti);
+        let mut out_types = ltypes.clone();
+        let mut out_layout = llayout.clone();
+        if !semi_anti {
+            out_types.extend(rtypes.iter().cloned());
+            out_layout.extend(rlayout.iter().copied());
+        }
+        // The outer side is the preserved one for outer joins (DB 46 picks the inner side that way).
+        let keep_unmatched = matches!(kind, JoinKind::Left | JoinKind::Right | JoinKind::Anti);
+        let mut out = RowSpool::new(out_types, &cx.shared, "index nested-loop join");
+        let env = Arc::clone(&cx.shared.env);
+        for b in orows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let ovals: Vec<Option<Value>> = (0..b.columns.len())
+                    .map(|c| b.value(c, r))
+                    .collect::<Result<_>>()?;
+                let irows = self
+                    .run_inner(inner_id, &olayout, &orows.types, ovals.clone(), cx, None)
+                    .await?;
+                let mut matched = false;
+                for ivals in irows.values()? {
+                    let (lv, rv) = if inner == 1 {
+                        (&ovals, &ivals)
+                    } else {
+                        (&ivals, &ovals)
+                    };
+                    let mut row = lv.clone();
+                    row.extend(rv.iter().cloned());
+                    let mut ok = true;
+                    for p in &conds {
+                        if p.test(&row, &env)? != Some(true) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    matched = true;
+                    if semi_anti {
+                        break;
+                    }
+                    out.push_values(&row)?;
+                }
+                match kind {
+                    JoinKind::Semi if matched => out.push_values(&ovals)?,
+                    JoinKind::Anti if !matched => out.push_values(&ovals)?,
+                    JoinKind::Left | JoinKind::Right if !matched && keep_unmatched => {
+                        let nulls = vec![None; itypes.len()];
+                        let row: Vec<Option<Value>> = if inner == 1 {
+                            ovals.iter().cloned().chain(nulls).collect()
+                        } else {
+                            nulls.into_iter().chain(ovals.iter().cloned()).collect()
+                        };
+                        out.push_values(&row)?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), out_layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    async fn apply(
+        &self,
+        n: NodeId,
+        kind: ApplyKind,
+        params: &[ColId],
+        out: Option<ColId>,
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        if kind == ApplyKind::Mark {
+            return Err(not_supported("a mark Apply"));
+        }
+        let left = self.node(inputs[0], cx).await?;
+        let (lrows, llayout, ordered) = self.materialize(left, cx, "apply outer").await?;
+        let mut ppos = Vec::with_capacity(params.len());
+        let mut ptypes = Vec::with_capacity(params.len());
+        for p in params {
+            let i = llayout
+                .iter()
+                .position(|c| c == p)
+                .ok_or_else(|| ExecError::internal("an Apply parameter isn't in its left input"))?;
+            ppos.push(i);
+            ptypes.push(lrows.types[i].clone());
+        }
+        let ilayout = self.outputs(self.ir_node(inputs[1])).to_vec();
+        let itypes: Vec<Type> = ilayout
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        let mut out_layout = llayout.clone();
+        let mut out_types = lrows.types.clone();
+        match kind {
+            ApplyKind::Inner | ApplyKind::Left => {
+                out_layout.extend(ilayout.iter().copied());
+                out_types.extend(itypes.iter().cloned());
+            }
+            ApplyKind::Scalar => {
+                let c =
+                    out.ok_or_else(|| ExecError::internal("a scalar Apply without a column"))?;
+                out_layout.push(c);
+                out_types.push(self.ir.column(c).ty.clone());
+            }
+            _ => {}
+        }
+        let stop = match kind {
+            ApplyKind::Semi | ApplyKind::Anti => Some(1),
+            ApplyKind::Scalar => Some(2),
+            _ => None,
+        };
+        let mut spool = RowSpool::new(out_types, &cx.shared, "apply");
+        for b in lrows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let lv: Vec<Option<Value>> = (0..b.columns.len())
+                    .map(|c| b.value(c, r))
+                    .collect::<Result<_>>()?;
+                let pv: Vec<Option<Value>> = ppos.iter().map(|i| lv[*i].clone()).collect();
+                let irows = self
+                    .run_inner(inputs[1], params, &ptypes, pv, cx, stop)
+                    .await?;
+                let ivals = irows.values()?;
+                match kind {
+                    ApplyKind::Inner | ApplyKind::Left => {
+                        if ivals.is_empty() && kind == ApplyKind::Left {
+                            let mut row = lv.clone();
+                            row.extend(std::iter::repeat_n(None, itypes.len()));
+                            spool.push_values(&row)?;
+                        }
+                        for iv in ivals {
+                            let mut row = lv.clone();
+                            row.extend(iv);
+                            spool.push_values(&row)?;
+                        }
+                    }
+                    ApplyKind::Semi if !ivals.is_empty() => spool.push_values(&lv)?,
+                    ApplyKind::Anti if ivals.is_empty() => spool.push_values(&lv)?,
+                    ApplyKind::Scalar => {
+                        if ivals.len() > 1 {
+                            return Err(ExecError::scalar_many_rows(
+                                "a scalar subquery returned more than one row",
+                            ));
+                        }
+                        let v = ivals
+                            .into_iter()
+                            .next()
+                            .and_then(|mut r| if r.is_empty() { None } else { r.swap_remove(0) });
+                        let mut row = lv.clone();
+                        row.push(v);
+                        spool.push_values(&row)?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut f = Flow::rows(Arc::new(spool.into_rows()?), out_layout, ordered);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    async fn aggregate(
+        &self,
+        n: NodeId,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
+        let mut gpos = Vec::with_capacity(group.len());
+        let mut gtypes = Vec::with_capacity(group.len());
+        let mut colls = Vec::with_capacity(group.len());
+        for c in group {
+            let p = flow
+                .pos(*c)
+                .ok_or_else(|| ExecError::internal("a group column isn't in its input"))?;
+            gpos.push(p);
+            gtypes.push(flow.types[p].clone());
+            colls.push(column_collation(ir, *c)?);
+        }
+        let mut defs = Vec::with_capacity(aggs.len());
+        let mut inputs = Vec::with_capacity(aggs.len());
+        for a in aggs {
+            let mut args = Vec::new();
+            let mut arg_tys = Vec::new();
+            let mut words = Vec::new();
+            let mut first: Option<ExprId> = None;
+            for x in &a.args {
+                match x {
+                    Arg::Expr(e) => {
+                        first.get_or_insert(*e);
+                        args.push(self.compile(*e, &flow.layout)?);
+                        arg_tys.push(ir.expr_type(*e));
+                    }
+                    Arg::Word(w) => words.push(w.clone()),
+                    _ => {}
+                }
+            }
+            let mut order = Vec::with_capacity(a.order.len());
+            for k in &a.order {
+                let p = flow.pos(k.col).ok_or_else(|| {
+                    ExecError::internal("an aggregate's ORDER BY column isn't in its input")
+                })?;
+                order.push((p, self.sort_col(k, &flow, p)?));
+            }
+            let func = a.func.to_ascii_lowercase();
+            let within_group = matches!(
+                func.as_str(),
+                "mode" | "percentile_cont" | "percentile_disc"
+            );
+            if within_group && let Some((p, _)) = order.first() {
+                arg_tys.push(flow.types[*p].clone());
+            }
+            let coll = match first {
+                Some(e) => collation_of(ir, &[e])?,
+                None => None,
+            };
+            defs.push(AggDef {
+                func,
+                ty: ir.column(a.col).ty.clone(),
+                arg_tys,
+                words,
+                distinct: a.distinct,
+                ordered: !a.order.is_empty(),
+                coll,
+            });
+            let filter = match a.filter {
+                Some(f) => Some(self.compile(f, &flow.layout)?),
+                None => None,
+            };
+            inputs.push(Some(AggInput {
+                args,
+                filter,
+                order,
+                within_group,
+            }));
+        }
+        let mut layout = group.to_vec();
+        layout.extend(aggs.iter().map(|a| a.col));
+        let spec = AggSpec {
+            group_types: gtypes,
+            colls,
+            defs,
+            global: group.is_empty() && !aggs.is_empty(),
+        };
+        let rows = hash_aggregate(
+            spec,
+            vec![AggSource {
+                flow,
+                group: gpos,
+                aggs: inputs,
+            }],
+            &cx.shared,
+            cx.workers,
+        )
+        .await?;
+        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    fn sort_col(&self, k: &SortKey, flow: &Flow, p: usize) -> Result<SortCol> {
+        Ok(SortCol {
+            ty: flow.types[p].clone(),
+            desc: k.desc,
+            nulls_first: k.nulls_first,
+            coll: column_collation(self.ir, k.col)?,
+        })
+    }
+
+    fn sort_spec(&self, keys: &[SortKey], flow: &Flow) -> Result<SortSpec> {
+        let mut ks = Vec::with_capacity(keys.len());
+        for k in keys {
+            let p = flow
+                .pos(k.col)
+                .ok_or_else(|| ExecError::internal("a sort key isn't in its input"))?;
+            ks.push((p, self.sort_col(k, flow, p)?));
+        }
+        Ok(SortSpec {
+            keys: ks,
+            types: flow.types.clone(),
+        })
+    }
+
+    /// A `LIMIT` or `OFFSET` value.
+    fn limit_value(&self, e: Option<ExprId>, cx: &Cx<'_>, what: &str) -> Result<Option<u64>> {
+        let Some(e) = e else {
+            return Ok(None);
+        };
+        match self.constant(e, cx)? {
+            None => Ok(None),
+            Some(v) => {
+                let i = crate::eval::num::to_i64(&v)
+                    .ok_or_else(|| ExecError::out_of_range(format!("{what} is out of range")))?;
+                if i < 0 {
+                    return Err(ExecError::invalid_limit(format!(
+                        "{what} must not be negative"
+                    )));
+                }
+                Ok(Some(i as u64))
+            }
+        }
+    }
+
+    async fn limit(
+        &self,
+        n: NodeId,
+        count: Option<ExprId>,
+        offset: Option<ExprId>,
+        ties: bool,
+        input: PlanId,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let count_v = self.limit_value(count, cx, "LIMIT")?;
+        let offset_v = self.limit_value(offset, cx, "OFFSET")?.unwrap_or(0);
+        // Top-N: LIMIT over projections over a sort.
+        let mut projects = Vec::new();
+        let mut at = input;
+        let sort_node = loop {
+            match &self.plan.node(at).op {
+                PlanOp::Logical(x) => match &self.ir.node(*x).op {
+                    Op::Project { .. } => {
+                        projects.push(*x);
+                        at = self.plan.node(at).inputs[0];
+                    }
+                    Op::Sort { keys } => break Some((at, keys.clone())),
+                    _ => break None,
+                },
+                _ => break None,
+            }
+        };
+        if let (Some(c), Some((sid, keys))) = (count_v, &sort_node)
+            && (ties || offset_v.saturating_add(c) <= TOP_N_MAX)
+        {
+            let flow = self.node(self.plan.node(*sid).inputs[0], cx).await?;
+            let spec = self.sort_spec(keys, &flow)?;
+            let layout = flow.layout.clone();
+            let top = TopN {
+                offset: offset_v,
+                count: c,
+                ties,
+            };
+            let rows = top_n(spec, top, flow, &cx.shared, cx.workers).await?;
+            let mut f = self.with_outer(Flow::rows(Arc::new(rows), layout, true), cx);
+            for p in projects.iter().rev() {
+                f = self.project(*p, f, cx)?;
+            }
+            f.card = self.card(n);
+            return Ok(f);
+        }
+        if ties {
+            return Err(not_supported("WITH TIES without ORDER BY"));
+        }
+        let flow = self.node(input, cx).await?;
+        let layout = flow.layout.clone();
+        let ordered = flow.ordered;
+        let stop = count_v.map(|c| c.saturating_add(offset_v));
+        let rows = collect(flow, &cx.shared, cx.workers, "limit", stop).await?;
+        let mut out = RowSpool::new(rows.types.clone(), &cx.shared, "limit");
+        let mut skipped = 0u64;
+        let mut taken = 0u64;
+        'all: for b in rows.batches()? {
+            for r in b.live() {
+                if skipped < offset_v {
+                    skipped += 1;
+                    continue;
+                }
+                if count_v.is_some_and(|c| taken >= c) {
+                    break 'all;
+                }
+                out.push_row_from(&b, r)?;
+                taken += 1;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), layout, ordered);
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    async fn set_op(
+        &self,
+        n: NodeId,
+        kind: SetKind,
+        all: bool,
+        map: &[crossdb_ir::op::SetMap],
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let targets: Vec<ColId> = map.iter().map(|m| m.target).collect();
+        let ttypes: Vec<Type> = targets
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        let mut flows = Vec::with_capacity(inputs.len());
+        for (i, id) in inputs.iter().enumerate() {
+            let f = self.node(*id, cx).await?;
+            let srcs: Vec<ColId> = map.iter().map(|m| m.sources[i]).collect();
+            let mut f = self.select(f, &srcs)?;
+            let casts: Vec<(usize, Type)> = f
+                .types
+                .iter()
+                .zip(&ttypes)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (_, b))| (i, b.clone()))
+                .collect();
+            if !casts.is_empty() {
+                f.steps.push(Step::Cast(casts));
+                f.types = ttypes.clone();
+            }
+            f.layout = targets.clone();
+            flows.push(f);
+        }
+        if kind == SetKind::Union && all {
+            let mut all_rows = Vec::new();
+            for f in flows {
+                all_rows.push(collect(f, &cx.shared, cx.workers, "union all", None).await?);
+            }
+            let mut f = Flow::rows(Arc::new(Rows::concat(ttypes, all_rows)), targets, false);
+            f.card = self.card(n);
+            return Ok(self.with_outer(f, cx));
+        }
+        // Count each input's rows per distinct row.
+        let k = flows.len();
+        let count_def = AggDef {
+            func: "count".into(),
+            ty: Type::Int64,
+            arg_tys: Vec::new(),
+            words: Vec::new(),
+            distinct: false,
+            ordered: false,
+            coll: None,
+        };
+        let mut colls = Vec::with_capacity(targets.len());
+        for c in &targets {
+            colls.push(column_collation(self.ir, *c)?);
+        }
+        let spec = AggSpec {
+            group_types: ttypes.clone(),
+            colls,
+            defs: vec![count_def; k],
+            global: false,
+        };
+        let w = targets.len();
+        let sources = flows
+            .into_iter()
+            .enumerate()
+            .map(|(i, flow)| AggSource {
+                flow,
+                group: (0..w).collect(),
+                aggs: (0..k)
+                    .map(|j| {
+                        (j == i).then(|| AggInput {
+                            args: Vec::new(),
+                            filter: None,
+                            order: Vec::new(),
+                            within_group: false,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        let counted = hash_aggregate(spec, sources, &cx.shared, cx.workers).await?;
+        let mut out = RowSpool::new(ttypes, &cx.shared, "set operation");
+        for row in counted.values()? {
+            let counts: Vec<i64> = row[w..]
+                .iter()
+                .map(|v| match v {
+                    Some(Value::Int64(x)) => *x,
+                    _ => 0,
+                })
+                .collect();
+            let copies: i64 = match (kind, all) {
+                (SetKind::Union, _) => 1,
+                (SetKind::Intersect, false) => i64::from(counts.iter().all(|c| *c > 0)),
+                (SetKind::Intersect, true) => counts.iter().copied().min().unwrap_or(0),
+                (SetKind::Except, false) => {
+                    i64::from(counts[0] > 0 && counts[1..].iter().all(|c| *c == 0))
+                }
+                (SetKind::Except, true) => counts[0] - counts[1..].iter().sum::<i64>(),
+            };
+            for _ in 0..copies.max(0) {
+                cx.shared.cancel.check()?;
+                out.push_values(&row[..w])?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), targets, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+}
