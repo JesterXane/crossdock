@@ -13,6 +13,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 - `nist-cavp/`: works of the U.S. Government, published by NIST; under 17 U.S.C. 105 they are not subject to copyright in the United States (NIST's copyright statement: https://www.nist.gov/oism/copyrights). No licence file is needed.
 - `rfc/rfc8032.txt`: the text of RFC 8032, kept whole and unchanged, under the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info), which allow copying an RFC in its entirety.
 - `wycheproof/`: Apache License 2.0, `wycheproof/LICENSE`, the `LICENSE` file of the Wycheproof repository at the pinned commit.
+- `libc-test/63e36e9/`: the MIT licence in `libc-test/63e36e9/COPYRIGHT`, the `COPYRIGHT` file of the libc-test repository at the pinned commit. The `ucb/` files are also under Sun Microsystems' notice at the top of each file (free to copy and distribute, not for a fee beyond media costs, the notice kept), which the files carry unchanged. libc-test's `crlibm/` vectors are GPL v2 and are not pinned (JAM-745 decision 109).
 
 ## Unicode 18.0.0
 
@@ -250,3 +251,45 @@ The text of RFC 8032, "Edwards-Curve Digital Signature Algorithm (EdDSA)", whose
 | -- | --: | -- |
 | `wycheproof/LICENSE` | 11357 | `58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd` |
 | `wycheproof/ed25519_test.json` | 172628 | `ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3` |
+
+## libc-test: math vectors
+
+The double-precision test vectors of the 11 functions of `crossdb-prims`' libm (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10`, `pow`) from libc-test's `src/math/sanity/`, `src/math/special/` and `src/math/ucb/`, with its `COPYRIGHT` and `src/math/ucb/README`, from https://repo.or.cz/libc-test.git at commit `63e36e934e8f2bedf645303a90b64098e2af6c8f`. Each line is `T(<rounding mode>, <input(s)>, <expected result>, <error of the expected result in ulps>, <exceptions>)`; `crossdb-prims`' `tests/libm_vectors.rs` reads the round-to-nearest (`RN`) lines. The `ucb/` vectors come from Sun's ucbtest (http://www.netlib.org/fp/ucbtest.tgz), reformatted by libc-test, which rounded some expected results correctly to follow C99 Annex F (`ucb/README`). Added by DB 18 (JAM-745, decisions 108 and 109, user-approved 2026-12-12). Fetched 2026-12-12.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `libc-test/63e36e9/COPYRIGHT` | 1314 | `41b8f2e2706012eb534f89e72ff547308cb81dcb9acf077c40a9058a7c06088d` |
+| `libc-test/63e36e9/sanity/acos.h` | 820 | `416f9a06530005a3c121c99dd78d702a7b59244e937e64c778c1db06ecd71ee7` |
+| `libc-test/63e36e9/sanity/asin.h` | 820 | `9aef55c3c94b30982100aed74d6503efffa920fc9086af6b64780fc0ed5b9340` |
+| `libc-test/63e36e9/sanity/atan.h` | 820 | `7f5625b004023f82331fe5703d7b9f32f795c673417b580dc2a41f9976a16a64` |
+| `libc-test/63e36e9/sanity/atan2.h` | 1070 | `2d01a296661927227c3861beedfeeaef5293b4059d0d33df5ee1b2dcc2104c29` |
+| `libc-test/63e36e9/sanity/cos.h` | 820 | `d794bd566b69f579d1a1f766eb784a657dbb43df84fdcd6016337628494507e8` |
+| `libc-test/63e36e9/sanity/exp.h` | 820 | `832e94db157f51fa3b98888c6433bf6c1a00e8d9b5fce443a514334ab21d69ac` |
+| `libc-test/63e36e9/sanity/log.h` | 820 | `ddf01c4b49c4e92a5fc309c07a1fd2998f9a68d03d5281220f9347b770ac63f0` |
+| `libc-test/63e36e9/sanity/log10.h` | 820 | `2d5b3bc72684bc2edd1c4d171961cea06243072fb782b262267245e4f2dff942` |
+| `libc-test/63e36e9/sanity/pow.h` | 1070 | `5e05d64d8d5f462c5c25f5cd68ad14240854133cd38e02e64cbb28efc9ab1920` |
+| `libc-test/63e36e9/sanity/sin.h` | 820 | `41a3b07a54b9980079d47e6f06232d6b7509d8f522cf949b580034b986a537aa` |
+| `libc-test/63e36e9/sanity/tan.h` | 820 | `5ea1b923721443ea8ebdf51eb014b492807affecc5e5349dee06159a595bfdce` |
+| `libc-test/63e36e9/special/acos.h` | 808 | `ec7d54ca757d3d2dc015d054b6c51c4e436025e0a372e5dfaf3f2c63dcd71417` |
+| `libc-test/63e36e9/special/asin.h` | 802 | `f38b0ceaf9588a98bf52d19647bac7985f7f49f32ff42b5239fa689e512faf31` |
+| `libc-test/63e36e9/special/atan.h` | 638 | `db60d027f78e5574908b84ef98e0551957a96658433130b70f59df4a1304bd14` |
+| `libc-test/63e36e9/special/atan2.h` | 3192 | `1e84823ffe826c0a842bb59617dd0bce97ca1af59b5503dbf68f26e00c98cb56` |
+| `libc-test/63e36e9/special/cos.h` | 6378 | `0c4c2444193b0d74abf44455ec2d58012dc6d9cb1315dcf55b95b63d834ea42f` |
+| `libc-test/63e36e9/special/exp.h` | 872 | `ade9678355d08a7c4be5be4817d23ad52d5d5ac2af31c39e110c61b121be805e` |
+| `libc-test/63e36e9/special/log.h` | 642 | `5b097fe840a67ecf3b91caef05078ecb26c0ef5589771c9cbba5c497c1fb0c83` |
+| `libc-test/63e36e9/special/log10.h` | 642 | `5b097fe840a67ecf3b91caef05078ecb26c0ef5589771c9cbba5c497c1fb0c83` |
+| `libc-test/63e36e9/special/pow.h` | 9739 | `87250c1a2edf0aff30edf8e798ec66bdbf80508ddadbc8d72ac521c4647c686b` |
+| `libc-test/63e36e9/special/sin.h` | 392 | `5a9bfa9095e56abe4deff4f6b20f1d15763e1cc212ee887d4b15324eef0bf70d` |
+| `libc-test/63e36e9/special/tan.h` | 392 | `5a9bfa9095e56abe4deff4f6b20f1d15763e1cc212ee887d4b15324eef0bf70d` |
+| `libc-test/63e36e9/ucb/README` | 207 | `1073e41e3c21fb67c3537474c1f14084182e6b442e2d9c1c7c42dc575cd1cef0` |
+| `libc-test/63e36e9/ucb/acos.h` | 14160 | `8ab81af8e8bc29aeb304ec93724341137e080439e53be3db18fde85878adfd23` |
+| `libc-test/63e36e9/ucb/asin.h` | 18909 | `30ee846bafc8416f3ba23864d693b1563d10426b0abfaa8da3a8a1bc4637b85a` |
+| `libc-test/63e36e9/ucb/atan.h` | 15527 | `c90427e984ca8219b251729ac9c421e091834017cda4ac186d64e0d685de9d41` |
+| `libc-test/63e36e9/ucb/atan2.h` | 20733 | `28b5162bd7cb93ed5c90afffca0f7f37a8dcdea3710e7973950c45911bb7496e` |
+| `libc-test/63e36e9/ucb/cos.h` | 14217 | `196b6b815a3e3eaaea837d1a18acbdbbf997b06ffdbbe0a955a1ee3ddba01a19` |
+| `libc-test/63e36e9/ucb/exp.h` | 27634 | `40cefb0c803f0966df914046421d4368be67ad1fc1d76dc8f2dc48e294674028` |
+| `libc-test/63e36e9/ucb/log.h` | 23781 | `726f9acd8a24793de37af264db6ae1faff2d0666f412ce4c8983c2dba892b181` |
+| `libc-test/63e36e9/ucb/log10.h` | 20927 | `d8ae26d145279bebe76255e3b17a30b740cf2e9ce09c145b50017554737589f8` |
+| `libc-test/63e36e9/ucb/pow.h` | 163594 | `9fc49fb91af37ce0409b4e00bf9148218c905bc68f75cff8ff0aa62dd0fb130f` |
+| `libc-test/63e36e9/ucb/sin.h` | 14101 | `1e2e547f4f167496b5184fb1ce0bcb6c9ecf8ff1a94c221ca020c7208d4393c2` |
+| `libc-test/63e36e9/ucb/tan.h` | 15266 | `6ad4745c0608e2c1aadde4e75d89c7f3d273c975f1bcfe896ffa22b6d778d643` |
