@@ -27,6 +27,8 @@ crossdb-prims = { path = "../crossdb-prims" }
 crossdb-rt = { path = "../crossdb-rt" }
 # The buffer pool's budget, which memory grants reserve from (DB 14; decision 8). Storage layer.
 crossdb-buffer = { path = "../crossdb-buffer" }
+# DB 11's metrics registry, for the crossql.exec.* metrics (decision 10). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
 
 [dev-dependencies]
 # Binding and lowering CrossQL text in the evaluator's tests.

@@ -13,7 +13,8 @@
 //! - [`window`]: the Window operator;
 //! - [`mr`]: row pattern matching (`MATCH_RECOGNIZE`);
 //! - [`exec`]: lowering DB 46's plan and running it;
-//! - [`progress`]: progress and statistics.
+//! - [`progress`]: progress and statistics;
+//! - [`metrics`]: the `crossql.exec.*` metrics.
 #![forbid(unsafe_code)]
 
 pub mod agg;
@@ -26,6 +27,7 @@ pub mod hashagg;
 pub mod join;
 pub mod jsonpath;
 pub mod keys;
+pub mod metrics;
 pub mod mr;
 pub mod pipeline;
 pub mod progress;

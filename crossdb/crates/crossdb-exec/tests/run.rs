@@ -15,6 +15,7 @@ use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
 use crossdb_exec::grant::QueryMemory;
+use crossdb_exec::metrics::{ExecMetrics, execute_observed};
 use crossdb_exec::progress::{Progress, QueryStats};
 use crossdb_exec::sched::{ThreadWorkers, Workers, block_on};
 use crossdb_exec::source::{IndexRead, MemTable, MemTables, TableSource, Tables};
@@ -137,6 +138,17 @@ impl Db {
         opts: Options,
         tables: &dyn Tables,
     ) -> Result<(Vec<Row>, Vec<String>), ExecError> {
+        self.run_metered(sql, workers, opts, tables, None)
+    }
+
+    fn run_metered(
+        &self,
+        sql: &str,
+        workers: &dyn Workers,
+        opts: Options,
+        tables: &dyn Tables,
+        metrics: Option<&ExecMetrics>,
+    ) -> Result<(Vec<Row>, Vec<String>), ExecError> {
         let mut cat = self.cat.clone();
         let mut session = Session::default();
         let st = bind_script(
@@ -153,7 +165,19 @@ impl Db {
         let ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
             .map_err(|e| ExecError::internal(e.to_string()))?;
         let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
-        let mut res = block_on(execute(&ir, &plan, tables, Env::default(), workers, opts))?;
+        let mut res = match metrics {
+            None => block_on(execute(&ir, &plan, tables, Env::default(), workers, opts))?,
+            Some(m) => block_on(execute_observed(
+                &ir,
+                &plan,
+                tables,
+                Env::default(),
+                workers,
+                opts,
+                m,
+                0,
+            ))?,
+        };
         let r = res.pop().unwrap();
         let names = r.columns.iter().map(|c| c.name.clone()).collect();
         Ok((r.rows.values()?, names))
@@ -1033,4 +1057,76 @@ fn the_match_recognize_sort_spills() {
         "sort",
         false,
     );
+}
+
+#[test]
+fn execution_metrics_count_operators_spills_errors_and_cancels() {
+    use crossdb_diag::error::Field;
+    use crossdb_diag::metrics::{MetricValue, MetricsRegistry};
+    let db = db();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let registry = MetricsRegistry::new(1, 0);
+            let m = ExecMetrics::new(&registry);
+            let run = |sql: &str, memory: u64, cancel: bool| {
+                let (o, _, _, _) = opts(memory);
+                if cancel {
+                    o.cancel.cancel();
+                }
+                db.run_metered(sql, &ThreadWorkers(4), o, db.tables.as_ref(), Some(&m))
+            };
+            run("SELECT id, tag FROM big ORDER BY tag", 1 << 20, false).unwrap();
+            assert_eq!(
+                run("SELECT qty / (qty - qty) FROM orders", PLENTY, false)
+                    .unwrap_err()
+                    .code,
+                "CQ-RUN-0001"
+            );
+            run("SELECT id FROM big", PLENTY, true).unwrap_err();
+            let snap = registry.snapshot(1).points;
+            let find = |name: &str, attrs: &[Field]| {
+                snap.iter()
+                    .find(|p| p.descriptor.name == name && p.attributes.as_slice() == attrs)
+                    .map(|p| p.value.clone())
+            };
+            let sort = [Field::new("operator", "sort")];
+            assert_eq!(
+                find("crossql.exec.rows", &sort),
+                Some(MetricValue::Counter(60_000))
+            );
+            assert!(matches!(
+                find("crossql.exec.spill.files", &sort),
+                Some(MetricValue::Counter(n)) if n > 0
+            ));
+            assert!(matches!(
+                find("crossql.exec.spill.bytes", &sort),
+                Some(MetricValue::Counter(n)) if n > 0
+            ));
+            assert_eq!(
+                find(
+                    "crossql.exec.errors",
+                    &[
+                        Field::new("code", "CQ-RUN-0001"),
+                        Field::new("sqlstate", "22012")
+                    ]
+                ),
+                Some(MetricValue::Counter(1))
+            );
+            assert_eq!(
+                find("crossql.exec.cancelled", &[]),
+                Some(MetricValue::Counter(1))
+            );
+            match find("crossql.exec.duration", &[]) {
+                Some(MetricValue::Histogram(h)) => assert_eq!(h.count, 3),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                find("crossql.exec.grant.bytes", &[]),
+                Some(MetricValue::Histogram(_))
+            ));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
