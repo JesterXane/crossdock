@@ -193,6 +193,7 @@ dependencies = [
  "crossdb-ir",
  "crossdb-lower",
  "crossdb-prims",
+ "crossdb-rt",
  "crossdb-types",
  "crossdb-unicode",
 ]
