@@ -201,11 +201,12 @@ public sealed class TargetTests : IDisposable
     [Fact]
     public void A_cargo_failure_before_the_compiler_shows_cargo_and_stops()
     {
-        // A file where cargo wants its target directory: cargo --version works, cargo run fails before the compiler.
-        var blocked = Path.Combine(_dir, "not-a-directory");
-        File.WriteAllText(blocked, "");
-        var (exit, output) = Build(env: new() { ["CARGO_TARGET_DIR"] = blocked });
+        // A rustc that doesn't exist: cargo --version still works, but cargo run fails (exit 101) when it asks rustc
+        // for its version, before the compiler runs. The same on every OS.
+        var missing = Path.Combine(_dir, OperatingSystem.IsWindows() ? "no-rustc.exe" : "no-rustc");
+        var (exit, output) = Build(env: new() { ["RUSTC"] = missing });
         Assert.NotEqual(0, exit);
+        Assert.Contains("could not execute process", output); // cargo's own message, shown by _OrmReport
         Assert.Matches(@"error ORM-toolchain: cargo failed with exit code \d+ before orm-codegen-cli could check the file", output);
         Assert.Contains("1 Error(s)", output);
         Assert.DoesNotContain("Fixture -> ", output);
