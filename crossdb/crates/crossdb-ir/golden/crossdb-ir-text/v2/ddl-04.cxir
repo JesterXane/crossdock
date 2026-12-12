@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateIndex name(pim.product_sku) table(pim.product) keys('sku') unique include('name') where('active')
+  {card: 0..0}
+return %1

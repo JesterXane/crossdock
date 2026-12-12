@@ -198,6 +198,34 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-exec"
 version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-buffer",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-prims",
+ "crossdb-rt",
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-exec-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-exec",
+ "crossdb-ir",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-types",
+]
 
 [[package]]
 name = "crossdb-ffi"
@@ -279,6 +307,7 @@ dependencies = [
  "crossdb-buffer",
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
+ "crossdb-exec",
  "crossdb-io",
  "crossdb-ir",
  "crossdb-mvcc",

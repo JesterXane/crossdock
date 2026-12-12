@@ -1,0 +1,11 @@
+crossdb-ir-text 2
+col #1 "doc" DOCUMENT not-null base sales.orders.doc
+col #2 "all" DOCUMENT null
+col #3 "big" TEXT null
+%1 = Scan table(sales.orders) cols(#1)
+  {card: 0..inf; nonnull: #1; prov: #1 sales.orders}
+%2 = Filter %1 pred(has(#1, strict, .lines[* where gt(navigate<INT64>(@, lax, .qty), lit(INT64, 1))]))
+  {card: 0..inf; nonnull: #1; prov: #1 sales.orders}
+%3 = Project %2 out(#2 := navigate<DOCUMENT>(#1, lax, .*[*]), #3 := navigate<TEXT>(#1, strict, .lines[lit(INT64, 0) to lit(INT64, 2), lit(INT64, 5) where is_json(@, object)]."Sku"))
+  {card: 0..inf}
+return %3

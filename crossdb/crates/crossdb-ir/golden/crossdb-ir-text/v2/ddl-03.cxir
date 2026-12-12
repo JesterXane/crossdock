@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = AlterTable table(pim.product) actions('ADD COLUMN weight DECIMAL(9, 3) NULLABLE REASON ''unknown until measured''')
+  {card: 0..0}
+return %1

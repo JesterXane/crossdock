@@ -650,7 +650,40 @@ fn check_crossql_corpus(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
-/// crossdb-ir-text/1 (DB 37): every `.cxir` file reads, derives the properties its property lines state, and
+/// crossdb-ir-text/1 (DB 37): since version 2 (DB 41), every version 1 `.cxir` file reads and prints as the
+/// version 2 file of the same name (decision 52).
+fn check_ir_text_v1(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".cxir"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail(dir, "", 0, "directory", "no .cxir files"));
+    }
+    let v2 = dir.with_file_name("v2");
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| fail(dir, name, 0, "utf-8", e.to_string()))?;
+        let ir = crossdb_ir::text::read(text)
+            .map_err(|e| fail(dir, name, 0, "ir-text", e.to_string()))?;
+        let out = crossdb_ir::text::write(&ir, crossdb_ir::text::WriteOptions::default());
+        if read(&v2, name)? != out.as_bytes() {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "ir-text",
+                "doesn't print as the version 2 file of the same name",
+            ));
+        }
+    }
+    Ok(names.len())
+}
+
+/// crossdb-ir-text/2 (DB 41): every `.cxir` file reads, derives the properties its property lines state, and
 /// writes back to the same bytes.
 fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
@@ -1001,6 +1034,37 @@ fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `exec-spill/1` example decodes to its header and rows, and the encoder still writes its bytes (wiki:
+/// CrossDB-Storage-Format, "Executor spill files (DB 41)").
+fn check_exec_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_exec::golden::examples();
+    for ex in &examples {
+        let bytes = read(dir, ex.name)?;
+        let wrong = |what: String| fail(dir, ex.name, 0, "executor spill file", what);
+        let (header, batches) =
+            crossdb_exec::spill::decode_file(&ex.types, &bytes).map_err(|e| wrong(e.message))?;
+        let found = (header.query, header.file, header.columns as usize);
+        let expected = (ex.query, ex.file, ex.types.len());
+        if found != expected {
+            return Err(wrong(format!(
+                "has the header {found:?}, expected {expected:?}"
+            )));
+        }
+        let mut rows = Vec::new();
+        for b in &batches {
+            rows.extend(b.rows().map_err(|e| wrong(e.message))?);
+        }
+        let want = ex.rows().map_err(|e| wrong(e.message))?;
+        if rows != want {
+            return Err(wrong(format!("decodes to {rows:?}, expected {want:?}")));
+        }
+        if ex.encode().map_err(|e| wrong(e.message))? != bytes {
+            return Err(wrong("re-encodes to other bytes".to_string()));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
 /// (DB 16)" and "Checkpoint records (DB 17)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -1309,6 +1373,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "crossdb-ir-text",
         version: 1,
+        check: check_ir_text_v1,
+    },
+    Golden {
+        id: "crossdb-ir-text",
+        version: 2,
         check: check_ir_text,
     },
     Golden {
@@ -1390,6 +1459,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "version-record",
         version: 1,
         check: check_version_record,
+    },
+    Golden {
+        id: "exec-spill",
+        version: 1,
+        check: check_exec_spill,
     },
 ];
 

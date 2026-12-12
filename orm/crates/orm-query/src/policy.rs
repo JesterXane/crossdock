@@ -329,6 +329,7 @@ impl Walk<'_> {
             ExprKind::Param(_) => no("a parameter"),
             ExprKind::Current => no("`@`"),
             ExprKind::Subquery { .. } => no("a subquery"),
+            ExprKind::PatternColumn { .. } => no("a pattern variable's column"),
             ExprKind::Cast { expr, .. } => self.expr(*expr),
             ExprKind::Collate(x) => self.expr(*x),
             ExprKind::Op { op, args, .. } => {

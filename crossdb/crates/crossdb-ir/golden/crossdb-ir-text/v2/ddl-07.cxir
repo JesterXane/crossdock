@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = DropTable name(scratch) if-exists restrict
+  {card: 0..0}
+return %1

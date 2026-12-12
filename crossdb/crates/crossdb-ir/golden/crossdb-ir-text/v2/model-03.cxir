@@ -1,0 +1,11 @@
+crossdb-ir-text 2
+col #1 "at" TIMESTAMP not-null base obs.reading.at
+col #2 "v" FLOAT64 not-null base obs.reading.v
+col #3 "bucket" TIMESTAMP not-null
+%1 = Scan table(obs.reading) cols(#1, #2)
+  {card: 0..inf; nonnull: #1, #2; prov: #1 obs.reading, #2 obs.reading}
+%2 = TimeBucket %1 src(#1) width(lit(INTERVAL DAY TO SECOND, '0 01:00:00')) origin(lit(TIMESTAMP, '2026-01-01 00:00:00')) out(#3)
+  {fds: (#1) -> (#3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 obs.reading, #2 obs.reading}
+%3 = GapFill %2 bucket(#3) from(lit(TIMESTAMP, '2026-12-11 00:00:00')) to(lit(TIMESTAMP, '2026-12-12 00:00:00')) width(lit(INTERVAL DAY TO SECOND, '0 01:00:00')) fill(#2 locf)
+  {card: 0..inf; nonnull: #3; prov: #1 obs.reading, #2 obs.reading}
+return %3

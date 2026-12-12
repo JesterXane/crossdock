@@ -553,6 +553,7 @@ pub const FORMATS: &[&str] = &[
     "version-record",
     "crossdb-plan",
     "c-abi",
+    "exec-spill",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -588,10 +589,12 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("wal-segment", 2),
         ("wal-control", 2),
         ("spill", 1),
-        ("crossdb-ir-text", 1),
+        // DB 41 (JAM-768, decision 55): before the first release, epoch 1 writes the IR text's version 2.
+        ("crossdb-ir-text", 2),
         ("version-record", 1),
         ("crossdb-plan", 1),
         ("c-abi", 1),
+        ("exec-spill", 1),
     ],
 }];
 

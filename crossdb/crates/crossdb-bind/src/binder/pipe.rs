@@ -856,10 +856,12 @@ impl Binder<'_> {
         }
         let base = self.entries(rel, None, None);
         for v in &vars {
+            let folded = pattern_name(v);
             for e in &base {
                 let mut e = e.clone();
                 e.qualifier = Some(v.clone());
                 e.hidden = true;
+                e.pattern_var = Some(folded.clone());
                 self.scope_mut().entries.push(e);
             }
         }
@@ -872,7 +874,10 @@ impl Binder<'_> {
         let mut define = Vec::new();
         for (v, e) in &spec.define {
             exprs.push(self.boolean(*e, cx)?);
-            define.push((ident(v).text, self.text(self.ast.span(*e)).to_string()));
+            define.push((
+                pattern_name(&ident(v)),
+                self.text(self.ast.span(*e)).to_string(),
+            ));
         }
         let mut cols: Vec<Column> = match spec.rows_per_match {
             Some(ast::RowsPerMatch::All(_)) => self.columns(rel).to_vec(),
@@ -909,7 +914,7 @@ impl Binder<'_> {
             None | Some(ast::AfterMatchSkip::PastLastRow) => "PAST LAST ROW".to_string(),
             Some(ast::AfterMatchSkip::ToNextRow) => "TO NEXT ROW".to_string(),
             Some(ast::AfterMatchSkip::To { position, variable }) => {
-                let v = ident(variable).text;
+                let v = pattern_name(&ident(variable));
                 match position {
                     Some(Kw::First) => format!("TO FIRST {v}"),
                     Some(_) => format!("TO LAST {v}"),
@@ -928,7 +933,12 @@ impl Binder<'_> {
             subsets: spec
                 .subsets
                 .iter()
-                .map(|(n, vs)| (ident(n).text, vs.iter().map(|v| ident(v).text).collect()))
+                .map(|(n, vs)| {
+                    (
+                        pattern_name(&ident(n)),
+                        vs.iter().map(|v| pattern_name(&ident(v))).collect(),
+                    )
+                })
                 .collect(),
             define,
         };
@@ -1093,5 +1103,15 @@ impl Binder<'_> {
             vec![],
             span,
         ))
+    }
+}
+
+/// A pattern variable's name as the IR prints it: folded to lowercase unless quoted, as CrossQL's names match
+/// (DB 41 decision 51).
+fn pattern_name(v: &Ident) -> String {
+    if v.quoted {
+        v.text.clone()
+    } else {
+        v.text.to_lowercase()
     }
 }

@@ -8,8 +8,8 @@ use crate::graph::{
 use crate::id::{ColId, ColSet, ExprId, NodeId};
 use crate::ir::Ir;
 use crate::op::{
-    AggCall, Behavior, JtCol, MergeAction, Op, OutItem, PathSelect, QName, SetMap, SortKey,
-    WinCall, write_dquoted, write_ident, write_squoted,
+    AggCall, Behavior, FrameBound, JtCol, MergeAction, Op, OutItem, PathSelect, QName, SetMap,
+    SortKey, WinCall, write_dquoted, write_ident, write_squoted,
 };
 use crate::props::Props;
 use crossdb_types::value::element_text;
@@ -272,6 +272,11 @@ impl Printer<'_> {
                 self.path_call_into(s, *arg, *strict, path);
             }
             Expr::Current => s.push('@'),
+            Expr::Legacy { text, .. } => {
+                s.push_str("legacy(");
+                write_squoted(s, text);
+                s.push(')');
+            }
         }
     }
 
@@ -640,12 +645,29 @@ impl Printer<'_> {
             self.sort_keys(&w.order)
         ));
         if let Some(f) = &w.frame {
-            s.push_str(" frame(");
-            write_squoted(&mut s, f);
+            s.push_str(&format!(
+                " frame({}, {}, {}",
+                f.units.word(),
+                self.bound(&f.start),
+                self.bound(&f.end)
+            ));
+            if let Some(x) = f.exclude {
+                s.push_str(&format!(", exclude({})", x.word()));
+            }
             s.push(')');
         }
         s.push(')');
         s
+    }
+
+    fn bound(&self, b: &FrameBound) -> String {
+        match b {
+            FrameBound::UnboundedPreceding => "unbounded-preceding".to_owned(),
+            FrameBound::Preceding(e) => format!("preceding({})", self.expr(*e)),
+            FrameBound::CurrentRow => "current-row".to_owned(),
+            FrameBound::Following(e) => format!("following({})", self.expr(*e)),
+            FrameBound::UnboundedFollowing => "unbounded-following".to_owned(),
+        }
     }
 
     fn map(&self, m: &[SetMap]) -> String {
@@ -897,7 +919,7 @@ impl Printer<'_> {
                 field(&mut parts, "order", self.sort_keys(order));
                 let m: Vec<String> = measures
                     .iter()
-                    .map(|(c, t)| format!("{} := {}", self.col(*c), Self::squote(t)))
+                    .map(|(c, e)| format!("{} := {}", self.col(*c), self.expr(*e)))
                     .collect();
                 field(&mut parts, "measures", m.join(", "));
                 field(&mut parts, "rows", rows.word().to_owned());
@@ -905,7 +927,7 @@ impl Printer<'_> {
                 if let Some(m) = mode {
                     field(&mut parts, "mode", m.word().to_owned());
                 }
-                field(&mut parts, "pattern", Self::squote(pattern));
+                field(&mut parts, "pattern", pattern.text());
                 if !subsets.is_empty() {
                     let s: Vec<String> = subsets
                         .iter()
@@ -918,7 +940,7 @@ impl Printer<'_> {
                 }
                 let d: Vec<String> = define
                     .iter()
-                    .map(|(n, t)| format!("{} := {}", Self::ident(n), Self::squote(t)))
+                    .map(|(n, e)| format!("{} := {}", Self::ident(n), self.expr(*e)))
                     .collect();
                 field(&mut parts, "define", d.join(", "));
             }

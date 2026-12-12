@@ -760,6 +760,7 @@ impl Binder<'_> {
                 hidden: false,
                 table: None,
                 elems: Some((g.clone(), elements[*k].tables.clone())),
+                pattern_var: None,
             };
             self.scope_mut().entries.push(e);
         }
@@ -773,6 +774,7 @@ impl Binder<'_> {
                 hidden: false,
                 table: None,
                 elems: None,
+                pattern_var: None,
             };
             self.scope_mut().entries.push(e);
         }
