@@ -29,7 +29,7 @@ The targets live in the root `Directory.Build.targets`, which MSBuild imports in
    cargo run -q --release --locked --manifest-path <repo>/orm/Cargo.toml -p orm-codegen-cli -- csharp <schema.cxs> --out <obj>/orm --namespace <ns>
    ```
 
-   The pinned toolchain comes from `orm/rust-toolchain.toml` (decision 6). Cargo rebuilds the compiler only when it changed. A missing `cargo` fails the build with error `ORM-toolchain`, which points to Setup-and-Run.
+   The pinned toolchain comes from `orm/rust-toolchain.toml` (decision 6). Cargo rebuilds the compiler only when it changed. A missing `cargo`, or a missing pinned toolchain, fails the build with one error `ORM-toolchain`, which quotes what `cargo --version` said and points to Setup-and-Run.
 4. **Adds `<obj>/orm/<file stem>.g.cs` to `Compile`**, and writes the stamp.
 
 The namespace is `$(RootNamespace).Orm`, for example `Crossdock.Pim.Orm` (decision 9). An item's `Namespace` metadata overrides it.
@@ -42,7 +42,9 @@ The compiler prints each error in MSBuild's canonical diagnostic format, so `dot
 src/Modules/Crossdock.Pim/pim.cxs(18,52): error ORM-query-bind: CQ-NAME-0002: column "brnd_id" not found
 ```
 
-The code is `ORM-` followed by the ORM checker's or the generator's code (wiki [ORM Schema Format](ORM-Schema-Format) and the codes below). A refused file writes no new `.g.cs`, and its stamp is deleted before the compiler runs, so the next build runs the compiler again. The compiler's own errors (exit code 1, refused; exit code 2, a usage or I/O error) are located; any other failure of `cargo` (it couldn't build the compiler) adds one `ORM-toolchain` error.
+The code is `ORM-` followed by the ORM checker's or the generator's code (wiki [ORM Schema Format](ORM-Schema-Format) and the codes below). A refused file writes no new `.g.cs`, and its stamp is deleted before the compiler runs, so the next build runs the compiler again. The compiler's own errors (exit code 1, refused; exit code 2, a usage or I/O error) are located; any other failure of `cargo` (it couldn't build the compiler) shows cargo's output and adds one `ORM-toolchain` error.
+
+A failed run stops the build before `CoreCompile`, so stale generated code is never compiled (decision 37). The target captures the compiler's output instead of letting `Exec` log it, and a small inline task (`_OrmReport`, built with MSBuild's [RoslynCodeTaskFactory](https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-roslyn-codetaskfactory)) logs each line through MSBuild's own canonical-format parser ([`TaskLoggingHelper.LogMessageFromText`](https://learn.microsoft.com/en-us/dotnet/api/microsoft.build.utilities.tasklogginghelper.logmessagefromtext)) and then fails. `Exec` can't do both: with `IgnoreExitCode` the build goes on, and without it `Exec` adds error MSB3073 to every refusal. The inline task is compiled only when a run fails.
 
 The format is Microsoft's ([MSBuild and Visual Studio format for diagnostic messages](https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-diagnostic-format-for-tasks)).
 
@@ -207,4 +209,4 @@ Besides the checker's codes (wiki [ORM Schema Format](ORM-Schema-Format)):
 | Code | Meaning |
 | -- | -- |
 | `csharp-name` | A name the generated C# can't hold: any collision in the output, a member named like its type, or a view query's result column with no name or a duplicate name. |
-| `ORM-toolchain` | `cargo` was not found, or the compiler couldn't be built (from the target); or the compiler couldn't read the schema file or write its output (from `orm-codegen-cli`, located at that file). |
+| `ORM-toolchain` | `cargo` or its pinned toolchain was not found, or the compiler couldn't be built (from the target); or the compiler couldn't read the schema file or write its output (from `orm-codegen-cli`, located at that file). |

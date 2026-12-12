@@ -9,7 +9,7 @@ namespace Crossdock.Orm.Demo;
 /// and its ORM target, exactly as it does for <c>src/Modules/Crossdock.Pim</c>. It references the
 /// <c>Crossdock.Orm.dll</c> next to the demo, so building it never touches the real projects.
 /// </summary>
-internal sealed class BuildFixture : IDisposable
+internal sealed partial class BuildFixture : IDisposable
 {
     public BuildFixture()
     {
@@ -94,7 +94,8 @@ internal sealed class BuildFixture : IDisposable
         var stderr = p.StandardError.ReadToEndAsync();
         p.WaitForExit();
         clock.Stop();
-        var output = (stdout.Result + stderr.Result).Replace(Dir + Path.DirectorySeparatorChar, "");
+        // Without color codes (MSBuild colors its output when it thinks a terminal is reading, as under a recorder).
+        var output = Ansi().Replace(stdout.Result + stderr.Result, "").Replace(Dir + Path.DirectorySeparatorChar, "");
         // MSBuild logs each error where it happens and again in its summary: keep one of each.
         var errors = output.Split('\n').Select(l => l.Trim()).Where(l => l.Contains(": error ")).Distinct().ToList();
         if (p.ExitCode == 0)
@@ -125,6 +126,9 @@ internal sealed class BuildFixture : IDisposable
         }
         throw new InvalidOperationException("dotnet was not found");
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\e\[[0-9;]*[A-Za-z]")]
+    private static partial System.Text.RegularExpressions.Regex Ansi();
 
     public void Dispose()
     {

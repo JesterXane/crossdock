@@ -108,7 +108,7 @@ public sealed class TargetTests : IDisposable
         return string.Join(Path.PathSeparator, dirs);
     }
 
-    private (int Exit, string Output) Build(string? path = null)
+    private (int Exit, string Output) Build(string? path = null, Dictionary<string, string>? env = null)
     {
         var start = new ProcessStartInfo(_dotnet)
         {
@@ -123,6 +123,10 @@ public sealed class TargetTests : IDisposable
         if (path is not null)
         {
             start.Environment["PATH"] = path;
+        }
+        foreach (var (k, v) in env ?? [])
+        {
+            start.Environment[k] = v;
         }
         using var p = Process.Start(start)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -164,6 +168,8 @@ public sealed class TargetTests : IDisposable
         Assert.NotEqual(0, exit);
         Assert.Matches(@"shop\.cxs\(13,\d+\): error ORM-query-bind: CQ-", output);
         Assert.DoesNotContain("ORM-toolchain", output);
+        Assert.DoesNotContain("MSB3073", output);
+        Assert.DoesNotContain("Fixture -> ", output); // the build stopped before compiling the stale code
         Assert.False(File.Exists(Stamp));
 
         // Fixed: builds again.
@@ -180,6 +186,30 @@ public sealed class TargetTests : IDisposable
         Assert.NotEqual(0, exit);
         Assert.Contains("error ORM-toolchain: cargo was not found", output);
         Assert.Contains("Setup-and-Run", output);
+    }
+
+    [Fact]
+    public void A_missing_pinned_toolchain_is_one_error_that_quotes_rustup()
+    {
+        var (exit, output) = Build(env: new() { ["RUSTUP_TOOLCHAIN"] = "crossdock-missing-toolchain" });
+        Assert.NotEqual(0, exit);
+        Assert.Contains("error ORM-toolchain: cargo was not found or could not run (cargo --version: ", output);
+        Assert.Contains("crossdock-missing-toolchain", output);
+        Assert.Contains("1 Error(s)", output);
+    }
+
+    [Fact]
+    public void A_cargo_failure_before_the_compiler_shows_cargo_and_stops()
+    {
+        // A file where cargo wants its target directory: cargo --version works, cargo run fails before the compiler.
+        var blocked = Path.Combine(_dir, "not-a-directory");
+        File.WriteAllText(blocked, "");
+        var (exit, output) = Build(env: new() { ["CARGO_TARGET_DIR"] = blocked });
+        Assert.NotEqual(0, exit);
+        Assert.Matches(@"error ORM-toolchain: cargo failed with exit code \d+ before orm-codegen-cli could check the file", output);
+        Assert.Contains("1 Error(s)", output);
+        Assert.DoesNotContain("Fixture -> ", output);
+        Assert.False(File.Exists(Stamp));
     }
 
     [Fact]

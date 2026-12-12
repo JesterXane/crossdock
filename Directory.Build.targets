@@ -71,15 +71,58 @@
     </ItemGroup>
   </Target>
 
-  <!-- A missing cargo is one clear error, not a shell's. -->
+  <!-- A missing cargo, or a missing pinned toolchain, is one clear error that quotes what the shell or rustup said. -->
   <Target Name="_OrmToolchain" Condition="'@(_OrmJob->WithMetadataValue('Run', 'true'))' != ''">
     <Exec Command="cargo --version" WorkingDirectory="$(_OrmRepo)orm" IgnoreExitCode="true" EchoOff="true"
+          IgnoreStandardErrorWarningFormat="true" ConsoleToMSBuild="true"
           StandardOutputImportance="low" StandardErrorImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_OrmCargoExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_OrmCargoSaid" />
     </Exec>
     <Error Condition="'$(_OrmCargoExit)' != '0'" Code="ORM-toolchain" File="$(MSBuildProjectFullPath)"
-           Text="cargo was not found. Building a project with OrmSchema items needs Rust: see the wiki page Setup-and-Run." />
+           Text="cargo was not found or could not run (cargo --version: @(_OrmCargoSaid, ' ')). Building a project with OrmSchema items needs Rust and the toolchain pinned in orm/rust-toolchain.toml: see the wiki page Setup-and-Run." />
   </Target>
+
+  <!--
+    Logs a failed run of the compiler and fails, so the build stops before CoreCompile (decision 8). MSBuild's own
+    canonical-format parser (TaskLoggingHelper.LogMessageFromText) turns each line of exit code 1 (refused) or 2
+    (usage or I/O) into a located error; Exec can parse them too, but with IgnoreExitCode it lets the build go on to
+    compile the stale code, and without it adds error MSB3073. Any other exit code means cargo failed before the
+    compiler ran: its output is shown and one ORM-toolchain error added. An inline task (RoslynCodeTaskFactory, part of
+    MSBuild), compiled only when a run fails.
+  -->
+  <UsingTask TaskName="_OrmReport" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Lines ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <ExitCode ParameterType="System.Int32" Required="true" />
+      <File ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Method" Language="cs">
+        public override bool Execute()
+        {
+            var refused = ExitCode == 1 || ExitCode == 2;
+            foreach (var line in Lines ?? new Microsoft.Build.Framework.ITaskItem[0])
+            {
+                if (refused)
+                {
+                    Log.LogMessageFromText(line.ItemSpec, MessageImportance.High);
+                }
+                else
+                {
+                    Log.LogMessage(MessageImportance.High, line.ItemSpec);
+                }
+            }
+            if (!Log.HasLoggedErrors)
+            {
+                Log.LogError(null, "ORM-toolchain", null, File, 0, 0, 0, 0, "cargo failed with exit code " + ExitCode
+                    + " before orm-codegen-cli could check the file: see the output above, and the wiki page Setup-and-Run.");
+            }
+            return false;
+        }
+      </Code>
+    </Task>
+  </UsingTask>
 
   <!-- Runs the compiler for one schema file whose stamp doesn't match (target batching: once per file). -->
   <Target Name="_OrmRun" Outputs="%(_OrmJob.Identity)"
@@ -87,17 +130,20 @@
     <PropertyGroup>
       <_OrmRunThis>%(_OrmJob.Run)</_OrmRunThis>
     </PropertyGroup>
+    <ItemGroup>
+      <_OrmOutput Remove="@(_OrmOutput)" />
+    </ItemGroup>
     <Delete Condition="'$(_OrmRunThis)' == 'true'" Files="%(_OrmJob.Stamp)" />
+    <!-- The output is captured, not logged as it comes: _OrmReport logs it, so a refusal stops the build. -->
     <Exec Condition="'$(_OrmRunThis)' == 'true'"
           Command="cargo run -q --release --locked --manifest-path &quot;$(_OrmRepo)orm/Cargo.toml&quot; -p orm-codegen-cli -- csharp &quot;%(_OrmJob.FullPath)&quot; --out &quot;$(_OrmOut.TrimEnd('/').TrimEnd('\'))&quot; --namespace %(_OrmJob.Namespace)"
-          WorkingDirectory="$(_OrmRepo)orm" IgnoreExitCode="true" EchoOff="true">
+          WorkingDirectory="$(_OrmRepo)orm" IgnoreExitCode="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low">
       <Output TaskParameter="ExitCode" PropertyName="_OrmExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_OrmOutput" />
     </Exec>
-    <!-- Exit codes 1 (refused) and 2 (usage or I/O) come with their own located error, which Exec has logged. Any
-         other failure (cargo couldn't build the compiler) gets one here. -->
-    <Error Condition="'$(_OrmRunThis)' == 'true' And '$(_OrmExit)' != '0' And '$(_OrmExit)' != '1' And '$(_OrmExit)' != '2'" Code="ORM-toolchain"
-           File="%(_OrmJob.FullPath)"
-           Text="cargo failed with exit code $(_OrmExit) before orm-codegen-cli could check the file: see the output above, and the wiki page Setup-and-Run." />
+    <_OrmReport Condition="'$(_OrmRunThis)' == 'true' And '$(_OrmExit)' != '0'" Lines="@(_OrmOutput)" ExitCode="$(_OrmExit)"
+                File="%(_OrmJob.FullPath)" />
     <WriteLinesToFile Condition="'$(_OrmRunThis)' == 'true' And '$(_OrmExit)' == '0'" File="%(_OrmJob.Stamp)" Lines="%(_OrmJob.Expected)"
                       Overwrite="true" />
   </Target>

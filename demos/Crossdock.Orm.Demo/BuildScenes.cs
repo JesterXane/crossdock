@@ -84,7 +84,7 @@ internal sealed partial class BuildScenes(Narrator n, BuildFixture fixture)
         r = fixture.Build();
         var touched = Report(r) && File.GetLastWriteTimeUtc(fixture.Generated) == written;
         n.Say(touched
-            ? "Still skipped: the stamp holds content hashes, not times, so a checkout or a touch costs nothing."
+            ? "Still skipped: the stamp holds content hashes, not times, so a checkout or a touch never reruns the compiler."
             : n.Red("pim.g.cs was rewritten"));
 
         n.Step("Change one doc comment");
@@ -138,9 +138,10 @@ internal sealed partial class BuildScenes(Narrator n, BuildFixture fixture)
             && r.Errors.Count == 1
             && r.Errors[0].StartsWith($"pim.cxs({line},", StringComparison.Ordinal)
             && r.Errors[0].Contains("error ORM-query-bind: CQ-")
-            && !File.Exists(fixture.Stamp);
+            && !File.Exists(fixture.Stamp)
+            && !r.Output.Contains("Shop -> ", StringComparison.Ordinal);
         n.Say(located
-            ? $"One error, in MSBuild's canonical form: file, line and column, code, message. The compile never ran, and no stamp was left."
+            ? $"One error, in MSBuild's canonical form: file, line and column, code, message. The build stopped before the C# compiler, and no stamp was left."
             : n.Red($"expected one located ORM-query-bind error; exit {r.Exit}"));
         if (!located)
         {
