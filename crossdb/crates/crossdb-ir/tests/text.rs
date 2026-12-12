@@ -1,5 +1,6 @@
-//! crossdb-ir-text/1 (wiki CrossDB-IR-Text-Format): the golden files cover every operator and function, the
-//! writer's options, and located read errors.
+//! crossdb-ir-text/2 (wiki CrossDB-IR-Text-Format): the golden files cover every operator and function, the
+//! writer's options, and located read errors; every version 1 golden file still reads, and prints as the version 2
+//! file of the same name.
 
 #![forbid(unsafe_code)]
 
@@ -10,11 +11,19 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn golden_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden/crossdb-ir-text/v1")
+    version_dir(2)
+}
+
+fn version_dir(v: u32) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("golden/crossdb-ir-text/v{v}"))
 }
 
 fn goldens() -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = std::fs::read_dir(golden_dir())
+    goldens_in(golden_dir())
+}
+
+fn goldens_in(dir: PathBuf) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap())
         .filter(|e| e.file_name().to_string_lossy().ends_with(".cxir"))
@@ -39,6 +48,25 @@ fn every_golden_file_is_canonical() {
     assert!(files.len() >= 40, "{} golden files", files.len());
     for (name, t) in &files {
         text::read_canonical(t).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Every version 1 file reads, and the writer prints it as the version 2 file of the same name (wiki "Reading
+/// version 1"). With `CROSSDB_WRITE_GOLDEN=1`, a missing version 2 file is written from its version 1 file.
+#[test]
+fn every_version_1_file_reads_and_prints_as_its_version_2_file() {
+    let v1 = goldens_in(version_dir(1));
+    assert!(v1.len() >= 40, "{} version 1 files", v1.len());
+    let write = std::env::var_os("CROSSDB_WRITE_GOLDEN").is_some();
+    for (name, t) in &v1 {
+        let ir = text::read(t).unwrap_or_else(|e| panic!("v1 {name}: {e}"));
+        let out = text::write(&ir, WriteOptions::default());
+        let path = version_dir(2).join(name);
+        if write && !path.exists() {
+            std::fs::write(&path, &out).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("v2 {name}: {e}"));
+        assert_eq!(out, want, "v1 {name} prints differently from v2 {name}");
     }
 }
 
@@ -169,9 +197,9 @@ fn a_wrong_property_line_names_the_derived_one() {
 
 #[test]
 fn read_errors_are_located() {
-    let h = "crossdb-ir-text 1\n";
+    let h = "crossdb-ir-text 2\n";
     let cases: &[(&str, usize, &str)] = &[
-        ("crossdb-ir-text 2\n", 1, "first line"),
+        ("crossdb-ir-text 3\n", 1, "first line"),
         (
             "col #1 \"a\" INT64 not-null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\nreturn %1\n",
             1,
@@ -202,6 +230,20 @@ fn read_errors_are_located() {
             "col #1 \"a\" INT64 not-null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n",
             3,
             "missing `return`",
+        ),        (
+            "col #1 \"a\" INT64 not-null\ncol #2 \"s\" INT64 null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = Window %1 funcs(#2 := sum(#1) over(partition() order() frame(rows, current-row, sideways)))\nreturn %2\n",
+            5,
+            "expected a frame bound",
+        ),
+        (
+            "col #1 \"a\" INT64 not-null\ncol #2 \"m\" INT64 null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = MatchRecognize %1 partition() order(#1 asc nulls-last) measures(#2 := match_number<INT64>()) rows(one) skip('PAST LAST ROW') pattern(a{3,1}) define(a := is_true(lit(BOOLEAN, true)))\nreturn %2\n",
+            5,
+            "reversed",
+        ),
+        (
+            "col #1 \"a\" INT64 not-null\ncol #2 \"m\" INT64 null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = MatchRecognize %1 partition() order(#1 asc nulls-last) measures(#2 := match_number<INT64>()) rows(one) skip('PAST LAST ROW') pattern(a) define(b := is_true(lit(BOOLEAN, true)))\nreturn %2\n",
+            5,
+            "define names b",
         ),
     ];
     for (i, (body, line, needle)) in cases.iter().enumerate() {
@@ -243,7 +285,7 @@ fn renumbered_input_is_not_canonical() {
 /// The revised forms (DB 37 decisions 26 to 30) are checked when read: each case is one line 3 that fails.
 #[test]
 fn revised_forms_are_checked() {
-    let head = "crossdb-ir-text 1\ncol #1 \"d\" DOCUMENT not-null\ncol #2 \"n\" NODE not-null\ncol #3 \"m\" NODE not-null\n\
+    let head = "crossdb-ir-text 2\ncol #1 \"d\" DOCUMENT not-null\ncol #2 \"n\" NODE not-null\ncol #3 \"m\" NODE not-null\n\
                 col #4 \"e\" EDGE not-null\ncol #5 \"x\" TEXT null\n";
     let doc = "%1 = Values cols(#1) rows((cast(lit(TEXT, '{}'), DOCUMENT)))\n";
     let cases: &[(&str, &str)] = &[

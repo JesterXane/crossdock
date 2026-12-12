@@ -409,6 +409,7 @@ impl Ir {
             Expr::Navigate { ty, .. } => ty.clone(),
             Expr::Has { .. } => Type::Boolean,
             Expr::Current => Type::Document,
+            Expr::Legacy { ty, .. } => ty.clone(),
         }
     }
 
@@ -473,6 +474,23 @@ impl Ir {
                 (_, Some(e)) => want_bool(*e, "on")?,
             },
             Op::Assert { cond, .. } => want_bool(*cond, "cond")?,
+            Op::MatchRecognize {
+                measures,
+                pattern,
+                define,
+                ..
+            } => {
+                for (c, e) in measures {
+                    self.want_col_type(*c, *e)?;
+                }
+                let vars = pattern.vars();
+                for (v, e) in define {
+                    if !vars.contains(v) {
+                        return invalid(format!("define names {v}, which the pattern doesn't"));
+                    }
+                    want_bool(*e, "define")?;
+                }
+            }
             Op::Unpivot {
                 groups,
                 values,

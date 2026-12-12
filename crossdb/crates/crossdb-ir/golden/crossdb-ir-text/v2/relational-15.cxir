@@ -1,0 +1,12 @@
+crossdb-ir-text 2
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "moving" INT128 null
+col #5 "peers" INT64 not-null
+col #6 "ahead" INT64 null
+%1 = Scan table(pim.stock) cols(#1, #2, #3) keys((#1, #2))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+%2 = Window %1 funcs(#4 := sum(#3) over(partition(#1) order(#2 asc nulls-last) frame(rows, preceding(lit(INT64, 2)), current-row, exclude(current-row))), #5 := count(#3) over(partition(#1) order(#3 asc nulls-last) frame(range, unbounded-preceding, following(lit(INT64, 10)), exclude(ties))), #6 := max(#3) over(partition() order(#3 desc nulls-first) frame(groups, following(lit(INT64, 1)), unbounded-following, exclude(group))))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3, #5; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+return %2

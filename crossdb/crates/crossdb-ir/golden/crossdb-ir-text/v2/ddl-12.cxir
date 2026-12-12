@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = AlterPropertyGraph name(supply) actions('ADD VERTEX TABLES (wms.site KEY (id) LABEL Site)')
+  {card: 0..0}
+return %1

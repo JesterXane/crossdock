@@ -1,4 +1,5 @@
-//! The test-only text format `crossdb-ir-text/1` (wiki CrossDB-IR-Text-Format, DB 37 decisions 3, 11 and 21).
+//! The test-only text format `crossdb-ir-text/2` (wiki CrossDB-IR-Text-Format, DB 37 decisions 3, 11 and 21; DB 41
+//! decisions 50 to 54). The writer prints version 2; the reader reads versions 1 and 2.
 //!
 //! [`write`] prints an [`Ir`] in canonical form; [`read`] reads any well-formed file back into an arena,
 //! re-deriving and checking every property line. For every canonical file, `write(read(file)) == file`.
@@ -10,8 +11,11 @@ mod write;
 use crate::ir::Ir;
 use std::fmt;
 
-/// The first line of every file.
-pub const HEADER: &str = "crossdb-ir-text 1";
+/// The first line of every file the writer prints.
+pub const HEADER: &str = "crossdb-ir-text 2";
+
+/// The first line of a version 1 file, which the reader still reads (wiki "Reading version 1").
+pub const HEADER_V1: &str = "crossdb-ir-text 1";
 
 /// How [`write`] prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

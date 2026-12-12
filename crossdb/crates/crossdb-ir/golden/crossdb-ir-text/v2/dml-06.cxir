@@ -1,0 +1,8 @@
+crossdb-ir-text 2
+param $path TEXT not-null
+col #1 "id" UUID not-null base pim.product.id
+%1 = Scan table(pim.product) cols(#1) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1; prov: #1 pim.product}
+%2 = Export %1 path($path) format(parquet) compression(zstd) overwrite
+  {card: 0..0}
+return %2

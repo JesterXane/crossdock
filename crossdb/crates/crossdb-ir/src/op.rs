@@ -98,7 +98,7 @@ pub struct AggCall {
     pub order: Vec<SortKey>,
 }
 
-/// A window function call: `#x := rank() over(partition(…) order(…) frame('…'))`.
+/// A window function call: `#x := rank() over(partition(…) order(…) frame(…))`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WinCall {
     pub col: ColId,
@@ -106,8 +106,222 @@ pub struct WinCall {
     pub args: Vec<ExprId>,
     pub partition: Vec<ColId>,
     pub order: Vec<SortKey>,
-    /// The frame clause, in CrossQL's text (`ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`).
-    pub frame: Option<String>,
+    /// The frame clause; `None` without one (DB 41 decision 50).
+    pub frame: Option<Frame>,
+}
+
+/// A window frame: `frame(rows, preceding(lit(INT64, 2)), current-row, exclude(ties))`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub units: FrameUnits,
+    pub start: FrameBound,
+    /// `current-row` when CrossQL gives only a start, as ISO SQL says.
+    pub end: FrameBound,
+    /// `None` is `EXCLUDE NO OTHERS`, the default.
+    pub exclude: Option<FrameExclude>,
+}
+
+/// One end of a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FrameBound {
+    UnboundedPreceding,
+    Preceding(ExprId),
+    CurrentRow,
+    Following(ExprId),
+    UnboundedFollowing,
+}
+
+impl FrameBound {
+    /// The offset expression, if any.
+    pub fn offset(&self) -> Option<ExprId> {
+        match self {
+            FrameBound::Preceding(e) | FrameBound::Following(e) => Some(*e),
+            _ => None,
+        }
+    }
+}
+
+/// A row pattern of `MatchRecognize` (DB 41 decision 51), kept in canonical shape: no sequence or alternation
+/// holds one item or another of its own kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowPattern {
+    /// A pattern variable.
+    Var(String),
+    /// `^`: the partition's start.
+    Start,
+    /// `$`: the partition's end.
+    End,
+    /// `()`: the empty pattern.
+    Empty,
+    Seq(Vec<RowPattern>),
+    /// Alternatives, preferred in order.
+    Alt(Vec<RowPattern>),
+    /// `PERMUTE(a, b, …)`.
+    Permute(Vec<RowPattern>),
+    /// `{- p -}`: matched, but its rows are left out of `ALL ROWS PER MATCH`.
+    Exclude(Box<RowPattern>),
+    /// A quantified item: `{min, max}`, `max` `None` for no upper bound.
+    Repeat {
+        item: Box<RowPattern>,
+        min: u32,
+        max: Option<u32>,
+        reluctant: bool,
+    },
+}
+
+impl RowPattern {
+    /// A sequence of `items`, flattened: one item is itself, none is `Empty`.
+    pub fn seq(items: Vec<RowPattern>) -> RowPattern {
+        let mut v = Vec::new();
+        for i in items {
+            match i {
+                RowPattern::Seq(xs) => v.extend(xs),
+                RowPattern::Empty => {}
+                x => v.push(x),
+            }
+        }
+        match v.len() {
+            0 => RowPattern::Empty,
+            1 => v.pop().expect("one"),
+            _ => RowPattern::Seq(v),
+        }
+    }
+
+    /// Alternatives, flattened: one alternative is itself.
+    pub fn alt(items: Vec<RowPattern>) -> RowPattern {
+        let mut v = Vec::new();
+        for i in items {
+            match i {
+                RowPattern::Alt(xs) => v.extend(xs),
+                x => v.push(x),
+            }
+        }
+        if v.len() == 1 {
+            v.pop().expect("one")
+        } else {
+            RowPattern::Alt(v)
+        }
+    }
+
+    /// Every variable the pattern names, in first-seen order.
+    pub fn vars(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.vars_into(&mut out);
+        out
+    }
+
+    /// The canonical text (wiki CrossDB-IR-Text-Format, `MatchRecognize`): `a (d | f)+? $`.
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        self.write(&mut s, 0);
+        s
+    }
+
+    /// `level` 0 allows an alternation, 1 a sequence (inside a sequence), 2 only a primary (under a quantifier).
+    fn write(&self, s: &mut String, level: u8) {
+        let need = match self {
+            RowPattern::Alt(_) => level > 0,
+            RowPattern::Seq(_) => level > 1,
+            RowPattern::Repeat { .. } => level > 1,
+            _ => false,
+        };
+        if need {
+            s.push('(');
+            self.write(s, 0);
+            s.push(')');
+            return;
+        }
+        match self {
+            RowPattern::Var(v) => write_ident(s, v),
+            RowPattern::Start => s.push('^'),
+            RowPattern::End => s.push('$'),
+            RowPattern::Empty => s.push_str("()"),
+            RowPattern::Seq(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        s.push(' ');
+                    }
+                    x.write(s, 1);
+                }
+            }
+            RowPattern::Alt(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(" | ");
+                    }
+                    x.write(s, 1);
+                }
+            }
+            RowPattern::Permute(xs) => {
+                s.push_str("PERMUTE(");
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
+                    x.write(s, 0);
+                }
+                s.push(')');
+            }
+            RowPattern::Exclude(x) => {
+                s.push_str("{- ");
+                x.write(s, 0);
+                s.push_str(" -}");
+            }
+            RowPattern::Repeat {
+                item,
+                min,
+                max,
+                reluctant,
+            } => {
+                item.write(s, 2);
+                match (*min, *max) {
+                    (0, None) => s.push('*'),
+                    (1, None) => s.push('+'),
+                    (0, Some(1)) => s.push('?'),
+                    (n, None) => s.push_str(&format!("{{{n},}}")),
+                    (0, Some(m)) => s.push_str(&format!("{{,{m}}}")),
+                    (n, Some(m)) if n == m => s.push_str(&format!("{{{n}}}")),
+                    (n, Some(m)) => s.push_str(&format!("{{{n},{m}}}")),
+                }
+                if *reluctant {
+                    s.push('?');
+                }
+            }
+        }
+    }
+
+    /// Reads a row pattern: the canonical text, or CrossQL's `PATTERN` text when `crossql` (a version 1 file),
+    /// where unquoted variable names fold to lowercase and `PERMUTE` is any case.
+    pub fn parse(text: &str, crossql: bool) -> Result<RowPattern, String> {
+        let mut p = PatternParser {
+            s: text.as_bytes(),
+            text,
+            i: 0,
+            crossql,
+            depth: 0,
+        };
+        let r = p.alt()?;
+        p.ws();
+        if p.i != p.s.len() {
+            return Err(format!("unexpected `{}` in the pattern", &text[p.i..]));
+        }
+        Ok(r)
+    }
+
+    fn vars_into(&self, out: &mut Vec<String>) {
+        match self {
+            RowPattern::Var(v) => {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            RowPattern::Seq(xs) | RowPattern::Alt(xs) | RowPattern::Permute(xs) => {
+                xs.iter().for_each(|x| x.vars_into(out))
+            }
+            RowPattern::Exclude(x) | RowPattern::Repeat { item: x, .. } => x.vars_into(out),
+            RowPattern::Start | RowPattern::End | RowPattern::Empty => {}
+        }
+    }
 }
 
 /// A column mapping of a set operation or `Choose`: one source column per input, and the target it defines.
@@ -205,6 +419,14 @@ word_enum!(
         AllOmitEmpty = "all-omit-empty",
         AllWithUnmatched = "all-with-unmatched",
     }
+);
+word_enum!(
+    /// A frame's unit.
+    FrameUnits { Rows = "rows", Range = "range", Groups = "groups" }
+);
+word_enum!(
+    /// A frame's `EXCLUDE`, other than `NO OTHERS`.
+    FrameExclude { CurrentRow = "current-row", Group = "group", Ties = "ties" }
 );
 word_enum!(
     /// `MatchRecognize`'s `mode`.
@@ -461,14 +683,16 @@ pub enum Op {
     MatchRecognize {
         partition: Vec<ColId>,
         order: Vec<SortKey>,
-        measures: Vec<(ColId, String)>,
+        /// Each measure's column and expression (DB 41 decision 51).
+        measures: Vec<(ColId, ExprId)>,
         rows: RowsPerMatch,
         skip: String,
         mode: Option<PatternMode>,
-        pattern: String,
+        pattern: RowPattern,
         /// `SUBSET` names and the pattern variables each stands for.
         subsets: Vec<(String, Vec<String>)>,
-        define: Vec<(String, String)>,
+        /// Each pattern variable's condition, a predicate.
+        define: Vec<(String, ExprId)>,
     },
     Assert {
         cond: ExprId,
@@ -1042,7 +1266,17 @@ impl Op {
             Op::Window { funcs } => {
                 for w in funcs {
                     v.extend(w.args.iter().copied());
+                    if let Some(f) = &w.frame {
+                        v.extend(f.start.offset());
+                        v.extend(f.end.offset());
+                    }
                 }
+            }
+            Op::MatchRecognize {
+                measures, define, ..
+            } => {
+                v.extend(measures.iter().map(|m| m.1));
+                v.extend(define.iter().map(|d| d.1));
             }
             Op::Limit { count, offset, .. } => {
                 v.extend(count.iter().copied());
@@ -1145,4 +1379,218 @@ fn dedup(v: &mut Vec<ColId>) {
         seen.insert(*c);
         new
     });
+}
+
+/// Most nested brackets a row pattern may hold, as the reader's other limits.
+const PATTERN_DEPTH: usize = 256;
+
+struct PatternParser<'a> {
+    s: &'a [u8],
+    text: &'a str,
+    i: usize,
+    crossql: bool,
+    depth: usize,
+}
+
+impl PatternParser<'_> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.ws();
+        self.s.get(self.i).copied()
+    }
+
+    fn eat(&mut self, t: &str) -> bool {
+        self.ws();
+        if self.s[self.i..].starts_with(t.as_bytes()) {
+            self.i += t.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, t: &str) -> Result<(), String> {
+        if self.eat(t) {
+            Ok(())
+        } else {
+            Err(format!("expected `{t}` in the pattern at byte {}", self.i))
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > PATTERN_DEPTH {
+            return Err(format!("the pattern nests deeper than {PATTERN_DEPTH}"));
+        }
+        Ok(())
+    }
+
+    fn alt(&mut self) -> Result<RowPattern, String> {
+        let mut v = vec![self.seq()?];
+        while self.eat("|") {
+            v.push(self.seq()?);
+        }
+        Ok(RowPattern::alt(v))
+    }
+
+    fn seq(&mut self) -> Result<RowPattern, String> {
+        let mut v = Vec::new();
+        while let Some(c) = self.peek() {
+            if matches!(c, b'|' | b')' | b',') || self.s[self.i..].starts_with(b"-}") {
+                break;
+            }
+            v.push(self.term()?);
+        }
+        Ok(RowPattern::seq(v))
+    }
+
+    fn number(&mut self) -> Result<Option<u32>, String> {
+        self.ws();
+        let start = self.i;
+        while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
+            self.i += 1;
+        }
+        if start == self.i {
+            return Ok(None);
+        }
+        self.text[start..self.i]
+            .parse::<u32>()
+            .map(Some)
+            .map_err(|_| format!("the bound `{}` is too large", &self.text[start..self.i]))
+    }
+
+    fn term(&mut self) -> Result<RowPattern, String> {
+        let item = self.primary()?;
+        let (min, max) = match self.peek() {
+            Some(b'*') => (0, None),
+            Some(b'+') => (1, None),
+            Some(b'?') => (0, Some(1)),
+            Some(b'{') if !self.s[self.i..].starts_with(b"{-") => {
+                self.i += 1;
+                let lo = self.number()?;
+                let (min, max) = if self.eat(",") {
+                    (lo.unwrap_or(0), self.number()?)
+                } else {
+                    let n = lo.ok_or("a bound `{n}` needs its number")?;
+                    (n, Some(n))
+                };
+                self.ws();
+                if self.s.get(self.i) != Some(&b'}') {
+                    return Err(format!("expected `}}` in the pattern at byte {}", self.i));
+                }
+                if max.is_some_and(|m| m < min) {
+                    return Err(format!("the bounds {{{min},{}}} are reversed", max.unwrap_or(0)));
+                }
+                (min, max)
+            }
+            _ => return Ok(item),
+        };
+        self.i += 1;
+        let reluctant = self.s.get(self.i) == Some(&b'?');
+        if reluctant {
+            self.i += 1;
+        }
+        Ok(RowPattern::Repeat {
+            item: Box::new(item),
+            min,
+            max,
+            reluctant,
+        })
+    }
+
+    fn primary(&mut self) -> Result<RowPattern, String> {
+        self.enter()?;
+        let r = self.primary_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn primary_inner(&mut self) -> Result<RowPattern, String> {
+        match self.peek() {
+            Some(b'^') => {
+                self.i += 1;
+                Ok(RowPattern::Start)
+            }
+            Some(b'$') => {
+                self.i += 1;
+                Ok(RowPattern::End)
+            }
+            Some(b'(') => {
+                self.i += 1;
+                if self.eat(")") {
+                    return Ok(RowPattern::Empty);
+                }
+                let r = self.alt()?;
+                self.expect(")")?;
+                // A group keeps its own pattern; an empty group is `()`.
+                Ok(r)
+            }
+            Some(b'{') => {
+                self.expect("{-")?;
+                let r = self.alt()?;
+                self.expect("-}")?;
+                Ok(RowPattern::Exclude(Box::new(r)))
+            }
+            Some(b'"') => {
+                self.i += 1;
+                let mut name = String::new();
+                loop {
+                    let rest = &self.text[self.i..];
+                    let Some(c) = rest.chars().next() else {
+                        return Err("an unterminated quoted name in the pattern".into());
+                    };
+                    self.i += c.len_utf8();
+                    if c == '"' {
+                        if self.s.get(self.i) == Some(&b'"') {
+                            self.i += 1;
+                            name.push('"');
+                        } else {
+                            break;
+                        }
+                    } else {
+                        name.push(c);
+                    }
+                }
+                if name.is_empty() {
+                    return Err("an empty quoted name in the pattern".into());
+                }
+                Ok(RowPattern::Var(name))
+            }
+            Some(c) if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = self.i;
+                while self.i < self.s.len()
+                    && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
+                {
+                    self.i += 1;
+                }
+                let word = &self.text[start..self.i];
+                let permute = if self.crossql {
+                    word.eq_ignore_ascii_case("permute")
+                } else {
+                    word == "PERMUTE"
+                };
+                if permute && self.peek() == Some(b'(') {
+                    self.i += 1;
+                    let mut v = vec![self.alt()?];
+                    while self.eat(",") {
+                        v.push(self.alt()?);
+                    }
+                    self.expect(")")?;
+                    return Ok(RowPattern::Permute(v));
+                }
+                Ok(RowPattern::Var(if self.crossql {
+                    word.to_ascii_lowercase()
+                } else {
+                    word.to_owned()
+                }))
+            }
+            Some(c) => Err(format!("unexpected `{}` in the pattern", c as char)),
+            None => Err("the pattern ends early".into()),
+        }
+    }
 }

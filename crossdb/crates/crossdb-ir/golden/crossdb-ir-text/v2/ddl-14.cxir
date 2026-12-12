@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreatePropertyGraph name(supply) if-not-exists nodes('sales.customer KEY (id) LABEL Customer') edges()
+  {card: 0..0}
+return %1

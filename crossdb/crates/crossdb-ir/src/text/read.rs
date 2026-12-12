@@ -2,7 +2,7 @@
 
 use super::cursor::Cursor;
 use super::write::{Numbering, Printer};
-use super::{HEADER, ReadError};
+use super::{HEADER, HEADER_V1, ReadError};
 use crate::expr::{Arg, Expr, Func, PathStep};
 use crate::graph::{
     EdgeDir, Element, GraphAction, GraphItem, InsertElement, LabelExpr, PathMode, PathPattern,
@@ -11,13 +11,14 @@ use crate::graph::{
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
 use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
-    Access, AggCall, ApplyKind, Behavior, Direction, FillMode, JoinKind, JtCol, MatchMode,
-    MergeAction, MergeWhen, OnCommit, Op, OutItem, PathSelect, PatternMode, PivotCell, QName,
-    Quotes, RecCycle, RecSearch, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap,
-    SortKey, TableOnError, TxnAction, UnpivotGroup, WinCall, Wrapper,
+    Access, AggCall, ApplyKind, Behavior, Direction, FillMode, Frame, FrameBound, FrameExclude,
+    FrameUnits, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op, OutItem,
+    PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RowPattern,
+    RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction,
+    UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
-use crossdb_types::value::parse_element;
+use crossdb_types::value::{Value, parse_element};
 use std::collections::HashMap;
 
 #[derive(PartialEq, PartialOrd)]
@@ -36,6 +37,8 @@ struct Reader {
     num: Numbering,
     /// How many path filters enclose the expression being read: `@` is allowed only inside one.
     in_filter: usize,
+    /// A version 1 file (wiki "Reading version 1").
+    v1: bool,
 }
 
 pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
@@ -60,10 +63,15 @@ pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
         .enumerate()
         .map(|(i, l)| (i + 1, l))
         .peekable();
-    match lines.next() {
-        Some((_, l)) if l == HEADER => {}
-        _ => return Err(top(&format!("the first line must be `{HEADER}`"))),
-    }
+    let v1 = match lines.next() {
+        Some((_, l)) if l == HEADER => false,
+        Some((_, l)) if l == HEADER_V1 => true,
+        _ => {
+            return Err(top(&format!(
+                "the first line must be `{HEADER}` (or `{HEADER_V1}`)"
+            )));
+        }
+    };
     let mut r = Reader {
         ir: Ir::new(),
         params: HashMap::new(),
@@ -74,6 +82,7 @@ pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
             col: Vec::new(),
         },
         in_filter: 0,
+        v1,
     };
     let mut section = Section::Params;
     let mut last_node: Option<(NodeId, usize)> = None;
@@ -583,6 +592,103 @@ impl Reader {
         Ok(s)
     }
 
+    /// A `MatchRecognize` measure or condition: CrossQL text in a version 1 file, else an expression, where
+    /// `legacy('…')` is version 1 text again. `ty` is a legacy item's type.
+    fn pattern_expr(&mut self, x: &mut Cursor<'_>, ty: Type) -> Result<ExprId, ReadError> {
+        let at = *x;
+        let text = if self.v1 {
+            x.squoted()?
+        } else if x.eat("legacy(") {
+            let t = x.squoted()?;
+            x.expect(")")?;
+            t
+        } else {
+            return self.expr(x, 0);
+        };
+        self.ir
+            .add_expr(Expr::Legacy { text, ty })
+            .map_err(|err| ir_err(&at, err))
+    }
+
+    /// A window frame: `rows, preceding(e), current-row[, exclude(ties)]`, or CrossQL's text in a version 1 file.
+    fn frame(&mut self, mut g: Cursor<'_>) -> Result<Frame, ReadError> {
+        if self.v1 {
+            let at = g;
+            let text = self.string(g)?;
+            let (units, start, end, exclude) = v1_frame(&text).map_err(|e| at.error(e))?;
+            let mut bound = |b: V1Bound| -> Result<FrameBound, ReadError> {
+                let lit = |r: &mut Self, n: i64| {
+                    r.ir.add_expr(Expr::Lit {
+                        ty: Type::Int64,
+                        value: Some(Value::Int64(n)),
+                    })
+                    .map_err(|err| ir_err(&at, err))
+                };
+                Ok(match b {
+                    V1Bound::UnboundedPreceding => FrameBound::UnboundedPreceding,
+                    V1Bound::Preceding(n) => FrameBound::Preceding(lit(self, n)?),
+                    V1Bound::CurrentRow => FrameBound::CurrentRow,
+                    V1Bound::Following(n) => FrameBound::Following(lit(self, n)?),
+                    V1Bound::UnboundedFollowing => FrameBound::UnboundedFollowing,
+                })
+            };
+            let start = bound(start)?;
+            let end = bound(end)?;
+            return Ok(Frame {
+                units,
+                start,
+                end,
+                exclude,
+            });
+        }
+        let units = {
+            let at = g;
+            let w = g.word()?;
+            FrameUnits::from_word(w).ok_or_else(|| at.error("expected `rows`, `range` or `groups`"))?
+        };
+        g.expect(", ")?;
+        let start = self.bound(&mut g)?;
+        g.expect(", ")?;
+        let end = self.bound(&mut g)?;
+        let exclude = if g.eat(", exclude") {
+            let mut x = g.group()?;
+            let at = x;
+            let w = x.word()?;
+            x.end()?;
+            Some(
+                FrameExclude::from_word(w)
+                    .ok_or_else(|| at.error("expected `current-row`, `group` or `ties`"))?,
+            )
+        } else {
+            None
+        };
+        g.end()?;
+        Ok(Frame {
+            units,
+            start,
+            end,
+            exclude,
+        })
+    }
+
+    fn bound(&mut self, g: &mut Cursor<'_>) -> Result<FrameBound, ReadError> {
+        let at = *g;
+        Ok(match g.word()? {
+            "unbounded-preceding" => FrameBound::UnboundedPreceding,
+            "current-row" => FrameBound::CurrentRow,
+            "unbounded-following" => FrameBound::UnboundedFollowing,
+            w @ ("preceding" | "following") => {
+                let e = self.expr_whole(g.group()?)?;
+                if w == "preceding" {
+                    FrameBound::Preceding(e)
+                } else {
+                    FrameBound::Following(e)
+                }
+            }
+            _ => return at.err("expected a frame bound"),
+        })
+    }
+
     fn named_exprs(&mut self, mut c: Cursor<'_>) -> Result<Vec<(String, ExprId)>, ReadError> {
         c.list(|x| {
             let n = x.ident()?;
@@ -784,7 +890,7 @@ impl Reader {
                     over.expect(" order")?;
                     let order = self.sort_keys(over.group()?)?;
                     let frame = if over.eat(" frame") {
-                        Some(self.string(over.group()?)?)
+                        Some(self.frame(over.group()?)?)
                     } else {
                         None
                     };
@@ -895,7 +1001,8 @@ impl Reader {
                 let measures = mc.list(|x| {
                     let c = self.col(x)?;
                     x.expect(" := ")?;
-                    Ok((c, x.squoted()?))
+                    let ty = self.ir.column(c).ty.clone();
+                    Ok((c, self.pattern_expr(x, ty)?))
                 })?;
                 let rows = self.word_of(f.req("rows")?, RowsPerMatch::from_word, "rows mode")?;
                 let skip = self.string(f.req("skip")?)?;
@@ -903,7 +1010,13 @@ impl Reader {
                     .opt("mode")
                     .map(|c| self.word_of(c, PatternMode::from_word, "pattern mode"))
                     .transpose()?;
-                let pattern = self.string(f.req("pattern")?)?;
+                let pc = f.req("pattern")?;
+                let text = if self.v1 {
+                    self.string(pc)?
+                } else {
+                    pc.rest().to_owned()
+                };
+                let pattern = RowPattern::parse(&text, self.v1).map_err(|e| pc.error(e))?;
                 let subsets = match f.opt("subsets") {
                     None => Vec::new(),
                     Some(mut sc) => sc.list(|x| {
@@ -918,7 +1031,7 @@ impl Reader {
                 let define = dc.list(|x| {
                     let n = x.ident()?;
                     x.expect(" := ")?;
-                    Ok((n, x.squoted()?))
+                    Ok((n, self.pattern_expr(x, Type::Boolean)?))
                 })?;
                 Op::MatchRecognize {
                     partition,
@@ -2058,4 +2171,68 @@ fn marker_text(m: &str) -> String {
     let mut s = String::new();
     super::write::write_marker(&mut s, m);
     s.split_off(1)
+}
+
+/// A version 1 frame bound, offsets as written.
+enum V1Bound {
+    UnboundedPreceding,
+    Preceding(i64),
+    CurrentRow,
+    Following(i64),
+    UnboundedFollowing,
+}
+
+/// CrossQL's `FrameClause` text, from a version 1 file: an offset must be an unsigned integer.
+fn v1_frame(text: &str) -> Result<(FrameUnits, V1Bound, V1Bound, Option<FrameExclude>), String> {
+    let words: Vec<String> = text.split_ascii_whitespace().map(|w| w.to_ascii_uppercase()).collect();
+    let mut i = 0;
+    let bad = || format!("`{text}` is not a frame clause this reader understands");
+    let units = match words.first().map(String::as_str) {
+        Some("ROWS") => FrameUnits::Rows,
+        Some("RANGE") => FrameUnits::Range,
+        Some("GROUPS") => FrameUnits::Groups,
+        _ => return Err(bad()),
+    };
+    i += 1;
+    let bound = |i: &mut usize| -> Result<V1Bound, String> {
+        let w = |k: usize| words.get(k).map(String::as_str);
+        let b = match (w(*i), w(*i + 1)) {
+            (Some("UNBOUNDED"), Some("PRECEDING")) => V1Bound::UnboundedPreceding,
+            (Some("UNBOUNDED"), Some("FOLLOWING")) => V1Bound::UnboundedFollowing,
+            (Some("CURRENT"), Some("ROW")) => V1Bound::CurrentRow,
+            (Some(n), Some(d @ ("PRECEDING" | "FOLLOWING")))
+                if !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                let n: i64 = n.parse().map_err(|_| bad())?;
+                if d == "PRECEDING" {
+                    V1Bound::Preceding(n)
+                } else {
+                    V1Bound::Following(n)
+                }
+            }
+            _ => return Err(bad()),
+        };
+        *i += 2;
+        Ok(b)
+    };
+    let (start, end) = if words.get(i).map(String::as_str) == Some("BETWEEN") {
+        i += 1;
+        let s = bound(&mut i)?;
+        if words.get(i).map(String::as_str) != Some("AND") {
+            return Err(bad());
+        }
+        i += 1;
+        (s, bound(&mut i)?)
+    } else {
+        (bound(&mut i)?, V1Bound::CurrentRow)
+    };
+    let rest: Vec<&str> = words[i..].iter().map(String::as_str).collect();
+    let exclude = match rest.as_slice() {
+        [] | ["EXCLUDE", "NO", "OTHERS"] => None,
+        ["EXCLUDE", "CURRENT", "ROW"] => Some(FrameExclude::CurrentRow),
+        ["EXCLUDE", "GROUP"] => Some(FrameExclude::Group),
+        ["EXCLUDE", "TIES"] => Some(FrameExclude::Ties),
+        _ => return Err(bad()),
+    };
+    Ok((units, start, end, exclude))
 }

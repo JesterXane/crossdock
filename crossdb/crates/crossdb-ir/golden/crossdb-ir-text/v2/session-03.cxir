@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = Session action(reset) item('DIALECT')
+  {card: 0..0}
+return %1

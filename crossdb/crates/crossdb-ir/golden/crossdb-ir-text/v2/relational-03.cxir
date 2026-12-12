@@ -1,0 +1,18 @@
+crossdb-ir-text 2
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "total" INT128 not-null
+col #5 "n" INT64 not-null
+col #6 "rank" INT64 not-null
+%1 = Scan table(pim.stock) cols(#1, #2, #3) keys((#1, #2))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+%2 = Aggregate %1 group(#2) aggs(#4 := sum(#3), #5 := count(#1) distinct filter(gt(#3, lit(INT64, 0))))
+  {keys: (#2); card: 0..inf; nonnull: #2, #4, #5; prov: #2 pim.stock}
+%3 = Window %2 funcs(#6 := rank() over(partition() order(#4 desc nulls-last) frame(rows, unbounded-preceding, current-row)))
+  {keys: (#2); card: 0..inf; nonnull: #2, #4, #5, #6; prov: #2 pim.stock}
+%4 = Sort %3 keys(#4 desc nulls-last, #2 asc nulls-last)
+  {keys: (#2); order: #4 desc nulls-last, #2 asc nulls-last; card: 0..inf; nonnull: #2, #4, #5, #6; prov: #2 pim.stock}
+%5 = Limit %4 count(lit(INT64, 10)) offset(lit(INT64, 0))
+  {keys: (#2); order: #4 desc nulls-last, #2 asc nulls-last; card: 0..10; nonnull: #2, #4, #5, #6; prov: #2 pim.stock}
+return %5

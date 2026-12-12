@@ -1,0 +1,29 @@
+crossdb-ir-text 2
+col #1 "id" UUID not-null base pim.product.id
+col #2 "name" TEXT not-null collate "und" base pim.product.name
+col #3 "product_id" UUID not-null base pim.price.product_id
+col #4 "amount" DECIMAL(12, 2) not-null base pim.price.amount
+col #5 "product_id" UUID not-null base pim.stock.product_id
+col #6 "site" TEXT not-null collate "und" base pim.stock.site
+col #7 "qty" INT64 not-null base pim.stock.qty
+col #8 "product_id" UUID not-null base pim.tag.product_id
+col #9 "product_id" UUID not-null base pim.recall.product_id
+%1 = Scan table(pim.product) cols(#1, #2) keys((#1))
+  {keys: (#1); card: 0..inf; nonnull: #1, #2; prov: #1 pim.product, #2 pim.product}
+%2 = Scan table(pim.price) cols(#3, #4) keys((#3))
+  {keys: (#3); card: 0..inf; nonnull: #3, #4; prov: #3 pim.price, #4 pim.price}
+%3 = Join %1 %2 kind(inner) on(eq(#1, #3))
+  {keys: (#1) (#3); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.product, #2 pim.product, #3 pim.price, #4 pim.price}
+%4 = Scan table(pim.stock) cols(#5, #6, #7) keys((#5, #6))
+  {keys: (#5, #6); card: 0..inf; nonnull: #5, #6, #7; prov: #5 pim.stock, #6 pim.stock, #7 pim.stock}
+%5 = Join %3 %4 kind(left) on(eq(#1, #5))
+  {keys: (#1, #5, #6) (#3, #5, #6); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.product, #2 pim.product, #3 pim.price, #4 pim.price, #5 pim.stock, #6 pim.stock, #7 pim.stock}
+%6 = Scan table(pim.tag) cols(#8)
+  {card: 0..inf; nonnull: #8; prov: #8 pim.tag}
+%7 = Join %5 %6 kind(semi) on(eq(#1, #8))
+  {keys: (#1, #5, #6) (#3, #5, #6); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.product, #2 pim.product, #3 pim.price, #4 pim.price, #5 pim.stock, #6 pim.stock, #7 pim.stock}
+%8 = Scan table(pim.recall) cols(#9) keys((#9))
+  {keys: (#9); card: 0..inf; nonnull: #9; prov: #9 pim.recall}
+%9 = Join %7 %8 kind(anti) on(eq(#1, #9))
+  {keys: (#1, #5, #6) (#3, #5, #6); card: 0..inf; nonnull: #1, #2, #3, #4; prov: #1 pim.product, #2 pim.product, #3 pim.price, #4 pim.price, #5 pim.stock, #6 pim.stock, #7 pim.stock}
+return %9

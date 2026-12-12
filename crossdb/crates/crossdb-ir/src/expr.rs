@@ -39,6 +39,9 @@ pub enum Expr {
     },
     /// `@`: the current element inside a path filter. Its type is `DOCUMENT`.
     Current,
+    /// `legacy('…')`: a `MatchRecognize` measure or condition kept as CrossQL text, read from a version 1 file
+    /// (DB 41 decision 53). `ty` is its measure column's type, or `BOOLEAN` for a condition.
+    Legacy { text: String, ty: Type },
 }
 
 /// One argument of a call: a value, or a modifier (wiki CrossDB-IR-Text-Format, "Expressions").
@@ -121,6 +124,8 @@ pub enum Slot {
     Vs(usize),
     /// A word from the list.
     W(&'static [&'static str]),
+    /// Any word.
+    AnyW,
     /// An optional word from the list.
     OptW(&'static [&'static str]),
     /// A name.
@@ -137,7 +142,7 @@ pub enum Slot {
     },
 }
 
-use Slot::{G, N, OptV, OptW, Rep, T, V, Vs, W};
+use Slot::{AnyW, G, N, OptV, OptW, Rep, T, V, Vs, W};
 
 const BEHAVIOR_VALUE: &[&[Slot]] = &[&[W(&["error", "null"])], &[W(&["default"]), V]];
 const BEHAVIOR_QUERY: &[&[Slot]] = &[&[W(&["error", "null", "empty_array", "empty_object"])]];
@@ -280,6 +285,22 @@ funcs! {
     Default = "default", false, [];
     /// The document with the member at the names replaced by the value (DB 37 decision 52).
     DocSet = "doc_set", false, [V, N, Rep(&[N]), V];
+    /// A column at the last row mapped to a pattern variable: CrossQL's `d.qty` in `MATCH_RECOGNIZE`.
+    PatternCol = "pattern_col", false, [N, V];
+    /// `PREV(e[, n])`, in `MatchRecognize`.
+    Prev = "prev", false, [V, OptV];
+    /// `NEXT(e[, n])`, in `MatchRecognize`.
+    Next = "next", false, [V, OptV];
+    /// `FIRST(e)`, in `MatchRecognize`.
+    First = "first", false, [V];
+    /// `LAST(e)`, in `MatchRecognize`.
+    Last = "last", false, [V];
+    /// `CLASSIFIER()`, in `MatchRecognize`.
+    Classifier = "classifier", false, [];
+    /// `MATCH_NUMBER()`, in `MatchRecognize`.
+    MatchNumber = "match_number", false, [];
+    /// An aggregate over the rows mapped to a pattern variable: `pattern_agg<T>(sum, var('d'), #3)`.
+    PatternAgg = "pattern_agg", false, [AnyW, G { name: "var", repeat: false, alts: &[&[N]] }, Vs(0)];
 }
 
 impl Func {
@@ -334,6 +355,7 @@ fn starts(slot: &Slot, a: Option<&Arg>) -> bool {
     match slot {
         V | OptV | Vs(_) => matches!(a, Some(Arg::Expr(_))),
         W(ws) | OptW(ws) => is_word(a, ws),
+        AnyW => matches!(a, Some(Arg::Word(_))),
         N => matches!(a, Some(Arg::Name(_))),
         T => matches!(a, Some(Arg::Type(_))),
         Rep(seq) => seq.first().is_some_and(|s| starts(s, a)),
@@ -345,13 +367,14 @@ fn match_slots(slots: &[Slot], args: &[Arg], i: &mut usize) -> Result<(), String
     for slot in slots {
         let at = |i: usize| format!("argument {}", i + 1);
         match slot {
-            V | N | T | W(_) => {
+            V | N | T | W(_) | AnyW => {
                 if !starts(slot, args.get(*i)) {
                     let want = match slot {
                         V => "a value".to_owned(),
                         N => "a name in single quotes".to_owned(),
                         T => "a type".to_owned(),
                         W(ws) => format!("one of the words {}", ws.join(", ")),
+                        AnyW => "a word".to_owned(),
                         _ => unreachable!(),
                     };
                     return Err(format!("{} should be {want}", at(*i)));

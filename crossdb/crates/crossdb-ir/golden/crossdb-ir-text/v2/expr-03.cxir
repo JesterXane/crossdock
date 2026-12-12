@@ -1,0 +1,13 @@
+crossdb-ir-text 2
+col #1 "sku" TEXT not-null collate "und" base pim.product.sku
+col #2 "qty" INT64 not-null base pim.product.qty
+col #3 "rowid" INT64 not-null base pim.product.rowid
+col #4 "o" JSON null
+col #5 "a" JSON null
+%1 = Scan table(pim.product) cols(#1, #2) rowid(#3) keys((#1))
+  {keys: (#1) (#3); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.product, #2 pim.product, #3 pim.product; rowids: pim.product}
+%2 = Update %1 table(pim.product) rowid(#3) set(qty := default<INT64>())
+  {card: 0..0}
+%3 = Aggregate %1 group() aggs(#4 := json_objectagg(#1, #2, absent_on_null, unique), #5 := json_arrayagg(#2, null_on_null) order(#2 desc nulls-last))
+  {keys: (); card: 1..1}
+return %2, %3

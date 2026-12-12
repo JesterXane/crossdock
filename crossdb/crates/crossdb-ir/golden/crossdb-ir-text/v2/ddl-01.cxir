@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateTable table(scratch) temporary if-not-exists on-commit(delete) columns('id UUID NOT NULL', 'note TEXT NOT NULL COLLATE "und"') constraints('PRIMARY KEY (id)')
+  {card: 0..0}
+return %1
