@@ -10,6 +10,7 @@
 //! - [`sched`]: workers and the morsel dispenser;
 //! - [`pipeline`]: pipelines, sinks and materialized rows;
 //! - [`join`], [`hashagg`], [`sort`]: the hash join, the hash aggregation, the sort and top-N;
+//! - [`window`]: the Window operator;
 //! - [`exec`]: lowering DB 46's plan and running it;
 //! - [`progress`]: progress and statistics.
 #![forbid(unsafe_code)]
@@ -32,6 +33,7 @@ pub mod sort;
 pub mod source;
 pub mod spill;
 pub mod vector;
+pub mod window;
 
 pub use error::ExecError;
 pub use vector::{Batch, BatchBuilder, ColumnMeta, Model, VECTOR_SIZE, Vector};

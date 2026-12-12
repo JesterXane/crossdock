@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{ApplyKind, JoinKind, Op, SetKind, SortKey};
+use crossdb_ir::op::{ApplyKind, FrameUnits, JoinKind, Op, SetKind, SortKey};
 use crossdb_ir::{ColId, Expr, ExprId, Func, Ir, NodeId};
 use crossdb_opt::{Method, Plan, PlanId, PlanOp};
 use crossdb_types::ty::Type;
@@ -34,6 +34,7 @@ use crate::sort::{SortSpec, TopN, sort, top_n};
 use crate::source::{IndexRead, RangeEnd, Tables};
 use crate::spill::SpillDir;
 use crate::vector::{BatchBuilder, ColumnMeta};
+use crate::window::{Bound, Offset, WinFrame, WinFunc, WindowSpec, window};
 
 /// The most rows top-N keeps (`OFFSET` plus `LIMIT`); a larger limit sorts in full (which can spill).
 pub const TOP_N_MAX: u64 = 32 * 1024;
@@ -470,7 +471,10 @@ impl<'a> Exec<'a> {
                 ties,
             } => self.limit(n, *count, *offset, *ties, inputs[0], cx).await,
             Op::SetOp { kind, all, map } => self.set_op(n, *kind, *all, map, inputs, cx).await,
-            Op::Window { .. } => Err(not_supported("the Window operator")),
+            Op::Window { funcs } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.window(n, funcs, flow, cx).await
+            }
             Op::MatchRecognize { .. } => Err(not_supported("MATCH_RECOGNIZE")),
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
@@ -981,6 +985,146 @@ impl<'a> Exec<'a> {
         let mut f = Flow::rows(Arc::new(rows), layout, false);
         f.card = self.card(n);
         Ok(self.with_outer(f, cx))
+    }
+
+    /// The Window operator: one pass per run of functions that share a partitioning and an order.
+    async fn window(
+        &self,
+        n: NodeId,
+        funcs: &[crossdb_ir::op::WinCall],
+        mut flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
+        let mut at = 0;
+        while at < funcs.len() {
+            let first = &funcs[at];
+            let mut end = at + 1;
+            while end < funcs.len()
+                && funcs[end].partition == first.partition
+                && funcs[end].order == first.order
+            {
+                end += 1;
+            }
+            let mut partition = Vec::with_capacity(first.partition.len());
+            for c in &first.partition {
+                let p = flow
+                    .pos(*c)
+                    .ok_or_else(|| ExecError::internal("a partition column isn't in its input"))?;
+                partition.push((
+                    p,
+                    SortCol {
+                        ty: flow.types[p].clone(),
+                        desc: false,
+                        nulls_first: false,
+                        coll: column_collation(ir, *c)?,
+                    },
+                ));
+            }
+            let mut order = Vec::with_capacity(first.order.len());
+            for k in &first.order {
+                let p = flow.pos(k.col).ok_or_else(|| {
+                    ExecError::internal("a window ORDER BY key isn't in its input")
+                })?;
+                order.push((p, self.sort_col(k, &flow, p)?));
+            }
+            let mut wfuncs = Vec::with_capacity(end - at);
+            for w in &funcs[at..end] {
+                let func = w.func.to_ascii_lowercase();
+                let mut args = Vec::with_capacity(w.args.len());
+                for a in &w.args {
+                    args.push(self.compile(*a, &flow.layout)?);
+                }
+                let ty = ir.column(w.col).ty.clone();
+                let agg = if crate::window::is_window_function(&func) {
+                    None
+                } else {
+                    Some(AggDef {
+                        func: func.clone(),
+                        ty: ty.clone(),
+                        arg_tys: w.args.iter().map(|a| ir.expr_type(*a)).collect(),
+                        words: Vec::new(),
+                        distinct: false,
+                        ordered: false,
+                        coll: match w.args.first() {
+                            Some(e) => collation_of(ir, &[*e])?,
+                            None => None,
+                        },
+                    })
+                };
+                let frame = match &w.frame {
+                    None => WinFrame::default_frame(),
+                    Some(f) => WinFrame {
+                        units: f.units,
+                        start: self.frame_bound(&f.start, f.units, cx)?,
+                        end: self.frame_bound(&f.end, f.units, cx)?,
+                        exclude: f.exclude,
+                    },
+                };
+                wfuncs.push(WinFunc {
+                    func,
+                    args,
+                    ty,
+                    frame,
+                    agg,
+                });
+            }
+            let mut layout = flow.layout.clone();
+            layout.extend(funcs[at..end].iter().map(|w| w.col));
+            let spec = WindowSpec {
+                partition,
+                order,
+                funcs: wfuncs,
+                types: flow.types.clone(),
+            };
+            let rows = window(spec, flow, &cx.shared, cx.workers).await?;
+            flow = Flow::rows(Arc::new(rows), layout, false);
+            at = end;
+        }
+        flow.card = self.card(n);
+        Ok(flow)
+    }
+
+    /// A frame bound with its offset evaluated (decisions 56 and 57).
+    fn frame_bound(
+        &self,
+        b: &crossdb_ir::op::FrameBound,
+        units: FrameUnits,
+        cx: &Cx<'_>,
+    ) -> Result<Bound> {
+        use crossdb_ir::op::FrameBound as F;
+        let offset = |e: ExprId| -> Result<Offset> {
+            let Some(v) = self.constant(e, cx)? else {
+                return Err(ExecError::null_frame_offset(
+                    "a window frame's offset must not be NULL",
+                ));
+            };
+            let negative = match &v {
+                Value::IntervalYm(i) => i.0 < 0,
+                Value::IntervalDs(i) => i.0 < 0,
+                v => crate::eval::num::cmp(v, &Value::Int64(0)) == Some(std::cmp::Ordering::Less),
+            };
+            if negative {
+                return Err(ExecError::negative_frame_offset(
+                    "a window frame's offset must not be negative",
+                ));
+            }
+            Ok(match units {
+                FrameUnits::Range => Offset::Range(v),
+                _ => {
+                    Offset::Count(crate::eval::num::to_i64(&v).ok_or_else(|| {
+                        ExecError::out_of_range("the frame offset is out of range")
+                    })? as u64)
+                }
+            })
+        };
+        Ok(match b {
+            F::UnboundedPreceding => Bound::UnboundedPreceding,
+            F::Preceding(e) => Bound::Preceding(offset(*e)?),
+            F::CurrentRow => Bound::CurrentRow,
+            F::Following(e) => Bound::Following(offset(*e)?),
+            F::UnboundedFollowing => Bound::UnboundedFollowing,
+        })
     }
 
     fn sort_col(&self, k: &SortKey, flow: &Flow, p: usize) -> Result<SortCol> {

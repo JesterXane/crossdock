@@ -748,3 +748,117 @@ fn refused_scans_and_unsupported_operators() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn window_functions_and_frames() {
+    let db = db();
+    let col = |rows: &[Row], k: usize| -> Vec<Option<Value>> {
+        rows.iter().map(|r| r[k].clone()).collect()
+    };
+    let n = |v: &[i64]| -> Vec<Option<Value>> { v.iter().map(|x| l(*x)).collect() };
+    // SUM of INT32 is INT128.
+    let h = |v: &[i64]| -> Vec<Option<Value>> {
+        v.iter()
+            .map(|x| Some(Value::Int128(i128::from(*x))))
+            .collect()
+    };
+    // qty by id: 10:5, 11:3, 12:7, 13:1, 14:2, 15:4.
+    let r = q(
+        &db,
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY id), SUM(qty) OVER (ORDER BY id), LAG(qty) OVER (ORDER BY id), \
+         LEAD(qty, 2, 0) OVER (ORDER BY id), NTILE(4) OVER (ORDER BY id), LAST_VALUE(qty) OVER (ORDER BY id), \
+         NTH_VALUE(qty, 2) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
+         FROM orders ORDER BY id",
+    );
+    assert_eq!(col(&r, 1), n(&[1, 2, 3, 4, 5, 6]));
+    assert_eq!(col(&r, 2), h(&[5, 8, 15, 16, 18, 22]), "{r:?}");
+    assert_eq!(col(&r, 3), vec![None, i(5), i(3), i(7), i(1), i(2)]);
+    assert_eq!(col(&r, 4), vec![i(7), i(1), i(2), i(4), i(0), i(0)]);
+    assert_eq!(col(&r, 5), n(&[1, 1, 2, 2, 3, 4]));
+    assert_eq!(col(&r, 6), vec![i(5), i(3), i(7), i(1), i(2), i(4)]);
+    assert_eq!(col(&r, 7), vec![i(3); 6]);
+    let r = q(
+        &db,
+        "SELECT id, COUNT(*) OVER (PARTITION BY part), FIRST_VALUE(qty) OVER (PARTITION BY part ORDER BY id), \
+         RANK() OVER (ORDER BY kind_rank), DENSE_RANK() OVER (ORDER BY kind_rank), \
+         PERCENT_RANK() OVER (ORDER BY id), CUME_DIST() OVER (ORDER BY id) \
+         FROM (SELECT id, part, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS kind_rank FROM orders) AS o ORDER BY id",
+    );
+    assert_eq!(col(&r, 1), n(&[2, 2, 1, 1, 1, 1]));
+    assert_eq!(col(&r, 2), vec![i(5), i(5), i(7), i(1), i(2), i(4)]);
+    // kind_rank by id: 1, 2, 1, 2, 2, 1.
+    assert_eq!(col(&r, 3), n(&[1, 4, 1, 4, 4, 1]));
+    assert_eq!(col(&r, 4), n(&[1, 2, 1, 2, 2, 1]));
+    let f =
+        |v: &[f64]| -> Vec<Option<Value>> { v.iter().map(|x| Some(Value::Float64(*x))).collect() };
+    assert_eq!(col(&r, 5), f(&[0.0, 0.2, 0.4, 0.6, 0.8, 1.0]));
+    assert_eq!(
+        col(&r, 6),
+        f(&[1.0 / 6.0, 2.0 / 6.0, 0.5, 4.0 / 6.0, 5.0 / 6.0, 1.0])
+    );
+    // Frames: ROWS with EXCLUDE, RANGE with offsets in both directions, GROUPS.
+    let r = q(
+        &db,
+        "SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), \
+         SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW), \
+         COUNT(*) OVER (ORDER BY qty RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING), \
+         SUM(qty) OVER (ORDER BY qty GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW), \
+         SUM(qty) OVER (ORDER BY qty DESC RANGE BETWEEN 2 PRECEDING AND CURRENT ROW), \
+         COUNT(*) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 5 FOLLOWING) \
+         FROM orders ORDER BY id",
+    );
+    assert_eq!(col(&r, 1), h(&[8, 15, 11, 10, 7, 6]), "{r:?}");
+    assert_eq!(col(&r, 2), h(&[3, 12, 4, 9, 5, 2]));
+    assert_eq!(col(&r, 3), n(&[2, 3, 1, 2, 3, 3]));
+    assert_eq!(col(&r, 4), h(&[9, 5, 12, 1, 3, 7]));
+    assert_eq!(col(&r, 5), h(&[12, 12, 7, 6, 9, 9]));
+    assert_eq!(col(&r, 6), n(&[3, 2, 1, 0, 0, 0]));
+    // EXCLUDE GROUP and TIES over peers: kind_rank 1 for ids 10, 12, 15 and 2 for 11, 13, 14.
+    let r = q(
+        &db,
+        "SELECT id, COUNT(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP), \
+         COUNT(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES), \
+         SUM(qty) OVER (ORDER BY k) \
+         FROM (SELECT id, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS k FROM orders) AS o ORDER BY id",
+    );
+    assert_eq!(col(&r, 1), n(&[3; 6]));
+    assert_eq!(col(&r, 2), n(&[4; 6]));
+    assert_eq!(col(&r, 3), h(&[16, 22, 16, 22, 22, 16]));
+    // RANGE over a date key with an interval offset.
+    let r = q(
+        &db,
+        "SELECT d, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1' DAY PRECEDING AND CURRENT ROW) \
+         FROM (VALUES (DATE '2026-01-01'), (DATE '2026-01-02'), (DATE '2026-01-04')) AS v(d) ORDER BY d",
+    );
+    assert_eq!(col(&r, 1), n(&[1, 2, 1]), "{r:?}");
+    // Run-time errors.
+    let code = |sql: &str| try_q(&db, sql).unwrap_err().code;
+    assert_eq!(
+        code("SELECT NTILE(0) OVER (ORDER BY id) FROM orders"),
+        "CQ-RUN-0012"
+    );
+    assert_eq!(
+        code("SELECT NTH_VALUE(qty, 0) OVER (ORDER BY id) FROM orders"),
+        "CQ-RUN-0013"
+    );
+    assert_eq!(
+        code("SELECT SUM(qty) OVER (ORDER BY id ROWS CAST(NULL AS BIGINT) PRECEDING) FROM orders"),
+        "CQ-RUN-0019"
+    );
+    assert_eq!(
+        code("SELECT SUM(qty) OVER (ORDER BY id ROWS 0 - 1 PRECEDING) FROM orders"),
+        "CQ-RUN-0018"
+    );
+}
+
+#[test]
+fn the_window_sort_spills() {
+    let db = db();
+    spills(
+        &db,
+        "SELECT id, SUM(val) OVER (PARTITION BY grp ORDER BY id), ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) FROM big",
+        1 << 20,
+        "sort",
+        false,
+    );
+}

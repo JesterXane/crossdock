@@ -431,7 +431,7 @@ impl AggDef {
     }
 }
 
-fn value_bytes(v: &Option<Value>) -> usize {
+pub(crate) fn value_bytes(v: &Option<Value>) -> usize {
     match v {
         None => 1,
         Some(Value::Text(s)) => 24 + s.len(),
