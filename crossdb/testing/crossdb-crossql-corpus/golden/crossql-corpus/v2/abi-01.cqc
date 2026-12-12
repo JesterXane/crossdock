@@ -1,0 +1,189 @@
+crossql-corpus 2
+# The C ABI's conformance cases (DB 27, JAM-754; wiki CrossDB-C-ABI, "Conformance"). Each case runs twice: through
+# crossdb_execute and crossdb_fetch, and through the completion queue.
+
+# Values: every DB 23 scalar type round-trips through a parameter and a result batch.
+case abi-roundtrip-integers
+spec CrossDB-C-ABI#values-and-parameters
+spec CrossDB-C-ABI#built-in-commands
+language command
+param $1 INT8 '-128'
+param $2 INT16 '32767'
+param $3 INT32 '-5'
+param $4 INT64 '9223372036854775807'
+param $5 UINT8 '255'
+param $6 UINT16 '65535'
+param $7 UINT32 '4294967295'
+param $8 UINT64 '18446744073709551615'
+expect valid
+roundtrip $1 $2 $3 $4 $5 $6 $7 $8
+----
+order exact
+column p1 INT8
+column p2 INT16
+column p3 INT32
+column p4 INT64
+column p5 UINT8
+column p6 UINT16
+column p7 UINT32
+column p8 UINT64
+row INT8 '-128', INT16 '32767', INT32 '-5', INT64 '9223372036854775807', UINT8 '255', UINT16 '65535', UINT32 '4294967295', UINT64 '18446744073709551615'
+====
+case abi-roundtrip-by-text
+spec CrossDB-C-ABI#canonical-text
+spec CrossDB-C-ABI#values-and-parameters
+language command
+param $1 INT128 '-170141183460469231731687303715884105728'
+param $2 INT256 '57896044618658097711785492504343953926634992332820282019728792003956564819967'
+param $3 UINT128 '340282366920938463463374607431768211455'
+param $4 UINT256 '1'
+param $5 DECIMAL(10,2) '12.50'
+param $6 FLOAT16 '1.5'
+param $7 FLOAT128 '0.25'
+param $8 FLOAT256 '-3'
+expect valid
+roundtrip $1 $2 $3 $4 $5 $6 $7 $8
+----
+order exact
+column p1 INT128
+column p2 INT256
+column p3 UINT128
+column p4 UINT256
+column p5 DECIMAL(10,2)
+column p6 FLOAT16
+column p7 FLOAT128
+column p8 FLOAT256
+row INT128 '-170141183460469231731687303715884105728', INT256 '57896044618658097711785492504343953926634992332820282019728792003956564819967', UINT128 '340282366920938463463374607431768211455', UINT256 '1', DECIMAL(10,2) '12.50', FLOAT16 '1.5', FLOAT128 '0.25', FLOAT256 '-3'
+====
+case abi-roundtrip-other-scalars
+spec CrossDB-C-ABI#values-and-parameters
+language command
+param $1 FLOAT32 '0.5'
+param $2 FLOAT64 '-2.25'
+param $3 BOOLEAN 'true'
+param $4 'O''Brien'
+param $5 X'00FF'
+param $6 DATE '2026-12-12'
+param $7 UUID '0193a5b0-7c1e-7f00-8000-000000000001'
+param $8 DOCUMENT '{"a":[1,null]}'
+expect valid
+roundtrip $1 $2 $3 $4 $5 $6 $7 $8
+----
+order exact
+column p1 FLOAT32
+column p2 FLOAT64
+column p3 BOOLEAN
+column p4 TEXT
+column p5 BINARY
+column p6 DATE
+column p7 UUID
+column p8 DOCUMENT
+row FLOAT32 '0.5', FLOAT64 '-2.25', BOOLEAN 'true', 'O''Brien', X'00FF', DATE '2026-12-12', UUID '0193a5b0-7c1e-7f00-8000-000000000001', DOCUMENT '{"a":[1,null]}'
+====
+
+# Result batches: a result larger than a batch comes as several batches with the same columns.
+case abi-generate-batches
+spec CrossDB-C-ABI#result-batches
+language command
+expect valid
+generate 5 2
+----
+order exact
+column id INT64
+column label TEXT
+row 1, 'row-1'
+row 2, 'row-2'
+row 3, 'row-3'
+row 4, 'row-4'
+row 5, 'row-5'
+====
+case abi-kinds
+spec CrossDB-C-ABI#result-batches
+language command
+expect valid
+kinds
+----
+order exact
+column doc DOCUMENT
+column place HIERARCHY
+column who NODE graph=demo labels=Person
+column link EDGE graph=demo labels=Knows
+column route PATH graph=demo labels=Person|Knows
+row DOCUMENT '{"name":"Alice","tags":["a","b"]}', HIERARCHY '/1/3/', NODE(demo, Person, 1), EDGE(demo, Knows, 1), PATH(NODE(demo, Person, 1), EDGE(demo, Knows, 1), NODE(demo, Person, 2))
+row NULL, NULL, NODE(demo, Person, 1), NULL, NULL
+====
+case abi-sleep
+spec CrossDB-C-ABI#built-in-commands
+language command
+expect valid
+sleep 1
+====
+
+# Errors: the error record's SQLSTATE, DB 11 code, CrossQL code and span.
+case abi-unknown-command
+spec CrossDB-C-ABI#built-in-commands
+spec CrossDB-C-ABI#errors
+language command
+expect error 22023 InvalidArgument -
+frobnicate
+====
+case abi-unbound-parameter
+spec CrossDB-C-ABI#values-and-parameters
+language command
+expect error 22023 InvalidArgument -
+roundtrip $1
+====
+
+# CrossQL: DDL builds the database's in-memory catalog; queries are planned, then refused until CrossQL runs.
+setup abi-items
+CREATE TABLE abi_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL)
+====
+case abi-crossql-ddl
+spec CrossDB-C-ABI#statements
+expect valid
+CREATE TABLE abi_other (id BIGINT PRIMARY KEY)
+====
+case abi-crossql-syntax-error
+spec CrossDB-C-ABI#errors
+expect error 42601 CQ-SYN-0001 1:1-1:6
+SELEC 1
+====
+case abi-crossql-not-run-yet
+spec CrossDB-C-ABI#statements
+given abi-items
+expect error 0A000 FeatureNotSupported -
+SELECT name FROM abi_items WHERE id = 1
+====
+case abi-crossql-full-scan
+spec CrossDB-C-ABI#explain
+given abi-items
+expect error 42Z01 CQ-PLAN-0001 1:1-1:27
+SELECT name FROM abi_items
+====
+
+# Poisoning: a panic poisons its connection only.
+case abi-panic-poisons-connection
+spec CrossDB-C-ABI#panics-and-poisoning
+language command
+connection c1
+expect error XX000 ConnectionPoisoned -
+panic
+====
+case abi-poisoned-connection-refuses
+spec CrossDB-C-ABI#panics-and-poisoning
+language command
+connection c1
+expect error XX000 ConnectionPoisoned -
+generate 1
+====
+case abi-other-connection-works
+spec CrossDB-C-ABI#panics-and-poisoning
+language command
+expect valid
+generate 1
+----
+order exact
+column id INT64
+column label TEXT
+row 1, 'row-1'
+====

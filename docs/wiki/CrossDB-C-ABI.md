@@ -1,8 +1,8 @@
 # CrossDB C ABI
 
-_Last updated: 2026-12-11, during JAM-754 (DB 27)._
+_Last updated: 2026-12-12, during JAM-754 (DB 27)._
 
-**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 41, all approved by the user from 2026-12-09 to 2026-12-11. They will be in `docs/proof/JAM-754.md`.
+**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 45, all approved by the user from 2026-12-09 to 2026-12-12. They will be in `docs/proof/JAM-754.md`.
 
 CrossDB runs inside the calling process through one shared library, `crossdb.dll` on Windows and `libcrossdb.so` on Linux, built from the crate `crossdb/crates/crossdb-ffi`. Every language that can call C can use it: the C header is `crossdb.h`, and .NET calls it through `LibraryImport` declarations in `src/Crossdock.CrossDb.Native`. All three are generated from one declaration file, `crossdb/crates/crossdb-ffi/abi/crossdb.abi`, by `crossdb-abigen` ([ABI declaration file](#abi-declaration-file)).
 
@@ -130,11 +130,12 @@ typedef struct crossdb_error_field {
 
 A Rust panic must never unwind into the caller: unwinding out of an `extern "C"` function aborts the process ([The Rust Reference, "Behavior considered undefined"](https://doc.rust-lang.org/reference/behavior-considered-undefined.html); [`extern "C-unwind"`](https://doc.rust-lang.org/reference/items/external-blocks.html#abi)). So every export runs its body under `std::panic::catch_unwind` and returns `CROSSDB_PANIC` instead (decision 12).
 
-- **A panic in a connection's own code** poisons that connection: every later call on it returns `CROSSDB_POISONED` with code `ConnectionPoisoned`, except `crossdb_disconnect`. Other connections keep working.
+- **A panic in a connection's own code** poisons that connection: every later call on it returns `CROSSDB_POISONED` with code `ConnectionPoisoned`, except `crossdb_disconnect`, `crossdb_conn_error` and draining the queue (below). Other connections keep working.
 - **A panic in shared engine code** poisons the database handle: the in-memory catalog, the storage engine, or anything else every connection shares. Every connection of the database, and the database handle itself, then returns `CROSSDB_POISONED` with code `DatabasePoisoned`, except the free calls. Reopening the directory runs recovery (DB 17), which restores the last committed state.
 - Shared code runs inside a guard. A panic while the guard is held poisons the database; any other panic poisons only the connection.
 - The panic's message goes into the error record. The panic is also counted ([Metrics](#metrics)) and logged through DB 11's telemetry as `ffi.panic`.
 - A worker thread that runs a [submission](#the-completion-queue) catches panics the same way and completes the submission with `CROSSDB_PANIC`.
+- **Draining still works** (decision 45). On a poisoned connection or database, `crossdb_poll`, `crossdb_wait` and `crossdb_wait_handle` still deliver the completions already queued, including the one that carries `CROSSDB_PANIC` and the panic's message, and the `crossdb_reply_*` calls, `crossdb_reply_release` included, work on their replies. Every other call refuses as above, `crossdb_submit` included. So every submission's tag is answered.
 
 ## Opening a database
 
@@ -438,7 +439,7 @@ Every export of `c-abi/1` minor 0. `crossdb.abi` is the authoritative list; this
 
 ## ABI declaration file
 
-`crossdb/crates/crossdb-ffi/abi/crossdb.abi` declares the whole ABI in one place (decisions 13 and 32). `crossdb-abigen` (`crossdb/tools/crossdb-abigen`) reads it and writes:
+`crossdb/crates/crossdb-ffi/abi/crossdb.abi` declares the whole ABI in one place (decisions 13 and 32). `crossdb-abigen` (`crossdb/testing/crossdb-abigen`) reads it and writes:
 
 - `crossdb/crates/crossdb-ffi/include/crossdb.h`, the C header;
 - `crossdb/crates/crossdb-ffi/src/abi.rs`, the Rust structs and constants, and compile-time checks that each export's Rust signature matches its declaration;
@@ -486,7 +487,44 @@ The conformance suite is **language-neutral**: one set of cases, run by a C driv
 - **Values** C has no native form for are written as typed literals of their canonical text, and compared through `crossdb_value_text` (decision 35). Every other value is read from the batch buffers natively.
 - **The C driver** is `crossdb/testing/crossdb-abi-conformance`: a Rust test crate that compiles `driver/conformance.c` against the generated `crossdb.h`, with GCC on Linux (`-std=c11 -Wall -Wextra -Werror -pedantic`) and MSVC `cl.exe` on Windows (`/W4 /WX`), links it to the library and runs it on every case. A second C file, `driver/header_check.c`, includes the header alone under the same flags (decision 15).
 - **The C# driver** is in `src/Crossdock.CrossDb.Native`, run by `tests/Crossdock.CrossDb.Native.Tests`.
-- Lifecycle checks that a case can't express run as ordinary tests beside the drivers: the refused major version, `CROSSDB_IN_USE` from a second process, the misuse flag and the wait handle.
+- Lifecycle checks that a case can't express run as ordinary tests beside the drivers: the refused major version, `CROSSDB_IN_USE` from a second process, the misuse flag, the wait handle and `panic shared` (which poisons the whole database).
+
+### Conformance protocol
+
+The drivers don't read `.cqc` files (decision 42). The Rust crate `crossdb-abi-conformance` reads them with the corpus reader, turns them into a **step script** that it writes to the driver's standard input, reads the driver's **transcript** from its standard output, and compares it with each case's expected result. So there is one corpus reader and one comparer, and a driver only exercises the ABI.
+
+The step script and the transcript are a test protocol, not a format (decision 43): they are never stored, and the Rust crate and both drivers change together in one commit. Both are UTF-8 lines ending in LF, with fields separated by one space. Bytes are written as lowercase hex, and `-` stands for no bytes.
+
+**A run** is one driver process, one database directory and one mode. The crate makes two runs over every case, mode `execute` (`crossdb_execute` and `crossdb_fetch`) and mode `queue` (`crossdb_submit`, `crossdb_wait`, then `crossdb_poll`, and the reply's batches). Each run opens a fresh directory, so a case that poisons a connection affects only later cases of its own run.
+
+**Step script:**
+
+| Line | Meaning |
+| -- | -- |
+| `open <path>` | First line. `crossdb_open` with this ABI's version. |
+| `mode <execute\|queue>` | Second line. |
+| `case <id> <connection>` | Starts a case on the named connection; `crossdb_connect` the first time a name is used. |
+| `setup <language> <text>` | A setup statement, run before the case's statement; it must succeed. The crate sends each setup once per run, the first time a case names it in `given`, because the in-memory catalog is shared by the run's database. |
+| `prepare <language> <text>` | `crossdb_prepare`; `<language>` is 1 (CrossQL) or 2 (command). |
+| `bind <index> <descriptor> <bytes>` | `crossdb_bind` with the value's `row-record/1` bytes. |
+| `bindtext <index> <descriptor> <text>` | `crossdb_bind_text` with canonical text: for the decision 35 types. |
+| `run` | Runs the statement in the run's mode, prints its transcript, then finalizes it. |
+| `close` | Last line. Disconnects every connection, then `crossdb_close`. |
+
+**Transcript:** for each case, `case <id>`, then either one `error` line or the result's batches, then `end`.
+
+| Line | Meaning |
+| -- | -- |
+| `error <status> <sqlstate> <code> <crossql-code> <span>` | The first failing call's status and its error record (`crossdb_conn_error`, or `crossdb_reply_error` in mode `queue`). `<crossql-code>` and `<span>` (`<line>:<col>-<line>:<col>`) are `-` when the record has none. |
+| `batch` | A batch. Then one `column` line per column, then its rows. |
+| `row` | Starts a row; one value line per column follows. |
+| `column <name> <type-code> <layout> <descriptor> <graph> <labels>` | The column's header fields; `<labels>` is the labels' hex joined by `,`, or `-`. |
+| `null` | A NULL value (its validity bit is 0). |
+| `value <bytes>` | A value read natively: a `FIXED` slot, a `VARIABLE` range, or a `HANDLE` value through `crossdb_value_fetch`. |
+| `element <graph> <label> <key>` | An `ELEMENT` value: its node or edge table entry, the IDs in decimal. |
+| `text <text>` | Follows the `value` line of a decision 35 type (`INT128`, `INT256`, `UINT128`, `UINT256`, `FLOAT16`, `FLOAT128`, `FLOAT256`, `DECIMAL`): `crossdb_value_text`. |
+
+**Comparison.** An `expect error` case matches when the transcript's error has the expected SQLSTATE, the expected code (a `CQ-` code against `<crossql-code>`, a DB 11 name against `<code>`) and the expected span (`-` against `-`). An `expect valid` case matches when there is no error and, with a result, the columns' names and types (and graph and labels) are the expected ones in every batch, and the rows, joined across batches, equal the expected rows, in order for `order exact` and as a multiset for `order any`. Values are compared as DB 23 values: the expected value is read as the column type's canonical text, and the transcript's bytes are decoded as `row-record/1` value bytes, except that decision 35 types compare by their `text`. A graph value matches by name through the column's metadata (decision 44): its graph must be the column's graph and its label one of the column's labels, since no catalog maps names to IDs yet; its key must equal the element's key bytes exactly, the expected key encoded as `row-key/1` with one ascending column (a bare integer is `INT64`). A `PATH` compares each element the same way.
 
 ## Golden files and the format gate
 

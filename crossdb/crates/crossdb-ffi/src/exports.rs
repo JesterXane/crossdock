@@ -196,6 +196,10 @@ enum Access {
     Normal,
     /// A free call (`crossdb_finalize`, `crossdb_reply_release`): works when the database is poisoned.
     Free,
+    /// Draining the completion queue (`crossdb_poll`, `crossdb_wait`, `crossdb_wait_handle`) and reading replies:
+    /// works when the connection or the database is poisoned, so the completion that reports the panic can be
+    /// collected (decision 45).
+    Drain,
 }
 
 /// Runs a connection call: takes the in-use flag, refuses poisoned handles, catches panics and keeps the outcome
@@ -218,7 +222,12 @@ unsafe fn conn_call(
         Err(TryLockError::Poisoned(p)) => p.into_inner(),
         Err(TryLockError::WouldBlock) => return counted(CROSSDB_MISUSE),
     };
-    if let Some(f) = c.shared.poisoned(access == Access::Free, false) {
+    let (free, drain) = match access {
+        Access::Normal => (false, false),
+        Access::Free => (true, false),
+        Access::Drain => (true, true),
+    };
+    if let Some(f) = c.shared.poisoned(free, drain) {
         return finish(&mut state.record, Err(f));
     }
     let r = match catch_unwind(AssertUnwindSafe(|| f(c, &mut state))) {
@@ -1162,7 +1171,7 @@ pub unsafe extern "C" fn crossdb_poll(
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.
-        unsafe { conn_call(conn, Access::Normal, body) }
+        unsafe { conn_call(conn, Access::Drain, body) }
     })
 }
 
@@ -1177,7 +1186,7 @@ pub unsafe extern "C" fn crossdb_wait(conn: *mut crossdb_conn, timeout_ms: u32) 
     guard(|| {
         // SAFETY: the export's contract.
         unsafe {
-            conn_call(conn, Access::Normal, |c, _| {
+            conn_call(conn, Access::Drain, |c, _| {
                 Ok(if c.shared.queue.wait(timeout_ms) {
                     CROSSDB_OK
                 } else {
@@ -1209,7 +1218,7 @@ pub unsafe extern "C" fn crossdb_wait_handle(
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.
-        unsafe { conn_call(conn, Access::Normal, body) }
+        unsafe { conn_call(conn, Access::Drain, body) }
     })
 }
 
@@ -1236,7 +1245,7 @@ pub unsafe extern "C" fn crossdb_reply_count(
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.
-        unsafe { reply_call(reply, Access::Normal, body) }
+        unsafe { reply_call(reply, Access::Drain, body) }
     })
 }
 
@@ -1263,7 +1272,7 @@ pub unsafe extern "C" fn crossdb_reply_status(
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.
-        unsafe { reply_call(reply, Access::Normal, body) }
+        unsafe { reply_call(reply, Access::Drain, body) }
     })
 }
 
@@ -1291,7 +1300,7 @@ pub unsafe extern "C" fn crossdb_reply_error(
             }
         };
         // SAFETY: the export's contract.
-        unsafe { reply_call(reply, Access::Normal, body) }
+        unsafe { reply_call(reply, Access::Drain, body) }
     })
 }
 
@@ -1325,7 +1334,7 @@ pub unsafe extern "C" fn crossdb_reply_batch(
             }
         };
         // SAFETY: the export's contract.
-        unsafe { reply_call(reply, Access::Normal, body) }
+        unsafe { reply_call(reply, Access::Drain, body) }
     })
 }
 
@@ -1346,7 +1355,7 @@ pub unsafe extern "C" fn crossdb_reply_release(reply: *mut crossdb_reply) -> cro
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.
-        unsafe { reply_call(reply, Access::Free, body) }
+        unsafe { reply_call(reply, Access::Drain, body) }
     })
 }
 

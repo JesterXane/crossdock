@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-crossql-corpus"
-description = "CrossDB testing: the CrossQL 1 conformance corpus (format crossql-corpus/1), the grammar checker (EBNF, LL(1)) and a grammar-driven recognizer (DB 167). Never ships."
+description = "CrossDB testing: the CrossQL 1 conformance corpus (formats crossql-corpus/1 and /2), the grammar checker (EBNF, LL(1)) and a grammar-driven recognizer (DB 167). Never ships."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,8 @@ path = "src/main.rs"
 crossdb-crossql = { path = "../../crates/crossdb-crossql" }
 # Canonical type names in the function list (DB 36). Platform layer.
 crossdb-types = { path = "../../crates/crossdb-types" }
+# DB 11's error registry, which version 2's DB 11 code names are checked against (DB 27). Platform layer.
+crossdb-diag = { path = "../../crates/crossdb-diag" }
 # The binder that check-binder runs the corpus through (DB 36). Query layer.
 crossdb-bind = { path = "../../crates/crossdb-bind" }
 # The in-memory catalog the corpus setups are bound into (DB 36). Catalog layer.

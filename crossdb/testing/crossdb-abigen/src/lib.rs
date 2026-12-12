@@ -181,7 +181,7 @@ fn is_ident(s: &str) -> bool {
 }
 
 /// `const <NAME>: <type> = <integer>`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Const {
     /// The name.
     pub name: String,
@@ -192,7 +192,7 @@ pub struct Const {
 }
 
 /// A struct field, with the offset the parser computed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     /// The name (for a `str` field, the pointer's name; the length is `<name>_len`).
     pub name: String,
@@ -205,7 +205,7 @@ pub struct Field {
 }
 
 /// `struct <name> size <bytes> since <version>` and its fields.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Struct {
     /// The name.
     pub name: String,
@@ -231,7 +231,7 @@ pub enum Dir {
 }
 
 /// An export's parameter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Param {
     /// The direction.
     pub dir: Dir,
@@ -242,7 +242,7 @@ pub struct Param {
 }
 
 /// `export <name> since <version>`, its parameters and its return type.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Export {
     /// The exported symbol.
     pub name: String,
@@ -1097,6 +1097,61 @@ pub fn csharp(abi: &Abi) -> String {
     o
 }
 
+/// The golden check of `c-abi` (wiki CrossDB-C-ABI, "Golden files and the format gate"): every constant, handle,
+/// struct and export of an older minor version's declarations `old` is in `current` and declared the same. A struct
+/// may only grow at its end: its old fields are a prefix of its current ones, at the same offsets. Returns one
+/// problem per difference.
+pub fn compatible(old: &Abi, current: &Abi) -> Vec<String> {
+    let mut problems = Vec::new();
+    if old.version.major != current.version.major {
+        problems.push(format!(
+            "major version {} is not {}",
+            current.version.major, old.version.major
+        ));
+    }
+    if old.version.minor > current.version.minor {
+        problems.push(format!(
+            "minor version {} is older than the snapshot's {}",
+            current.version.minor, old.version.minor
+        ));
+    }
+    for c in &old.consts {
+        match current.consts.iter().find(|x| x.name == c.name) {
+            None => problems.push(format!("constant {} is gone", c.name)),
+            Some(x) if x != c => problems.push(format!("constant {} changed", c.name)),
+            Some(_) => {}
+        }
+    }
+    for h in &old.handles {
+        if !current.handles.contains(h) {
+            problems.push(format!("handle {h} is gone"));
+        }
+    }
+    for st in &old.structs {
+        match current.structs.iter().find(|x| x.name == st.name) {
+            None => problems.push(format!("struct {} is gone", st.name)),
+            Some(x) => {
+                let prefix = x.fields.len() >= st.fields.len()
+                    && x.fields[..st.fields.len()] == st.fields[..];
+                if !prefix || x.since != st.since || x.size < st.size || x.align != st.align {
+                    problems.push(format!(
+                        "struct {} changed: an old field moved, changed or went away",
+                        st.name
+                    ));
+                }
+            }
+        }
+    }
+    for e in &old.exports {
+        match current.exports.iter().find(|x| x.name == e.name) {
+            None => problems.push(format!("export {} is gone", e.name)),
+            Some(x) if x != e => problems.push(format!("export {} changed", e.name)),
+            Some(_) => {}
+        }
+    }
+    problems
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1238,6 +1293,36 @@ mod tests {
         assert_eq!(
             c_decl(&t, "out_header"),
             "const crossdb_batch_header **out_header"
+        );
+    }
+
+    #[test]
+    fn a_minor_version_may_only_add() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/crossdb-ffi/abi/crossdb.abi"
+        );
+        let text = std::fs::read_to_string(path).expect("crossdb.abi reads");
+        let abi = parse(&text).expect("crossdb.abi parses");
+        assert!(compatible(&abi, &abi).is_empty());
+        let changed = parse(&text.replace(
+            "const CROSSDB_BATCH_ROWS: u32 = 4096",
+            "const CROSSDB_BATCH_ROWS: u32 = 2048",
+        ))
+        .expect("parses");
+        assert_eq!(
+            compatible(&abi, &changed),
+            ["constant CROSSDB_BATCH_ROWS changed"]
+        );
+        let mut gone = abi.clone();
+        gone.exports.retain(|e| e.name != "crossdb_metrics");
+        assert_eq!(compatible(&abi, &gone), ["export crossdb_metrics is gone"]);
+        let mut grown = abi.clone();
+        grown.version.minor = 1;
+        assert!(compatible(&abi, &grown).is_empty());
+        assert_eq!(
+            compatible(&grown, &abi),
+            ["minor version 0 is older than the snapshot's 1"]
         );
     }
 }

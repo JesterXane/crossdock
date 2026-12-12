@@ -586,8 +586,43 @@ fn check_runtime_trace(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(n)
 }
 
+/// c-abi/1 (DB 27): every snapshot `crossdb-1.<minor>.abi` parses, and the current `crossdb.abi` keeps every one of
+/// its declarations unchanged (wiki CrossDB-C-ABI, "Golden files and the format gate").
+fn check_c_abi(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".abi"))
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Err(fail(dir, "", 0, "directory", "no .abi snapshots"));
+    }
+    let current_path = dir.join("../../../abi/crossdb.abi");
+    let current_text = std::fs::read_to_string(&current_path)
+        .map_err(|e| fail(dir, "crossdb.abi", 0, "current", e.to_string()))?;
+    let current = crossdb_abigen::parse(&current_text)
+        .map_err(|p| fail(dir, "crossdb.abi", 0, "current", format!("{p:?}")))?;
+    for name in &names {
+        let bytes = read(dir, name)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| fail(dir, name, 0, "snapshot", "not UTF-8".to_string()))?;
+        let old = crossdb_abigen::parse(&text)
+            .map_err(|p| fail(dir, name, 0, "snapshot", format!("{p:?}")))?;
+        let want = format!("crossdb-{}.{}.abi", old.version.major, old.version.minor);
+        if *name != want {
+            return Err(fail(dir, name, 0, "name", format!("declares {want}")));
+        }
+        let problems = crossdb_abigen::compatible(&old, &current);
+        if !problems.is_empty() {
+            return Err(fail(dir, name, 0, "compatibility", problems.join("; ")));
+        }
+    }
+    Ok(names.len())
+}
+
 /// Every probe journal recovers as its name says (wiki: CrossDB-Probe-Journal-Format, "Golden files").
-/// crossql-corpus/1 (DB 167): every `.cqc` file reads, and writes back to the same bytes.
+/// crossql-corpus/1 (DB 167) and /2 (DB 27): every `.cqc` file reads, and writes back to the same bytes.
 fn check_crossql_corpus(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
     let mut names: Vec<String> = rd
@@ -1267,6 +1302,11 @@ pub const GOLDEN: &[Golden] = &[
         check: check_crossql_corpus,
     },
     Golden {
+        id: "crossql-corpus",
+        version: 2,
+        check: check_crossql_corpus,
+    },
+    Golden {
         id: "crossdb-ir-text",
         version: 1,
         check: check_ir_text,
@@ -1275,6 +1315,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "crossdb-plan",
         version: 1,
         check: check_plan,
+    },
+    Golden {
+        id: "c-abi",
+        version: 1,
+        check: check_c_abi,
     },
     Golden {
         id: "row-record",

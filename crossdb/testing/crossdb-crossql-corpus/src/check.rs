@@ -36,6 +36,12 @@ pub const FAMILIES: [&str; 17] = [
 /// The golden directory, relative to the workspace root.
 pub const GOLDEN: &str = "testing/crossdb-crossql-corpus/golden/crossql-corpus/v1";
 
+/// Version 2's families (DB 27, JAM-754): the C ABI's conformance cases.
+pub const FAMILIES_V2: [&str; 1] = ["abi"];
+
+/// Version 2's golden directory, relative to the workspace root.
+pub const GOLDEN_V2: &str = "testing/crossdb-crossql-corpus/golden/crossql-corpus/v2";
+
 /// One corpus file, read.
 pub struct Loaded {
     pub name: String,
@@ -44,10 +50,15 @@ pub struct Loaded {
 
 /// The family of a file name `<family>-<nn>.cqc`.
 pub fn family(name: &str) -> Option<&'static str> {
+    family_in(name, &FAMILIES)
+}
+
+/// The family of a file name `<family>-<nn>.cqc`, from `families`.
+pub fn family_in(name: &str, families: &[&'static str]) -> Option<&'static str> {
     let stem = name.strip_suffix(".cqc")?;
     let (fam, nn) = stem.rsplit_once('-')?;
     let ok = nn.len() == 2 && nn.bytes().all(|b| b.is_ascii_digit()) && nn != "00";
-    FAMILIES.iter().copied().find(|f| *f == fam).filter(|_| ok)
+    families.iter().copied().find(|f| *f == fam).filter(|_| ok)
 }
 
 /// Reads every `.cqc` file of `dir`, in name order. Problems go to `problems`; files that don't read are left out.
@@ -91,9 +102,41 @@ pub fn load(dir: &Path, problems: &mut Vec<String>) -> Vec<Loaded> {
 
 /// `check-corpus`: names, families, ids, references, spec anchors and error codes.
 pub fn structure(files: &[Loaded], wiki: &Path, catalogue: &Catalogue, problems: &mut Vec<String>) {
+    structure_of(1, files, wiki, catalogue, problems);
+}
+
+/// `check-corpus` on version 2's directory: the same checks, with version 2's families, and DB 11 code names
+/// checked against the registry (`crossdb/errors.txt`, through `crossdb-diag`).
+pub fn structure_v2(
+    files: &[Loaded],
+    wiki: &Path,
+    catalogue: &Catalogue,
+    problems: &mut Vec<String>,
+) {
+    structure_of(2, files, wiki, catalogue, problems);
+}
+
+fn structure_of(
+    version: u8,
+    files: &[Loaded],
+    wiki: &Path,
+    catalogue: &Catalogue,
+    problems: &mut Vec<String>,
+) {
+    let all_families: &[&'static str] = if version >= 2 {
+        &FAMILIES_V2
+    } else {
+        &FAMILIES
+    };
     let mut families = BTreeSet::new();
     for f in files {
-        match family(&f.name) {
+        if f.file.version != version {
+            problems.push(format!(
+                "{}: is crossql-corpus {}, but this is version {version}'s directory",
+                f.name, f.file.version
+            ));
+        }
+        match family_in(&f.name, all_families) {
             Some(fam) => {
                 families.insert(fam);
             }
@@ -103,7 +146,7 @@ pub fn structure(files: &[Loaded], wiki: &Path, catalogue: &Catalogue, problems:
             )),
         }
     }
-    for fam in FAMILIES {
+    for fam in all_families {
         if !families.contains(fam) {
             problems.push(format!("family {fam} has no file"));
         }
@@ -168,7 +211,27 @@ pub fn structure(files: &[Loaded], wiki: &Path, catalogue: &Catalogue, problems:
                             Some(_) => {}
                         }
                     }
-                    if let Expect::Error { sqlstate, code, .. } = &c.expect {
+                    let error = match &c.expect {
+                        Expect::Error { sqlstate, code, .. }
+                        | Expect::Unspanned { sqlstate, code } => Some((sqlstate, code)),
+                        Expect::Valid => None,
+                    };
+                    if let Some((sqlstate, code)) = error
+                        && !corpus::is_code(code)
+                    {
+                        match crossdb_diag::codes::Code::from_name(code) {
+                            None => problems.push(format!(
+                                "{}: {code} is not a code in crossdb/errors.txt",
+                                at(c.line)
+                            )),
+                            Some(k) if k.sqlstate() != sqlstate => problems.push(format!(
+                                "{}: {code} has SQLSTATE {} in crossdb/errors.txt, not {sqlstate}",
+                                at(c.line),
+                                k.sqlstate()
+                            )),
+                            Some(_) => {}
+                        }
+                    } else if let Some((sqlstate, code)) = error {
                         match catalogue.get(code) {
                             None => problems.push(format!(
                                 "{}: {code} is not in the error catalogue",
@@ -254,6 +317,8 @@ fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Out
     let (code, start) = match &c.expect {
         Expect::Valid => return Outcome::Checked(accept(lexer, a, &c.query, d)),
         Expect::Error { code, span, .. } => (code, span.start),
+        // Version 2 only: not a CrossQL error, so the grammar has nothing to say.
+        Expect::Unspanned { .. } => return Outcome::Skipped,
     };
     // The catalogue check (check-corpus) reports unknown codes.
     let Some(entry) = catalogue.get(code) else {

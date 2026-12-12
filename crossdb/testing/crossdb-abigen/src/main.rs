@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use crossdb_abigen::{Abi, c_header, csharp, parse, rust_abi};
 
-/// The repository root: `crossdb/tools/crossdb-abigen` -> the repository.
+/// The repository root: `crossdb/testing/crossdb-abigen` -> the repository.
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

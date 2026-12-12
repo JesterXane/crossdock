@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "crossdb-abi-conformance"
+version = "0.1.0"
+dependencies = [
+ "crossdb-crossql-corpus",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-abigen"
 version = "0.1.0"
 
@@ -126,6 +134,7 @@ dependencies = [
  "crossdb-bind",
  "crossdb-catalog",
  "crossdb-crossql",
+ "crossdb-diag",
  "crossdb-ir",
  "crossdb-lower",
  "crossdb-types",
@@ -257,6 +266,7 @@ dependencies = [
 name = "crossdb-golden"
 version = "0.1.0"
 dependencies = [
+ "crossdb-abigen",
  "crossdb-bench-format",
  "crossdb-buffer",
  "crossdb-crossql-corpus",
