@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 
 namespace Crossdock.Orm;
 
@@ -217,8 +218,14 @@ public readonly struct OrmParam : IEquatable<OrmParam>
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Kind, _bits, _scale);
 
-    /// <summary><c>NULL</c>, or the kind and value.</summary>
-    public override string ToString() => IsNull ? "NULL" : $"{Kind} {Value}";
+    /// <summary><c>NULL</c>, or the kind and value, the same on every machine: invariant culture, and dates and times
+    /// in ISO 8601's round-trip form ("O").</summary>
+    public override string ToString() => IsNull ? "NULL" : $"{Kind} {Value switch
+    {
+        DateOnly or TimeOnly or DateTime or DateTimeOffset => ((IFormattable)Value).ToString("O", CultureInfo.InvariantCulture),
+        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+        var v => v?.ToString(),
+    }}";
 
     /// <summary>Equality of kind and value.</summary>
     public static bool operator ==(OrmParam left, OrmParam right) => left.Equals(right);

@@ -120,6 +120,24 @@ public sealed class ValueTests
         Assert.Equal(OrmParam.Binary([1, 2]), OrmParam.Binary([1, 2]));
     }
 
+    [Fact]
+    public void Parameters_print_the_same_in_every_culture()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+            Assert.Equal("Date 2026-01-02", OrmParam.Date(new DateOnly(2026, 1, 2)).ToString());
+            Assert.Equal("Float64 1.5", OrmParam.Float64(1.5).ToString());
+            Assert.Equal("Text a", OrmParam.Text("a").ToString());
+            Assert.Equal("NULL", OrmParam.Null.ToString());
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = saved;
+        }
+    }
+
     private static Item LoadedItem()
     {
         using var batch = new MemBatchBuilder(
