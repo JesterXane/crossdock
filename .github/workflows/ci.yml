@@ -86,6 +86,7 @@ jobs:
       - name: Test
         run: >
           dotnet test --no-build -c Release
+          --filter "Toolchain!=Rust"
           --logger GitHubActions
           --logger "trx;LogFilePrefix=results"
           --collect "XPlat Code Coverage"

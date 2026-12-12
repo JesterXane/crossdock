@@ -30,6 +30,9 @@ pub enum UnsafeKind {
     ExternBlock,
     Attribute,
     Fn,
+    /// A function-pointer type, `unsafe fn(...)` or `unsafe extern "C" fn(...)`: a type, not an unsafe operation
+    /// or declaration, so it needs no justification (DB 27's generated signature checks use it).
+    FnPointer,
     Trait,
     /// Followed by a token the gate does not recognize.
     Unknown(String),
@@ -238,7 +241,12 @@ pub fn find_unsafe(src: &str) -> Vec<(usize, UnsafeKind)> {
         } else if ident(1, "impl") {
             UnsafeKind::Impl
         } else if ident(1, "fn") {
-            UnsafeKind::Fn
+            // A declaration names the function; a function-pointer type goes straight to its parameters.
+            if next(2) == Some(&Tok::Punct('(')) {
+                UnsafeKind::FnPointer
+            } else {
+                UnsafeKind::Fn
+            }
         } else if ident(1, "trait") || (ident(1, "auto") && ident(2, "trait")) {
             UnsafeKind::Trait
         } else if ident(1, "extern") {
@@ -247,7 +255,11 @@ pub fn find_unsafe(src: &str) -> Vec<(usize, UnsafeKind)> {
             if next(after) == Some(&Tok::Punct('{')) {
                 UnsafeKind::ExternBlock
             } else if ident(after, "fn") {
-                UnsafeKind::Fn
+                if next(after + 1) == Some(&Tok::Punct('(')) {
+                    UnsafeKind::FnPointer
+                } else {
+                    UnsafeKind::Fn
+                }
             } else {
                 UnsafeKind::Unknown(describe(next(after)))
             }
@@ -347,6 +359,7 @@ pub fn check_source(file: &str, src: &str, report: &mut Report) -> Vec<UnsafeUse
                     ))
                 }
             }
+            UnsafeKind::FnPointer => None,
             UnsafeKind::Unknown(next) => Some(format!(
                 "`unsafe` is followed by `{next}`, a form crossdb-policy does not recognize. It checks blocks, impls, extern blocks, attributes, fns and traits; extend crossdb-policy (tools/crossdb-policy/src/safety.rs) before using this form."
             )),
@@ -504,6 +517,8 @@ unsafe trait U {}
 #[unsafe(no_mangle)]
 fn j() {}
 unsafe static S: i32 = 0;
+const _: unsafe extern "C" fn(u32) -> i32 = f;
+type P = unsafe fn();
 "##;
         assert_eq!(
             kinds(src),
@@ -517,6 +532,8 @@ unsafe static S: i32 = 0;
                 (8, UnsafeKind::Trait),
                 (9, UnsafeKind::Attribute),
                 (11, UnsafeKind::Unknown("static".into())),
+                (12, UnsafeKind::FnPointer),
+                (13, UnsafeKind::FnPointer),
             ]
         );
     }

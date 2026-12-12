@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- CrossDB's C ABI for .NET (DB 27, wiki CrossDB-C-ABI): the generated LibraryImport declarations and the
+       conformance driver. It loads crossdb.dll / libcrossdb.so at run time; it builds no Rust. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.CrossDb.Native.Tests" />
+  </ItemGroup>
+
+</Project>

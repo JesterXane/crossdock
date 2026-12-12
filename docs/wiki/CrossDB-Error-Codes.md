@@ -17,6 +17,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `FeatureNotSupported` | `0A000` | no | JAM-738 | The request needs a feature this CrossDB build does not have. |
 | `FormatVersionUnknown` | `0A000` | no | JAM-738 | A file or page was written in a format version this binary cannot read. |
 | `FormatEpochTooNew` | `0A000` | no | JAM-738 | A file was written by a newer CrossDB whose formats this binary may not write. |
+| `AbiVersionMismatch` | `0A000` | no | JAM-754 | The caller was built for a C ABI version this library cannot serve. |
 
 ## Class 22: Data exception
 
@@ -43,6 +44,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | -- | -- | -- | -- | -- |
 | `SerializationFailure` | `40001` | yes | JAM-738 | The transaction could not be serialized with concurrent ones and was rolled back. |
 | `Deadlock` | `40P01` | yes | JAM-738 | The transaction was chosen as the victim of a deadlock and was rolled back. |
+
+## Class 42: Syntax error or access rule violation
+
+.NET exception: `CrossDbSyntaxException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `CrossQlError` | `42000` | no | JAM-754 | A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. |
 
 ## Class 53: Insufficient resources
 
@@ -71,6 +80,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `DirectoryInUse` | `55006` | no | JAM-738 | The data directory is locked by another CrossDB process. |
 | `UnitNotQuarantined` | `55000` | no | JAM-738 | The unit named for release from quarantine is not quarantined. |
 | `WalHoldUnknown` | `55000` | no | JAM-743 | The retention hold named for moving or release does not exist. |
+| `AbiMisuse` | `55000` | no | JAM-754 | A C ABI call broke the ABI's rules: two threads on one connection, a call in the wrong state, or a close with handles open. |
 | `WriterBusy` | `55P03` | yes | JAM-1004 | Another write transaction held the writer's turn past the deadline; the transaction did not start. |
 
 ## Class 57: Operator intervention
@@ -115,6 +125,8 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `InternalError` | `XX000` | no | JAM-738 | A condition that should be impossible happened; it is a CrossDB bug. |
+| `ConnectionPoisoned` | `XX000` | no | JAM-754 | An earlier panic in this connection's code poisoned it; only disconnecting works. |
+| `DatabasePoisoned` | `XX000` | no | JAM-754 | An earlier panic in shared engine code poisoned the database handle; only closing it works. |
 | `PageLogMissing` | `XX000` | no | JAM-743 | A page with a log sequence number was written to a page store opened without a write-ahead log. |
 | `PageChecksumMismatch` | `XX001` | no | JAM-738 | A page's stored checksum does not match its bytes; the page is quarantined. |
 | `PageQuarantined` | `XX001` | no | JAM-738 | The page asked for is quarantined because it failed its checksum or ID check. |
