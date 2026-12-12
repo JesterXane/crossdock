@@ -862,3 +862,175 @@ fn the_window_sort_spills() {
         false,
     );
 }
+
+#[test]
+fn match_recognize_finds_the_preferred_matches() {
+    let db = db();
+    let mr = |body: &str, tail: &str| {
+        q(
+            &db,
+            &format!("FROM orders |> MATCH_RECOGNIZE ({body}){tail}"),
+        )
+    };
+    let h = |x: i64| Some(Value::Int128(i128::from(x)));
+    // A fall then a rise; SKIP TO LAST c starts the next match on the rise's last row.
+    let r = mr(
+        "ORDER BY id MEASURES FIRST(a.id) AS s, LAST(b.id) AS bot, LAST(c.id) AS e, COUNT(*) AS n, \
+         CLASSIFIER() AS cl, MATCH_NUMBER() AS m ONE ROW PER MATCH AFTER MATCH SKIP TO LAST c \
+         PATTERN (a b+ c+) DEFINE b AS b.qty < PREV(b.qty), c AS c.qty > PREV(c.qty)",
+        "",
+    );
+    assert_eq!(
+        r,
+        vec![
+            vec![i(10), i(11), i(12), l(3), t("c"), l(1)],
+            vec![i(12), i(13), i(15), l(4), t("c"), l(2)],
+        ]
+    );
+    // ALL ROWS PER MATCH: running measures; WITH UNMATCHED ROWS adds the other rows with NULL measures.
+    let r = mr(
+        "ORDER BY id MEASURES CLASSIFIER() AS cl, COUNT(*) AS n, SUM(b.qty) AS sb ALL ROWS PER MATCH \
+         PATTERN (a b+ c+) DEFINE b AS b.qty < PREV(b.qty), c AS c.qty > PREV(c.qty)",
+        " |> SELECT id, cl, n, sb |> ORDER BY id",
+    );
+    assert_eq!(
+        r,
+        vec![
+            vec![i(10), t("a"), l(1), None],
+            vec![i(11), t("b"), l(2), h(3)],
+            vec![i(12), t("c"), l(3), h(3)],
+        ]
+    );
+    let r = mr(
+        "ORDER BY id MEASURES CLASSIFIER() AS cl ALL ROWS PER MATCH WITH UNMATCHED ROWS \
+         PATTERN (a b+ c+) DEFINE b AS b.qty < PREV(b.qty), c AS c.qty > PREV(c.qty)",
+        " |> SELECT id, cl |> ORDER BY id",
+    );
+    assert_eq!(
+        r,
+        vec![
+            vec![i(10), t("a")],
+            vec![i(11), t("b")],
+            vec![i(12), t("c")],
+            vec![i(13), None],
+            vec![i(14), None],
+            vec![i(15), None],
+        ]
+    );
+    // A condition that reads an earlier variable's rows (threads then merge only on equal mappings).
+    let r = mr(
+        "ORDER BY id MEASURES LAST(id) AS e PATTERN (a b+) DEFINE b AS b.qty < FIRST(a.qty)",
+        "",
+    );
+    assert_eq!(r, vec![vec![i(11)], vec![i(15)]]);
+    // PERMUTE prefers its items' order; FIRST over every row of the match.
+    let r = mr(
+        "ORDER BY id MEASURES FIRST(CLASSIFIER()) AS f, CLASSIFIER() AS cl, LAST(id) AS e \
+         PATTERN (PERMUTE(p, q)) DEFINE p AS TRUE, q AS TRUE",
+        "",
+    );
+    assert_eq!(
+        r,
+        vec![
+            vec![t("p"), t("q"), i(11)],
+            vec![t("p"), t("q"), i(13)],
+            vec![t("p"), t("q"), i(15)],
+        ]
+    );
+    // Reluctant against greedy.
+    let last = |pat: &str| {
+        mr(
+            &format!(
+                "ORDER BY id MEASURES LAST(id) AS e PATTERN ({pat}) DEFINE a AS TRUE, b AS qty < 3"
+            ),
+            "",
+        )[0][0]
+            .clone()
+    };
+    assert_eq!(last("a+? b"), i(13));
+    assert_eq!(last("a+ b"), i(14));
+    // Anchors, per partition: part 1 holds ids 10 and 11, every other part one row.
+    let ids = |pat: &str| -> Vec<Option<Value>> {
+        mr(
+            &format!(
+                "PARTITION BY part ORDER BY id ALL ROWS PER MATCH PATTERN ({pat}) DEFINE a AS TRUE"
+            ),
+            " |> SELECT id |> ORDER BY id",
+        )
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect()
+    };
+    assert_eq!(ids("^ a"), vec![i(10), i(12), i(13), i(14), i(15)]);
+    assert_eq!(ids("a $"), vec![i(11), i(12), i(13), i(14), i(15)]);
+    // Excluded rows are matched but not output; bounded quantifiers; NEXT.
+    let r = mr(
+        "ORDER BY id ALL ROWS PER MATCH PATTERN (a {- b -} c) DEFINE a AS TRUE, b AS TRUE, c AS TRUE",
+        " |> SELECT id |> ORDER BY id",
+    );
+    assert_eq!(r, vec![vec![i(10)], vec![i(12)], vec![i(13)], vec![i(15)]]);
+    let r = mr(
+        "ORDER BY id MEASURES COUNT(*) AS n PATTERN (a{2,3}) DEFINE a AS TRUE",
+        "",
+    );
+    assert_eq!(r, vec![vec![l(3)], vec![l(3)]]);
+    let r = mr(
+        "ORDER BY id ALL ROWS PER MATCH PATTERN (a) DEFINE a AS NEXT(qty) > qty",
+        " |> SELECT id |> ORDER BY id",
+    );
+    assert_eq!(r, vec![vec![i(11)], vec![i(13)], vec![i(14)]]);
+    // Empty matches: shown, omitted, and one row each.
+    let empty = "ORDER BY id MEASURES MATCH_NUMBER() AS m, COUNT(*) AS n";
+    let r = mr(
+        &format!(
+            "{empty} ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN (a*) DEFINE a AS qty > 100"
+        ),
+        " |> SELECT id, m |> ORDER BY id",
+    );
+    assert_eq!(r.len(), 6);
+    assert_eq!(r[5], vec![i(15), l(6)]);
+    let r = mr(
+        &format!(
+            "{empty} ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN (a*) DEFINE a AS qty > 100"
+        ),
+        "",
+    );
+    assert!(r.is_empty());
+    let r = mr(
+        &format!("{empty} ONE ROW PER MATCH PATTERN (a*) DEFINE a AS qty > 100"),
+        "",
+    );
+    assert_eq!(r.len(), 6);
+    assert_eq!(r[0], vec![l(1), l(0)]);
+    // Failures.
+    let code = |body: &str| {
+        try_q(&db, &format!("FROM orders |> MATCH_RECOGNIZE ({body})"))
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(
+        code("ORDER BY id AFTER MATCH SKIP TO FIRST a PATTERN (a b) DEFINE a AS TRUE, b AS TRUE"),
+        "CQ-RUN-0020"
+    );
+    assert_eq!(
+        code("ORDER BY id AFTER MATCH SKIP TO a PATTERN (b a?) DEFINE a AS qty > 100, b AS TRUE"),
+        "CQ-RUN-0020"
+    );
+    assert_eq!(
+        code("ORDER BY id AFTER MATCH SKIP PAST LAST ROW SEEK PATTERN (a) DEFINE a AS TRUE"),
+        "CQ-EXEC-0003"
+    );
+}
+
+#[test]
+fn the_match_recognize_sort_spills() {
+    let db = db();
+    spills(
+        &db,
+        "FROM big |> MATCH_RECOGNIZE (PARTITION BY grp ORDER BY id MEASURES COUNT(*) AS n, LAST(id) AS e \
+         PATTERN (a b+) DEFINE b AS b.val > PREV(b.val))",
+        1 << 20,
+        "sort",
+        false,
+    );
+}

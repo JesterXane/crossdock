@@ -96,6 +96,9 @@ codes! {
     negative_frame_offset = "CQ-RUN-0018", "22013";
     /// A window frame's PRECEDING or FOLLOWING offset is NULL (DB 41 decision 57).
     null_frame_offset = "CQ-RUN-0019", "22004";
+    /// `AFTER MATCH SKIP TO` names a variable that maps no row of the match, or the match's first row (DB 41
+    /// decision 59).
+    skip_failed = "CQ-RUN-0020", "22000";
 }
 
 impl From<crossdb_types::error::ValueError> for ExecError {

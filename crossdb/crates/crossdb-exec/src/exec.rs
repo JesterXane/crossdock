@@ -27,6 +27,7 @@ use crate::grant::QueryMemory;
 use crate::hashagg::{AggInput, AggSource, AggSpec, hash_aggregate};
 use crate::join::{JoinSpec, hash_join};
 use crate::keys::SortCol;
+use crate::mr::{MatchParts, MatchSpec, match_recognize};
 use crate::pipeline::{Flow, Item, RowSpool, Rows, Shared, Source, Step, collect};
 use crate::progress::{Progress, QueryStats};
 use crate::sched::{ThreadWorkers, Workers};
@@ -475,7 +476,10 @@ impl<'a> Exec<'a> {
                 let flow = self.node(inputs[0], cx).await?;
                 self.window(n, funcs, flow, cx).await
             }
-            Op::MatchRecognize { .. } => Err(not_supported("MATCH_RECOGNIZE")),
+            Op::MatchRecognize { .. } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.match_recognize(n, flow, cx).await
+            }
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
     }
@@ -1083,6 +1087,78 @@ impl<'a> Exec<'a> {
         }
         flow.card = self.card(n);
         Ok(flow)
+    }
+
+    /// `MATCH_RECOGNIZE` (decisions 58 to 60).
+    async fn match_recognize(&self, n: NodeId, flow: Flow, cx: &Cx<'_>) -> Result<Flow> {
+        let ir = self.ir;
+        let Op::MatchRecognize {
+            partition,
+            order,
+            measures,
+            rows,
+            skip,
+            mode,
+            pattern,
+            subsets,
+            define,
+        } = &ir.node(n).op
+        else {
+            return Err(ExecError::internal(
+                "a MATCH_RECOGNIZE over another operator",
+            ));
+        };
+        if mode.is_some() {
+            return Err(not_supported("INITIAL and SEEK in MATCH_RECOGNIZE"));
+        }
+        let mut pcols = Vec::with_capacity(partition.len());
+        for c in partition {
+            let p = flow
+                .pos(*c)
+                .ok_or_else(|| ExecError::internal("a partition column isn't in its input"))?;
+            pcols.push((
+                p,
+                SortCol {
+                    ty: flow.types[p].clone(),
+                    desc: false,
+                    nulls_first: false,
+                    coll: column_collation(ir, *c)?,
+                },
+            ));
+        }
+        let mut ocols = Vec::with_capacity(order.len());
+        for k in order {
+            let p = flow.pos(k.col).ok_or_else(|| {
+                ExecError::internal("a MATCH_RECOGNIZE ORDER BY key isn't in its input")
+            })?;
+            ocols.push((p, self.sort_col(k, &flow, p)?));
+        }
+        let mut layout = if rows.all() {
+            flow.layout.clone()
+        } else {
+            partition.clone()
+        };
+        layout.extend(measures.iter().map(|(c, _)| *c));
+        let spec = MatchSpec::new(MatchParts {
+            ir,
+            layout: &flow.layout,
+            types: flow.types.clone(),
+            partition: pcols,
+            order: ocols,
+            measures: measures
+                .iter()
+                .map(|(c, e)| (ir.column(*c).ty.clone(), *e))
+                .collect(),
+            rows: *rows,
+            skip,
+            pattern,
+            subsets,
+            define,
+        })?;
+        let rows = match_recognize(spec, flow, &cx.shared, cx.workers).await?;
+        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
     }
 
     /// A frame bound with its offset evaluated (decisions 56 and 57).

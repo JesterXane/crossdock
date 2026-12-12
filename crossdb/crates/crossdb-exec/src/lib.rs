@@ -11,6 +11,7 @@
 //! - [`pipeline`]: pipelines, sinks and materialized rows;
 //! - [`join`], [`hashagg`], [`sort`]: the hash join, the hash aggregation, the sort and top-N;
 //! - [`window`]: the Window operator;
+//! - [`mr`]: row pattern matching (`MATCH_RECOGNIZE`);
 //! - [`exec`]: lowering DB 46's plan and running it;
 //! - [`progress`]: progress and statistics.
 #![forbid(unsafe_code)]
@@ -25,6 +26,7 @@ pub mod hashagg;
 pub mod join;
 pub mod jsonpath;
 pub mod keys;
+pub mod mr;
 pub mod pipeline;
 pub mod progress;
 pub mod regex;
