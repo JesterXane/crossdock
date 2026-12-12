@@ -1,5 +1,6 @@
-//! Where scans read rows (DB 41 decisions 5 and 23): the read-only [`TableSource`] trait and [`MemTable`], the
-//! in-memory implementation the tests and the demo use. The storage tickets implement the trait over DB 13's pages,
+//! Where scans read rows and data changes write them (DB 41 decisions 5 and 23; DB 42 decisions 8 and 9): the
+//! [`TableSource`] trait, its write side [`TableSink`], and [`MemTable`] and [`MemTables`], the in-memory
+//! implementation the tests and the demo use. The storage tickets implement the trait over DB 13's pages,
 //! DB 14's buffer pool and DB 18's indexes.
 //!
 //! A source hands out a table's rows in **morsels** of about [`MORSEL_ROWS`] rows, so the dispenser can share a scan
@@ -7,9 +8,11 @@
 //! columns, and optionally a range on the next one. Every access's conjuncts are also applied again as a filter
 //! above it, so a source may return a superset of the matching rows (never fewer).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+
+use crossdb_catalog::Ident;
 
 use crossdb_ir::op::QName;
 use crossdb_types::key::{self, KeyColumn};
@@ -51,6 +54,16 @@ pub struct IndexRead {
     pub range: Option<(RangeEnd, RangeEnd)>,
 }
 
+/// A row's id: opaque to the executor, stable while the row lives (DB 42 decision 8). A scan returns it for the
+/// table position [`ROWID`].
+pub type RowId = i64;
+
+/// The table position a scan or index read is asked for to get each row's [`RowId`], as an `INT64`.
+pub const ROWID: usize = usize::MAX;
+
+/// A row's values, one per table column in table order.
+pub type Row = Vec<Option<Value>>;
+
 /// A table the executor can read.
 pub trait TableSource: Send + Sync {
     /// The table's column types, in table order.
@@ -61,7 +74,8 @@ pub trait TableSource: Send + Sync {
     fn morsels(&self) -> usize {
         self.row_count().div_ceil(MORSEL_ROWS).max(1)
     }
-    /// Morsel `m`'s rows, projected to the table positions `cols`, as batches of at most [`VECTOR_SIZE`] rows.
+    /// Morsel `m`'s rows, projected to the table positions `cols` ([`ROWID`] for the row id), as batches of at most
+    /// [`VECTOR_SIZE`] rows.
     fn scan(&self, m: usize, cols: &[usize]) -> Result<Vec<Batch>>;
     /// The rows an index read matches (a superset is allowed), projected to `cols`, in the key order of
     /// `read.index` (or of `read.columns` when it is empty).
@@ -71,6 +85,70 @@ pub trait TableSource: Send + Sync {
 /// The tables a query reads, by name.
 pub trait Tables: Send + Sync {
     fn source(&self, name: &QName) -> Option<Arc<dyn TableSource>>;
+    /// The write side, for data changes; `None` when the tables are read-only.
+    fn sink(&self) -> Option<&dyn TableSink> {
+        None
+    }
+}
+
+/// One statement's changes to one table: rows deleted, rows updated (each with all its new values) and rows
+/// inserted. They are applied together or not at all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub delete: Vec<RowId>,
+    pub update: Vec<(RowId, Row)>,
+    pub insert: Vec<Row>,
+}
+
+/// The write side of the tables (DB 42 decisions 8 and 9). The executor gathers all of a statement's changes to a
+/// table first and hands them over in one [`TableSink::write`], so a statement never sees its own writes. The sink
+/// checks primary, unique and foreign keys (`CQ-DML-0003`, `CQ-DML-0004`) against the table as the changes would
+/// leave it, before writing anything, so a failed statement changes nothing.
+pub trait TableSink: Send + Sync {
+    /// The table's catalog definition: its columns, defaults, checks and keys.
+    fn definition(&self, table: &QName) -> Option<Arc<crossdb_catalog::Table>>;
+    /// The current rows with these ids, in the same order.
+    fn rows(&self, table: &QName, ids: &[RowId]) -> Result<Vec<Row>>;
+    /// The next value of the identity column at table position `col` (1, 2, 3, …).
+    fn next_identity(&self, table: &QName, col: usize) -> Result<i64>;
+    /// Checks and applies one statement's changes; returns the inserted rows' ids, in order.
+    fn write(&self, table: &QName, changes: Changes) -> Result<Vec<RowId>>;
+
+    /// Inserts rows; returns their ids.
+    fn insert(&self, table: &QName, rows: Vec<Row>) -> Result<Vec<RowId>> {
+        self.write(
+            table,
+            Changes {
+                insert: rows,
+                ..Changes::default()
+            },
+        )
+    }
+
+    /// Replaces each row with the values given (all of its columns).
+    fn update(&self, table: &QName, ids: Vec<RowId>, rows: Vec<Row>) -> Result<()> {
+        let update = ids.into_iter().zip(rows).collect();
+        self.write(
+            table,
+            Changes {
+                update,
+                ..Changes::default()
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Deletes rows.
+    fn delete(&self, table: &QName, ids: Vec<RowId>) -> Result<()> {
+        self.write(
+            table,
+            Changes {
+                delete: ids,
+                ..Changes::default()
+            },
+        )
+        .map(|_| ())
+    }
 }
 
 /// Tables in memory, by name.
@@ -104,20 +182,59 @@ impl Tables for MemTables {
     fn source(&self, name: &QName) -> Option<Arc<dyn TableSource>> {
         self.get(name).map(|t| t as Arc<dyn TableSource>)
     }
+
+    fn sink(&self) -> Option<&dyn TableSink> {
+        Some(self)
+    }
 }
 
-/// One sorted index of a [`MemTable`]: `row-key/1` bytes of its columns to the rows that have them.
+/// One sorted index of a [`MemTable`]: `row-key/1` bytes of its columns to the live rows that have them, in row id
+/// order.
 struct MemIndex {
     columns: Vec<usize>,
     keys: Vec<KeyColumn>,
     map: BTreeMap<Vec<u8>, Vec<u32>>,
 }
 
+impl MemIndex {
+    fn key(&self, row: &[Option<Value>]) -> Result<Vec<u8>> {
+        encode(&self.keys, &pick(row, &self.columns))
+    }
+
+    fn add(&mut self, row: &[Option<Value>], r: u32) -> Result<()> {
+        let ids = self.map.entry(self.key(row)?).or_default();
+        let at = ids.partition_point(|x| *x < r);
+        ids.insert(at, r);
+        Ok(())
+    }
+
+    fn remove(&mut self, row: &[Option<Value>], r: u32) -> Result<()> {
+        let k = self.key(row)?;
+        if let Some(ids) = self.map.get_mut(&k) {
+            ids.retain(|x| *x != r);
+            if ids.is_empty() {
+                self.map.remove(&k);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The values of the table positions `cols` of a row.
+fn pick(row: &[Option<Value>], cols: &[usize]) -> Vec<Option<Value>> {
+    cols.iter().map(|c| row[*c].clone()).collect()
+}
+
 /// A table in memory: rows of values, with sorted indexes on column lists.
 pub struct MemTable {
     types: Vec<Type>,
     collations: Vec<Option<Collation>>,
-    rows: RwLock<Vec<Vec<Option<Value>>>>,
+    /// Rows by row id; a deleted row's slot is `None`, so ids stay stable.
+    rows: RwLock<Vec<Option<Row>>>,
+    /// The catalog definition, for a table made by [`MemTable::for_table`]: what data changes check.
+    def: Option<Arc<crossdb_catalog::Table>>,
+    /// The last value each identity column gave, by table position.
+    identity: Mutex<HashMap<usize, i64>>,
     indexes: RwLock<Vec<MemIndex>>,
 }
 
@@ -138,19 +255,23 @@ impl MemTable {
             types,
             collations: cs,
             rows: RwLock::new(Vec::new()),
+            def: None,
+            identity: Mutex::new(HashMap::new()),
             indexes: RwLock::new(Vec::new()),
         })
     }
 
-    /// A table shaped like a catalog table, with an index for its primary key, each unique key and `indexes`.
+    /// A table shaped like a catalog table, with an index for its primary key, each unique key and `indexes`. It
+    /// keeps the definition, so data changes through [`MemTables`] check its keys.
     pub fn for_table(
         t: &crossdb_catalog::Table,
         indexes: &[crossdb_catalog::Index],
     ) -> Result<MemTable> {
-        let m = MemTable::new(
+        let mut m = MemTable::new(
             t.columns.iter().map(|c| c.ty.clone()).collect(),
             t.columns.iter().map(|c| c.collation.clone()).collect(),
         )?;
+        m.def = Some(Arc::new(t.clone()));
         for k in t.primary_key.iter().chain(t.unique.iter()) {
             m.add_index(k.columns.clone())?;
         }
@@ -158,6 +279,11 @@ impl MemTable {
             m.add_index(i.columns.iter().map(|c| c.0).collect())?;
         }
         Ok(m)
+    }
+
+    /// The catalog definition, for a table made by [`MemTable::for_table`].
+    pub fn definition(&self) -> Option<&Arc<crossdb_catalog::Table>> {
+        self.def.as_ref()
     }
 
     fn key_columns(&self, columns: &[usize]) -> Vec<KeyColumn> {
@@ -175,52 +301,76 @@ impl MemTable {
     /// Adds a sorted index on the table positions `columns`.
     pub fn add_index(&self, columns: Vec<usize>) -> Result<()> {
         let keys = self.key_columns(&columns);
-        let mut map: BTreeMap<Vec<u8>, Vec<u32>> = BTreeMap::new();
+        let mut index = MemIndex {
+            columns,
+            keys,
+            map: BTreeMap::new(),
+        };
         for (r, row) in self.read_rows().iter().enumerate() {
-            let vals: Vec<Option<Value>> = columns.iter().map(|c| row[*c].clone()).collect();
-            map.entry(encode(&keys, &vals)?).or_default().push(r as u32);
+            if let Some(row) = row {
+                index.add(row, r as u32)?;
+            }
         }
         self.indexes
             .write()
             .unwrap_or_else(|p| p.into_inner())
-            .push(MemIndex { columns, keys, map });
+            .push(index);
         Ok(())
     }
 
-    fn read_rows(&self) -> std::sync::RwLockReadGuard<'_, Vec<Vec<Option<Value>>>> {
+    fn read_rows(&self) -> std::sync::RwLockReadGuard<'_, Vec<Option<Row>>> {
         self.rows.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Appends rows, checking each value against its column's type.
-    pub fn insert(&self, new: Vec<Vec<Option<Value>>>) -> Result<()> {
+    /// The live rows, in row id order.
+    pub fn rows(&self) -> Vec<Row> {
+        self.read_rows().iter().flatten().cloned().collect()
+    }
+
+    fn check_row(&self, row: &[Option<Value>]) -> Result<()> {
+        if row.len() != self.types.len() {
+            return Err(ExecError::internal("a row has the wrong number of columns"));
+        }
+        for (v, ty) in row.iter().zip(&self.types) {
+            if let Some(v) = v {
+                v.check(ty)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends rows, checking each value against its column's type (and no keys: this loads data).
+    pub fn insert(&self, new: Vec<Row>) -> Result<()> {
         let mut rows = self.rows.write().unwrap_or_else(|p| p.into_inner());
         let mut idx = self.indexes.write().unwrap_or_else(|p| p.into_inner());
         for row in new {
-            if row.len() != self.types.len() {
-                return Err(ExecError::internal("a row has the wrong number of columns"));
-            }
-            for (v, ty) in row.iter().zip(&self.types) {
-                if let Some(v) = v {
-                    v.check(ty)?;
-                }
-            }
+            self.check_row(&row)?;
             let r = rows.len() as u32;
             for i in idx.iter_mut() {
-                let vals: Vec<Option<Value>> = i.columns.iter().map(|c| row[*c].clone()).collect();
-                i.map.entry(encode(&i.keys, &vals)?).or_default().push(r);
+                i.add(&row, r)?;
             }
-            rows.push(row);
+            rows.push(Some(row));
         }
         Ok(())
     }
 
     fn batches(&self, rows: impl Iterator<Item = usize>, cols: &[usize]) -> Result<Vec<Batch>> {
         let all = self.read_rows();
-        let types: Vec<Type> = cols.iter().map(|c| self.types[*c].clone()).collect();
+        let types: Vec<Type> = cols
+            .iter()
+            .map(|c| {
+                if *c == ROWID {
+                    Type::Int64
+                } else {
+                    self.types[*c].clone()
+                }
+            })
+            .collect();
         let mut b = BatchBuilder::new(&types);
         let mut out = Vec::new();
         let mut empty_cols = 0usize;
         for r in rows {
+            let Some(row) = &all[r] else { continue };
             if cols.is_empty() {
                 empty_cols += 1;
                 if empty_cols == VECTOR_SIZE {
@@ -230,7 +380,11 @@ impl MemTable {
                 continue;
             }
             for (i, c) in cols.iter().enumerate() {
-                b.push_value(i, all[r][*c].as_ref())?;
+                if *c == ROWID {
+                    b.push_value(i, Some(&Value::Int64(r as i64)))?;
+                } else {
+                    b.push_value(i, row[*c].as_ref())?;
+                }
             }
             b.end_row();
             if b.is_full() {
@@ -258,11 +412,15 @@ impl TableSource for MemTable {
     }
 
     fn row_count(&self) -> usize {
-        self.read_rows().len()
+        self.read_rows().iter().filter(|r| r.is_some()).count()
+    }
+
+    fn morsels(&self) -> usize {
+        self.read_rows().len().div_ceil(MORSEL_ROWS).max(1)
     }
 
     fn scan(&self, m: usize, cols: &[usize]) -> Result<Vec<Batch>> {
-        let n = self.row_count();
+        let n = self.read_rows().len();
         let start = (m * MORSEL_ROWS).min(n);
         let end = ((m + 1) * MORSEL_ROWS).min(n);
         self.batches(start..end, cols)
@@ -292,8 +450,9 @@ impl TableSource for MemTable {
             let all = self.read_rows();
             let mut keyed = Vec::with_capacity(all.len());
             for (r, row) in all.iter().enumerate() {
-                let vals: Vec<Option<Value>> = order.iter().map(|c| row[*c].clone()).collect();
-                keyed.push((encode(&keys, &vals)?, r));
+                if let Some(row) = row {
+                    keyed.push((encode(&keys, &pick(row, &order))?, r));
+                }
             }
             drop(all);
             drop(idx);
@@ -312,9 +471,10 @@ impl TableSource for MemTable {
         for (_, rs) in index.map.range((Bound::Included(prefix.clone()), upper)) {
             for r in rs {
                 let r = *r as usize;
+                let Some(row) = &all[r] else { continue };
                 if let Some((pos, (lo, hi))) = &range_col {
                     let col = index.columns[*pos];
-                    let Some(v) = &all[r][col] else { continue };
+                    let Some(v) = &row[col] else { continue };
                     let coll = self.collations[col].as_ref();
                     if !within(v, lo, hi, coll) {
                         continue;
@@ -326,6 +486,300 @@ impl TableSource for MemTable {
         drop(all);
         drop(idx);
         self.batches(rows.into_iter(), cols)
+    }
+}
+
+/// Whether a live row other than those in `removed` has the key `e` on the table positions `cols`.
+fn key_exists(
+    idx: &[MemIndex],
+    rows: &[Option<Row>],
+    cols: &[usize],
+    keys: &[KeyColumn],
+    e: &[u8],
+    removed: &HashSet<usize>,
+) -> Result<bool> {
+    if let Some(i) = idx.iter().find(|i| i.columns == cols) {
+        return Ok(i
+            .map
+            .get(e)
+            .is_some_and(|ids| ids.iter().any(|r| !removed.contains(&(*r as usize)))));
+    }
+    for (r, row) in rows.iter().enumerate() {
+        if let Some(row) = row {
+            if !removed.contains(&r) && encode(keys, &pick(row, cols))? == e {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Each key's encoding, skipping keys with a NULL part (a key with a NULL is never equal to another).
+fn encode_keys<'a>(
+    rows: impl Iterator<Item = &'a Row>,
+    cols: &[usize],
+    keys: &[KeyColumn],
+) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for row in rows {
+        let vals = pick(row, cols);
+        if vals.iter().all(Option::is_some) {
+            out.push(encode(keys, &vals)?);
+        }
+    }
+    Ok(out)
+}
+
+fn constraint_name(name: &Option<Ident>, table: &crossdb_catalog::Table, what: &str) -> String {
+    match name {
+        Some(n) => format!("{what} {n} of {}", table.name.last()),
+        None => format!("a {what} of {}", table.name.last()),
+    }
+}
+
+impl MemTables {
+    fn all(&self) -> Vec<Arc<MemTable>> {
+        self.tables
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn table(&self, name: &QName) -> Result<Arc<MemTable>> {
+        self.get(name)
+            .ok_or_else(|| ExecError::internal(format!("no table {}", name.0.join("."))))
+    }
+
+    /// The table a foreign key references and the referenced table positions.
+    fn parent(
+        all: &[Arc<MemTable>],
+        fk: &crossdb_catalog::ForeignKey,
+    ) -> Result<(Arc<MemTable>, Vec<usize>)> {
+        let found = all.iter().find(|m| {
+            m.def.as_ref().is_some_and(|d| {
+                d.name.matches(&fk.table)
+                    || (fk.table.parts.len() == 1 && d.name.last().matches(fk.table.last()))
+            })
+        });
+        let Some(p) = found else {
+            return Err(ExecError::internal(format!(
+                "the referenced table {} isn't loaded",
+                fk.table.last()
+            )));
+        };
+        let def = p.def.as_ref().expect("found by its definition");
+        let cols = if fk.referenced.is_empty() {
+            def.primary_key
+                .as_ref()
+                .map(|k| k.columns.clone())
+                .ok_or_else(|| ExecError::internal("the referenced table has no primary key"))?
+        } else {
+            fk.referenced
+                .iter()
+                .map(|id| {
+                    def.columns
+                        .iter()
+                        .position(|c| c.name.matches(id))
+                        .ok_or_else(|| ExecError::internal(format!("no referenced column {id}")))
+                })
+                .collect::<Result<_>>()?
+        };
+        Ok((p.clone(), cols))
+    }
+
+    fn apply(&self, t: &Arc<MemTable>, ch: Changes) -> Result<Vec<RowId>> {
+        let all = self.all();
+        let mut rows = t.rows.write().unwrap_or_else(|p| p.into_inner());
+        let mut idx = t.indexes.write().unwrap_or_else(|p| p.into_inner());
+        let slot = |id: RowId, rows: &[Option<Row>]| {
+            usize::try_from(id)
+                .ok()
+                .filter(|r| rows.get(*r).is_some_and(Option::is_some))
+                .ok_or_else(|| ExecError::internal(format!("no row with id {id}")))
+        };
+        // The rows the changes take away: deleted ones (once each) and the old versions of updated ones.
+        let mut removed: HashSet<usize> = HashSet::new();
+        let mut deletes = Vec::new();
+        for id in &ch.delete {
+            let r = slot(*id, &rows)?;
+            if removed.insert(r) {
+                deletes.push(r);
+            }
+        }
+        let mut updates = Vec::new();
+        for (id, row) in ch.update {
+            let r = slot(id, &rows)?;
+            if !removed.insert(r) {
+                return Err(ExecError::changed_twice(
+                    "one statement would change a row more than once",
+                ));
+            }
+            t.check_row(&row)?;
+            updates.push((r, row));
+        }
+        for row in &ch.insert {
+            t.check_row(row)?;
+        }
+        let new: Vec<&Row> = updates.iter().map(|(_, r)| r).chain(&ch.insert).collect();
+
+        if let Some(def) = &t.def {
+            // Primary and unique keys, against the table as the changes leave it.
+            for k in def.primary_key.iter().chain(&def.unique) {
+                let keys = t.key_columns(&k.columns);
+                let mut seen = HashSet::new();
+                for e in encode_keys(new.iter().copied(), &k.columns, &keys)? {
+                    if !seen.insert(e.clone())
+                        || key_exists(&idx, &rows, &k.columns, &keys, &e, &removed)?
+                    {
+                        return Err(ExecError::unique_violation(format!(
+                            "{} would be duplicated",
+                            constraint_name(&k.name, def, "unique key")
+                        )));
+                    }
+                }
+            }
+            // This table's foreign keys: every new key must be in the parent as the changes leave it.
+            for fk in &def.foreign_keys {
+                let (p, pcols) = MemTables::parent(&all, fk)?;
+                let pkeys = p.key_columns(&pcols);
+                let same = Arc::ptr_eq(&p, t);
+                let own: HashSet<Vec<u8>> = if same {
+                    encode_keys(new.iter().copied(), &pcols, &pkeys)?
+                        .into_iter()
+                        .collect()
+                } else {
+                    HashSet::new()
+                };
+                for e in encode_keys(new.iter().copied(), &fk.columns, &pkeys)? {
+                    let found = if same {
+                        own.contains(&e) || key_exists(&idx, &rows, &pcols, &pkeys, &e, &removed)?
+                    } else {
+                        let pidx = p.indexes.read().unwrap_or_else(|x| x.into_inner());
+                        let prows = p.read_rows();
+                        key_exists(&pidx, &prows, &pcols, &pkeys, &e, &HashSet::new())?
+                    };
+                    if !found {
+                        return Err(ExecError::foreign_key_violation(format!(
+                            "{} would reference no row of {}",
+                            constraint_name(&fk.name, def, "foreign key"),
+                            fk.table.last()
+                        )));
+                    }
+                }
+            }
+        }
+        // Foreign keys that reference this table: no row may be left referencing a key the changes take away.
+        if !removed.is_empty() {
+            for c in &all {
+                let Some(cdef) = &c.def else { continue };
+                for fk in &cdef.foreign_keys {
+                    let (p, pcols) = MemTables::parent(&all, fk)?;
+                    if !Arc::ptr_eq(&p, t) {
+                        continue;
+                    }
+                    let pkeys = t.key_columns(&pcols);
+                    let kept: HashSet<Vec<u8>> = encode_keys(new.iter().copied(), &pcols, &pkeys)?
+                        .into_iter()
+                        .collect();
+                    let mut gone = HashSet::new();
+                    let old = removed.iter().filter_map(|r| rows[*r].as_ref());
+                    for e in encode_keys(old, &pcols, &pkeys)? {
+                        if !kept.contains(&e)
+                            && !key_exists(&idx, &rows, &pcols, &pkeys, &e, &removed)?
+                        {
+                            gone.insert(e);
+                        }
+                    }
+                    if gone.is_empty() {
+                        continue;
+                    }
+                    let referenced = if Arc::ptr_eq(c, t) {
+                        let live = rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(r, _)| !removed.contains(r))
+                            .filter_map(|(_, row)| row.as_ref());
+                        encode_keys(live, &fk.columns, &pkeys)?
+                    } else {
+                        let crows = c.read_rows();
+                        encode_keys(crows.iter().flatten(), &fk.columns, &pkeys)?
+                    };
+                    if referenced.iter().any(|e| gone.contains(e)) {
+                        return Err(ExecError::foreign_key_violation(format!(
+                            "{} would reference no row of {}",
+                            constraint_name(&fk.name, cdef, "foreign key"),
+                            fk.table.last()
+                        )));
+                    }
+                }
+            }
+        }
+
+        // Everything checks: apply.
+        for r in deletes {
+            if let Some(old) = rows[r].take() {
+                for i in idx.iter_mut() {
+                    i.remove(&old, r as u32)?;
+                }
+            }
+        }
+        for (r, row) in updates {
+            if let Some(old) = rows[r].take() {
+                for i in idx.iter_mut() {
+                    i.remove(&old, r as u32)?;
+                }
+            }
+            for i in idx.iter_mut() {
+                i.add(&row, r as u32)?;
+            }
+            rows[r] = Some(row);
+        }
+        let mut ids = Vec::with_capacity(ch.insert.len());
+        for row in ch.insert {
+            let r = rows.len();
+            for i in idx.iter_mut() {
+                i.add(&row, r as u32)?;
+            }
+            rows.push(Some(row));
+            ids.push(r as RowId);
+        }
+        Ok(ids)
+    }
+}
+
+impl TableSink for MemTables {
+    fn definition(&self, table: &QName) -> Option<Arc<crossdb_catalog::Table>> {
+        self.get(table)?.def.clone()
+    }
+
+    fn rows(&self, table: &QName, ids: &[RowId]) -> Result<Vec<Row>> {
+        let t = self.table(table)?;
+        let rows = t.read_rows();
+        ids.iter()
+            .map(|id| {
+                usize::try_from(*id)
+                    .ok()
+                    .and_then(|r| rows.get(r).cloned().flatten())
+                    .ok_or_else(|| ExecError::internal(format!("no row with id {id}")))
+            })
+            .collect()
+    }
+
+    fn next_identity(&self, table: &QName, col: usize) -> Result<i64> {
+        let t = self.table(table)?;
+        let mut ids = t.identity.lock().unwrap_or_else(|p| p.into_inner());
+        let n = ids.entry(col).or_insert(0);
+        *n = n
+            .checked_add(1)
+            .ok_or_else(|| ExecError::out_of_range("the identity column has no values left"))?;
+        Ok(*n)
+    }
+
+    fn write(&self, table: &QName, changes: Changes) -> Result<Vec<RowId>> {
+        let t = self.table(table)?;
+        self.apply(&t, changes)
     }
 }
 
@@ -438,5 +892,150 @@ mod tests {
             range: None,
         };
         assert!(t.read(&null, &[0]).unwrap().is_empty());
+    }
+
+    /// parts(id PRIMARY KEY, name UNIQUE) and orders(id PRIMARY KEY, part REFERENCES parts, parent REFERENCES orders).
+    fn shop() -> (MemTables, QName, QName) {
+        use crossdb_catalog::{Column, ForeignKey, Key, Name, Table};
+        let col = |n: &str, ty: Type, nullable: bool| Column {
+            nullable,
+            ..Column::new(Ident::new(n), ty)
+        };
+        let mut parts = Table::new(
+            Name::simple("parts"),
+            vec![
+                col("id", Type::Int64, false),
+                col("name", Type::Text, false),
+            ],
+        );
+        parts.primary_key = Some(Key {
+            name: None,
+            columns: vec![0],
+        });
+        parts.unique = vec![Key {
+            name: Some(Ident::new("parts_name")),
+            columns: vec![1],
+        }];
+        let mut orders = Table::new(
+            Name::simple("orders"),
+            vec![
+                col("id", Type::Int64, false),
+                col("part", Type::Int64, true),
+                col("parent", Type::Int64, true),
+            ],
+        );
+        orders.primary_key = Some(Key {
+            name: None,
+            columns: vec![0],
+        });
+        orders.foreign_keys = vec![
+            ForeignKey {
+                name: Some(Ident::new("orders_part")),
+                columns: vec![1],
+                table: Name::simple("parts"),
+                referenced: Vec::new(),
+            },
+            ForeignKey {
+                name: None,
+                columns: vec![2],
+                table: Name::simple("orders"),
+                referenced: vec![Ident::new("id")],
+            },
+        ];
+        let ts = MemTables::new();
+        let (p, o) = (QName(vec!["parts".into()]), QName(vec!["orders".into()]));
+        ts.insert(
+            p.clone(),
+            Arc::new(MemTable::for_table(&parts, &[]).unwrap()),
+        );
+        ts.insert(
+            o.clone(),
+            Arc::new(MemTable::for_table(&orders, &[]).unwrap()),
+        );
+        (ts, p, o)
+    }
+
+    fn part(id: i64, name: &str) -> Row {
+        vec![Some(Value::Int64(id)), Some(Value::Text(name.into()))]
+    }
+
+    fn order(id: i64, part: Option<i64>, parent: Option<i64>) -> Row {
+        vec![
+            Some(Value::Int64(id)),
+            part.map(Value::Int64),
+            parent.map(Value::Int64),
+        ]
+    }
+
+    #[test]
+    fn writes_check_keys_against_the_final_state_and_change_nothing_on_failure() {
+        let (tables, p, o) = shop();
+        let ts: &dyn TableSink = &tables;
+        assert_eq!(
+            ts.insert(&p, vec![part(1, "a"), part(2, "b")]).unwrap(),
+            vec![0, 1]
+        );
+        let dup = ts.insert(&p, vec![part(3, "c"), part(3, "d")]).unwrap_err();
+        assert_eq!(dup.code, "CQ-DML-0003");
+        let dup = ts.insert(&p, vec![part(4, "a")]).unwrap_err();
+        assert_eq!((dup.code, dup.sqlstate), ("CQ-DML-0003", "23505"));
+        assert!(dup.message.contains("parts_name"), "{}", dup.message);
+        // Swapping two keys in one statement is fine: keys are checked against the final state.
+        ts.update(&p, vec![0, 1], vec![part(1, "b"), part(2, "a")])
+            .unwrap();
+        // A child must reference a live parent; a NULL reference is not checked.
+        let fk = ts.insert(&o, vec![order(10, Some(9), None)]).unwrap_err();
+        assert_eq!((fk.code, fk.sqlstate), ("CQ-DML-0004", "23503"));
+        ts.insert(
+            &o,
+            vec![order(10, Some(1), None), order(11, None, Some(10))],
+        )
+        .unwrap();
+        // A self reference to a row inserted by the same statement is fine.
+        ts.insert(&o, vec![order(12, None, Some(13)), order(13, None, None)])
+            .unwrap();
+        // A parent still referenced can't go, unless the same statement gives its key back.
+        assert_eq!(ts.delete(&p, vec![0]).unwrap_err().code, "CQ-DML-0004");
+        assert_eq!(ts.delete(&o, vec![0]).unwrap_err().code, "CQ-DML-0004");
+        ts.write(
+            &p,
+            Changes {
+                delete: vec![0],
+                insert: vec![part(1, "z")],
+                ..Changes::default()
+            },
+        )
+        .unwrap();
+        // A failed statement changed nothing; deleted rows leave scans and reads.
+        let parts = tables.get(&p).unwrap();
+        assert_eq!(parts.rows(), vec![part(2, "a"), part(1, "z")]);
+        assert_eq!(parts.row_count(), 2);
+        let ids: Vec<_> = parts
+            .scan(0, &[ROWID, 0])
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.rows().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                vec![Some(Value::Int64(1)), Some(Value::Int64(2))],
+                vec![Some(Value::Int64(2)), Some(Value::Int64(1))],
+            ]
+        );
+        let seek = IndexRead {
+            columns: vec![1],
+            index: Vec::new(),
+            equal: vec![Some(Value::Text("b".into()))],
+            range: None,
+        };
+        assert!(parts.read(&seek, &[0]).unwrap().is_empty());
+        // Updating a row twice in one statement is refused.
+        let twice = ts
+            .update(&p, vec![1, 1], vec![part(2, "a"), part(2, "a")])
+            .unwrap_err();
+        assert_eq!((twice.code, twice.sqlstate), ("CQ-DML-0008", "21000"));
+        assert_eq!(ts.next_identity(&p, 0).unwrap(), 1);
+        assert_eq!(ts.next_identity(&p, 0).unwrap(), 2);
     }
 }

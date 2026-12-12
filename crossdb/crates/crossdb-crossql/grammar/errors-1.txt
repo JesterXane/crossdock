@@ -25,6 +25,8 @@ CQ-DML-0003 23505 run relational a unique key would be duplicated
 CQ-DML-0004 23503 run relational a foreign key would reference no row
 CQ-DML-0005 23514 run relational a CHECK constraint would be false
 CQ-DML-0006 21000 run relational MERGE matched one target row with more than one source row
+CQ-DML-0007 428C9 run relational an identity column GENERATED ALWAYS or a generated column was given a value
+CQ-DML-0008 21000 run relational one statement would change the same row more than once
 CQ-DOC-0001 2203A run document STRICT path: the member doesn't exist
 CQ-DOC-0002 22033 run document STRICT path: the subscript is out of range
 CQ-DOC-0003 22034 run document the path found more than one item where its type needs one

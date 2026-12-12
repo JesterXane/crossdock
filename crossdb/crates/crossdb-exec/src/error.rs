@@ -99,6 +99,20 @@ codes! {
     /// `AFTER MATCH SKIP TO` names a variable that maps no row of the match, or the match's first row (DB 41
     /// decision 59).
     skip_failed = "CQ-RUN-0020", "22000";
+    /// A NOT NULL column would get a null.
+    not_null_violation = "CQ-DML-0002", "23502";
+    /// A primary or unique key would be duplicated.
+    unique_violation = "CQ-DML-0003", "23505";
+    /// A foreign key would reference no row, or a referenced row would be removed.
+    foreign_key_violation = "CQ-DML-0004", "23503";
+    /// A CHECK constraint would be false.
+    check_violation = "CQ-DML-0005", "23514";
+    /// MERGE matched one target row with more than one source row.
+    merge_many = "CQ-DML-0006", "21000";
+    /// An identity column `GENERATED ALWAYS` or a generated column was given a value.
+    generated_assigned = "CQ-DML-0007", "428C9";
+    /// One statement would change the same row more than once (an UPDATE whose source matches a row twice).
+    changed_twice = "CQ-DML-0008", "21000";
 }
 
 impl From<crossdb_types::error::ValueError> for ExecError {
