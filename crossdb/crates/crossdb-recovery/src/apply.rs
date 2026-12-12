@@ -1,9 +1,12 @@
-//! Applying a logged `ROW`, `BTREE` or `ALLOC` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
+//! Applying a logged `ROW`, `BTREE`, `ALLOC`, `LOCATOR` or `ANCHOR` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
 //! a change or a CLR's change; undo applies a change's inverse and logs it as a CLR.
 
+use crossdb_page::anchor::{AnchorField, anchor_id};
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
-use crossdb_page::{AllocPage, BtreePage, NodeError, PageId, PageType, PutError};
-use crossdb_wal::{AllocOp, BtreeOp, PageChange, PageOp, RowOp};
+use crossdb_page::{
+    AllocPage, AnchorPage, BtreePage, LocatorPage, NodeError, PageId, PageType, PutError,
+};
+use crossdb_wal::{AllocOp, AnchorOp, BtreeOp, LocatorOp, PageChange, PageOp, RowOp};
 
 /// `tuple` (header included) with its has-older-versions flag clear. The flag is an in-memory hint of DB 28's version
 /// store (decision 8): it is never logged, and a page read from its data file has it cleared, so logged images and
@@ -32,6 +35,8 @@ pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Res
         PageOp::Row(op) => apply_row(id, bytes, change.slot, op),
         PageOp::Btree(op) => apply_btree(id, bytes, change.slot, op),
         PageOp::Alloc(op) => apply_alloc(id, bytes, change.slot, *op),
+        PageOp::Locator(op) => apply_locator(id, bytes, change.slot, *op),
+        PageOp::Anchor(op) => apply_anchor(id, bytes, change.slot, *op),
     }
 }
 
@@ -151,9 +156,63 @@ fn apply_alloc(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: AllocOp) -> Resul
     .map_err(|e| e.to_string())
 }
 
+/// Applies a `LOCATOR` operation (wiki: "LOCATOR operations (DB 18)"): a set or clear first checks the entry holds
+/// the logged old value.
+fn apply_locator(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: LocatorOp) -> Result<(), String> {
+    if let LocatorOp::Format { level, first } = op {
+        let mut fresh = vec![0u8; id.size()];
+        LocatorPage::init(&mut fresh[..], id, 0, level, first);
+        *bytes = fresh;
+        return Ok(());
+    }
+    if bytes.is_empty() {
+        return Err("the page does not exist and this is not its format record".into());
+    }
+    if stored_type(bytes) != PageType::Locator as u16 {
+        return Err(format!("page {id} is not a LOCATOR page"));
+    }
+    let mut page = LocatorPage::trusted(&mut bytes[..]);
+    let slot = slot as usize;
+    match op {
+        LocatorOp::Format { .. } => unreachable!("handled above"),
+        LocatorOp::Set { old, new } => page.set(slot, old, new),
+        LocatorOp::Clear { old } => page.clear(slot, old),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Applies an `ANCHOR` operation (wiki: "ANCHOR operations (DB 18)"): a set field first checks the field holds the
+/// logged old value.
+fn apply_anchor(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: AnchorOp) -> Result<(), String> {
+    if id != anchor_id() {
+        return Err(format!("page {id} is not the anchor's place"));
+    }
+    if op == AnchorOp::Format {
+        let mut fresh = vec![0u8; id.size()];
+        AnchorPage::init(&mut fresh[..], 0);
+        *bytes = fresh;
+        return Ok(());
+    }
+    if bytes.is_empty() {
+        return Err("the page does not exist and this is not its format record".into());
+    }
+    if stored_type(bytes) != PageType::Anchor as u16 {
+        return Err(format!("page {id} is not the ANCHOR page"));
+    }
+    let field = AnchorField::from_slot(slot).ok_or_else(|| format!("no anchor field {slot}"))?;
+    let mut page = AnchorPage::trusted(&mut bytes[..]);
+    match op {
+        AnchorOp::Format => unreachable!("handled above"),
+        AnchorOp::Set { old, new } => page.set(field, old, new),
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// The change that undoes `change`, or `None` for a format record: undoing a format changes nothing and logs no CLR
-/// (the formatted page is left empty and unreferenced).
-pub(crate) fn inverse(change: &PageChange) -> Option<PageChange> {
+/// (the formatted page is left empty and unreferenced). For a `LOCATOR` change, `locator_empty` is the empty entry
+/// of the page's level ([`locator_empty`]): a record does not name the level, so a set from empty and its undo, a
+/// clear, are told apart by the page.
+pub(crate) fn inverse(change: &PageChange, locator_empty: Option<u64>) -> Option<PageChange> {
     let op: PageOp = match &change.op {
         PageOp::Row(op) => match op {
             RowOp::Format => return None,
@@ -192,12 +251,36 @@ pub(crate) fn inverse(change: &PageChange) -> Option<PageChange> {
             AllocOp::Clear => AllocOp::Set,
         }
         .into(),
+        PageOp::Locator(op) => {
+            let empty = locator_empty.expect("the caller reads the page's empty entry");
+            match *op {
+                LocatorOp::Format { .. } => return None,
+                // A set from empty is undone by a clear; any other set is set back.
+                LocatorOp::Set { old, new } if old == empty => LocatorOp::Clear { old: new },
+                LocatorOp::Set { old, new } => LocatorOp::Set { old: new, new: old },
+                LocatorOp::Clear { old } => LocatorOp::Set {
+                    old: empty,
+                    new: old,
+                },
+            }
+            .into()
+        }
+        PageOp::Anchor(op) => match *op {
+            AnchorOp::Format => return None,
+            AnchorOp::Set { old, new } => AnchorOp::Set { old: new, new: old }.into(),
+        },
     };
     Some(PageChange {
         page: change.page,
         slot: change.slot,
         op,
     })
+}
+
+/// The empty entry of `LOCATOR` page bytes `bytes` (wiki: "LOCATOR pages"), if they are one.
+pub(crate) fn locator_empty(bytes: &[u8]) -> Option<u64> {
+    (!bytes.is_empty() && stored_type(bytes) == PageType::Locator as u16)
+        .then(|| crossdb_page::locator::empty_entry(LocatorPage::trusted(bytes).level()))
 }
 
 /// The page LSN of a page's bytes; 0 for a page that does not exist.

@@ -154,11 +154,9 @@ fn underfull<B: AsRef<[u8]>>(p: &BtreePage<B>) -> bool {
     (p.used() + p.entry_count() as usize * SLOT_LEN) * 4 < p.capacity()
 }
 
-/// Makes newly allocated page `id` a node with `spec` holding `entries`. A page that never existed is formatted, then
-/// rewritten to hold the entries. A page that exists (one freed earlier, by this transaction or a committed one) is
-/// rewritten whole from its old body instead: undo never compensates a format record (decision 9), so formatting it
-/// would leave its old body lost on rollback while a committed tree, or an earlier change of this transaction, still
-/// needs it.
+/// Makes newly allocated page `id` a node with `spec` holding `entries`: formats it, then rewrites it to hold the
+/// entries. The allocator never hands a transaction a page it freed itself (decision 78), so the format loses nothing
+/// a rollback needs, whatever the page held before.
 pub(crate) fn init_node<W: PagesMut>(
     w: &mut W,
     id: PageId,
@@ -167,21 +165,8 @@ pub(crate) fn init_node<W: PagesMut>(
 ) -> Result<(), AccessError> {
     let new = build(id, spec, entries)
         .ok_or_else(|| AccessError::corrupt(id, "a new node does not fit its page"))?;
-    let old = match w.page(id)? {
-        None => {
-            w.apply(id, 0, BtreeOp::Format { spec: spec.clone() })?;
-            build(id, spec, &[]).expect("an empty node fits")
-        }
-        Some(bytes) => {
-            if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
-                return Err(AccessError::corrupt(
-                    id,
-                    "a free page of a B+tree size class is not a BTREE page",
-                ));
-            }
-            node(&bytes).body().to_vec()
-        }
-    };
+    w.apply(id, 0, BtreeOp::Format { spec: spec.clone() })?;
+    let old = build(id, spec, &[]).expect("an empty node fits");
     if old != new {
         w.apply(id, 0, BtreeOp::Rewrite { old, new })?;
     }

@@ -23,6 +23,10 @@ pub trait Pages {
 
 /// Reads pages and logs changes to them.
 pub trait PagesMut: Pages {
+    /// Page `id` as last committed, without this writer's own changes; `None` when it does not exist. The allocator
+    /// reads it so a transaction never gets back a page it freed itself (DB 18 decision 78).
+    fn committed(&self, id: PageId) -> Result<Option<PageRef>, AccessError>;
+
     /// Logs and applies one change. Returns the record's LSN.
     fn change(&mut self, change: PageChange) -> Result<u64, AccessError>;
 
@@ -95,6 +99,13 @@ impl Pages for Writer<'_> {
 }
 
 impl PagesMut for Writer<'_> {
+    /// The current committed version. For the cache's writer ([`PageCache::begin_private`]) it holds none of this
+    /// transaction's changes; a transaction that is not the writer changes pages in place, so for it this is the
+    /// same as [`Pages::page`].
+    fn committed(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        Ok(self.cache.page(id)?)
+    }
+
     fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
         Ok(self.cache.change(self.txn, change)?.lsn)
     }

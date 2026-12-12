@@ -93,7 +93,7 @@ fn undo_step(
         });
     }
     match r.body {
-        RecordBody::Change(c) => match inverse(&c) {
+        RecordBody::Change(c) => match inverse(&c, undo_locator_empty(cache, txn, &c)?) {
             Some(inv) => {
                 cache.compensate(txn, inv, r.prev_lsn)?;
                 Ok((r.prev_lsn, true))
@@ -114,6 +114,25 @@ fn undo_step(
                 other.kind_name()
             ),
         }),
+    }
+}
+
+/// For a `LOCATOR` change, the empty entry of its page as `txn` sees it now; `None` for any other change.
+fn undo_locator_empty(
+    cache: &PageCache,
+    txn: u64,
+    c: &crossdb_wal::PageChange,
+) -> Result<Option<u64>, RecoveryError> {
+    if !matches!(c.op, crossdb_wal::PageOp::Locator(_)) {
+        return Ok(None);
+    }
+    let page = cache.page_for(txn, c.page)?;
+    match page.as_deref().and_then(crate::apply::locator_empty) {
+        Some(empty) => Ok(Some(empty)),
+        None => Err(RecoveryError::invalid(format!(
+            "undo of a LOCATOR change: page {} is not a LOCATOR page",
+            c.page
+        ))),
     }
 }
 

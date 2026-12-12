@@ -3,10 +3,12 @@
 //! committed bytes back to the same summary.
 
 use crate::alloc::{AllocPage, bits_per_page};
+use crate::anchor::{AnchorField, AnchorPage};
 use crate::btree::{BtreePage, LeafKind, NodeKind, NodeSpec};
 use crate::data_file;
 use crate::doublewrite::{self, RING_AT};
 use crate::header::PageId;
+use crate::locator::{HOLE, K, LocatorPage, empty_entry};
 use crate::row::{HAS_OLDER_VERSIONS, RowPage};
 
 /// What a `ROW` page holds: its ID, its LSN and its slots in order, `None` for a dead slot.
@@ -246,6 +248,27 @@ pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
             },
         ),
         (
+            // The object directory: a table, its secondary index and a co-access tree (decision 79).
+            "directory-leaf-16k.page",
+            BtreeSummary {
+                id: id(class, 3),
+                lsn: 0x0001_0000_0000_0c00,
+                spec: NodeSpec::root_leaf(LeafKind::Directory),
+                entries: [
+                    (1u64, id(16, 40), 1u8),
+                    (2, id(14, 41), 2),
+                    (300, id(16, 42), 3),
+                ]
+                .into_iter()
+                .map(|(object, root, kind)| {
+                    let mut v = root.raw().to_le_bytes().to_vec();
+                    v.extend_from_slice(&[kind, 0, 0, 0, 0, 0, 0, 0]);
+                    (object.to_be_bytes().to_vec(), v)
+                })
+                .collect(),
+            },
+        ),
+        (
             // An inner node at level 2 with a truncated separator and children of its class.
             "inner-64k.page",
             BtreeSummary {
@@ -313,6 +336,132 @@ pub fn alloc_examples() -> Vec<(&'static str, AllocSummary)> {
                 id: PageId::new(16, b16).expect("valid"),
                 lsn: 0x0001_0000_0000_2a40,
                 bits: vec![1, 2, 3, 7, 8, 63, 64, 65, 1000, b16 - 1],
+            },
+        ),
+    ]
+}
+
+/// What a `LOCATOR` page holds: its ID, LSN, level, first UID and live entries as `(slot, value)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatorSummary {
+    pub id: PageId,
+    pub lsn: u64,
+    pub level: u8,
+    pub first: u64,
+    pub entries: Vec<(usize, u64)>,
+}
+
+/// Builds the page a summary describes: every entry is set from empty, in order.
+pub fn build_locator(s: &LocatorSummary) -> Vec<u8> {
+    let mut p = LocatorPage::init(vec![0u8; s.id.size()], s.id, s.lsn, s.level, s.first);
+    let empty = empty_entry(s.level);
+    for &(slot, value) in &s.entries {
+        p.set(slot, empty, value)
+            .expect("the example's entries are valid");
+    }
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `LOCATOR` page.
+pub fn summarize_locator<B: AsRef<[u8]>>(p: &LocatorPage<B>) -> LocatorSummary {
+    LocatorSummary {
+        id: p.id(),
+        lsn: p.header().lsn,
+        level: p.level(),
+        first: p.first(),
+        entries: p.live_entries().collect(),
+    }
+}
+
+/// The `page-locator/1` examples, by file name: an array page with holes, a level-1 page and the root.
+pub fn locator_examples() -> Vec<(&'static str, LocatorSummary)> {
+    let child = |i| id(16, i).raw();
+    vec![
+        (
+            "array.page",
+            LocatorSummary {
+                id: id(16, 5),
+                lsn: 0x0001_0000_0000_3000,
+                level: 0,
+                first: 2 * K,
+                entries: vec![
+                    (0, 0),
+                    (1, 0x0102_0304_0506_0708),
+                    (2, HOLE - 1),
+                    (4_095, 7),
+                    (8_179, 0x8000_0000_0000_0000),
+                ],
+            },
+        ),
+        (
+            "level-1.page",
+            LocatorSummary {
+                id: id(16, 4),
+                lsn: 3,
+                level: 1,
+                first: 0,
+                entries: vec![(0, child(6)), (2, child(5)), (8_179, child(9))],
+            },
+        ),
+        (
+            "root.page",
+            LocatorSummary {
+                id: id(16, 3),
+                lsn: 2,
+                level: 2,
+                first: 0,
+                entries: vec![(0, child(4)), (1, child(7))],
+            },
+        ),
+    ]
+}
+
+/// The anchor's field values, in slot order, and its LSN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchorSummary {
+    pub lsn: u64,
+    pub fields: [u64; 4],
+}
+
+/// Builds the anchor a summary describes: formatted, then each field changed from its formatted value.
+pub fn build_anchor(s: &AnchorSummary) -> Vec<u8> {
+    let mut p = AnchorPage::init(vec![0u8; 4096], s.lsn);
+    for field in AnchorField::ALL {
+        let old = p.get(field);
+        let new = s.fields[field as usize];
+        if new != old {
+            p.set(field, old, new)
+                .expect("the example's fields are valid");
+        }
+    }
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `ANCHOR` page.
+pub fn summarize_anchor<B: AsRef<[u8]>>(p: &AnchorPage<B>) -> AnchorSummary {
+    AnchorSummary {
+        lsn: p.header().lsn,
+        fields: p.fields(),
+    }
+}
+
+/// The `page-anchor/1` examples, by file name: a fresh anchor and one in use.
+pub fn anchor_examples() -> Vec<(&'static str, AnchorSummary)> {
+    vec![
+        (
+            "formatted.page",
+            AnchorSummary {
+                lsn: 0,
+                fields: [1, 0, 0, 1],
+            },
+        ),
+        (
+            "in-use.page",
+            AnchorSummary {
+                lsn: 0x0001_0000_0000_0b80,
+                fields: [8_193, id(16, 3).raw(), id(14, 9).raw(), 12],
             },
         ),
     ]
@@ -465,6 +614,16 @@ mod tests {
             let bytes = build_row(&s);
             let p = RowPage::open(&bytes[..], s.id, 0).unwrap();
             assert_eq!(summarize_row(&p), s, "{name}");
+        }
+        for (name, s) in locator_examples() {
+            let bytes = build_locator(&s);
+            let p = LocatorPage::open(&bytes[..], s.id, 0).unwrap();
+            assert_eq!(summarize_locator(&p), s, "{name}");
+        }
+        for (name, s) in anchor_examples() {
+            let bytes = build_anchor(&s);
+            let p = AnchorPage::open(&bytes[..], crate::anchor::anchor_id(), 0).unwrap();
+            assert_eq!(summarize_anchor(&p), s, "{name}");
         }
         let (_, d) = data_file_example();
         assert_eq!(summarize_data_file(&build_data_file(&d), 16).unwrap(), d);

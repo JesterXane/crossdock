@@ -16,6 +16,8 @@ pub enum AccessError {
     TooLarge { len: usize, max: usize },
     /// A size class has no free page the allocator can hand out (`DiskFull`).
     NoFreePage { class: u8 },
+    /// An ID space ran out: record UIDs at `K³` or object IDs at `2^32` (`IdSpaceExhausted`, DB 18 decisions 75 and 81).
+    Exhausted { what: &'static str, limit: u64 },
     /// A call passed a value outside what it accepts (`InvalidArgument`).
     Invalid { what: String },
     /// A page the tree reaches is missing or breaks a rule the tree keeps (`InternalError`).
@@ -44,6 +46,9 @@ impl fmt::Display for AccessError {
             ),
             AccessError::NoFreePage { class } => {
                 write!(f, "size class {class} has no free page to allocate")
+            }
+            AccessError::Exhausted { what, limit } => {
+                write!(f, "no {what} is left to hand out: they stop below {limit}")
             }
             AccessError::Invalid { what } => write!(f, "{what}"),
             AccessError::Corrupt { page, what } => write!(f, "B+tree page {page}: {what}"),
@@ -77,6 +82,7 @@ impl Diagnostic for AccessError {
             AccessError::Duplicate { .. } => Code::UniqueViolation,
             AccessError::TooLarge { .. } => Code::IndexEntryTooLarge,
             AccessError::NoFreePage { .. } => Code::DiskFull,
+            AccessError::Exhausted { .. } => Code::IdSpaceExhausted,
             AccessError::Invalid { .. } => Code::InvalidArgument,
             AccessError::Corrupt { .. } => Code::InternalError,
         }
@@ -91,6 +97,10 @@ impl Diagnostic for AccessError {
             }
             AccessError::NoFreePage { class } => out.push(Field::new("class", u64::from(*class))),
             AccessError::Corrupt { page, .. } => out.push(Field::new("page", page.to_string())),
+            AccessError::Exhausted { what, limit } => {
+                out.push(Field::new("space", what.to_string()));
+                out.push(Field::new("limit", *limit));
+            }
             AccessError::Duplicate { .. } | AccessError::Invalid { .. } => {}
         }
     }

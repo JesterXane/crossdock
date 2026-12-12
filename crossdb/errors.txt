@@ -43,6 +43,7 @@ OutOfMemory 53200 no JAM-738 Memory could not be allocated for the request.
 class 54 CrossDbProgramLimitException Program limit exceeded
 WalHoldLimitReached 54000 no JAM-743 A retention hold could not be set because the log already has the most holds it allows.
 IndexEntryTooLarge 54000 no JAM-745 A B+tree entry is larger than the quarter of a node that one entry may take.
+IdSpaceExhausted 54000 no JAM-745 An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32.
 
 class 55 CrossDbObjectStateException Object not in prerequisite state
 DirectoryInUse 55006 no JAM-738 The data directory is locked by another CrossDB process.

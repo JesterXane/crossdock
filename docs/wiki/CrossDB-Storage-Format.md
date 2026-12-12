@@ -152,6 +152,8 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `page-row/1` | crossdb-page | [ROW pages](#row-pages-page-row1) | `crates/crossdb-page/golden/page-row/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `page-btree/1` | crossdb-page | [BTREE pages](#btree-pages-page-btree1) | `crates/crossdb-page/golden/page-btree/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `page-alloc/1` | crossdb-page | [ALLOC pages](#alloc-pages-page-alloc1) | `crates/crossdb-page/golden/page-alloc/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
+| `page-locator/1` | crossdb-page | [LOCATOR pages](#locator-pages-page-locator1) | `crates/crossdb-page/golden/page-locator/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
+| `page-anchor/1` | crossdb-page | [ANCHOR pages](#anchor-pages-page-anchor1) | `crates/crossdb-page/golden/page-anchor/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `data-file/1` | crossdb-page | [Data files](#data-files-data-file1) | `crates/crossdb-page/golden/data-file/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `doublewrite/1` | crossdb-page | [The doublewrite file](#the-doublewrite-file-doublewrite1) | `crates/crossdb-page/golden/doublewrite/v1/` | `pending:JAM-1022` (DB 13 decision 10: the targets land in JAM-1022) |
 | `uca-sortkey/1` | crossdb-unicode | [CrossDB Sort Key Format](CrossDB-Sort-Key-Format) | `crates/crossdb-unicode/golden/uca-sortkey/v1/` | `pending:JAM-948` |
@@ -166,7 +168,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); `ROW` (1), `BTREE` (7) and `ALLOC` (10) are readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); `ROW` (1), `BTREE` (7), `LOCATOR` (8), `ALLOC` (10) and `ANCHOR` (11) are readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -174,7 +176,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment` and `wal-control` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 18's `page-btree/1` and `page-alloc/1` (JAM-745) joined it the same way; their fuzz targets are pending on JAM-1053. DB 18 also added `wal-segment/3`, and epoch 1 now writes it instead of version 2, for the same reason as DB 17's change (it follows from DB 18 decision 66 and DB 17 decision 19's precedent); its fuzz target is pending on JAM-1053.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 18's `page-btree/1`, `page-alloc/1`, `page-locator/1` and `page-anchor/1` (JAM-745) joined it the same way; their fuzz targets are pending on JAM-1053. DB 18 also added `wal-segment/3`, and epoch 1 now writes it instead of version 2, for the same reason as DB 17's change (it follows from DB 18 decision 66 and DB 17 decision 19's precedent); its fuzz target is pending on JAM-1053.
 
 ## Primitive format IDs
 
@@ -585,7 +587,7 @@ Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where
 
 The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
 
-**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE` and `ALLOC` and reserves `LOCATOR` and `CSR`, whose formats it specifies before it writes them.
+**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE`, `ALLOC`, `LOCATOR` and `ANCHOR`, and reserves `CSR`, whose format it specifies before it writes it.
 
 | ID | Page type | Status |
 | -- | -- | -- |
@@ -596,9 +598,10 @@ The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits
 | 5 | `DOC` | reserved; planned in DB 18 as `page-doc/1`, the overflow pages of large documents |
 | 6 | `LOG` | reserved |
 | 7 | `BTREE`: B+tree nodes | `page-btree/1`, DB 18 |
-| 8 | `LOCATOR` | reserved; planned in DB 18 as `page-locator/1`, UID to coordinate |
+| 8 | `LOCATOR`: UID to coordinate | `page-locator/1`, DB 18 |
 | 9 | `CSR` | reserved; planned in DB 18 as `page-csr/1`, the adjacency index |
 | 10 | `ALLOC`: page allocation bitmaps | `page-alloc/1`, DB 18 |
+| 11 | `ANCHOR`: the database's fixed starting point | `page-anchor/1`, DB 18 |
 
 ### ROW pages (`page-row/1`)
 
@@ -700,8 +703,9 @@ In an inner node, the value is 8 bytes: the page ID of the child that holds keys
 | 1 | secondary index (decision 22) | the index key (with the UID appended when non-unique) | the record's UID (`u64`), then, when the index has `INCLUDE` columns, their [`row-record/1`](#row-record1) body (decision 26) |
 | 2 | primary tree clustered by key (decision 55) | the primary key | the record's UID (`u64`), then the row's `row-record/1` body |
 | 3 | co-access tree (decision 35) | the 8-byte coordinate, big-endian | the table ID (`u32`), 4 reserved zero bytes, the UID (`u64`), then the row's `row-record/1` body |
+| 4 | object directory (decisions 77, 79 and 80) | the object ID, 8 bytes big-endian | exactly 16 bytes: the object's root page ID (`u64`), its object kind (`u8`: 1 primary tree, 2 secondary index, 3 co-access tree; others reserved), then 7 reserved zero bytes |
 
-A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
+A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes; for kind 4 the key's and value's exact lengths, the object kind and the reserved bytes); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
 
 #### Compressed leaves
 
@@ -734,7 +738,7 @@ Every delta's key lies between the leaf's fences.
 
 A `BTREE` page passes the common header's checks, then:
 
-- the level and leaf kind agree (kind 0 for level 1 and up, kind 1 to 3 for level 0); the codec is 0, or 1 in a leaf; the node flags' bits 2 to 7 are zero; the reserved bytes are zero;
+- the level and leaf kind agree (kind 0 for level 1 and up, kind 1 to 4 for level 0); the codec is 0, or 1 in a leaf; the node flags' bits 2 to 7 are zero; the reserved bytes are zero;
 - each sibling is `0xFFFF_FFFF_FFFF_FFFF` or a page ID of the node's size class other than the node's own; the first child is zero in a leaf and a page ID of the node's size class in an inner node;
 - a fence flagged infinite has length zero; when both fences are finite, low < high; `p` is their longest common prefix (0 when either is infinite);
 - for codec 0: `136 + 8c ≤ t ≤ page_len − align8(l) − align8(h)`; every entry lies within `t` and the fences, is 8-byte aligned, and no two entries overlap; each slot's key head matches its suffix; keys (prefix plus suffix) strictly increase by slot and lie within the fences (`low ≤ k < high` in a leaf, `low < k < high` in an inner node); an inner node's values are 8 bytes, each a page ID of the node's size class; each leaf value has its kind's fixed part; the free space, the gaps and all padding are zero;
@@ -758,6 +762,43 @@ Bit 0 is the `ALLOC` page itself and is always set. An `ALLOC` page that was nev
 **Allocating and freeing.** A page is allocated by setting its bit and freed by clearing it, each a logged change ([ALLOC operations](#alloc-operations-db-18)). The allocator hands out the lowest free index of the class, starting from `ALLOC` page 0 and formatting the next `ALLOC` page when every earlier range is full. A freed page's bytes are left as they are; the page cache keeps the versions pinned readers still need, so a page freed and reused at once never changes what an older snapshot reads. Callers that choose page IDs themselves (the `ROW` page API) do not use the allocator and must not use indexes it reserves or owns.
 
 **Checks.** An `ALLOC` page passes the common header's checks, then: its first index equals its own page index and is a multiple of `B`; bit 0 is set; the allocated count equals the number of set bits; the reserved bytes are zero.
+
+### LOCATOR pages (`page-locator/1`)
+
+Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 33, 34 and 75; rule 14). The Locator maps each record's UID (a database-wide `u64` ID, decision 31) to its coordinate, the key of its place in a primary tree (decision 32). A record that moves changes only its Locator entry. The Locator is a paged array reached through a two-level radix directory, all of `LOCATOR` pages of size class 16 (64 KiB).
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72 | level | `u8`: 0 for an array page of coordinates, 1 or 2 for a directory page (2 is the root) |
+| 73..80 | reserved | zero |
+| 80..88 | first UID | `u64`: the lowest UID the page covers |
+| 88..92 | live count | `u32`: how many entries are not empty |
+| 92..96 | reserved | zero |
+| 96..65536 | entries | `K = 8,180` `u64` values; entry `i` is at byte `96 + 8i` |
+
+**Entries.** In an array page (level 0), entry `i` is the coordinate of UID `first + i`; `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) is a hole, a UID with no live record. In a directory page, entry `i` is the raw page ID of the child that covers the `K^level` UIDs from `first + i × K^level`; 0 is an absent child, whose UIDs are all holes. An array page covers `K` UIDs, a level-1 page `K²` and the root `K³ ≈ 5.47 × 10^11`. UID 0 is never handed out.
+
+**Finding UID `u`.** Read the root (named by the [anchor](#anchor-pages-page-anchor1)), take entry `⌊u / K²⌋`, then in that level-1 page entry `⌊u / K⌋ mod K`, then in that array page entry `u mod K`. An absent child or a hole means the UID has no live record. A UID at or past `K³` cannot be stored.
+
+**Pages.** Locator pages are allocated and freed through the [allocator](#alloc-pages-page-alloc1) like any other page. An array page whose live count drops to 0 is freed and its directory entry cleared (decision 33); so is a level-1 page left with no children.
+
+**Checks.** A `LOCATOR` page passes the common header's checks, then: its size class is 16; the level is 0, 1 or 2; the reserved bytes are zero; the first UID is a multiple of `K^(level+1)` and below `K³`, and 0 at level 2; the live count equals the number of entries that are not empty (not `u64::MAX` at level 0, not 0 above it); every non-zero directory entry is a valid page ID of size class 16.
+
+### ANCHOR pages (`page-anchor/1`)
+
+Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). The anchor is the one page at a fixed place, page `12:1`, from which the engine finds everything else after a restart, as SQL Server finds a database from its boot page. The engine creates it with the database, as the first page the allocator hands out in size class 12, so its `ALLOC` bit is set like any other page's.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..80 | field 0: UID high-water mark | `u64`: no UID at or above it has been handed out. UIDs are handed out in blocks of 4,096; taking a block raises the mark first, in the same transaction (decision 31). After a crash, the next block starts at the mark, so a UID is never reused, though some may be skipped. 1 when formatted |
+| 80..88 | field 1: Locator root | `u64`: the raw page ID of the Locator's root, or 0 before the first UID is stored |
+| 88..96 | field 2: object directory root | `u64`: the raw page ID of the object directory's root (decision 77), or 0 before the first object |
+| 96..104 | field 3: next object ID | `u64`: the next object ID to hand out. 1 when formatted |
+| 104..4096 | reserved | zero |
+
+**Checks.** An `ANCHOR` page passes the common header's checks, then: its page ID is `12:1`; the UID high-water mark and the next object ID are at least 1; fields 1 and 2 are 0 or valid page IDs; the reserved bytes are zero.
+
+**The object directory.** Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 77, 79, 80 and 81). Every tree the engine keeps (a table's primary tree, a secondary index, a co-access tree) is an **object** with an object ID. The object directory is a B+tree of [leaf kind 4](#leaf-kinds) whose root is the anchor's field 2; it maps each object ID to the object's root page and kind. It holds only these physical facts: which table an index belongs to is in the catalog. Object IDs are handed out from the anchor's field 3, starting at 1, and stay below `2^32`, so a table's object ID is the `u32` table ID that a co-access entry names; handing out `2^32` fails.
 
 ### Data files (`data-file/1`)
 
@@ -939,7 +980,7 @@ A transaction's first record begins it; there is no begin record (decision 14).
 | Bytes (from the body's start) | Field | Value |
 | -- | -- | -- |
 | 0..8 | page ID | `u64` ([page IDs](#size-classes-and-page-ids)) |
-| 8..10 | page type ID | `u16`: `1` (`ROW`); in a batch that starts in a `wal-segment/3` segment, also `7` (`BTREE`) and `10` (`ALLOC`) |
+| 8..10 | page type ID | `u16`: `1` (`ROW`); in a batch that starts in a `wal-segment/3` segment, also `7` (`BTREE`), `8` (`LOCATOR`), `10` (`ALLOC`) and `11` (`ANCHOR`) |
 | 10 | operation | `u8`, from the page type's table |
 | 11 | reserved | zero |
 | 12..16 | slot | `u32` |
@@ -996,7 +1037,7 @@ A logged **node header** (the format operation):
 | Bytes | Field | Value |
 | -- | -- | -- |
 | 0 | level | `u8` |
-| 1 | leaf kind | `u8`: 0 when the level is 1 or more, 1 to 3 when it is 0 |
+| 1 | leaf kind | `u8`: 0 when the level is 1 or more, 1 to 4 when it is 0 |
 | 2 | node flags | `u8`, as in the page: bit 0 low fence −∞, bit 1 high fence +∞, others zero |
 | 3..8 | reserved | zero |
 | 8..16 | left sibling | `u64` page ID, or `0xFFFF_FFFF_FFFF_FFFF` |
@@ -1022,6 +1063,27 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 69 and 70; rule 14
 | 3 | clear | clear bit `slot`, which must be set; `slot` is from 1 to `B − 1` | set bit `slot` |
 
 The slot is a `u32`, so in size classes 30 and 31 (1 and 2 GiB pages), where `B` passes `2^32`, a record can name only bits below `2^32`; the allocator does not hand out a page whose bit is above that.
+
+### LOCATOR operations (DB 18)
+
+Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 75; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to a [`LOCATOR` page](#locator-pages-page-locator1) names an entry by its slot.
+
+| Operation | Name | Old bytes | New bytes | Redo | Undo |
+| -- | -- | -- | -- | -- | -- |
+| 1 | format | none | 16 bytes: level `u8`, 7 zero bytes, first UID `u64` | make the page an empty `LOCATOR` page with that level and first UID, every entry empty; slot must be 0 | none: the page held no data, and no CLR is logged (as for `ROW`) |
+| 2 | set | the entry's old value, `u64` | the new value, `u64`, not empty | set entry `slot`, which must hold the old value; the live count rises by 1 when the old value was empty | set it back to the old value |
+| 3 | clear | the entry's old value, `u64`, not empty | none | make entry `slot` empty; it must hold the old value; the live count falls by 1 | set it back to the old value |
+
+The slot is below `K = 8,180`. "Empty" is `u64::MAX` in an array page and 0 in a directory page.
+
+### ANCHOR operations (DB 18)
+
+Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment.
+
+| Operation | Name | Old bytes | New bytes | Redo | Undo |
+| -- | -- | -- | -- | -- | -- |
+| 1 | format | none | none | make page `12:1` an `ANCHOR` page with fields 0 and 3 set to 1 and the rest zero; slot must be 0 | none: no CLR is logged (as for `ROW`) |
+| 2 | set field | the field's old value, `u64` | its new value, `u64` | set field `slot` (0 to 3), which must hold the old value | set it back to the old value |
 
 ### Checkpoint records (DB 17)
 
@@ -1118,7 +1180,7 @@ A hold **keeps** the whole segments from its own LSN up to the oldest of the sca
 2. Read batches from the scan start, in order. A batch is accepted if its LSN is its position, its length fits, its checksum matches, its previous checksum is the checksum of the batch accepted before it, its padding is zero, and every record in it is valid ([Reading a record](#opening-and-reading-the-log), below).
 3. The first batch that is not accepted is the **end of the log** (the torn tail, if a crash cut a write short). Zero the rest of its segment and flush it. The next batch is written there, naming the last accepted batch's checksum.
 
-**Reading a record** checks: the kind is 1 to 4, or 5 in a batch that starts in a `wal-segment/2` or later segment ([Reading a checkpoint record](#checkpoint-records-db-17)); the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW` (or `BTREE` in a batch that starts in a `wal-segment/3` segment), and the record's length is exact. For `ROW`: the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), and each tuple's own header is valid ([ROW pages](#row-pages-page-row1)). For `BTREE`: the operation is 1 to 5; format has slot 0, no old bytes and a valid node header; insert has only an entry in the new bytes, delete only in the old; replace has two entries with the same key; rewrite has slot 0 and both lengths `page_len − 72`. A reader rejects a record with the field and its byte offset, and never panics.
+**Reading a record** checks: the kind is 1 to 4, or 5 in a batch that starts in a `wal-segment/2` or later segment ([Reading a checkpoint record](#checkpoint-records-db-17)); the record version is 1; reserved bytes are zero; the transaction ID is at least 1; the record length is a multiple of 8, at least 32, and fits in its batch; for a change or CLR, the page ID's size class is 12 to 31, the page type is `ROW` (or `BTREE`, `LOCATOR`, `ALLOC` or `ANCHOR` in a batch that starts in a `wal-segment/3` segment), and the record's length is exact. For `ROW`: the operation is 1 to 4, the lengths match the operation (format: slot 0 and both lengths 0; insert: old 0, new at least 8; delete: new 0, old at least 8; replace: both at least 8), and each tuple's own header is valid ([ROW pages](#row-pages-page-row1)). For `BTREE`: the operation is 1 to 5; format has slot 0, no old bytes and a valid node header; insert has only an entry in the new bytes, delete only in the old; replace has two entries with the same key; rewrite has slot 0 and both lengths `page_len − 72`. For `ALLOC`: the operation is 1 to 3, both lengths are 0, and format has slot 0. For `LOCATOR`: the size class is 16; the operation is 1 to 3; format has slot 0, no old bytes and 16 new bytes whose level is 0 to 2 and whose reserved bytes are zero; set has 8 old and 8 new bytes; clear has 8 old bytes and none new; set and clear name a slot below 8,180. For `ANCHOR`: the page is `12:1`; the operation is 1 or 2; format has slot 0 and both lengths 0; set field has a slot from 0 to 3 and 8 old and 8 new bytes. A reader rejects a record with the field and its byte offset, and never panics.
 
 A **log reader** starts at any batch's LSN (the scan start, a hold's batch, or later a checkpoint) and returns the records in order, checking each batch as above. Undo follows a transaction's previous-LSN chain backward and reads each record directly by its LSN; those bytes are before the flushed LSN and were checked when they were read forward or written. The decoders' fuzz targets are machinery, in JAM-1034 (rule 22).
 

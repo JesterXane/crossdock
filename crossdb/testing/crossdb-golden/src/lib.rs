@@ -874,6 +874,50 @@ fn check_page_alloc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-locator/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "LOCATOR pages").
+fn check_page_locator(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{locator_examples, summarize_locator};
+    let examples = locator_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::LocatorPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_locator(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// Every `page-anchor/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ANCHOR pages").
+fn check_page_anchor(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{anchor_examples, summarize_anchor};
+    let examples = anchor_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::AnchorPage::open(&bytes[..], crossdb_page::anchor::anchor_id(), 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_anchor(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
 fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let (name, expected) = crossdb_page::golden::data_file_example();
@@ -1303,6 +1347,16 @@ pub const GOLDEN: &[Golden] = &[
         id: "page-alloc",
         version: 1,
         check: check_page_alloc,
+    },
+    Golden {
+        id: "page-locator",
+        version: 1,
+        check: check_page_locator,
+    },
+    Golden {
+        id: "page-anchor",
+        version: 1,
+        check: check_page_anchor,
     },
     Golden {
         id: "data-file",

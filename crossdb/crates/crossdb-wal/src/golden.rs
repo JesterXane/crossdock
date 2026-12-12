@@ -19,10 +19,11 @@ use crossdb_page::{BtreePage, LeafKind, NodeSpec, PageId};
 use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
-    AllocOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage, Hold,
-    MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp, SEGMENT_DATA_AT,
-    SegmentHeader, check_batch, decode_control, decode_segment_header, encode_control_version,
-    encode_record, encode_segment_header, padded, record_len, seal_batch, segment_name,
+    AllocOp, AnchorOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage,
+    Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp,
+    SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
+    encode_control_version, encode_record, encode_segment_header, padded, record_len, seal_batch,
+    segment_name,
 };
 
 /// What a log's segment files hold: the log's ID, its segment size and its batches in order, each with its records.
@@ -470,7 +471,9 @@ fn segments_example_in(version: u16) -> SegmentsExample {
 /// The `wal-segment/3` example (DB 18): the records of [`segments_example_v2`], plus a fifth batch in which
 /// transaction 6 allocates and changes `BTREE` page 1 of the 4 KiB class:
 ///
-/// 1. formats `ALLOC` page 0 of the class, sets bits 1 and 2, and clears bit 2 again;
+/// 1. formats `ALLOC` page 0 of the class, sets bits 1 and 2, and clears bit 2 again; formats the `ANCHOR` page and
+///    sets its UID high-water mark and Locator root; formats a Locator root and an array page (64 KiB), sets an
+///    entry and clears it again;
 /// 2. formats the node as a leaf of a secondary index between fences `b` and `y`, with a right sibling;
 /// 3. inserts `c` and then `m` at slots 0 and 1;
 /// 4. replaces `c`'s value with one carrying `INCLUDE` bytes;
@@ -517,6 +520,44 @@ fn btree_batch(l: &mut Layout) {
                 op: op.into(),
             }),
         );
+    }
+    // The anchor, then a Locator root and one array page under it.
+    let anchor = crossdb_page::anchor::anchor_id();
+    let root = PageId::new(16, 3).expect("a valid example ID");
+    let array = PageId::new(16, 5).expect("a valid example ID");
+    for (page, slot, op) in [
+        (anchor, 0, PageOp::from(AnchorOp::Format)),
+        (anchor, 0, AnchorOp::Set { old: 1, new: 4_097 }.into()),
+        (
+            anchor,
+            1,
+            AnchorOp::Set {
+                old: 0,
+                new: root.raw(),
+            }
+            .into(),
+        ),
+        (root, 0, LocatorOp::Format { level: 2, first: 0 }.into()),
+        (array, 0, LocatorOp::Format { level: 0, first: 0 }.into()),
+        (
+            array,
+            1,
+            LocatorOp::Set {
+                old: u64::MAX,
+                new: 0x0102_0304_0506_0708,
+            }
+            .into(),
+        ),
+        (
+            array,
+            1,
+            LocatorOp::Clear {
+                old: 0x0102_0304_0506_0708,
+            }
+            .into(),
+        ),
+    ] {
+        l.add(6, RecordBody::Change(PageChange { page, slot, op }));
     }
     add(l, 0, BtreeOp::Format { spec: spec(b"y") });
     add(

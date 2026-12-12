@@ -1,4 +1,5 @@
-//! CrossDB storage: access methods (DB 18): the B+tree and the page allocator, over the page cache. ART and LSM are
+//! CrossDB storage: access methods (DB 18): the B+tree, the page allocator, the anchor, the Locator and the object
+//! directory, over the page cache. ART and LSM are
 //! planned (DB 19, DB 20). Layer: storage.
 //!
 //! - [`pages`]: the page-access hook: [`Pages`] reads, [`PagesMut`] also logs changes; [`Snapshot`] and [`Writer`]
@@ -7,16 +8,27 @@
 //! - [`tree`]: the B+tree: search, insert with splits, delete with merges, replacement and checks.
 //! - [`scan`]: forward and backward range scans.
 //! - [`bulk`]: sorted bulk load, bottom-up.
+//! - [`anchor`]: the anchor page `12:1`, created with the database, and object IDs (decisions 76 and 81).
+//! - [`locator`]: the Locator, each record's UID to its coordinate (decisions 31 to 34 and 75).
+//! - [`uid`]: record UIDs, handed out from blocks of 4,096 (decision 31).
+//! - [`directory`]: the object directory, each object ID to its tree (decisions 77 and 79 to 81).
 #![forbid(unsafe_code)]
 
 pub mod alloc;
+pub mod anchor;
 pub mod bulk;
+pub mod directory;
 mod error;
+pub mod locator;
 pub mod pages;
 pub mod scan;
 pub mod tree;
+pub mod uid;
 
+pub use directory::{Object, ObjectDirectory, ObjectKind};
 pub use error::AccessError;
+pub use locator::Locator;
 pub use pages::{Pages, PagesMut, Snapshot, Writer};
 pub use scan::{Direction, Scan, ScanOptions};
 pub use tree::{Btree, Entry, Shape, max_entry};
+pub use uid::UidBlocks;

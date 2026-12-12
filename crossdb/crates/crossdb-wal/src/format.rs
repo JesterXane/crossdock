@@ -5,8 +5,10 @@
 //! LSN: the byte's position in the log's stream.
 
 use crossdb_page::alloc;
+use crossdb_page::anchor::{AnchorField, anchor_id};
 use crossdb_page::btree::{HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
 use crossdb_page::header::HEADER_LEN;
+use crossdb_page::locator::{self, LOCATOR_CLASS};
 use crossdb_page::row::check_tuple;
 use crossdb_page::{LeafKind, NodeKind, NodeSpec, PageId};
 use crossdb_prims::format::{CURRENT_EPOCH, Checksum, FilePrefix, FormatError, Problem};
@@ -66,6 +68,10 @@ pub const ROW_PAGE_TYPE: u16 = 1;
 pub const BTREE_PAGE_TYPE: u16 = 7;
 /// The page type ID of `ALLOC` pages, logged from `wal-segment/3` (DB 18).
 pub const ALLOC_PAGE_TYPE: u16 = 10;
+/// The page type ID of `LOCATOR` pages, logged from `wal-segment/3` (DB 18).
+pub const LOCATOR_PAGE_TYPE: u16 = 8;
+/// The page type ID of the `ANCHOR` page, logged from `wal-segment/3` (DB 18).
+pub const ANCHOR_PAGE_TYPE: u16 = 11;
 /// A logged node header's fixed part (wiki: "BTREE operations").
 pub const NODE_HEADER_FIXED_LEN: usize = 40;
 /// The record version this binary writes and reads.
@@ -391,12 +397,80 @@ impl AllocOp {
     }
 }
 
+/// A `LOCATOR` page operation (wiki: "LOCATOR operations (DB 18)"). The change's slot is the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocatorOp {
+    /// Make the page an empty `LOCATOR` page of this level covering UIDs from `first`. Its slot is 0.
+    Format { level: u8, first: u64 },
+    /// Set the slot's entry from `old` to `new`, which is not empty.
+    Set { old: u64, new: u64 },
+    /// Make the slot's entry, which holds `old` (not empty), empty.
+    Clear { old: u64 },
+}
+
+impl LocatorOp {
+    pub fn code(&self) -> u8 {
+        match self {
+            LocatorOp::Format { .. } => 1,
+            LocatorOp::Set { .. } => 2,
+            LocatorOp::Clear { .. } => 3,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            LocatorOp::Format { .. } => "format",
+            LocatorOp::Set { .. } => "set",
+            LocatorOp::Clear { .. } => "clear",
+        }
+    }
+}
+
+/// An `ANCHOR` page operation (wiki: "ANCHOR operations (DB 18)"). A set field's slot is the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorOp {
+    /// Make page `12:1` the formatted anchor. Its slot is 0.
+    Format,
+    /// Set the slot's field from `old` to `new`.
+    Set { old: u64, new: u64 },
+}
+
+impl AnchorOp {
+    pub fn code(&self) -> u8 {
+        match self {
+            AnchorOp::Format => 1,
+            AnchorOp::Set { .. } => 2,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            AnchorOp::Format => "format",
+            AnchorOp::Set { .. } => "set field",
+        }
+    }
+}
+
 /// An operation on a page of one type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageOp {
     Row(RowOp),
     Alloc(AllocOp),
     Btree(BtreeOp),
+    Locator(LocatorOp),
+    Anchor(AnchorOp),
+}
+
+impl From<LocatorOp> for PageOp {
+    fn from(op: LocatorOp) -> PageOp {
+        PageOp::Locator(op)
+    }
+}
+
+impl From<AnchorOp> for PageOp {
+    fn from(op: AnchorOp) -> PageOp {
+        PageOp::Anchor(op)
+    }
 }
 
 impl From<RowOp> for PageOp {
@@ -424,6 +498,8 @@ impl PageOp {
             PageOp::Row(_) => ROW_PAGE_TYPE,
             PageOp::Btree(_) => BTREE_PAGE_TYPE,
             PageOp::Alloc(_) => ALLOC_PAGE_TYPE,
+            PageOp::Locator(_) => LOCATOR_PAGE_TYPE,
+            PageOp::Anchor(_) => ANCHOR_PAGE_TYPE,
         }
     }
 
@@ -432,6 +508,8 @@ impl PageOp {
             PageOp::Row(o) => o.code(),
             PageOp::Btree(o) => o.code(),
             PageOp::Alloc(o) => o.code(),
+            PageOp::Locator(o) => o.code(),
+            PageOp::Anchor(o) => o.code(),
         }
     }
 
@@ -440,6 +518,8 @@ impl PageOp {
             PageOp::Row(o) => o.name(),
             PageOp::Btree(o) => o.name(),
             PageOp::Alloc(o) => o.name(),
+            PageOp::Locator(o) => o.name(),
+            PageOp::Anchor(o) => o.name(),
         }
     }
 
@@ -447,7 +527,9 @@ impl PageOp {
     pub fn min_segment_version(&self) -> u16 {
         match self {
             PageOp::Row(_) => 1,
-            PageOp::Btree(_) | PageOp::Alloc(_) => BTREE_SEGMENT_VERSION,
+            PageOp::Btree(_) | PageOp::Alloc(_) | PageOp::Locator(_) | PageOp::Anchor(_) => {
+                BTREE_SEGMENT_VERSION
+            }
         }
     }
 
@@ -460,6 +542,13 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.clone(),
             PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => Vec::new(),
             PageOp::Alloc(_) => Vec::new(),
+            PageOp::Locator(LocatorOp::Set { old, .. } | LocatorOp::Clear { old }) => {
+                old.to_le_bytes().to_vec()
+            }
+            PageOp::Anchor(AnchorOp::Set { old, .. }) => old.to_le_bytes().to_vec(),
+            PageOp::Locator(LocatorOp::Format { .. }) | PageOp::Anchor(AnchorOp::Format) => {
+                Vec::new()
+            }
         }
     }
 
@@ -473,6 +562,14 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.clone(),
             PageOp::Btree(BtreeOp::Delete { .. }) => Vec::new(),
             PageOp::Alloc(_) => Vec::new(),
+            PageOp::Locator(LocatorOp::Format { level, first }) => {
+                locator::encode_format(*level, *first).to_vec()
+            }
+            PageOp::Locator(LocatorOp::Set { new, .. })
+            | PageOp::Anchor(AnchorOp::Set { new, .. }) => new.to_le_bytes().to_vec(),
+            PageOp::Locator(LocatorOp::Clear { .. }) | PageOp::Anchor(AnchorOp::Format) => {
+                Vec::new()
+            }
         }
     }
 
@@ -484,6 +581,9 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.len(),
             PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => 0,
             PageOp::Alloc(_) => 0,
+            PageOp::Locator(LocatorOp::Set { .. } | LocatorOp::Clear { .. })
+            | PageOp::Anchor(AnchorOp::Set { .. }) => 8,
+            PageOp::Locator(LocatorOp::Format { .. }) | PageOp::Anchor(AnchorOp::Format) => 0,
         }
     }
 
@@ -496,6 +596,9 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.len(),
             PageOp::Btree(BtreeOp::Delete { .. }) => 0,
             PageOp::Alloc(_) => 0,
+            PageOp::Locator(LocatorOp::Format { .. }) => locator::FORMAT_PAYLOAD_LEN,
+            PageOp::Locator(LocatorOp::Set { .. }) | PageOp::Anchor(AnchorOp::Set { .. }) => 8,
+            PageOp::Locator(LocatorOp::Clear { .. }) | PageOp::Anchor(AnchorOp::Format) => 0,
         }
     }
 }
@@ -868,6 +971,12 @@ fn decode_change(b: &[u8], base: u64, segment_version: u16) -> Result<PageChange
         ALLOC_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
             decode_alloc_change(b, base, page)
         }
+        LOCATOR_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
+            decode_locator_change(b, base, page)
+        }
+        ANCHOR_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
+            decode_anchor_change(b, base, page)
+        }
         _ => Err(fail(
             base,
             8,
@@ -1063,6 +1172,155 @@ fn decode_alloc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, 
         page,
         slot,
         op: PageOp::Alloc(op),
+    })
+}
+
+/// The lengths an operation needs: `(old, new)`. A mismatch fails on the first length that differs.
+fn exact_lengths(
+    base: u64,
+    old: &[u8],
+    new: &[u8],
+    want_old: usize,
+    want_new: usize,
+) -> Result<(), FormatError> {
+    let check = |at: usize, field: &'static str, got: usize, want: usize| {
+        if got == want {
+            Ok(())
+        } else {
+            Err(fail(
+                base,
+                at,
+                field,
+                Problem::LengthMismatch {
+                    stored: got as u64,
+                    computed: want as u64,
+                },
+            ))
+        }
+    };
+    check(16, "old length", old.len(), want_old)?;
+    check(20, "new length", new.len(), want_new)
+}
+
+fn u64_of(b: &[u8]) -> u64 {
+    u64::from_le_bytes(b.try_into().expect("8 bytes"))
+}
+
+/// Decodes a `LOCATOR` change body (wiki: "LOCATOR operations (DB 18)").
+fn decode_locator_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let code = b[10];
+    if !(1..=3).contains(&code) {
+        return Err(fail(
+            base,
+            10,
+            "operation",
+            Problem::NotAllowed { value: code.into() },
+        ));
+    }
+    let (slot, old, new) = change_parts(b, base)?;
+    if page.class() != LOCATOR_CLASS {
+        return Err(fail(
+            base,
+            0,
+            "page ID",
+            Problem::NotAllowed { value: page.raw() },
+        ));
+    }
+    let slot_ok = if code == 1 {
+        slot == 0
+    } else {
+        u64::from(slot) < locator::K
+    };
+    if !slot_ok {
+        return Err(fail(
+            base,
+            12,
+            "slot",
+            Problem::NotAllowed { value: slot.into() },
+        ));
+    }
+    let op = match code {
+        1 => {
+            exact_lengths(base, old, new, 0, locator::FORMAT_PAYLOAD_LEN)?;
+            let new_at = base + CHANGE_FIXED_LEN as u64;
+            let (level, first) = locator::decode_format(new).map_err(|(at, field)| {
+                fail(
+                    new_at,
+                    at,
+                    field,
+                    Problem::NotAllowed {
+                        value: new[at].into(),
+                    },
+                )
+            })?;
+            LocatorOp::Format { level, first }
+        }
+        2 => {
+            exact_lengths(base, old, new, 8, 8)?;
+            LocatorOp::Set {
+                old: u64_of(old),
+                new: u64_of(new),
+            }
+        }
+        _ => {
+            exact_lengths(base, old, new, 8, 0)?;
+            LocatorOp::Clear { old: u64_of(old) }
+        }
+    };
+    Ok(PageChange {
+        page,
+        slot,
+        op: PageOp::Locator(op),
+    })
+}
+
+/// Decodes an `ANCHOR` change body (wiki: "ANCHOR operations (DB 18)").
+fn decode_anchor_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let code = b[10];
+    if !(1..=2).contains(&code) {
+        return Err(fail(
+            base,
+            10,
+            "operation",
+            Problem::NotAllowed { value: code.into() },
+        ));
+    }
+    let (slot, old, new) = change_parts(b, base)?;
+    if page != anchor_id() {
+        return Err(fail(
+            base,
+            0,
+            "page ID",
+            Problem::NotAllowed { value: page.raw() },
+        ));
+    }
+    let slot_ok = if code == 1 {
+        slot == 0
+    } else {
+        AnchorField::from_slot(slot).is_some()
+    };
+    if !slot_ok {
+        return Err(fail(
+            base,
+            12,
+            "slot",
+            Problem::NotAllowed { value: slot.into() },
+        ));
+    }
+    let op = if code == 1 {
+        exact_lengths(base, old, new, 0, 0)?;
+        AnchorOp::Format
+    } else {
+        exact_lengths(base, old, new, 8, 8)?;
+        AnchorOp::Set {
+            old: u64_of(old),
+            new: u64_of(new),
+        }
+    };
+    Ok(PageChange {
+        page,
+        slot,
+        op: PageOp::Anchor(op),
     })
 }
 
@@ -2357,5 +2615,100 @@ mod tests {
         b[20] = 8;
         b.extend_from_slice(&[0u8; 8]);
         assert_eq!(err(&b), (20, "new length"));
+    }
+
+    #[test]
+    fn locator_and_anchor_changes_round_trip_only_from_segment_version_3() {
+        let loc = PageId::new(16, 4).unwrap();
+        let anchor = anchor_id();
+        let cases: Vec<(PageId, u32, PageOp, usize)> = vec![
+            (loc, 0, LocatorOp::Format { level: 2, first: 0 }.into(), 16),
+            (
+                loc,
+                0,
+                LocatorOp::Format {
+                    level: 0,
+                    first: 3 * locator::K,
+                }
+                .into(),
+                16,
+            ),
+            (
+                loc,
+                8_179,
+                LocatorOp::Set {
+                    old: u64::MAX,
+                    new: 9,
+                }
+                .into(),
+                16,
+            ),
+            (loc, 5, LocatorOp::Clear { old: 9 }.into(), 8),
+            (anchor, 0, AnchorOp::Format.into(), 0),
+            (anchor, 3, AnchorOp::Set { old: 1, new: 2 }.into(), 16),
+        ];
+        for (page, slot, op, bytes) in cases {
+            let c = PageChange { page, slot, op };
+            check_change(&c).unwrap();
+            let mut b = Vec::new();
+            encode_change(&mut b, &c);
+            assert_eq!(b.len(), CHANGE_FIXED_LEN + bytes, "{}", c.op.name());
+            assert_eq!(decode_change(&b, 0, 3).unwrap(), c, "{}", c.op.name());
+            assert_eq!(decode_change(&b, 0, 2).unwrap_err().field, "page type");
+            assert_eq!(c.op.min_segment_version(), 3);
+        }
+    }
+
+    #[test]
+    fn every_locator_and_anchor_rule_is_checked_with_its_offset_and_field() {
+        let enc = |page: PageId, slot: u32, op: PageOp| {
+            let mut b = Vec::new();
+            encode_change(&mut b, &PageChange { page, slot, op });
+            b
+        };
+        let err = |b: &[u8]| {
+            let e = decode_change(b, 0, 3).unwrap_err();
+            (e.offset, e.field)
+        };
+        let loc = PageId::new(16, 4).unwrap();
+        let set: PageOp = LocatorOp::Set { old: 1, new: 2 }.into();
+        let mut b = enc(loc, 1, set.clone());
+        b[10] = 4;
+        assert_eq!(err(&b), (10, "operation"));
+        assert_eq!(
+            err(&enc(PageId::new(14, 4).unwrap(), 1, set.clone())),
+            (0, "page ID")
+        );
+        assert_eq!(err(&enc(loc, 8_180, set.clone())), (12, "slot"));
+        let format: PageOp = LocatorOp::Format { level: 1, first: 0 }.into();
+        assert_eq!(err(&enc(loc, 1, format.clone())), (12, "slot"));
+        let mut b = enc(loc, 0, format.clone());
+        b[CHANGE_FIXED_LEN] = 3;
+        assert_eq!(err(&b), (CHANGE_FIXED_LEN as u64, "level"));
+        let mut b = enc(loc, 0, format);
+        b[CHANGE_FIXED_LEN + 2] = 1;
+        assert_eq!(err(&b), (CHANGE_FIXED_LEN as u64 + 2, "reserved"));
+        // A clear with new bytes, a set with none.
+        let mut b = enc(loc, 1, set.clone());
+        b[10] = 3;
+        assert_eq!(err(&b), (20, "new length"));
+        let mut b = enc(loc, 1, LocatorOp::Clear { old: 1 }.into());
+        b[10] = 2;
+        assert_eq!(err(&b), (20, "new length"));
+
+        let anchor = anchor_id();
+        let field: PageOp = AnchorOp::Set { old: 1, new: 2 }.into();
+        assert_eq!(
+            err(&enc(PageId::new(12, 2).unwrap(), 0, field.clone())),
+            (0, "page ID")
+        );
+        assert_eq!(err(&enc(anchor, 4, field.clone())), (12, "slot"));
+        assert_eq!(err(&enc(anchor, 1, AnchorOp::Format.into())), (12, "slot"));
+        let mut b = enc(anchor, 0, field);
+        b[10] = 1;
+        assert_eq!(err(&b), (16, "old length"));
+        let mut b = enc(anchor, 0, AnchorOp::Format.into());
+        b[10] = 3;
+        assert_eq!(err(&b), (10, "operation"));
     }
 }

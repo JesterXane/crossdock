@@ -56,6 +56,12 @@ pub const CODEC_LZ4: u8 = 1;
 pub const UID_LEN: usize = 8;
 /// The length of a co-access tree's key: an 8-byte coordinate (DB 18 decision 35).
 pub const COORDINATE_LEN: usize = 8;
+/// The object directory's key: an object ID, big-endian (decision 79).
+pub const DIRECTORY_KEY_LEN: usize = 8;
+/// The object directory's value: root page ID, object kind, 7 reserved bytes (decision 79).
+pub const DIRECTORY_VALUE_LEN: usize = 16;
+/// Where the object kind is in an object directory value.
+pub const DIRECTORY_KIND_AT: usize = 8;
 
 const LEVEL_AT: usize = 72;
 const KIND_AT: usize = 73;
@@ -82,6 +88,9 @@ pub enum LeafKind {
     Primary = 2,
     /// A co-access tree: 8-byte coordinate → table ID, 4 reserved bytes, UID, then the row's body (decision 35).
     CoAccess = 3,
+    /// The object directory: 8-byte object ID, big-endian → root page ID, object kind, 7 reserved bytes (decisions 77,
+    /// 79 and 80).
+    Directory = 4,
 }
 
 impl LeafKind {
@@ -90,6 +99,7 @@ impl LeafKind {
             1 => Some(LeafKind::Secondary),
             2 => Some(LeafKind::Primary),
             3 => Some(LeafKind::CoAccess),
+            4 => Some(LeafKind::Directory),
             _ => None,
         }
     }
@@ -99,8 +109,26 @@ impl LeafKind {
         match self {
             LeafKind::Secondary | LeafKind::Primary => UID_LEN,
             LeafKind::CoAccess => 16,
+            LeafKind::Directory => DIRECTORY_VALUE_LEN,
         }
     }
+
+    /// The key length every entry of this kind has, if it is fixed.
+    pub fn key_len(self) -> Option<usize> {
+        match self {
+            LeafKind::CoAccess => Some(COORDINATE_LEN),
+            LeafKind::Directory => Some(DIRECTORY_KEY_LEN),
+            LeafKind::Secondary | LeafKind::Primary => None,
+        }
+    }
+}
+
+/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 3 at byte 8 and zero
+/// bytes after it.
+pub fn directory_value_ok(value: &[u8]) -> bool {
+    value.len() == DIRECTORY_VALUE_LEN
+        && (1..=3).contains(&value[DIRECTORY_KIND_AT])
+        && value[DIRECTORY_KIND_AT + 1..] == [0; 7]
 }
 
 /// A node's kind: an inner node routes to children; a leaf holds entries of its [`LeafKind`].
@@ -588,11 +616,12 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> BtreePage<B> {
                 }
             }
             NodeKind::Leaf(kind) => {
-                if kind == LeafKind::CoAccess && key.len() != COORDINATE_LEN {
+                if kind.key_len().is_some_and(|n| key.len() != n) {
                     return Err(NodeError::Key { len: key.len() });
                 }
                 if value.len() < kind.value_fixed()
                     || (kind == LeafKind::CoAccess && value[4..8] != [0; 4])
+                    || (kind == LeafKind::Directory && !directory_value_ok(value))
                 {
                     return Err(NodeError::Value { len: value.len() });
                 }
@@ -805,6 +834,46 @@ pub fn check_value(
             }
             if k == LeafKind::CoAccess {
                 zero(value, 4, 8, base, "value reserved")?;
+            }
+            if k == LeafKind::Directory {
+                if key_len != DIRECTORY_KEY_LEN {
+                    return Err(fail(
+                        base,
+                        0,
+                        "object ID",
+                        Problem::LengthMismatch {
+                            stored: key_len as u64,
+                            computed: DIRECTORY_KEY_LEN as u64,
+                        },
+                    ));
+                }
+                if value.len() != DIRECTORY_VALUE_LEN {
+                    return Err(fail(
+                        base,
+                        0,
+                        "value length",
+                        Problem::LengthMismatch {
+                            stored: value.len() as u64,
+                            computed: DIRECTORY_VALUE_LEN as u64,
+                        },
+                    ));
+                }
+                let kind = value[DIRECTORY_KIND_AT];
+                if !(1..=3).contains(&kind) {
+                    return Err(fail(
+                        base,
+                        DIRECTORY_KIND_AT,
+                        "object kind",
+                        Problem::NotAllowed { value: kind.into() },
+                    ));
+                }
+                zero(
+                    value,
+                    DIRECTORY_KIND_AT + 1,
+                    DIRECTORY_VALUE_LEN,
+                    base,
+                    "value reserved",
+                )?;
             }
         }
     }
@@ -1324,6 +1393,50 @@ mod tests {
     }
 
     #[test]
+    fn directory_leaves_check_their_object_id_and_value() {
+        let mut p = BtreePage::init(
+            vec![0u8; 4096],
+            id(),
+            0,
+            &NodeSpec::root_leaf(LeafKind::Directory),
+        );
+        let mut value = vec![0u8; 16];
+        value[..8].copy_from_slice(&pid(3).raw().to_le_bytes());
+        value[8] = 2;
+        p.insert(&5u64.to_be_bytes(), &value).unwrap();
+        assert_eq!(p.insert(b"short", &value), Err(NodeError::Key { len: 5 }));
+        for (at, v) in [(8, 0u8), (8, 4), (9, 1), (15, 1)] {
+            let mut bad = value.clone();
+            bad[at] = v;
+            assert_eq!(
+                p.insert(&6u64.to_be_bytes(), &bad),
+                Err(NodeError::Value { len: 16 })
+            );
+        }
+        let mut long = value.clone();
+        long.push(0);
+        assert_eq!(
+            p.insert(&6u64.to_be_bytes(), &long),
+            Err(NodeError::Value { len: 17 })
+        );
+        let p = reopen(p);
+        assert_eq!(p.value(0), &value[..]);
+        let kind = NodeKind::Leaf(LeafKind::Directory);
+        let err = |key_len, v: &[u8]| {
+            let e = check_value(kind, 12, key_len, v, 100).unwrap_err();
+            (e.offset, e.field)
+        };
+        assert_eq!(err(7, &value), (100, "object ID"));
+        assert_eq!(err(8, &long), (100, "value length"));
+        let mut bad = value.clone();
+        bad[8] = 9;
+        assert_eq!(err(8, &bad), (108, "object kind"));
+        bad[8] = 1;
+        bad[12] = 1;
+        assert_eq!(err(8, &bad), (112, "value reserved"));
+    }
+
+    #[test]
     fn the_body_round_trips_through_set_body() {
         let mut a = leaf(Some(b"a"), Some(b"z"));
         a.insert(b"m", &uid(1)).unwrap();
@@ -1356,7 +1469,7 @@ mod tests {
         // Fences: high "key:z" at 4088, low "key:a" at 4080. Entries: "b" at 4056, "c" at 4032 (24 bytes each:
         // header 8, suffix "b" padded to 8, UID 8).
         assert!(BtreePage::open(sealed(|_| {}), id(), 0).is_ok());
-        assert_eq!(field(sealed(|b| b[73] = 4)), (73, "leaf kind"));
+        assert_eq!(field(sealed(|b| b[73] = 5)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[72] = 1)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[74] = 1)), (74, "codec"));
         assert_eq!(field(sealed(|b| b[75] = 4)), (75, "node flags"));

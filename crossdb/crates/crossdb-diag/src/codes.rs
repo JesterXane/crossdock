@@ -32,6 +32,8 @@ pub enum Code {
     WalHoldLimitReached,
     /// A B+tree entry is larger than the quarter of a node that one entry may take. (54000.)
     IndexEntryTooLarge,
+    /// An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. (54000.)
+    IdSpaceExhausted,
     /// The data directory is locked by another CrossDB process. (55006.)
     DirectoryInUse,
     /// The unit named for release from quarantine is not quarantined. (55000.)
@@ -120,6 +122,7 @@ impl Code {
         Code::OutOfMemory,
         Code::WalHoldLimitReached,
         Code::IndexEntryTooLarge,
+        Code::IdSpaceExhausted,
         Code::DirectoryInUse,
         Code::UnitNotQuarantined,
         Code::WalHoldUnknown,
@@ -173,6 +176,7 @@ impl Code {
             Code::OutOfMemory => "OutOfMemory",
             Code::WalHoldLimitReached => "WalHoldLimitReached",
             Code::IndexEntryTooLarge => "IndexEntryTooLarge",
+            Code::IdSpaceExhausted => "IdSpaceExhausted",
             Code::DirectoryInUse => "DirectoryInUse",
             Code::UnitNotQuarantined => "UnitNotQuarantined",
             Code::WalHoldUnknown => "WalHoldUnknown",
@@ -227,6 +231,7 @@ impl Code {
             Code::OutOfMemory => "53200",
             Code::WalHoldLimitReached => "54000",
             Code::IndexEntryTooLarge => "54000",
+            Code::IdSpaceExhausted => "54000",
             Code::DirectoryInUse => "55006",
             Code::UnitNotQuarantined => "55000",
             Code::WalHoldUnknown => "55000",
@@ -281,6 +286,7 @@ impl Code {
             Code::OutOfMemory => false,
             Code::WalHoldLimitReached => false,
             Code::IndexEntryTooLarge => false,
+            Code::IdSpaceExhausted => false,
             Code::DirectoryInUse => false,
             Code::UnitNotQuarantined => false,
             Code::WalHoldUnknown => false,
@@ -335,6 +341,7 @@ impl Code {
             Code::OutOfMemory => "Memory could not be allocated for the request.",
             Code::WalHoldLimitReached => "A retention hold could not be set because the log already has the most holds it allows.",
             Code::IndexEntryTooLarge => "A B+tree entry is larger than the quarter of a node that one entry may take.",
+            Code::IdSpaceExhausted => "An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32.",
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
             Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
             Code::WalHoldUnknown => "The retention hold named for moving or release does not exist.",

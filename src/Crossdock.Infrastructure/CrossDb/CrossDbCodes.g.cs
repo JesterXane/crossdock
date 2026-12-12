@@ -34,6 +34,8 @@ public static class CrossDbCodes
     public const string WalHoldLimitReached = "WalHoldLimitReached";
     /// <summary>A B+tree entry is larger than the quarter of a node that one entry may take. (54000.)</summary>
     public const string IndexEntryTooLarge = "IndexEntryTooLarge";
+    /// <summary>An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. (54000.)</summary>
+    public const string IdSpaceExhausted = "IdSpaceExhausted";
     /// <summary>The data directory is locked by another CrossDB process. (55006.)</summary>
     public const string DirectoryInUse = "DirectoryInUse";
     /// <summary>The unit named for release from quarantine is not quarantined. (55000.)</summary>
@@ -121,6 +123,7 @@ public static class CrossDbCodes
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),
         [WalHoldLimitReached] = new("WalHoldLimitReached", "54000", false, "A retention hold could not be set because the log already has the most holds it allows."),
         [IndexEntryTooLarge] = new("IndexEntryTooLarge", "54000", false, "A B+tree entry is larger than the quarter of a node that one entry may take."),
+        [IdSpaceExhausted] = new("IdSpaceExhausted", "54000", false, "An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32."),
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
         [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
         [WalHoldUnknown] = new("WalHoldUnknown", "55000", false, "The retention hold named for moving or release does not exist."),
