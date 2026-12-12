@@ -239,3 +239,119 @@ fn distinct_on_keeps_the_first_row_of_each_group() {
         ]
     );
 }
+
+const INDEXED: &str = "CREATE TABLE a (id INT32 PRIMARY KEY, k INT32, v INT32);
+CREATE INDEX a_k ON a (k);
+CREATE TABLE b (id INT32 PRIMARY KEY, k INT32, w INT32);
+CREATE INDEX b_k ON b (k)";
+
+const PLAIN: &str = "CREATE TABLE a (id INT32 PRIMARY KEY, k INT32, v INT32);
+CREATE TABLE b (id INT32 PRIMARY KEY, k INT32, w INT32)";
+
+/// The same rows in both schemas: duplicate keys, keys only one side has, and NULL keys on both sides.
+fn pair() -> (Arc<Db>, Arc<Db>) {
+    let (x, y) = (Db::new(INDEXED), Db::new(PLAIN));
+    let key = |n: i32, m: i32| if n % 7 == 3 { None } else { i(n % m) };
+    let a: Vec<Row> = (1..=300)
+        .map(|n| vec![i(n), key(n, 40), i(n % 13)])
+        .collect();
+    let b: Vec<Row> = (1..=250)
+        .map(|n| vec![i(n), key(n * 3, 55), i(n % 11)])
+        .collect();
+    for db in [&x, &y] {
+        db.insert("a", a.clone());
+        db.insert("b", b.clone());
+    }
+    (x, y)
+}
+
+#[test]
+fn merge_joins_match_hash_joins_for_every_kind() {
+    let (x, y) = pair();
+    let cases = [
+        (
+            "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k",
+            vec!["Project", "MergeJoin", "Scan index-scan", "Scan index-scan"],
+        ),
+        (
+            "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k AND a.v < b.w",
+            vec!["Project", "MergeJoin", "Scan index-scan", "Scan index-scan"],
+        ),
+        (
+            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
+             JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k",
+            vec![],
+        ),
+        (
+            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
+             LEFT JOIN (SELECT id, k, w FROM b ORDER BY k) t ON s.k = t.k AND t.w > 4",
+            vec![],
+        ),
+        (
+            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
+             RIGHT JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k",
+            vec![],
+        ),
+    ];
+    for (sql, ops) in cases {
+        let plan = plan_ops(&x, sql);
+        assert!(plan.iter().any(|o| o == "MergeJoin"), "{sql}: {plan:?}");
+        if !ops.is_empty() {
+            assert_eq!(plan, ops, "{sql}");
+        }
+        // The same query without the sorts, on the schema with no index on k, is a hash join.
+        let hashed = sql.replace(" ORDER BY k", "");
+        assert!(
+            !plan_ops(&y, &hashed).iter().any(|o| o == "MergeJoin"),
+            "{hashed}"
+        );
+        let got = sorted(q(&x, sql));
+        assert!(!got.is_empty(), "{sql}");
+        assert_eq!(got, sorted(q(&y, &hashed)), "{sql}");
+    }
+    // FULL JOIN keeps every row of both sides: NULL keys match nothing.
+    let full = q(&x, "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k");
+    assert!(full.iter().any(|r| r[0].is_none()) && full.iter().any(|r| r[1].is_none()));
+}
+
+#[test]
+fn semi_and_anti_merge_joins_through_ir() {
+    let (x, y) = pair();
+    let sql = "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
+               JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k";
+    let text = ir_text(&x, sql);
+    for kind in ["semi", "anti"] {
+        let ir = text.replacen("kind(inner)", &format!("kind({kind})"), 1);
+        assert_ne!(ir, text, "{text}");
+        // A semi or anti join outputs only its left columns: project the left id.
+        let ir = ir.replace("%8 = Project %7 out(#1, #4)", "%8 = Project %7 out(#1)");
+        let got = sorted(try_ir(&x, &ir).unwrap());
+        assert!(!got.is_empty(), "{kind}");
+        let not = if kind == "anti" { "NOT " } else { "" };
+        let want = q(
+            &y,
+            &format!("SELECT id FROM a WHERE {not}EXISTS (SELECT 1 FROM b WHERE b.k = a.k)"),
+        );
+        assert_eq!(got, sorted(want), "{kind}\n{ir}");
+    }
+}
+
+#[test]
+fn sorted_aggregation_matches_hash_aggregation() {
+    let (x, y) = pair();
+    let sql = "SELECT k, count(*), sum(v), min(id) FROM a GROUP BY k";
+    assert_eq!(
+        plan_ops(&x, sql),
+        vec!["SortedAggregate", "Scan index-scan"]
+    );
+    assert!(plan_ops(&y, sql).contains(&"Aggregate".to_owned()));
+    let got = q(&x, sql);
+    assert_eq!(got.len(), 41, "40 keys and NULL");
+    assert_eq!(sorted(got), sorted(q(&y, sql)));
+    // Ordered by a Sort below, grouping on two columns in the other order.
+    let sql = "SELECT v, k, count(*) FROM (SELECT k, v FROM a ORDER BY k, v) s GROUP BY v, k";
+    assert!(plan_ops(&x, sql).contains(&"SortedAggregate".to_owned()));
+    let hashed = "SELECT v, k, count(*) FROM a GROUP BY v, k";
+    assert!(plan_ops(&y, hashed).contains(&"Aggregate".to_owned()));
+    assert_eq!(sorted(q(&x, sql)), sorted(q(&y, hashed)));
+}

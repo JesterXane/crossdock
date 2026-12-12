@@ -1,4 +1,4 @@
-//! The plan as `crossdb-plan/1` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
+//! The plan as `crossdb-plan/2` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
 //! format, restricted as the wiki page says (decision 27).
 
 use std::fmt;
@@ -8,8 +8,10 @@ use crossdb_ir::{ExprId, Ir, NodeId, Op};
 
 use crate::plan::{Plan, PlanOp};
 
-/// The format's first line in a golden file.
-pub const HEADER: &str = "crossdb-plan 1";
+/// The format's first line in a golden file of the version epoch 1 writes (DB 42 decision 16).
+pub const HEADER: &str = "crossdb-plan 2";
+/// The first line of a version 1 golden file.
+pub const HEADER_V1: &str = "crossdb-plan 1";
 
 /// The twelve columns, in order.
 pub const COLUMNS: [&str; 12] = [
@@ -28,11 +30,14 @@ pub const COLUMNS: [&str; 12] = [
 ];
 
 /// The `access` column's domain.
-const ACCESS: [&str; 3] = ["full-scan", "index-seek", "index-range"];
+const ACCESS: [&str; 4] = ["full-scan", "index-seek", "index-range", "index-scan"];
+/// The values version 2 added (wiki CrossDB-Plan-Format, "Version 2"): two operators and one access.
+const V2_OPERATORS: [&str; 2] = ["MergeJoin", "SortedAggregate"];
+const V2_ACCESS: &str = "index-scan";
 /// The `scan_check` column's domain.
 const SCAN_CHECK: [&str; 4] = ["indexed", "not-checked", "exempt", "refused"];
 
-/// One row of `crossdb-plan/1`: one plan node.
+/// One row of `crossdb-plan/2`: one plan node.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlanRow {
     pub node: i32,
@@ -45,9 +50,9 @@ pub struct PlanRow {
     pub predicate: Option<String>,
     pub scan_check: Option<String>,
     pub exemption: Option<String>,
-    /// Reserved for DB 46a; always `None` in version 1.
+    /// Reserved for DB 46a; always `None` in versions 1 and 2.
     pub estimate_rows: Option<i64>,
-    /// Reserved for DB 46b; always `None` in version 1.
+    /// Reserved for DB 46b; always `None` in versions 1 and 2.
     pub actual_rows: Option<i64>,
 }
 
@@ -131,6 +136,13 @@ impl Plan {
                         row.operator = "IndexNestedLoopJoin".into();
                         row.predicate = node_pred(*x);
                     }
+                    PlanOp::MergeJoin { ir: x, .. } => {
+                        row.operator = "MergeJoin".into();
+                        row.predicate = node_pred(*x);
+                    }
+                    PlanOp::SortedAggregate { .. } => {
+                        row.operator = "SortedAggregate".into();
+                    }
                     PlanOp::Scan { access, .. } | PlanOp::ElementScan { access, .. } => {
                         row.operator = match n.op {
                             PlanOp::Scan { .. } => "Scan",
@@ -205,6 +217,32 @@ pub fn write_rows(rows: &[PlanRow]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Checks that rows hold only the values of format version `version` (1 or 2): a version 1 file has no
+/// `MergeJoin`, `SortedAggregate` or `index-scan`. Returns the first row that breaks it and why.
+pub fn check_version(rows: &[PlanRow], version: u32) -> Result<(), String> {
+    match version {
+        2 => Ok(()),
+        1 => {
+            for r in rows {
+                if V2_OPERATORS.contains(&r.operator.as_str()) {
+                    return Err(format!(
+                        "node {}: `{}` is a version 2 operator",
+                        r.node, r.operator
+                    ));
+                }
+                if r.access.as_deref() == Some(V2_ACCESS) {
+                    return Err(format!(
+                        "node {}: `{V2_ACCESS}` is a version 2 access",
+                        r.node
+                    ));
+                }
+            }
+            Ok(())
+        }
+        v => Err(format!("crossdb-plan has no version {v}")),
+    }
 }
 
 /// Why rows text didn't read: its line and column (from 1) and what is wrong.

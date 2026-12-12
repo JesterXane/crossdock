@@ -368,7 +368,7 @@ DB 46 (JAM-773) built CrossDB's first physical planning step, the **access-path 
 
 ### EXPLAIN
 
-`EXPLAIN statement` binds, lowers and plans the statement without running it, and returns its plan as a relation in the [`crossdb-plan/1`](CrossDB-Plan-Format) format: one row per plan node, with the operator, the table, the access, the index, the seek columns, the predicate and what the scan policy does with it. The form follows PostgreSQL's `EXPLAIN [ANALYZE] statement` ([PostgreSQL, EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)); PostgreSQL's parenthesized option list is not in CrossQL 1 (DB 46 decision 2).
+`EXPLAIN statement` binds, lowers and plans the statement without running it, and returns its plan as a relation in the [`crossdb-plan/2`](CrossDB-Plan-Format) format: one row per plan node, with the operator, the table, the access, the index, the seek columns, the predicate and what the scan policy does with it. The form follows PostgreSQL's `EXPLAIN [ANALYZE] statement` ([PostgreSQL, EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)); PostgreSQL's parenthesized option list is not in CrossQL 1 (DB 46 decision 2).
 
 - Any statement can be explained, including schema, transaction and session statements, which give one row per IR node and read no table (DB 46 decision 31).
 - `EXPLAIN` never refuses a plan because of the scan policy: a full scan FORBID would refuse shows `scan_check` `refused` (DB 46 decision 28).
@@ -401,6 +401,19 @@ where `c` is a column of this read of `t`, and `v` is a **value known before the
 **Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
 
 **Joins.** For a `Join`, the planner considers the right input as the inner side, then, for an inner or cross join, the left input. A side can be the inner side when its read would be a lookup on the other input's columns. Of the sides that can, the planner takes the first whose outer input isn't a full scan, or else the first. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
+
+**Order** (DB 42, JAM-769, decisions 1 and 17). The planner records the order each node delivers its rows in, as a list of columns, each with a direction and a NULL placement, compared under the column's collation:
+
+- an `index-seek`, `index-range` or `index-scan` delivers its index's columns, ascending with NULLs first, up to the first index column the `Scan` doesn't output; a `full-scan` delivers no order;
+- a `Sort` delivers its keys; a `Filter` delivers its input's order; a `Project` delivers its input's order up to the first column it doesn't pass through unchanged;
+- a `MergeJoin` of kind inner, left, semi or anti delivers its left input's order; a `SortedAggregate` delivers its input's order up to the first column that isn't a grouping column;
+- every other node delivers no order.
+
+**Merge joins.** A `Join` that gets no lookup becomes a `MergeJoin` when every conjunct of its `on` of the form `eq(a, b)`, with `a` a column of one input and `b` a column of the other, of the same type and collation, can be lined up with the start of both inputs' orders: for some order of these pairs, the left input's order starts with their left columns and the right input's order with their right columns, in the same direction and NULL placement pair by pair. There must be at least one pair; the other conjuncts are tested on each pair of rows. Before planning the inputs, the planner looks at each input whose path down to its `Scan` passes only `Filter` and `Project` nodes: where that `Scan` would be a `full-scan`, it may be read as an `index-scan` of one of its candidates instead, and an index seek or range keeps its own order. The planner takes the first pairing, trying the left input's options and then the right's in candidate order, under which both inputs are ordered on the pairs, and reads those tables that way. A cross join and a join with no such pairing stay a `Join`, run as a hash join.
+
+**Sorted aggregation.** An `Aggregate` with grouping columns and no grouping sets becomes a `SortedAggregate` when its input's order starts with all its grouping columns, in any order of them. Before planning the input, the planner gives it the first candidate order of the same kind as for a merge join under which this holds, reading a `full-scan` as an `index-scan` where that makes it hold. Any other `Aggregate` stays one, run as a hash aggregation.
+
+An `index-scan` still reads the whole table, so `SCAN POLICY FORBID` refuses it as it refuses a `full-scan` (see [Scan policy](#scan-policy)).
 
 **Graphs.** A `Match` reads its pattern's elements in order, and each element's element tables are planned like tables (DB 46 decision 15). A label expression selects the element tables whose labels satisfy it; an element with no label reads every node table or every edge table.
 

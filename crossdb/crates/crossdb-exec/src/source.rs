@@ -32,11 +32,19 @@ pub enum RangeEnd {
     Excluded(Value),
 }
 
-/// An index read: equality values on the leading columns, then an optional range on the next column.
+/// An index read: equality values on the leading columns, then an optional range on the next column. With no
+/// equality values and no range it reads every row: an index scan (DB 42 decision 17).
+///
+/// The rows come in the key order of the index read (`row-key/1`: ascending, NULLs first, each text column under its
+/// collation), rows with equal keys in the order they were inserted, so a merge join or sorted aggregation can
+/// rely on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexRead {
     /// The table positions of the index columns read, in index order (DB 46's `seek_columns`).
     pub columns: Vec<usize>,
+    /// Every column of the index to read, in index order (its key order); empty: any index whose columns start
+    /// with `columns`.
+    pub index: Vec<usize>,
     /// The equality values, one per column of `columns`, or one fewer when `range` is set (the last column has the
     /// range). A NULL equality value matches no row.
     pub equal: Vec<Option<Value>>,
@@ -55,7 +63,8 @@ pub trait TableSource: Send + Sync {
     }
     /// Morsel `m`'s rows, projected to the table positions `cols`, as batches of at most [`VECTOR_SIZE`] rows.
     fn scan(&self, m: usize, cols: &[usize]) -> Result<Vec<Batch>>;
-    /// The rows an index read matches (a superset is allowed), projected to `cols`.
+    /// The rows an index read matches (a superset is allowed), projected to `cols`, in the key order of
+    /// `read.index` (or of `read.columns` when it is empty).
     fn read(&self, read: &IndexRead, cols: &[usize]) -> Result<Vec<Batch>>;
 }
 
@@ -265,13 +274,31 @@ impl TableSource for MemTable {
             return Ok(Vec::new());
         }
         let idx = self.indexes.read().unwrap_or_else(|p| p.into_inner());
-        let Some(index) = idx.iter().find(|i| {
-            i.columns.len() >= read.columns.len() && i.columns.starts_with(&read.columns)
-        }) else {
-            // No index leads with these columns: every row is a superset of the matches.
-            let n = self.row_count();
+        let found = if read.index.is_empty() {
+            idx.iter().find(|i| {
+                i.columns.len() >= read.columns.len() && i.columns.starts_with(&read.columns)
+            })
+        } else {
+            idx.iter().find(|i| i.columns == read.index)
+        };
+        let Some(index) = found else {
+            // No such index: every row is a superset of the matches, put in the key order promised.
+            let order = if read.index.is_empty() {
+                read.columns.clone()
+            } else {
+                read.index.clone()
+            };
+            let keys = self.key_columns(&order);
+            let all = self.read_rows();
+            let mut keyed = Vec::with_capacity(all.len());
+            for (r, row) in all.iter().enumerate() {
+                let vals: Vec<Option<Value>> = order.iter().map(|c| row[*c].clone()).collect();
+                keyed.push((encode(&keys, &vals)?, r));
+            }
+            drop(all);
             drop(idx);
-            return self.batches(0..n, cols);
+            keyed.sort();
+            return self.batches(keyed.into_iter().map(|(_, r)| r), cols);
         };
         let eq = read.equal.len();
         let prefix = encode(&index.keys[..eq], &read.equal)?;
@@ -297,7 +324,6 @@ impl TableSource for MemTable {
             }
         }
         drop(all);
-        rows.sort_unstable();
         drop(idx);
         self.batches(rows.into_iter(), cols)
     }
@@ -375,6 +401,7 @@ mod tests {
         let t = table();
         let seek = IndexRead {
             columns: vec![1],
+            index: Vec::new(),
             equal: vec![Some(Value::Text("g3".into()))],
             range: None,
         };
@@ -382,6 +409,7 @@ mod tests {
         assert_eq!(n, 10_000);
         let range = IndexRead {
             columns: vec![1, 0],
+            index: Vec::new(),
             equal: vec![Some(Value::Text("g3".into()))],
             range: Some((
                 RangeEnd::Included(Value::Int64(13)),
@@ -405,6 +433,7 @@ mod tests {
         );
         let null = IndexRead {
             columns: vec![1],
+            index: Vec::new(),
             equal: vec![None],
             range: None,
         };

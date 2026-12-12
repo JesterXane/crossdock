@@ -15,13 +15,13 @@ use crossdb_ir::{ColSet, Expr, ExprId, Func, Ir};
 use crate::plan::{Access, Method, ScanCheck};
 
 /// One candidate: an index or a key read as a unique ascending index.
-struct Candidate {
-    label: String,
-    columns: Vec<usize>,
-    unique: bool,
+pub(crate) struct Candidate {
+    pub(crate) label: String,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) unique: bool,
 }
 
-fn candidates(table: &Table, indexes: &[Arc<Index>]) -> Vec<Candidate> {
+pub(crate) fn candidates(table: &Table, indexes: &[Arc<Index>]) -> Vec<Candidate> {
     let mut out = Vec::new();
     for ix in indexes {
         out.push(Candidate {
@@ -222,6 +222,7 @@ pub(crate) fn choose(table: &Table, indexes: &[Arc<Index>], u: &Usable) -> Chose
         index: None,
         seek_columns: Vec::new(),
         seek_names: Vec::new(),
+        index_columns: Vec::new(),
         predicate: Vec::new(),
         check: ScanCheck::Refused,
         exemption: None,
@@ -238,6 +239,7 @@ pub(crate) fn choose(table: &Table, indexes: &[Arc<Index>], u: &Usable) -> Chose
         access.index = Some(cand.label.clone());
         access.seek_columns = cand.columns[..matched].to_vec();
         access.seek_names = access.seek_columns.iter().map(|c| name(*c)).collect();
+        access.index_columns = cand.columns.clone();
         for (k, col) in cand.columns[..matched].iter().enumerate() {
             if k < eqs {
                 if let Some(x) = u.eq.iter().find(|x| x.column == *col) {

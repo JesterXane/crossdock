@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crossdb_ir::expr::Arg;
 use crossdb_ir::op::{ApplyKind, FrameUnits, JoinKind, Op, SetKind, SortKey};
 use crossdb_ir::{ColId, Expr, ExprId, Func, Ir, NodeId};
-use crossdb_opt::{Method, Plan, PlanId, PlanOp};
+use crossdb_opt::{Method, OrdCol, Order, Plan, PlanId, PlanOp};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
@@ -27,11 +27,13 @@ use crate::grant::QueryMemory;
 use crate::hashagg::{AggInput, AggSource, AggSpec, hash_aggregate};
 use crate::join::{JoinSpec, hash_join};
 use crate::keys::SortCol;
+use crate::mergejoin::{MergeSpec, merge_join};
 use crate::mr::{MatchParts, MatchSpec, match_recognize};
 use crate::pipeline::{Flow, Item, RowSpool, Rows, Shared, Source, Step, collect};
 use crate::progress::{Progress, QueryStats};
 use crate::sched::{ThreadWorkers, Workers};
 use crate::sort::{SortSpec, TopN, sort, top_n};
+use crate::sortagg::sorted_aggregate;
 use crate::source::{IndexRead, RangeEnd, Tables};
 use crate::spill::SpillDir;
 use crate::vector::{BatchBuilder, ColumnMeta};
@@ -157,6 +159,8 @@ impl<'a> Exec<'a> {
             PlanOp::Logical(n) => *n,
             PlanOp::Scan { ir, .. }
             | PlanOp::IndexNestedLoopJoin { ir, .. }
+            | PlanOp::MergeJoin { ir, .. }
+            | PlanOp::SortedAggregate { ir }
             | PlanOp::ElementScan { ir, .. } => *ir,
         }
     }
@@ -238,6 +242,20 @@ impl<'a> Exec<'a> {
                     self.inl_join(*n, pn.inputs[0], pn.inputs[1], *inner, cx)
                         .await
                 }
+                PlanOp::MergeJoin { ir: n, keys, dirs } => {
+                    let left = self.node(pn.inputs[0], cx).await?;
+                    let right = self.node(pn.inputs[1], cx).await?;
+                    self.merge_join(*n, keys, dirs, left, right, cx).await
+                }
+                PlanOp::SortedAggregate { ir: n } => {
+                    let Op::Aggregate { group, aggs, .. } = &self.ir.node(*n).op else {
+                        return Err(ExecError::internal(
+                            "a sorted aggregation over another operator",
+                        ));
+                    };
+                    let flow = self.node(pn.inputs[0], cx).await?;
+                    self.sorted_aggregate(*n, group, aggs, flow, cx).await
+                }
                 PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
                 PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
             }
@@ -274,6 +292,20 @@ impl<'a> Exec<'a> {
         }
         let table_types = src.types();
         let read = self.index_read(access, cols, &table_types, cx)?;
+        // An index read delivers its rows in the index's key order (decision 17): ascending, NULLs first.
+        let mut sorted = crossdb_opt::Order::new();
+        if read.is_some() {
+            for p in &access.index_columns {
+                match cols.get(*p) {
+                    Some(c) if outputs.contains(c) => sorted.push(crossdb_opt::OrdCol {
+                        col: *c,
+                        desc: false,
+                        nulls_first: true,
+                    }),
+                    _ => break,
+                }
+            }
+        }
         let flow = Flow {
             source: Source::Table {
                 table: src,
@@ -283,7 +315,8 @@ impl<'a> Exec<'a> {
             steps: Vec::new(),
             layout: outputs.to_vec(),
             types,
-            ordered: false,
+            ordered: !sorted.is_empty(),
+            sorted,
             card: self.card(n),
         };
         Ok(self.with_outer(flow, cx))
@@ -298,6 +331,14 @@ impl<'a> Exec<'a> {
         table_types: &[Type],
         cx: &Cx<'_>,
     ) -> Result<Option<IndexRead>> {
+        if access.method == Method::IndexScan {
+            return Ok(Some(IndexRead {
+                columns: access.index_columns.clone(),
+                index: access.index_columns.clone(),
+                equal: Vec::new(),
+                range: None,
+            }));
+        }
         if access.method == Method::FullScan || access.seek_columns.is_empty() {
             return Ok(None);
         }
@@ -385,6 +426,7 @@ impl<'a> Exec<'a> {
                             // A comparison with NULL matches nothing.
                             return Ok(Some(IndexRead {
                                 columns: access.seek_columns.clone(),
+                                index: access.index_columns.clone(),
                                 equal: vec![None],
                                 range: None,
                             }));
@@ -411,6 +453,7 @@ impl<'a> Exec<'a> {
         }
         Ok(Some(IndexRead {
             columns: access.seek_columns.clone(),
+            index: access.index_columns.clone(),
             equal,
             range,
         }))
@@ -468,7 +511,16 @@ impl<'a> Exec<'a> {
                 let spec = self.sort_spec(keys, &flow)?;
                 let layout = flow.layout.clone();
                 let rows = sort(spec, flow, &cx.shared, cx.workers).await?;
-                Ok(self.with_outer(Flow::rows(Arc::new(rows), layout, true), cx))
+                let mut f = Flow::rows(Arc::new(rows), layout, true);
+                f.sorted = keys
+                    .iter()
+                    .map(|k| crossdb_opt::OrdCol {
+                        col: k.col,
+                        desc: k.desc,
+                        nulls_first: k.nulls_first,
+                    })
+                    .collect();
+                Ok(self.with_outer(f, cx))
             }
             Op::Limit {
                 count,
@@ -524,6 +576,7 @@ impl<'a> Exec<'a> {
         flow.steps.push(Step::Project(items));
         flow.layout = layout;
         flow.types = types;
+        flow.keep_sorted();
         flow.card = self.card(n);
         Ok(flow)
     }
@@ -555,6 +608,7 @@ impl<'a> Exec<'a> {
             layout: cols.to_vec(),
             types,
             ordered: false,
+            sorted: crossdb_opt::Order::new(),
             card: self.card(n),
         };
         Ok(self.with_outer(flow, cx))
@@ -983,6 +1037,181 @@ impl<'a> Exec<'a> {
         Ok(self.with_outer(f, cx))
     }
 
+    /// `flow` with its rows in an order that starts with `want`: as it is when it is known to be (decision 17), or
+    /// sorted.
+    async fn ordered_by(&self, flow: Flow, want: &[OrdCol], cx: &Cx<'_>) -> Result<Flow> {
+        if flow.sorted_on(want) {
+            return Ok(flow);
+        }
+        let mut keys = Vec::with_capacity(want.len());
+        for o in want {
+            let p = flow
+                .pos(o.col)
+                .ok_or_else(|| ExecError::internal("an order column isn't in its input"))?;
+            keys.push((
+                p,
+                SortCol {
+                    ty: flow.types[p].clone(),
+                    desc: o.desc,
+                    nulls_first: o.nulls_first,
+                    coll: column_collation(self.ir, o.col)?,
+                },
+            ));
+        }
+        let layout = flow.layout.clone();
+        let types = flow.types.clone();
+        let rows = sort(SortSpec { keys, types }, flow, &cx.shared, cx.workers).await?;
+        let mut f = Flow::rows(Arc::new(rows), layout, true);
+        f.sorted = want.to_vec();
+        Ok(f)
+    }
+
+    /// A `MergeJoin` (decisions 1 and 17): both inputs ordered on the key pairs, as the planner found them; an
+    /// input that turns out not to be (an index read that fell back to a scan) is sorted first.
+    async fn merge_join(
+        &self,
+        n: NodeId,
+        keys: &[(ColId, ColId)],
+        dirs: &[(bool, bool)],
+        left: Flow,
+        right: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
+        let Op::Join { kind, on } = &ir.node(n).op else {
+            return Err(ExecError::internal("a merge join over another operator"));
+        };
+        let kind = *kind;
+        let want = |side: usize| -> Order {
+            keys.iter()
+                .zip(dirs)
+                .map(|(k, (desc, nulls_first))| OrdCol {
+                    col: if side == 0 { k.0 } else { k.1 },
+                    desc: *desc,
+                    nulls_first: *nulls_first,
+                })
+                .collect()
+        };
+        let left = self.ordered_by(left, &want(0), cx).await?;
+        let right = self.ordered_by(right, &want(1), cx).await?;
+        let left_sorted = left.sorted.clone();
+        let (lrows, llayout, _) = self.materialize(left, cx, "merge join left").await?;
+        let (rrows, rlayout, _) = self.materialize(right, cx, "merge join right").await?;
+        let pos = |layout: &[ColId], c: ColId| {
+            layout
+                .iter()
+                .position(|x| *x == c)
+                .ok_or_else(|| ExecError::internal("a merge join key isn't in its input"))
+        };
+        let (mut lk, mut rk, mut cols) = (Vec::new(), Vec::new(), Vec::new());
+        for ((l, r), (desc, nulls_first)) in keys.iter().zip(dirs) {
+            let lp = pos(&llayout, *l)?;
+            lk.push(lp);
+            rk.push(pos(&rlayout, *r)?);
+            cols.push(SortCol {
+                ty: lrows.types[lp].clone(),
+                desc: *desc,
+                nulls_first: *nulls_first,
+                coll: column_collation(ir, *l)?,
+            });
+        }
+        let mut combined = llayout.clone();
+        combined.extend(rlayout.iter().copied());
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(ir, *e, &mut conjs);
+        }
+        let mut residual = Vec::new();
+        for c in conjs {
+            let is_key = match ir.expr(c) {
+                Expr::Call {
+                    func: Func::Eq,
+                    args,
+                    ..
+                } => {
+                    let vals: Vec<&Expr> = args
+                        .iter()
+                        .filter_map(Arg::expr)
+                        .map(|e| ir.expr(e))
+                        .collect();
+                    matches!(vals.as_slice(), [Expr::Col(a), Expr::Col(b)]
+                        if keys.iter().any(|k| *k == (*a, *b) || *k == (*b, *a)))
+                }
+                _ => false,
+            };
+            if !is_key {
+                residual.push(self.compile(c, &combined)?);
+            }
+        }
+        let spec = MergeSpec {
+            kind,
+            left_keys: lk,
+            right_keys: rk,
+            cols,
+            residual,
+            left_types: lrows.types.clone(),
+            right_types: rrows.types.clone(),
+        };
+        let (rows, _) = merge_join(&spec, &lrows, &rrows, &cx.shared)?;
+        let mut layout = llayout;
+        if !matches!(kind, JoinKind::Semi | JoinKind::Anti) {
+            layout.extend(rlayout);
+        }
+        // Inner, left, semi and anti joins emit in the left input's order.
+        let keeps = matches!(
+            kind,
+            JoinKind::Inner | JoinKind::Left | JoinKind::Semi | JoinKind::Anti
+        );
+        let mut f = Flow::rows(Arc::new(rows), layout, keeps);
+        if keeps {
+            f.sorted = left_sorted;
+            f.keep_sorted();
+        }
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    /// A `SortedAggregate` (decisions 1 and 17): the input ordered on the grouping columns, in the order the
+    /// planner found, or sorted on them first.
+    async fn sorted_aggregate(
+        &self,
+        n: NodeId,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let g = group.len();
+        let covered = flow.ordered
+            && flow.sorted.len() >= g
+            && flow.sorted[..g].iter().all(|o| group.contains(&o.col))
+            && group
+                .iter()
+                .all(|c| flow.sorted[..g].iter().any(|o| o.col == *c));
+        let want: Order = if covered {
+            flow.sorted[..g].to_vec()
+        } else {
+            group
+                .iter()
+                .map(|c| OrdCol {
+                    col: *c,
+                    desc: false,
+                    nulls_first: true,
+                })
+                .collect()
+        };
+        let flow = self.ordered_by(flow, &want, cx).await?;
+        let rows = self
+            .aggregate_with(group, aggs, flow, cx, false, true)
+            .await?;
+        let mut layout = group.to_vec();
+        layout.extend(aggs.iter().map(|a| a.col));
+        let mut f = Flow::rows(Arc::new(rows), layout, true);
+        f.sorted = want;
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
     async fn aggregate(
         &self,
         n: NodeId,
@@ -1008,6 +1237,20 @@ impl<'a> Exec<'a> {
         flow: Flow,
         cx: &Cx<'_>,
         global: bool,
+    ) -> Result<Rows> {
+        self.aggregate_with(group, aggs, flow, cx, global, false)
+            .await
+    }
+
+    /// As [`Exec::aggregate_by`], by hash or, with `sorted`, over a flow whose groups' rows are adjacent.
+    async fn aggregate_with(
+        &self,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+        global: bool,
+        sorted: bool,
     ) -> Result<Rows> {
         let ir = self.ir;
         let mut gpos = Vec::with_capacity(group.len());
@@ -1084,6 +1327,16 @@ impl<'a> Exec<'a> {
             defs,
             global: group.is_empty() && (global || !aggs.is_empty()),
         };
+        if sorted {
+            let source = AggSource {
+                flow,
+                group: gpos,
+                aggs: inputs,
+            };
+            return Ok(sorted_aggregate(spec, source, &cx.shared, cx.workers)
+                .await?
+                .0);
+        }
         hash_aggregate(
             spec,
             vec![AggSource {

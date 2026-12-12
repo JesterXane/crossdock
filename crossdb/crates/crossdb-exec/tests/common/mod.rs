@@ -193,3 +193,21 @@ pub fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
     rows.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     rows
 }
+
+/// The `operator` and `access` columns of `sql`'s plan rows (wiki CrossDB-Plan-Format), as `Operator` or
+/// `Operator access`.
+pub fn plan_ops(db: &Arc<Db>, sql: &str) -> Vec<String> {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    big_stack(move || {
+        let ir = db.lower(&sql).unwrap();
+        let plan = crossdb_opt::plan(&ir, &db.cat).unwrap();
+        plan.rows(&ir)
+            .into_iter()
+            .map(|r| match r.access {
+                Some(a) => format!("{} {a}", r.operator),
+                None => r.operator,
+            })
+            .collect()
+    })
+}

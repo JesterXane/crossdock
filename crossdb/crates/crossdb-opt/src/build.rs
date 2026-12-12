@@ -4,6 +4,10 @@
 //! On the way down it carries a [`Ctx`]: the conjuncts that may restrict the reads below (from `Filter` nodes and
 //! join conditions, through the nodes that let them pass), and the columns whose values are known before a read
 //! (an `Apply`'s outer columns, the outer input of an index nested-loop join, a `Match`'s input).
+//!
+//! On the way back up it records the [`Order`] each plan node delivers its rows in (DB 42 decision 17), and turns a
+//! `Join` into a `MergeJoin` and an `Aggregate` into a `SortedAggregate` when their inputs are ordered on their keys
+//! (wiki CrossDB-CrossQL-Reference, "Access paths", "Order", "Merge joins" and "Sorted aggregation").
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,8 +18,67 @@ use crossdb_ir::graph::{EdgeDir, Element, LabelExpr, PathTerm};
 use crossdb_ir::op::{JoinKind, QName};
 use crossdb_ir::{ColId, ColSet, Expr, ExprId, Func, Ir, NodeId, Op};
 
-use crate::access::{Chosen, Usable, choose, conjuncts};
-use crate::plan::{Access, Plan, PlanId, PlanNode, PlanOp, ScanCheck};
+use crate::access::{Chosen, Usable, candidates, choose, conjuncts};
+use crate::plan::{Access, Method, Plan, PlanId, PlanNode, PlanOp, ScanCheck};
+
+/// One column of an [`Order`]: the column, compared under its collation, in a direction with a NULL placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrdCol {
+    pub col: ColId,
+    pub desc: bool,
+    pub nulls_first: bool,
+}
+
+/// The order a plan node delivers its rows in: by its first column, then its second, and so on. Empty: no order.
+pub type Order = Vec<OrdCol>;
+
+/// The order an index's key gives: ascending, NULLs first (`row-key/1`, wiki CrossDB-Storage-Format).
+fn key_col(col: ColId) -> OrdCol {
+    OrdCol {
+        col,
+        desc: false,
+        nulls_first: true,
+    }
+}
+
+/// Whether `order` starts with every column of `group`, in any order of them.
+fn covers(group: &[ColId], order: &[OrdCol]) -> bool {
+    order.len() >= group.len()
+        && order[..group.len()].iter().all(|o| group.contains(&o.col))
+        && group
+            .iter()
+            .all(|g| order[..group.len()].iter().any(|o| o.col == *g))
+}
+
+/// Key pairs lined up with both inputs' orders: (left column, right column) pairs, and each pair's (descending,
+/// NULLs first).
+type LinedUp = (Vec<(ColId, ColId)>, Vec<(bool, bool)>);
+
+/// A `Scan`'s table, and its columns as (IR column, table position).
+type ScanColumns = (Arc<Table>, Vec<(ColId, usize)>);
+
+/// Lines the equality `pairs` up with the start of both orders: the pairs in the order both inputs are sorted by,
+/// with each pair's direction and NULL placement, if they line up.
+fn line_up(pairs: &[(ColId, ColId)], left: &[OrdCol], right: &[OrdCol]) -> Option<LinedUp> {
+    let k = pairs.len();
+    if k == 0 || left.len() < k || right.len() < k {
+        return None;
+    }
+    let mut used = vec![false; k];
+    let mut keys = Vec::with_capacity(k);
+    let mut dirs = Vec::with_capacity(k);
+    for i in 0..k {
+        let (l, r) = (left[i], right[i]);
+        if (l.desc, l.nulls_first) != (r.desc, r.nulls_first) {
+            return None;
+        }
+        let j = (0..k).find(|&j| !used[j] && pairs[j] == (l.col, r.col))?;
+        used[j] = true;
+        keys.push(pairs[j]);
+        dirs.push((l.desc, l.nulls_first));
+    }
+    Some((keys, dirs))
+}
 
 /// The most nodes a plan may have (decision 32): more is `CQ-PLAN-0002`.
 pub const MAX_PLAN_NODES: usize = 1_000_000;
@@ -59,6 +122,7 @@ fn plan_limited(ir: &Ir, catalog: &dyn Catalog, limit: usize) -> Result<Plan, Pl
         ir,
         cat: catalog,
         plan: Plan::default(),
+        orders: Vec::new(),
         limit,
     };
     let roots = ir
@@ -69,6 +133,7 @@ fn plan_limited(ir: &Ir, catalog: &dyn Catalog, limit: usize) -> Result<Plan, Pl
         let id = b.walk(r, Ctx::default())?;
         b.plan.roots.push(id);
     }
+    b.plan.orders = b.orders;
     Ok(b.plan)
 }
 
@@ -108,6 +173,9 @@ struct Ctx {
     known: ColSet,
     /// The columns of the other input of the join being planned as an index nested-loop join.
     lookup: ColSet,
+    /// The order a merge join or sorted aggregation above wants: a full scan below may become an index scan to
+    /// deliver it. It passes `Filter` and `Project` nodes only.
+    want: Option<Order>,
 }
 
 impl Ctx {
@@ -125,6 +193,7 @@ impl Ctx {
             conjs: Vec::new(),
             known: self.known.clone(),
             lookup: ColSet::new(),
+            want: None,
         }
     }
 }
@@ -133,6 +202,8 @@ struct Builder<'a> {
     ir: &'a Ir,
     cat: &'a dyn Catalog,
     plan: Plan,
+    /// The order each plan node delivers, by [`PlanId`].
+    orders: Vec<Order>,
     /// [`MAX_PLAN_NODES`], or less in a test.
     limit: usize,
 }
@@ -196,6 +267,15 @@ enum Prev {
 
 impl Builder<'_> {
     fn push(&mut self, op: PlanOp, inputs: Vec<PlanId>) -> Result<PlanId, PlanError> {
+        self.push_ordered(op, inputs, Order::new())
+    }
+
+    fn push_ordered(
+        &mut self,
+        op: PlanOp,
+        inputs: Vec<PlanId>,
+        order: Order,
+    ) -> Result<PlanId, PlanError> {
         if self.plan.nodes.len() >= self.limit {
             return Err(PlanError {
                 code: "CQ-PLAN-0002",
@@ -209,6 +289,7 @@ impl Builder<'_> {
             });
         }
         self.plan.nodes.push(PlanNode { op, inputs });
+        self.orders.push(order);
         Ok(PlanId((self.plan.nodes.len() - 1) as u32))
     }
 
@@ -226,22 +307,40 @@ impl Builder<'_> {
                 let mut c = ctx;
                 conjuncts(ir, *pred, &mut c.conjs);
                 let i = self.walk(node.inputs[0], c.into(ir, node.inputs[0]))?;
-                self.push(PlanOp::Logical(n), vec![i])
+                let order = self.orders[i.index()].clone();
+                self.push_ordered(PlanOp::Logical(n), vec![i], order)
             }
             Op::Project { .. } => {
                 let i = self.walk(node.inputs[0], ctx.into(ir, node.inputs[0]))?;
-                self.push(PlanOp::Logical(n), vec![i])
+                let order = self.truncate(&self.orders[i.index()], n);
+                self.push_ordered(PlanOp::Logical(n), vec![i], order)
             }
             Op::Scan { .. } => {
-                let chosen = self.scan_access(n, &ctx)?;
-                self.push(
-                    PlanOp::Scan {
-                        ir: n,
-                        access: chosen.access,
-                    },
-                    Vec::new(),
-                )
+                let mut access = self.scan_access(n, &ctx)?.access;
+                if access.method == Method::FullScan
+                    && let Some(want) = &ctx.want
+                    && let Some(a) = self.index_scan(n, &access, want)?
+                {
+                    access = a;
+                }
+                let order = self.scan_order(n, &access)?;
+                self.push_ordered(PlanOp::Scan { ir: n, access }, Vec::new(), order)
             }
+            Op::Sort { keys } => {
+                let i = self.walk(node.inputs[0], ctx.barrier())?;
+                let order = keys
+                    .iter()
+                    .map(|k| OrdCol {
+                        col: k.col,
+                        desc: k.desc,
+                        nulls_first: k.nulls_first,
+                    })
+                    .collect();
+                self.push_ordered(PlanOp::Logical(n), vec![i], order)
+            }
+            Op::Aggregate {
+                group, sets: None, ..
+            } if !group.is_empty() => self.aggregate(n, group, ctx),
             Op::Join { kind, on } => self.join(n, *kind, *on, ctx),
             Op::Apply { .. } => {
                 // An Apply keeps or drops each left row whole, so a conjunct on the left columns may pass.
@@ -260,6 +359,195 @@ impl Builder<'_> {
                 self.push(PlanOp::Logical(n), ins)
             }
         }
+    }
+
+    /// `order` cut at the first column the node `n` doesn't output.
+    fn truncate(&self, order: &[OrdCol], n: NodeId) -> Order {
+        let outs = outputs(self.ir, n);
+        order
+            .iter()
+            .take_while(|o| outs.contains(o.col))
+            .copied()
+            .collect()
+    }
+
+    /// The `Scan` `n`'s columns by table position: (IR column, table position).
+    fn scan_positions(&self, n: NodeId) -> Result<ScanColumns, PlanError> {
+        let ir = self.ir;
+        let Op::Scan { table, cols, .. } = &ir.node(n).op else {
+            return Err(internal("scan_positions on a node that isn't a Scan"));
+        };
+        let t = self.table(&catalog_name(table))?;
+        let mut pos = Vec::new();
+        for c in cols {
+            if let Some((_, name)) = &ir.column(*c).base
+                && let Some(p) = t.column(&Ident::quoted(name.clone()))
+            {
+                pos.push((*c, p));
+            }
+        }
+        Ok((t, pos))
+    }
+
+    /// The order a read of the `Scan` `n` through the index on the table positions `index` delivers: the index's
+    /// columns, up to the first one the `Scan` doesn't output.
+    fn index_order(&self, n: NodeId, pos: &[(ColId, usize)], index: &[usize]) -> Order {
+        let outs = outputs(self.ir, n);
+        let mut order = Order::new();
+        for p in index {
+            match pos.iter().find(|(c, x)| x == p && outs.contains(*c)) {
+                Some((c, _)) => order.push(key_col(*c)),
+                None => break,
+            }
+        }
+        order
+    }
+
+    /// The order the `Scan` `n` read with `access` delivers.
+    fn scan_order(&self, n: NodeId, access: &Access) -> Result<Order, PlanError> {
+        if access.method == Method::FullScan {
+            return Ok(Order::new());
+        }
+        let (_, pos) = self.scan_positions(n)?;
+        Ok(self.index_order(n, &pos, &access.index_columns))
+    }
+
+    /// The `Scan` `n`'s full scan `access` as an index scan of the first candidate whose order starts with `want`.
+    fn index_scan(
+        &self,
+        n: NodeId,
+        access: &Access,
+        want: &[OrdCol],
+    ) -> Result<Option<Access>, PlanError> {
+        let (t, pos) = self.scan_positions(n)?;
+        let indexes = self.cat.indexes_on(&t.name);
+        for cand in candidates(&t, &indexes) {
+            let order = self.index_order(n, &pos, &cand.columns);
+            if order.len() >= want.len() && order[..want.len()] == *want {
+                let mut a = access.clone();
+                a.method = Method::IndexScan;
+                a.index = Some(cand.label.clone());
+                a.seek_names = cand
+                    .columns
+                    .iter()
+                    .map(|c| t.columns[*c].name.text.clone())
+                    .collect();
+                a.seek_columns = cand.columns.clone();
+                a.index_columns = cand.columns;
+                return Ok(Some(a));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The orders the subtree `n`, read with `ctx`, can deliver without a sort: a `Sort`'s keys, or, through
+    /// `Filter` and `Project` nodes, a `Scan`'s index order, or each candidate's order when it would be a full scan.
+    fn options(&self, top: NodeId, ctx: &Ctx) -> Result<Vec<Order>, PlanError> {
+        let ir = self.ir;
+        let mut n = top;
+        let mut c = ctx.clone().into(ir, n);
+        let found: Vec<Order> = loop {
+            let node = ir.node(n);
+            match &node.op {
+                Op::Filter { pred } => {
+                    conjuncts(ir, *pred, &mut c.conjs);
+                    n = node.inputs[0];
+                    c = c.into(ir, n);
+                }
+                Op::Project { .. } => {
+                    n = node.inputs[0];
+                    c = c.into(ir, n);
+                }
+                Op::Sort { keys } => {
+                    break vec![
+                        keys.iter()
+                            .map(|k| OrdCol {
+                                col: k.col,
+                                desc: k.desc,
+                                nulls_first: k.nulls_first,
+                            })
+                            .collect(),
+                    ];
+                }
+                Op::Scan { .. } => {
+                    let access = self.scan_access(n, &c)?.access;
+                    let (t, pos) = self.scan_positions(n)?;
+                    if access.method != Method::FullScan {
+                        break vec![self.index_order(n, &pos, &access.index_columns)];
+                    }
+                    let indexes = self.cat.indexes_on(&t.name);
+                    break candidates(&t, &indexes)
+                        .iter()
+                        .map(|cand| self.index_order(n, &pos, &cand.columns))
+                        .collect();
+                }
+                _ => break Vec::new(),
+            }
+        };
+        Ok(found
+            .iter()
+            .map(|o| self.truncate(o, top))
+            .filter(|o| !o.is_empty())
+            .collect())
+    }
+
+    /// An `Aggregate` with grouping columns and no grouping sets: a `SortedAggregate` when its input delivers an
+    /// order that starts with its grouping columns, asking a full scan below for an index scan where that helps.
+    fn aggregate(&mut self, n: NodeId, group: &[ColId], ctx: Ctx) -> Result<PlanId, PlanError> {
+        let ir = self.ir;
+        let input = ir.node(n).inputs[0];
+        let mut ic = ctx.barrier().into(ir, input);
+        ic.want = self
+            .options(input, &ic)?
+            .into_iter()
+            .find(|o| covers(group, o))
+            .map(|o| o[..group.len()].to_vec());
+        let i = self.walk(input, ic)?;
+        let order = &self.orders[i.index()];
+        if covers(group, order) {
+            let kept: Order = order
+                .iter()
+                .take_while(|o| group.contains(&o.col))
+                .copied()
+                .collect();
+            return self.push_ordered(PlanOp::SortedAggregate { ir: n }, vec![i], kept);
+        }
+        self.push(PlanOp::Logical(n), vec![i])
+    }
+
+    /// The `eq(a, b)` conjuncts between a column of `l` and a column of `r` of the same type and collation, as
+    /// (left column, right column).
+    fn eq_pairs(&self, conjs: &[ExprId], l: NodeId, r: NodeId) -> Vec<(ColId, ColId)> {
+        let ir = self.ir;
+        let (lo, ro) = (outputs(ir, l), outputs(ir, r));
+        let mut out = Vec::new();
+        for &c in conjs {
+            let Expr::Call {
+                func: Func::Eq,
+                args,
+                ..
+            } = ir.expr(c)
+            else {
+                continue;
+            };
+            let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+            let [a, b] = vals.as_slice() else { continue };
+            let (Expr::Col(a), Expr::Col(b)) = (ir.expr(*a), ir.expr(*b)) else {
+                continue;
+            };
+            let pair = if lo.contains(*a) && ro.contains(*b) {
+                (*a, *b)
+            } else if lo.contains(*b) && ro.contains(*a) {
+                (*b, *a)
+            } else {
+                continue;
+            };
+            let (x, y) = (ir.column(pair.0), ir.column(pair.1));
+            if x.ty == y.ty && x.collation == y.collation && !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        out
     }
 
     /// The access path of the `Scan` `n` with the conjuncts and known columns of `ctx`.
@@ -391,8 +679,38 @@ impl Builder<'_> {
             };
             return self.push(PlanOp::IndexNestedLoopJoin { ir: n, inner }, vec![li, ri]);
         }
-        let li = self.walk(l, lc.into(ir, l))?;
-        let ri = self.walk(r, rc.into(ir, r))?;
+        let mut lc = lc.into(ir, l);
+        let mut rc = rc.into(ir, r);
+        let pairs = if kind == K::Cross {
+            Vec::new()
+        } else {
+            self.eq_pairs(&on_conjs, l, r)
+        };
+        if !pairs.is_empty() {
+            let lopts = self.options(l, &lc)?;
+            let ropts = self.options(r, &rc)?;
+            'find: for lo in &lopts {
+                for ro in &ropts {
+                    if line_up(&pairs, lo, ro).is_some() {
+                        lc.want = Some(lo[..pairs.len()].to_vec());
+                        rc.want = Some(ro[..pairs.len()].to_vec());
+                        break 'find;
+                    }
+                }
+            }
+        }
+        let li = self.walk(l, lc)?;
+        let ri = self.walk(r, rc)?;
+        if let Some((keys, dirs)) =
+            line_up(&pairs, &self.orders[li.index()], &self.orders[ri.index()])
+        {
+            let order = match kind {
+                K::Inner | K::Left | K::Semi | K::Anti => self.orders[li.index()].clone(),
+                _ => Order::new(),
+            };
+            let order = self.truncate(&order, n);
+            return self.push_ordered(PlanOp::MergeJoin { ir: n, keys, dirs }, vec![li, ri], order);
+        }
         self.push(PlanOp::Logical(n), vec![li, ri])
     }
 
