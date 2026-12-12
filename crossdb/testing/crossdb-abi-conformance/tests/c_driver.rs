@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crossdb_abi_conformance::{Cases, Mode, Transcript, compare, load, plan, workspace_root};
+use crossdb_abi_conformance::{
+    Cases, Mode, Transcript, canonical, compare, load, plan, workspace_root,
+};
 
 /// `target/<profile>`: the ancestor of this test binary whose parent is the target directory (the binary sits
 /// deeper under it, in `deps/` or `build/<package>/<hash>/out/` depending on Cargo's layout).
@@ -15,8 +17,8 @@ fn profile_dir() -> PathBuf {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("target"));
-    let target = target.canonicalize().unwrap_or(target);
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let target = canonical(&target);
+    let exe = canonical(&exe);
     exe.ancestors()
         .find(|p| p.parent() == Some(target.as_path()))
         .expect("the test binary is under the target directory")

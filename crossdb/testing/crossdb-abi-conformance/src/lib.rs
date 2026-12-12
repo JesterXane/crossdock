@@ -50,10 +50,29 @@ impl Mode {
 
 /// The workspace root (`crossdb/`).
 pub fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+/// `path` canonicalized, without the verbatim prefix Windows adds (`\\?\C:\...` becomes `C:\...`, and
+/// `\\?\UNC\server\share` becomes `\\server\share`), because `cl.exe` and `cmd` can't open verbatim paths.
+/// Falls back to `path` itself when it can't be canonicalized.
+pub fn canonical(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(c) => strip_verbatim(&c),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// `path` without a Windows verbatim prefix (`\\?\` or `\\?\UNC\`); any other path unchanged.
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// The `abi` cases: every file of version 2's golden directory, read. Problems are the reader's.
@@ -704,6 +723,22 @@ pub fn compare(cases: &Cases<'_>, mode: Mode, t: &Transcript) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_stripped() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\D:\a\crossdb\driver\conformance.c")),
+            PathBuf::from(r"D:\a\crossdb\driver\conformance.c")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\crossdb")),
+            PathBuf::from(r"\\server\share\crossdb")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("/home/u/crossdb")),
+            PathBuf::from("/home/u/crossdb")
+        );
+    }
 
     #[test]
     fn hex_round_trips() {
