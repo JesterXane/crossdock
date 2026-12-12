@@ -5,11 +5,18 @@
 //! naming the step and the position 0:0 (there is no text yet). [`Dynamic::prepare`] renders a pipe query and runs
 //! it through the same steps as a declared query (`query::check_text`), so it gets the same signature, or the same
 //! errors, located in the rendered text (line 1 is its first line).
+//!
+//! Each step names its table, column or foreign key by a [`DynamicName`]: a string, or one of ORM 5's typed handles
+//! (`item::TABLE`, `item::NAME`, `item::FK_ITEM_BRAND_ID`; JAM-962 decision 11).
 
 use orm_compile::ddl::ident;
 use orm_compile::model::TableModel;
 use orm_schema::Pos;
 use orm_schema::ast::{Loc, QueryText};
+
+use std::borrow::Cow;
+
+use orm_runtime::{Column, ForeignKey, Table};
 
 use crate::query::{Context, Header, crossql_type};
 use crate::{Checked, Error, QuerySig, code};
@@ -52,6 +59,48 @@ impl Cmp {
 pub enum Dir {
     Asc,
     Desc,
+}
+
+/// What a builder step names: a table (`"item"`, `item::TABLE`), a column as `table.column` (`"item.name"`,
+/// `item::NAME`) or a foreign key (`"fk_item_brand_id"`, `item::FK_ITEM_BRAND_ID`).
+pub trait DynamicName {
+    fn dynamic_name(&self) -> Cow<'_, str>;
+}
+
+impl DynamicName for str {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl DynamicName for String {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl<N: DynamicName + ?Sized> DynamicName for &N {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        (**self).dynamic_name()
+    }
+}
+
+impl<E> DynamicName for Table<E> {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.name)
+    }
+}
+
+impl<E, T> DynamicName for Column<E, T> {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        Cow::Owned(self.qualified())
+    }
+}
+
+impl<F, T> DynamicName for ForeignKey<F, T> {
+    fn dynamic_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.name)
+    }
 }
 
 /// The name a prepared dynamic query's signature carries.
@@ -105,7 +154,9 @@ fn step_error(step: String, message: String) -> Error {
 
 impl<'a> Dynamic<'a> {
     /// Starts a query that reads `table`.
-    pub fn from(checked: &'a Checked, table: &str) -> Result<Dynamic<'a>, Error> {
+    pub fn from(checked: &'a Checked, table: impl DynamicName) -> Result<Dynamic<'a>, Error> {
+        let table = table.dynamic_name();
+        let table = table.as_ref();
         let start = checked
             .model
             .tables
@@ -158,7 +209,9 @@ impl<'a> Dynamic<'a> {
 
     /// Joins the table at the other end of the foreign key `fk`, declared on a table of the query or on the table it
     /// brings in. The join is an inner join on the key's columns.
-    pub fn join(mut self, fk: &str) -> Result<Dynamic<'a>, Error> {
+    pub fn join(mut self, fk: impl DynamicName) -> Result<Dynamic<'a>, Error> {
+        let fk = fk.dynamic_name();
+        let fk = fk.as_ref();
         let err = |m: String| step_error(format!("join({fk:?})"), m);
         let tables = &self.checked.model.tables;
         let (owner, key) = tables
@@ -230,15 +283,15 @@ impl<'a> Dynamic<'a> {
     }
 
     /// Adds `column <cmp> $pN` (or a null test), joined to the other filters by `AND`.
-    pub fn filter(mut self, column: &str, cmp: Cmp) -> Result<Dynamic<'a>, Error> {
-        let c = self.col("filter", column)?;
+    pub fn filter(mut self, column: impl DynamicName, cmp: Cmp) -> Result<Dynamic<'a>, Error> {
+        let c = self.col("filter", &column.dynamic_name())?;
         self.filters.push((c, cmp));
         Ok(self)
     }
 
     /// Sorts by `column`; later calls break ties of earlier ones.
-    pub fn order_by(mut self, column: &str, dir: Dir) -> Result<Dynamic<'a>, Error> {
-        let c = self.col("order_by", column)?;
+    pub fn order_by(mut self, column: impl DynamicName, dir: Dir) -> Result<Dynamic<'a>, Error> {
+        let c = self.col("order_by", &column.dynamic_name())?;
         self.order.push((c, dir));
         Ok(self)
     }
@@ -255,11 +308,11 @@ impl<'a> Dynamic<'a> {
         self
     }
 
-    /// Returns the listed columns, in this order.
-    pub fn select(mut self, columns: &[&str]) -> Result<Dynamic<'a>, Error> {
+    /// Returns the listed columns, in this order. Columns of different types mix: `&[&item::SKU, &"brand.name"]`.
+    pub fn select(mut self, columns: &[&dyn DynamicName]) -> Result<Dynamic<'a>, Error> {
         let cols = columns
             .iter()
-            .map(|c| self.col("select", c))
+            .map(|c| self.col("select", &c.dynamic_name()))
             .collect::<Result<Vec<_>, _>>()?;
         self.output = Output::Select(cols);
         Ok(self)

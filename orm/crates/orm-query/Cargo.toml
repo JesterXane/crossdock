@@ -13,6 +13,7 @@ layer = "query"
 [dependencies]
 orm-schema = { path = "../orm-schema" }
 orm-compile = { path = "../orm-compile" }
+orm-runtime = { path = "../orm-runtime" }
 crossdb-bind = { path = "../../../crossdb/crates/crossdb-bind" }
 crossdb-catalog = { path = "../../../crossdb/crates/crossdb-catalog" }
 crossdb-crossql = { path = "../../../crossdb/crates/crossdb-crossql" }

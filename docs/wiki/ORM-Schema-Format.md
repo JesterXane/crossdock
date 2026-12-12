@@ -223,7 +223,7 @@ For each table, the model holds:
 - its **functional dependencies**: the primary key's implied one, from the key to every other column (decision 5), plus each written `fd`;
 - its multi-valued and join dependencies, foreign keys, CHECK constraints and query paths, as written, each path with its scan exemption's reason if it has one;
 - its **indexes**: the explicit `index` members, plus the derived ones (below);
-- whether it is a **subtype** of another table. A table is a subtype of T when its primary key is also a foreign key to T's primary key (decision 9). ORM 5 and ORM 6 generate a subtype as an optional one-to-zero-or-one part of T. Subtype tables are where rule 5 puts optional facts.
+- whether it is a **subtype** of another table. A table is a subtype of T when its primary key is also a foreign key to T's primary key (decision 9). ORM 5 generates a subtype table as an entity of its own, like any other table; generating it as an optional one-to-zero-or-one part of T is planned and not built. Subtype tables are where rule 5 puts optional facts.
 
 The model is a set of Rust types with no on-disk form (decision 13).
 
@@ -342,7 +342,7 @@ The path `by_brand` needs no index of its own: `ix_item_fk_brand_id`'s leading c
 
 ## Query checking
 
-ORM 4 (JAM-961; crate `orm/crates/orm-query`, layer `query`) checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, so the ORM never has a second CrossQL parser. It reads a file `orm-compile` accepted, and gives each declared query a typed **signature**. The code generators (ORM 5, ORM 6) build typed methods from the signatures. A test runs these checks over every module schema file on each `cargo test` in `orm.yml`, so a wrong query fails **Build and test** (decision 13). Like the parser and the compiler, the checker stops at the first error, in file order.
+ORM 4 (JAM-961; crate `orm/crates/orm-query`, layer `query`) checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, so the ORM never has a second CrossQL parser. It reads a file `orm-compile` accepted, and gives each declared query a typed **signature**. The code generators build typed methods from the signatures: ORM 5 for Rust ([ORM Rust Output](ORM-Rust-Output)), ORM 6 (planned) for C#. A test runs these checks over every module schema file on each `cargo test` in `orm.yml`, so a wrong query fails **Build and test** (decision 13). Like the parser and the compiler, the checker stops at the first error, in file order.
 
 ### Steps
 
@@ -456,14 +456,15 @@ let q = Dynamic::from(&checked, "item")?
     .filter("item.discontinued_on", Cmp::IsNull)?
     .order_by("item.sku", Dir::Asc)?
     .limit(50)
-    .returns_entity()                      // or .select(&["item.id", "item.sku"])?
+    .returns_entity()                      // or .select(&[&"item.id", &"item.sku"])?
     .prepare()?;                           // parse, bind, plan under FORBID, signature
 ```
 
 - Each step is checked when it is called. A table the file doesn't have, a column not of a table in the query (columns are named `table.column`), an unknown foreign key, or a join whose tables are both, or neither, in the query already is `query-bind` (decision 30), with no CrossQL code, the position 0:0 and a message naming the step: `filter("item.nme"): item has no column nme`.
 - `join(fk)` follows a declared foreign key from either end: from the table that declares it to the table it references, or back. It is an inner join on the key's columns.
 - `Cmp` is `Eq`, `NotEq`, `Lt`, `LtEq`, `Gt`, `GtEq`, `IsNull` or `IsNotNull`. Each comparison other than the two null tests adds a parameter `$p1`, `$p2`, … in filter order, typed from its column and not accepting NULL. Filters are joined by `AND`.
-- `prepare()` renders a pipe query (`FROM`, then `|> JOIN`, `|> WHERE`, `|> ORDER BY`, `|> LIMIT` and `|> SELECT` steps; no `SELECT` without `returns_entity()` or `select`) and checks it as a declared query named `dynamic`, with no `returns`, or with `returns` of the start table after `returns_entity()`, which selects the start table's columns in schema order. Its errors are located in the rendered text (line 1, column 1 is its first byte), which `text()` returns. ORM 5 and ORM 9 expose the builder to Rust and C#.
+- `prepare()` renders a pipe query (`FROM`, then `|> JOIN`, `|> WHERE`, `|> ORDER BY`, `|> LIMIT` and `|> SELECT` steps; no `SELECT` without `returns_entity()` or `select`) and checks it as a declared query named `dynamic`, with no `returns`, or with `returns` of the start table after `returns_entity()`, which selects the start table's columns in schema order. Its errors are located in the rendered text (line 1, column 1 is its first byte), which `text()` returns.
+- Each step takes any `DynamicName`: a string, or one of the typed handles ORM 5 generates (`item::TABLE`, `item::NAME`, `item::FK_ITEM_BRAND_ID`; see [ORM Rust Output](ORM-Rust-Output#dynamic-queries)). `select` takes `&[&dyn DynamicName]`, so `select(&[&"item.id", &"item.sku"])` or `select(&[&item::ID, &item::SKU])`. ORM 9 (planned) exposes the builder to C#.
 
 ## Canonical form
 

@@ -34,6 +34,7 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [ARCH Contract IDL Format](ARCH-Contract-IDL-Format): the `.cxi` format contract packages are written in, and the C# and Rust `arch-idlgen` generates from it
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [ORM Schema Format](ORM-Schema-Format): the schema language every module's `.cxs` file is written in (format 1): its grammar, types, policies, errors and canonical form
+- [ORM Rust Output](ORM-Rust-Output): the Rust that ORM 5 generates from a schema file: entities with dirty bits, views over batches, typed query functions and handles, and the runtime they use
 - [ORM Code Guide](ORM-Code-Guide): how the `orm/` workspace's code is organized, and a chapter per ORM ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done

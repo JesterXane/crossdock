@@ -1,0 +1,18 @@
+[package]
+name = "orm-codegen"
+description = "Generates Rust (ORM 5, JAM-962) from a checked schema file: entities with dirty bits, borrowed row views, typed query functions and handles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "codegen"
+
+[dependencies]
+orm-schema = { path = "../orm-schema" }
+orm-compile = { path = "../orm-compile" }
+orm-query = { path = "../orm-query" }
+orm-runtime = { path = "../orm-runtime" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

@@ -89,7 +89,7 @@ cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapsh
 
 ## orm/
 
-`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list started empty (only the built-in `test`, `tool` and `demo` layers); each ORM ticket adds the layer of the crate it creates. Layers so far: `syntax` (ORM 2), `compile` (ORM 3) and `query` (ORM 4). Its format registry, `orm/formats.txt`, holds `orm-schema/1` (ORM 2), `orm-compile/1` (ORM 3) and `orm-query/1` (ORM 4).
+`orm/` is the ORM Cargo workspace (ORM 1, JAM-958; epic JAM-956), laid out like `arch/`: same pinned toolchain, warnings as errors, `path-workspaces = ["../crossdb"]`. Its `layers` list started empty (only the built-in `test`, `tool` and `demo` layers); each ORM ticket adds the layer of the crate it creates. Layers so far, lowest first: `runtime` (ORM 5), `syntax` (ORM 2), `compile` (ORM 3), `query` (ORM 4) and `codegen` (ORM 5). Its format registry, `orm/formats.txt`, holds `orm-schema/1` (ORM 2), `orm-compile/1` (ORM 3) and `orm-query/1` (ORM 4).
 
 - `testing/orm-gates` (test): proves the gates on `orm/`. The real workspace passes; throwaway workspaces on `orm/`'s own root `Cargo.toml` with a crates.io dependency (rule 12) or an `unsafe` block without `// SAFETY:` (rule 15) are refused.
 - `demos/orm-gates-demo` (demo): ORM 1's visual demo of the same steps, built on `orm-gates`' library.
@@ -99,6 +99,10 @@ cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapsh
 - `demos/orm-compile-demo` (demo): ORM 3's visual demo (the modules compiled, one refusal per check, the DDL) and `check <file.cxs> [--ddl]`.
 - `crates/orm-query` (query): the declared-query checker (ORM 4, JAM-961): every CHECK, declared query and policy text bound with CrossDB's parser, binder and planner (`SCAN POLICY FORBID`), typed signatures (format `orm-query/1`, wiki ORM-Schema-Format, "Query checking") and the dynamic builder, with golden files. It runs on a thread with at least 4 MiB of stack (CrossDB's parser needs it). `ORM_GOLDEN_WRITE=1 cargo test -p orm-query` writes missing expected files for review.
 - `demos/orm-query-demo` (demo): ORM 4's visual demo (signatures, located errors, restricted policy languages, the module files, the dynamic builder) and `check <file.cxs>`.
+- `crates/orm-runtime` (runtime): what generated Rust uses (ORM 5, JAM-962; wiki ORM-Rust-Output): `BatchRef` over DB 41's batch layout and its `check`, the dirty bits and exact equality, the typed handles, the `Execute` trait, and an in-memory executor (`mem`) for tests and demos.
+- `crates/orm-codegen` (codegen): generates Rust from a checked schema file, in rustfmt's layout; `build(schema)` is what a crate's `build.rs` calls. Its snapshots are in `snapshots/` (not `golden/`: generated code is not a registered format). `ORM_SNAPSHOT_WRITE=1 cargo test -p orm-codegen` rewrites them for review; the snapshot test also runs `rustfmt --check` on each.
+- `testing/orm-codegen-compile` (test): generates the six snapshot schemas in `build.rs` and includes them, so clippy covers generated code; its tests run the generated code on the in-memory executor and drive the dynamic builder with generated handles.
+- `demos/orm-codegen-demo` (demo): ORM 5's visual demo (generated code, dirty bits, views, query functions, the module files) and `generate <file.cxs>`; its `scenes` test runs every scene.
 - `testing/orm-plan-paths` (test): DB 46's (JAM-773) query-path test. It compiles `messaging.cxs`, binds its DDL into a CrossDB catalog and plans each declared path's lookup under `SCAN POLICY FORBID`: every one is an index access, and removing a path's index makes its lookup a refused full scan (`CQ-PLAN-0001`).
 
 Run from `orm/`. These are the checks `.github/workflows/orm.yml` runs on x86_64 Linux, aarch64 Linux and Windows:
