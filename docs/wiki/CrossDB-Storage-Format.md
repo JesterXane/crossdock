@@ -765,7 +765,7 @@ Bit 0 is the `ALLOC` page itself and is always set. An `ALLOC` page that was nev
 
 ### LOCATOR pages (`page-locator/1`)
 
-Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 33, 34 and 75; rule 14). The Locator maps each record's UID (a database-wide `u64` ID, decision 31) to its coordinate, the key of its place in a primary tree (decision 32). A record that moves changes only its Locator entry. The Locator is a paged array reached through a two-level radix directory, all of `LOCATOR` pages of size class 16 (64 KiB).
+Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 33, 34 and 75; rule 14). The Locator maps each record's UID (a database-wide `u64` ID, decision 31) to where the record is: its coordinate, the key of its place in a co-access tree (decision 32), or, in a table clustered by key, its leaf page (decision 84). A record that moves changes only its Locator entry. The Locator is a paged array reached through a two-level radix directory, all of `LOCATOR` pages of size class 16 (64 KiB).
 
 | Bytes | Field | Value |
 | -- | -- | -- |
@@ -776,7 +776,7 @@ Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 33, 34 and 75; rul
 | 92..96 | reserved | zero |
 | 96..65536 | entries | `K = 8,180` `u64` values; entry `i` is at byte `96 + 8i` |
 
-**Entries.** In an array page (level 0), entry `i` is the coordinate of UID `first + i`; `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) is a hole, a UID with no live record. In a directory page, entry `i` is the raw page ID of the child that covers the `K^level` UIDs from `first + i × K^level`; 0 is an absent child, whose UIDs are all holes. An array page covers `K` UIDs, a level-1 page `K²` and the root `K³ ≈ 5.47 × 10^11`. UID 0 is never handed out.
+**Entries.** In an array page (level 0), entry `i` locates UID `first + i`: for a record in a co-access tree it is the record's coordinate; for a record in a table clustered by its primary key it is the raw page ID of the leaf that holds the row (decision 84), which every split, merge or redistribution that moves the row resets in the same transaction. `u64::MAX` (`0xFFFF_FFFF_FFFF_FFFF`) is a hole, a UID with no live record. The table the UID belongs to tells which of the two an entry is; the bytes are the same. In a directory page, entry `i` is the raw page ID of the child that covers the `K^level` UIDs from `first + i × K^level`; 0 is an absent child, whose UIDs are all holes. An array page covers `K` UIDs, a level-1 page `K²` and the root `K³ ≈ 5.47 × 10^11`. UID 0 is never handed out.
 
 **Finding UID `u`.** Read the root (named by the [anchor](#anchor-pages-page-anchor1)), take entry `⌊u / K²⌋`, then in that level-1 page entry `⌊u / K⌋ mod K`, then in that array page entry `u mod K`. An absent child or a hole means the UID has no live record. A UID at or past `K³` cannot be stored.
 

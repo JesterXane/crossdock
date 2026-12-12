@@ -10,7 +10,7 @@ use crossdb_page::{LeafKind, NodeKind, NodeSpec, PageId};
 use crate::alloc::allocate;
 use crate::error::AccessError;
 use crate::pages::PagesMut;
-use crate::tree::{Btree, Entry, entry_size, init_node, max_entry, shortest_separator};
+use crate::tree::{Btree, Entry, Located, entry_size, init_node, max_entry, shortest_separator};
 
 /// How a bulk load fills its nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,8 @@ impl Btree {
                 ),
             });
         }
+        // A primary tree's rows get their Locator entries as their leaves are written (decision 84).
+        let w = &mut Located::new(w, kind);
         let space = (1usize << class) - SLOTS_AT;
         let target = space * usize::from(options.fill_percent) / 100;
         let max = max_entry(class);

@@ -14,6 +14,11 @@
 //! an insert, delete or replace in place where the node has room, and for a split or merge, one rewrite per node
 //! changed, a format and rewrite per node created, and an `ALLOC` set or clear per page allocated or freed.
 //!
+//! **Locator (decision 84).** In a primary tree (leaf kind 2) each value starts with the row's UID, and the UID's
+//! Locator entry is the page ID of the leaf that holds the row. Every insert in place and every rewrite of a primary
+//! leaf, through [`Located`], sets the entries of the rows the leaf now holds, so splits, merges and redistributions
+//! keep the Locator right in the same transaction. Deleting a row does not clear its entry: the table layer does.
+//!
 //! **Sizes (decisions 71 and 72).** An entry (slot, header, whole key and value, padded) may take at most
 //! `(page_len − 136) / 6` bytes, rounded down to a multiple of 8, so a node holds its two fences and at least four
 //! entries, and either half of a split fits. A node whose entries take less than a quarter of its capacity after a
@@ -27,7 +32,93 @@ use crossdb_wal::BtreeOp;
 
 use crate::alloc::{allocate, free};
 use crate::error::AccessError;
+use crate::locator::Locator;
 use crate::pages::{Pages, PagesMut};
+use crossdb_wal::{PageChange, PageOp};
+
+/// A writer that, when `on`, keeps the Locator entries of a primary tree's rows on the leaf that holds them
+/// (decision 84).
+pub(crate) struct Located<'w, W> {
+    inner: &'w mut W,
+    on: bool,
+}
+
+impl<'w, W: PagesMut> Located<'w, W> {
+    pub(crate) fn new(inner: &'w mut W, kind: LeafKind) -> Located<'w, W> {
+        Located {
+            inner,
+            on: kind == LeafKind::Primary,
+        }
+    }
+
+    /// Sets the Locator entry of each row in primary leaf `id` that does not already name it.
+    fn locate_all(&mut self, id: PageId) -> Result<(), AccessError> {
+        let Some(bytes) = self.inner.page(id)? else {
+            return Ok(());
+        };
+        let n = node(&bytes);
+        if n.kind() != NodeKind::Leaf(LeafKind::Primary) {
+            return Ok(());
+        }
+        let uids: Vec<u64> = (0..n.entry_count()).map(|s| uid_of(n.value(s))).collect();
+        drop(bytes);
+        for uid in uids {
+            Locator::set(self.inner, uid, id.raw())?;
+        }
+        Ok(())
+    }
+}
+
+/// The UID a primary leaf's value starts with.
+fn uid_of(value: &[u8]) -> u64 {
+    u64::from_le_bytes(
+        value[..8]
+            .try_into()
+            .expect("a primary value starts with its UID"),
+    )
+}
+
+impl<W: PagesMut> Pages for Located<'_, W> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.inner.page(id)
+    }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.inner.prefetch(ids);
+    }
+}
+
+impl<W: PagesMut> PagesMut for Located<'_, W> {
+    fn committed(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.inner.committed(id)
+    }
+
+    fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
+        let page = change.page;
+        let follow = match (&change.op, self.on) {
+            (PageOp::Btree(BtreeOp::Insert { value, .. }), true) => Some(Some(uid_of(value))),
+            (PageOp::Btree(BtreeOp::Rewrite { .. }), true) => Some(None),
+            _ => None,
+        };
+        let lsn = self.inner.change(change)?;
+        match follow {
+            // An insert in place: the page is a leaf of this tree when it takes a value that starts with a UID; an
+            // inner node's insert is a separator, whose value is a child page ID.
+            Some(Some(uid)) => {
+                let leaf = self
+                    .inner
+                    .page(page)?
+                    .is_some_and(|b| node(&b).kind() == NodeKind::Leaf(LeafKind::Primary));
+                if leaf {
+                    Locator::set(self.inner, uid, page.raw())?;
+                }
+            }
+            Some(None) => self.locate_all(page)?,
+            None => {}
+        }
+        Ok(lsn)
+    }
+}
 
 /// One entry: its whole key and its value.
 pub type Entry = (Vec<u8>, Vec<u8>);
@@ -302,6 +393,7 @@ impl Btree {
         value: &[u8],
     ) -> Result<(), AccessError> {
         self.check_size(key, value)?;
+        let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
         let bytes = self.read(w, leaf)?;
@@ -337,6 +429,7 @@ impl Btree {
         value: &[u8],
     ) -> Result<Option<Vec<u8>>, AccessError> {
         self.check_size(key, value)?;
+        let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
         let bytes = self.read(w, leaf)?;
@@ -373,6 +466,7 @@ impl Btree {
         w: &mut W,
         key: &[u8],
     ) -> Result<Option<Vec<u8>>, AccessError> {
+        let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
         let bytes = self.read(w, leaf)?;
@@ -697,7 +791,7 @@ impl Btree {
 
     // Checks.
 
-    /// Walks the whole tree and checks what it keeps: levels fall by one per step down, each child's fences are its
+    /// Walks the whole tree and checks what it keeps (in a primary tree, also each row's Locator entry): levels fall by one per step down, each child's fences are its
     /// parent's separators around it, the leaves are linked in key order both ways, and no node other than the root is
     /// empty. Returns its shape.
     pub fn check<P: Pages>(&self, p: &P) -> Result<Shape, AccessError> {
@@ -767,6 +861,20 @@ impl Btree {
             shape.leaves += 1;
             shape.entries += u64::from(n.entry_count());
             leaves.push(id);
+            if self.kind == LeafKind::Primary {
+                let uids: Vec<u64> = (0..n.entry_count()).map(|s| uid_of(n.value(s))).collect();
+                drop(bytes);
+                for uid in uids {
+                    if Locator::get(p, uid)? != Some(id.raw()) {
+                        return Err(AccessError::corrupt(
+                            id,
+                            format!(
+                                "row UID {uid}'s Locator entry does not name the leaf that holds it"
+                            ),
+                        ));
+                    }
+                }
+            }
             return Ok(());
         }
         shape.inner += 1;

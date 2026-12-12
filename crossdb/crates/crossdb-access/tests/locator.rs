@@ -329,3 +329,58 @@ fn a_transaction_never_gets_back_its_own_free_but_reuses_a_committed_one_of_any_
     assert_eq!(bytes[8..10], (PageType::Locator as u16).to_le_bytes());
     assert_eq!(Locator::get(&r, 1).unwrap(), Some(5));
 }
+
+/// A primary tree's value: the UID, then a body.
+fn row(uid: u64) -> Vec<u8> {
+    let mut v = uid.to_le_bytes().to_vec();
+    v.extend(std::iter::repeat_n(uid as u8, 120));
+    v
+}
+
+fn pk(n: u64) -> Vec<u8> {
+    format!("pk-{n:08}").into_bytes()
+}
+
+#[test]
+fn primary_trees_keep_each_rows_locator_entry_on_its_leaf() {
+    let (_, cache) = database("primary");
+    // A bulk load, then inserts that split leaves and the root, all committed.
+    let t = commit(&cache, 2, |w| {
+        let t = Btree::bulk_load(
+            w,
+            12,
+            LeafKind::Primary,
+            (1..=300).map(|n| (pk(n * 2), row(n))),
+            crossdb_access::bulk::BulkOptions::default(),
+        )
+        .unwrap();
+        for n in 301..=900 {
+            t.insert(w, &pk((n - 300) * 2 - 1), &row(n)).unwrap();
+        }
+        t.check(w).unwrap();
+        t
+    });
+    let r = Writer::new(&cache, 9);
+    let leaf_of_first = Locator::get(&r, 1).unwrap().unwrap();
+    assert!(
+        r.page(PageId::from_raw(leaf_of_first).unwrap())
+            .unwrap()
+            .is_some()
+    );
+    // A transaction that deletes and moves many rows, then rolls back, leaves every entry as it was.
+    cache.begin_private(3).unwrap();
+    let mut w = Writer::new(&cache, 3);
+    for n in 1..=250 {
+        t.delete(&mut w, &pk(n * 2)).unwrap();
+        Locator::clear(&mut w, n).unwrap();
+    }
+    for n in 901..=1500 {
+        t.insert(&mut w, &pk(10_000 + n), &row(n)).unwrap();
+    }
+    t.check(&w).unwrap();
+    cache.rollback(3).unwrap();
+    let r = Writer::new(&cache, 9);
+    t.check(&r).unwrap();
+    assert_eq!(Locator::get(&r, 1).unwrap(), Some(leaf_of_first));
+    assert_eq!(Locator::get(&r, 1000).unwrap(), None);
+}

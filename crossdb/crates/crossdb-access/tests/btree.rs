@@ -163,10 +163,12 @@ fn inserts_split_up_to_several_levels_and_match_a_reference_map() {
 fn deletes_merge_nodes_lower_the_root_and_free_their_pages() {
     let db = open(&scratch("delete"));
     let mut w = Writer::new(&db.cache, 1);
+    // A primary tree keeps its rows' Locator entries, which live under the anchor (decision 84).
+    crossdb_access::anchor::create(&mut w).unwrap();
     let t = Btree::create(&mut w, 12, LeafKind::Primary).unwrap();
     let mut m = BTreeMap::new();
     for n in 0..4000u32 {
-        let (k, v) = (key(n * 7 % 4000), value(u64::from(n), 200));
+        let (k, v) = (key(n * 7 % 4000), value(u64::from(n) + 1, 200));
         t.insert(&mut w, &k, &v).unwrap();
         m.insert(k, v);
     }
@@ -189,8 +191,8 @@ fn deletes_merge_nodes_lower_the_root_and_free_their_pages() {
     assert_eq!(small.entries, 3);
     assert_eq!(small.height, 1, "{small:?}");
     assert_eq!(all(&t, &w), model(&m));
-    // Only the ALLOC page and the root are left allocated.
-    assert_eq!(allocated(&w, 12), 2);
+    // Only the ALLOC page, the anchor and the root are left allocated.
+    assert_eq!(allocated(&w, 12), 3);
     assert!(is_allocated(&w, t.root()).unwrap());
 }
 
