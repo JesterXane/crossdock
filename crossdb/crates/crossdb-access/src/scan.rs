@@ -56,6 +56,8 @@ pub struct Scan<'p, P: Pages> {
     failed: bool,
     ahead: u32,
     parent: Option<Parent>,
+    /// How many entries the scan has returned (decision 127's `crossdb.btree.scan_entries`).
+    returned: u64,
 }
 
 impl Btree {
@@ -80,6 +82,7 @@ impl Btree {
         dir: Direction,
         options: ScanOptions,
     ) -> Result<Scan<'p, P>, AccessError> {
+        self.count(pages, crate::stats::Op::Scan);
         let (start, end) = match dir {
             Direction::Forward => (low, high),
             Direction::Backward => (high, low),
@@ -125,6 +128,7 @@ impl Btree {
             failed: false,
             ahead: options.prefetch,
             parent: None,
+            returned: 0,
         };
         scan.look_ahead(leaf, &bytes)?;
         scan.at = Some((bytes, slot));
@@ -259,13 +263,25 @@ impl<P: Pages> Iterator for Scan<'_, P> {
             return None;
         }
         match self.advance() {
-            Ok(Some(e)) => Some(Ok(e)),
+            Ok(Some(e)) => {
+                self.returned += 1;
+                Some(Ok(e))
+            }
             Ok(None) => None,
             Err(e) => {
                 self.failed = true;
                 self.at = None;
                 Some(Err(e))
             }
+        }
+    }
+}
+
+impl<P: Pages> Drop for Scan<'_, P> {
+    /// Records how many entries the scan returned.
+    fn drop(&mut self) {
+        if let Some(st) = self.pages.stats() {
+            st.scan_entries(self.tree.root(), self.returned);
         }
     }
 }

@@ -8,6 +8,7 @@ use crossdb_recovery::PageCache;
 use crossdb_wal::{PageChange, PageOp};
 
 use crate::error::AccessError;
+use crate::stats::BtreeStats;
 
 /// Reads pages.
 pub trait Pages {
@@ -18,6 +19,11 @@ pub trait Pages {
     /// may do nothing.
     fn prefetch(&self, ids: &[PageId]) {
         let _ = ids;
+    }
+
+    /// The B+tree counters this view counts on (DB 18 decision 128); `None` counts nothing.
+    fn stats(&self) -> Option<&BtreeStats> {
+        None
     }
 }
 
@@ -49,11 +55,24 @@ pub trait PagesMut: Pages {
 pub struct Snapshot<'c> {
     cache: &'c PageCache,
     seq: u64,
+    stats: Option<&'c BtreeStats>,
 }
 
 impl<'c> Snapshot<'c> {
     pub fn new(cache: &'c PageCache, seq: u64) -> Snapshot<'c> {
-        Snapshot { cache, seq }
+        Snapshot {
+            cache,
+            seq,
+            stats: None,
+        }
+    }
+
+    /// The same view, counting on `stats`.
+    pub fn with_stats(self, stats: &'c BtreeStats) -> Snapshot<'c> {
+        Snapshot {
+            stats: Some(stats),
+            ..self
+        }
     }
 
     pub fn seq(&self) -> u64 {
@@ -69,6 +88,10 @@ impl Pages for Snapshot<'_> {
     fn prefetch(&self, ids: &[PageId]) {
         self.cache.prefetch_at(self.seq, ids);
     }
+
+    fn stats(&self) -> Option<&BtreeStats> {
+        self.stats
+    }
 }
 
 /// The pages as transaction `txn` sees them, and its changes. When `txn` is the cache's writer
@@ -76,11 +99,24 @@ impl Pages for Snapshot<'_> {
 pub struct Writer<'c> {
     cache: &'c PageCache,
     txn: u64,
+    stats: Option<&'c BtreeStats>,
 }
 
 impl<'c> Writer<'c> {
     pub fn new(cache: &'c PageCache, txn: u64) -> Writer<'c> {
-        Writer { cache, txn }
+        Writer {
+            cache,
+            txn,
+            stats: None,
+        }
+    }
+
+    /// The same view, counting on `stats`.
+    pub fn with_stats(self, stats: &'c BtreeStats) -> Writer<'c> {
+        Writer {
+            stats: Some(stats),
+            ..self
+        }
     }
 
     pub fn txn(&self) -> u64 {
@@ -95,6 +131,10 @@ impl Pages for Writer<'_> {
 
     fn prefetch(&self, ids: &[PageId]) {
         self.cache.prefetch_for(self.txn, ids);
+    }
+
+    fn stats(&self) -> Option<&BtreeStats> {
+        self.stats
     }
 }
 

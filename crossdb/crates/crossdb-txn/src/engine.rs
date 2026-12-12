@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crossdb_access::{Snapshot, UidBlocks, Writer};
+use crossdb_access::{BtreeStats, Snapshot, UidBlocks, Writer};
 use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
@@ -109,6 +109,8 @@ pub struct Engine {
     recovery: RecoveryReport,
     /// The block of record UIDs being handed out (DB 18 decisions 31 and 87).
     uids: Mutex<UidBlocks>,
+    /// The B+tree counters every page view counts on (DB 18 decision 128).
+    btree: BtreeStats,
 }
 
 impl Engine {
@@ -164,6 +166,7 @@ impl Engine {
             stats: telemetry.map(|t| Stats::new(t)),
             recovery,
             uids: Mutex::new(UidBlocks::new()),
+            btree: BtreeStats::new(telemetry.map(|t| &**t)),
         };
         engine.create_anchor()?;
         engine.drop_abandoned_builds()?;
@@ -204,9 +207,15 @@ impl Engine {
             if self.wal.holds().iter().any(|h| h.name == hold) {
                 self.wal.release_hold(&hold)?;
             }
+            self.btree.online_build(false);
             self.emit(&Event::OnlineBuildAbandoned { index, pages });
         }
         Ok(())
+    }
+
+    /// The B+tree counters (DB 18 decisions 127 to 129).
+    pub fn btree_stats(&self) -> &BtreeStats {
+        &self.btree
     }
 
     /// What recovery found and did when the engine opened.
@@ -411,7 +420,7 @@ impl ReadTxn<'_> {
     /// and the poisoned error once the instance is poisoned.
     pub fn pages(&self) -> Result<Snapshot<'_>, TxnError> {
         self.check()?;
-        Ok(Snapshot::new(&self.engine.cache, self.seq))
+        Ok(Snapshot::new(&self.engine.cache, self.seq).with_stats(&self.engine.btree))
     }
 
     /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then. Once the instance
@@ -451,7 +460,7 @@ impl WriteTxn<'_> {
 
     /// The pages as this transaction sees them, and its changes, for the access methods (DB 18).
     pub fn pages(&mut self) -> Writer<'_> {
-        Writer::new(&self.engine.cache, self.txn)
+        Writer::new(&self.engine.cache, self.txn).with_stats(&self.engine.btree)
     }
 
     /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction

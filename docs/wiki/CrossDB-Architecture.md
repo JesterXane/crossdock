@@ -175,6 +175,8 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `txn.snapshot_too_old` | a read transaction passed the snapshot age limit and its snapshot was released (DB 28a, WARN): `age_ms` and `limit_ms` |
 | `txn.version_store_large` | the version store's bytes (row undo plus page copies) passed its limit, 25% of the buffer budget; once per crossing (DB 28, WARN): `bytes`, `limit` and `oldest_age_ms` (the oldest pinned snapshot's age) |
 | `mvcc.pruned` | the pruner freed row versions no pinned snapshot reads (DB 28): `versions` and `bytes` |
+| `btree.online_build_done` | an online index build finished and the index is ready (DB 18): `index` (object ID), `entries`, `rounds` (catch-up rounds, the final one included) and `ms` |
+| `btree.online_build_abandoned` | an online index build did not finish and its pages were freed: it failed, or the engine found it unfinished when it opened (DB 18, WARN): `index` and `pages` |
 | `buffer.spill` | a write transaction's private pages first spilled to a spill file (DB 14): `txn`, `class` and `file` |
 | `buffer.full` | a page could not be loaded because every frame the pool could evict is pinned; the load fails with `OutOfMemory` (DB 14, WARN): `needed`, `budget` and `pinned` (bytes) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
@@ -638,6 +640,36 @@ DB 28 (JAM-755) built `crossdb-mvcc`, the version store. DB 28a kept a whole old
 | Demo | `crossdb/demos/crossdb-mvcc-demo` | Snapshots at several commits, the store growing to its size alert, `SnapshotTooOld`, GC as snapshots end, and row undo against page copies with the pruner. `shell <dir>` by hand. |
 
 The machinery (simulation, crash harness, fuzzing of `version-record/1`, benchmarks) is deferred to DB 28m (JAM-1054), and the optimization to the final phase (rule 20, JAM-1055).
+
+## Online index builds and B+tree telemetry (DB 18)
+
+DB 18 (JAM-745, in progress) adds secondary indexes that are built while writes go on, and counters for every B+tree. The rest of DB 18's B+tree, table and multi-model work is described on this page when its PR is ready.
+
+**Online builds** (decisions 25 and 122 to 126). `OnlineBuild` runs in four steps:
+
+1. **Start.** One short system transaction allocates the index's first leaf and registers it in the object directory as kind 4, Building ([CrossDB Storage Format, "Leaf kinds"](CrossDB-Storage-Format#leaf-kinds)). The log is held (`online-build-<id>`) and a read snapshot S is pinned. The rows as of S are scanned and their index entries sorted, without the writer.
+2. **Load.** `BulkLoader` writes the leaves in chunks (`OnlineOptions::chunk_entries`, 4096), each its own short write transaction. After each chunk the leaves written so far are one valid chain. One more transaction builds the inner levels.
+3. **Catch up.** Each round pins a newer snapshot and runs `Btree::diff` on the primary tree. A leaf with the same page and page LSN in both snapshots is the same bytes, so it is skipped. The rows of the other leaves are compared, and each difference becomes index deletes and inserts. The rounds stop after one finds at most `final_round_leaves` (64) changed leaves, or after `max_rounds` (8).
+4. **Finish.** The last round runs inside one write transaction against the latest commit. That transaction also marks the object Secondary.
+
+The table's other handles never write the new index. A failure frees its pages and removes it (`OnlineBuild::abandon`, also on drop). After a crash, `Engine::open` frees every Building object's pages in one transaction and releases its hold. `Table::add_index_online` runs every step.
+
+**Telemetry** (decisions 59 and 127 to 129). The engine owns one `BtreeStats` (`crates/crossdb-access/src/stats.rs`). The page views it hands out (`ReadTxn::pages`, `WriteTxn::pages`) carry it, so the tree code counts where each operation happens.
+
+With a telemetry hub, it reports:
+
+- the counters `crossdb.btree.lookups`, `.scans`, `.inserts`, `.updates`, `.deletes`, `.splits`, `.merges`, `.root_splits`, `.bulk_loaded_entries`, `.online_builds.done` and `.online_builds.abandoned`;
+- the histogram `crossdb.btree.scan_entries`.
+
+These count every B+tree, the object directory included. Prefetch is counted by the buffer pool (`crossdb.buffer.prefetch.*`). `crossdb_access::index_stats(pages, id)` is the `crossdb.index_stats` call. It returns one index's shape from a walk at the view's snapshot (height, leaf and inner nodes, entries, bytes, leaf fill) and its operation counts since the engine opened. The counts live in memory only, keyed by root page.
+
+| Piece | Where |
+| -- | -- |
+| Chunked loads, page freeing, snapshot diff | `crates/crossdb-access/src/bulk.rs`, `src/tree.rs` (`pages`, `free_pages`), `src/diff.rs` |
+| Building objects | `crates/crossdb-access/src/directory.rs` (`ObjectKind::Building`, `register`, `set`); `crates/crossdb-txn/src/engine.rs` (`drop_abandoned_builds`) |
+| The build | `crates/crossdb-table/src/table/online.rs` |
+| Counters | `crates/crossdb-access/src/stats.rs`, `src/pages.rs` (`Pages::stats`) |
+| Tests | `crates/crossdb-access/tests/locator.rs` (a chunked load matches one load and frees every page); `tests/btree.rs` (a diff matches a reference); `crates/crossdb-table/tests/online.rs`: writes between every step and from another thread, each build compared with an offline `add_index` at the same commit; a unique repeat; a crash mid-build; the metrics and `index_stats` |
 
 ## Embedded mode: the C ABI (DB 27)
 

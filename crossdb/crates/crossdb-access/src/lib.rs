@@ -23,6 +23,7 @@ mod error;
 pub mod locator;
 pub mod pages;
 pub mod scan;
+pub mod stats;
 pub mod tree;
 pub mod uid;
 
@@ -33,5 +34,6 @@ pub use error::AccessError;
 pub use locator::Locator;
 pub use pages::{Pages, PagesMut, Snapshot, Writer};
 pub use scan::{Direction, Scan, ScanOptions};
+pub use stats::{BtreeStats, IndexStats, Op, TreeOps, index_stats};
 pub use tree::{Btree, Entry, Shape, max_entry};
 pub use uid::UidBlocks;

@@ -10,7 +10,7 @@ use crossdb_wal::BtreeOp;
 
 use crate::alloc::allocate;
 use crate::error::AccessError;
-use crate::pages::PagesMut;
+use crate::pages::{Pages, PagesMut};
 use crate::tree::{
     Btree, Entry, Located, build, entry_size, init_node, max_entry, shortest_separator,
 };
@@ -174,6 +174,7 @@ impl BulkLoader {
     ) -> Result<(), AccessError> {
         // A primary tree's rows get their Locator entries as their leaves are written (decision 84).
         let w = &mut Located::new(w, self.kind);
+        let mut loaded = 0u64;
         for (key, value) in entries {
             let len = entry_size(&key, &value);
             if len > self.max {
@@ -204,6 +205,10 @@ impl BulkLoader {
             }
             self.used += len;
             self.cur.entries.push((key, value));
+            loaded += 1;
+        }
+        if let Some(st) = w.stats() {
+            st.bulk_loaded(loaded);
         }
         self.write_cur(w, None, None)
     }

@@ -86,6 +86,10 @@ impl<W: PagesMut> Pages for Located<'_, W> {
     fn prefetch(&self, ids: &[PageId]) {
         self.inner.prefetch(ids);
     }
+
+    fn stats(&self) -> Option<&crate::stats::BtreeStats> {
+        self.inner.stats()
+    }
 }
 
 impl<W: PagesMut> PagesMut for Located<'_, W> {
@@ -373,12 +377,20 @@ impl Btree {
         ))
     }
 
+    /// Counts `op` on this tree in the view's B+tree counters, if it has any (decision 128).
+    pub(crate) fn count<P: Pages>(&self, p: &P, op: crate::stats::Op) {
+        if let Some(s) = p.stats() {
+            s.count(self.root, op);
+        }
+    }
+
     pub(crate) fn page<P: Pages>(&self, p: &P, id: PageId) -> Result<PageRef, AccessError> {
         self.read(p, id)
     }
 
     /// The value stored under `key`.
     pub fn get<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Option<Vec<u8>>, AccessError> {
+        self.count(p, crate::stats::Op::Lookup);
         let leaf = self.leaf_for(p, key)?;
         let bytes = self.read(p, leaf)?;
         let n = node(&bytes);
@@ -394,6 +406,7 @@ impl Btree {
                 what: "only a primary tree finds rows by UID".into(),
             });
         }
+        self.count(p, crate::stats::Op::Lookup);
         let Some(raw) = crate::locator::Locator::get(p, uid)? else {
             return Ok(None);
         };
@@ -435,6 +448,7 @@ impl Btree {
         value: &[u8],
     ) -> Result<(), AccessError> {
         self.check_size(key, value)?;
+        self.count(w, crate::stats::Op::Insert);
         let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
@@ -471,6 +485,7 @@ impl Btree {
         value: &[u8],
     ) -> Result<Option<Vec<u8>>, AccessError> {
         self.check_size(key, value)?;
+        self.count(w, crate::stats::Op::Update);
         let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
@@ -508,6 +523,7 @@ impl Btree {
         w: &mut W,
         key: &[u8],
     ) -> Result<Option<Vec<u8>>, AccessError> {
+        self.count(w, crate::stats::Op::Delete);
         let w = &mut Located::new(w, self.kind);
         let path = self.descend(w, key)?;
         let leaf = path.last().expect("not empty").id;
@@ -594,6 +610,12 @@ impl Btree {
         entries: Vec<Entry>,
     ) -> Result<(), AccessError> {
         let id = path[depth].id;
+        self.count(w, crate::stats::Op::Split);
+        if depth == 0
+            && let Some(st) = w.stats()
+        {
+            st.root_split(self.root);
+        }
         let class = id.class();
         let leaf = matches!(spec.kind, NodeKind::Leaf(_));
         if entries.len() < 2 {
@@ -764,6 +786,7 @@ impl Btree {
                 self.set_left(w, next, Some(a))?;
             }
             free(w, b)?;
+            self.count(w, crate::stats::Op::Merge);
             w.apply(
                 parent_id,
                 bpos - 1,
@@ -865,6 +888,9 @@ impl Btree {
         let pages = self.pages(w)?;
         for id in &pages {
             free(w, *id)?;
+        }
+        if let Some(st) = w.stats() {
+            st.forget(self.root);
         }
         Ok(pages.len() as u64)
     }

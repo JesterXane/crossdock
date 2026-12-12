@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crossdb_access::{Direction as Dir, ObjectDirectory, ObjectKind};
-use crossdb_diag::Code;
+use crossdb_access::{Direction as Dir, ObjectDirectory, ObjectKind, index_stats};
 use crossdb_diag::error::Diagnostic;
+use crossdb_diag::metrics::MetricValue;
+use crossdb_diag::telemetry::Config;
+use crossdb_diag::{Code, Telemetry};
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_sys::events::RecordingSink;
 use crossdb_table::{
-    ColumnDef, IndexDef, KeyPart, OnlineBuild, OnlineOptions, Table, TableDef, TableStore,
+    ColumnDef, Index, IndexDef, KeyPart, OnlineBuild, OnlineOptions, Table, TableDef, TableStore,
 };
 use crossdb_txn::{Engine, EngineOptions};
 use crossdb_types::ty::Type;
@@ -41,6 +43,10 @@ struct Db {
 }
 
 fn open(dir: &Path) -> Db {
+    open_with(dir, None)
+}
+
+fn open_with(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Db {
     let sink = Arc::new(RecordingSink::new());
     let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), sink.clone()).unwrap();
     let options = EngineOptions {
@@ -51,7 +57,7 @@ fn open(dir: &Path) -> Db {
         ..EngineOptions::default()
     };
     Db {
-        engine: Engine::open(storage, None, options).unwrap(),
+        engine: Engine::open(storage, telemetry, options).unwrap(),
         sink,
     }
 }
@@ -348,4 +354,77 @@ fn a_crash_during_an_online_build_frees_its_pages_when_the_database_opens() {
         .unwrap();
     assert!(line.contains(&format!("index={id} ")), "{line}");
     assert!(db.engine.wal().holds().is_empty());
+}
+
+#[test]
+fn btree_metrics_and_index_stats_count_each_operation() {
+    let t = Arc::new(Telemetry::new(Config::default()));
+    let db = open_with(&scratch("stats"), Some(&t));
+    let e = &db.engine;
+    let mut w = e.begin_write().unwrap();
+    let mut table = Table::create(&mut w, people(), vec![by_name()]).unwrap();
+    for i in 1..=2_000 {
+        table.insert(&mut w, &person(i, i as u64)).unwrap();
+    }
+    w.commit().unwrap();
+    let mut w = e.begin_write().unwrap();
+    for i in 1..=1_500 {
+        let r = table
+            .get_by_key(&w.pages(), &[Some(Value::Int64(i))])
+            .unwrap()
+            .unwrap();
+        table.delete(&mut w, r.uid).unwrap();
+    }
+    w.commit().unwrap();
+    let r = e.begin_read();
+    let p = r.pages().unwrap();
+    let name = table.index(0).unwrap();
+    for n in 0..5u64 {
+        let key = [Some(Value::Text(format!("name{n:03}")))];
+        name.get(&p, &key).unwrap();
+    }
+    let st = index_stats(&p, name.id()).unwrap().unwrap();
+    assert_eq!(st.kind, ObjectKind::Secondary);
+    assert_eq!(st.shape, name.tree().check(&p).unwrap());
+    assert_eq!(st.shape.entries, 500);
+    assert_eq!(st.ops.inserts, 2_000);
+    assert_eq!(st.ops.deletes, 1_500);
+    assert_eq!(st.ops.scans, 5);
+    assert_eq!(st.ops.lookups, 0);
+    assert!(st.ops.splits > 0 && st.ops.merges > 0, "{st:?}");
+    assert_eq!(st.bytes, (st.shape.leaves + st.shape.inner) * 4096);
+    let fill = st.leaf_fill_percent();
+    assert!(fill > 0.0 && fill <= 100.0, "{fill}");
+    assert!(index_stats(&p, 999).unwrap().is_none());
+    drop(r);
+    // An online build counts its bulk-loaded entries and itself.
+    table.add_index_online(e, by_email(), small()).unwrap();
+    let snap = t.metrics().snapshot(0);
+    let get = |name: &str| {
+        snap.points
+            .iter()
+            .find(|p| p.descriptor.name == name)
+            .map(|p| p.value.clone())
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let counter = |name: &str| match get(name) {
+        MetricValue::Counter(n) => n,
+        v => panic!("{name}: {v:?}"),
+    };
+    // Each insert writes the primary tree and the index, and the object directory (a B+tree too) got three entries:
+    // the table, its index and the online build. Each delete looks its row up by key first.
+    assert_eq!(counter("crossdb.btree.inserts"), 4_003);
+    assert_eq!(counter("crossdb.btree.deletes"), 3_000);
+    assert!(counter("crossdb.btree.lookups") >= 1_500);
+    assert!(counter("crossdb.btree.splits") >= st.ops.splits);
+    assert!(counter("crossdb.btree.root_splits") >= 2);
+    assert!(counter("crossdb.btree.merges") >= st.ops.merges);
+    assert_eq!(counter("crossdb.btree.bulk_loaded_entries"), 500);
+    assert_eq!(counter("crossdb.btree.online_builds.done"), 1);
+    assert_eq!(counter("crossdb.btree.online_builds.abandoned"), 0);
+    assert!(counter("crossdb.btree.scans") >= 6);
+    match get("crossdb.btree.scan_entries") {
+        MetricValue::Histogram(h) => assert!(h.count >= 6 && h.sum >= 500, "{h:?}"),
+        v => panic!("{v:?}"),
+    }
 }

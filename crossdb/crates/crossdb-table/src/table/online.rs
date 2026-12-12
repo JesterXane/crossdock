@@ -333,6 +333,7 @@ impl<'e> OnlineBuild<'e> {
             .release_hold(&self.hold)
             .map_err(TxnError::from)?;
         self.rounds += 1;
+        self.engine.btree_stats().online_build(true);
         self.emit(&Event::OnlineBuildDone {
             index: self.index.id,
             entries,
@@ -384,6 +385,7 @@ impl<'e> OnlineBuild<'e> {
         if wal.holds().iter().any(|h| h.name == self.hold) {
             wal.release_hold(&self.hold).map_err(TxnError::from)?;
         }
+        self.engine.btree_stats().online_build(false);
         self.emit(&Event::OnlineBuildAbandoned {
             index: self.index.id,
             pages,
