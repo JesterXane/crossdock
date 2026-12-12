@@ -158,6 +158,9 @@ dependencies = [
 [[package]]
 name = "orm-schema"
 version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
 
 [[package]]
 name = "orm-schema-demo"

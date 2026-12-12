@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.policy]
 layer = "syntax"
+
+[dependencies]
+# DB 23's value parser: a `default` is checked with the engine's own conversion (ORM 4, JAM-961, decision 28).
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

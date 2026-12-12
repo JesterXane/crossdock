@@ -1,6 +1,7 @@
 //! The checker's golden files in `golden/orm-query/v1/` (wiki ORM-Schema-Format, "The signature dump"). Every
 //! `<name>.cxs` has either a `<name>.sig` (the `orm-query/1` dump) or a `<name>.error` (`<code> <line>:<column>`).
-//! A `bad-<code>…` file must fail with that code; every checker code has one.
+//! A `bad-<code>…` file must fail with that code; every checker code has one but `ddl-bind`, which no file the compiler
+//! accepts reaches (`tests/ddl_bind.rs` covers it).
 //!
 //! `ORM_GOLDEN_WRITE=1` writes missing expected files from the current checker (never overwrites one), for a person
 //! to review before committing.
@@ -115,7 +116,11 @@ fn golden() {
             }
         }
     }
-    let all: BTreeSet<&str> = code::ALL.iter().copied().collect();
+    let all: BTreeSet<&str> = code::ALL
+        .iter()
+        .copied()
+        .filter(|c| *c != code::DDL_BIND)
+        .collect();
     assert_eq!(
         codes_seen, all,
         "every checker code has a failing golden file"

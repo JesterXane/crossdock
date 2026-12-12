@@ -42,9 +42,10 @@ pub mod code {
     pub const UNKNOWN_COLUMN: &str = "unknown-column";
     pub const UNKNOWN_TABLE: &str = "unknown-table";
     pub const MISPLACED_DOC: &str = "misplaced-doc";
+    pub const BAD_DEFAULT: &str = "bad-default";
 
     /// Every code, in the wiki's order.
-    pub const ALL: [&str; 17] = [
+    pub const ALL: [&str; 18] = [
         ENCODING,
         TOO_LARGE,
         LINE_ENDING,
@@ -62,6 +63,7 @@ pub mod code {
         UNKNOWN_COLUMN,
         UNKNOWN_TABLE,
         MISPLACED_DOC,
+        BAD_DEFAULT,
     ];
 }
 

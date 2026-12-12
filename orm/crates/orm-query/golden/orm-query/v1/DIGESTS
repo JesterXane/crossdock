@@ -1,7 +1,5 @@
 bad-check-bind.cxs len=279 xxh64=ee900608cffb4932
 bad-check-bind.error len=17 xxh64=2a00e40e49bed68a
-bad-ddl-bind.cxs len=166 xxh64=d1aff068ff18a503
-bad-ddl-bind.error len=13 xxh64=8974398f118dfef4
 bad-policy-restricted-clock.cxs len=304 xxh64=62c4b5f5ae8b16ea
 bad-policy-restricted-clock.error len=24 xxh64=14575b90d1c599c5
 bad-policy-restricted-join.cxs len=331 xxh64=0575cb4878cb2153

@@ -3,7 +3,7 @@
 
 use crate::model::*;
 use crate::reserved::is_reserved;
-use orm_schema::ast::{Literal, Type};
+use orm_schema::ast::Literal;
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -30,46 +30,7 @@ fn string(s: &str) -> String {
 
 /// A column's type in DB 23's canonical CrossQL names, with its length or precision option.
 pub fn crossql_type(c: &ColumnModel) -> String {
-    let p = |base: &str, tz: bool| -> String {
-        let head = match c.precision {
-            Some(p) => format!("{base}({p})"),
-            None => base.to_string(),
-        };
-        if tz {
-            format!("{head} WITH TIME ZONE")
-        } else {
-            head
-        }
-    };
-    match c.ty {
-        Type::Boolean => "BOOLEAN".into(),
-        Type::Int(w) => format!("INT{w}"),
-        Type::Uint(w) => format!("UINT{w}"),
-        Type::Decimal(pr, s) => format!("DECIMAL({pr}, {s})"),
-        Type::Float(w) => format!("FLOAT{w}"),
-        Type::Text => match (c.max, c.fixed) {
-            (Some(n), _) => format!("CHARACTER VARYING({n})"),
-            (_, Some(n)) => format!("CHARACTER({n})"),
-            _ => "TEXT".into(),
-        },
-        Type::Binary => match c.max {
-            Some(n) => format!("BINARY VARYING({n})"),
-            None => "BINARY".into(),
-        },
-        Type::Date => "DATE".into(),
-        Type::Time => p("TIME", false),
-        Type::TimeTz => p("TIME", true),
-        Type::Timestamp => p("TIMESTAMP", false),
-        Type::TimestampTz => p("TIMESTAMP", true),
-        Type::IntervalYearToMonth => "INTERVAL YEAR TO MONTH".into(),
-        Type::IntervalDayToSecond => "INTERVAL DAY TO SECOND".into(),
-        Type::Uuid => "UUID".into(),
-        Type::Hierarchy => "HIERARCHY".into(),
-        Type::Node => "NODE".into(),
-        Type::Edge => "EDGE".into(),
-        Type::Json => "JSON".into(),
-        Type::Document => "DOCUMENT".into(),
-    }
+    orm_schema::ast::crossql_type(c.ty, c.max, c.fixed, c.precision)
 }
 
 fn literal(l: &Literal) -> String {

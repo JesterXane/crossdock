@@ -1,6 +1,6 @@
 # ORM Schema Format
 
-_Last updated: 2026-12-11, during JAM-961 (ORM 4). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd`, `jd` and `check` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet). ORM 4 added `allow scan` on a path, `returns` on a query and nullable query parameters to it on 2026-12-11 (JAM-961 decision 2, user-approved: an amendment in place; every file and golden file valid before stays valid, with the same results)._
+_Last updated: 2026-12-12, during JAM-961 (ORM 4). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd`, `jd` and `check` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet). ORM 4 added `allow scan` on a path, `returns` on a query and nullable query parameters to it on 2026-12-11 (JAM-961 decision 2, user-approved: an amendment in place; every file and golden file valid before stays valid, with the same results), and the `bad-default` check on 2026-12-12 (JAM-961 decisions 26 to 29, user-approved; no module schema or golden file had a default that doesn't fit)._
 
 A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
 
@@ -98,7 +98,8 @@ literal      = string | integer | decimal | "true" | "false"
 - **Nullable columns** are written `type?` and must have `reason "…"` (rule 5, decision 10); without it the error is `missing-reason`. `reason` on a column that is not nullable and not atomic-reason-bearing (below) is `unexpected-reason`.
 - **Atomic reasons.** A `json` or `document` column (a payload kept verbatim as received, rule 5) must have `reason "…"` too. A column that is both nullable and `json` or `document` has one `reason`, which must explain both.
 - **Delimited-list names.** A `text` or `binary` column whose name ends in `_list`, `_csv` or `_ids` looks like a list in one column (a 1NF break). It may carry `reason "…"`, an atomic reason saying why the value is one fact; the parser accepts it there, and the compiler refuses such a column without one (`delimited-list`).
-- **Length and precision** are column options, not part of the type (DB 23): `max n` (1 ≤ n ≤ 2^31 − 1) on `text` (characters) or `binary` (bytes); `fixed n` on `text`, a fixed length in characters padded with spaces on assignment, as SQL's `CHAR(n)`; `precision p` (0 ≤ p ≤ 7 fractional digits, DB 23's 100 ns ticks) on `time`, `time with time zone`, `timestamp` and `timestamp with time zone`. `max` and `fixed` together, or an option on another type, is `bad-option`.
+- **Length and precision** are column options, not part of the type (DB 23): `max n` (1 ≤ n ≤ 2^31 − 1) on `text` (characters, counted as Unicode code points; decision 29) or `binary` (bytes); `fixed n` on `text`, a fixed length in characters padded with spaces on assignment, as SQL's `CHAR(n)`; `precision p` (0 ≤ p ≤ 7 fractional digits, DB 23's 100 ns ticks) on `time`, `time with time zone`, `timestamp` and `timestamp with time zone`. `max` and `fixed` together, or an option on another type, is `bad-option`.
+- **Defaults** fit their column (ORM 4, decisions 26 to 29): `true` and `false` only a `boolean` column; a number only a numeric column (`int*`, `uint*`, `decimal`, `float*`); and every default must be a value DB 23's own parser (`crossdb-types`, `Value::parse`) makes for the column's CrossQL type, so it is in range, at the decimal's scale, and a valid date, time, uuid and so on. A `text` default has at most `max` or `fixed` code points (a shorter `fixed` value is padded on assignment), and a `binary` default at most `max` bytes. Otherwise it is `bad-default`, located at the column. CrossDB itself drops length parameters today (`crossdb-types`, `ty.rs`), so the length part is the ORM's own check.
 - **Foreign keys.** `-> table.column` on a column, or `(a, b) -> table (x, y)` as a member, with equal column counts. The target may be in the same file only; cross-module references are forbidden by rule 1.
 - **Functional dependencies.** `fd a, b -> c, d` declares that `a, b` determine `c, d` (rule 5). The parser checks only that each name is a column of the table.
 - **Indexes.** `index name (a, b)` declares a non-unique index on the table, in column order. Its name shares the file's namespace (`duplicate-name`). A unique index is written `unique (…)`.
@@ -207,6 +208,7 @@ Every error has a code, the file, a 1-based line and column (counted in bytes fr
 | `unknown-column` | A key, unique, foreign key, index, fd, mvd, jd, path or policy naming a column the table does not have |
 | `unknown-table` | A foreign key, policy or `returns` naming a table not declared in the file |
 | `misplaced-doc` | `///` before something that takes no documentation |
+| `bad-default` | A `default` that doesn't fit its column's type, range, scale or length |
 
 ## Compilation
 
@@ -345,12 +347,12 @@ ORM 4 (JAM-961; crate `orm/crates/orm-query`, layer `query`) checks every CrossQ
 ### Steps
 
 1. **Compile** the file with `orm-compile` ([Compilation](#compilation)).
-2. **Bind the DDL.** The compiled DDL, with the schema prefix left out of every table name, is bound in order into an empty catalog. CrossQL has no default schema yet (planned: DB 25), and a schema file only names its own module's tables (rule 1), so its texts write `item`, not `pim.item` (decision 22). CHECK expressions are bound here, as part of `CREATE TABLE`; a failure inside one is `check-bind`, located in the CHECK's text. Any other failure is `ddl-bind`: the compiler emitted DDL CrossDB refuses, which is a compiler bug.
+2. **Bind the DDL.** The compiled DDL, with the schema prefix left out of every table name, is bound in order into an empty catalog. CrossQL has no default schema yet (planned: DB 25), and a schema file only names its own module's tables (rule 1), so its texts write `item`, not `pim.item` (decision 22). CHECK expressions are bound here, as part of `CREATE TABLE`; a failure inside one is `check-bind`, located in the CHECK's text. Any other failure is `ddl-bind`: the compiler emitted DDL CrossDB refuses, which is a compiler bug. No file the compiler accepts reaches it, so it has no golden file; `orm/crates/orm-query/tests/ddl_bind.rs` alters a compiled model by hand to prove it.
 3. **Each declared query**, in file order:
    1. **Parse** the text in CrossQL 1. A syntax error is `query-syntax`. The text must be exactly one statement: a query (`SELECT`, a pipe query or `MATCH`) or one `INSERT`, `UPDATE`, `DELETE` or `MERGE` (decision 10). Anything else (a second statement, DDL, a session or transaction statement, `EXPLAIN`) is `query-kind`.
    2. **Parameters.** Every marker is named (`$name`); `$1` or `?` is `query-params`. Every marker names a header parameter, and every header parameter is used (`query-params`).
    3. **Bind** the statement against the catalog, giving the binder each header parameter's type (decision 6). Any binder error, a misspelled column or a type mismatch for example, is `query-bind`. A `MATCH` over a schema `graph` fails here until the property-graph mapping ticket emits graph DDL (decision 25).
-   4. **`returns t`.** Only a query may have it. Its result must be every column of `t`, in schema order, each read straight from `t` with no expression or rename (decision 18). Filters, joins that only filter, sorts and limits are allowed; `SELECT *` or a pipe query with no `SELECT` qualifies. Otherwise it is `query-returns`.
+   4. **`returns t`.** Only a query may have it. Its result must be every column of `t`, in schema order, each read straight from `t` with no expression or rename (decision 18). Filters, joins, sorts and limits are allowed; `SELECT *` or a pipe query with no `SELECT` qualifies. Otherwise it is `query-returns`.
    5. **Plan** the statement under `SCAN POLICY FORBID` with CrossDB's planner (DB 46). A full scan of a table, with no exempt path covering the query, is `query-scan`, naming the table and the columns an index would need. Any other refusal from the planner is `query-plan`.
    6. **Signature** ([Signatures](#signatures)).
 4. **Each policy text**, in file order, is parsed and bound as below and checked against its [restricted language](#restricted-languages). It is not planned: a projection or downsample may read its tables whole.
@@ -421,7 +423,7 @@ policy projection brand_counts @64:1
   - `check <table>.<name> @l:c <type>`;
   - `policy <kind> <name> @l:c`, followed by its type on the same line (`row_security`) or one `column` line per result column.
 - Types are written with DB 23's canonical CrossQL names, as in the DDL. A `column` line ends with ` nullable` when the column can be NULL, and ` collate "<name>"` for a `TEXT` column with a collation other than the default.
-- A `read` line is `read <table> <access> <index> (<columns>)`; a read through an exempt path adds ` exempt <path>`.
+- A `read` line is `read <table> <access> <index> (<columns>)`; a read through an exempt path adds ` exempt <path>`. The compiler gives every path an index, and CrossDB's planner applies an exemption only when no index serves the query (`crossdb-opt`, `access.rs`), so with today's compiler no read is `exempt`. The form stays in `orm-query/1` for a catalog where no index serves an exempt path.
 - Strings are double-quoted, with `\"`, `\\` and `\n` escapes.
 
 Once merged, a change to what a file's signatures are needs a new version (rule 14). Its fuzz target comes with ORM 4m (JAM-1061).

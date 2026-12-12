@@ -1,0 +1,6 @@
+format 1
+schema s
+table t {
+  id uuid key
+  code text max 3 default "abcd"
+}

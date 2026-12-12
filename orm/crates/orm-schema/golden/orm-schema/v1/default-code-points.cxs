@@ -1,0 +1,9 @@
+format 1
+
+/// A text default is counted in Unicode code points: "éa" is 2 code points and 3 UTF-8 bytes (decision 29).
+schema s
+
+table t {
+  id    uuid  key
+  code  text  max 2  default "éa"
+}

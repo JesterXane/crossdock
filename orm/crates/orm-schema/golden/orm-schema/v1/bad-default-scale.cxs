@@ -1,0 +1,6 @@
+format 1
+schema s
+table t {
+  id uuid key
+  price decimal(5, 2) default 1.234
+}
