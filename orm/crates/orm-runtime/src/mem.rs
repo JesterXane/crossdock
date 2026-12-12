@@ -300,13 +300,6 @@ impl ResultSet for MemResult {
     }
 }
 
-/// A parameter as the executor received it, owned.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Received {
-    Null,
-    Value(String),
-}
-
 /// The in-memory executor's error: a run text with no registered answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered(pub String);

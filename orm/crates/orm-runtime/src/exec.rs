@@ -164,6 +164,15 @@ impl<K: RowKind, S: ResultSet> Rows<K, S> {
     }
 }
 
+impl<K: RowKind, S: ResultSet> std::fmt::Debug for Rows<K, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rows")
+            .field("batches", &self.result.batch_count())
+            .field("rows", &self.len())
+            .finish()
+    }
+}
+
 /// One checked batch of a [`Rows`].
 pub struct Batch<'s, K: RowKind> {
     batch: BatchRef<'s>,
