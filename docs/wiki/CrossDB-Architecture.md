@@ -1,6 +1,6 @@
 # CrossDB Architecture
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-12, during JAM-768 (DB 41)._
 
 CrossDB is Crossdock's own multi-model database engine, written in Rust with the standard library only. **Most of the engine is planned.** What exists today is the workspace it will be built in, the toolchain pin, the layered crate structure (mostly empty shells), the build gates that keep it std-only, layered and honest about `unsafe`, and its CI (DB 1); and the bottom of the platform layer (DB 2): hand-written OS bindings, CRC32C, and the durability self-test that every open of a data directory runs; and the async runtime (DB 3): a thread-per-core executor with io_uring, IOCP and blocking-pool reactors, and a deterministic simulated runtime behind the same trait; and the primitives every later crate uses (DB 4): checksums, hashes, SIMD column kernels, varints, bit packing, bitsets, an arena and epoch-based memory reclamation; and the first part of its Unicode layer (DB 24a): pinned Unicode 18.0.0 and CLDR 49 data, generated property tables, case mapping and folding, UAX 29 segmentation, and collation names and versions. This page describes that as built, and marks everything else as planned.
 
@@ -39,7 +39,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 1 | storage | `crossdb-buffer` (built, DB 14), `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec` (the executor built, DB 41), `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi`, `crossdb-cli` (binary) | DB 51, DB 52, DB 27, DB 137 |
@@ -459,7 +459,7 @@ Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` 
 
 ## Access paths and EXPLAIN (DB 46)
 
-DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate: for each table a statement's IR reads, it picks an access path from the catalog's indexes and keys, and checks it against the session's scan policy. The rules are in the CrossQL Reference, [Plans and EXPLAIN](CrossDB-CrossQL-Reference#plans-and-explain). `EXPLAIN` returns the plan as [crossdb-plan/1](CrossDB-Plan-Format) rows. DB 41 (planned) builds the executor from these plans.
+DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate: for each table a statement's IR reads, it picks an access path from the catalog's indexes and keys, and checks it against the session's scan policy. The rules are in the CrossQL Reference, [Plans and EXPLAIN](CrossDB-CrossQL-Reference#plans-and-explain). `EXPLAIN` returns the plan as [crossdb-plan/1](CrossDB-Plan-Format) rows. DB 41 runs these plans ([Execution](#execution-db-41)).
 
 | Piece | Where | What it does | Tested by |
 | -- | -- | -- | -- |
@@ -474,6 +474,33 @@ DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate
 | Demo | `crossdb/demos/crossdb-plan-demo` | Five scenes (`EXPLAIN` of a join and a `MATCH` as rows and a tree, `FORBID` refusing a scan until an index exists, an exempt path, a DDL script's declared paths, the planning metrics) and a REPL with `\rows` and `\metrics` | its own tests, including the REPL through stdin |
 
 The planner is rule-based: it keeps no statistics, so `estimate_rows` is null (DB 46a, planned), and `EXPLAIN ANALYZE` is `CQ-PLAN-0003` until DB 46b. Its performance work is deferred to the final phase (rule 20).
+
+## Execution (DB 41)
+
+DB 41 (JAM-768) builds the executor in `crossdb-exec`, a `query`-layer crate. It runs DB 46's physical plan on all cores, a batch of values at a time, under a memory grant, and spills to disk when the grant runs out. The design follows vectorized execution (Boncz, Zukowski and Nes, "MonetDB/X100: Hyper-Pipelining Query Execution", CIDR 2005) and morsel-driven parallelism (Leis, Boncz, Kemper and Neumann, "Morsel-Driven Parallelism: A NUMA-Aware Query Evaluation Framework for the Many-Core Age", SIGMOD 2014) (DB 41 decisions 2, 6 and 17).
+
+- **Vectors.** A batch holds up to 2,048 rows (`VECTOR_SIZE`, decision 3): one vector per column in DB 27's C ABI layout (one buffer per column, validity as a `u64`-word bitmask), plus an optional `u32` selection vector of the rows still live, so a filter copies nothing. Strings and every type without a fixed native form are 16-byte views: the length and 12 bytes inline, or a 4-byte prefix and an offset into a data buffer (decisions 4 and 26). `NODE` and `EDGE` values are indexes into a per-batch element table.
+- **Pipelines.** Each plan node becomes a flow: a source of morsels, then streaming steps (filter, project) applied to each batch. A pipeline breaker (hash join, hash aggregation, sort, top-N, limit, window, `MATCH_RECOGNIZE`, the result) runs its input into a sink: one task per worker, each taking morsels of 32,768 rows (`MORSEL_ROWS`) from a shared dispenser, so a worker that finishes early takes the next one.
+- **Expressions** compile once per query into typed kernels over whole vectors (decision 17), covering every IR built-in and every function and aggregate in the catalogue (decisions 24 and 25), with linear-time regex engines for `LIKE_REGEX` and `SIMILAR TO` and a SQL/JSON path engine (decisions 28 to 31).
+- **Memory.** A query's broker hands each operator, on each worker, a grant reserved from the shared budget: the buffer pool's (`BufferPool::reserve` and `release`, so pages and query memory share one budget) or a fixed budget in tests and the demo (decision 8). A grant reserves at most 256 KiB, and at most an eighth of the query's limit, at a time (decision 61).
+- **Spilling.** The hash join and the hash aggregation split their rows into radix partitions by hash bits and spill whole partitions, which are processed later and split again if they still don't fit (decision 18). The sort spills sorted runs with memcmp-comparable keys and merges them with a loser tree, in passes (decision 19). Materialized rows, windows and `MATCH_RECOGNIZE` partitions spill through the same files. The files are [`exec-spill/1`](CrossDB-Storage-Format#executor-spill-file-exec-spill1), in DB 14's `spill/` directory, deleted when the query ends however it ends.
+- **Cancellation and progress.** One token per query, checked before each morsel and inside long loops; a deadline sets the same token. A cancelled query returns `CQ-EXEC-0001` (57014), and its grants and spill files are freed (decision 9). A progress handle lists the pipelines with their morsels done, total morsels and rows (decision 11).
+
+| Piece | Where | What it does | Tested by |
+| -- | -- | -- | -- |
+| Vectors and batches | `crossdb/crates/crossdb-exec/src/vector.rs` | Vectors, validity bitmasks, string views, element tables, selection vectors and the batch builder | its unit tests |
+| Table sources | `src/source.rs` | The read-only `TableSource` trait (morsels, index seeks and ranges) and `MemTable`, the in-memory tables with sorted indexes | its unit tests; `tests/run.rs` |
+| Expressions | `src/eval/`, `src/regex/`, `src/jsonpath/` | The kernels; the XQuery and SIMILAR regex engines (a Pike VM and a lazy DFA); the SQL/JSON path parser and evaluator | `tests/eval.rs`; their unit tests |
+| Scheduling | `src/sched.rs`, `src/pipeline.rs` | The morsel dispenser; `RtWorkers` (one task per core of DB 3's runtime) and `ThreadWorkers`; flows, sinks and materialized rows | `tests/run.rs` (`runs_on_the_runtime_cores_with_progress`) |
+| Grants | `src/grant.rs` | The query broker and per-operator grants | its unit tests; every spill test |
+| Hash join, hash aggregation, sort | `src/join.rs`, `src/hashagg.rs`, `src/sort.rs`, `src/keys.rs` | The radix-partitioned join (every join kind) and aggregation, the external sort and top-N; equality and sort keys | `tests/run.rs`, which forces each spill path with a small grant |
+| Window, `MATCH_RECOGNIZE` | `src/window.rs`, `src/mr.rs` | Window functions and frames (PostgreSQL's rules); row pattern matching with a Pike VM in preference order (decision 58) | `tests/run.rs` |
+| Spill files | `src/spill.rs`, `src/golden.rs` | `exec-spill/1`'s writer and reader; the golden examples | its unit tests; `tests/golden.rs`; `crossdb-golden` |
+| Lowering and running | `src/exec.rs` | DB 46's plan, node by node, into flows; index nested-loop joins and `Apply` per outer row; `CQ-EXEC-0003` for an operator not built yet | `tests/run.rs` |
+| Cancellation, progress, metrics (rule 8) | `src/cancel.rs`, `src/progress.rs`, `src/metrics.rs` | The token and deadlines; per-pipeline progress and per-operator statistics; `execute_observed`'s `crossql.exec.*` metrics in a DB 11 registry (duration, rows, batches, morsels, spill bytes and files, grant peak, cancels, errors) | `tests/run.rs` |
+| Demo | `crossdb/demos/crossdb-exec-demo` | Four scenes (every operator on all cores, the spills, live progress, cancellation) and a REPL with `\memory`, `\workers` and `\timeout` | its own tests |
+
+Not built yet (each `CQ-EXEC-0003`): graph `MATCH` reads, `GROUPING SETS`, `ROLLUP` and `CUBE`, `DISTINCT ON`, mark joins, `INITIAL` and `SEEK` in `MATCH_RECOGNIZE`, and `WITH TIES` without `ORDER BY`. Merge joins and `MERGE` come with DB 42. Also deferred: NUMA placement, TPC-H and core scaling (a Machinery ticket); the spill files' crash harness and fuzz target (JAM-1069), until the MVP ships. Performance work is deferred to the final phase (rule 20).
 
 ## Errors, diagnostics and telemetry (DB 11)
 
