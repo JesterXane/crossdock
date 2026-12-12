@@ -72,7 +72,9 @@ impl Workers for ThreadWorkers {
                     .into_iter()
                     .map(|h| match h {
                         Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
-                        Err(e) => Err(ExecError::internal(format!("starting a worker thread: {e}"))),
+                        Err(e) => Err(ExecError::internal(format!(
+                            "starting a worker thread: {e}"
+                        ))),
                     })
                     .collect()
             })

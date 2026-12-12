@@ -10,6 +10,7 @@
 //! - [`sched`]: workers and the morsel dispenser.
 #![forbid(unsafe_code)]
 
+pub mod agg;
 pub mod cancel;
 pub mod error;
 pub mod eval;

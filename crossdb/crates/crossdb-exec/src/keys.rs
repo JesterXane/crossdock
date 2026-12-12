@@ -96,12 +96,13 @@ pub fn sort_key(values: &[Option<Value>], cols: &[SortCol]) -> Result<Vec<u8>> {
             // row-key/1 inverts a descending column's bytes, its NULL marker too.
             nulls_last: c.nulls_first == c.desc,
         };
-        let bytes = key::encode(std::slice::from_ref(&kc), std::slice::from_ref(&v)).map_err(|e| {
-            ExecError::not_supported(format!(
-                "values of type {} can't be sorted: {e}",
-                kc.ty.name()
-            ))
-        })?;
+        let bytes =
+            key::encode(std::slice::from_ref(&kc), std::slice::from_ref(&v)).map_err(|e| {
+                ExecError::not_supported(format!(
+                    "values of type {} can't be sorted: {e}",
+                    kc.ty.name()
+                ))
+            })?;
         out.extend_from_slice(&bytes);
     }
     Ok(out)
@@ -114,7 +115,12 @@ mod tests {
     #[test]
     fn equality_keys_follow_sql_and_collations() {
         let ci = Arc::new(Collation::resolve("Latin1_General_CI_AS").unwrap());
-        let a = eq_key(&[Some(Value::Text("Bolt".into()))], &[Some(ci.clone())], true).unwrap();
+        let a = eq_key(
+            &[Some(Value::Text("Bolt".into()))],
+            &[Some(ci.clone())],
+            true,
+        )
+        .unwrap();
         let b = eq_key(&[Some(Value::Text("BOLT".into()))], &[Some(ci)], true).unwrap();
         assert_eq!(a, b);
         assert_eq!(eq_key(&[None], &[None], false).unwrap(), None);
