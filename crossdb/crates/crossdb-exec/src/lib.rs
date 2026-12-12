@@ -8,6 +8,7 @@
 
 pub mod error;
 pub mod eval;
+pub mod regex;
 pub mod source;
 pub mod vector;
 

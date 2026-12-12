@@ -160,6 +160,30 @@ fn text_functions_and_collation() {
 }
 
 #[test]
+fn regular_expressions() {
+    let t = Some(Value::Boolean(true));
+    let f = Some(Value::Boolean(false));
+    assert_eq!(ok("s LIKE_REGEX 'W.r'"), t);
+    assert_eq!(ok("s LIKE_REGEX '^World'"), f);
+    assert_eq!(ok("s LIKE_REGEX '^hello' FLAG 'i'"), t);
+    assert_eq!(ok("s LIKE_REGEX '^\\p{Lu}\\p{Ll}+ \\p{Lu}'"), t);
+    assert_eq!(ok("s NOT LIKE_REGEX 'xyz'"), t);
+    assert_eq!(ok("CAST(x AS TEXT) LIKE_REGEX 'a'"), None);
+    // The collation is ignored: matching is by code point (decision 39).
+    assert_eq!(ok("ci LIKE_REGEX '^mixed$'"), f);
+    assert_eq!(ok("s SIMILAR TO 'Hello%'"), t);
+    assert_eq!(ok("s SIMILAR TO 'Hello'"), f);
+    assert_eq!(ok("s SIMILAR TO '(Hello|Bye) [[:upper:]]_{4}'"), t);
+    assert_eq!(ok("'50%' SIMILAR TO '50!%' ESCAPE '!'"), t);
+    // A pattern from a column is compiled per row.
+    assert_eq!(ok("'Hello World' SIMILAR TO s"), t);
+    assert_eq!(code("s LIKE_REGEX '('"), "CQ-RUN-0006");
+    assert_eq!(code("s LIKE_REGEX 'a' FLAG 'g'"), "CQ-RUN-0006");
+    assert_eq!(code("s LIKE_REGEX '(a)\\1'"), "CQ-EXEC-0005");
+    assert_eq!(code("s SIMILAR TO 'a(b'"), "CQ-RUN-0006");
+}
+
+#[test]
 fn math_functions() {
     assert_eq!(ok("ROUND(d, 0)"), dec("13.00"));
     assert_eq!(ok("TRUNC(d)"), dec("12.00"));

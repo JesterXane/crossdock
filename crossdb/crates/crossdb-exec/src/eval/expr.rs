@@ -20,6 +20,7 @@ use super::num::{self, Op, Rounding};
 use super::text::{self, LikePattern};
 use super::time::{self, TimeZone};
 use crate::error::{ExecError, Result};
+use crate::regex::Regex;
 use crate::vector::{Batch, Data, Vector};
 
 /// What the graph store tells the evaluator about graph elements. The storage tickets implement it; tests and
@@ -139,6 +140,8 @@ enum Step {
 enum Pre {
     None,
     Like(Arc<LikePattern>),
+    /// A `LIKE_REGEX` or `SIMILAR TO` pattern with literal pattern, flags and escape, compiled once.
+    Regex(Arc<Regex>),
     Zone(TimeZone),
 }
 
@@ -351,6 +354,23 @@ impl Compiler<'_> {
                     let e = e.map(|v| cast::text_of(&v));
                     if let Ok(l) = LikePattern::new(&p, e.as_deref()) {
                         return Pre::Like(Arc::new(l));
+                    }
+                }
+                Pre::None
+            }
+            Func::Similar | Func::LikeRegex => {
+                let pat = lit(1);
+                let opt = if args.len() > 2 { lit(2) } else { Some(None) };
+                if let (Some(Some(Value::Text(p))), Some(o)) = (pat, opt) {
+                    let o = o.map(|v| cast::text_of(&v));
+                    let r = if *func == Func::Similar {
+                        Regex::similar(&p, o.as_deref())
+                    } else {
+                        Regex::xquery(&p, o.as_deref().unwrap_or(""))
+                    };
+                    // A pattern that doesn't compile reports its error when the row is evaluated.
+                    if let Ok(r) = r {
+                        return Pre::Regex(Arc::new(r));
                     }
                 }
                 Pre::None
@@ -1272,11 +1292,22 @@ fn strict_call(
             };
             Value::Boolean(m)
         }
+        // Matched by code point; the operand's collation is ignored (decision 39).
         Func::Similar | Func::LikeRegex => {
-            return Err(ExecError::not_supported(format!(
-                "{} needs the regular expression engine, which is not built yet",
-                func.name()
-            )));
+            let s = text_arg(&a[0]);
+            let m = match pre {
+                Pre::Regex(r) => r.is_match(&s),
+                _ => {
+                    let opt = a.get(2).map(text_arg);
+                    let r = if *func == Func::Similar {
+                        Regex::similar(&text_arg(&a[1]), opt.as_deref())?
+                    } else {
+                        Regex::xquery(&text_arg(&a[1]), opt.as_deref().unwrap_or(""))?
+                    };
+                    r.is_match(&s)
+                }
+            };
+            Value::Boolean(m)
         }
         Func::IsDescendant | Func::IsAncestor => match (&a[0], &a[1]) {
             (Value::Hierarchy(x), Value::Hierarchy(y)) => {
