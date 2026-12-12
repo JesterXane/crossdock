@@ -390,3 +390,53 @@ fn pipe_queries_lower_to_the_same_bytes_as_their_sql() {
         assert_eq!(lower_unnamed(pipe), lower_unnamed(sql), "{pipe}\n{sql}");
     }
 }
+
+#[test]
+fn window_frames_lower_whole() {
+    for (q, want) in [
+        (
+            "SELECT SUM(qty) OVER (PARTITION BY site ORDER BY qty ROWS BETWEEN 2 PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM stock",
+            "frame(rows, preceding(cast(lit(INT32, 2), INT64)), current-row, exclude(ties))",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ORDER BY qty ROWS 3 PRECEDING) FROM stock",
+            "frame(rows, preceding(cast(lit(INT32, 3), INT64)), current-row)",
+        ),
+        (
+            "SELECT COUNT(*) OVER (ORDER BY qty RANGE BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) FROM stock",
+            "frame(range, unbounded-preceding, following(cast(lit(INT32, 10), INT64)))",
+        ),
+        (
+            "SELECT MAX(qty) OVER (ORDER BY qty GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE GROUP) FROM stock",
+            "frame(groups, current-row, unbounded-following, exclude(group))",
+        ),
+    ] {
+        let out = lower(q);
+        assert!(out.contains(want), "{q}:\n{out}");
+    }
+}
+
+#[test]
+fn match_recognize_lowers_to_expressions_and_a_structured_pattern() {
+    let out = lower(
+        "FROM stock |> MATCH_RECOGNIZE (PARTITION BY site ORDER BY qty \
+         MEASURES COUNT(*) AS n, LAST(B.qty) AS low, SUM(b.qty) AS fall, CLASSIFIER() AS c, MATCH_NUMBER() AS m \
+         AFTER MATCH SKIP TO LAST B \
+         PATTERN (A B+? PERMUTE(C, D)) DEFINE B AS b.qty < PREV(b.qty), C AS qty > NEXT(qty, 2), D AS FIRST(A.qty) > 0)",
+    );
+    for want in [
+        "pattern(a b+? PERMUTE(c, d))",
+        "skip('TO LAST b')",
+        "pattern_agg<INT64>(count)",
+        "last<INT64>(pattern_col<INT64>('b', #3))",
+        "pattern_agg<",
+        "(sum, var('b'), #3)",
+        "classifier<TEXT>()",
+        "match_number<INT64>()",
+        "b := lt(pattern_col<INT64>('b', #3), prev<INT64>(pattern_col<INT64>('b', #3)))",
+        "c := gt(#3, next<INT64>(#3, cast(lit(INT32, 2), INT64)))",
+        "first<INT64>(pattern_col<INT64>('a', #3))",
+    ] {
+        assert!(out.contains(want), "{want}:\n{out}");
+    }
+}

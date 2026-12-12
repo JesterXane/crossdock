@@ -92,6 +92,8 @@ codes! {
     invalid_limit = "CQ-RUN-0016", "2201W";
     /// The TABLESAMPLE percentage is outside 0 to 100.
     invalid_sample = "CQ-RUN-0017", "2202H";
+    /// A window frame's PRECEDING or FOLLOWING offset is negative (DB 41 decision 56).
+    negative_frame_offset = "CQ-RUN-0018", "22013";
 }
 
 impl From<crossdb_types::error::ValueError> for ExecError {

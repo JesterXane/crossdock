@@ -230,7 +230,8 @@ fn read_errors_are_located() {
             "col #1 \"a\" INT64 not-null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n",
             3,
             "missing `return`",
-        ),        (
+        ),
+        (
             "col #1 \"a\" INT64 not-null\ncol #2 \"s\" INT64 null\n%1 = Values cols(#1) rows((lit(INT64, 1)))\n%2 = Window %1 funcs(#2 := sum(#1) over(partition() order() frame(rows, current-row, sideways)))\nreturn %2\n",
             5,
             "expected a frame bound",

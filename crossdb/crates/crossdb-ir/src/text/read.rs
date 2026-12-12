@@ -644,7 +644,8 @@ impl Reader {
         let units = {
             let at = g;
             let w = g.word()?;
-            FrameUnits::from_word(w).ok_or_else(|| at.error("expected `rows`, `range` or `groups`"))?
+            FrameUnits::from_word(w)
+                .ok_or_else(|| at.error("expected `rows`, `range` or `groups`"))?
         };
         g.expect(", ")?;
         let start = self.bound(&mut g)?;
@@ -2184,7 +2185,10 @@ enum V1Bound {
 
 /// CrossQL's `FrameClause` text, from a version 1 file: an offset must be an unsigned integer.
 fn v1_frame(text: &str) -> Result<(FrameUnits, V1Bound, V1Bound, Option<FrameExclude>), String> {
-    let words: Vec<String> = text.split_ascii_whitespace().map(|w| w.to_ascii_uppercase()).collect();
+    let words: Vec<String> = text
+        .split_ascii_whitespace()
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
     let mut i = 0;
     let bad = || format!("`{text}` is not a frame clause this reader understands");
     let units = match words.first().map(String::as_str) {

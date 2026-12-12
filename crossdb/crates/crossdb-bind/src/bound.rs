@@ -368,6 +368,13 @@ pub enum ExprKind {
     },
     /// `@` in a NAVIGATE filter.
     Current,
+    /// A MATCH_RECOGNIZE input column qualified by a pattern variable or subset (`d.qty`): the column at the last
+    /// row mapped to `var` (DB 41 decision 51). `var` is folded to lowercase unless it was quoted.
+    PatternColumn {
+        var: String,
+        rel: RelId,
+        index: usize,
+    },
     Op {
         op: Op,
         args: Vec<ExprId>,
@@ -402,12 +409,60 @@ pub struct SortKey {
     pub nulls_first: Option<bool>,
 }
 
-/// A window: partitions, order and frame (as written).
+/// A window: partitions, order and frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub partition_by: Vec<ExprId>,
     pub order_by: Vec<SortKey>,
-    pub frame: Option<String>,
+    pub frame: Option<Frame>,
+}
+
+/// A window frame (DB 41 decision 50). A frame written with one bound ends at `CURRENT ROW`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub units: FrameUnits,
+    pub start: FrameBound,
+    pub end: FrameBound,
+    /// `None` is `EXCLUDE NO OTHERS`.
+    pub exclude: Option<FrameExclude>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameUnits {
+    Rows,
+    Range,
+    Groups,
+}
+
+/// One end of a frame; an offset is `INT64` for `ROWS` and `GROUPS`, and the ORDER BY key's type (or `INTERVAL`)
+/// for `RANGE`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FrameBound {
+    UnboundedPreceding,
+    Preceding(ExprId),
+    CurrentRow,
+    Following(ExprId),
+    UnboundedFollowing,
+}
+
+impl FrameBound {
+    /// The bound's place in a frame: an end may not come before its start.
+    pub fn rank(&self) -> u8 {
+        match self {
+            FrameBound::UnboundedPreceding => 0,
+            FrameBound::Preceding(_) => 1,
+            FrameBound::CurrentRow => 2,
+            FrameBound::Following(_) => 3,
+            FrameBound::UnboundedFollowing => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameExclude {
+    CurrentRow,
+    Group,
+    Ties,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

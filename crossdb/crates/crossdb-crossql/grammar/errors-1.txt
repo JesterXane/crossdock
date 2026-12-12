@@ -75,6 +75,7 @@ CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't
 CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
 CQ-QRY-0006 42803 bind relational an aggregate function is used where aggregates aren't allowed
 CQ-QRY-0007 42P10 bind relational the column list names more columns than the query has
+CQ-QRY-0008 42P20 bind relational the window frame is invalid
 CQ-RUN-0001 22012 run - division by zero
 CQ-RUN-0002 22003 run - the number is out of range for its type
 CQ-RUN-0003 22P02 run - the text isn't a valid value of the target type

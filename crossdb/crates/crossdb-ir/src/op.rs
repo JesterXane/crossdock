@@ -1484,7 +1484,10 @@ impl PatternParser<'_> {
                     return Err(format!("expected `}}` in the pattern at byte {}", self.i));
                 }
                 if max.is_some_and(|m| m < min) {
-                    return Err(format!("the bounds {{{min},{}}} are reversed", max.unwrap_or(0)));
+                    return Err(format!(
+                        "the bounds {{{min},{}}} are reversed",
+                        max.unwrap_or(0)
+                    ));
                 }
                 (min, max)
             }

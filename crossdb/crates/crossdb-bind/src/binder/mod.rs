@@ -68,6 +68,9 @@ pub(crate) struct Entry {
     pub table: Option<Arc<Table>>,
     /// For a graph variable: its graph and the element tables it can come from.
     pub elems: Option<(Arc<PropertyGraph>, Vec<usize>)>,
+    /// A MATCH_RECOGNIZE input column qualified by this pattern variable (`d.qty`), its name folded as the IR
+    /// prints it (DB 41 decision 51).
+    pub pattern_var: Option<String>,
 }
 
 /// A query level's names.
@@ -208,6 +211,7 @@ impl<'a> Binder<'a> {
                     hidden: false,
                     table: table.cloned(),
                     elems: None,
+                    pattern_var: None,
                 }
             })
             .collect()

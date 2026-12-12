@@ -289,6 +289,11 @@ impl Compiler<'_> {
                 path: self.path(path)?,
             },
             Expr::Current => Node::Current,
+            Expr::Legacy { .. } => {
+                return Err(ExecError::not_supported(
+                    "MATCH_RECOGNIZE text read from a version 1 IR file (legacy) can't run",
+                ));
+            }
         })
     }
 

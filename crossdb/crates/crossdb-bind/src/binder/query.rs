@@ -1220,6 +1220,7 @@ impl Binder<'_> {
                 });
             }
             ExprKind::Column { .. }
+            | ExprKind::PatternColumn { .. }
             | ExprKind::Literal(_)
             | ExprKind::Param(_)
             | ExprKind::Current => return Ok(e),

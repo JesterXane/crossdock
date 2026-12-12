@@ -61,6 +61,7 @@ pub fn lower(st: &Statement, dialect: Dialect) -> Result<Ir> {
         referenced: vec![false; st.tree.rels.len()],
         params: Vec::new(),
         agg_cols: Vec::new(),
+        in_pattern: false,
     };
     l.params()?;
     let roots = match &st.kind {
@@ -98,6 +99,8 @@ pub(crate) struct Lowerer<'a> {
     pub params: Vec<ParamId>,
     /// Aggregate calls that a `Pivot` cell already computes, and the column that holds each (decision 43).
     pub agg_cols: Vec<(bound::ExprId, ColId)>,
+    /// Lowering a MATCH_RECOGNIZE measure or condition: an aggregate is `pattern_agg` (DB 41 decision 51).
+    pub in_pattern: bool,
 }
 
 impl<'a> Lowerer<'a> {
