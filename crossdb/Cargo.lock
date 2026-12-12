@@ -185,6 +185,9 @@ version = "0.1.0"
 [[package]]
 name = "crossdb-exec"
 version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
 
 [[package]]
 name = "crossdb-ffi"

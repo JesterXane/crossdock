@@ -1,4 +1,11 @@
-//! CrossDB query: vectorized executor and core operators (planned: DB 41, DB 42).
+//! CrossDB query: the vectorized, morsel-driven executor (DB 41, JAM-768). Layer: query.
 //!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: query.
+//! - [`vector`]: vectors and batches in the C ABI's layout;
+//! - [`error`]: run-time errors.
 #![forbid(unsafe_code)]
+
+pub mod error;
+pub mod vector;
+
+pub use error::ExecError;
+pub use vector::{Batch, BatchBuilder, ColumnMeta, Model, VECTOR_SIZE, Vector};

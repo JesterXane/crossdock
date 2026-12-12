@@ -9,3 +9,7 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "query"
+
+[dependencies]
+# Values, types, row-key/1 and row-record/1 (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
