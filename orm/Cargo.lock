@@ -120,6 +120,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "orm-codegen-demo"
+version = "0.1.0"
+dependencies = [
+ "orm-codegen",
+ "orm-runtime",
+]
+
+[[package]]
 name = "orm-compile"
 version = "0.1.0"
 dependencies = [
