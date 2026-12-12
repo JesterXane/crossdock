@@ -341,6 +341,16 @@ jobs:
           echo "CROSSDB_OTLP_PROTO=$RUNNER_TEMP/opentelemetry-proto" >> "$GITHUB_ENV"
           echo "CROSSDB_REQUIRE_PROTOC=1" >> "$GITHUB_ENV"
 
+      # DB 18 (JAM-745, decision 132): the reference lz4 command-line tool (lz4/lz4, BSD-2-Clause) is a CrossDB
+      # test-only tool (CLAUDE.md rule 12). crossdb-compress's lz4 tests check lz4-block/1 against it in both
+      # directions; nothing here ships. It comes from the runner's Ubuntu release.
+      - name: LZ4 reference (Linux, lz4 command line)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q lz4
+          lz4 --version
+          echo "CROSSDB_REQUIRE_LZ4=1" >> "$GITHUB_ENV"
+
       - name: Test
         run: >
           target/debug/crossdb-testreport run

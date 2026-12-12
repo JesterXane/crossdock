@@ -67,6 +67,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
   - ICU4C (the Unicode Consortium's International Components for Unicode for C/C++), built locally from a pinned source and never committed: the differential fuzzing reference for `crossdb-unicode` (CLAUDE.md rule 19) and the rival in its spikes (user-approved 2026-12-08, DB 24, JAM-751)
   - ICU4X 2.4 (the Unicode Consortium's Rust internationalization library), pinned by version and lockfile in a separate cargo project outside the std-only workspace (`benchmarks/crossdb-unicode-rivals`): a rival in the `crossdb-unicode` spikes (user-approved 2026-12-09, JAM-942)
   - `protoc` (Google's Protocol Buffers compiler, from the CI runner's Ubuntu release) and the OpenTelemetry protocol definitions (open-telemetry/opentelemetry-proto, tag v1.12.0), fetched in CI only: `protoc --decode` checks the OTLP encoder's output against the specification's `.proto` files (user-approved 2026-12-09, DB 11, JAM-738)
+  - the reference LZ4 command-line tool `lz4` (lz4/lz4, BSD-2-Clause), from the CI runner's Ubuntu release: `crossdb-compress`'s tests compress and decompress with it to check `lz4-block/1` in both directions; locally the tests skip when it is missing (user-approved 2026-12-12, decision 132, DB 18, JAM-745)
 
 None of them ships or appears in the product's bill of materials.
 

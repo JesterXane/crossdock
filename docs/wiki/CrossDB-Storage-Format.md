@@ -165,6 +165,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `spill/1` | crossdb-buffer | [Spill file](#spill-file-spill1) | `crates/crossdb-buffer/golden/spill/v1/` | `pending:JAM-1043` (DB 14 decision 18: the target lands in DB 14a, JAM-1043) |
 | `crossdb-ir-text/1` | crossdb-ir | [CrossDB IR Text Format](CrossDB-IR-Text-Format) | `crates/crossdb-ir/golden/crossdb-ir-text/v1/` | `pending:JAM-1039` (DB 37 decision 24: the target lands in JAM-1039) |
 | `version-record/1` | crossdb-mvcc | [Version records](#version-records-db-28) | `crates/crossdb-mvcc/golden/version-record/v1/` | `pending:JAM-1054` (DB 28: the target lands in DB 28m, JAM-1054) |
+| `lz4-block/1` | crossdb-compress | [LZ4 blocks](#lz4-blocks-lz4-block1) | `crates/crossdb-compress/golden/lz4-block/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `version-record/2` | crossdb-mvcc | [Version record (`version-record/2`)](#version-record-version-record2) | `crates/crossdb-mvcc/golden/version-record/v2/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 | `crossdb-plan/1` | crossdb-opt | [CrossDB Plan Format](CrossDB-Plan-Format) | `crates/crossdb-opt/golden/crossdb-plan/v1/` | `pending:JAM-1058` (DB 46: the target lands in DB 46c, JAM-1058) |
 | `crossql-corpus/2` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format, "Version 2"](CrossDB-CrossQL-Corpus-Format#version-2) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v2/` | `pending:JAM-1011` (DB 27: the target lands in DB 27m, JAM-1011) |
@@ -737,6 +738,53 @@ A **delta** (decision 42; per-page deltas as in the Bw-tree, Levandoski et al., 
 | .. | padding | zero, to a multiple of 8 |
 
 Every delta's key lies between the leaf's fences.
+
+#### LZ4 blocks (`lz4-block/1`)
+
+A compressed leaf's image is one block in the **LZ4 block format**, as specified by its author in [`doc/lz4_Block_format.md`](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) (lz4/lz4). `crossdb-compress` implements it from that document (DB 18 decisions 41, 62 and 130 to 133). It holds no header: the reader always knows the decoded size (for a leaf, `page_len − 136`).
+
+A block is a run of **sequences**. Each one copies some literal bytes, then repeats earlier output (a match):
+
+| Field | Size | Value |
+| -- | -- | -- |
+| token | 1 byte | high 4 bits: the literal count, or 15 when the count is 15 or more; low 4 bits: the match length minus 4, or 15 when the length is 19 or more |
+| literal count extension | 0 or more bytes | only when the high nibble is 15: each byte adds 0 to 255 to the count, and a byte of 255 means another byte follows (15 is written `0F 00`, 280 `0F FF 0A`) |
+| literals | the literal count | copied to the output |
+| offset | 2 bytes, little-endian | how far back the match starts in the output: 1 to 65535 |
+| match length extension | 0 or more bytes | only when the low nibble is 15, read as the literal extension is |
+
+A match of length `m` at offset `o` copies `m` bytes, one at a time in increasing order, from `o` bytes back in the output. So `m` may exceed `o`, which repeats a short pattern. The shortest match is 4 bytes.
+
+The **last sequence** holds literals only: the block ends right after its literals, with no offset. Its token's low 4 bits are not read, and the encoder writes them as 0. An empty output is the one byte `00`.
+
+**Encoder** (decision 131). This is the greedy design of the reference `LZ4_compress_default` (lz4/lz4 `lib/lz4.c`). A table of 4,096 recent positions is indexed by a hash of the 4 bytes at each position. At each position, the encoder looks up one candidate. If the candidate is under 65,536 bytes back and its first 4 bytes match, the match is extended backward over pending literals and forward as far as the end rule allows. Otherwise the encoder steps ahead, one byte further each time 64 positions in a row have failed. It keeps the spec's end-of-block conditions:
+
+- the last 5 bytes of the input are literals;
+- the last match starts at least 12 bytes before the end, so an input under 13 bytes is all literals.
+
+It is deterministic: the same input always gives the same block. The format does not depend on the encoder. Any encoder's valid blocks decode.
+
+**Decoder** (decision 133). It produces exactly the expected number of bytes, or refuses the block with an error naming the byte offset and the problem. The spec says a decoder "is allowed to reject" a block that breaks its end-of-block conditions, and this one does. It refuses:
+
+- input that ends inside a sequence;
+- an offset of 0, or one past the start of the output;
+- a literal run or match that would pass the expected size;
+- bytes after the last sequence;
+- a decoded size other than the expected one;
+- a block with a match whose last sequence has fewer than 5 literals, or whose last match starts fewer than 12 bytes before the end.
+
+Its memory is the expected output and nothing else.
+
+**Golden files** (`crossdb/crates/crossdb-compress/golden/lz4-block/v1/`). Each case is an input `<name>.raw` and our encoder's block `<name>.lz4`. The tests decode every block to its input, and re-encode every input to the same block byte for byte. The cases:
+
+- `empty`;
+- `short` (under 13 bytes, all literals);
+- `run` (one byte repeated, an overlapping match);
+- `text` (repeated English text, long length extensions);
+- `leaf` (a 16 KiB image shaped like a leaf: 8-byte slots, then 400 entries of a 9-byte integer key and an 8-byte UID, then zero free space);
+- `random` (1 KiB from a fixed xorshift seed, incompressible).
+
+**Reference check** (decision 132). With the reference `lz4` command-line tool, the tests check both directions. Our blocks, wrapped in an LZ4 frame ([`doc/lz4_Frame_format.md`](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md)), must decode with `lz4 -d`. The blocks inside `lz4`'s own frames must decode with ours. The frame code is test-only. CI installs the tool on Linux, and elsewhere these tests skip.
 
 #### Checks
 
