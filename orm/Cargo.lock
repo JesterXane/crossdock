@@ -115,6 +115,7 @@ name = "orm-codegen-compile"
 version = "0.1.0"
 dependencies = [
  "orm-codegen",
+ "orm-query",
  "orm-runtime",
 ]
 
@@ -171,6 +172,7 @@ dependencies = [
  "crossdb-opt",
  "crossdb-types",
  "orm-compile",
+ "orm-runtime",
  "orm-schema",
 ]
 

@@ -15,3 +15,6 @@ orm-runtime = { path = "../../crates/orm-runtime" }
 
 [build-dependencies]
 orm-codegen = { path = "../../crates/orm-codegen" }
+
+[dev-dependencies]
+orm-query = { path = "../../crates/orm-query" }
