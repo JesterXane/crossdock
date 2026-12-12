@@ -164,13 +164,23 @@ fn main() -> ExitCode {
             let mut problems = Vec::new();
             let catalogue = read_catalogue(&mut problems);
             let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
-            if let Some(c) = &catalogue
-                && let Err(p) = gates::corpus(&files, &wiki_dir(), c)
-            {
-                problems.extend(p);
+            let files_v2 = check::load(&workspace_root().join(check::GOLDEN_V2), &mut problems);
+            if let Some(c) = &catalogue {
+                if let Err(p) = gates::corpus(&files, &wiki_dir(), c) {
+                    problems.extend(p);
+                }
+                if let Err(p) = gates::corpus_v2(&files_v2, &wiki_dir(), c) {
+                    problems.extend(p);
+                }
             }
             finish(&problems, || {
-                format!("{} files, {} cases", files.len(), gates::cases(&files))
+                format!(
+                    "{} files, {} cases; version 2: {} files, {} cases",
+                    files.len(),
+                    gates::cases(&files),
+                    files_v2.len(),
+                    gates::cases(&files_v2)
+                )
             })
         }
         Some("gen-functions") if args.len() <= 2 => {

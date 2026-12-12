@@ -282,3 +282,197 @@ Everything it checks is specified on [ORM Schema Format](ORM-Schema-Format#compi
 2. In a copy of `school.cxs`, change `mvd id ->> teacher` to `mvd title ->> teacher` and check it. *Answer: `not-4nf`, because `title` isn't a superkey.*
 3. In a copy of `unique-determinant.cxs`, delete `unique` after `sku` and check it. *Answer: `not-bcnf` at 12:3. Without `unique`, `sku` is no longer a key, and its closure is only (sku, name). Then change the FD to `fd sku -> id, name, note`: the closure is now the whole table, but no key is declared on `sku`, so the error is `undeclared-key`.*
 4. Make a column `tag_ids text` with no `reason`. Which check refuses it, and at which column? *Answer: `delimited-list`, at the column's first character (column 3).*
+
+## ORM 4: declared CrossQL queries checked at build time (JAM-961)
+
+ORM 4 adds the crate `orm-query`, at the new layer `query` above `compile`. It checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, before any code is generated:
+
+- each CHECK constraint, bound as part of its table's `CREATE TABLE`;
+- each declared query: parsed, its `$name` parameters checked, bound, its `returns` checked, and planned under `SCAN POLICY FORBID`, so a query that would read a table whole fails the build;
+- each policy text, against its restricted language (rule 6).
+
+Each declared query gets a typed signature (statement kind, rows, parameters, columns, plan reads and the schema-qualified text to run), with one frozen text form, `orm-query/1`. ORM 5 (JAM-962, planned) generates code from it. A dynamic builder gives queries built at run time the same checks. The spec is [ORM Schema Format](ORM-Schema-Format#query-checking). ORM 4 also amends schema format 1: `allow scan` on a path, `returns` on a query, nullable parameters (`type?`) and the `bad-default` check.
+
+### Code map and flow
+
+| File | What it is |
+| -- | -- |
+| `orm/crates/orm-query/src/lib.rs` | The entry points. `check_source` (line 295) reads the bytes; `check` (line 302) compiles the file, binds its DDL twice (bare and schema-qualified table names), then walks the declarations in file order. The 10 error codes are in `code` (line 39). `Error` (line 68) carries the code, the CrossQL code that caused it, if any, and the position; `located` prints `file:line:column: error[code] (CQ-…): message`. The signature types are `QuerySig` (line 222), `CheckSig`, `PolicySig` and `Signatures` (line 264). |
+| `orm/crates/orm-query/src/ddl.rs` | Step 2. `bind` (line 22) parses the DDL `orm-compile` emits, binds each statement and applies it to a `MemoryCatalog`. `locate` (line 83) maps a refusal back to the schema file: inside a CHECK's text is `check-bind`; anything else is `ddl-bind`, a compiler bug. |
+| `orm/crates/orm-query/src/query.rs` | Step 3. `check_text` (line 60) runs the steps over one text: `parse_one` (line 215), `markers` (line 255, named `$name` only), `bind_statement` with the header's types, `kind_of` (line 284), `check_returns` (line 317, with `check_joins` at line 356 for its joins), `crossdb_lower::lower`, then `plan_statement` under `ScanPolicy::Forbid`. The plan's accesses become the `read` lines. |
+| `orm/crates/orm-query/src/origin.rs` | `origin` (line 12) follows a result column down the bound tree to the table column it reads, or `None` if it is computed. `returns` and the policy checks use it. `source` (line 21) does the same but yields the table scan's relation, `contains` (line 63) tells whether a relation sits under another, and `single_table` (line 73) finds the one table a join side reads; `check_joins` uses them. |
+| `orm/crates/orm-query/src/policy.rs` | Step 4 and CHECKs. `Wrapped` binds a text inside a wrapper query and maps offsets back. `check_expr` (line 81) types a CHECK. `row_security` (line 110) binds `SELECT * FROM t WHERE (<text>)` and allows one filter on its table. `declarative` (line 157) whitelists the relational operators of projections, duality views and downsamples, and `joins_on_a_foreign_key` (line 243) allows only a join on a declared foreign key. `op_refused` (line 369) refuses non-deterministic functions such as `CURRENT_DATE`. |
+| `orm/crates/orm-query/src/render.rs` | `run_text` (line 13) inserts the schema name before every module table the text names (CTE names skipped), giving the text the app runs. |
+| `orm/crates/orm-query/src/text.rs` | `pos` (line 8) maps a byte offset in a backtick text to the schema file's line and column. |
+| `orm/crates/orm-query/src/dump.rs` | `dump` (line 8): the `orm-query/1` text form. |
+| `orm/crates/orm-query/src/dynamic.rs` | The builder: `Dynamic::from` (line 108), `join` (line 161, either end of a declared foreign key), `filter`, `order_by`, `limit`, `returns_entity`, `select`, and `prepare` (line 342), which renders a pipe query and calls `check_text`. |
+| `orm/crates/orm-query/golden/orm-query/v1/` | The registered format `orm-query 1`. `queries.cxs` and `policies.cxs` have `.sig` files; `bad-<code>…` files have `.error` files. `tests/golden.rs` checks them all on a 4 MiB thread, and binds each run text against the qualified catalog. |
+| `orm/crates/orm-query/tests/` | `modules.rs` checks `pim.cxs` and `messaging.cxs`; `dynamic.rs` covers the builder; `ddl_bind.rs` reaches `ddl-bind` through a hand-altered model. |
+| `orm/crates/orm-schema/src/check.rs` | `default` (line 264): the `bad-default` check, which uses `crossdb-types`' `Value::parse` and counts text lengths in code points. |
+| `orm/demos/orm-query-demo/src/main.rs` | The demo: `step` runs `signatures`, `errors`, `policies`, `modules` or `dynamic`; `check` checks any file. |
+
+**Where to start reading:** `check` in `lib.rs`, then `check_text` in `query.rs`. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/queries.cxs` and compare each signature with its query.
+
+**The flow of one declared query.** `items_by_brand(brand uuid) returns item = `…``:
+
+1. `parse_one` parses the text with CrossDB's parser and requires one query, `INSERT`, `UPDATE`, `DELETE` or `MERGE`.
+2. `markers` lexes the text and collects `$brand`. A marker the header doesn't declare, a header parameter never used, or a positional `?` is `query-params`.
+3. `bind_statement` binds it against the bare-name catalog, with `$brand` given the type `UUID`. A wrong name or type is `query-bind`, with CrossDB's code (`CQ-NAME-0002`, `CQ-TYPE-0001`).
+4. `check_returns` checks that the result is every column of `item`, in order, read straight from it.
+5. `lower` and `plan_statement` plan it under `FORBID`. A full scan is `query-scan` (`CQ-PLAN-0001`).
+6. The signature records the plan's read, `item index-seek ix_item_fk_brand_id (brand_id)`, and the run text `FROM pim.item …`.
+
+### Designs and why
+
+- **CrossDB's own front end, not a second parser** (decision 4). The checker binds against a catalog built from the exact DDL the compiler emits, so a query that checks here binds the same way in the engine. The rejected option, a CrossQL subset parsed by the ORM, would drift.
+- **Unqualified names in the file, qualified at run time** (decision 22). CrossQL has no default schema yet (DB 25, planned), so the file's texts bind against a catalog with bare table names, and `render` adds `pim.` for the text the app runs. The golden test proves every run text binds against the qualified catalog with the same column types.
+- **`returns` is explicit and strict** (decisions 5 and 18). A query marked `returns item` must return the whole entity unchanged, so ORM 5 can track it as an entity. Anything else is a view. A join is allowed only if it filters: an inner join whose `ON` equates every column of a candidate key of the other table, so it matches at most one row and cannot repeat the entity (decision 31; golden files `bad-query-returns-join.cxs` and `query-returns-join.cxs`).
+- **Restricted languages as whitelists over the bound tree** (decision 9). The policy checks walk CrossDB's bound operators and expressions and allow a closed list, so a new CrossQL feature is refused until someone allows it.
+- **`bad-default` uses the engine's value parser** (decisions 26 to 29). A default that doesn't fit its column (`int8 default 1000`, `date default "2026-13-45"`) used to pass every check. Now it fails at its column. `Value::parse` is CrossDB's own conversion, so the ORM and the engine agree; text lengths count Unicode code points, as PostgreSQL counts `varchar(n)` in characters.
+- **The stack contract.** CrossDB's parser needs up to 4 MiB of stack ([CrossQL Reference](CrossDB-CrossQL-Reference), "Stack"), so the tests and the demo run the checker on a thread with that much. A long `a + b + …` chain overflows the binder even then (JAM-1062, found here).
+- **Rejected:** a schema-qualified style for texts (decision 22); session values in row-security predicates (decision 20, until CrossQL has them); a fuzz target and benchmarks now (decisions 16 and 17: ORM 4m, JAM-1061, after the MVP ships).
+
+### Stack concepts
+
+- **Builder by value.** Each `Dynamic` step takes `self` and returns `Result<Self, Error>`, so `?` chains steps and a failed step ends the chain ([The Rust Book: the `?` operator](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html)).
+- **`std::thread::Builder::stack_size`** sets a spawned thread's stack ([docs](https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size)). The main thread's stack is set by the OS, so the demo does its work on a spawned one.
+- **Lifetimes on a borrowed builder.** `Dynamic<'a>` borrows the `Checked` file, so a builder can't outlive the schema it checks against ([The Rust Book: lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
+- **`SCAN POLICY FORBID`** is CrossDB's planner mode that refuses any full scan of a table not covered by an exempt path (DB 46; [CrossQL Reference](CrossDB-CrossQL-Reference), "Scan policy").
+
+### Change it yourself
+
+- **Declare a query in a module:** add `query name(p type) [returns t] = `…`` to its `.cxs` file and run `cargo run -q -p orm-query-demo -- check <file>`. A refusal names the line and column; a `query-scan` names the columns an index would need, so add a `path` for them.
+- **Allow a new construct in a restricted language:** specify it on [ORM Schema Format](ORM-Schema-Format#restricted-languages), add it to `declarative`'s operator list or `op_refused` in `policy.rs`, and add a golden file that uses it.
+- **Add a checker code:** add it to `code` and `code::ALL` in `lib.rs` and to the wiki's errors table, return it from the step, and add a `bad-<code>….cxs` golden file. Run `ORM_GOLDEN_WRITE=1 cargo test -p orm-query`, review the `.error`, then `crossdb-policy formats --root . --write-digests`.
+- **What breaks:** the golden test (a changed signature or error, which is a new `orm-query` version under rule 14), `modules.rs` (a module file stops checking), the demo's test, and `crossdb-policy formats` in CI.
+
+### Explain it
+
+**2 minutes.** Our ORM writes each module's queries as CrossQL text inside the schema file. ORM 4 checks every one of them at build time with the database's own parser, binder and planner, against the exact tables the schema compiles to. A misspelled column, a parameter of the wrong type, or a query that would scan a whole table fails the build with the file, line and column. A query that passes gets a typed signature (its parameters, its result columns, and which index each read uses), which the code generator turns into typed methods. Policy texts are held to small whitelisted languages, so no logic slips into the database. A query built at run time goes through exactly the same checks.
+
+**10 minutes.** Add:
+- the six steps, and why binding comes before planning;
+- the two catalogs, and why texts are written without the schema name;
+- how `returns` is proved with `origin`, and why its joins must match a key;
+- the restricted languages and the foreign-key join rule;
+- the signature format and why it is frozen;
+- the dynamic builder, and why its errors are the declared ones;
+- what this ticket found: the `length()` CHECK in `pim.cxs` (CrossQL has `char_length`), defaults that didn't fit, and the binder's stack overflow (JAM-1062).
+
+### Q&A drill
+
+- **Why not trust the database to reject a bad query at run time?** It would, but only when that code path runs. Checking at build time means no query ships that can't bind, and none that scans a table.
+- **How does the checker know a query does a full scan?** It plans it with CrossDB's planner under `SCAN POLICY FORBID`, which refuses a scan with `CQ-PLAN-0001`. No heuristic is involved.
+- **Why does `items_by_brand` read an index on `brand_id`?** The compiler gives every foreign key an index, `ix_item_fk_brand_id`, and the planner seeks it for `brand_id = $brand`.
+- **What is a run text?** The query with its module's tables schema-qualified, ready for the engine, which has no default schema yet.
+- **What does `allow scan` do?** It declares a path whose full scan is acceptable. The planner applies it only when no index serves the query, and the compiler always emits the path's index, so today it never changes a plan.
+
+### Glossary
+
+- **Declared query:** a named CrossQL text with typed parameters in a schema file.
+- **Signature:** what a declared query checks to: statement kind, rows, parameters, columns, plan reads and run text.
+- **Entity query:** a query with `returns t`, whose rows are whole rows of `t`.
+- **Run text:** the text the app sends, with schema-qualified table names.
+- **Restricted language:** the whitelisted subset of CrossQL a policy text may use.
+- **Exempt path:** a `path … allow scan "reason"`, whose full scan the planner accepts.
+- **Scan policy:** CrossDB's planner setting; `FORBID` refuses full scans.
+- **Origin:** the table column a result column reads, found by walking the bound tree.
+
+### Exercises
+
+1. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/bad-query-params-unused.cxs`. Where does the error point, and why there? *Answer: at 18:19, the parameter `id` in the header, because the text never uses it.*
+2. Copy `queries.cxs`, delete the line `path by_kind (kind) allow scan "…"`, and check the copy. *Answer: `query-scan` at 50:7 on `units`: without the path, no index leads with `kind`.*
+3. In a copy of `queries.cxs`, change the `names` join to `ON b.name = i.name` and check it. Does it pass, and how does brand's read change? *Answer: it passes; declared queries may join on any columns. Brand's read becomes `index-seek ix_brand_uq_name (name)`. The same join in a projection is `policy-restricted`, which allows only foreign-key joins.*
+4. Build `Dynamic::from(&checked, "unit")?.filter("unit.kind", Cmp::Eq)?.prepare()?` (see `tests/dynamic.rs`). Which index does it read? *Answer: `ix_unit_path_by_kind`, the exempt path's index.*
+
+## ORM 5: Rust code generation (JAM-962)
+
+ORM 5 adds two crates. `orm-runtime`, at the new lowest layer `runtime`, is what generated code uses. `orm-codegen`, at the new highest layer `codegen`, reads a file that ORM 2 to ORM 4 accept and writes one Rust file: per table an entity with dirty bits, a borrowed view, a column enum and a handle module; per view query a row type; and a `queries` module with a typed function per declared query. The spec is [ORM Rust Output](ORM-Rust-Output).
+
+### Code map and flow
+
+| File | What it is |
+| -- | -- |
+| `orm/crates/orm-codegen/src/lib.rs` | The entry points: `generate_source` (line 86) checks a file with `orm_query::check_source`, then calls `rust::generate`; `generate_file` (line 92) does it on a 4 MiB thread; `build` (line 113) is what a `build.rs` calls. `Error` (line 30) has the one code `rust-name`; `Refusal` (line 62) is either ORM 4's refusal or the generator's. |
+| `orm/crates/orm-codegen/src/rust.rs` | The emitter. `generate` (line 408) first claims every generated name (`Names`), so any collision is refused before a line is written; then it writes, per table, `entity` (line 540), `view` (line 796) and `handles` (line 874), per view query a `view`, and per query `query` (line 942). The layout helpers at the top, `Expr` (line 37) and `Out` (line 94) with `expr`, `assign`, `assign_typed`, `sig` and `struct_lit`, apply rustfmt's width rules. |
+| `orm/crates/orm-codegen/src/names.rs` | `ident` (line 20; raw identifiers for keywords), `camel` (line 29), `upper` (line 45), and `Names::claim` (line 64), which refuses a second claim of one name in one scope. |
+| `orm/crates/orm-codegen/src/types.rs` | The type mapping: `rust` (line 49) gives each `Kind`'s owned type, how getters lend it (`Lend`) and its `Param` variant; `read` (line 91) the `BatchRef` call a view getter makes; `view_type` (line 134); `kind_expr` (line 144). |
+| `orm/crates/orm-runtime/src/batch.rs` | `BatchRef<'b>` (line 98), a borrowed batch in DB 41's layout; `check` (line 137) validates a batch against a row type's kinds; then the typed accessors (`i32_at`, `text`, `decimal_at`, …) that getters call. |
+| `orm/crates/orm-runtime/src/entity.rs` | `Bits<N>` (line 6), the dirty bits; `Same` (line 53), exact equality; `track` (line 140), which every setter calls; `Own` and `own`, which turn a view's borrowed text, bytes or element into the entity's owned field. |
+| `orm/crates/orm-runtime/src/exec.rs` | `Param`, the `Execute` (line 62), `ResultSet` and `RowKind` traits, `Rows` (its `new` at line 119 checks every batch) and `Batch`, and `query_rows`, `query_entities` (line 214) and `change`, which generated functions call. |
+| `orm/crates/orm-runtime/src/handle.rs` | `Table`, `Column` (line 19, `qualified` at line 64) and `ForeignKey`, with `const` constructors so handles are constants. |
+| `orm/crates/orm-runtime/src/kind.rs` | `Kind`, one variant per schema type, and `fits`, how DB 41 holds each kind. |
+| `orm/crates/orm-runtime/src/mem.rs` | `MemBatch` (line 54) builds a batch from `Value`s; `MemExecutor` (line 317) answers registered run texts and records each call. |
+| `orm/crates/orm-query/src/dynamic.rs` | `DynamicName` (line 66): the trait the builder's steps take, for strings and handles. |
+| `orm/crates/orm-codegen/snapshots/` and `tests/` | The six snapshots and `snapshots.rs` (byte compare plus `rustfmt --check`); `refusals.rs`, the `rust-name` errors. |
+| `orm/testing/orm-codegen-compile/` | `build.rs` generates the six snapshot schemas; `src/lib.rs` includes them; `tests/behavior.rs` runs them on `MemExecutor`; `tests/dynamic_handles.rs` drives the builder with handles. |
+| `orm/demos/orm-codegen-demo/` | The demo: `scene` runs `generate`, `dirty`, `views`, `queries` or `modules`; `generate_file` prints any file's Rust. |
+
+**Where to start reading:** `generate` in `rust.rs`, next to `snapshots/queries.rs`, the output for orm-query's golden `queries.cxs`. Then `track` in `entity.rs` and `check` in `batch.rs`.
+
+**The flow of one `returns` query.** `items_by_brand(brand uuid) returns item`:
+
+1. At build time, `build.rs` calls `orm_codegen::build("pim.cxs")`. ORM 4 checks the file and gives the query a signature: rows `Entity("item")`, one parameter `brand UUID`, and its run text.
+2. `query` writes `ITEMS_BY_BRAND` and `items_by_brand<E: Execute>(exec, brand: Uuid)`, whose body builds `[Param::Uuid(brand)]` and calls `query_entities::<ItemView<'static>, E, _>(…, Item::from_view)`.
+3. At run time, `query_entities` calls `exec.query(ITEMS_BY_BRAND, &params)`, wraps the result in `Rows::new`, which calls `BatchRef::check(ItemView::KINDS)` on every batch, then calls `Item::from_view` on each live row.
+4. `from_view` reads each column through the view's getters (`self.batch.uuid_at(0, self.row)`, `self.batch.text(1, self.row)`, …), copies text into `String`s with `own`, and sets the state to `Loaded`.
+5. Later, `item.set_name(v)` swaps the value in and calls `track`, which sets bit 2 and keeps `"Bolt"` in the boxed originals until the name is set back.
+
+### Designs and why
+
+- **Generated code depends on a small runtime, not on the generator** (decision 2). The crate that runs queries needs only `orm-runtime`; the parser, binder and planner run only in `build.rs`. The rejected option, a runtime inside `orm-codegen`, would link CrossDB's front end into every app.
+- **`build.rs` into `OUT_DIR`, not committed files** (decision 3). Generated code can't drift from its schema file, and cargo reruns the generator only when the file changes (`rerun-if-changed`). The snapshots in `orm-codegen` let a reviewer see the output anyway.
+- **Bits plus lazy originals** (decision 7). One bit per column answers "what changed" in a few word operations. Originals are boxed and allocated only on the first change, so a loaded entity that is only read costs no extra allocation. Reverting a change clears its bit (decision 8: exact equality), so ORM 8 won't write an `UPDATE` that changes nothing.
+- **A concrete borrowed batch, checked once** (decisions 1, 17 and 20). DB 41 isn't on `main`, so `BatchRef` borrows slices in DB 41's layout. `Rows::new` checks every batch once; after that, getters index slices without checks that can fail, and with no `unsafe`. The rejected option, unchecked UTF-8 behind `unsafe`, would turn an engine bug into undefined behavior.
+- **Two levels of iteration** (decision 18). A row borrows its batch, and Rust's `Iterator` can't yield items that borrow the iterator itself, so a flat `rows.iter()` over all batches isn't possible in safe Rust. `batches()` then `rows()`, plus `try_for_each`, give every row with the borrow checker's guarantees.
+- **The emitter writes rustfmt's layout** (decision 12). A build needs no rustfmt, and the snapshot test proves the output is rustfmt's. The cost is a small layout model of rustfmt's width rules, and the emitter keeps to constructs that model covers (a `let params = [...]` before each call, so no call ends in an array argument rustfmt would overflow).
+- **Refuse, don't rename** (decisions 4, 19 and 21). Names keep the schema's words; a collision is an error at the table or query, so the developer chooses the new name in the schema file.
+
+### Stack concepts
+
+- **Build scripts.** Cargo compiles and runs `build.rs` before the crate, and the script writes generated files to `OUT_DIR` ([The Cargo Book, Build Scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html)). `cargo:rerun-if-changed` limits reruns to the listed files.
+- **`include!`** pastes a file's tokens into the module where it is called ([std::include](https://doc.rust-lang.org/std/macro.include.html)); `concat!(env!("OUT_DIR"), "/pim.rs")` builds the path at compile time.
+- **Lifetimes and borrowing.** `ItemView<'b>` holds `&'b BatchRef<'b>`, so the compiler rejects any use of a view after its batch is dropped ([The Rust Book, Validating References with Lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
+- **Generic associated types.** `RowKind::Row<'b>` is a type with a lifetime parameter inside a trait, which lets one `'static` marker type name its row at any batch's lifetime ([The Rust Reference, Associated types](https://doc.rust-lang.org/reference/items/associated-items.html#associated-types)).
+- **Const generics.** `Bits<const N: usize>` is a fixed array whose length is a type parameter, so the dirty bits need no heap ([The Rust Reference, Const generics](https://doc.rust-lang.org/reference/items/generics.html#const-generics)).
+- **Raw identifiers.** `r#type` lets a keyword be a name ([The Rust Reference, Identifiers](https://doc.rust-lang.org/reference/identifiers.html)); `self`, `super` and `crate` can't be raw, hence `self_`.
+
+### Change it yourself
+
+- **Add a method to every entity.** Add its name to the fixed list in `check_entity_names` (`rust.rs`), so a column of that name is refused, and write it in `entity`. Run `ORM_SNAPSHOT_WRITE=1 cargo test -p orm-codegen`, review the snapshot diffs, then `cargo clippy --workspace --all-targets -- -D warnings`. If the snapshot test then reports "not in rustfmt's layout", the new code uses a construct the layout helpers don't model; restate it with the helpers or simpler lines.
+- **Change a type mapping.** Edit `rust`, `read` or `view_type` in `types.rs`, and the matching accessor in `batch.rs` if the batch side changes. The `types` snapshot shows every kind; `orm-codegen-compile` proves it compiles.
+- **Support a new schema type.** Add the `Kind` variant and its `of`, `ty`, `fits` and `is_encoded` arms in `kind.rs`, a `ColumnData` arm and an accessor in `batch.rs`, a `Param` variant in `exec.rs`, a `MemBatch` arm in `mem.rs`, the three functions in `types.rs`, a column in `snapshots/types.cxs`, and its row in ORM-Rust-Output's type table.
+
+### Explain it
+
+**In 2 minutes.** Our modules describe their tables and queries in schema files. ORM 5 turns each file into Rust at build time. Each table becomes a struct with typed getters and setters. A setter on a loaded row flips one bit and keeps the old value, so saving later writes only the changed columns, and setting a value back undoes the change. Queries become typed functions: the parameters have Rust types, and the results come back either as those structs or as views. A view reads straight out of the engine's columnar batch without copying, and the compiler guarantees it's never used after the batch is gone. The generated code is checked like hand-written code: it passes rustfmt and clippy, and tests run it.
+
+**In 10 minutes,** add: why a runtime crate separate from the generator (apps don't link the parser); how a batch is validated once so the getters can be simple slice reads with no `unsafe`; why rows are walked batch by batch (an iterator can't lend out items that borrow itself); the exact-equality rule that makes reverting a change free; how the emitter matches rustfmt's layout so builds need no formatter; and why collisions are errors rather than renames. Then show the demo's `dirty` and `views` scenes.
+
+### Q&A drill
+
+- *Why not derive the setters with a macro?* A procedural macro would need a crate such as `syn`, which rule 12 rules out, and a `macro_rules!` macro can't read the schema file. A build script generates plain code that is readable and debuggable.
+- *What stops a view from outliving its batch?* The lifetime `'b`: a view holds `&'b BatchRef<'b>`, and `Rows` owns the result the batches borrow from. Code that keeps a row after `rows` is dropped doesn't compile.
+- *What happens if the engine sends invalid UTF-8?* `Rows::new` calls `BatchRef::check`, which refuses it as `QueryError::Shape` before any getter runs (test `text_must_be_utf8` in `orm-runtime/tests/batch.rs`).
+- *Why are `1.0` and `1.00` different?* Equality is exact: same coefficient and scale (decision 8). The database stores the scale, so changing it is a real change.
+- *How do you know the output is rustfmt's?* `tests/snapshots.rs` runs `rustfmt --check` on every snapshot, including pim's and Messaging's full files.
+
+### Glossary
+
+- **Entity:** a generated struct for one table row that owns its values and tracks changes.
+- **View:** a generated struct that borrows one row of a batch; it owns nothing.
+- **Row type:** the view generated for a view query, with exactly its result columns.
+- **Dirty bit:** one bit per column, set while the column differs from its loaded value.
+- **Originals:** the loaded values of the changed columns, kept only while they differ.
+- **Batch:** up to 2048 rows held column by column, as DB 41's executor produces them.
+- **Selection vector:** the list of a batch's live rows, ascending, when some rows are filtered out.
+- **String view:** 16 bytes per text value: its length, then the bytes inline (up to 12) or a prefix and the bytes' place in a buffer.
+- **Handle:** a typed constant naming a table, column or foreign key, for the dynamic builder.
+- **`rust-name`:** the generator's error for a name generated Rust can't hold.
+
+### Exercises
+
+1. Run `cargo run -q -p orm-codegen-demo -- generate crates/orm-query/golden/orm-query/v1/queries.cxs` and find `set_discontinued_on`. Which bit does it pass to `track`? *Answer: 4, the column's position in `item`.*
+2. In a copy of `queries.cxs`, add a column `set_name text` to `item` and generate it. *Answer: `rust-name`: the getter of column `set_name` and the setter of column `name` both become `set_name`.*
+3. In `orm-runtime/tests/batch.rs`, change `a_valid_text_column_passes_inline_and_out_of_line` so the out-of-line view's prefix is `b"a sx"`. What does `check` say? *Answer: "a view outside its buffers": the prefix must match the buffer's first four bytes.*
+4. In `testing/orm-codegen-compile/tests/behavior.rs`, add `item.set_name("Bolt".into())` right after loading, and assert `item.changed().count()`. *Answer: 0: setting a column to the value it already has records nothing.*

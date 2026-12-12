@@ -29,6 +29,8 @@ PIM and Messaging also have schema files, written for the ORM that replaces EF C
 
 The schema files leave out the change-log tables, which CrossDB's engine owns (rule 7), and drop the module prefix from table names (`pim.items`; JAM-960 decisions 27 and 28). Compiled, PIM has 24 tables and Messaging 81 (`cargo run -q -p orm-compile-demo -- modules` in `orm/`). The DDL the compiler emits carries the declarations (`BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `PATH`, `NULLABLE REASON`, …), which CrossDB will store and re-check at DDL time (DB 57, planned).
 
+The ORM's query checker (`orm/crates/orm-query`, ORM 4) then binds every CHECK constraint and declared query against that DDL with CrossDB's binder, and plans each declared query under `SCAN POLICY FORBID`: a query no index serves fails the build (`query-scan`), which is rule 5's "no API query does a full table scan" checked before the code exists. Both module files check: PIM's 3 CHECK constraints and Messaging's 53 (`cargo run -q -p orm-query-demo -- modules` in `orm/`). Neither declares a query yet; ORM 12 (JAM-969) adds them. A column `default` must fit its type, range, scale and length (`bad-default`).
+
 Keys: entities use UUIDv7 primary keys (time-ordered). Weak entities use composite natural keys. Reference tables use their code as the key.
 
 ## Diagram

@@ -1,0 +1,18 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+}
+
+/// returns on a data change.
+query q(id uuid) returns item = `DELETE FROM item WHERE id = $id`

@@ -1,0 +1,11 @@
+[package]
+name = "crossdb-abigen"
+description = "CrossDB testing: generates the C header, the Rust ABI structs and signature checks, and the C# declarations of the embedded-mode C ABI from crossdb-ffi/abi/crossdb.abi, and checks them (DB 27). Also the c-abi golden check's parser. Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"

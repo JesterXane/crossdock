@@ -14,6 +14,8 @@ public static class CrossDbCodes
     public const string FormatVersionUnknown = "FormatVersionUnknown";
     /// <summary>A file was written by a newer CrossDB whose formats this binary may not write. (0A000.)</summary>
     public const string FormatEpochTooNew = "FormatEpochTooNew";
+    /// <summary>The caller was built for a C ABI version this library cannot serve. (0A000.)</summary>
+    public const string AbiVersionMismatch = "AbiVersionMismatch";
     /// <summary>A call passed an argument outside the values it accepts. (22023.)</summary>
     public const string InvalidArgument = "InvalidArgument";
     /// <summary>A NOT NULL column was given no value. (23502.)</summary>
@@ -24,6 +26,8 @@ public static class CrossDbCodes
     public const string SerializationFailure = "SerializationFailure";
     /// <summary>The transaction was chosen as the victim of a deadlock and was rolled back. (40P01, transient.)</summary>
     public const string Deadlock = "Deadlock";
+    /// <summary>A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. (42000.)</summary>
+    public const string CrossQlError = "CrossQlError";
     /// <summary>A bounded engine queue was full; the work was not started. (53000, transient.)</summary>
     public const string QueueFull = "QueueFull";
     /// <summary>A write failed because the volume has no free space. (53100.)</summary>
@@ -38,6 +42,8 @@ public static class CrossDbCodes
     public const string UnitNotQuarantined = "UnitNotQuarantined";
     /// <summary>The retention hold named for moving or release does not exist. (55000.)</summary>
     public const string WalHoldUnknown = "WalHoldUnknown";
+    /// <summary>A C ABI call broke the ABI's rules: two threads on one connection, a call in the wrong state, or a close with handles open. (55000.)</summary>
+    public const string AbiMisuse = "AbiMisuse";
     /// <summary>Another write transaction held the writer's turn past the deadline; the transaction did not start. (55P03, transient.)</summary>
     public const string WriterBusy = "WriterBusy";
     /// <summary>The operation was canceled before it finished. (57014.)</summary>
@@ -70,6 +76,10 @@ public static class CrossDbCodes
     public const string SnapshotTooOld = "SnapshotTooOld";
     /// <summary>A condition that should be impossible happened; it is a CrossDB bug. (XX000.)</summary>
     public const string InternalError = "InternalError";
+    /// <summary>An earlier panic in this connection's code poisoned it; only disconnecting works. (XX000.)</summary>
+    public const string ConnectionPoisoned = "ConnectionPoisoned";
+    /// <summary>An earlier panic in shared engine code poisoned the database handle; only closing it works. (XX000.)</summary>
+    public const string DatabasePoisoned = "DatabasePoisoned";
     /// <summary>A page with a log sequence number was written to a page store opened without a write-ahead log. (XX000.)</summary>
     public const string PageLogMissing = "PageLogMissing";
     /// <summary>A page's stored checksum does not match its bytes; the page is quarantined. (XX001.)</summary>
@@ -109,11 +119,13 @@ public static class CrossDbCodes
         [FeatureNotSupported] = new("FeatureNotSupported", "0A000", false, "The request needs a feature this CrossDB build does not have."),
         [FormatVersionUnknown] = new("FormatVersionUnknown", "0A000", false, "A file or page was written in a format version this binary cannot read."),
         [FormatEpochTooNew] = new("FormatEpochTooNew", "0A000", false, "A file was written by a newer CrossDB whose formats this binary may not write."),
+        [AbiVersionMismatch] = new("AbiVersionMismatch", "0A000", false, "The caller was built for a C ABI version this library cannot serve."),
         [InvalidArgument] = new("InvalidArgument", "22023", false, "A call passed an argument outside the values it accepts."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),
         [Deadlock] = new("Deadlock", "40P01", true, "The transaction was chosen as the victim of a deadlock and was rolled back."),
+        [CrossQlError] = new("CrossQlError", "42000", false, "A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why."),
         [QueueFull] = new("QueueFull", "53000", true, "A bounded engine queue was full; the work was not started."),
         [DiskFull] = new("DiskFull", "53100", false, "A write failed because the volume has no free space."),
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),
@@ -121,6 +133,7 @@ public static class CrossDbCodes
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
         [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
         [WalHoldUnknown] = new("WalHoldUnknown", "55000", false, "The retention hold named for moving or release does not exist."),
+        [AbiMisuse] = new("AbiMisuse", "55000", false, "A C ABI call broke the ABI's rules: two threads on one connection, a call in the wrong state, or a close with handles open."),
         [WriterBusy] = new("WriterBusy", "55P03", true, "Another write transaction held the writer's turn past the deadline; the transaction did not start."),
         [OperationCanceled] = new("OperationCanceled", "57014", false, "The operation was canceled before it finished."),
         [Shutdown] = new("Shutdown", "57P01", false, "The engine is shutting down and refused the operation."),
@@ -137,6 +150,8 @@ public static class CrossDbCodes
         [TelemetryExportFailed] = new("TelemetryExportFailed", "58030", true, "A telemetry exporter could not write or send its signals."),
         [SnapshotTooOld] = new("SnapshotTooOld", "72000", true, "A read transaction outlived the snapshot age limit; its snapshot was released."),
         [InternalError] = new("InternalError", "XX000", false, "A condition that should be impossible happened; it is a CrossDB bug."),
+        [ConnectionPoisoned] = new("ConnectionPoisoned", "XX000", false, "An earlier panic in this connection's code poisoned it; only disconnecting works."),
+        [DatabasePoisoned] = new("DatabasePoisoned", "XX000", false, "An earlier panic in shared engine code poisoned the database handle; only closing it works."),
         [PageLogMissing] = new("PageLogMissing", "XX000", false, "A page with a log sequence number was written to a page store opened without a write-ahead log."),
         [PageChecksumMismatch] = new("PageChecksumMismatch", "XX001", false, "A page's stored checksum does not match its bytes; the page is quarantined."),
         [PageQuarantined] = new("PageQuarantined", "XX001", false, "The page asked for is quarantined because it failed its checksum or ID check."),
@@ -162,6 +177,7 @@ public static class CrossDbCodes
         "22" => new CrossDbDataException(code, message, traceId, inner),
         "23" => new CrossDbIntegrityException(code, message, traceId, inner),
         "40" => new CrossDbSerializationException(code, message, traceId, inner),
+        "42" => new CrossDbSyntaxException(code, message, traceId, inner),
         "53" => new CrossDbResourceException(code, message, traceId, inner),
         "54" => new CrossDbProgramLimitException(code, message, traceId, inner),
         "55" => new CrossDbObjectStateException(code, message, traceId, inner),
@@ -187,6 +203,10 @@ public sealed class CrossDbIntegrityException(CrossDbCode code, string message, 
 
 /// <summary>A CrossDB error in SQLSTATE class 40 (Transaction rollback).</summary>
 public sealed class CrossDbSerializationException(CrossDbCode code, string message, string? traceId, Exception? inner)
+    : CrossDbException(code, message, traceId, inner);
+
+/// <summary>A CrossDB error in SQLSTATE class 42 (Syntax error or access rule violation).</summary>
+public sealed class CrossDbSyntaxException(CrossDbCode code, string message, string? traceId, Exception? inner)
     : CrossDbException(code, message, traceId, inner);
 
 /// <summary>A CrossDB error in SQLSTATE class 53 (Insufficient resources).</summary>

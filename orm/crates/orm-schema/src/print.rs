@@ -70,13 +70,26 @@ pub fn print(s: &Schema) -> String {
                 let params: Vec<String> = q
                     .params
                     .iter()
-                    .map(|p| format!("{} {}", p.name.text, p.ty.name()))
+                    .map(|p| {
+                        format!(
+                            "{} {}{}",
+                            p.name.text,
+                            p.ty.name(),
+                            if p.nullable { "?" } else { "" }
+                        )
+                    })
                     .collect();
+                let returns = q
+                    .returns
+                    .as_ref()
+                    .map(|t| format!(" returns {}", t.text))
+                    .unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "query {}({}) = `{}`",
+                    "query {}({}){} = `{}`",
                     q.name.text,
                     params.join(", "),
+                    returns,
                     q.text.text
                 );
             }
@@ -231,9 +244,14 @@ fn table(out: &mut String, t: &Table) {
                 comments: cs,
                 name,
                 columns,
+                allow_scan,
             } => {
                 comments(out, "  ", cs);
-                let _ = writeln!(out, "  path {} ({})", name.text, names(columns));
+                let exempt = allow_scan
+                    .as_ref()
+                    .map(|r| format!(" allow scan {}", quote(r)))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "  path {} ({}){}", name.text, names(columns), exempt);
             }
         }
     }
@@ -378,7 +396,11 @@ pub fn dump(s: &Schema) -> String {
             Decl::Query(qy) => {
                 d.line(1, &format!("query {}", at(&qy.name)));
                 for p in &qy.params {
-                    d.line(2, &format!("param {} {}", at(&p.name), p.ty.name()));
+                    let null = if p.nullable { " nullable" } else { "" };
+                    d.line(2, &format!("param {} {}{}", at(&p.name), p.ty.name(), null));
+                }
+                if let Some(t) = &qy.returns {
+                    d.line(2, &format!("returns {}", at(t)));
                 }
                 d.line(2, &format!("text @{} {}", qy.text.loc.0, q(&qy.text.text)));
             }
@@ -573,11 +595,16 @@ impl Dump {
                 comments,
                 name,
                 columns,
+                allow_scan,
             } => {
                 self.comments(depth, comments);
+                let exempt = allow_scan
+                    .as_ref()
+                    .map(|r| format!(" allow-scan {}", q(r)))
+                    .unwrap_or_default();
                 self.line(
                     depth,
-                    &format!("path {} ({})", at(name), Self::list(columns)),
+                    &format!("path {} ({}){}", at(name), Self::list(columns), exempt),
                 );
             }
         }

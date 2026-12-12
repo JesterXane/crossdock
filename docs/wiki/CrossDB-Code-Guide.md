@@ -2835,3 +2835,67 @@ Start with the trait `VersionStore` (`crates/crossdb-recovery/src/versions.rs:22
 1. Run `cargo run -p crossdb-mvcc-demo -- shell ../mdir`, then type `begin`, `insert a1`, `commit`, `snap`, `begin`, `replace 0 a2`, `commit`, `chain 0`, `read 0`, `read` and `quit`. *`chain 0` shows one version (a1), snapshot 0 reads a1 and a new reader reads a2.*
 2. In `publish` (`cache.rs:416`), add `&& false` to the condition `undo <= st.copy_threshold(id.size())`, then run `cargo test -p crossdb-txn --test mvcc snapshots_at`. *The test fails: every commit keeps a page copy, so the page has 4 versions where the test expects 1.*
 3. In `prune_chain` (`store.rs:111`), change `*p < v.seq` to `*p <= v.seq`, then run `cargo test -p crossdb-txn --test mvcc the_pruner`. *The test fails: the pruner frees 8 versions, not 9, because it keeps the newest one for the new snapshot, which reads the page itself.*
+
+## DB 27: embedded mode, the C ABI
+
+DB 27 (JAM-754) lets a program run CrossDB inside its own process through one shared library, `libcrossdb.so` or `crossdb.dll`, and its C interface `c-abi/1` ([CrossDB-C-ABI](CrossDB-C-ABI)). C and C# call the same exports. This is an MVP ticket under rule 22, so this chapter is short; the benchmarks and fuzz targets wait for DB 27m (JAM-1011).
+
+### 1. Code map and flow
+
+Start with the declaration file `crates/crossdb-ffi/abi/crossdb.abi`, then `crates/crossdb-ffi/src/exports.rs`, then `src/statement.rs`.
+
+1. **Declare.** Every constant, handle, struct and export is declared once in `crossdb.abi`. `testing/crossdb-abigen` generates `include/crossdb.h`, `src/abi.rs` and `src/Crossdock.CrossDb.Native/CrossDbNative.g.cs` from it.
+2. **Open.** `crossdb_open` (`exports.rs:432`) checks the caller's version (major equal, minor not newer), takes the DB 17a directory lock and runs recovery. A failed open still writes a handle, so the caller can read `crossdb_db_error` and then free it with `crossdb_close` (`exports.rs:468`).
+3. **Every call** runs under `guard` (`exports.rs:34`), which catches a panic and returns `CROSSDB_PANIC`. A connection call goes through `conn_call` (`exports.rs:211`): it takes the handle's in-use flag (a second thread gets `CROSSDB_MISUSE`), refuses poisoned handles unless the call is `Access::Free` or `Access::Drain` (`exports.rs:194`), and stores the outcome in the connection's error record.
+4. **Prepare and bind.** `crossdb_prepare` (`exports.rs:708`) calls `statement::prepare` (`statement.rs:59`). That function parses a built-in command (`command.rs:53`) or parses, binds and plans CrossQL (`crossql.rs:60`). `crossdb_bind` (`exports.rs:794`) decodes `row-record/1` value bytes, and `crossdb_bind_text` reads canonical text (`value.rs`).
+5. **Run.** `crossdb_execute` (`exports.rs:889`) runs `statement::run` (`statement.rs:80`) on the calling thread. `crossdb_fetch` (`exports.rs:922`) hands out its batches. `crossdb_submit` (`exports.rs:1011`) sends the same work to the worker threads (`Workers::submit`, `queue.rs:168`). The finished `Done` goes to the connection's `CompletionQueue::push` (`queue.rs:70`), which sets the wait handle. `crossdb_wait` (`exports.rs:1185`) and `crossdb_poll` (`exports.rs:1123`) take completions oldest first (`queue.rs:83`, `queue.rs:96`).
+6. **Read.** `batch::build` (`batch.rs:293`) lays results out in columns. `crossdb_batch_info` (`exports.rs:1371`) returns the header, and `crossdb_value_text` (`exports.rs:1449`) gives a value's canonical text.
+
+### 2. Designs and why
+
+- **One declaration file** (decisions 13 and 32), so the C header, the Rust signatures and the C# declarations can't drift apart. `abi.rs` checks at compile time that each export matches its declaration, the C# `Layout()` test checks struct offsets in the running .NET, and `crossdb-abigen check` fails CI on a stale file.
+- **A completion queue drained by poll and wait**, the proven design from spike JAM-951. Shared-memory rings are a post-MVP candidate (JAM-997, rule 20).
+- **Panics stop at the boundary.** A panic that unwinds out of an `extern "C"` function aborts the process ([The Rustonomicon, "FFI and unwinding"](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding)), so every export catches it. A panic in a connection's own code poisons only that connection. A panic in shared code poisons the database, because shared state may be half-changed.
+- **Drain still works on a poisoned handle** (decision 45), so the completion that reports a panic can still be collected.
+- **One language-neutral conformance suite** (decisions 16 and 42). A Rust crate plans each driver's steps and compares each transcript, so the C and C# drivers only exercise the ABI and can't disagree about what a case means.
+
+### 3. Stack concepts
+
+- **`extern "C"` and `#[unsafe(no_mangle)]`** ([Rust Reference, external blocks and ABI](https://doc.rust-lang.org/reference/items/functions.html#extern-function-qualifier)): a Rust function with the C calling convention and an unmangled name.
+- **`catch_unwind`** ([docs](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html)): turns a panic into a value at the boundary.
+- **`cdylib` and `rlib`** ([Cargo targets](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#the-crate-type-field)): the crate builds both the shared library C and .NET load and a Rust library its tests and demo link.
+- **`LibraryImport`** ([docs](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation)): .NET's source-generated P/Invoke, used by `CrossDbNative.g.cs`. **`NativeLibrary.SetDllImportResolver`** ([docs](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.nativelibrary.setdllimportresolver)) lets the test load the library from Cargo's target directory.
+- **`eventfd`** ([eventfd(2)](https://man7.org/linux/man-pages/man2/eventfd.2.html)) and Windows events ([CreateEventW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw)): the wait handle a caller can put in its own event loop.
+
+### 4. Change it yourself
+
+- **Add an export:** declare it in `crossdb.abi` with `since 1.1` and raise the minor version, run `cargo run -p crossdb-abigen -- generate`, write it in `exports.rs` under `guard` and `conn_call`, add a conformance case or a lifecycle test, and add a `crossdb-1.1.abi` snapshot to `golden/c-abi/v1/`. The golden check refuses any change to a 1.0 declaration.
+- **Add a built-in command:** `command.rs` (`parse` and `run`) and the table on CrossDB-C-ABI. Run `cargo test -p crossdb-ffi`.
+- **Add a conformance case:** append it to `testing/crossdb-crossql-corpus/golden/crossql-corpus/v2/abi-01.cqc`, update `DIGESTS`, then run `cargo test -p crossdb-abi-conformance` and the C# test.
+
+### 5. Explain it
+
+**2 minutes:** "CrossDB can run inside another program as a shared library. The program opens a data directory, opens connections and runs statements, either on its own thread or by submitting them and collecting the completions later, which suits an async runtime like .NET's. Results come back as columns the program reads in place. If the engine panics, the panic is caught at the boundary: the connection, or the whole database if shared state was involved, refuses further work until it is freed, but the program keeps running. The same test cases run from C and from C# to prove both see the same behavior."
+
+**10 minutes:** walk from `crossdb.abi` through the generator, then `crossdb_open`, `guard` and `conn_call`, then the two ways to run a statement, then a batch's layout, then poisoning and why draining still works, and end with the conformance protocol.
+
+### 6. Q&A drill
+
+- *Why does every export catch panics?* An unwinding panic out of an `extern "C"` function aborts the host process. `a_panic_in_shared_code_poisons_the_database` (`tests/lifecycle.rs`) shows the caller gets `CROSSDB_PANIC` and keeps running.
+- *What stops two threads using one connection?* The in-use flag in `conn_call`. `misuse_is_refused_and_counted` runs a 2-second `sleep` on one thread and calls from another.
+- *How do you know C and C# agree?* Both drivers run the 15 `abi` cases in both modes, and one Rust comparer checks both transcripts (`tests/c_driver.rs`, `ConformanceTests`).
+
+### 7. Glossary
+
+- **Handle:** an opaque pointer to a database, connection, statement, reply or batch.
+- **Poisoned:** a handle that refuses work after a panic, until it is freed.
+- **Completion queue:** where submitted statements' results wait to be polled.
+- **Wait handle:** an OS object that is signalled while the queue holds a completion.
+- **Batch:** a block of result rows, laid out by column.
+- **Value handle:** how a value above `CROSSDB_INLINE_LIMIT` is fetched separately.
+- **Step script / transcript:** what the conformance crate sends a driver, and what the driver prints back.
+
+### 8. Exercises (with answers)
+
+1. Run `cargo run -p crossdb-ffi-demo -- shell`, then type `roundtrip INT128 -5`, `cmd generate 5 2`, `conn c1`, `cmd panic`, `cmd generate 1`, `conn main`, `cmd generate 2`, `status` and `quit`. *Five rows come back in 3 batches; c1 gets `CROSSDB_PANIC`, then `CROSSDB_POISONED`; main still returns two rows; `status` shows c1 poisoned and `panics=1` in the metrics line.*
+2. In `crossdb_poll` (`exports.rs:1174`), change `Access::Drain` to `Access::Normal`, then run `cargo test -p crossdb-abi-conformance --test c_driver`. *The queue-mode run fails: the C driver stops with "crossdb_poll gave no completion after crossdb_wait", because the poisoned connection refuses the poll that would collect its own panic. Revert.*

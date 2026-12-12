@@ -1,0 +1,60 @@
+format 1
+
+/// Declared queries of every statement kind, their parameters, rows and plan reads (ORM 4).
+schema pim
+
+/// A brand.
+table brand {
+  id    uuid  key
+  name  text  collate "und" unique
+}
+
+/// A unit of measure: a few rows of reference data.
+table unit {
+  code  text  key
+  kind  text
+
+  path by_kind (kind) allow scan "a few rows of reference data, read whole"
+}
+
+/// A sellable item.
+table item {
+  id               uuid  key
+  sku              text  unique
+  name             text
+  brand_id         uuid  -> brand.id
+  discontinued_on  date?
+    reason "only discontinued items have a date"
+
+  check name_set `char_length(name) > 0`
+}
+
+/// Items of one brand, as tracked entities.
+query items_by_brand(brand uuid) returns item = `
+  FROM item
+  |> WHERE brand_id = $brand
+  |> ORDER BY sku
+`
+
+/// One item by SKU, as a tracked entity.
+query item_by_sku(sku text) returns item = `SELECT * FROM item WHERE sku = $sku`
+
+/// An item's name and its brand's, as a view; the start date may be NULL.
+query names(sku text, since date?) = `
+  SELECT i.name, b.name AS brand
+  FROM item i JOIN brand b ON b.id = i.brand_id
+  WHERE i.sku = $sku AND (i.discontinued_on >= $since OR $since IS NULL)
+`
+
+/// Units of a kind. The planner seeks the exempt path's index, which the compiler always emits, before it would apply
+/// the exemption.
+query units(kind text) = `SELECT code FROM unit WHERE kind = $kind`
+
+/// A new brand.
+query add_brand(id uuid, name text) = `INSERT INTO brand (id, name) VALUES ($id, $name)`
+
+/// Renames an item.
+query rename(id uuid, name text) = `UPDATE item SET name = $name WHERE id = $id`
+
+/// Removes a brand.
+query remove_brand(id uuid) = `DELETE FROM brand WHERE id = $id`

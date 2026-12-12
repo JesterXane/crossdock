@@ -1,6 +1,6 @@
 [package]
 name = "crossdb-ffi"
-description = "CrossDB interfaces: embedded mode, the C ABI (planned: DB 27)."
+description = "CrossDB interfaces: embedded mode, the C ABI c-abi/1 (DB 27). Builds libcrossdb.so / crossdb.dll."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,37 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "interfaces"
+
+[lib]
+# The library's file name: libcrossdb.so on Linux, crossdb.dll on Windows (wiki CrossDB-C-ABI).
+name = "crossdb"
+# cdylib: the shared library C and .NET load; rlib: the Rust tests and the demo link it.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The built-in commands `panic`, `panic shared` and `sleep` (wiki CrossDB-C-ABI, "Built-in commands"). Not a product
+# feature: CI's tests and the demo turn it on; a release build leaves it off.
+test-hooks = []
+
+[dependencies]
+# The binder, the in-memory catalog, CrossQL's parser and its spans (DB 35, DB 36, DB 46). Query and catalog layers.
+crossdb-bind = { path = "../crossdb-bind" }
+crossdb-catalog = { path = "../crossdb-catalog" }
+crossdb-crossql = { path = "../crossdb-crossql" }
+# Lowering and planning, for EXPLAIN and the scan policy (DB 37, DB 46). Query layer.
+crossdb-lower = { path = "../crossdb-lower" }
+crossdb-opt = { path = "../crossdb-opt" }
+# Errors, codes, telemetry and trace context (DB 11). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
+# Storage (DB 13, DB 17a's lock), the OS signal for the wait handle and aligned buffers. Platform layer.
+crossdb-io = { path = "../crossdb-io" }
+crossdb-sys = { path = "../crossdb-sys" }
+# The engine: recovery on open, the shutdown checkpoint on close (DB 17, DB 18). Transactions layer.
+crossdb-txn = { path = "../crossdb-txn" }
+# Types, descriptors, value bytes and canonical text (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+
+[[test]]
+# The lifecycle checks run `panic shared` and `sleep`, so they need the test hooks.
+name = "lifecycle"
+required-features = ["test-hooks"]

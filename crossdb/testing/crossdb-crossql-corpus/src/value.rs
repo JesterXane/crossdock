@@ -20,6 +20,14 @@ pub const TYPED: [&str; 7] = [
     "HIERARCHY",
 ];
 
+/// The type keywords that version 2 adds for typed number and boolean literals (wiki:
+/// CrossDB-CrossQL-Corpus-Format, "Version 2"). `DECIMAL` is followed by `(<p>,<s>)`.
+pub const TYPED_V2: [&str; 19] = [
+    "INT8", "INT16", "INT32", "INT64", "INT128", "INT256", "UINT8", "UINT16", "UINT32", "UINT64",
+    "UINT128", "UINT256", "FLOAT16", "FLOAT32", "FLOAT64", "FLOAT128", "FLOAT256", "BOOLEAN",
+    "DECIMAL",
+];
+
 /// An identifier: regular (`[A-Za-z_][A-Za-z0-9_]*`) or `"`-delimited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ident {
@@ -135,11 +143,22 @@ impl fmt::Display for Value {
 pub struct Scan<'a> {
     pub s: &'a [char],
     pub i: usize,
+    /// Accepts version 2's typed number and boolean literals.
+    pub v2: bool,
 }
 
 impl<'a> Scan<'a> {
     pub fn new(s: &'a [char]) -> Scan<'a> {
-        Scan { s, i: 0 }
+        Scan { s, i: 0, v2: false }
+    }
+
+    /// A scanner that reads the value notation of the file's `version` (1 or 2).
+    pub fn versioned(s: &'a [char], version: u8) -> Scan<'a> {
+        Scan {
+            s,
+            i: 0,
+            v2: version >= 2,
+        }
     }
 
     pub fn done(&self) -> bool {
@@ -377,6 +396,30 @@ impl<'a> Scan<'a> {
                 }
                 Value::Path(items)
             }
+            k if self.v2 && TYPED_V2.contains(&k) => {
+                let mut kind = w.clone();
+                if k == "DECIMAL" {
+                    let p_start = self.i;
+                    self.expect("(")?;
+                    let p = self.digits();
+                    self.expect(",")?;
+                    let sc = self.digits();
+                    self.expect(")")?;
+                    if p.is_empty() || sc.is_empty() {
+                        self.i = p_start;
+                        return self.fail("DECIMAL is written DECIMAL(<p>,<s>)");
+                    }
+                    kind = format!("DECIMAL({p},{sc})");
+                }
+                self.expect(" ")?;
+                let at = self.i;
+                let t = self.text()?;
+                if let Err(m) = check_typed_number(&kind, &t) {
+                    self.i = at;
+                    return self.fail(m);
+                }
+                Value::Typed(kind, t)
+            }
             k if TYPED.contains(&k) => {
                 self.expect(" ")?;
                 let at = self.i;
@@ -393,6 +436,19 @@ impl<'a> Scan<'a> {
             }
         };
         Ok(v)
+    }
+
+    /// Decimal digits with no leading zero (a single `0` is allowed).
+    fn digits(&mut self) -> String {
+        let start = self.i;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+        }
+        let d: String = self.s[start..self.i].iter().collect();
+        if d.len() > 1 && d.starts_with('0') {
+            return String::new();
+        }
+        d
     }
 
     fn number(&mut self) -> Result<Value, ValueError> {
@@ -515,10 +571,30 @@ fn check_typed(kind: &str, t: &str) -> Result<(), String> {
     }
 }
 
-/// Reads one whole value from `s`.
+/// A version 2 typed number or boolean: the text must be the type's canonical text (DB 23), so that each value has
+/// one written form.
+fn check_typed_number(kind: &str, t: &str) -> Result<(), String> {
+    let ty = crossdb_types::ty::Type::parse(kind).map_err(|e| format!("{kind}: {e}"))?;
+    let v = crossdb_types::value::Value::parse(&ty, t)
+        .map_err(|e| format!("not a {kind} value: {e}"))?;
+    let canonical = v.to_text();
+    if canonical != t {
+        return Err(format!(
+            "{kind} values are written in canonical text: {canonical:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Reads one whole value from `s`, in version 1's notation.
 pub fn parse(s: &str) -> Result<Value, ValueError> {
+    parse_versioned(s, 1)
+}
+
+/// Reads one whole value from `s`, in the notation of corpus `version` (1 or 2).
+pub fn parse_versioned(s: &str, version: u8) -> Result<Value, ValueError> {
     let chars: Vec<char> = s.chars().collect();
-    let mut sc = Scan::new(&chars);
+    let mut sc = Scan::versioned(&chars, version);
     let v = sc.value(0)?;
     if !sc.done() {
         return sc.fail("text after the value");
@@ -599,6 +675,33 @@ mod tests {
             "DATE ''",
         ] {
             assert!(parse(s).is_err(), "{s} was accepted");
+        }
+    }
+
+    #[test]
+    fn version_2_adds_typed_numbers() {
+        for s in [
+            "INT32 '-5'",
+            "INT128 '170141183460469231731687303715884105727'",
+            "UINT8 '255'",
+            "FLOAT64 '1.5'",
+            "BOOLEAN 'true'",
+            "DECIMAL(10,2) '12.50'",
+        ] {
+            let v = parse_versioned(s, 2).unwrap_or_else(|e| panic!("{s}: {e:?}"));
+            assert_eq!(v.to_string(), s);
+            assert!(parse(s).is_err(), "{s} is version 2 only");
+        }
+        for s in [
+            "INT8 '300'",
+            "INT32 '05'",
+            "BOOLEAN 'TRUE'",
+            "DECIMAL(10,2) '12.5'",
+            "DECIMAL(010,2) '1.00'",
+            "DECIMAL '1'",
+            "INT32 ''",
+        ] {
+            assert!(parse_versioned(s, 2).is_err(), "{s} was accepted");
         }
     }
 

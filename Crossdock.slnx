@@ -11,6 +11,7 @@
     <Project Path="src/Crossdock.Kernel/Crossdock.Kernel.csproj" />
     <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
     <Project Path="src/Crossdock.Wire/Crossdock.Wire.csproj" />
+    <Project Path="src/Crossdock.CrossDb.Native/Crossdock.CrossDb.Native.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
   </Folder>
@@ -26,6 +27,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/Crossdock.BenchFormat.Tests/Crossdock.BenchFormat.Tests.csproj" />
     <Project Path="tests/Crossdock.ContractIdl.Tests/Crossdock.ContractIdl.Tests.csproj" />
+    <Project Path="tests/Crossdock.CrossDb.Native.Tests/Crossdock.CrossDb.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />

@@ -1,0 +1,25 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+}
+
+/// returns brand through a join that matches one item at most: it equates item's unique key sku with a parameter.
+query brand_of_sku(sku text) returns brand = `FROM brand |> JOIN item ON item.sku = $sku AND item.brand_id = brand.id |> SELECT brand.id, brand.name`
+
+/// returns item, joined to its brand on brand's primary key, filtered on the brand's name.
+query items_of_brand(name text) returns item = `
+  FROM item
+  |> JOIN brand ON brand.id = item.brand_id
+  |> WHERE brand.name = $name
+  |> SELECT item.id, item.sku, item.name, item.brand_id`

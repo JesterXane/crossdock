@@ -46,3 +46,6 @@ subtype-and-reasons.model len=939 xxh64=559c1d1c13aed35f
 unique-determinant.cxs len=218 xxh64=3c91f02544dbc2db
 unique-determinant.ddl len=261 xxh64=c74d828ea53bde04
 unique-determinant.model len=298 xxh64=c5cedb8acfa6dc29
+exempt-path.cxs len=253 xxh64=3b1c0e5e9a504f88
+exempt-path.ddl len=244 xxh64=d5315afa7a147f37
+exempt-path.model len=297 xxh64=63e3039b8952c9dd

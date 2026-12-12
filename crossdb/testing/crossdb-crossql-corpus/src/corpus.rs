@@ -1,4 +1,4 @@
-//! The `crossql-corpus/1` file format (wiki: CrossDB-CrossQL-Corpus-Format): [`read`] and [`write`].
+//! The `crossql-corpus/1` and `/2` file formats (wiki: CrossDB-CrossQL-Corpus-Format): [`read`] and [`write`].
 //!
 //! The reader is strict, so every file it accepts is in canonical form and `write(read(f)) == f`. It never panics,
 //! and it uses memory bounded by its input: values nest at most [`crate::value::MAX_DEPTH`] deep. Every error names
@@ -9,8 +9,12 @@ use std::fmt;
 
 use crate::value::{Ident, Scan, Value, is_regular};
 
-/// The first line of every file.
+/// The first line of every version 1 file.
 pub const HEADER: &str = "crossql-corpus 1";
+/// The first line of every version 2 file (DB 27, JAM-754).
+pub const HEADER_V2: &str = "crossql-corpus 2";
+/// The statement languages of version 2's `language` line.
+pub const LANGUAGES: [&str; 2] = ["crossql", "command"];
 /// Ends a case or a setup.
 pub const END: &str = "====";
 /// Starts a case's expected result.
@@ -21,6 +25,8 @@ pub const DIALECTS: [&str; 3] = ["crossql-1", "gql", "tsql"];
 /// A whole corpus file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct File {
+    /// 1 or 2: the version on the first line. `Default` gives 0, which [`write`] writes as 1.
+    pub version: u8,
     pub items: Vec<Item>,
 }
 
@@ -47,6 +53,10 @@ pub struct Case {
     /// `(page, anchor)`.
     pub specs: Vec<(String, String)>,
     pub dialect: Option<String>,
+    /// Version 2: `language crossql` or `language command`, as written.
+    pub language: Option<String>,
+    /// Version 2: the connection the case runs on, as written.
+    pub connection: Option<String>,
     pub given: Vec<String>,
     pub params: Vec<(String, Value)>,
     pub equiv: Option<String>,
@@ -61,6 +71,16 @@ pub struct Case {
 impl Case {
     pub fn dialect(&self) -> &str {
         self.dialect.as_deref().unwrap_or("crossql-1")
+    }
+
+    /// `crossql` or `command`.
+    pub fn language(&self) -> &str {
+        self.language.as_deref().unwrap_or("crossql")
+    }
+
+    /// The connection's name; `main` by default.
+    pub fn connection(&self) -> &str {
+        self.connection.as_deref().unwrap_or("main")
     }
 }
 
@@ -88,6 +108,11 @@ pub enum Expect {
         sqlstate: String,
         code: String,
         span: Span,
+    },
+    /// Version 2: an error with no span (`-`), such as a DB 11 code that is not a CrossQL one.
+    Unspanned {
+        sqlstate: String,
+        code: String,
     },
 }
 
@@ -137,6 +162,8 @@ struct Lines<'a> {
     /// `(line text, byte offset of its start)`.
     lines: Vec<(&'a str, usize)>,
     i: usize,
+    /// The file's version.
+    version: u8,
 }
 
 impl<'a> Lines<'a> {
@@ -227,6 +254,16 @@ pub fn is_code(s: &str) -> bool {
         && p[2].bytes().all(|c| c.is_ascii_digit())
 }
 
+/// A DB 11 code name as `crossdb/errors.txt` writes it: an ASCII letter, uppercase, then letters and digits, at
+/// most 64 characters. Whether it is in the registry is a check, not a reading rule.
+pub fn is_registry_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_uppercase()
+        && b.iter().all(|c| c.is_ascii_alphanumeric())
+}
+
 pub fn is_sqlstate(s: &str) -> bool {
     s.len() == 5
         && s.bytes()
@@ -306,12 +343,27 @@ pub fn read(bytes: &[u8]) -> Result<File, CorpusError> {
         lines.push((l, off));
         off += l.len() + 1;
     }
-    let mut ls = Lines { lines, i: 0 };
-    if ls.next() != Some(HEADER) {
-        ls.i = 0;
-        return ls.fail("header", format!("the first line must be {HEADER:?}"));
-    }
-    let mut file = File::default();
+    let mut ls = Lines {
+        lines,
+        i: 0,
+        version: 1,
+    };
+    let version = match ls.next() {
+        Some(HEADER) => 1,
+        Some(HEADER_V2) => 2,
+        _ => {
+            ls.i = 0;
+            return ls.fail(
+                "header",
+                format!("the first line must be {HEADER:?} or {HEADER_V2:?}"),
+            );
+        }
+    };
+    ls.version = version;
+    let mut file = File {
+        version,
+        items: Vec::new(),
+    };
     while let Some(l) = ls.peek() {
         if l.is_empty() {
             ls.next();
@@ -397,10 +449,35 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
         dialect = Some(d.to_string());
         ls.next();
     }
+    let mut language = None;
+    let mut connection = None;
+    if ls.version >= 2 {
+        if let Some(l) = ls.keyed("language") {
+            if !LANGUAGES.contains(&l) {
+                return ls.fail_at("language", 9, format!("language is one of {LANGUAGES:?}"));
+            }
+            if l == "command" && dialect.is_some() {
+                return ls.fail("language", "a command case has no dialect line");
+            }
+            language = Some(l.to_string());
+            ls.next();
+        }
+        if let Some(c) = ls.keyed("connection") {
+            if !is_id(c) {
+                return ls.fail_at("connection", 11, format!("{c:?} is not an id"));
+            }
+            connection = Some(c.to_string());
+            ls.next();
+        }
+    }
+    let command = language.as_deref() == Some("command");
     let mut given = Vec::new();
     while let Some(g) = ls.keyed("given") {
         if !is_id(g) {
             return ls.fail_at("given", 6, format!("{g:?} is not an id"));
+        }
+        if command {
+            return ls.fail("given", "a command case has no given line");
         }
         given.push(g.to_string());
         ls.next();
@@ -414,8 +491,20 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
             return ls.fail_at("param", 6, format!("{m:?} is not $name, $n or ?n"));
         }
         let col = 7 + m.chars().count();
-        let value =
-            crate::value::parse(v).or_else(|e| ls.fail_at("param", col + e.at, e.message))?;
+        let value = crate::value::parse_versioned(v, ls.version)
+            .or_else(|e| ls.fail_at("param", col + e.at, e.message))?;
+        if ls.version >= 2
+            && matches!(
+                value,
+                Value::Null | Value::Bool(_) | Value::Exact(_) | Value::Approx(_)
+            )
+        {
+            return ls.fail_at(
+                "param",
+                col,
+                "a version 2 parameter is typed, so the drivers know its type (for example INT32 '5')",
+            );
+        }
         params.push((m.to_string(), value));
         ls.next();
     }
@@ -423,6 +512,9 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
     if let Some(e) = ls.keyed("equiv") {
         if !is_id(e) || e == id {
             return ls.fail_at("equiv", 6, format!("{e:?} is not another case's id"));
+        }
+        if command {
+            return ls.fail("equiv", "a command case has no equiv line");
         }
         equiv = Some(e.to_string());
         ls.next();
@@ -432,13 +524,28 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
         Some(rest) => {
             let f: Vec<&str> = rest.split(' ').collect();
             let sp = f.get(3).and_then(|s| span(s));
+            let v2 = ls.version >= 2;
+            let code_ok = |c: &str| is_code(c) || (v2 && is_registry_name(c));
             match (f.as_slice(), sp) {
-                (["error", st, code, _], Some(span)) if is_sqlstate(st) && is_code(code) => {
+                (["error", st, code, _], Some(span)) if is_sqlstate(st) && code_ok(code) => {
                     Expect::Error {
                         sqlstate: st.to_string(),
                         code: code.to_string(),
                         span,
                     }
+                }
+                (["error", st, code, "-"], None) if v2 && is_sqlstate(st) && code_ok(code) => {
+                    Expect::Unspanned {
+                        sqlstate: st.to_string(),
+                        code: code.to_string(),
+                    }
+                }
+                _ if v2 => {
+                    return ls.fail_at(
+                        "expect",
+                        7,
+                        "expected 'valid' or 'error <sqlstate> <code> <line>:<col>-<line>:<col>|->'",
+                    );
                 }
                 _ => {
                     return ls.fail_at(
@@ -465,8 +572,10 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
     } else {
         None
     };
-    if let (Some(Expected::Rows { .. } | Expected::Affected(_)), Expect::Error { .. }) =
-        (&result, &expect)
+    if let (
+        Some(Expected::Rows { .. } | Expected::Affected(_)),
+        Expect::Error { .. } | Expect::Unspanned { .. },
+    ) = (&result, &expect)
     {
         return ls.fail("result", "a case that expects an error has no result");
     }
@@ -485,6 +594,8 @@ fn case(ls: &mut Lines<'_>, id: &str) -> Result<Case, CorpusError> {
         id: id.to_string(),
         specs,
         dialect,
+        language,
+        connection,
         given,
         params,
         equiv,
@@ -526,7 +637,7 @@ fn expected(ls: &mut Lines<'_>) -> Result<Expected, CorpusError> {
     let mut rows = Vec::new();
     while let Some(r) = ls.keyed("row") {
         let chars: Vec<char> = r.chars().collect();
-        let mut sc = Scan::new(&chars);
+        let mut sc = Scan::versioned(&chars, ls.version);
         let mut row = Vec::new();
         loop {
             let v = sc
@@ -635,7 +746,7 @@ fn unreachable_ident() -> Ident {
 /// Writes a file in canonical form.
 pub fn write(f: &File) -> Vec<u8> {
     let mut out = String::new();
-    out.push_str(HEADER);
+    out.push_str(if f.version >= 2 { HEADER_V2 } else { HEADER });
     out.push('\n');
     for item in &f.items {
         match item {
@@ -661,6 +772,12 @@ fn write_case(out: &mut String, c: &Case) {
     if let Some(d) = &c.dialect {
         out.push_str(&format!("dialect {d}\n"));
     }
+    if let Some(l) = &c.language {
+        out.push_str(&format!("language {l}\n"));
+    }
+    if let Some(n) = &c.connection {
+        out.push_str(&format!("connection {n}\n"));
+    }
     for g in &c.given {
         out.push_str(&format!("given {g}\n"));
     }
@@ -677,6 +794,9 @@ fn write_case(out: &mut String, c: &Case) {
             code,
             span,
         } => out.push_str(&format!("expect error {sqlstate} {code} {span}\n")),
+        Expect::Unspanned { sqlstate, code } => {
+            out.push_str(&format!("expect error {sqlstate} {code} -\n"))
+        }
     }
     out.push_str(&c.query);
     out.push('\n');
@@ -782,7 +902,7 @@ affected 1
         );
         assert_eq!(err("crossql-corpus 1\r\n").offset, 16);
         assert_eq!(err("\u{FEFF}crossql-corpus 1\n").message, "byte-order mark");
-        assert_eq!(err("crossql-corpus 2\n").field, "header");
+        assert_eq!(err("crossql-corpus 3\n").field, "header");
         assert_eq!(read(b"crossql-corpus 1\n\xff\n").unwrap_err().offset, 17);
         assert_eq!(err("crossql-corpus 1\nhello\n").line, 2);
         assert_eq!(err("crossql-corpus 1\n#comment\n").line, 2);
@@ -862,6 +982,105 @@ affected 1
         ];
         for (body, field) in cases {
             let e = err(&format!("crossql-corpus 1\n{body}"));
+            assert_eq!(e.field, field, "{body:?}: {e}");
+        }
+    }
+
+    const SAMPLE_V2: &str = "crossql-corpus 2
+case abi-roundtrip
+spec CrossDB-C-ABI#built-in-commands
+language command
+connection c1
+param $1 INT128 '-170141183460469231731687303715884105728'
+param $2 'text'
+expect valid
+roundtrip $1 $2
+----
+order exact
+column p1 INT128
+column p2 TEXT
+row INT128 '-170141183460469231731687303715884105728', 'text'
+====
+case abi-poisoned
+spec CrossDB-C-ABI#panics-and-poisoning
+language command
+connection c1
+expect error XX000 ConnectionPoisoned -
+roundtrip
+====
+case abi-syntax
+spec CrossDB-C-ABI#statements
+language crossql
+expect error 42601 CQ-SYN-0001 1:1-1:4
+FRO t
+====
+";
+
+    #[test]
+    fn a_version_2_file_round_trips() {
+        let f = read(SAMPLE_V2.as_bytes()).unwrap();
+        assert_eq!(f.version, 2);
+        let Item::Case(c) = &f.items[0] else { panic!() };
+        assert_eq!((c.language(), c.connection()), ("command", "c1"));
+        let Item::Case(c) = &f.items[1] else { panic!() };
+        assert!(
+            matches!(&c.expect, Expect::Unspanned { code, .. } if code == "ConnectionPoisoned")
+        );
+        assert_eq!(String::from_utf8(write(&f)).unwrap(), SAMPLE_V2);
+    }
+
+    #[test]
+    fn version_2_additions_are_refused_in_version_1_and_checked_in_version_2() {
+        let v1 = [
+            (
+                "case a\nspec P#a\nlanguage command\nexpect valid\nx\n====\n",
+                "expect",
+            ),
+            (
+                "case a\nspec P#a\nexpect error XX000 ConnectionPoisoned -\nx\n====\n",
+                "expect",
+            ),
+            (
+                "case a\nspec P#a\nparam $1 INT32 '1'\nexpect valid\nx\n====\n",
+                "param",
+            ),
+        ];
+        for (body, field) in v1 {
+            let e = err(&format!("crossql-corpus 1\n{body}"));
+            assert_eq!(e.field, field, "{body:?}: {e}");
+        }
+        let v2 = [
+            (
+                "case a\nspec P#a\nlanguage sql\nexpect valid\nx\n====\n",
+                "language",
+            ),
+            (
+                "case a\nspec P#a\ndialect gql\nlanguage command\nexpect valid\nx\n====\n",
+                "language",
+            ),
+            (
+                "case a\nspec P#a\nlanguage command\ngiven s\nexpect valid\nx\n====\n",
+                "given",
+            ),
+            (
+                "case a\nspec P#a\nlanguage command\nequiv b\nexpect valid\nx\n====\n",
+                "equiv",
+            ),
+            (
+                "case a\nspec P#a\nconnection C1\nexpect valid\nx\n====\n",
+                "connection",
+            ),
+            (
+                "case a\nspec P#a\nparam $1 5\nexpect valid\nx\n====\n",
+                "param",
+            ),
+            (
+                "case a\nspec P#a\nexpect error XX000 bad -\nx\n====\n",
+                "expect",
+            ),
+        ];
+        for (body, field) in v2 {
+            let e = err(&format!("crossql-corpus 2\n{body}"));
             assert_eq!(e.field, field, "{body:?}: {e}");
         }
     }
