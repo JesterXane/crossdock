@@ -38,3 +38,8 @@ crossdb-sys = { path = "../crossdb-sys" }
 crossdb-txn = { path = "../crossdb-txn" }
 # Types, descriptors, value bytes and canonical text (DB 23). Platform layer.
 crossdb-types = { path = "../crossdb-types" }
+
+[[test]]
+# The lifecycle checks run `panic shared` and `sleep`, so they need the test hooks.
+name = "lifecycle"
+required-features = ["test-hooks"]
