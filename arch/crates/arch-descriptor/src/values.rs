@@ -1,7 +1,7 @@
 //! The format's value types (wiki: ARCH-Service-Descriptor-Format, "Value types"). Every number is parsed as an
 //! integer with its range checked as it is read, so nothing overflows and no floating point is involved.
 
-use arch_chassis::{Millis, Percent, Percentile, PortProtocol, Tier, Versioned};
+use arch_catalog_model::{Millis, Percent, Percentile, PortProtocol, Tier, Versioned};
 use decl_lex::Text;
 
 /// `[A-Za-z][A-Za-z0-9_-]*`.

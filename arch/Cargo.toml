@@ -6,9 +6,9 @@
 # else.
 #
 # Every member declares its layer in `[package.metadata.policy] layer`. A crate may depend on crates in its own
-# layer or a lower one: contract < foundation < model < catalog < checks < node. `contract` holds the crates arch-idlgen
+# layer or a lower one: contract < foundation < model < catalog < runtime < checks < node. `contract` holds the crates arch-idlgen
 # generates from contracts/*.cxi (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format), so they can use only each other
-# and crossdb-types. `node` (JAM-727) holds what runs on every node (arch-run); the gate is one order, so node sits
+# and crossdb-types. `runtime` (ARCH 4, JAM-671) holds the service chassis that services run on. `node` (JAM-727) holds what runs on every node (arch-run); the gate is one order, so node sits
 # above checks rather than beside it. `test` crates may depend on any layer, `tool` crates
 # on tools only, `demo` crates on anything.
 
@@ -25,7 +25,7 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["contract", "foundation", "model", "catalog", "checks", "node"]
+layers = ["contract", "foundation", "model", "catalog", "runtime", "checks", "node"]
 fuzz-targets = "testing/arch-fuzz/src/targets"
 path-workspaces = ["../crossdb"]
 
