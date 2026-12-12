@@ -117,6 +117,8 @@ fn case(catalogue: &Catalogue, c: &Case) -> Option<Result<(), String>> {
     let (code, span) = match &c.expect {
         Expect::Valid => return Some(accept(&c.query, d)),
         Expect::Error { code, span, .. } => (code, span),
+        // Version 2 only: not a CrossQL error.
+        Expect::Unspanned { .. } => return None,
     };
     // The catalogue check (check-corpus) reports unknown codes.
     let entry = catalogue.get(code)?;

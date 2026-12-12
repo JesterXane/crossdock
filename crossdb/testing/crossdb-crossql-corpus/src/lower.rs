@@ -37,6 +37,8 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
             Stage::Lower => Some(code.as_str()),
             Stage::Plan | Stage::Run => None,
         },
+        // Version 2 only: not a CrossQL error.
+        Expect::Unspanned { .. } => return None,
     };
     let mut cat = match catalog(c, setups) {
         Ok(cat) => cat,

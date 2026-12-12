@@ -1,0 +1,21 @@
+[package]
+name = "crossdb-abi-conformance"
+description = "CrossDB testing: the C ABI conformance suite (DB 27). Plans the abi cases of crossql-corpus/2 as step scripts, runs the C driver (GCC or MSVC) against libcrossdb, and compares its transcripts with the expected results. Never ships."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "test"
+
+[[bin]]
+name = "crossdb-abi-conformance"
+path = "src/main.rs"
+
+[dependencies]
+# The corpus reader: the abi cases are crossql-corpus/2 files (DB 167, DB 27).
+crossdb-crossql-corpus = { path = "../crossdb-crossql-corpus" }
+# Types, descriptors, value bytes, keys and canonical text, to plan parameters and compare results (DB 23).
+crossdb-types = { path = "../../crates/crossdb-types" }

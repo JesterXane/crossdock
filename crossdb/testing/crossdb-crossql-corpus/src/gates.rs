@@ -137,6 +137,21 @@ pub fn corpus(files: &[Loaded], wiki: &Path, catalogue: &Catalogue) -> Result<us
     }
 }
 
+/// `check-corpus` on version 2's directory (DB 27): see [`check::structure_v2`]. On failure, the problems.
+pub fn corpus_v2(
+    files: &[Loaded],
+    wiki: &Path,
+    catalogue: &Catalogue,
+) -> Result<usize, Vec<String>> {
+    let mut problems = Vec::new();
+    check::structure_v2(files, wiki, catalogue, &mut problems);
+    if problems.is_empty() {
+        Ok(cases(files))
+    } else {
+        Err(problems)
+    }
+}
+
 /// The number of cases in `files`.
 pub fn cases(files: &[Loaded]) -> usize {
     files

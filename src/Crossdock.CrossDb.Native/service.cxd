@@ -1,0 +1,5 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: library
+name: crossdb-native
+owner: crossdb
