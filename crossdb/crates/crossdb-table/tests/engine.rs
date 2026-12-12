@@ -1,7 +1,7 @@
 //! The engine's transactions over tables (DB 28a, DB 28, DB 14, through DB 18's tables; DB 18 decision 86): commit,
 //! rollback, restart and crash; snapshots and the writer's turn; row undo and page copies in B+tree nodes, the
-//! pruner and the size alert; and transactions larger than the buffer pool. A "crash" drops the engine without
-//! closing it.
+//! pruner and the size alert; transactions larger than the buffer pool; and a poisoned engine. A "crash" drops the
+//! engine without closing it.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -15,6 +15,7 @@ use crossdb_buffer::BufferOptions;
 use crossdb_diag::{Code, Diagnostic};
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_sys::events::RecordingSink;
+use crossdb_sys::fault::{self, Op, Rule};
 use crossdb_table::{ColumnDef, Direction, KeyPart, Table, TableDef, TableStore};
 use crossdb_txn::{Engine, EngineOptions, MvccOptions, ReadTxn, TxnError};
 use crossdb_types::ty::Type;
@@ -578,5 +579,40 @@ fn a_reader_keeps_its_snapshot_through_a_commit_larger_than_the_budget() {
     drop(r);
     assert_eq!(bodies(&db.engine, &t).len(), BIG as usize);
     drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_poisoned_engine_refuses_reads_and_writes_until_it_is_reopened() {
+    // DB 18 decision 99: a commit's pages are published before its log flush, so once that flush fails nothing in
+    // memory may be served.
+    let dir = scratch("poisoned");
+    let db = open(&dir);
+    let t = seed(&db.engine, 16, &["first"]);
+    let before = db.engine.begin_read();
+    let fault = fault::inject(Rule::nth(Op::SyncData, 1).under(&dir));
+    let mut w = db.engine.begin_write().unwrap();
+    t.insert(&mut w, &row(2, "second")).unwrap();
+    let failed = w.commit().unwrap_err();
+    drop(fault);
+    assert!(failed.to_string().contains("poisoned"), "{failed}");
+    let refused = db.engine.begin_write().err().unwrap();
+    assert!(refused.to_string().contains("poisoned"), "{refused}");
+    assert_eq!(refused.code(), Code::IoError);
+    assert!(db.engine.begin_read().pages().is_err());
+    assert!(
+        before.pages().is_err(),
+        "a reader from before is refused too"
+    );
+    assert!(count(&db, "instance.poisoned") >= 3);
+    drop(before);
+    drop(db);
+    // Reopening recovers: the acknowledged row is there; the failed commit may or may not be (it was never
+    // acknowledged).
+    let db = open(&dir);
+    let t = reopen(&db.engine, 16);
+    let b = bodies(&db.engine, &t);
+    assert!(b == ["first"] || b == ["first", "second"], "{b:?}");
+    db.engine.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

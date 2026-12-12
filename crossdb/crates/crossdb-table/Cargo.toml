@@ -27,8 +27,8 @@ crossdb-unicode = { path = "../crossdb-unicode" }
 [dev-dependencies]
 # Buffer pool budgets for the tests (DB 14).
 crossdb-buffer = { path = "../crossdb-buffer" }
-# Data directories for the tests (DB 2).
-crossdb-io = { path = "../crossdb-io" }
+# Data directories for the tests (DB 2), with the fault-injection hook for the poisoned engine test.
+crossdb-io = { path = "../crossdb-io", features = ["fault-injection"] }
 # Event sinks for the tests.
 crossdb-sys = { path = "../crossdb-sys" }
 # Small log segments for the tests.

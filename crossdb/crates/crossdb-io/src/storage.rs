@@ -253,6 +253,13 @@ impl Storage {
         self.inner.health.poisoned.load(Ordering::Acquire)
     }
 
+    /// `Ok` while the instance is healthy; once it is poisoned, the error every call returns ([`Poisoned`]), and
+    /// an `instance.poisoned` event. For layers above that serve data from memory and must stop when the files do
+    /// (DB 18 decision 99).
+    pub fn check(&self) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)
+    }
+
     /// Opens `name` inside the directory.
     pub fn open_file(&self, name: &str, options: &OpenOptions) -> io::Result<DurableFile> {
         self.inner.health.check(&*self.inner.sink)?;

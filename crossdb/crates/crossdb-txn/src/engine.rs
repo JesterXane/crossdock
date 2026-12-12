@@ -6,18 +6,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crossdb_access::{Snapshot, UidBlocks, Writer};
-use crossdb_buffer::{BufferOptions, BufferPool, PageRef};
+use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
 use crossdb_mvcc::{Mvcc, MvccOptions};
-use crossdb_page::row::{RECORD_VERSION, RowPage, TUPLE_HEADER_LEN};
-use crossdb_page::{LogFlush, PageId, PageStore};
+use crossdb_page::{LogFlush, PageStore};
 use crossdb_recovery::{
-    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, clear_version_flag,
-    recover,
+    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, recover,
 };
 use crossdb_sys::events::Event;
-use crossdb_wal::{Durability, PageChange, RowOp, Wal, WalOptions};
+use crossdb_wal::{Durability, Wal, WalError, WalOptions};
 
 use crate::error::TxnError;
 use crate::queue::WriterQueue;
@@ -56,46 +54,6 @@ impl Default for EngineOptions {
     }
 }
 
-/// A live tuple of a page: its slot and its bytes, header included.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    pub slot: u32,
-    pub tuple: Vec<u8>,
-}
-
-impl Row {
-    /// The tuple's body: its bytes after the header.
-    pub fn body(&self) -> &[u8] {
-        &self.tuple[TUPLE_HEADER_LEN..]
-    }
-}
-
-/// A whole tuple (header included, no flags) holding `body`, for [`WriteTxn::insert`] and [`WriteTxn::replace`]
-/// (wiki: CrossDB-Storage-Format, `ROW` pages).
-pub fn tuple(body: &[u8]) -> Vec<u8> {
-    let mut t = vec![0u8; TUPLE_HEADER_LEN + body.len()];
-    t[2] = RECORD_VERSION;
-    t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    t[TUPLE_HEADER_LEN..].copy_from_slice(body);
-    t
-}
-
-/// The live tuples of a page, with the has-older-versions flag cleared: it is the version store's hint, not data.
-fn rows_of(bytes: Option<PageRef>) -> Vec<Row> {
-    let Some(bytes) = bytes else {
-        return Vec::new();
-    };
-    let p = RowPage::trusted(&bytes[..]);
-    (0..p.slot_count())
-        .filter_map(|n| {
-            p.tuple_bytes(n).map(|t| Row {
-                slot: n,
-                tuple: clear_version_flag(t),
-            })
-        })
-        .collect()
-}
-
 /// What a commit did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed {
@@ -126,6 +84,11 @@ struct Readers {
     next: u64,
     live: BTreeMap<u64, Reader>,
 }
+
+#[cfg(test)]
+mod rows;
+#[cfg(test)]
+pub(crate) use rows::{Row, tuple};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -263,6 +226,13 @@ impl Engine {
         self.wal.storage().events().emit(e);
     }
 
+    /// The poisoned error once a failed flush has poisoned the instance (DB 2): a commit's pages are published before
+    /// its log flush, so after a failed flush nothing in memory may be served (DB 18 decision 99).
+    fn healthy(&self) -> Result<(), TxnError> {
+        self.wal.storage().check().map_err(WalError::from)?;
+        Ok(())
+    }
+
     /// Begins a read transaction on the latest commit: it sees that commit and nothing after it.
     pub fn begin_read(&self) -> ReadTxn<'_> {
         self.sweep();
@@ -332,9 +302,11 @@ impl Engine {
     }
 
     /// Begins the write transaction, waiting first in, first out behind any other for at most
-    /// [`EngineOptions::writer_wait`]; `WriterBusy` when that passes first. Its ID is the log's next LSN + 1 (decision
+    /// [`EngineOptions::writer_wait`]; `WriterBusy` when that passes first. Once the instance is poisoned, the
+    /// poisoned error (DB 18 decision 99). Its ID is the log's next LSN + 1 (decision
     /// 14), so IDs only grow, across restarts too.
     pub fn begin_write(&self) -> Result<WriteTxn<'_>, TxnError> {
+        self.healthy()?;
         if let Err(waited) = self.queue.acquire(self.options.writer_wait) {
             if let Some(s) = &self.stats {
                 s.busy.add(0, 1);
@@ -395,14 +367,17 @@ impl ReadTxn<'_> {
         self.seq
     }
 
-    /// The pages as of the snapshot, for the access methods (DB 18): `SnapshotTooOld` once it is past the age limit.
+    /// The pages as of the snapshot, for the access methods (DB 18): `SnapshotTooOld` once it is past the age limit,
+    /// and the poisoned error once the instance is poisoned.
     pub fn pages(&self) -> Result<Snapshot<'_>, TxnError> {
         self.check()?;
         Ok(Snapshot::new(&self.engine.cache, self.seq))
     }
 
-    /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then.
+    /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then. Once the instance
+    /// is poisoned, the poisoned error (decision 99).
     fn check(&self) -> Result<(), TxnError> {
+        self.engine.healthy()?;
         let age = self.began.elapsed();
         let limit = self.engine.options.snapshot_age;
         if !self.expired.load(Ordering::Acquire) && age > limit {
@@ -412,33 +387,6 @@ impl ReadTxn<'_> {
             return Err(TxnError::SnapshotTooOld { age, limit });
         }
         Ok(())
-    }
-
-    /// Page `id` as of the snapshot (page LSN included, not sealed); `None` when it did not exist. Where newer
-    /// commits changed rows of the page, it is rebuilt from the row versions (DB 28 decision 14), so prefer
-    /// [`ReadTxn::rows`] and [`ReadTxn::row`].
-    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
-        self.check()?;
-        Ok(self.engine.cache.page_at(self.seq, id)?)
-    }
-
-    /// The live tuples of page `id` as of the snapshot, in slot order; empty when it did not exist.
-    pub fn rows(&self, id: PageId) -> Result<Vec<Row>, TxnError> {
-        self.check()?;
-        Ok(self
-            .engine
-            .cache
-            .rows_at(self.seq, id)?
-            .into_iter()
-            .map(|(slot, tuple)| Row { slot, tuple })
-            .collect())
-    }
-
-    /// The live tuple in slot `slot` of page `id` as of the snapshot (header included, flags clear); `None` when
-    /// the slot held none or the page did not exist.
-    pub fn row(&self, id: PageId, slot: u32) -> Result<Option<Vec<u8>>, TxnError> {
-        self.check()?;
-        Ok(self.engine.cache.row_at(self.seq, id, slot)?)
     }
 }
 
@@ -471,86 +419,6 @@ impl WriteTxn<'_> {
     pub fn new_uid(&mut self) -> Result<u64, TxnError> {
         let mut w = Writer::new(&self.engine.cache, self.txn);
         Ok(lock(&self.engine.uids).take(&mut w)?)
-    }
-
-    /// Page `id` as this transaction sees it: with its own changes.
-    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
-        Ok(self.engine.cache.page_for(self.txn, id)?)
-    }
-
-    /// The live tuples of page `id` as this transaction sees it, in slot order; empty when it does not exist.
-    pub fn rows(&self, id: PageId) -> Result<Vec<Row>, TxnError> {
-        Ok(rows_of(self.page(id)?))
-    }
-
-    fn existing(&self, id: PageId) -> Result<PageRef, TxnError> {
-        self.page(id)?
-            .ok_or_else(|| TxnError::invalid(format!("page {id} does not exist: format it first")))
-    }
-
-    fn change(&self, page: PageId, slot: u32, op: RowOp) -> Result<(), TxnError> {
-        self.engine.cache.change(
-            self.txn,
-            PageChange {
-                page,
-                slot,
-                op: op.into(),
-            },
-        )?;
-        Ok(())
-    }
-
-    /// Formats page `id` as an empty `ROW` page. Refused when it already exists (decision 17), so a rollback is
-    /// always exact.
-    pub fn format(&mut self, id: PageId) -> Result<(), TxnError> {
-        if self.page(id)?.is_some() {
-            return Err(TxnError::invalid(format!("page {id} already exists")));
-        }
-        self.change(id, 0, RowOp::Format)
-    }
-
-    /// Inserts `tuple` (header included; see [`tuple`]) into page `id`: into its lowest dead slot, else a new one.
-    /// Returns the slot.
-    pub fn insert(&mut self, id: PageId, tuple: &[u8]) -> Result<u32, TxnError> {
-        let bytes = self.existing(id)?;
-        let p = RowPage::trusted(&bytes[..]);
-        let count = p.slot_count();
-        let slot = (0..count).find(|&n| p.get(n).is_none()).unwrap_or(count);
-        self.change(
-            id,
-            slot,
-            RowOp::Insert {
-                new: clear_version_flag(tuple),
-            },
-        )?;
-        Ok(slot)
-    }
-
-    fn live(&self, id: PageId, slot: u32) -> Result<Vec<u8>, TxnError> {
-        let bytes = self.existing(id)?;
-        RowPage::trusted(&bytes[..])
-            .tuple_bytes(slot)
-            .map(clear_version_flag)
-            .ok_or_else(|| TxnError::invalid(format!("page {id} has no live tuple in slot {slot}")))
-    }
-
-    /// Replaces the live tuple in slot `slot` of page `id` with `tuple` (header included).
-    pub fn replace(&mut self, id: PageId, slot: u32, tuple: &[u8]) -> Result<(), TxnError> {
-        let old = self.live(id, slot)?;
-        self.change(
-            id,
-            slot,
-            RowOp::Replace {
-                old,
-                new: clear_version_flag(tuple),
-            },
-        )
-    }
-
-    /// Deletes the live tuple in slot `slot` of page `id`.
-    pub fn delete(&mut self, id: PageId, slot: u32) -> Result<(), TxnError> {
-        let old = self.live(id, slot)?;
-        self.change(id, slot, RowOp::Delete { old })
     }
 
     /// Commits durably: returns once the commit record is flushed (decision 11).

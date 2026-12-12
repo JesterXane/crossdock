@@ -1,4 +1,4 @@
-//! The DB 14 demo runs end to end and shows each scene, and the shell works on a directory.
+//! The DB 14 demo runs end to end on a table of orders and shows each scene, and the shell works on a directory.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -60,7 +60,7 @@ fn the_demo_shows_all_four_scenes() {
         &[
             "1. A data set ten times the budget",
             "event=buffer.spill txn=",
-            "ok: all 40 pages read back after a restart",
+            "ok: all 1600 orders read back after a restart, notes intact",
             "ok: memory stayed within the 4-page budget: the clock evicted the rest",
             "ok: re-reading a resident page is a hit",
             "2. The background writer keeps dirty pages under the ratio",
@@ -68,13 +68,15 @@ fn the_demo_shows_all_four_scenes() {
             "ok: every page on disk is below the log's flushed LSN: the log was flushed first",
             "3. A writer larger than the budget spills; a reader keeps its old versions",
             "spill files: [\"versions.16\"]",
-            "ok: the reader still sees its snapshot on all 20 pages",
+            "ok: the reader still sees its snapshot: all 400 orders placed",
+            "ok: a new reader sees the whole commit: all 400 orders shipped",
             "ok: the reader ended: its old versions are dropped from the spill file",
             "ok: spill/ is empty after a clean close",
             "4. Every frame pinned gives OutOfMemory",
             "event=buffer.full needed=65536 budget=131072 pinned=131072",
             "(code OutOfMemory, SQLSTATE 53200, transient: false)",
-            "ok: page 2 now loads: page 0's frame was evicted",
+            "reading order 1120: the buffer pool has no room",
+            "ok: the last order now loads: the first leaf's frame was evicted",
             "done",
         ],
     );
@@ -111,26 +113,28 @@ fn the_shell_spills_pins_and_survives_a_crash() {
     let out = shell(
         &dir,
         "2",
-        "write 6 first\nsnap\nhold 6 second\nspill\ncommit\nsnapread 0 3\nread 3\n\
-         pin 0\npin 1\nread 4\nunpin\nread 4\nstats\ncrash\n",
+        "write 120 first\nsnap\nhold 120 second\nspill\ncommit\nsnapread 0 1003\nread 1003\n\
+         leaves\npin 0\npin 1\nread 1120\nunpin\nread 1120\nstats\ncrash\n",
     );
     assert_has(
         &out,
         &[
             "transaction ",
-            "committed 6 pages",
+            "committed 120 orders",
             "snapshot 0 opened",
-            "holds 6 changed pages",
+            "holds 120 changed orders",
             "spill/: [\"txn-",
-            "  [\"first\"]",
-            "  [\"first\", \"second\"]",
+            "  1003: first",
+            "  1003: second",
+            "3 leaves, pages ",
             "2 guards held",
             "error: the buffer pool has no room",
             "every guard released",
+            "  1120: second",
             "crashed: nothing closed, no page written",
         ],
     );
-    let out = shell(&dir, "2", "read 5\nquit\n");
-    assert_has(&out, &["  [\"first\", \"second\"]", "closed cleanly"]);
+    let out = shell(&dir, "2", "read 1100\nquit\n");
+    assert_has(&out, &["  1100: second", "closed cleanly"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

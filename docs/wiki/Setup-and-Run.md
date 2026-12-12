@@ -64,19 +64,19 @@ cargo run -p crossdb-wal-demo -- dump <dir>                        # DB 16 by ha
 cargo run -p crossdb-wal-demo -- tear <dir>                        # DB 16 by hand: damage the last record on disk; the next open cuts the log before its batch
 cargo run -p crossdb-wal-demo -- hold <dir> <name>                 # DB 16 by hand: set a retention hold at the scan start
 cargo run -p crossdb-wal-demo -- release <dir> <name>              # DB 16 by hand: release a hold, so segments behind the scan start are recycled
-cargo run -p crossdb-recovery-demo                                 # the DB 17 demo: a writer killed with a loser open and a checkpoint taken; recovery's three phases; every acknowledged order back; metrics
+cargo run -p crossdb-recovery-demo                                 # the DB 17 demo, on a table of orders since DB 18: a writer killed with a loser open and a checkpoint taken; recovery's three phases; every acknowledged order back; metrics
 cargo run -p crossdb-recovery-demo -- write <dir> <count>          # DB 17 by hand: commit <count> orders, then shut down cleanly (a checkpoint)
 cargo run -p crossdb-recovery-demo -- kill-during <dir>            # DB 17 by hand: run the demo's writer on <dir> and kill it with a transaction open
 cargo run -p crossdb-recovery-demo -- checkpoint <dir>             # DB 17 by hand: take a checkpoint on request
 cargo run -p crossdb-recovery-demo -- recover <dir>                # DB 17 by hand: recover <dir> and print the report (LSNs, winners, losers, counts, phase times)
-cargo run -p crossdb-recovery-demo -- dump <dir>                   # DB 17 by hand: print the rows and the log from the latest checkpoint
+cargo run -p crossdb-recovery-demo -- dump <dir>                   # DB 17 by hand: print the orders and the log from the latest checkpoint
 cargo run -p crossdb-txn-demo                                       # the DB 28a demo: a commit survives a restart and a crash; a rollback leaves no trace; a reader keeps its snapshot; a second writer times out with WriterBusy
-cargo run -p crossdb-txn-demo -- shell <dir>                       # DB 28a by hand: begin, insert, replace, delete, commit, rollback, snapshots, a second writer, crash (help lists them)
-cargo run -p crossdb-txn-demo -- rows <dir>                        # DB 28a by hand: recover <dir> and print its rows
-cargo run -p crossdb-buffer-demo                                    # the DB 14 demo: a data set 10x the budget; the background writer and the WAL rule; spilling; OutOfMemory
-cargo run -p crossdb-buffer-demo -- shell <dir> [pages]            # DB 14 by hand: write, hold, commit, rollback, read, scan, snapshots, pin, unpin, stats, spill, flush, crash (help lists them)
+cargo run -p crossdb-txn-demo -- shell <dir>                       # DB 28a by hand, on orders by id: begin, insert <id> <status>, replace, delete <id>, commit, rollback, snapshots, a second writer, crash (help lists them)
+cargo run -p crossdb-txn-demo -- rows <dir>                        # DB 28a by hand: recover <dir> and print its orders
+cargo run -p crossdb-buffer-demo                                    # the DB 14 demo, on a table of orders since DB 18: a data set 10x the budget; the background writer and the WAL rule; spilling; OutOfMemory
+cargo run -p crossdb-buffer-demo -- shell <dir> [pages]            # DB 14 by hand, on orders by id: write, hold, commit, rollback, read <id>, scan, snapshots, leaves, pin <leaf>, unpin, stats, spill, flush, crash (help lists them)
 cargo run -p crossdb-mvcc-demo                                      # the DB 28 demo: snapshots at several commits; the size alert; SnapshotTooOld; GC; row undo or a page copy, and the pruner
-cargo run -p crossdb-mvcc-demo -- shell <dir>                      # DB 28 by hand: write transactions, snapshots, row reads, stats, chains, prune (help lists them)
+cargo run -p crossdb-mvcc-demo -- shell <dir>                      # DB 28 by hand, on orders by id: write transactions, snapshots, order reads, stats, chains by order, prune (help lists them)
 cargo run --release -p crossdb-runtime-demo                        # the DB 3 demo (see below)
 cargo run --release -p crossdb-bench -- gate --file <path>         # the DB 3 random-read gate against fio
 cargo run --release -p crossdb-bench -- run [--suite <name>]... [--results <dir>] [--fio <path>]   # DB 9: suites on the harness, judged against the class's baseline
@@ -136,7 +136,7 @@ CI creates the storage on the runner itself: on Linux it installs `nfs-kernel-se
 
 1. the self-test on a local directory, which passes;
 2. the self-test on network storage, which is refused (skipped without `--network`);
-3. a flush failure injected into the real flush call: (a) embedded mode poisons the instance, the reopen recovers; (b) server mode: a child process aborts, the restart recovers. Both check that no acknowledged record is lost and no torn record kept;
+3. a flush failure injected into the real flush call: (a) embedded mode poisons the instance, the reopen recovers; (b) server mode: a child process aborts, the restart recovers. Both check that no acknowledged record is lost and no torn record kept. Since DB 18, (c) and (d) run the same two scripts on the engine and a table of orders: the poisoned engine refuses the next commit and any read, and every acknowledged order is read back after the restart;
 4. a count of the typed events.
 
 It exits 0 only if every part behaved as expected. It needs the fault-injection feature, which the demo crate turns on itself.

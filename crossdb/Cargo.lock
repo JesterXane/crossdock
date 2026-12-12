@@ -83,12 +83,15 @@ dependencies = [
 name = "crossdb-buffer-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-access",
  "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
  "crossdb-sys",
+ "crossdb-table",
  "crossdb-txn",
+ "crossdb-types",
  "crossdb-wal",
 ]
 
@@ -186,6 +189,9 @@ dependencies = [
  "crossdb-io",
  "crossdb-probe",
  "crossdb-sys",
+ "crossdb-table",
+ "crossdb-txn",
+ "crossdb-types",
 ]
 
 [[package]]
@@ -360,12 +366,15 @@ dependencies = [
 name = "crossdb-mvcc-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-access",
  "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
  "crossdb-sys",
+ "crossdb-table",
  "crossdb-txn",
+ "crossdb-types",
  "crossdb-wal",
 ]
 
@@ -452,12 +461,13 @@ dependencies = [
 name = "crossdb-recovery-demo"
 version = "0.1.0"
 dependencies = [
- "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
- "crossdb-page",
  "crossdb-recovery",
  "crossdb-sys",
+ "crossdb-table",
+ "crossdb-txn",
+ "crossdb-types",
  "crossdb-wal",
 ]
 
@@ -541,11 +551,14 @@ dependencies = [
 name = "crossdb-txn-demo"
 version = "0.1.0"
 dependencies = [
+ "crossdb-access",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",
  "crossdb-sys",
+ "crossdb-table",
  "crossdb-txn",
+ "crossdb-types",
  "crossdb-wal",
 ]
 

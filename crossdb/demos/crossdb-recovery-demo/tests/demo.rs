@@ -1,4 +1,4 @@
-//! The DB 17 demo runs end to end and shows each step, and the by-hand subcommands work on a directory.
+//! The DB 17 demo runs end to end on a table of orders and shows each step, and the by-hand subcommands work on a directory.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -37,7 +37,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn the_demo_kills_a_writer_recovers_every_acknowledged_order_and_undoes_the_loser() {
+fn the_demo_kills_a_writer_recovers_every_acknowledged_order_and_undoes_the_loser_on_a_table() {
     let work = scratch("full");
     let output = run(&["--work", work.to_str().unwrap()]);
     let out = stdout(&output);
@@ -49,20 +49,23 @@ fn the_demo_kills_a_writer_recovers_every_acknowledged_order_and_undoes_the_lose
     for line in [
         // 1: the child, its fuzzy checkpoint and the kill.
         "fuzzy checkpoint at LSN ",
-        "taken while commits ran: 1 active transaction(s), 4 dirty page(s)",
+        "taken while commits ran: ",
+        "loser: transaction ",
+        "placed orders 11001 and 11002 and stays open",
         "killed the child with its loser open: 60 acknowledged orders",
         // 2: the three passes and the checkpoint that ends recovery.
         "event=recovery.started checkpoint=",
         "analysis: from the checkpoint at LSN ",
         "1 loser(s)",
         "redo: from LSN ",
-        "undo: transaction 11001 rolled back with 2 CLR(s)",
-        "event=recovery.loser_undone txn=11001 clrs=2",
+        "rolled back with 4 CLR(s)",
+        "event=recovery.loser_undone txn=",
+        "clrs=4",
         "event=checkpoint.taken",
         "trigger=recovery",
         // 3: the orders.
         "all 60 acknowledged orders read back (orders 1001..=1060)",
-        "transaction 11001's rows are gone",
+        "'s orders are gone: no order 11001 or 11002; 60 orders in all",
         // 4: metrics and the freed segments.
         "crossdb.recovery.txns_undone = 1",
         "crossdb.recovery.phase.duration {phase=redo} = count 1",
@@ -88,7 +91,7 @@ fn the_by_hand_subcommands_write_kill_recover_checkpoint_and_dump() {
     assert!(stdout(&k).contains("killed the child with its loser open: 60 acknowledged orders"));
     let r = run(&["recover", d]);
     assert!(
-        stdout(&r).contains("undo: transaction 11006 rolled back with 2 CLR(s)"),
+        stdout(&r).contains("rolled back with 4 CLR(s)"),
         "{}",
         stdout(&r)
     );
@@ -101,7 +104,9 @@ fn the_by_hand_subcommands_write_kill_recover_checkpoint_and_dump() {
     let dump = run(&["dump", d]);
     let out = stdout(&dump);
     assert!(
-        out.contains("\"order 1001\"") && out.contains("\"order 1065\""),
+        out.contains("65 orders")
+            && out.contains("  1001: placed")
+            && out.contains("  1065: placed"),
         "{out}"
     );
     assert!(!out.contains("11006"), "{out}");
