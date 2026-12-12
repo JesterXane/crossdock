@@ -124,6 +124,8 @@ fn t(s: &str) -> Option<Value> {
 pub struct Demo {
     pub catalog: MemoryCatalog,
     pub tables: Arc<MemTables>,
+    /// The rows of `order_lines`.
+    pub lines: i32,
     spill_root: PathBuf,
     next_query: AtomicU64,
 }
@@ -187,6 +189,11 @@ impl Demo {
     /// Binds [`SCHEMA`] and fills the tables: 40 items in 4 categories, [`LINES`] order lines (three per order),
     /// one shipment per order, and 24 days of stock counts. Spill files go under `spill_root`.
     pub fn new(spill_root: impl Into<PathBuf>) -> Result<Demo, String> {
+        Demo::sized(spill_root, LINES)
+    }
+
+    /// The same tables with `lines` order lines (the tests use fewer).
+    pub fn sized(spill_root: impl Into<PathBuf>, lines: i32) -> Result<Demo, String> {
         let mut catalog = MemoryCatalog::new();
         let mut session = Session::default();
         bind_script(
@@ -212,6 +219,7 @@ impl Demo {
         let demo = Demo {
             catalog,
             tables,
+            lines,
             spill_root: spill_root.into(),
             next_query: AtomicU64::new(1),
         };
@@ -230,7 +238,7 @@ impl Demo {
         )?;
         demo.insert(
             "order_lines",
-            (0..LINES)
+            (0..lines)
                 .map(|k| {
                     vec![
                         i(k),
@@ -238,14 +246,14 @@ impl Demo {
                         i(k % 40),
                         i(1 + (k * 7) % 10),
                         Some(Value::Int64(100 + i64::from((k * 13) % 900))),
-                        t(&format!("pick-{:06}", (k * 7919) % LINES)),
+                        t(&format!("pick-{:06}", (k * 7919) % lines)),
                     ]
                 })
                 .collect(),
         )?;
         demo.insert(
             "shipments",
-            (0..LINES / 3)
+            (0..lines / 3)
                 .map(|k| vec![i(k), i(k), t(["road", "rail", "sea"][(k % 3) as usize])])
                 .collect(),
         )?;

@@ -169,7 +169,9 @@ fn scene_progress(demo: &Arc<Demo>) -> bool {
         Err(_) => return check(false, "the query's thread panicked"),
     };
     let mut ok = check(
-        o.result.as_ref().is_ok_and(|(_, r)| r.len() == 300_000),
+        o.result
+            .as_ref()
+            .is_ok_and(|(_, r)| r.len() == demo.lines as usize),
         "the sort returned every row",
     );
     println!(
