@@ -14,6 +14,7 @@
     <Project Path="src/Crossdock.CrossDb.Native/Crossdock.CrossDb.Native.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
+    <Project Path="src/Crossdock.Orm/Crossdock.Orm.csproj" />
   </Folder>
   <Folder Name="/src/Modules/">
     <Project Path="src/Modules/Crossdock.Billing/Crossdock.Billing.csproj" />
@@ -30,6 +31,7 @@
     <Project Path="tests/Crossdock.CrossDb.Native.Tests/Crossdock.CrossDb.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
+    <Project Path="tests/Crossdock.Orm.Tests/Crossdock.Orm.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />
