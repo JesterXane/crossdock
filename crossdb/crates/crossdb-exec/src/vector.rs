@@ -631,8 +631,10 @@ impl Vector {
                     Physical::Binary => Value::Binary(bytes.to_vec()),
                     Physical::Path => Value::Path(
                         bytes
-                            .chunks_exact(4)
-                            .map(|c| elements.get(u32::from_le_bytes(c.try_into().unwrap())).clone())
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| elements.get(u32::from_le_bytes(*c)).clone())
                             .collect(),
                     ),
                     _ => decode_value(&self.ty, bytes)?,
@@ -852,8 +854,8 @@ impl BatchBuilder {
             (Data::Views(d), Data::Views(s)) => {
                 if physical(&to.ty) == Physical::Path {
                     let mut bytes = Vec::new();
-                    for ch in s.get(r).chunks_exact(4) {
-                        let e = src.elements.get(u32::from_le_bytes(ch.try_into().unwrap()));
+                    for ch in s.get(r).as_chunks::<4>().0 {
+                        let e = src.elements.get(u32::from_le_bytes(*ch));
                         bytes.extend_from_slice(&self.elements.intern(e).to_le_bytes());
                     }
                     d.push(&bytes);
@@ -980,7 +982,10 @@ mod tests {
             (Type::Int128, Value::Int128(-1 << 100)),
             (Type::Node, Value::Node(g.clone())),
             (Type::Edge, Value::Edge(g.clone())),
-            (Type::Path, Value::Path(vec![g.clone(), g.clone(), g.clone()])),
+            (
+                Type::Path,
+                Value::Path(vec![g.clone(), g.clone(), g.clone()]),
+            ),
             (
                 Type::Array(Box::new(Type::Int32)),
                 Value::Array(vec![Some(Value::Int32(1)), None]),

@@ -265,10 +265,9 @@ impl TableSource for MemTable {
             return Ok(Vec::new());
         }
         let idx = self.indexes.read().unwrap_or_else(|p| p.into_inner());
-        let Some(index) = idx
-            .iter()
-            .find(|i| i.columns.len() >= read.columns.len() && i.columns.starts_with(&read.columns))
-        else {
+        let Some(index) = idx.iter().find(|i| {
+            i.columns.len() >= read.columns.len() && i.columns.starts_with(&read.columns)
+        }) else {
             // No index leads with these columns: every row is a superset of the matches.
             let n = self.row_count();
             drop(idx);
@@ -283,10 +282,7 @@ impl TableSource for MemTable {
         };
         let range_col = read.range.as_ref().map(|r| (eq, r));
         let all = self.read_rows();
-        for (_, rs) in index
-            .map
-            .range((Bound::Included(prefix.clone()), upper))
-        {
+        for (_, rs) in index.map.range((Bound::Included(prefix.clone()), upper)) {
             for r in rs {
                 let r = *r as usize;
                 if let Some((pos, (lo, hi))) = &range_col {
