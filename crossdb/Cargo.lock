@@ -75,6 +75,7 @@ dependencies = [
  "crossdb-io",
  "crossdb-page",
  "crossdb-prims",
+ "crossdb-rt",
  "crossdb-sys",
 ]
 

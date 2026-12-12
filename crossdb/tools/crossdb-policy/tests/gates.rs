@@ -243,8 +243,9 @@ fn a_missing_lock_file_fails() {
 #[test]
 fn a_lower_layer_depending_on_a_higher_one_fails() {
     let s = copy();
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
     let line = line_of(&s, "crates/crossdb-access/Cargo.toml", "crossdb-exec");
@@ -312,8 +313,9 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     let report = check(&s.root);
     assert!(report.is_clean(), "{:#?}", report.findings);
 
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
@@ -366,8 +368,9 @@ fn a_layer_violation_through_workspace_dependencies_fails() {
         "Cargo.toml",
         "\n[workspace.dependencies]\ncrossdb-raft = { path = \"crates/crossdb-raft\" }\n",
     );
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-raft = { workspace = true }\n",
     );
     only(

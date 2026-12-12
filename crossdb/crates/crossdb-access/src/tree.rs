@@ -53,9 +53,9 @@ pub struct Btree {
 /// One node on the way down: its page and its position in its parent (0 for the first child, `n + 1` for entry
 /// `n`'s child; 0 for the root).
 #[derive(Debug, Clone, Copy)]
-struct Step {
-    id: PageId,
-    pos: u32,
+pub(crate) struct Step {
+    pub(crate) id: PageId,
+    pub(crate) pos: u32,
 }
 
 /// What [`Btree::check`] found.
@@ -100,7 +100,7 @@ fn child_of(value: &[u8], at: PageId) -> Result<PageId, AccessError> {
 }
 
 /// The child at position `pos` of inner node `p`.
-fn child_at<B: AsRef<[u8]>>(p: &BtreePage<B>, pos: u32) -> PageId {
+pub(crate) fn child_at<B: AsRef<[u8]>>(p: &BtreePage<B>, pos: u32) -> PageId {
     if pos == 0 {
         p.first_child().expect("an inner node has a first child")
     } else {
@@ -249,7 +249,7 @@ impl Btree {
     }
 
     /// The path from the root to the leaf that holds `key`.
-    fn descend<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Vec<Step>, AccessError> {
+    pub(crate) fn descend<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Vec<Step>, AccessError> {
         let mut path = vec![Step {
             id: self.root,
             pos: 0,

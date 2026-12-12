@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crossdb_access::alloc::is_allocated;
 use crossdb_access::bulk::BulkOptions;
-use crossdb_access::{AccessError, Btree, Direction, Pages, Snapshot, Writer};
-use crossdb_buffer::{BufferOptions, BufferPool};
+use crossdb_access::{AccessError, Btree, Direction, Pages, ScanOptions, Snapshot, Writer};
+use crossdb_buffer::{BufferOptions, BufferPool, PrefetchOptions};
 use crossdb_diag::error::Diagnostic;
 use crossdb_io::{Mode, Storage, StorageOptions};
+use crossdb_page::CheckpointSource;
 use crossdb_page::alloc::AllocPage;
 use crossdb_page::{LeafKind, LogFlush, PageId, PageStore};
-use crossdb_recovery::{PageCache, recover};
+use crossdb_recovery::{CheckpointOptions, Checkpointer, PageCache, Trigger, recover};
 use crossdb_sys::events::RecordingSink;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 use crossdb_wal::{Durability, Wal, WalOptions};
@@ -34,7 +35,19 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 struct Db {
+    wal: Arc<Wal>,
     cache: Arc<PageCache>,
+}
+
+impl Db {
+    /// Writes the dirty pages and a checkpoint, so the next open recovers nothing and starts with no page in memory.
+    fn checkpoint(&self) {
+        self.cache.flush().unwrap();
+        let source: Arc<dyn CheckpointSource> = self.cache.clone();
+        let c = Checkpointer::start(self.wal.clone(), source, CheckpointOptions::default(), None)
+            .unwrap();
+        c.take(Trigger::Request).unwrap().expect("a checkpoint");
+    }
 }
 
 /// Opens (and recovers) the data directory.
@@ -57,7 +70,7 @@ fn open(dir: &Path) -> Db {
     let pool = BufferPool::new(Arc::new(store), BufferOptions::default(), None).unwrap();
     let cache = Arc::new(PageCache::new(pool, wal.clone()));
     recover(&wal, &cache, None).unwrap();
-    Db { cache }
+    Db { wal, cache }
 }
 
 fn key(n: u32) -> Vec<u8> {
@@ -457,4 +470,89 @@ fn committed_splits_and_merges_survive_a_crash_and_an_unfinished_writer_does_not
     let r = Writer::new(&db.cache, 9);
     assert_eq!(all(&t, &r), want);
     t.check(&r).unwrap();
+}
+
+#[test]
+fn scans_read_the_next_leaves_ahead_through_the_prefetcher() {
+    let dir = scratch("prefetch");
+    let (root, n) = {
+        let db = open(&dir);
+        db.cache.begin_private(1).unwrap();
+        let mut w = Writer::new(&db.cache, 1);
+        let input: Vec<_> = (0..20_000u32)
+            .map(|n| (key(n), value(u64::from(n), 8)))
+            .collect();
+        let t = Btree::bulk_load(
+            &mut w,
+            12,
+            LeafKind::Secondary,
+            input,
+            BulkOptions::default(),
+        )
+        .unwrap();
+        db.cache.commit(1, Durability::Durable).unwrap();
+        db.checkpoint();
+        (
+            t.root(),
+            t.check(&Writer::new(&db.cache, 9)).unwrap().leaves,
+        )
+    };
+    // A fresh process: no leaf is in memory.
+    let db = open(&dir);
+    let pool = db.cache.pool();
+    pool.start_prefetcher(PrefetchOptions::default()).unwrap();
+    let t = Btree::open(root, LeafKind::Secondary);
+    let seq = db.cache.pin();
+    let r = Snapshot::new(&db.cache, seq);
+    let before = pool.stats();
+    let fwd: Vec<_> = t
+        .scan(&r, Bound::Unbounded, Bound::Unbounded, Direction::Forward)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(fwd.len(), 20_000);
+    let s = pool.stats();
+    // Every leaf but the first under each parent is asked for ahead of the scan, and every one asked for is used.
+    let issued = s.prefetch_issued - before.prefetch_issued;
+    assert!(issued >= n * 9 / 10 && issued < n, "{s:?} for {n} leaves");
+    assert_eq!(s.prefetch_used, s.prefetch_issued, "{s:?}");
+    assert_eq!(s.prefetch_failed, 0);
+    db.cache.unpin(seq);
+
+    // Backward, from a fresh pool again, with prefetch off and then on.
+    drop(db);
+    let db = open(&dir);
+    let pool = db.cache.pool();
+    pool.start_prefetcher(PrefetchOptions::default()).unwrap();
+    let seq = db.cache.pin();
+    let r = Snapshot::new(&db.cache, seq);
+    let off = ScanOptions { prefetch: 0 };
+    let back: Vec<_> = t
+        .scan_with(
+            &r,
+            Bound::Unbounded,
+            Bound::Included(&key(9_999)),
+            Direction::Backward,
+            off,
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(back.len(), 10_000);
+    assert_eq!(pool.stats().prefetch_issued, 0);
+    let back: Vec<_> = t
+        .scan(
+            &r,
+            Bound::Included(&key(10_000)),
+            Bound::Unbounded,
+            Direction::Backward,
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(back.len(), 10_000);
+    assert_eq!(back.first().unwrap().0, key(19_999));
+    assert_eq!(back.last().unwrap().0, key(10_000));
+    assert!(pool.stats().prefetch_issued > 0);
+    db.cache.unpin(seq);
 }

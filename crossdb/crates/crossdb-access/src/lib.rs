@@ -18,5 +18,5 @@ pub mod tree;
 
 pub use error::AccessError;
 pub use pages::{Pages, PagesMut, Snapshot, Writer};
-pub use scan::{Direction, Scan};
+pub use scan::{Direction, Scan, ScanOptions};
 pub use tree::{Btree, Entry, Shape, max_entry};

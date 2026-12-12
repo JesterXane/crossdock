@@ -233,6 +233,45 @@ impl PageCache {
         .map(some)
     }
 
+    /// Starts background reads of pages `ids` as transaction `txn` would read them (DB 18 decision 30), and returns
+    /// how many were queued. The writer's private pages are in memory already, so only committed versions are read.
+    /// Nothing is queued while the pool's prefetcher is not running.
+    pub fn prefetch_for(&self, txn: u64, ids: &[PageId]) -> usize {
+        let keys: Vec<Key> = {
+            let mut inner = lock(&self.inner);
+            let shared: Vec<PageId> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !inner
+                        .writer
+                        .as_ref()
+                        .is_some_and(|w| w.txn == txn && w.pages.contains_key(id))
+                })
+                .collect();
+            shared
+                .into_iter()
+                .map(|id| inner.current(&self.pool, id))
+                .collect()
+        };
+        self.pool.prefetch(&keys)
+    }
+
+    /// Starts background reads of pages `ids` as a pin at `seq` would read them (DB 18 decision 30), and returns how
+    /// many were queued: none when `seq` is not pinned, or while the pool's prefetcher is not running.
+    pub fn prefetch_at(&self, seq: u64, ids: &[PageId]) -> usize {
+        let keys: Vec<Key> = {
+            let mut inner = lock(&self.inner);
+            if !inner.pins.contains_key(&seq) {
+                return 0;
+            }
+            ids.iter()
+                .map(|&id| inner.at(&self.pool, id, seq).key)
+                .collect()
+        };
+        self.pool.prefetch(&keys)
+    }
+
     /// Pins the latest published commit and returns its sequence number: [`PageCache::page_at`] with it sees that
     /// commit and none after it until [`PageCache::unpin`].
     pub fn pin(&self) -> u64 {

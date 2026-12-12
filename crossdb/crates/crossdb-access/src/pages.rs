@@ -13,6 +13,12 @@ use crate::error::AccessError;
 pub trait Pages {
     /// Page `id`'s bytes as this reader sees them; `None` when the page does not exist.
     fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError>;
+
+    /// Starts background reads of pages `id` will soon be asked for (DB 18 decision 30). A hint: it never fails and
+    /// may do nothing.
+    fn prefetch(&self, ids: &[PageId]) {
+        let _ = ids;
+    }
 }
 
 /// Reads pages and logs changes to them.
@@ -55,6 +61,10 @@ impl Pages for Snapshot<'_> {
     fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
         Ok(self.cache.page_at(self.seq, id)?)
     }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.cache.prefetch_at(self.seq, ids);
+    }
 }
 
 /// The pages as transaction `txn` sees them, and its changes. When `txn` is the cache's writer
@@ -77,6 +87,10 @@ impl<'c> Writer<'c> {
 impl Pages for Writer<'_> {
     fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
         Ok(self.cache.page_for(self.txn, id)?)
+    }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.cache.prefetch_for(self.txn, ids);
     }
 }
 

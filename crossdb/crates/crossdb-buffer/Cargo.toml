@@ -21,3 +21,5 @@ crossdb-page = { path = "../crossdb-page" }
 crossdb-prims = { path = "../crossdb-prims" }
 # Files and events.
 crossdb-sys = { path = "../crossdb-sys" }
+# The prefetcher's completion I/O: io_uring, IOCP or the fallback (DB 3; DB 18 decision 74). Platform layer.
+crossdb-rt = { path = "../crossdb-rt" }

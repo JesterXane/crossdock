@@ -238,6 +238,11 @@ impl Storage {
         &*self.inner.sink
     }
 
+    /// The same sink, shared: for a thread or runtime that reports its own events (DB 18's prefetcher).
+    pub fn events_arc(&self) -> Arc<dyn EventSink> {
+        Arc::clone(&self.inner.sink)
+    }
+
     /// The alignment found by the self-test; `None` only when [`DurabilityPolicy::Warn`] let a directory without
     /// working direct I/O open.
     pub fn alignment(&self) -> Option<Alignment> {

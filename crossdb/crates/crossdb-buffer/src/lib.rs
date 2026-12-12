@@ -9,9 +9,12 @@
 mod error;
 pub mod golden;
 pub mod pool;
+pub mod prefetch;
 pub mod spill;
 mod stats;
 
+pub use crossdb_rt::ReactorChoice;
 pub use error::BufferError;
 pub use pool::{BufferOptions, BufferPool, Key, PageRef, Slot};
+pub use prefetch::PrefetchOptions;
 pub use stats::PoolStats;
