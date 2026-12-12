@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use arch_chassis::{Fallback, Mode, Published, Role, ServiceDescriptor};
+use arch_catalog_model::{Fallback, Mode, Published, Role, ServiceDescriptor};
 
 /// Text in double quotes, with `"` and `\` escaped as in the format.
 fn quoted(s: &str) -> String {

@@ -12,4 +12,4 @@ layer = "catalog"
 
 [dependencies]
 decl-lex = { path = "../decl-lex" }
-arch-chassis = { path = "../arch-chassis" }
+arch-catalog-model = { path = "../arch-catalog-model" }

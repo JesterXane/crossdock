@@ -12,7 +12,7 @@
 //! - no cycles between services through `consumes`;
 //! - no synchronous consume from a tier-1 service to a tier-3 service.
 //!
-//! It also writes the generated wiki pages Context Map and Services ([`pages`]). The command line is in [`cli`].
+//! It also writes the generated wiki pages Context Map, Services and Problem Types ([`pages`]). The command line is in [`cli`].
 #![forbid(unsafe_code)]
 
 pub mod checks;

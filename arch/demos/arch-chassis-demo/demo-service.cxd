@@ -1,0 +1,24 @@
+# Service descriptor (format 3) of the ARCH 4 demo service (wiki ARCH-Service-Descriptor-Format). It is built into
+# arch-chassis-demo and checked by the chassis at startup. Named demo-service.cxd, not service.cxd, because the demo
+# is not a deployable service of the catalog.
+format: 3
+kind: service
+name: demo-catalog
+context: Demo
+owner: crossdock-core
+tier: 3
+
+run:
+  runtime: static-native
+  entry: arch-chassis-demo
+  args:
+    - serve
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 64MiB
+  io-weight: 100
+  pids: 16
+  ports:
+    - tcp 8080
+  identity: demo-catalog.crossdock

@@ -1,0 +1,14 @@
+[package]
+name = "arch-http"
+description = "Our own HTTP/1.1 and HTTP/2 (with HPACK) server and minimal client on crossdb-rt, with streamed bodies (ARCH 4, JAM-671)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "foundation"
+
+[dependencies]
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
