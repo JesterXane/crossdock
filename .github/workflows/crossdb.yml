@@ -8,13 +8,14 @@
 #      cargo command, so an external crate fails here before cargo could download it;
 #   3. builds with --locked, checks that the generated Unicode tables match the pinned data (DB 24), checks the
 #      CrossQL grammar, corpus and reference page (DB 167), lints with clippy and checks formatting, all with
-#      warnings as errors; on x86_64 Linux also lints and tests crossdb-sys for the static musl target and checks
-#      crossdb-server links statically (ARCH 59, JAM-727);
+#      warnings as errors, and checks the C ABI's generated files (DB 27); on x86_64 Linux also lints and tests
+#      crossdb-sys for the static musl target and checks crossdb-server links statically (ARCH 59, JAM-727);
 #   4. mounts network storage on the runner itself (an NFS loopback mount on Linux, an SMB loopback share on
 #      Windows), so the durability self-test's refusal of network file systems is tested on the real thing;
 #   5. restores SQLite's sqllogictest scripts (cache, else Git LFS), builds the pinned sqlite3 oracle, and on Linux
 #      installs and starts a pinned PostgreSQL (DB 6, JAM-733), so the logic tests require their reference engines;
 #      runs the tests through crossdb-testreport, which writes the results and durations to the run summary; runs
+#      the C ABI conformance suite through the C# driver (DB 27, JAM-754; the C driver runs in the cargo tests); runs
 #      the DB 4 SIMD differential tests (10^8 inputs per kernel, type and tier, counts in the run summary) and the
 #      DB 4 primitives demo (the dispatch table of each runner) the DB 167 CrossQL demo, the DB 35 parser demo and the DB 36 binder demo; and runs the DB 2 demo against the network storage
 #      so the refusal shows in the log;
@@ -220,6 +221,10 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # DB 27 (JAM-754): crossdb.h, the Rust abi.rs and the C# CrossDbNative.g.cs match crossdb.abi.
+      - name: C ABI generated files match crossdb.abi
+        run: cargo run -p crossdb-abigen --locked -- check
+
       # nfs-kernel-server is a CrossDB test-only tool (CLAUDE.md rule 12): it exports a folder of this runner over
       # NFS to 127.0.0.1, and the runner mounts it back. Nothing here ships.
       - name: Network storage (Linux, NFS loopback mount)
@@ -343,6 +348,18 @@ jobs:
           --summary "$GITHUB_STEP_SUMMARY"
           --log "$RUNNER_TEMP/crossdb-test.log"
           -- cargo test --workspace --all-features --locked
+
+      # DB 27 (JAM-754): the C ABI conformance suite through the C# driver, on every OS, as the C driver runs in the
+      # cargo tests above. The test builds libcrossdb with the test hooks through cargo; the .NET job in ci.yml has no
+      # Rust, so it leaves these tests out (trait Toolchain=Rust).
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: C ABI conformance through the C# driver
+        working-directory: .
+        run: dotnet test tests/Crossdock.CrossDb.Native.Tests --filter "Toolchain=Rust" --logger GitHubActions
 
       # DB 6 (JAM-733, rule 19): our MD5 against `openssl dgst -md5` on 512 MiB + 1 byte, past 2^32 bits of input,
       # where the length's high word is used. Ignored in the normal run for its size.

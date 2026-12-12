@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-12, during JAM-754 (DB 27)._
 
-**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 45, all approved by the user from 2026-12-09 to 2026-12-12. They will be in `docs/proof/JAM-754.md`.
+**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 49, all approved by the user from 2026-12-09 to 2026-12-12. They will be in `docs/proof/JAM-754.md`.
 
 CrossDB runs inside the calling process through one shared library, `crossdb.dll` on Windows and `libcrossdb.so` on Linux, built from the crate `crossdb/crates/crossdb-ffi`. Every language that can call C can use it: the C header is `crossdb.h`, and .NET calls it through `LibraryImport` declarations in `src/Crossdock.CrossDb.Native`. All three are generated from one declaration file, `crossdb/crates/crossdb-ffi/abi/crossdb.abi`, by `crossdb-abigen` ([ABI declaration file](#abi-declaration-file)).
 
@@ -486,7 +486,7 @@ The conformance suite is **language-neutral**: one set of cases, run by a C driv
 - **`language`** chooses `CROSSDB_LANG_CROSSQL` or `CROSSDB_LANG_COMMAND`. **`connection <name>`** runs the case on a named connection of the run's one database, opened the first time a case names it, so a case can poison connection `c1` while a later case shows `c2` still working. Cases with no `connection` line use `main`.
 - **Values** C has no native form for are written as typed literals of their canonical text, and compared through `crossdb_value_text` (decision 35). Every other value is read from the batch buffers natively.
 - **The C driver** is `crossdb/testing/crossdb-abi-conformance`: a Rust test crate that compiles `driver/conformance.c` against the generated `crossdb.h`, with GCC on Linux (`-std=c11 -Wall -Wextra -Werror -pedantic`) and MSVC `cl.exe` on Windows (`/W4 /WX`), links it to the library and runs it on every case. A second C file, `driver/header_check.c`, includes the header alone under the same flags (decision 15).
-- **The C# driver** is in `src/Crossdock.CrossDb.Native`, run by `tests/Crossdock.CrossDb.Native.Tests`.
+- **The C# driver** is `ConformanceDriver` in `src/Crossdock.CrossDb.Native`, run in-process by `tests/Crossdock.CrossDb.Native.Tests`. The test builds the library with `cargo build -p crossdb-ffi --features test-hooks` and loads it from the cargo target directory through `NativeLibrary.SetDllImportResolver`, so `dotnet build` never runs cargo (decision 49). These tests carry the xUnit trait `Toolchain=Rust`: CI runs them in the CrossDB job on all three runners, and the .NET job, which has no Rust, leaves them out (decision 48).
 - Lifecycle checks that a case can't express run as ordinary tests beside the drivers: the refused major version, `CROSSDB_IN_USE` from a second process, the misuse flag, the wait handle and `panic shared` (which poisons the whole database).
 
 ### Conformance protocol
