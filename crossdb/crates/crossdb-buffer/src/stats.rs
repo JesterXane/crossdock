@@ -1,4 +1,4 @@
-//! The buffer pool's telemetry (DB 14 decision 14): six counters and four gauges, kept in relaxed atomics that the
+//! The buffer pool's telemetry (DB 14 decision 14): six counters and five gauges, kept in relaxed atomics that the
 //! pool updates and a metrics snapshot reads.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,8 @@ pub struct PoolStats {
     pub dirty_bytes: u64,
     /// Bytes of pages in spill files now.
     pub spilled_bytes: u64,
+    /// Bytes reserved for query memory grants now (DB 41 decision 8), outside `bytes_used`.
+    pub reserved_bytes: u64,
 }
 
 #[derive(Default)]
@@ -43,6 +45,7 @@ pub(crate) struct Stats {
     pub(crate) budget: AtomicU64,
     pub(crate) dirty_bytes: AtomicU64,
     pub(crate) spilled_bytes: AtomicU64,
+    pub(crate) reserved_bytes: AtomicU64,
 }
 
 pub(crate) fn bump(c: &AtomicU64, n: u64) {
@@ -63,6 +66,7 @@ impl Stats {
             budget: l(&self.budget),
             dirty_bytes: l(&self.dirty_bytes),
             spilled_bytes: l(&self.spilled_bytes),
+            reserved_bytes: l(&self.reserved_bytes),
         }
     }
 
@@ -117,7 +121,7 @@ impl Stats {
                 value: MetricValue::Counter(v),
             });
         }
-        let gauges: [(&'static str, &'static str, u64); 4] = [
+        let gauges: [(&'static str, &'static str, u64); 5] = [
             (
                 "crossdb.buffer.bytes_used",
                 "Bytes of pages the buffer pool holds in memory.",
@@ -137,6 +141,11 @@ impl Stats {
                 "crossdb.buffer.spilled_bytes",
                 "Bytes of pages in spill files.",
                 s.spilled_bytes,
+            ),
+            (
+                "crossdb.buffer.reserved_bytes",
+                "Bytes of the budget reserved for query memory grants.",
+                s.reserved_bytes,
             ),
         ];
         for (name, description, v) in gauges {

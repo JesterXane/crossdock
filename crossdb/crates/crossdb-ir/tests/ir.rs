@@ -6,7 +6,7 @@ use crossdb_ir::text;
 use crossdb_ir::{Card, Column, Expr, Func, Ir, IrError};
 use crossdb_types::ty::Type;
 
-const H: &str = "crossdb-ir-text 1\n";
+const H: &str = "crossdb-ir-text 2\n";
 
 fn props_of(src: &str, node: usize) -> String {
     let ir = text::read(&format!("{H}{src}")).unwrap_or_else(|e| panic!("{e}"));

@@ -5,7 +5,10 @@ use crossdb_bind::bound::{
     SubqueryKind,
 };
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{JoinKind, OutItem, RecCycle, RecSearch, SetKind, SetMap, WinCall};
+use crossdb_ir::op::{
+    Frame, FrameBound, FrameExclude, FrameUnits, JoinKind, OutItem, RecCycle, RecSearch, SetKind,
+    SetMap, WinCall,
+};
 use crossdb_ir::{ColId, ColSet, Column, Expr, ExprId, Func, NodeId, Op};
 use crossdb_types::ty::Type;
 
@@ -616,6 +619,40 @@ impl Lowerer<'_> {
         }
         let keys: Vec<&bound::SortKey> = w.order_by.iter().collect();
         let order = self.sort_keys(&keys, input)?;
+        let frame = match &w.frame {
+            None => None,
+            Some(f) => {
+                let mut bound = |b: &bound::FrameBound| -> Result<FrameBound> {
+                    Ok(match b {
+                        bound::FrameBound::UnboundedPreceding => FrameBound::UnboundedPreceding,
+                        bound::FrameBound::Preceding(e) => {
+                            FrameBound::Preceding(self.expr(*e, input)?)
+                        }
+                        bound::FrameBound::CurrentRow => FrameBound::CurrentRow,
+                        bound::FrameBound::Following(e) => {
+                            FrameBound::Following(self.expr(*e, input)?)
+                        }
+                        bound::FrameBound::UnboundedFollowing => FrameBound::UnboundedFollowing,
+                    })
+                };
+                let start = bound(&f.start)?;
+                let end = bound(&f.end)?;
+                Some(Frame {
+                    units: match f.units {
+                        bound::FrameUnits::Rows => FrameUnits::Rows,
+                        bound::FrameUnits::Range => FrameUnits::Range,
+                        bound::FrameUnits::Groups => FrameUnits::Groups,
+                    },
+                    start,
+                    end,
+                    exclude: f.exclude.map(|x| match x {
+                        bound::FrameExclude::CurrentRow => FrameExclude::CurrentRow,
+                        bound::FrameExclude::Group => FrameExclude::Group,
+                        bound::FrameExclude::Ties => FrameExclude::Ties,
+                    }),
+                })
+            }
+        };
         let col = self.temp_col(self.ty(e), x.nullable, x.span)?;
         let call = WinCall {
             col,
@@ -623,7 +660,7 @@ impl Lowerer<'_> {
             args: a,
             partition,
             order,
-            frame: w.frame.clone(),
+            frame,
         };
         *input = self.node(Op::Window { funcs: vec![call] }, vec![*input], x.span)?;
         Ok(col)

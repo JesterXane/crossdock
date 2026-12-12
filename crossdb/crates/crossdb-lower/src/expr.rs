@@ -113,6 +113,78 @@ impl Lowerer<'_> {
                 }
                 self.call(Func::Named(function.name.to_ascii_lowercase()), ty, a, e)
             }
+            ExprKind::PatternColumn { var, rel, index } => {
+                let c = self.rel_col(*rel, *index, x.span)?;
+                let col = self.add(Expr::Col(c), e)?;
+                self.call(
+                    Func::PatternCol,
+                    ty,
+                    vec![Arg::Name(var.clone()), Arg::Expr(col)],
+                    e,
+                )
+            }
+            ExprKind::Call {
+                function,
+                args,
+                over: None,
+                ..
+            } if function.kind == crossdb_bind::functions::Kind::RowPattern => {
+                let func = match function.name {
+                    "PREV" => Func::Prev,
+                    "NEXT" => Func::Next,
+                    "FIRST" => Func::First,
+                    "LAST" => Func::Last,
+                    "CLASSIFIER" => Func::Classifier,
+                    "MATCH_NUMBER" => Func::MatchNumber,
+                    other => {
+                        return Err(internal(
+                            x.span,
+                            format!("{other} is not a row-pattern function"),
+                        ));
+                    }
+                };
+                let mut a = Vec::new();
+                for y in args {
+                    a.push(Arg::Expr(self.expr_opt(*y, input)?));
+                }
+                self.call(func, ty, a, e)
+            }
+            ExprKind::Call {
+                function,
+                args,
+                over: None,
+                distinct,
+                filter,
+                order_by,
+                within,
+            } if self.in_pattern && function.kind == crossdb_bind::functions::Kind::Aggregate => {
+                if *distinct || filter.is_some() || !order_by.is_empty() || within.is_some() {
+                    return Err(internal(
+                        x.span,
+                        "a MATCH_RECOGNIZE aggregate with DISTINCT, FILTER or ORDER BY",
+                    ));
+                }
+                let mut vars = Vec::new();
+                for y in args {
+                    self.pattern_vars(*y, &mut vars);
+                }
+                if vars.len() > 1 {
+                    return Err(internal(
+                        x.span,
+                        "a MATCH_RECOGNIZE aggregate over more than one pattern variable",
+                    ));
+                }
+                let mut a = vec![Arg::Word(function.name.to_ascii_lowercase())];
+                if let Some(v) = vars.pop() {
+                    a.push(Arg::Group("var".into(), vec![Arg::Name(v)]));
+                }
+                // Inside the aggregate, a qualified column is the column at each aggregated row.
+                for y in args {
+                    let v = self.expr_opt(*y, input)?;
+                    a.push(Arg::Expr(self.unqualify(v, x.span)?));
+                }
+                self.call(Func::PatternAgg, ty, a, e)
+            }
             ExprKind::Call { over: Some(_), .. } => {
                 let n = input.as_mut().ok_or_else(|| {
                     internal(x.span, "a window call where there are no input rows")
@@ -131,6 +203,63 @@ impl Lowerer<'_> {
                 self.subquery(kind, *rel, *operand, e, input)
             }
         }
+    }
+
+    /// The pattern variables a bound expression qualifies columns with.
+    fn pattern_vars(&self, e: BExpr, out: &mut Vec<String>) {
+        match &self.bexpr(e).kind {
+            ExprKind::PatternColumn { var, .. } => {
+                if !out.contains(var) {
+                    out.push(var.clone());
+                }
+            }
+            ExprKind::Op { args, .. } | ExprKind::Call { args, .. } => {
+                for a in args {
+                    self.pattern_vars(*a, out);
+                }
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Collate(expr) => self.pattern_vars(*expr, out),
+            _ => {}
+        }
+    }
+
+    /// `e` with each `pattern_col('v', #c)` replaced by `#c`: an aggregate's argument over the rows mapped to `v`.
+    fn unqualify(&mut self, e: ExprId, span: crate::Span) -> Result<ExprId> {
+        let x = self.ir.expr(e).clone();
+        let rebuilt = match x {
+            Expr::Call {
+                func: Func::PatternCol,
+                args,
+                ..
+            } => {
+                return match args.get(1) {
+                    Some(Arg::Expr(c)) => Ok(*c),
+                    _ => Ok(e),
+                };
+            }
+            Expr::Call { func, ty, args } => {
+                let mut v = Vec::new();
+                for a in args {
+                    v.push(match a {
+                        Arg::Expr(y) => Arg::Expr(self.unqualify(y, span)?),
+                        other => other,
+                    });
+                }
+                Expr::Call { func, ty, args: v }
+            }
+            Expr::Cast { arg, ty } => Expr::Cast {
+                arg: self.unqualify(arg, span)?,
+                ty,
+            },
+            Expr::Collate { arg, collation } => Expr::Collate {
+                arg: self.unqualify(arg, span)?,
+                collation,
+            },
+            _ => return Ok(e),
+        };
+        self.ir
+            .add_expr(rebuilt)
+            .map_err(|err| self.ir_err(err, span))
     }
 
     /// The IR column of a bound relation's column; the relation must already be lowered.

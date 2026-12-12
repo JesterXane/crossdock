@@ -1,6 +1,7 @@
 //! CrossDB platform: Unicode text handling (DB 24, JAM-751), standard library only.
 //!
 //! - [`case`]: case mapping and case folding (the Unicode Standard, section 3.13).
+//! - [`category`]: General_Category and Block, for regular expressions (DB 41).
 //! - [`segment`]: grapheme cluster, word and sentence boundaries (UAX 29).
 //! - [`ident`]: the identifier character classes ID_Start, ID_Continue and Pc (UAX 31), for CrossQL identifiers.
 //! - [`normalize`]: NFD, NFC, NFKD and NFKC (UAX 15).
@@ -14,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod case;
+pub mod category;
 pub mod collation;
 #[rustfmt::skip]
 pub mod generated;

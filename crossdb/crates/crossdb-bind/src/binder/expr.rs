@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph};
 use crossdb_crossql::ast::{self, BinaryOp, CallArgs, IsTest, LiteralKind, UnaryOp};
+use crossdb_crossql::keywords::Kw;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, ident};
 use crate::bound::{
-    Action, DocPath, DocStep, Expr, ExprId, ExprKind, JsonDetail, JsonOn, Model, ObjectRef, Op,
-    SortKey, SubqueryKind, Window,
+    Action, DocPath, DocStep, Expr, ExprId, ExprKind, Frame, FrameBound, FrameExclude, FrameUnits,
+    JsonDetail, JsonOn, Model, ObjectRef, Op, SortKey, SubqueryKind, Window,
 };
 use crate::collation::{self, Coll};
 use crate::error::Code;
@@ -227,12 +228,20 @@ impl Binder<'_> {
                 span,
             );
         }
-        self.tree.push_expr(Expr {
-            kind: ExprKind::Column {
+        let kind = match &e.pattern_var {
+            Some(var) => ExprKind::PatternColumn {
+                var: var.clone(),
+                rel: e.rel,
+                index: e.index,
+            },
+            None => ExprKind::Column {
                 levels,
                 rel: e.rel,
                 index: e.index,
             },
+        };
+        self.tree.push_expr(Expr {
+            kind,
             ty: Ty::Known(e.col.ty.clone()),
             nullable: e.col.nullable,
             collation: e.col.collation.clone(),
@@ -1628,11 +1637,166 @@ impl Binder<'_> {
             partition_by.push(e);
         }
         let order_by = self.sort_keys(&spec.order_by, cx)?;
+        let frame = match &spec.frame {
+            Some(f) => Some(self.frame(f, &order_by, span)?),
+            None => None,
+        };
         Ok(Window {
             partition_by,
             order_by,
-            frame: spec.frame.as_ref().map(|f| f.units.text().to_string()),
+            frame,
         })
+    }
+
+    /// A frame clause, checked by PostgreSQL's rules (DB 41 decision 56): a broken rule is `CQ-QRY-0008`.
+    fn frame(&mut self, f: &ast::Frame, order_by: &[SortKey], span: Span) -> Result<Frame> {
+        let units = match f.units {
+            Kw::Rows => FrameUnits::Rows,
+            Kw::Range => FrameUnits::Range,
+            _ => FrameUnits::Groups,
+        };
+        if units == FrameUnits::Groups && order_by.is_empty() {
+            return Err(self.err(Code::Qry0008, span, "a GROUPS frame needs ORDER BY"));
+        }
+        let start = self.frame_bound(&f.start, units, order_by, span)?;
+        let end = match &f.end {
+            Some(b) => self.frame_bound(b, units, order_by, span)?,
+            None => FrameBound::CurrentRow,
+        };
+        if start == FrameBound::UnboundedFollowing {
+            return Err(self.err(
+                Code::Qry0008,
+                span,
+                "a frame can't start at UNBOUNDED FOLLOWING",
+            ));
+        }
+        if end == FrameBound::UnboundedPreceding {
+            return Err(self.err(
+                Code::Qry0008,
+                span,
+                "a frame can't end at UNBOUNDED PRECEDING",
+            ));
+        }
+        if end.rank() < start.rank() {
+            return Err(self.err(
+                Code::Qry0008,
+                span,
+                "the frame's end comes before its start",
+            ));
+        }
+        let exclude = match f.exclude {
+            None | Some(Kw::No) => None,
+            Some(Kw::Current) => Some(FrameExclude::CurrentRow),
+            Some(Kw::Group) => Some(FrameExclude::Group),
+            Some(_) => Some(FrameExclude::Ties),
+        };
+        Ok(Frame {
+            units,
+            start,
+            end,
+            exclude,
+        })
+    }
+
+    fn frame_bound(
+        &mut self,
+        b: &ast::FrameBound,
+        units: FrameUnits,
+        order_by: &[SortKey],
+        span: Span,
+    ) -> Result<FrameBound> {
+        let offset = |me: &mut Self, e: ast::Id<ast::Expr>| -> Result<ExprId> {
+            let x = me.expr(e, Cx::plain())?;
+            let at = me.span_of(x);
+            if me.refers_to_rows(x) {
+                return Err(me.err(
+                    Code::Qry0008,
+                    at,
+                    "a frame offset can't refer to columns or subqueries",
+                ));
+            }
+            if units != FrameUnits::Range {
+                let x = me.integer_expr(x)?;
+                return me.coerce(x, &Type::Int64);
+            }
+            let [key] = order_by else {
+                return Err(me.err(
+                    Code::Qry0008,
+                    span,
+                    "a RANGE frame with an offset needs exactly one ORDER BY key",
+                ));
+            };
+            match me.ty(key.expr).clone() {
+                Ty::Known(t) if types::is_numeric(&t) => me.coerce(x, &t),
+                Ty::Known(Type::Date | Type::Timestamp | Type::TimestampTz) => match me.ty(x) {
+                    Ty::Known(Type::IntervalYm | Type::IntervalDs) => Ok(x),
+                    _ => Err(me.err(
+                        Code::Qry0008,
+                        at,
+                        "a RANGE offset over a date or timestamp key is an INTERVAL",
+                    )),
+                },
+                Ty::Known(Type::Time | Type::TimeTz) => match me.ty(x) {
+                    Ty::Known(Type::IntervalDs) => Ok(x),
+                    _ => Err(me.err(
+                        Code::Qry0008,
+                        at,
+                        "a RANGE offset over a time key is a day-to-second INTERVAL",
+                    )),
+                },
+                _ => Err(me.err(
+                    Code::Qry0008,
+                    span,
+                    "a RANGE frame with an offset needs a numeric or date and time ORDER BY key",
+                )),
+            }
+        };
+        Ok(match b {
+            ast::FrameBound::UnboundedPreceding => FrameBound::UnboundedPreceding,
+            ast::FrameBound::UnboundedFollowing => FrameBound::UnboundedFollowing,
+            ast::FrameBound::CurrentRow => FrameBound::CurrentRow,
+            ast::FrameBound::Preceding(e) => FrameBound::Preceding(offset(self, *e)?),
+            ast::FrameBound::Following(e) => FrameBound::Following(offset(self, *e)?),
+        })
+    }
+
+    /// An already bound integer expression: unknown becomes `INT64`.
+    fn integer_expr(&mut self, e: ExprId) -> Result<ExprId> {
+        match self.ty(e).clone() {
+            Ty::Unknown => {
+                self.set_type(e, &Type::Int64);
+                Ok(e)
+            }
+            Ty::Known(t) if types::integer(&t).is_some() => Ok(e),
+            Ty::Known(t) => Err(self.type_error(
+                self.span_of(e),
+                format!("expected an integer, found {}", t.name()),
+            )),
+        }
+    }
+
+    /// Whether the expression reads a column or holds a subquery.
+    fn refers_to_rows(&self, e: ExprId) -> bool {
+        match &self.tree.expr(e).kind {
+            ExprKind::Column { .. }
+            | ExprKind::PatternColumn { .. }
+            | ExprKind::Subquery { .. } => true,
+            ExprKind::Op { args, .. } => args.iter().any(|a| self.refers_to_rows(*a)),
+            ExprKind::Call {
+                args,
+                filter,
+                order_by,
+                within,
+                ..
+            } => {
+                args.iter().any(|a| self.refers_to_rows(*a))
+                    || filter.is_some_and(|f| self.refers_to_rows(f))
+                    || order_by.iter().any(|k| self.refers_to_rows(k.expr))
+                    || within.as_ref().is_some_and(|k| self.refers_to_rows(k.expr))
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Collate(expr) => self.refers_to_rows(*expr),
+            _ => false,
+        }
     }
 
     fn call(&mut self, c: &ast::Call, span: Span, cx: Cx) -> Result<ExprId> {

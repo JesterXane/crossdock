@@ -1,10 +1,10 @@
 # CrossDB IR Text Format
 
-_Last updated: 2026-12-11, during JAM-764 (DB 37)._
+_Last updated: 2026-12-12, during JAM-768 (DB 41)._
 
-`crossdb-ir-text/1` is the text form of CrossDB's **unified logical IR** (intermediate representation), the one tree every CrossQL statement lowers into before the optimizer and executor see it. The format is our own, UTF-8 text, and **test-only**: the engine never stores or sends it. Lowering tests, the optimizer's tests (DB 38–40), the plan API's tests (DB 46) and the demo compare IR as this text. `crossdb-ir`'s `text` module (`crossdb/crates/crossdb-ir/src/text/`) reads and writes it.
+`crossdb-ir-text/2` is the text form of CrossDB's **unified logical IR** (intermediate representation), the one tree every CrossQL statement lowers into before the optimizer and executor see it. The format is our own, UTF-8 text, and **test-only**: the engine never stores or sends it. Lowering tests, the optimizer's tests (DB 38–40), the plan API's tests (DB 46) and the demo compare IR as this text. `crossdb-ir`'s `text` module (`crossdb/crates/crossdb-ir/src/text/`) reads and writes it.
 
-Rule 14 applies (DB 37 decision 3). This page was written before any code read or wrote the format, and revised while the reader and writer were built (DB 37 decision 24). It is registered in `crossdb/formats.txt` as `crossdb-ir-text 1`, with its golden directory at `crossdb/crates/crossdb-ir/golden/crossdb-ir-text/v1/`. Committed golden files are frozen, so every later version must read them. Adding an operator, a field value or a function keeps old files valid and stays version 1; changing how an existing construct is printed needs version 2.
+Rule 14 applies (DB 37 decision 3). This page was written before any code read or wrote the format, and revised while the reader and writer were built (DB 37 decision 24). It is registered in `crossdb/formats.txt` as `crossdb-ir-text 1` and `crossdb-ir-text 2`, with golden directories at `crossdb/crates/crossdb-ir/golden/crossdb-ir-text/v1/` and `…/v2/`. Committed golden files are frozen, so every later version must read them. Adding an operator, a field value or a function keeps old files valid and stays in the current version; changing how an existing construct is printed needs a new version. Version 2 (DB 41, JAM-768, decisions 50 to 54) changed how window frames and `MatchRecognize` are printed; the writer prints version 2 only, and the reader reads both ([Reading version 1](#reading-version-1)).
 
 The line layout follows LLVM IR's numbered values ([LLVM Language Reference, "Identifiers"](https://llvm.org/docs/LangRef.html#identifiers): unnamed values are `%` followed by a number); the operators, fields and properties are our own (DB 37 decision 11).
 
@@ -13,7 +13,7 @@ The IR's design (an arena DAG, column ids, eager properties) is on [CrossDB Arch
 ## Example
 
 ```
-crossdb-ir-text 1
+crossdb-ir-text 2
 param $1 TEXT not-null
 col #1 "id" UUID not-null base pim.product.id
 col #2 "sku" TEXT not-null collate "und" base pim.product.sku
@@ -33,7 +33,7 @@ The filter makes `#2` constant, and `#2` is a key, so the empty key `()` holds: 
 
 - The extension is `.cxir`. Files sit directly in their golden directory.
 - The bytes are UTF-8 with no byte-order mark. Lines end with LF only; a CR byte is an error. The last line ends with LF.
-- The first line is exactly `crossdb-ir-text 1`.
+- The first line is exactly `crossdb-ir-text 2`, or `crossdb-ir-text 1` in a version 1 file.
 - Then, in this order: `param` lines, `col` lines, node lines (each optionally followed by its property line), and one `return` line.
 - Comment lines (`#` alone, or `#`, a space and text) and blank lines may appear between lines in hand-written inputs. The writer never prints them, so golden files have none.
 - A file holds the IR of **one statement**.
@@ -113,6 +113,7 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | Predicate | `<name>(<args>)`, for example `and(eq(#2, $1), gt(#4, lit(INT32, 0)))` |
 | Other call | `<name><<type>>(<args>)`, for example `add<INT64>(#1, #2)`, `fn.upper<TEXT>(#3)` |
 | Current element | `@`, inside a path filter |
+| Version 1 text | `legacy('…')`, only in `MatchRecognize`, read from a version 1 file ([Reading version 1](#reading-version-1)) |
 
 - **A literal's value** is written as DB 23 writes a value inside a composite (`crossdb_types::value::element_text`): numbers and booleans bare, every other scalar in single quotes. CrossQL's typed literals (`DATE '…'`, `TIMESTAMP '…'`) and `INTERVAL` literals are literals here too, of their type.
 - **Predicates** return `BOOLEAN` and carry no type. **Every other call** carries its result type in angle brackets. The type comes from the binder, so the IR never re-implements its typing rules.
@@ -185,6 +186,19 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `doc_set` | a document; one or more member names; the new value. The document with the member at that path replaced, or added: `UPDATE t SET doc.a.b = v` (DB 37 decision 52) |
 | `fn.<name>` | a built-in function of `grammar/functions-1.txt` (DB 36 decision 11) |
 
+### Row-pattern functions
+
+These appear only in `MatchRecognize`'s `measures` and `define` (DB 41 decisions 51 and 54). They follow row pattern recognition (ISO/IEC 9075-2), as Oracle documents [`MATCH_RECOGNIZE`](https://docs.oracle.com/en/database/oracle/oracle-database/23/dwhsg/sql-pattern-matching-data-warehouses.html), the source the CrossQL Reference names for these functions. A plain column `#c` is the column at the current row: in `define` the row being classified, in `measures` the last row of the match so far.
+
+| Function | Arguments | Value |
+| -- | -- | -- |
+| `pattern_col<T>` | a pattern variable or subset name; a column | the column at the last row mapped to that variable so far (CrossQL's `d.qty`); null when no row is mapped to it yet |
+| `prev<T>`, `next<T>` | a value; an optional `INT64` offset, 1 when absent | the value at the row that many rows before (`prev`) or after (`next`) the row the value refers to, in the partition's order; null outside the partition |
+| `first<T>`, `last<T>` | a value | the value at the first or last row mapped to the value's variable (every row of the match for a plain column) |
+| `classifier<TEXT>` | none | the variable the current row is mapped to |
+| `match_number<INT64>` | none | the match's number in its partition, from 1 |
+| `pattern_agg<T>` | the aggregate's name as a word (`count`, `sum`, `avg`, `min`, `max`, …); then `var('v')`, the variable it runs over; then the aggregate's arguments | the aggregate over the rows mapped to `v` so far, or over every row of the match so far without `var`. `COUNT(e.*)` is `pattern_agg<INT64>(count, var('e'))`, `COUNT(*)` is `pattern_agg<INT64>(count)`, `SUM(d.qty)` is `pattern_agg<INT64>(sum, var('d'), #3)` |
+
 `passing('<name>', e)` repeats once per `PASSING` item. The aggregates `json_objectagg` (key, value, then `null_on_null` or `absent_on_null`, then `unique`) and `json_arrayagg` (a value, then `null_on_null` or `absent_on_null`) appear only in `Aggregate`'s `aggs`, with any `ORDER BY` as their `order(…)`.
 
 ### Paths
@@ -205,7 +219,7 @@ Example: `navigate<TEXT>(#2, lax, .shipping[lit(INT64, 0)].zip)`. A path with no
 
 Fields are listed in printed order. `?` marks an optional field; a bare word is a flag, printed only when set; `a|b` is a flag that is always one of its words. **Defines** means the node defines those columns; **passes** means it outputs its input's columns.
 
-Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifies, such as a column definition or a frame, exactly as CrossQL writes them.
+Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifies, such as a column definition, exactly as CrossQL writes them.
 
 ### Relational
 
@@ -218,7 +232,7 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `Join` | 2 | `kind(inner|left|right|full|cross|semi|anti)`, `on(e)?` (none for `cross`, required otherwise) | both inputs' columns; `semi` and `anti`: the left's |
 | `Apply` | 2 (outer, inner) | `kind(inner|left|semi|anti|scalar|mark)`, `params(#a, …)`, `on(e)?` (exactly for `mark`), `out(#s)?` (exactly for `scalar` and `mark`) | outer, then inner (`inner`, `left`); outer (`semi`, `anti`); outer, then `#s` (`scalar`: the subquery's one value, with a max-one-row check; `mark`: a `BOOLEAN` mark, see below). `params` are exactly the outer columns the inner side uses |
 | `Aggregate` | 1 | `group(#a, …)`, `sets((#a, …), …)?`, `grouping(#g)?`, `aggs(#x := f(args) [distinct] [filter(e)] [order(…)], …)` | `group`, `grouping`, then `aggs` |
-| `Window` | 1 | `funcs(#x := f(args) over(partition(#a, …) order(…) [frame('…')]), …)` | passes; defines `funcs` |
+| `Window` | 1 | `funcs(#x := f(args) over(partition(#a, …) order(…) [frame(…)]), …)` | passes; defines `funcs`. See [Frames](#frames) |
 | `Sort` | 1 | `keys(#a asc|desc nulls-first|nulls-last, …)` | passes |
 | `Limit` | 1 | `count(e)?`, `offset(e)?`, `ties` | passes |
 | `Distinct` | 1 | `on(#a, …)?` | passes |
@@ -228,9 +242,29 @@ Lists of CrossQL text (`'…', '…'`) keep clauses the grammar already specifie
 | `Sample` | 1 | `method(bernoulli|system)`, `percent(e)`, `seed(e)?` | passes |
 | `Pivot` | 1 | `group(#a, …)`, `for(#p)`, `cells((e, #x := f(args) …), …)` | `group`, then each cell's column |
 | `Unpivot` | 1 | `groups((#a, …) e, …)`, `values(#v, …)`, `name(#n)`, `include-nulls` | the input's other columns, then `name`, then `values`. Each input row gives one row per group, in order: the group's label `e` in `name` and its columns in `values`. Every group has as many columns as `values`, and every label has `name`'s type. Without `include-nulls`, a row whose `values` are all null is dropped (DB 37 decision 42) |
-| `MatchRecognize` | 1 | `partition(…)`, `order(…)`, `measures(#x := '…', …)`, `rows(one|all|all-show-empty|all-omit-empty|all-with-unmatched)`, `skip('…')`, `mode(initial|seek)?`, `pattern('…')`, `subsets(u := (a, …), …)?`, `define(v := '…', …)` | `partition` (one row per match) or the input (every other `rows`), then `measures`. `all` is `ALL ROWS PER MATCH`, the default `SHOW EMPTY MATCHES` spelled as written; `all-with-unmatched` also keeps the rows no match covers, with null measures (DB 37 decision 45). Only `skip('PAST LAST ROW')` keeps every input row in at most one match, so only then does a node with every row keep its input's keys |
+| `MatchRecognize` | 1 | `partition(…)`, `order(…)`, `measures(#x := e, …)`, `rows(one|all|all-show-empty|all-omit-empty|all-with-unmatched)`, `skip('…')`, `mode(initial|seek)?`, `pattern(…)`, `subsets(u := (a, …), …)?`, `define(v := e, …)` | `partition` (one row per match) or the input (every other `rows`), then `measures`. `all` is `ALL ROWS PER MATCH`, the default `SHOW EMPTY MATCHES` spelled as written; `all-with-unmatched` also keeps the rows no match covers, with null measures (DB 37 decision 45). Only `skip('PAST LAST ROW')` keeps every input row in at most one match, so only then does a node with every row keep its input's keys |
 | `Assert` | 1 | `cond(e)`, `payload(e, …)?` | passes |
 | `Choose` | 2 or more | `when(e, …)`, `map(…)` | the `map` targets. One condition per input, or one fewer (the last input is the else). Lowers the pipe `IF` |
+
+`MatchRecognize`'s `measures` and `define` are expressions with the [row-pattern functions](#row-pattern-functions); each `define` condition is a predicate. `skip` keeps CrossQL's words (`'PAST LAST ROW'`, `'TO NEXT ROW'`, `'TO FIRST v'`, `'TO LAST v'`, `'TO v'`). `pattern(…)` is printed in canonical row-pattern syntax, unquoted:
+
+- alternatives are joined by ` | ` and the items of a sequence by one space; a group is `(…)`, the empty pattern `()`, `PERMUTE(a, b, …)` and an exclusion `{- … -}`; `^` and `$` are the partition's start and end;
+- a variable is printed as the [names](#columns) rule says;
+- a quantifier follows its item with no space: `*`, `+`, `?`, `{n}`, `{n,}`, `{,m}` or `{n,m}`, with `{0,}` printed `*`, `{1,}` `+`, `{0,1}` `?` and `{0,m}` `{,m}`; a reluctant quantifier adds `?`;
+- brackets are printed only where the structure needs them: around an alternation inside a sequence or under a quantifier, and around a sequence under a quantifier.
+
+Example: `pattern(a (d | f)+? $)`.
+
+#### Frames
+
+A window's frame (DB 41 decisions 50 and 54) is `frame(<unit>, <start>, <end>)` or `frame(<unit>, <start>, <end>, exclude(<what>))`:
+
+- `<unit>` is `rows`, `range` or `groups`;
+- each bound is `unbounded-preceding`, `preceding(e)`, `current-row`, `following(e)` or `unbounded-following`, where `e` is the offset expression as the binder typed it;
+- a CrossQL frame with one bound has `current-row` as its end, as ISO SQL says;
+- `<what>` is `current-row`, `group` or `ties`; `EXCLUDE NO OTHERS`, the default, prints no `exclude`.
+
+A window with no frame clause prints no `frame`. Example: `frame(rows, preceding(lit(INT64, 2)), current-row, exclude(ties))`.
 
 A `mark` Apply (DB 37 decision 38) is HyPer's mark join ([Neumann, Leis and Kemper, "The Complete Story of Joins (in HyPer)", BTW 2017](https://www.btw2017.informatik.uni-stuttgart.de/slidesandpapers/F1-10-37/paper_web.pdf)): for each outer row, `#s` is `TRUE` if `on` is true for some inner row, else `NULL` if `on` is null for some inner row, else `FALSE` (also when the inner side is empty). `on` may use the outer and inner columns. It gives SQL's three-valued `EXISTS`, `IN`, `ANY` and `ALL` where they are values.
 
@@ -379,8 +413,19 @@ A read error names the line, the column (counted in Unicode scalar values from 1
 
 The reader is test-only and reads only files from this repository, so rule 19's untrusted-input bar doesn't apply. It still never panics, and its parsers are bounded: expressions nest at most 256 deep and brackets 512, and the node walk is iterative. Planned: its fuzz target comes with the deferred machinery (rule 22, ticket JAM-1039), so `crossdb/formats.txt` names it `pending:JAM-1039`.
 
+## Reading version 1
+
+The reader reads every version 1 file into the version 2 IR, and the writer then prints it as version 2. Everything except frames and `MatchRecognize` reads as in version 2 (DB 41 decisions 52 and 53):
+
+- `frame('…')` holds CrossQL's frame clause as text. The reader parses it with CrossQL's `FrameClause` grammar (CrossDB CrossQL Reference); an offset must be an unsigned integer and reads as `lit(INT64, n)`. Any other text is a read error.
+- `measures(#x := '…')` and `define(v := '…')` hold CrossQL text, which the reader keeps as `legacy('…')`. Lowering never makes `legacy`, and the executor refuses it (`CQ-EXEC-0003`). A `legacy` measure has its column's type; a `legacy` condition is `BOOLEAN`.
+- `pattern('…')` holds CrossQL's row pattern as text, which the reader parses into the structured pattern.
+
+The version 1 golden files are checked by reading each one and printing it: the output is exactly the version 2 golden file of the same name.
+
 ## Version history
 
 | Version | Since | Change |
 | -- | -- | -- |
 | 1 | DB 37 (JAM-764) | First version. Revised before its first merge for DB 37 decisions 26 to 30 (the functions of the binder's operators, structured paths and patterns, `JsonTable` and `GraphChange`), 35 (path counts are expressions), 38 (the `mark` Apply) and 39 (parameter names). |
+| 2 | DB 41 (JAM-768) | Window frames are structured (unit, bounds with offset expressions, `exclude`); `MatchRecognize`'s `measures` and `define` are expressions with the row-pattern functions, and its `pattern` is structured (decisions 50 to 54). Version 1 files still read. |

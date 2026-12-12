@@ -1,0 +1,5 @@
+# Test descriptor for arch-chassis: a library cannot be served.
+format: 3
+kind: library
+name: catalog-lib
+owner: crossdock-core

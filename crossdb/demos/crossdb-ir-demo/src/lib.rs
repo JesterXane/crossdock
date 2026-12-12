@@ -111,7 +111,7 @@ pub const WORKLOAD: [&str; 6] = [
 ];
 
 /// Where the golden IR files are, under the workspace root.
-pub const GOLDEN: &str = "crates/crossdb-ir/golden/crossdb-ir-text/v1";
+pub const GOLDEN: &str = "crates/crossdb-ir/golden/crossdb-ir-text/v2";
 
 /// The catalog with [`SCHEMA`] applied.
 pub fn catalog() -> Result<MemoryCatalog, String> {

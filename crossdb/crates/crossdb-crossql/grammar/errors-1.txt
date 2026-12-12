@@ -32,6 +32,12 @@ CQ-DOC-0004 2203F run document the path found an object or array where its type 
 CQ-DOC-0005 2203G run document the item can't be converted to the path's type
 CQ-DOC-0006 42804 bind document NAVIGATE needs a DOCUMENT or JSON operand
 CQ-DOC-0007 42601 bind document `@` is only valid inside a NAVIGATE filter
+CQ-DOC-0008 22035 run document ERROR ON EMPTY: the SQL/JSON path found no item
+CQ-EXEC-0001 57014 run - the query was cancelled, or its deadline passed
+CQ-EXEC-0002 53200 run - the query needs more memory than its grant, and the operator can't spill
+CQ-EXEC-0003 0A000 run - the plan has an operator or feature the executor doesn't run yet
+CQ-EXEC-0004 58030 run - a spill file couldn't be written or read back
+CQ-EXEC-0005 0A000 run - the regular expression uses a back-reference, which the linear-time engine refuses
 CQ-GRAPH-0001 42704 bind graph no graph has this name
 CQ-GRAPH-0002 42704 bind graph MATCH has no graph: give MATCH ON, USE, or a session graph
 CQ-GRAPH-0003 0A000 bind graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
@@ -44,6 +50,8 @@ CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
 CQ-JSON-0002 22032 run document the text isn't valid JSON
+CQ-JSON-0003 42601 run document the SQL/JSON path text isn't valid
+CQ-JSON-0004 2203G run document a strict SQL/JSON path found an item of the wrong type, or its item method can't apply
 CQ-LEX-0001 42601 lex - the character string has no closing quote
 CQ-LEX-0002 42601 lex - the delimited identifier has no closing quote
 CQ-LEX-0003 42601 lex - no token starts with this character
@@ -75,6 +83,7 @@ CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't
 CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
 CQ-QRY-0006 42803 bind relational an aggregate function is used where aggregates aren't allowed
 CQ-QRY-0007 42P10 bind relational the column list names more columns than the query has
+CQ-QRY-0008 42P20 bind relational the window frame is invalid
 CQ-RUN-0001 22012 run - division by zero
 CQ-RUN-0002 22003 run - the number is out of range for its type
 CQ-RUN-0003 22P02 run - the text isn't a valid value of the target type
@@ -83,6 +92,18 @@ CQ-RUN-0005 22008 run - a date or time field is out of range
 CQ-RUN-0006 2201B run - the regular expression isn't valid
 CQ-RUN-0007 22025 run - the LIKE pattern has an escape character with nothing valid after it
 CQ-RUN-0008 21000 run relational a scalar subquery returned more than one row
+CQ-RUN-0009 2201E run - the logarithm of zero or a negative number
+CQ-RUN-0010 2201F run - zero to a negative power, or a negative number to a fractional power
+CQ-RUN-0011 22023 run - an argument outside the function's domain
+CQ-RUN-0012 22014 run relational NTILE's argument must be greater than zero
+CQ-RUN-0013 22016 run relational NTH_VALUE's argument must be greater than zero
+CQ-RUN-0014 22003 run - a percentile fraction must be between 0 and 1
+CQ-RUN-0015 22001 run - the value is too long for its type
+CQ-RUN-0016 2201W run relational LIMIT or OFFSET is negative
+CQ-RUN-0017 2202H run relational the TABLESAMPLE percentage must be between 0 and 100
+CQ-RUN-0018 22013 run relational a window frame's PRECEDING or FOLLOWING offset is negative
+CQ-RUN-0019 22004 run relational a window frame's PRECEDING or FOLLOWING offset is NULL
+CQ-RUN-0020 22000 run relational AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row
 CQ-SYN-0001 42601 parse - unexpected token
 CQ-SYN-0002 42601 parse - unexpected end of input
 CQ-SYN-0003 42601 parse - the characters of a graph arrow or a dependency arrow (-> or ->>) must touch

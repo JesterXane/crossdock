@@ -3,7 +3,7 @@
 //! each before its parser was written; rule 14).
 //!
 //! [`parse`] checks one file: the lexical rules and entry forms (through `decl-lex`), then the format-1 schema, into
-//! an [`arch_chassis::ServiceDescriptor`]. It stops at the first error. Checks across files (unique names,
+//! an [`arch_catalog_model::ServiceDescriptor`]. It stops at the first error. Checks across files (unique names,
 //! references, declared equals actual) belong to `arch-fitness`.
 #![forbid(unsafe_code)]
 
@@ -51,7 +51,7 @@ pub mod code {
 }
 
 /// Parses one descriptor file's bytes.
-pub fn parse(bytes: &[u8]) -> Result<arch_chassis::ServiceDescriptor, Error> {
+pub fn parse(bytes: &[u8]) -> Result<arch_catalog_model::ServiceDescriptor, Error> {
     let text = decl_lex::check_source(bytes, MAX_LEN)?;
     let root = decl_lex::parse(text)?;
     schema::descriptor(&root)

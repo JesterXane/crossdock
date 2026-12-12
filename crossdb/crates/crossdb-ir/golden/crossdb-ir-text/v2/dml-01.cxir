@@ -1,0 +1,12 @@
+crossdb-ir-text 2
+param $1 UUID not-null
+param $2 TEXT not-null
+param $3 TEXT not-null
+col #1 "id" UUID not-null
+col #2 "sku" TEXT not-null collate "und"
+col #3 "name" TEXT not-null collate "und"
+%1 = Values cols(#1, #2, #3) rows(($1, $2, $3))
+  {keys: (); card: 1..1; nonnull: #1, #2, #3}
+%2 = Insert %1 table(pim.product) map(#1 -> id, #2 -> sku, #3 -> name) returning(#1)
+  {card: 1..1; nonnull: #1}
+return %2

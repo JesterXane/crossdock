@@ -1,490 +1,725 @@
-//! `arch-chassis`: the service catalog model. A [`ServiceDescriptor`] declares what one project is: a bounded
-//! context's service, a shared library, a context's contract package, the Kernel, or a host that wires services
-//! together. Its source format, `service.cxd`,
-//! is specified on the wiki page ARCH-Service-Descriptor-Format and parsed by `arch-descriptor`.
+//! `arch-chassis`: the service chassis (ARCH 4, JAM-671). Everything a Rust service would otherwise wire itself
+//! lives here once, so a module holds only its domain:
 //!
-//! References to other descriptors (libraries, consumed services, contracts) keep their source position, so the
-//! fitness functions can point at the line that declares them.
+//! - HTTP/1.1 and HTTP/2 on one port, through `arch-http` on crossdb-rt (decisions 4, 5 and 9);
+//! - routes from `(method, template, handler)` (decision 10), with 404 and 405 answered for the module;
+//! - errors as problem details ([`problem`], decision 14), with JSON from `arch-json` (decision 11);
+//! - `/health/live`, `/health/ready` with the module's readiness checks (decision 12) and `/service/descriptor`;
+//! - the module's `service.cxd`, parsed at startup: the stores it declares must equal the stores the code names, and
+//!   its single `tcp` port is where the service listens unless `CROSSDOCK_LISTEN` says otherwise (decisions 15, 23);
+//! - one clock ([`clock`], decisions 6 and 13);
+//! - a telemetry registration point ([`telemetry`], decision 7);
+//! - graceful shutdown on SIGTERM, SIGINT or Ctrl+C (decision 20).
+//!
+//! The wire format is on the wiki page ARCH-Chassis-HTTP-Format (format `chassis-http/1`, [`wire`]).
+//!
+//! A service is a type that implements [`ServiceModule`]; [`run`] serves it until the process is asked to stop, and
+//! [`start`] starts it on a runtime the caller owns (tests, the simulator, the demo). Opening the declared stores
+//! through the ORM is ARCH 4b (JAM-1065).
 #![forbid(unsafe_code)]
 
-use std::fmt;
+pub mod clock;
+pub mod problem;
+mod router;
+pub mod telemetry;
+pub mod wire;
 
-pub use decl_lex::Pos;
+use arch_catalog_model::{PortProtocol, Role, StoreKind};
+use arch_http::{BodyError, Handler, LocalBoxFuture, Request, Response, ServerConfig, Shutdown};
+use arch_json::Value;
+use clock::{Clock, RuntimeClock};
+use crossdb_rt::{RealRuntime, Runtime, RuntimeConfig};
+use problem::{Problem, Raised};
+use router::Segment;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime};
+use telemetry::{Counter, Gauge, Telemetry};
+use wire::{CheckState, Readiness};
 
-/// The descriptor format versions this model can hold.
-/// There is no format 2: a frozen format 1 golden file pins `format: 2` as unsupported (JAM-727 decision 38).
-pub const FORMAT_VERSIONS: [u32; 2] = [1, 3];
+pub use arch_http::{Headers, Limits, Version};
 
-/// One project's descriptor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceDescriptor {
-    /// The `format` entry.
-    pub format: u32,
-    /// Unique across the repository.
-    pub name: Ref,
-    pub owner: String,
-    /// The `library` descriptors this project uses.
-    pub libraries: Vec<Ref>,
-    pub role: Role,
-    /// How the process runner starts it (format 3's `run:` section; services and hosts only).
-    pub run: Option<Run>,
-}
+/// The environment variable that overrides the listen address (decision 23).
+pub const LISTEN_ENV: &str = "CROSSDOCK_LISTEN";
 
-/// A format 3 `run:` section: what `arch-artifact build` puts in an artifact's manifest (wiki
-/// ARCH-Service-Descriptor-Format, "Schema, format 3").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Run {
-    pub runtime: Runtime,
-    pub entry: String,
-    pub args: Vec<String>,
-    /// Name and value, in the file's order; names distinct.
-    pub env: Vec<(String, String)>,
-    pub cpu_weight: u16,
-    /// `None`: no CPU quota.
-    pub cpu_quota: Option<Millis>,
-    pub cpu_period: Millis,
-    pub memory_bytes: u64,
-    pub io_weight: u16,
-    pub pids: u32,
-    /// In the file's order; distinct.
-    pub ports: Vec<(PortProtocol, u16)>,
-    pub identity: String,
-    /// Name and reason, in the file's order; names distinct.
-    pub syscalls: Vec<(String, String)>,
-}
-
-/// Which runtime a unit is, and so which seccomp allow-list the runner applies.
+/// A module's `service.cxd`, built into the binary with [`descriptor!`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Runtime {
-    DotnetSelfContained,
-    StaticNative,
+pub struct Descriptor {
+    /// The path given to [`descriptor!`], for error messages.
+    pub path: &'static str,
+    pub text: &'static str,
 }
 
-impl Runtime {
-    pub const ALL: [Runtime; 2] = [Runtime::DotnetSelfContained, Runtime::StaticNative];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Runtime::DotnetSelfContained => "dotnet-self-contained",
-            Runtime::StaticNative => "static-native",
+/// Builds a [`Descriptor`] from a path relative to the calling source file, like `include_str!`.
+#[macro_export]
+macro_rules! descriptor {
+    ($path:literal) => {
+        $crate::Descriptor {
+            path: $path,
+            text: include_str!($path),
         }
-    }
+    };
 }
 
-/// The protocol of a declared port.
+/// A store the code uses, as the descriptor's `stores:` names it (wiki ARCH-Service-Descriptor-Format).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PortProtocol {
-    Tcp,
-    Udp,
+pub struct StoreDecl {
+    pub kind: StoreKind,
+    pub name: &'static str,
 }
 
-impl PortProtocol {
-    pub fn as_str(self) -> &'static str {
+impl StoreDecl {
+    pub const fn relational(name: &'static str) -> StoreDecl {
+        StoreDecl {
+            kind: StoreKind::Relational,
+            name,
+        }
+    }
+    pub const fn log(name: &'static str) -> StoreDecl {
+        StoreDecl {
+            kind: StoreKind::Log,
+            name,
+        }
+    }
+    pub const fn files(name: &'static str) -> StoreDecl {
+        StoreDecl {
+            kind: StoreKind::Files,
+            name,
+        }
+    }
+}
+
+/// A service built on the chassis.
+pub trait ServiceModule: 'static {
+    /// The module's `service.cxd` (decision 15).
+    fn descriptor(&self) -> Descriptor;
+
+    /// The stores the code uses. They must equal the descriptor's `stores:`, or the service refuses to start.
+    fn stores(&self) -> Vec<StoreDecl> {
+        Vec::new()
+    }
+
+    /// Registers the module's routes, readiness checks and metrics.
+    fn configure(&self, setup: &mut Setup);
+}
+
+/// What a readiness check reports: ready, or not ready with an optional reason.
+pub type CheckResult = Result<(), Option<String>>;
+
+/// What [`ServiceModule::configure`] registers into.
+pub struct Setup {
+    routes: Vec<Route>,
+    checks: Vec<(String, Rc<dyn Fn() -> CheckResult>)>,
+    telemetry: Telemetry,
+    clock: Rc<dyn Clock>,
+    errors: Vec<String>,
+}
+
+/// A request as a chassis handler sees it.
+pub struct Ctx {
+    pub request: Request,
+    params: Vec<(String, String)>,
+    pub clock: Rc<dyn Clock>,
+}
+
+impl Ctx {
+    /// The decoded value of a path parameter, such as `id` in `/items/{id}`.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The whole request content, within the body limit (1 MiB by default).
+    pub async fn body_bytes(&mut self) -> Result<Vec<u8>, Raised> {
+        self.request
+            .body
+            .bytes(Limits::default().body_bytes)
+            .await
+            .map_err(body_problem)
+    }
+
+    /// The request content as JSON. The `Content-Type` must be `application/json` (415 otherwise), and the content
+    /// valid under `arch-json`'s strict parser (400 `chassis-invalid-json` otherwise).
+    pub async fn json(&mut self) -> Result<Value, Raised> {
+        let ct = self.request.headers.get_str("content-type").unwrap_or("");
+        let media = ct.split(';').next().unwrap_or("").trim();
+        if !media.eq_ignore_ascii_case(wire::JSON) {
+            return Err(Raised::new(
+                &problem::UNSUPPORTED_MEDIA_TYPE,
+                format!("expected application/json, got {ct:?}"),
+            ));
+        }
+        let bytes = self.body_bytes().await?;
+        arch_json::parse(&bytes, &arch_json::Limits::default())
+            .map_err(|e| Raised::new(&problem::INVALID_JSON, e.to_string()))
+    }
+}
+
+fn body_problem(e: BodyError) -> Raised {
+    match e {
+        BodyError::TooLarge { .. } => Raised::new(&problem::PAYLOAD_TOO_LARGE, e.to_string()),
+        _ => Raised::new(&problem::BAD_REQUEST, e.to_string()),
+    }
+}
+
+/// What a handler may return.
+pub trait IntoResponse {
+    fn into_response(self) -> Response;
+}
+
+impl IntoResponse for Response {
+    fn into_response(self) -> Response {
+        self
+    }
+}
+
+impl<T: IntoResponse, E: Problem> IntoResponse for Result<T, E> {
+    fn into_response(self) -> Response {
         match self {
-            PortProtocol::Tcp => "tcp",
-            PortProtocol::Udp => "udp",
+            Ok(t) => t.into_response(),
+            Err(e) => problem::response(&e),
         }
     }
 }
 
-impl ServiceDescriptor {
-    pub fn kind(&self) -> Kind {
-        match self.role {
-            Role::Service(_) => Kind::Service,
-            Role::Library => Kind::Library,
-            Role::Host { .. } => Kind::Host,
-            Role::Contracts { .. } => Kind::Contracts,
-            Role::Kernel => Kind::Kernel,
+/// A JSON response with a canonical body.
+pub struct Json(pub u16, pub Value);
+
+impl IntoResponse for Json {
+    fn into_response(self) -> Response {
+        Response::with_body(self.0, wire::JSON, self.1.to_text())
+    }
+}
+
+type RouteHandler = Rc<dyn Fn(Ctx) -> LocalBoxFuture<'static, Response>>;
+
+struct Route {
+    method: String,
+    template: String,
+    segments: Vec<Segment>,
+    handler: RouteHandler,
+}
+
+impl Setup {
+    /// Registers a route. `template` is a path such as `/items/{id}`; paths under `/health/` and `/service/` belong
+    /// to the chassis.
+    pub fn route<F, Fut, T>(&mut self, method: &str, template: &str, handler: F)
+    where
+        F: Fn(Ctx) -> Fut + 'static,
+        Fut: Future<Output = T> + 'static,
+        T: IntoResponse,
+    {
+        let segments = match router::parse_template(template) {
+            Ok(s) => s,
+            Err(e) => {
+                self.errors.push(e);
+                return;
+            }
+        };
+        if !method.bytes().all(|b| b.is_ascii_uppercase()) || method.is_empty() {
+            self.errors.push(format!(
+                "route {method} {template}: the method must be uppercase letters"
+            ));
         }
+        if let Some(Segment::Lit(first)) = segments.first()
+            && (first == "health" || first == "service")
+        {
+            self.errors.push(format!(
+                "route {method} {template}: /{first}/ is reserved for the chassis"
+            ));
+        }
+        if self
+            .routes
+            .iter()
+            .any(|r| r.method == method && r.segments == segments)
+        {
+            self.errors
+                .push(format!("route {method} {template} is registered twice"));
+        }
+        let handler = Rc::new(handler);
+        self.routes.push(Route {
+            method: method.into(),
+            template: template.into(),
+            segments,
+            handler: Rc::new(move |ctx| {
+                let fut = handler(ctx);
+                Box::pin(async move { fut.await.into_response() })
+            }),
+        });
     }
 
-    pub fn service(&self) -> Option<&Service> {
-        match &self.role {
-            Role::Service(s) => Some(s),
-            _ => None,
+    /// Registers a readiness check (decision 12). `startup` and `shutdown` are the chassis's own.
+    pub fn readiness(&mut self, name: &str, check: impl Fn() -> CheckResult + 'static) {
+        if !wire::valid_name(name) {
+            self.errors.push(format!("{name:?} is not a readiness check name: use 1 to 64 lowercase letters, digits and '-'"));
+        } else if self.checks.iter().any(|(n, _)| n == name) {
+            self.errors
+                .push(format!("the readiness check {name} is registered twice"));
         }
+        self.checks.push((name.into(), Rc::new(check)));
     }
 
-    /// Sets every source position to the default, so two descriptors compare by their facts alone (for example a
-    /// parsed file and the same descriptor written and parsed again).
-    pub fn clear_positions(&mut self) {
-        let zero = Pos::default();
-        self.name.pos = zero;
-        for l in &mut self.libraries {
-            l.pos = zero;
+    pub fn counter(&mut self, name: &str) -> Counter {
+        self.telemetry.counter(name).unwrap_or_else(|e| {
+            self.errors.push(e);
+            Counter::default()
+        })
+    }
+
+    pub fn gauge(&mut self, name: &str) -> Gauge {
+        self.telemetry.gauge(name).unwrap_or_else(|e| {
+            self.errors.push(e);
+            Gauge::default()
+        })
+    }
+
+    /// The service's clock, for handlers that need time.
+    pub fn clock(&self) -> Rc<dyn Clock> {
+        Rc::clone(&self.clock)
+    }
+}
+
+/// Why a service refused to start. Each message names what to fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartError(pub Vec<String>);
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the service refused to start:")?;
+        for e in &self.0 {
+            write!(f, "\n  - {e}")?;
         }
-        match &mut self.role {
-            Role::Library | Role::Kernel => {}
-            Role::Contracts { context } => context.pos = zero,
-            Role::Host { services } => services.iter_mut().for_each(|s| s.pos = zero),
-            Role::Service(s) => {
-                for c in &mut s.consumes {
-                    c.from.pos = zero;
-                    match &mut c.mode {
-                        Mode::Sync(call) => call.api_pos = zero,
-                        Mode::Async { events } => events.iter_mut().for_each(|(_, p)| *p = zero),
-                    }
+        Ok(())
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// The startup checks that need no runtime: the descriptor parses, its stores equal the code's, and the listen
+/// address is decided (decisions 15 and 23). `env` reads an environment variable.
+pub fn check_descriptor(
+    module: &dyn ServiceModule,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<SocketAddr, StartError> {
+    let d = module.descriptor();
+    let desc = arch_descriptor::parse(d.text.as_bytes())
+        .map_err(|e| StartError(vec![format!("{}:{e}", d.path)]))?;
+    let mut errors = Vec::new();
+    let declared: BTreeSet<(StoreKind, String)> = match &desc.role {
+        Role::Service(s) => s.stores.iter().map(|s| (s.kind, s.name.clone())).collect(),
+        _ => BTreeSet::new(),
+    };
+    if !matches!(desc.role, Role::Service(_)) {
+        errors.push(format!("{}: kind is {}, not service", d.path, desc.kind()));
+    }
+    let code: BTreeSet<(StoreKind, String)> = module
+        .stores()
+        .iter()
+        .map(|s| (s.kind, s.name.to_string()))
+        .collect();
+    for (k, n) in code.difference(&declared) {
+        errors.push(format!(
+            "the code uses store '{}: {n}', which {} does not declare under stores:",
+            k.as_str(),
+            d.path
+        ));
+    }
+    for (k, n) in declared.difference(&code) {
+        errors.push(format!(
+            "{} declares store '{}: {n}', which the code does not use",
+            d.path,
+            k.as_str()
+        ));
+    }
+    let addr = match env(LISTEN_ENV) {
+        Some(v) => match v.parse::<SocketAddr>() {
+            Ok(a) => Some(a),
+            Err(_) => {
+                errors.push(format!(
+                    "{LISTEN_ENV}={v:?} is not an IP address and port such as 127.0.0.1:8080"
+                ));
+                None
+            }
+        },
+        None => {
+            let tcp: Vec<u16> = desc.run.as_ref().map_or(Vec::new(), |r| {
+                r.ports
+                    .iter()
+                    .filter(|(p, _)| *p == PortProtocol::Tcp)
+                    .map(|(_, n)| *n)
+                    .collect()
+            });
+            match tcp.as_slice() {
+                [port] => Some(SocketAddr::from(([0, 0, 0, 0], *port))),
+                [] => {
+                    errors.push(format!(
+                        "{} declares no tcp port under run: ports, and {LISTEN_ENV} is not set",
+                        d.path
+                    ));
+                    None
+                }
+                _ => {
+                    errors.push(format!(
+                        "{} declares {} tcp ports under run: ports; the chassis serves one, so set {LISTEN_ENV}",
+                        d.path,
+                        tcp.len()
+                    ));
+                    None
                 }
             }
         }
+    };
+    match addr {
+        Some(a) if errors.is_empty() => Ok(a),
+        _ => Err(StartError(errors)),
     }
 }
 
-/// What a descriptor describes, from its `kind` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Kind {
-    Service,
-    Library,
-    Host,
-    Contracts,
-    Kernel,
+/// Options for [`start`].
+#[derive(Clone)]
+pub struct Options {
+    pub limits: Limits,
+    /// How long shutdown waits for connections (decision 20: 30 s).
+    pub drain: Duration,
+    /// The clock's wall time at start: `SystemTime::now()` for real services, a seeded time under the simulator.
+    pub wall_start: SystemTime,
+    /// Reads an environment variable (`std::env::var` for real services).
+    pub env: EnvFn,
 }
 
-impl Kind {
-    pub const ALL: [Kind; 5] = [
-        Kind::Service,
-        Kind::Library,
-        Kind::Host,
-        Kind::Contracts,
-        Kind::Kernel,
-    ];
+/// Reads an environment variable.
+pub type EnvFn = Rc<dyn Fn(&str) -> Option<String>>;
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Service => "service",
-            Kind::Library => "library",
-            Kind::Host => "host",
-            Kind::Contracts => "contracts",
-            Kind::Kernel => "kernel",
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            limits: Limits::default(),
+            drain: Duration::from_secs(30),
+            wall_start: SystemTime::now(),
+            env: Rc::new(|k| std::env::var(k).ok()),
         }
     }
 }
 
-impl fmt::Display for Kind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+struct Health {
+    listening: std::cell::Cell<bool>,
+    checks: Vec<(String, Rc<dyn Fn() -> CheckResult>)>,
+}
+
+impl Health {
+    fn readiness(&self, stopping: bool) -> Readiness {
+        let mut checks = vec![
+            CheckState {
+                name: "startup".into(),
+                ready: self.listening.get(),
+                detail: (!self.listening.get()).then(|| "the service is starting".to_string()),
+            },
+            CheckState {
+                name: "shutdown".into(),
+                ready: !stopping,
+                detail: stopping.then(|| "the service is stopping".to_string()),
+            },
+        ];
+        for (name, check) in &self.checks {
+            let r = check();
+            checks.push(CheckState {
+                name: name.clone(),
+                ready: r.is_ok(),
+                detail: r.err().flatten(),
+            });
+        }
+        Readiness { checks }
     }
 }
 
-/// The kind-specific part of a descriptor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Role {
-    /// A bounded context's service: a node on the context map.
-    Service(Service),
-    /// A shared technical project that is not a bounded context (Infrastructure, Eventing, Wire). Until ARCH 4 builds
-    /// the Chassis, every library is a Chassis library.
-    Library,
-    /// A context's contract package, generated from `contracts/<package>.cxi`. `context` names the service whose
-    /// package it is.
-    Contracts { context: Ref },
-    /// The Kernel, `Crossdock.Kernel`: the few types every context shares. It is named `kernel` and uses nothing.
-    Kernel,
-    /// A deployable that wires services together (`Crossdock.App`). `services` is checked against its references.
-    Host { services: Vec<Ref> },
+/// A running service.
+pub struct Running {
+    pub addr: SocketAddr,
+    pub shutdown: Shutdown,
+    telemetry: Rc<RefCell<Telemetry>>,
+    done: crossdb_rt::JoinHandle<std::io::Result<()>>,
 }
 
-/// A name that refers to something, with where it was written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ref {
-    pub name: String,
-    pub pos: Pos,
-}
+impl Running {
+    /// Every metric's current value.
+    pub fn telemetry(&self) -> BTreeMap<String, telemetry::MetricValue> {
+        self.telemetry.borrow().snapshot()
+    }
 
-impl Ref {
-    pub fn new(name: impl Into<String>, pos: Pos) -> Ref {
-        Ref {
-            name: name.into(),
-            pos,
+    /// Asks the service to stop and waits until it has drained (decision 20).
+    pub async fn stop(self) -> std::io::Result<()> {
+        self.shutdown.trigger();
+        self.wait().await
+    }
+
+    /// Waits until the service has stopped.
+    pub async fn wait(self) -> std::io::Result<()> {
+        match self.done.await {
+            Ok(r) => r,
+            Err(_) => Err(std::io::Error::other("the server task was aborted")),
         }
     }
 }
 
-/// A service's facts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Service {
-    /// The bounded context, in words.
-    pub context: String,
-    pub tier: Tier,
-    pub stores: Vec<Store>,
-    pub publishes: Vec<Published>,
-    pub consumes: Vec<Consumed>,
-    pub slo: Option<Slo>,
+/// Starts `module` on `rt` (decisions 15, 20, 23): runs the startup checks, listens, and serves on this core until
+/// [`Running::stop`] or the returned [`Shutdown`] is triggered.
+pub fn start<R: Runtime, M: ServiceModule>(
+    rt: &R,
+    module: M,
+    options: Options,
+) -> Result<Running, StartError> {
+    let addr = check_descriptor(&module, &*options.env)?;
+    let clock: Rc<dyn Clock> = Rc::new(RuntimeClock::new(rt.clone(), options.wall_start));
+    let mut setup = Setup {
+        routes: Vec::new(),
+        checks: Vec::new(),
+        telemetry: Telemetry::default(),
+        clock: Rc::clone(&clock),
+        errors: Vec::new(),
+    };
+    let requests = setup.counter("http-requests");
+    let by_class: Vec<Counter> = (1..=5)
+        .map(|c| setup.counter(&format!("http-responses-{c}xx")))
+        .collect();
+    let in_flight = setup.gauge("http-in-flight");
+    module.configure(&mut setup);
+    for (n, _) in &setup.checks {
+        if n == "startup" || n == "shutdown" {
+            setup
+                .errors
+                .push(format!("the readiness check {n} is the chassis's own"));
+        }
+    }
+    if !setup.errors.is_empty() {
+        return Err(StartError(setup.errors));
+    }
+    let listener = rt
+        .listen(addr)
+        .map_err(|e| StartError(vec![format!("cannot listen on {addr}: {e}")]))?;
+    let addr = rt
+        .listener_addr(&listener)
+        .map_err(|e| StartError(vec![format!("cannot read the listen address: {e}")]))?;
+    let shutdown = Shutdown::new();
+    let health = Rc::new(Health {
+        listening: std::cell::Cell::new(true),
+        checks: setup.checks,
+    });
+    let descriptor_text = module.descriptor().text;
+    let routes = Rc::new(setup.routes);
+    // Requests the protocol layer refuses before routing (wiki ARCH-Chassis-HTTP-Format, "Protocol errors") are
+    // counted too.
+    let errors: arch_http::ErrorRenderer = {
+        let requests = requests.clone();
+        let by_class = by_class.clone();
+        Rc::new(move |e| {
+            let resp = problem::response(&problem::protocol_problem(e));
+            requests.inc();
+            count_class(&by_class, resp.status);
+            resp
+        })
+    };
+    let handler: Handler = {
+        let shutdown = shutdown.clone();
+        let clock = Rc::clone(&clock);
+        Rc::new(move |req: Request| {
+            requests.inc();
+            in_flight.add(1);
+            let routes = Rc::clone(&routes);
+            let health = Rc::clone(&health);
+            let shutdown = shutdown.clone();
+            let clock = Rc::clone(&clock);
+            let by_class = by_class.clone();
+            let in_flight = in_flight.clone();
+            Box::pin(async move {
+                let resp = dispatch(req, &routes, &health, &shutdown, descriptor_text, clock).await;
+                in_flight.add(-1);
+                count_class(&by_class, resp.status);
+                resp
+            })
+        })
+    };
+    let wall: Rc<dyn Fn() -> u64> = {
+        let clock = Rc::clone(&clock);
+        Rc::new(move || clock.unix_secs())
+    };
+    let mut config = ServerConfig::new(handler, wall);
+    config.limits = options.limits.clone();
+    config.drain = options.drain;
+    config.errors = errors;
+    let done = {
+        let rt2 = rt.clone();
+        let s = shutdown.clone();
+        rt.spawn(async move { arch_http::server::serve(rt2, &listener, config, s).await })
+    };
+    Ok(Running {
+        addr,
+        shutdown,
+        telemetry: Rc::new(RefCell::new(setup.telemetry)),
+        done,
+    })
 }
 
-/// How critical a service is. The definitions are on the wiki Services page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Tier {
-    One = 1,
-    Two = 2,
-    Three = 3,
+/// Counts a response in `http-responses-1xx` to `-5xx`.
+fn count_class(by_class: &[Counter], status: u16) {
+    if let Some(c) = by_class.get(usize::from(status / 100).wrapping_sub(1)) {
+        c.inc();
+    }
 }
 
-impl Tier {
-    pub fn from_number(n: u32) -> Option<Tier> {
-        match n {
-            1 => Some(Tier::One),
-            2 => Some(Tier::Two),
-            3 => Some(Tier::Three),
+async fn dispatch(
+    req: Request,
+    routes: &[Route],
+    health: &Health,
+    shutdown: &Shutdown,
+    descriptor: &'static str,
+    clock: Rc<dyn Clock>,
+) -> Response {
+    let segs = match router::path_segments(&req.path) {
+        Some(s) => s,
+        None if req.path == "*" => {
+            return problem::response(&Raised::new(&problem::NOT_FOUND, "no route for *"));
+        }
+        None => {
+            return problem::response(&Raised::new(
+                &problem::BAD_REQUEST,
+                "the path is not valid percent-encoded UTF-8",
+            ));
+        }
+    };
+    let method = req.method.as_str();
+    let get_like = method == "GET" || method == "HEAD";
+    // The chassis's own endpoints.
+    let builtin: Option<fn(&Health, bool, &'static str) -> Response> =
+        match segs.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["health", "live"] => {
+                Some(|_, _, _| Response::with_body(200, wire::JSON, wire::liveness()))
+            }
+            ["health", "ready"] => Some(|h, stopping, _| {
+                let r = h.readiness(stopping);
+                Response::with_body(r.status_code(), wire::JSON, r.to_text())
+            }),
+            ["service", "descriptor"] => {
+                Some(|_, _, d| Response::with_body(200, "text/plain; charset=utf-8", d))
+            }
             _ => None,
+        };
+    if let Some(f) = builtin {
+        if get_like {
+            return f(health, shutdown.is_stopping(), descriptor);
+        }
+        return not_allowed(&req.path, &["GET".to_string()]);
+    }
+    let mut allowed = Vec::new();
+    let mut found = None;
+    for r in routes {
+        if let Some(params) = router::matches(&r.segments, &segs) {
+            if r.method == method {
+                found = Some((r, params));
+                break;
+            }
+            allowed.push(r.method.clone());
         }
     }
-
-    pub fn number(self) -> u32 {
-        self as u32
+    if found.is_none() && method == "HEAD" {
+        // HEAD is answered by the GET route (RFC 9110 §9.3.2); the server sends no content.
+        found = routes.iter().find_map(|r| {
+            (r.method == "GET")
+                .then(|| router::matches(&r.segments, &segs).map(|p| (r, p)))
+                .flatten()
+        });
     }
-}
-
-impl fmt::Display for Tier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "tier {}", self.number())
-    }
-}
-
-/// Data a service owns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Store {
-    pub kind: StoreKind,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum StoreKind {
-    Relational,
-    Log,
-    Files,
-}
-
-impl StoreKind {
-    pub const ALL: [StoreKind; 3] = [StoreKind::Relational, StoreKind::Log, StoreKind::Files];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            StoreKind::Relational => "relational",
-            StoreKind::Log => "log",
-            StoreKind::Files => "files",
+    match found {
+        Some((r, params)) => {
+            let fut = (r.handler)(Ctx {
+                request: req,
+                params,
+                clock,
+            });
+            match CatchPanic(fut).await {
+                Some(resp) => resp,
+                None => problem::response(&Raised::new(
+                    &problem::INTERNAL,
+                    format!("the handler of {} {} panicked", r.method, r.template),
+                )),
+            }
         }
+        None if allowed.is_empty() => problem::response(&Raised::new(
+            &problem::NOT_FOUND,
+            format!("no route for {}", req.path),
+        )),
+        None => not_allowed(&req.path, &allowed),
     }
 }
 
-/// A contract name with its major version, such as `ItemCreated v1`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Versioned {
-    pub name: String,
-    /// 1 to 65535.
-    pub version: u16,
-}
+/// Polls a handler's future and turns a panic into `None`, so the client gets 500 `chassis-internal` and the
+/// connection and the service carry on. The handler's state is dropped with the panic; nothing else is shared with it
+/// mutably, which is why asserting unwind safety is sound here.
+struct CatchPanic(LocalBoxFuture<'static, Response>);
 
-impl fmt::Display for Versioned {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} v{}", self.name, self.version)
-    }
-}
+impl Future for CatchPanic {
+    type Output = Option<Response>;
 
-/// A contract a service publishes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Published {
-    Event(Versioned),
-    Api {
-        contract: Versioned,
-        protocol: Protocol,
-    },
-}
-
-impl Published {
-    pub fn contract(&self) -> &Versioned {
-        match self {
-            Published::Event(v) => v,
-            Published::Api { contract, .. } => contract,
-        }
-    }
-
-    pub fn is_event(&self) -> bool {
-        matches!(self, Published::Event(_))
-    }
-}
-
-/// An API's protocol. Format 1 knows only HTTP.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Protocol {
-    Http,
-}
-
-impl Protocol {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Protocol::Http => "http",
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Response>> {
+        let fut = &mut self.0;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.as_mut().poll(cx))) {
+            Ok(std::task::Poll::Ready(r)) => std::task::Poll::Ready(Some(r)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(_) => std::task::Poll::Ready(None),
         }
     }
 }
 
-/// A contract a service consumes from another service.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Consumed {
-    /// The service it consumes from.
-    pub from: Ref,
-    /// The context-map relationship.
-    pub pattern: Pattern,
-    pub mode: Mode,
-}
-
-/// The context-map relationship of a consumed contract (Evans, *Domain-Driven Design*, chapter 14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Pattern {
-    /// Anticorruption layer: the consumer translates the upstream model into its own.
-    Acl,
-    /// Open host service: the upstream offers a protocol for all consumers.
-    Ohs,
-    /// The consumer takes the upstream model as it is.
-    Conformist,
-    /// The two contexts plan and change together.
-    Partnership,
-    /// A documented shared language, such as a context's contract package (`Crossdock.Pim.Contracts`).
-    PublishedLanguage,
-}
-
-impl Pattern {
-    pub const ALL: [Pattern; 5] = [
-        Pattern::Acl,
-        Pattern::Ohs,
-        Pattern::Conformist,
-        Pattern::Partnership,
-        Pattern::PublishedLanguage,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Pattern::Acl => "acl",
-            Pattern::Ohs => "ohs",
-            Pattern::Conformist => "conformist",
-            Pattern::Partnership => "partnership",
-            Pattern::PublishedLanguage => "published-language",
-        }
+fn not_allowed(path: &str, methods: &[String]) -> Response {
+    let mut set: BTreeSet<&str> = methods.iter().map(String::as_str).collect();
+    if set.contains("GET") {
+        set.insert("HEAD");
     }
-
-    /// The label on the context map.
-    pub fn label(self) -> &'static str {
-        match self {
-            Pattern::Acl => "ACL",
-            Pattern::Ohs => "OHS",
-            Pattern::Conformist => "Conformist",
-            Pattern::Partnership => "Partnership",
-            Pattern::PublishedLanguage => "Published language",
-        }
-    }
+    let allow = set.into_iter().collect::<Vec<_>>().join(", ");
+    let mut r = problem::response(&Raised::new(
+        &problem::METHOD_NOT_ALLOWED,
+        format!("{path} allows {allow}"),
+    ));
+    r.headers.set("allow", allow);
+    r
 }
 
-/// How a contract is consumed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// A synchronous call (rule 10: it needs a reason, a deadline, a policy and a fallback or a reason for none).
-    Sync(SyncCall),
-    /// Events delivered through the outbox and the broker.
-    Async { events: Vec<(Versioned, Pos)> },
-}
-
-impl Mode {
-    pub fn is_sync(&self) -> bool {
-        matches!(self, Mode::Sync(_))
-    }
-}
-
-/// The rule 10 facts of a synchronous call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncCall {
-    pub api: Versioned,
-    pub api_pos: Pos,
-    /// Why the call is synchronous.
-    pub reason: String,
-    pub deadline: Millis,
-    /// A policy name; the policy catalog is planned in ARCH 13.
-    pub policy: String,
-    pub fallback: Fallback,
-}
-
-/// What happens when a synchronous call fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fallback {
-    /// The fallback, in words.
-    Fallback(String),
-    /// Why there is none.
-    NoFallback(String),
-}
-
-/// A duration in whole milliseconds, from 1 ms to one hour. Durations are plain integers: no clock is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Millis(pub u32);
-
-impl Millis {
-    pub const MAX: Millis = Millis(3_600_000);
-}
-
-impl fmt::Display for Millis {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_multiple_of(1000) {
-            write!(f, "{}s", self.0 / 1000)
-        } else {
-            write!(f, "{}ms", self.0)
-        }
-    }
-}
-
-/// A percentage in ten-thousandths of a percent: `99.9%` is 999,000 and `100%` is 1,000,000. No floating point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Percent(pub u32);
-
-impl Percent {
-    pub const SCALE: u32 = 10_000;
-    pub const HUNDRED: Percent = Percent(100 * Percent::SCALE);
-}
-
-impl fmt::Display for Percent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let whole = self.0 / Percent::SCALE;
-        let frac = self.0 % Percent::SCALE;
-        if frac == 0 {
-            write!(f, "{whole}%")
-        } else {
-            let digits = format!("{frac:04}");
-            write!(f, "{whole}.{}%", digits.trim_end_matches('0'))
-        }
-    }
-}
-
-/// A latency percentile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Percentile {
-    P50,
-    P90,
-    P95,
-    P99,
-    P999,
-}
-
-impl Percentile {
-    pub const ALL: [Percentile; 5] = [
-        Percentile::P50,
-        Percentile::P90,
-        Percentile::P95,
-        Percentile::P99,
-        Percentile::P999,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Percentile::P50 => "p50",
-            Percentile::P90 => "p90",
-            Percentile::P95 => "p95",
-            Percentile::P99 => "p99",
-            Percentile::P999 => "p99.9",
-        }
-    }
-}
-
-/// Service-level objectives. At least one is set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Slo {
-    pub availability: Option<Percent>,
-    pub latency: Option<(Percentile, Millis)>,
+/// Serves `module` on a real runtime until SIGTERM, SIGINT or Ctrl+C, then drains and returns (decision 20). The
+/// runtime has one core: connections are served on the core that accepted them (spreading them over cores is
+/// performance work, JAM-1068).
+pub fn run<M: ServiceModule + Send>(module: M) -> Result<(), String> {
+    let stop =
+        crossdb_sys::stop::install().map_err(|e| format!("cannot watch for stop signals: {e}"))?;
+    let config = RuntimeConfig {
+        cores: 1,
+        ..RuntimeConfig::default()
+    };
+    RealRuntime::block_on(config, move |rt| async move {
+        let running = start(&rt, module, Options::default()).map_err(|e| e.to_string())?;
+        eprintln!("listening on {}", running.addr);
+        let shutdown = running.shutdown.clone();
+        let watcher = rt.spawn({
+            let rt = rt.clone();
+            async move {
+                while !stop.load(Ordering::SeqCst) {
+                    rt.sleep(Duration::from_millis(100)).await;
+                }
+                shutdown.trigger();
+            }
+        });
+        let r = running.wait().await;
+        watcher.abort();
+        r.map_err(|e| e.to_string())
+    })
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -492,21 +727,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn values_print_as_written() {
-        assert_eq!(Percent(999_000).to_string(), "99.9%");
-        assert_eq!(Percent(999_900).to_string(), "99.99%");
-        assert_eq!(Percent::HUNDRED.to_string(), "100%");
-        assert_eq!(Percent(5).to_string(), "0.0005%");
-        assert_eq!(Millis(200).to_string(), "200ms");
-        assert_eq!(Millis(2000).to_string(), "2s");
-        assert_eq!(Tier::from_number(2).unwrap().to_string(), "tier 2");
-        assert_eq!(Tier::from_number(4), None);
-        let v = Versioned {
-            name: "ItemCreated".into(),
-            version: 1,
+    fn readiness_reports_startup_shutdown_and_module_checks() {
+        let health = Health {
+            listening: std::cell::Cell::new(true),
+            checks: vec![(
+                "warm-up".into(),
+                Rc::new(|| Err(Some("cache is loading".into()))),
+            )],
         };
-        assert_eq!(v.to_string(), "ItemCreated v1");
-        assert_eq!(Pattern::PublishedLanguage.as_str(), "published-language");
-        assert_eq!(Percentile::P999.as_str(), "p99.9");
+        let r = health.readiness(true);
+        assert_eq!(r.status_code(), 503);
+        let states: Vec<_> = r
+            .checks
+            .iter()
+            .map(|c| (c.name.as_str(), c.ready, c.detail.as_deref()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("startup", true, None),
+                ("shutdown", false, Some("the service is stopping")),
+                ("warm-up", false, Some("cache is loading")),
+            ]
+        );
+        health.listening.set(false);
+        assert_eq!(
+            health.readiness(false).checks[0].detail.as_deref(),
+            Some("the service is starting")
+        );
     }
 }

@@ -1,0 +1,21 @@
+[package]
+name = "crossdb-exec-demo"
+description = "CrossDB demo: CrossQL run end to end by the vectorized, morsel-driven executor on all cores (scan, filter, project, limit, hash join, hash aggregation, sort, window, MATCH_RECOGNIZE), the join, aggregation and sort spilling under a small grant, live progress, a cancelled query, and an interactive --repl (DB 41 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-exec = { path = "../../crates/crossdb-exec" }
+crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+crossdb-opt = { path = "../../crates/crossdb-opt" }
+crossdb-types = { path = "../../crates/crossdb-types" }

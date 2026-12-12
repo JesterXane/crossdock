@@ -1,0 +1,15 @@
+crossdb-ir-text 2
+col #1 "b" BOOLEAN not-null base t.x.b
+col #2 "s" TEXT not-null base t.x.s
+col #3 "ts" TIMESTAMP not-null base t.x.ts
+col #4 "i" INT64 not-null base t.x.i
+col #5 "j" JSON not-null base t.x.j
+col #6 "n" NODE not-null
+col #7 "e" EDGE not-null
+%1 = Scan table(t.x) cols(#1, #2, #3, #4, #5)
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5; prov: #1 t.x, #2 t.x, #3 t.x, #4 t.x, #5 t.x}
+%2 = Match %1 graph(g) pattern((#6)-[#7]->(#6))
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7; prov: #1 t.x, #2 t.x, #3 t.x, #4 t.x, #5 t.x}
+%3 = Filter %2 pred(and(xor(#1, #1), not(is_true(#1)), is_false(#1), is_unknown(#1), like_regex(#2, lit(TEXT, '^a'), lit(TEXT, 'i')), between_symmetric(#4, lit(INT64, 9), lit(INT64, 1)), overlaps(row<ROW(a TIMESTAMP, b TIMESTAMP)>(#3, #3), row<ROW(a TIMESTAMP, b TIMESTAMP)>(#3, #3)), is_json(#2, object, unique), is_json(#5, value), is_labeled(#6, 'Customer|Supplier'), is_directed(#7), is_typed(#4, INT64), is_source_of(#6, #7), is_destination_of(#6, #7), json_exists(#5, lit(TEXT, '$.a'), format_json, passing('x', #4), passing('y', #2), on_error(unknown)), json_exists(#5, lit(TEXT, '$.b'))))
+  {card: 0..inf; nonnull: #1, #2, #3, #4, #5, #6, #7; prov: #1 t.x, #2 t.x, #3 t.x, #4 t.x, #5 t.x}
+return %3

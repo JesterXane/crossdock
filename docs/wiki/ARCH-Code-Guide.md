@@ -1,6 +1,6 @@
 # ARCH Code Guide
 
-_Last updated: 2026-12-11, during JAM-727 (ARCH 59)._
+_Last updated: 2026-12-12, during JAM-671 (ARCH 4)._
 
 This page teaches the code in `arch/`, the Rust workspace of the ARCH services. It is written so you can read the code, change it by hand and explain it. It grows ticket by ticket: each ARCH ticket adds its chapter. For the design as built see [Architecture](Architecture#service-catalog-and-fitness-functions-arch-1); for the descriptor format see [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 
@@ -17,7 +17,10 @@ arch/
   formats.txt             the format registry: service-descriptor, contract-idl, and ARCH 59's artifact, run-api,
                           run-log and run-state (rule 14)
   crates/decl-lex         foundation: the shared lexer of the declaration formats (ORM 2 will reuse it)
-  crates/arch-chassis     model: ServiceDescriptor and its parts
+  crates/arch-catalog-model  model: ServiceDescriptor and its parts (arch-chassis until ARCH 4)
+  crates/arch-json        foundation: strict JSON parser and canonical writer (ARCH 4)
+  crates/arch-http        foundation: HTTP/1.1 and HTTP/2 server on crossdb-rt, and a test client (ARCH 4)
+  crates/arch-chassis     runtime: the service chassis (ARCH 4)
   crates/arch-descriptor  catalog: the service.cxd parser, writer and canonical form, with golden files
   crates/arch-msbuild     catalog: .csproj project references, through an XML subset reader
   crates/arch-idl         catalog: the contract IDL (.cxi) lexer, parser, checker and canonical model, with golden files
@@ -32,9 +35,10 @@ arch/
   demos/arch-idlgen-demo  demo: the ARCH 7a visual demo
   testing/arch-run-probe  test: the static probe the runner's tests start, one step per argument
   demos/arch-run-demo     demo: the ARCH 59 visual demo
+  demos/arch-chassis-demo demo: the ARCH 4 visual demo, a chassis service and its client
 ```
 
-Layers, lowest first: contract < foundation < model < catalog < checks < node. `contract` holds the crates `arch-idlgen` generates into `arch/contracts/` (none yet; ARCH 2 adds the first). A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
+Layers, lowest first: contract < foundation < model < catalog < runtime < checks < node (`runtime` since ARCH 4). `contract` holds the crates `arch-idlgen` generates into `arch/contracts/` (none yet; ARCH 2 adds the first). A crate may depend on its own layer or a lower one; `test` and `demo` crates on anything; `tool` crates on tools only. `crossdb-policy check --root arch` enforces it, and the std-only and `unsafe` gates, before any cargo command in CI ([CrossDB Architecture](CrossDB-Architecture#the-build-gates)).
 
 ## ARCH 1: service catalog and fitness functions
 
@@ -377,3 +381,40 @@ At start, `Daemon::open` (`serve.rs:549`) takes over the instances' cgroup (`Tre
 1. Run `cargo test -p arch-artifact --test format sealed_artifacts_open_only_for_trusted_keys_and_intact_bytes`. *It flips bytes of a sealed artifact and checks every flip is refused.*
 2. In `cgroup::settings` (`cgroup.rs:119`), change `memory.swap.max` from `0` to `max`, then run `cargo test -p arch-run --lib cgroup`. *`settings_follow_the_manifest_and_decisions_60_and_61` fails: decision 60 makes `memory.max` a hard limit on RAM.*
 3. In `seccomp::compile` (`seccomp.rs:157`), add `numbers.remove(0);` after `numbers.sort_unstable();`, then run `cargo test -p arch-run --lib seccomp`. *`allowed_calls_pass_and_everything_else_is_eperm` fails: `read`, the lowest number on its list, now returns EPERM.*
+
+## ARCH 4: the service chassis
+
+ARCH 4 (JAM-671) is an MVP ticket (CLAUDE.md rule 22), so this chapter is short: a code map, the main designs and how to change them. The wire format is on [ARCH Chassis HTTP Format](ARCH-Chassis-HTTP-Format); the problem codes are on [Problem Types](Problem-Types).
+
+### Code map and flow
+
+Start at `crates/arch-chassis/src/lib.rs`. A service is a type that implements `ServiceModule` (`lib.rs:97`): its descriptor, the stores it uses and `configure`, which registers routes (`Setup::route`, `lib.rs:212`), readiness checks (`lib.rs:258`) and metrics.
+
+One request, from the socket to the handler:
+
+1. `arch_chassis::run` (`lib.rs:698`) starts a one-core crossdb-rt runtime and the stop-signal watcher (`crossdb/crates/crossdb-sys/src/stop.rs:20`), then calls `start` (`lib.rs:472`).
+2. `start` runs `check_descriptor` (`lib.rs:306`): the descriptor parses, is a `service`, its `stores:` equal `ServiceModule::stores`, and the listen address is its single `tcp` port or `CROSSDOCK_LISTEN`. Then `configure` runs, and any registration error refuses the start with every message at once.
+3. `arch_http::server::serve` (`crates/arch-http/src/server.rs:36`) accepts connections. Each one is sniffed (`server.rs:22`): the HTTP/2 connection preface goes to `h2::server::serve` (`h2/server.rs:808`), anything else to `h1::serve` (`h1.rs:683`).
+4. HTTP/1.1 parses the head (`h1.rs:94`) and the framing (`h1.rs:252`); HTTP/2 decodes frames in `Ctx::on_frame` (`h2/server.rs:424`) and header blocks with the HPACK `Decoder` (`hpack/mod.rs:120`). Both build the same `Request`.
+5. The chassis handler counts the request and calls `dispatch` (`lib.rs:575`): the chassis endpoints first, then the routes, then HEAD answered by GET, 404 or 405 with `Allow`. A route's future runs inside `CatchPanic` (`lib.rs:663`), so a panic becomes 500 `chassis-internal`.
+6. The `Response` goes back the same way. Errors the protocol layer detects before routing are rendered by the chassis as problem details too.
+
+### Designs and why
+
+- **One port, sniffed.** HTTP/2 "prior knowledge" (RFC 9113 §3.3) starts with a fixed 24-byte preface, so the first bytes tell the two protocols apart and one `run: ports` entry is enough (decision 5).
+- **Single-threaded per connection.** Everything a connection touches is `Rc` and `RefCell` on one core, so no locks. Spreading connections over cores needs `SO_REUSEPORT` or a hand-off, which is performance work (JAM-1068).
+- **Streamed bodies with a capacity-1 channel.** A handler reads `Body::chunk()` as content arrives and a response can be produced piece by piece; back-pressure is the channel and, on HTTP/2, the flow-control windows (decision 18).
+- **Problem types are data.** Each module has a `ProblemTable`; `arch-fitness pages` generates the Problem Types page from them, so the `type` URI of every problem points to a real anchor (decision 14).
+- **The descriptor is checked by the code it describes.** The stores the code names must equal the descriptor's, so the catalog cannot drift from the binary (decision 15).
+- **One clock.** `RuntimeClock` is the runtime's monotonic time plus a start time, so under the simulator a day passes in milliseconds and `Date` follows (decision 13).
+
+### Change it yourself
+
+- **Add a route:** in your module's `configure`, call `setup.route("PUT", "/items/{id}", |mut ctx| async move { ... })`. Return a `Response`, a `Json` or a `Result<_, E>` where `E: Problem`. Run `cargo test -p arch-chassis`.
+- **Add a problem type:** add a `ProblemType` to your module's table with a code that starts with the module name, register the table in `tools/arch-fitness/src/pages.rs`, then run `cargo run -p arch-fitness -- pages --root ..` and commit the page.
+- **Change a limit:** the defaults are `arch_http::Limits::default()` (`crates/arch-http/src/lib.rs`). Change them there and on the wiki format page together; `crates/arch-http/tests/server.rs` covers each limit.
+
+### Exercises (with answers)
+
+1. Run `target/debug/arch-chassis-demo serve`, then `target/debug/arch-chassis-demo request DELETE /items/1`. *405 with `Allow: GET, HEAD`, from `not_allowed` in `lib.rs`.*
+2. In `crates/arch-chassis/tests/data/catalog.cxd`, rename the store `catalog` to `catalogue`, then run `cargo test -p arch-chassis --test chassis`. *Every test that starts the service fails with both store messages: the code's store is undeclared and the descriptor's is unused.*
