@@ -187,10 +187,12 @@ name = "crossdb-exec"
 version = "0.1.0"
 dependencies = [
  "crossdb-bind",
+ "crossdb-buffer",
  "crossdb-catalog",
  "crossdb-crossql",
  "crossdb-ir",
  "crossdb-lower",
+ "crossdb-prims",
  "crossdb-types",
  "crossdb-unicode",
 ]

@@ -19,6 +19,10 @@ crossdb-ir = { path = "../crossdb-ir" }
 crossdb-catalog = { path = "../crossdb-catalog" }
 # Collations for TEXT keys and comparisons (DB 24). Platform layer.
 crossdb-unicode = { path = "../crossdb-unicode" }
+# crc32c and DB 10's file prefix for the spill format (DB 4, DB 10). Platform layer.
+crossdb-prims = { path = "../crossdb-prims" }
+# The buffer pool's budget, which memory grants reserve from (DB 14; decision 8). Storage layer.
+crossdb-buffer = { path = "../crossdb-buffer" }
 
 [dev-dependencies]
 # Binding and lowering CrossQL text in the evaluator's tests.

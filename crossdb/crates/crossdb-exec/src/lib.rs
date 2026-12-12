@@ -3,14 +3,20 @@
 //! - [`vector`]: vectors and batches in the C ABI's layout;
 //! - [`error`]: run-time errors;
 //! - [`eval`]: scalar functions;
-//! - [`source`]: table sources.
+//! - [`source`]: table sources;
+//! - [`cancel`]: cancel tokens and deadlines;
+//! - [`grant`]: memory grants from the shared budget;
+//! - [`spill`]: spill files (`exec-spill/1`).
 #![forbid(unsafe_code)]
 
+pub mod cancel;
 pub mod error;
 pub mod eval;
+pub mod grant;
 pub mod jsonpath;
 pub mod regex;
 pub mod source;
+pub mod spill;
 pub mod vector;
 
 pub use error::ExecError;
