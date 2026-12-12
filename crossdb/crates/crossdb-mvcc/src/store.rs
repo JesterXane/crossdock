@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
 use crossdb_page::PageId;
-use crossdb_recovery::VersionStore;
+use crossdb_recovery::{Name, VersionStore};
 use crossdb_sys::events::Event;
 
 use crate::record::{VersionRecord, encoded_len};
@@ -42,23 +42,25 @@ impl Default for MvccOptions {
     }
 }
 
-/// One row version in a chain: the tuple a slot held just before commit `seq` (or `None`: no live tuple).
+/// One row version in a chain: the tuple a slot held, or the value a node held for a key, just before commit `seq`
+/// (or `None`: no live tuple, or no entry). `len` is its `version-record/2` length.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Version {
     seq: u64,
     before: Option<Vec<u8>>,
+    len: u64,
 }
 
 impl Version {
     fn len(&self) -> u64 {
-        encoded_len(self.before.as_deref()) as u64
+        self.len
     }
 }
 
 #[derive(Default)]
 struct Inner {
-    /// Per page, per slot, the slot's versions, oldest commit first.
-    chains: BTreeMap<PageId, BTreeMap<u32, Vec<Version>>>,
+    /// Per page, per slot or key, its versions, oldest commit first.
+    chains: BTreeMap<PageId, BTreeMap<Name, Vec<Version>>>,
     versions: u64,
     bytes: u64,
     copy_bytes: u64,
@@ -82,7 +84,7 @@ pub struct Freed {
 pub struct StoreStats {
     /// Row versions held.
     pub versions: u64,
-    /// Their bytes, as `version-record/1`.
+    /// Their bytes, as `version-record/2`.
     pub undo_bytes: u64,
     /// The bytes of the page cache's page copies.
     pub copy_bytes: u64,
@@ -168,27 +170,27 @@ impl Mvcc {
         }
     }
 
-    /// The versions of slot `slot` of `page`, oldest first: each the replacing commit and the tuple it held.
-    pub fn chain(&self, page: PageId, slot: u32) -> Vec<(u64, Option<Vec<u8>>)> {
+    /// The versions of `name` on `page`, oldest first: each the replacing commit and the tuple or value it held.
+    pub fn chain(&self, page: PageId, name: &Name) -> Vec<(u64, Option<Vec<u8>>)> {
         lock(&self.inner)
             .chains
             .get(&page)
-            .and_then(|slots| slots.get(&slot))
+            .and_then(|slots| slots.get(name))
             .map(|c| c.iter().map(|v| (v.seq, v.before.clone())).collect())
             .unwrap_or_default()
     }
 
-    /// Every version the store holds, as `version-record/1` records, ordered by page, slot and commit.
+    /// Every version the store holds, as `version-record/2` records, ordered by page, name and commit.
     pub fn records(&self) -> Vec<VersionRecord> {
         let inner = lock(&self.inner);
         let mut out = Vec::new();
         for (page, slots) in &inner.chains {
-            for (slot, chain) in slots {
+            for (name, chain) in slots {
                 for v in chain {
                     out.push(VersionRecord {
                         seq: v.seq,
                         page: *page,
-                        slot: *slot,
+                        name: name.clone(),
                         before: v.before.clone(),
                     });
                 }
@@ -340,29 +342,30 @@ impl Drop for Mvcc {
 }
 
 impl VersionStore for Mvcc {
-    fn record_len(&self, before: Option<&[u8]>) -> usize {
-        encoded_len(before)
+    fn record_len(&self, name: &Name, before: Option<&[u8]>) -> usize {
+        encoded_len(name, before)
     }
 
     fn copy_threshold(&self, page_size: usize) -> usize {
         page_size * usize::from(self.options.copy_percent) / 100
     }
 
-    fn keep(&self, seq: u64, page: PageId, records: &[(u32, Option<&[u8]>)]) {
+    fn keep(&self, seq: u64, page: PageId, records: &[(Name, Option<&[u8]>)]) {
         let mut inner = lock(&self.inner);
         let mut longest = 0;
         let mut added = 0u64;
-        for (slot, before) in records {
+        for (name, before) in records {
             let v = Version {
                 seq,
                 before: before.map(<[u8]>::to_vec),
+                len: encoded_len(name, *before) as u64,
             };
             added += v.len();
             let chain = inner
                 .chains
                 .entry(page)
                 .or_default()
-                .entry(*slot)
+                .entry(name.clone())
                 .or_default();
             chain.push(v);
             longest = longest.max(chain.len());
@@ -379,28 +382,28 @@ impl VersionStore for Mvcc {
         self.gauges(&mut inner);
     }
 
-    fn chained(&self, page: PageId, slot: u32) -> bool {
+    fn chained(&self, page: PageId, name: &Name) -> bool {
         lock(&self.inner)
             .chains
             .get(&page)
-            .is_some_and(|s| s.contains_key(&slot))
+            .is_some_and(|s| s.contains_key(name))
     }
 
     fn has_page(&self, page: PageId) -> bool {
         lock(&self.inner).chains.contains_key(&page)
     }
 
-    fn before(&self, page: PageId, slot: u32, n: u64, end: u64) -> Option<Option<Vec<u8>>> {
+    fn before(&self, page: PageId, name: &Name, n: u64, end: u64) -> Option<Option<Vec<u8>>> {
         lock(&self.inner)
             .chains
             .get(&page)?
-            .get(&slot)?
+            .get(name)?
             .iter()
             .find(|v| v.seq > n && v.seq < end)
             .map(|v| v.before.clone())
     }
 
-    fn before_all(&self, page: PageId, n: u64, end: u64) -> Vec<(u32, Option<Vec<u8>>)> {
+    fn before_all(&self, page: PageId, n: u64, end: u64) -> Vec<(Name, Option<Vec<u8>>)> {
         let inner = lock(&self.inner);
         let Some(slots) = inner.chains.get(&page) else {
             return Vec::new();
@@ -411,7 +414,7 @@ impl VersionStore for Mvcc {
                 chain
                     .iter()
                     .find(|v| v.seq > n && v.seq < end)
-                    .map(|v| (*slot, v.before.clone()))
+                    .map(|v| (slot.clone(), v.before.clone()))
             })
             .collect()
     }
@@ -468,7 +471,11 @@ mod tests {
     use super::*;
 
     fn v(seq: u64) -> Version {
-        Version { seq, before: None }
+        Version {
+            seq,
+            before: None,
+            len: 29,
+        }
     }
 
     #[test]

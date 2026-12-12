@@ -591,7 +591,8 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("wal-control", 2),
         ("spill", 1),
         ("crossdb-ir-text", 1),
-        ("version-record", 1),
+        // DB 18 (JAM-745, decision 95): epoch 1 writes version 2 of the version record, as with the WAL above.
+        ("version-record", 2),
         ("page-btree", 1),
         ("page-alloc", 1),
         ("page-locator", 1),

@@ -18,6 +18,6 @@ mod queue;
 mod stats;
 
 /// The version store and its options (DB 28), re-exported so callers of the engine need no other crate.
-pub use crossdb_mvcc::{Freed, Mvcc, MvccOptions, StoreStats};
+pub use crossdb_mvcc::{Freed, Mvcc, MvccOptions, Name, StoreStats};
 pub use engine::{Committed, Engine, EngineOptions, ReadTxn, RolledBack, Row, WriteTxn, tuple};
 pub use error::TxnError;

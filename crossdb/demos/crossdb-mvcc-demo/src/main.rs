@@ -32,7 +32,7 @@ use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::PageId;
 use crossdb_page::row::TUPLE_HEADER_LEN;
 use crossdb_sys::events::{Event, EventSink};
-use crossdb_txn::{Engine, EngineOptions, MvccOptions, ReadTxn, Row, WriteTxn, tuple};
+use crossdb_txn::{Engine, EngineOptions, MvccOptions, Name, ReadTxn, Row, WriteTxn, tuple};
 use crossdb_wal::WalOptions;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 
@@ -443,7 +443,7 @@ fn hybrid(dir: &Path) -> Result<()> {
     println!("  the writer committed: price 102 to price 111, one commit each");
     let new = e.begin_read();
     println!("  a new snapshot opens at commit {}", new.seq());
-    let chain = e.mvcc().chain(page(), 0);
+    let chain = e.mvcc().chain(page(), &Name::Slot(0));
     println!(
         "  slot 0's chain: {} versions (replaced at commits {})",
         chain.len(),
@@ -454,7 +454,7 @@ fn hybrid(dir: &Path) -> Result<()> {
             .join(", ")
     );
     let freed = e.mvcc().prune();
-    let chain = e.mvcc().chain(page(), 0);
+    let chain = e.mvcc().chain(page(), &Name::Slot(0));
     println!(
         "  the pruner freed {} versions ({} bytes); the chain keeps {}: the one the old snapshot reads",
         freed.versions,
@@ -605,7 +605,7 @@ fn shell(dir: &Path) -> Result<()> {
                 }
                 "stats" => print_store(&engine),
                 "chain" => {
-                    for (seq, before) in engine.mvcc().chain(page(), rest.parse()?) {
+                    for (seq, before) in engine.mvcc().chain(page(), &Name::Slot(rest.parse()?)) {
                         println!(
                             "  replaced at commit {seq}: {}",
                             before.map_or("(no row)".to_string(), |t| body(&t))

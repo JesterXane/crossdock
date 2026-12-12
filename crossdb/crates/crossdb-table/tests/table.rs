@@ -583,3 +583,98 @@ fn definitions_are_checked() {
     );
     w.rollback().unwrap();
 }
+
+/// The rows of a snapshot, by id.
+fn snapshot_ids(engine: &Engine, r: &crossdb_txn::ReadTxn<'_>, t: &Table) -> Vec<i64> {
+    let _ = engine;
+    let p = r.pages().unwrap();
+    ids(t
+        .scan(&p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)
+        .unwrap())
+}
+
+#[test]
+fn old_snapshots_read_btree_nodes_through_row_undo() {
+    let dir = scratch("row-undo");
+    let engine = open(&dir);
+    let t = filled(&engine, 5);
+    let root = t.tree().root();
+    let first = engine.begin_read();
+    let uid3 = t
+        .get_by_key(&first.pages().unwrap(), &id(3))
+        .unwrap()
+        .unwrap()
+        .uid;
+
+    // A small change keeps row undo by key: no page copy of the root leaf (DB 18 decisions 93 and 94).
+    let mut w = engine.begin_write().unwrap();
+    t.update(&mut w, uid3, &row(3, "renamed", Some("p3@example.test")))
+        .unwrap();
+    w.commit().unwrap();
+    assert_eq!(engine.cache().versions(root), 1);
+    assert_eq!(engine.cache().row_undo_commits(root), 1);
+    // The primary entry of id 3 has one version: its row before the rename.
+    let key3 =
+        crossdb_types::key::encode(&[crossdb_types::key::KeyColumn::asc(Type::Int64)], &id(3))
+            .unwrap();
+    let chain = engine.mvcc().chain(root, &crossdb_txn::Name::Key(key3));
+    assert_eq!(chain.len(), 1);
+    assert_eq!(&chain[0].1.as_ref().unwrap()[..8], &uid3.to_le_bytes());
+    assert!(
+        engine.mvcc().stats().versions >= 3,
+        "the primary entry and the name index's two keys"
+    );
+
+    let second = engine.begin_read();
+    let mut w = engine.begin_write().unwrap();
+    assert!(t.delete(&mut w, uid3).unwrap());
+    t.insert(&mut w, &row(6, "six", None)).unwrap();
+    w.commit().unwrap();
+    assert_eq!(engine.cache().versions(root), 1);
+
+    {
+        let p = first.pages().unwrap();
+        assert_eq!(
+            t.get(&p, uid3).unwrap().unwrap().values,
+            row(3, "name0", Some("p3@example.test"))
+        );
+        assert_eq!(
+            t.index(0).unwrap().get(&p, &text("renamed")).unwrap().len(),
+            0
+        );
+        t.tree().check(&p).unwrap();
+    }
+    {
+        let p = second.pages().unwrap();
+        assert_eq!(
+            t.get(&p, uid3).unwrap().unwrap().values,
+            row(3, "renamed", Some("p3@example.test"))
+        );
+        assert_eq!(
+            t.index(0).unwrap().get(&p, &text("renamed")).unwrap().len(),
+            1
+        );
+    }
+    assert_eq!(snapshot_ids(&engine, &first, &t), vec![1, 2, 3, 4, 5]);
+    assert_eq!(snapshot_ids(&engine, &second, &t), vec![1, 2, 3, 4, 5]);
+
+    // A split changes the root's shape: that commit keeps a page copy, and the old snapshots still read their rows.
+    let mut w = engine.begin_write().unwrap();
+    for i in 100..400 {
+        t.insert(&mut w, &row(i, "bulk", Some(&format!("b{i}"))))
+            .unwrap();
+    }
+    w.commit().unwrap();
+    assert_eq!(engine.cache().versions(root), 2);
+    assert_eq!(snapshot_ids(&engine, &first, &t), vec![1, 2, 3, 4, 5]);
+    assert_eq!(snapshot_ids(&engine, &second, &t), vec![1, 2, 3, 4, 5]);
+    t.tree().check(&first.pages().unwrap()).unwrap();
+    let now = engine.begin_read();
+    assert_eq!(snapshot_ids(&engine, &now, &t).len(), 5 - 1 + 1 + 300);
+    drop(now);
+    drop(second);
+    drop(first);
+    // With no snapshot left, every record is freed.
+    assert_eq!(engine.mvcc().stats().versions, 0);
+    check(&engine, &t);
+}

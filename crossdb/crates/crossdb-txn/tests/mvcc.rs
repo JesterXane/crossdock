@@ -16,7 +16,7 @@ use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::PageId;
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
 use crossdb_sys::events::RecordingSink;
-use crossdb_txn::{Engine, EngineOptions, MvccOptions, ReadTxn, tuple};
+use crossdb_txn::{Engine, EngineOptions, MvccOptions, Name, ReadTxn, tuple};
 use crossdb_wal::WalOptions;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 
@@ -166,13 +166,13 @@ fn snapshots_at_several_commits_each_read_their_own_rows() {
     assert_eq!(e.cache().versions(page(0)), 1);
     assert_eq!(e.cache().row_undo_commits(page(0)), 3);
     // Slot 0 holds a1 (before commit 2) and a2 (before commit 3); slot 1 b1; slot 2 c1.
-    assert_eq!(e.mvcc().chain(page(0), 0).len(), 2);
+    assert_eq!(e.mvcc().chain(page(0), &Name::Slot(0)).len(), 2);
     assert_eq!(e.mvcc().stats().versions, 4);
 
     // Inline GC: the oldest snapshot ends, so the versions only it read go.
     drop(r1);
     assert_eq!(texts(&r2, page(0)), ["a2", "b1", "c1"]);
-    assert_eq!(e.mvcc().chain(page(0), 0).len(), 1);
+    assert_eq!(e.mvcc().chain(page(0), &Name::Slot(0)).len(), 1);
     drop(r2);
     drop(r3);
     assert_eq!(e.mvcc().stats().versions, 0);
@@ -285,11 +285,11 @@ fn the_pruner_removes_versions_between_snapshots() {
         replace(e, 0, &format!("v{n}"));
     }
     let new = e.begin_read();
-    assert_eq!(e.mvcc().chain(page(0), 0).len(), 10);
+    assert_eq!(e.mvcc().chain(page(0), &Name::Slot(0)).len(), 10);
     // Only v0 is read (by `old`); `new` reads the current page. Inline GC keeps the nine between, the pruner does not.
     let freed = e.mvcc().prune();
     assert_eq!(freed.versions, 9);
-    assert_eq!(e.mvcc().chain(page(0), 0).len(), 1);
+    assert_eq!(e.mvcc().chain(page(0), &Name::Slot(0)).len(), 1);
     assert_eq!(texts(&old, page(0)), ["v0"]);
     assert_eq!(texts(&new, page(0)), ["v10"]);
     assert_eq!(count(&db, "mvcc.pruned"), 1);
@@ -329,7 +329,7 @@ fn a_long_chain_wakes_the_background_pruner() {
         replace(e, 0, &format!("v{n}"));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while e.mvcc().chain(page(0), 0).len() != 1 {
+    while e.mvcc().chain(page(0), &Name::Slot(0)).len() != 1 {
         assert!(Instant::now() < deadline, "the pruner did not run");
         std::thread::sleep(Duration::from_millis(5));
     }

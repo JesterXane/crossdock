@@ -976,11 +976,11 @@ fn check_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
-/// Every `version-record/1` example decodes to its record, and the encoder still writes its bytes (wiki:
-/// CrossDB-Storage-Format, "Version records (DB 28)").
-fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+/// Every `version-record/1` and `/2` example decodes to its record with the current reader, and the encoder still
+/// writes its bytes (wiki: CrossDB-Storage-Format, "Version records (DB 28)").
+fn check_version_record(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_mvcc::VersionRecord;
-    let examples = crossdb_mvcc::golden::examples();
+    let examples = crossdb_mvcc::golden::examples_for(g.version);
     for (name, expected) in &examples {
         let bytes = read(dir, name)?;
         let found = VersionRecord::decode(&bytes, 0)
@@ -1406,6 +1406,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "version-record",
         version: 1,
+        check: check_version_record,
+    },
+    Golden {
+        id: "version-record",
+        version: 2,
         check: check_version_record,
     },
 ];
