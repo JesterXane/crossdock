@@ -213,3 +213,38 @@ fn a_prepared_signature_dumps_like_a_declared_one() {
         );
     });
 }
+
+#[test]
+fn the_run_text_binds_against_the_schema_qualified_catalog() {
+    use crossdb_bind::{Session, bind_statement};
+    use crossdb_crossql::lex::Dialect;
+    use crossdb_crossql::parse::parse;
+    on_big_stack(|c| {
+        let sig = Dynamic::from(c, "item")
+            .unwrap()
+            .join("fk_item_brand_id")
+            .unwrap()
+            .filter("brand.name", Cmp::Eq)
+            .unwrap()
+            .order_by("item.sku", Dir::Desc)
+            .unwrap()
+            .returns_entity()
+            .prepare()
+            .unwrap();
+        let script = parse(&sig.run, Dialect::CrossQl1);
+        assert!(script.is_ok(), "{:?}", script.primary());
+        let given: Vec<_> = sig
+            .params
+            .iter()
+            .map(|p| (format!("${}", p.name), p.ty.clone()))
+            .collect();
+        bind_statement(
+            &sig.run,
+            &script.statements[0],
+            &c.qualified,
+            &mut Session::default(),
+            &given,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e:?}", sig.run));
+    });
+}
