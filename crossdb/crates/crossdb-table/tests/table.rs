@@ -14,7 +14,8 @@ use crossdb_diag::error::Diagnostic;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_sys::events::RecordingSink;
 use crossdb_table::{
-    ColumnDef, Direction, Index, IndexDef, KeyPart, Row, Table, TableDef, TableError, TableStore,
+    ColumnDef, Direction, Index, IndexDef, KeyPart, Row, RowFilter, Table, TableDef, TableError,
+    TableStore,
 };
 use crossdb_txn::{Engine, EngineOptions};
 use crossdb_types::ty::Type;
@@ -72,6 +73,7 @@ fn by_name() -> IndexDef {
         unique: false,
         include: vec![0],
         node_class: 12,
+        filter: None,
     }
 }
 
@@ -82,6 +84,7 @@ fn by_email() -> IndexDef {
         unique: true,
         include: vec![],
         node_class: 12,
+        filter: None,
     }
 }
 
@@ -474,6 +477,7 @@ fn a_new_index_is_filled_from_the_rows() {
                 unique: true,
                 include: vec![1],
                 node_class: 13,
+                filter: None,
             },
         )
         .unwrap();
@@ -676,5 +680,189 @@ fn old_snapshots_read_btree_nodes_through_row_undo() {
     drop(first);
     // With no snapshot left, every record is freed.
     assert_eq!(engine.mvcc().stats().versions, 0);
+    check(&engine, &t);
+}
+
+/// A filter for the tests: rows whose `name` starts with `prefix`; a row named `"boom"` makes it fail with
+/// `InvalidArgument`, as an expression evaluation error would.
+struct NameStarts {
+    prefix: &'static str,
+}
+
+impl RowFilter for NameStarts {
+    fn matches(&self, row: &[Option<Value>]) -> Result<bool, crossdb_diag::Error> {
+        match &row[1] {
+            Some(Value::Text(t)) if t == "boom" => Err(crossdb_diag::Error::new(
+                Code::InvalidArgument,
+                "the test filter refuses boom",
+            )),
+            Some(Value::Text(t)) => Ok(t.starts_with(self.prefix)),
+            _ => Ok(false),
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!("name LIKE '{}%'", self.prefix)
+    }
+}
+
+/// A unique index on `email` over the rows whose name starts with `vip`.
+fn vip_email() -> IndexDef {
+    IndexDef {
+        filter: Some(Arc::new(NameStarts { prefix: "vip" })),
+        ..by_email()
+    }
+}
+
+/// The ids an index holds, in key order.
+fn index_ids(engine: &Engine, t: &Table, n: usize) -> Vec<i64> {
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    let mut out = Vec::new();
+    for e in t
+        .index(n)
+        .unwrap()
+        .scan(&p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)
+        .unwrap()
+    {
+        let row = t.get(&p, e.unwrap().uid).unwrap().unwrap();
+        match row.values[0] {
+            Some(Value::Int64(v)) => out.push(v),
+            _ => panic!("not an INT64 id"),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_filtered_index_holds_only_the_rows_its_filter_matches() {
+    let dir = scratch("filtered");
+    let engine = open(&dir);
+    let mut w = engine.begin_write().unwrap();
+    let t = Table::create(&mut w, people(), vec![by_name(), vip_email()]).unwrap();
+    for i in 1..=6 {
+        let name = if i % 2 == 0 { "vip" } else { "plain" };
+        t.insert(&mut w, &row(i, name, Some(&format!("p{i}@example.test"))))
+            .unwrap();
+    }
+    // Uniqueness holds only among the rows the index holds: a plain row may repeat a vip's email.
+    t.insert(&mut w, &row(7, "plain", Some("p2@example.test")))
+        .unwrap();
+    let e = t
+        .insert(&mut w, &row(8, "vip2", Some("p4@example.test")))
+        .unwrap_err();
+    assert!(matches!(e, TableError::Unique { index: Some(1) }));
+    w.commit().unwrap();
+    assert_eq!(index_ids(&engine, &t, 1), vec![2, 4, 6]);
+    assert_eq!(index_ids(&engine, &t, 0).len(), 7);
+    check(&engine, &t);
+
+    // Updates move rows into and out of the index, and within it.
+    let mut w = engine.begin_write().unwrap();
+    let uid = |w: &mut crossdb_txn::WriteTxn<'_>, id: i64| {
+        t.get_by_key(&w.pages(), &[Some(Value::Int64(id))])
+            .unwrap()
+            .unwrap()
+            .uid
+    };
+    let u1 = uid(&mut w, 1);
+    assert!(
+        t.update(&mut w, u1, &row(1, "vip", Some("a@example.test")))
+            .unwrap()
+    );
+    let u2 = uid(&mut w, 2);
+    assert!(
+        t.update(&mut w, u2, &row(2, "plain", Some("p2@example.test")))
+            .unwrap()
+    );
+    let u4 = uid(&mut w, 4);
+    assert!(
+        t.update(&mut w, u4, &row(4, "vip", Some("z@example.test")))
+            .unwrap()
+    );
+    // Moving a row in is refused when its key is already held.
+    let u3 = uid(&mut w, 3);
+    let e = t
+        .update(&mut w, u3, &row(3, "vip", Some("p6@example.test")))
+        .unwrap_err();
+    assert!(matches!(e, TableError::Unique { index: Some(1) }));
+    w.commit().unwrap();
+    assert_eq!(index_ids(&engine, &t, 1), vec![1, 6, 4]);
+    check(&engine, &t);
+
+    // Deletes remove only the entries the index holds.
+    let mut w = engine.begin_write().unwrap();
+    let u6 = uid(&mut w, 6);
+    let u5 = uid(&mut w, 5);
+    assert!(t.delete(&mut w, u6).unwrap());
+    assert!(t.delete(&mut w, u5).unwrap());
+    w.commit().unwrap();
+    assert_eq!(index_ids(&engine, &t, 1), vec![1, 4]);
+    assert_eq!(index_ids(&engine, &t, 0).len(), 5);
+    check(&engine, &t);
+}
+
+#[test]
+fn a_failing_filter_fails_the_write_with_its_code() {
+    let dir = scratch("filter-error");
+    let engine = open(&dir);
+    let mut w = engine.begin_write().unwrap();
+    let t = Table::create(&mut w, people(), vec![by_name(), vip_email()]).unwrap();
+    t.insert(&mut w, &row(1, "vip", Some("a@example.test")))
+        .unwrap();
+    let e = t
+        .insert(&mut w, &row(2, "boom", Some("b@example.test")))
+        .unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument);
+    assert!(matches!(e, TableError::Filter { index: 1, .. }));
+    assert!(e.to_string().contains("refuses boom"), "{e}");
+    let u1 = t.get_by_key(&w.pages(), &id(1)).unwrap().unwrap().uid;
+    let e = t
+        .update(&mut w, u1, &row(1, "boom", Some("a@example.test")))
+        .unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument);
+    w.commit().unwrap();
+    // Neither failed write changed anything.
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    assert_eq!(
+        ids(t
+            .scan(&p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)
+            .unwrap()),
+        vec![1]
+    );
+    assert_eq!(
+        t.get(&p, u1).unwrap().unwrap().values,
+        row(1, "vip", Some("a@example.test"))
+    );
+    drop(r);
+    assert_eq!(index_ids(&engine, &t, 0), vec![1]);
+    assert_eq!(index_ids(&engine, &t, 1), vec![1]);
+}
+
+#[test]
+fn adding_a_filtered_index_fills_it_with_the_matching_rows() {
+    let dir = scratch("filtered-add");
+    let engine = open(&dir);
+    let mut w = engine.begin_write().unwrap();
+    let mut t = Table::create(&mut w, people(), vec![]).unwrap();
+    for i in 1..=10 {
+        let name = if i % 3 == 0 { "vip" } else { "plain" };
+        // Plain rows repeat one email; the unique filtered index ignores them.
+        let email = if i % 3 == 0 {
+            format!("p{i}@example.test")
+        } else {
+            "same@example.test".to_string()
+        };
+        t.insert(&mut w, &row(i, name, Some(&email))).unwrap();
+    }
+    let n = t.add_index(&mut w, vip_email()).unwrap();
+    w.commit().unwrap();
+    assert_eq!(index_ids(&engine, &t, n), vec![3, 6, 9]);
+    assert_eq!(
+        format!("{:?}", t.index(n).unwrap().def()),
+        format!("{:?}", vip_email())
+    );
+    assert!(format!("{:?}", vip_email()).contains("name LIKE 'vip%'"));
     check(&engine, &t);
 }

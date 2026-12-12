@@ -25,6 +25,12 @@ pub enum TableError {
     Unique { index: Option<usize> },
     /// A stored row or index entry does not decode (`EncodingInvalid`).
     Decode(DecodeError),
+    /// A filtered index's filter failed on a row, so the write fails (decision 106). Its code is the filter
+    /// error's own (for example `DivisionByZero`); `index` is the index's position in the table.
+    Filter {
+        index: usize,
+        error: crossdb_diag::Error,
+    },
 }
 
 impl TableError {
@@ -54,6 +60,9 @@ impl fmt::Display for TableError {
                 write!(f, "unique index {i} already holds this key")
             }
             TableError::Decode(e) => write!(f, "a stored row does not decode: {e}"),
+            TableError::Filter { index, error } => {
+                write!(f, "the filter of index {index} failed: {}", error.message())
+            }
         }
     }
 }
@@ -64,6 +73,7 @@ impl std::error::Error for TableError {
             TableError::Txn(e) => Some(e),
             TableError::Value(e) => Some(e),
             TableError::Decode(e) => Some(e),
+            TableError::Filter { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -103,6 +113,7 @@ impl Diagnostic for TableError {
             TableError::NotNull { .. } => Code::NotNullViolation,
             TableError::Unique { .. } => Code::UniqueViolation,
             TableError::Decode(_) => Code::EncodingInvalid,
+            TableError::Filter { error, .. } => error.code(),
         }
     }
 
@@ -115,6 +126,7 @@ impl Diagnostic for TableError {
                 out.push(Field::new("offset", e.offset as u64));
                 out.push(Field::new("field", e.field.to_string()));
             }
+            TableError::Filter { index, .. } => out.push(Field::new("index", *index as u64)),
             _ => {}
         }
     }

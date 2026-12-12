@@ -3,9 +3,12 @@
 //! storage layer needs of it.
 
 use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
 
 use crossdb_types::key::KeyColumn;
 use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
 use crossdb_unicode::collation::Collation;
 
 use crate::error::TableError;
@@ -70,14 +73,56 @@ pub struct TableDef {
     pub node_class: u8,
 }
 
-/// A secondary index: its key, whether it is unique, the `INCLUDE` columns stored beside each entry and the size
-/// class of its nodes.
-#[derive(Debug, Clone, PartialEq)]
+/// A filtered index's predicate (DB 18 decisions 27 and 103): it decides, for a row's values in column order,
+/// whether the row has an entry in the index. The table layer sits below the query layer, so it knows the filter
+/// only through this trait; `crossdb-eval` implements it for a CrossQL predicate in the IR (decision 101).
+///
+/// A filter is deterministic: the same row always gives the same answer, on every machine, or an index would differ
+/// from a rebuild of it. An error fails the write that asked (decision 106).
+pub trait RowFilter: Send + Sync {
+    /// Whether `row` belongs in the index: `Ok(true)` only when the predicate is true (false and unknown leave the
+    /// row out, as `WHERE` does).
+    fn matches(&self, row: &[Option<Value>]) -> Result<bool, crossdb_diag::Error>;
+
+    /// The predicate's canonical text, for messages and for comparing two definitions.
+    fn describe(&self) -> String;
+}
+
+/// A secondary index: its key, whether it is unique, the `INCLUDE` columns stored beside each entry, the size class
+/// of its nodes and, for a filtered index, its predicate.
+#[derive(Clone)]
 pub struct IndexDef {
     pub key: Vec<KeyPart>,
     pub unique: bool,
     pub include: Vec<usize>,
     pub node_class: u8,
+    /// Only rows for which it is true have an entry (a filtered index); `None` indexes every row.
+    pub filter: Option<Arc<dyn RowFilter>>,
+}
+
+impl fmt::Debug for IndexDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IndexDef")
+            .field("key", &self.key)
+            .field("unique", &self.unique)
+            .field("include", &self.include)
+            .field("node_class", &self.node_class)
+            .field("filter", &self.filter.as_ref().map(|x| x.describe()))
+            .finish()
+    }
+}
+
+/// Two definitions are equal when their keys, uniqueness, `INCLUDE` columns and node sizes are, and their filters
+/// are both absent or describe the same predicate.
+impl PartialEq for IndexDef {
+    fn eq(&self, other: &IndexDef) -> bool {
+        self.key == other.key
+            && self.unique == other.unique
+            && self.include == other.include
+            && self.node_class == other.node_class
+            && self.filter.as_ref().map(|x| x.describe())
+                == other.filter.as_ref().map(|x| x.describe())
+    }
 }
 
 fn check_class(class: u8, what: &str) -> Result<(), TableError> {

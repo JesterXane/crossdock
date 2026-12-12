@@ -158,6 +158,32 @@ impl SecondaryIndex {
         Ok((k, v))
     }
 
+    /// Whether the index holds a row: always for an index without a filter, else when its filter matches. A
+    /// filter error fails the write (decision 106).
+    fn covers(&self, position: usize, row: &[Option<Value>]) -> Result<bool, TableError> {
+        match &self.def.filter {
+            None => Ok(true),
+            Some(f) => f.matches(row).map_err(|error| TableError::Filter {
+                index: position,
+                error,
+            }),
+        }
+    }
+
+    /// The index entry of a row when the index holds it (see `covers`).
+    fn entry_if(
+        &self,
+        position: usize,
+        uid: u64,
+        row: &[Option<Value>],
+    ) -> Result<Option<Pair>, TableError> {
+        if self.covers(position, row)? {
+            self.entry(uid, row).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn decode(&self, value: &[u8]) -> Result<IndexEntry, TableError> {
         let uid = uid_at(value)?;
         let include = if self.def.include.is_empty() {
@@ -274,7 +300,9 @@ impl Table {
             rows.push(r?);
         }
         for r in rows {
-            let (k, v) = index.entry(r.uid, &r.values)?;
+            let Some((k, v)) = index.entry_if(position, r.uid, &r.values)? else {
+                continue;
+            };
             check_size(&index.tree, &k, &v)?;
             if index.def.unique && index.tree.get(&p, &k)?.is_some() {
                 return Err(TableError::Unique {
@@ -350,19 +378,31 @@ impl Table {
         Ok(Row { uid, values })
     }
 
-    /// Every entry a row has: the primary tree's, then each index's.
-    fn entries(&self, uid: u64, row: &[Option<Value>]) -> Result<Vec<Pair>, TableError> {
-        let mut out = Vec::with_capacity(1 + self.indexes.len());
+    /// Every entry a row has: the primary tree's, then each index's (`None` where a filtered index leaves the
+    /// row out).
+    fn entries(&self, uid: u64, row: &[Option<Value>]) -> Result<Entries, TableError> {
         let (k, v) = self.entry(uid, row)?;
         check_size(&self.tree, &k, &v)?;
-        out.push((k, v));
-        for i in &self.indexes {
-            let (k, v) = i.entry(uid, row)?;
-            check_size(&i.tree, &k, &v)?;
-            out.push((k, v));
+        let mut indexes = Vec::with_capacity(self.indexes.len());
+        for (n, i) in self.indexes.iter().enumerate() {
+            let e = i.entry_if(n, uid, row)?;
+            if let Some((k, v)) = &e {
+                check_size(&i.tree, k, v)?;
+            }
+            indexes.push(e);
         }
-        Ok(out)
+        Ok(Entries {
+            primary: (k, v),
+            indexes,
+        })
     }
+}
+
+/// A row's entries: the primary tree's, then each secondary index's, `None` where a filtered index leaves the row
+/// out.
+struct Entries {
+    primary: Pair,
+    indexes: Vec<Option<Pair>>,
 }
 
 impl TableStore for Table {
@@ -372,11 +412,14 @@ impl TableStore for Table {
         let probe = self.entries(0, row)?;
         {
             let p = w.pages();
-            if self.tree.get(&p, &probe[0].0)?.is_some() {
+            if self.tree.get(&p, &probe.primary.0)?.is_some() {
                 return Err(TableError::Unique { index: None });
             }
-            for (n, i) in self.indexes.iter().enumerate() {
-                if i.def.unique && i.tree.get(&p, &probe[n + 1].0)?.is_some() {
+            for (n, (i, e)) in self.indexes.iter().zip(&probe.indexes).enumerate() {
+                if let Some((k, _)) = e
+                    && i.def.unique
+                    && i.tree.get(&p, k)?.is_some()
+                {
                     return Err(TableError::Unique { index: Some(n) });
                 }
             }
@@ -384,9 +427,12 @@ impl TableStore for Table {
         let uid = w.new_uid()?;
         let entries = self.entries(uid, row)?;
         let mut p = w.pages();
-        self.tree.insert(&mut p, &entries[0].0, &entries[0].1)?;
-        for (i, (k, v)) in self.indexes.iter().zip(&entries[1..]) {
-            i.tree.insert(&mut p, k, v)?;
+        self.tree
+            .insert(&mut p, &entries.primary.0, &entries.primary.1)?;
+        for (i, e) in self.indexes.iter().zip(&entries.indexes) {
+            if let Some((k, v)) = e {
+                i.tree.insert(&mut p, k, v)?;
+            }
         }
         Ok(uid)
     }
@@ -405,18 +451,30 @@ impl TableStore for Table {
         let old = self.decode(&old_value)?;
         let before = self.entries(uid, &old.values)?;
         let after = self.entries(uid, row)?;
-        if after[0].0 != before[0].0 && self.tree.get(&p, &after[0].0)?.is_some() {
+        if after.primary.0 != before.primary.0 && self.tree.get(&p, &after.primary.0)?.is_some() {
             return Err(TableError::Unique { index: None });
         }
         for (n, i) in self.indexes.iter().enumerate() {
-            let (b, a) = (&before[n + 1], &after[n + 1]);
-            if i.def.unique && a.0 != b.0 && i.tree.get(&p, &a.0)?.is_some() {
+            if let Some(a) = &after.indexes[n]
+                && i.def.unique
+                && before.indexes[n].as_ref().is_none_or(|b| b.0 != a.0)
+                && i.tree.get(&p, &a.0)?.is_some()
+            {
                 return Err(TableError::Unique { index: Some(n) });
             }
         }
-        put(&self.tree, &mut p, &before[0], &after[0])?;
+        put(&self.tree, &mut p, &before.primary, &after.primary)?;
         for (n, i) in self.indexes.iter().enumerate() {
-            put(&i.tree, &mut p, &before[n + 1], &after[n + 1])?;
+            match (&before.indexes[n], &after.indexes[n]) {
+                (Some(b), Some(a)) => put(&i.tree, &mut p, b, a)?,
+                (Some(b), None) => {
+                    i.tree.delete(&mut p, &b.0)?;
+                }
+                (None, Some(a)) => {
+                    i.tree.insert(&mut p, &a.0, &a.1)?;
+                }
+                (None, None) => {}
+            }
         }
         Ok(true)
     }
@@ -427,10 +485,16 @@ impl TableStore for Table {
             return Ok(false);
         };
         let old = self.decode(&value)?;
+        // Evaluate every filter before the first change, so a filter error changes nothing.
+        let mut keys = Vec::with_capacity(self.indexes.len());
+        for (n, i) in self.indexes.iter().enumerate() {
+            keys.push(i.entry_if(n, uid, &old.values)?.map(|(k, _)| k));
+        }
         self.tree.delete(&mut p, &key)?;
-        for i in &self.indexes {
-            let (k, _) = i.entry(uid, &old.values)?;
-            i.tree.delete(&mut p, &k)?;
+        for (i, k) in self.indexes.iter().zip(&keys) {
+            if let Some(k) = k {
+                i.tree.delete(&mut p, k)?;
+            }
         }
         Locator::clear(&mut p, uid)?;
         Ok(true)
