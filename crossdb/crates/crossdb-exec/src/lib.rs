@@ -7,6 +7,7 @@
 //! - [`cancel`]: cancel tokens and deadlines;
 //! - [`grant`]: memory grants from the shared budget;
 //! - [`spill`]: spill files (`exec-spill/1`);
+//! - [`golden`]: the examples behind `exec-spill/1`'s golden files;
 //! - [`sched`]: workers and the morsel dispenser;
 //! - [`pipeline`]: pipelines, sinks and materialized rows;
 //! - [`join`], [`hashagg`], [`sort`]: the hash join, the hash aggregation, the sort and top-N;
@@ -22,6 +23,7 @@ pub mod cancel;
 pub mod error;
 pub mod eval;
 pub mod exec;
+pub mod golden;
 pub mod grant;
 pub mod hashagg;
 pub mod join;

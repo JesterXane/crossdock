@@ -999,6 +999,37 @@ fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `exec-spill/1` example decodes to its header and rows, and the encoder still writes its bytes (wiki:
+/// CrossDB-Storage-Format, "Executor spill files (DB 41)").
+fn check_exec_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let examples = crossdb_exec::golden::examples();
+    for ex in &examples {
+        let bytes = read(dir, ex.name)?;
+        let wrong = |what: String| fail(dir, ex.name, 0, "executor spill file", what);
+        let (header, batches) =
+            crossdb_exec::spill::decode_file(&ex.types, &bytes).map_err(|e| wrong(e.message))?;
+        let found = (header.query, header.file, header.columns as usize);
+        let expected = (ex.query, ex.file, ex.types.len());
+        if found != expected {
+            return Err(wrong(format!(
+                "has the header {found:?}, expected {expected:?}"
+            )));
+        }
+        let mut rows = Vec::new();
+        for b in &batches {
+            rows.extend(b.rows().map_err(|e| wrong(e.message))?);
+        }
+        let want = ex.rows().map_err(|e| wrong(e.message))?;
+        if rows != want {
+            return Err(wrong(format!("decodes to {rows:?}, expected {want:?}")));
+        }
+        if ex.encode().map_err(|e| wrong(e.message))? != bytes {
+            return Err(wrong("re-encodes to other bytes".to_string()));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
 /// (DB 16)" and "Checkpoint records (DB 17)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
@@ -1383,6 +1414,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "version-record",
         version: 1,
         check: check_version_record,
+    },
+    Golden {
+        id: "exec-spill",
+        version: 1,
+        check: check_exec_spill,
     },
 ];
 

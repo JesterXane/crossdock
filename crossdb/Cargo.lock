@@ -259,6 +259,7 @@ dependencies = [
  "crossdb-buffer",
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
+ "crossdb-exec",
  "crossdb-io",
  "crossdb-ir",
  "crossdb-mvcc",

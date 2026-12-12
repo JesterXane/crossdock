@@ -162,10 +162,11 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `crossdb-ir-text/2` | crossdb-ir | [CrossDB IR Text Format](CrossDB-IR-Text-Format) | `crates/crossdb-ir/golden/crossdb-ir-text/v2/` | `pending:JAM-1039` (the same target as version 1) |
 | `version-record/1` | crossdb-mvcc | [Version records](#version-records-db-28) | `crates/crossdb-mvcc/golden/version-record/v1/` | `pending:JAM-1054` (DB 28: the target lands in DB 28m, JAM-1054) |
 | `crossdb-plan/1` | crossdb-opt | [CrossDB Plan Format](CrossDB-Plan-Format) | `crates/crossdb-opt/golden/crossdb-plan/v1/` | `pending:JAM-1058` (DB 46: the target lands in DB 46c, JAM-1058) |
+| `exec-spill/1` | crossdb-exec | [Executor spill file](#executor-spill-file-exec-spill1) | `crates/crossdb-exec/golden/exec-spill/v1/` | `pending:JAM-1069` (DB 41: the target lands in DB 41a, JAM-1069) |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 
-**Magics and page type IDs.** Eight file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); and `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
+**Magics and page type IDs.** Nine file-prefix magics so far: `CDBLOCK1`, the [holder record](CrossDB-Lock-Holder-Format) in each data directory's `crossdb.lock` (DB 17a), the first format framed by the file prefix; `CDBQUAR_` (`quarantine-log/1`) and `CDBOTLP_` (`otlp-file/1`) (both DB 11); `CDBDATA1`, the [data files](#data-files-data-file1), and `CDBDWB01`, the [doublewrite file](#the-doublewrite-file-doublewrite1) (both DB 13); `CDBWAL01`, the [WAL segments](#segment-files), and `CDBWCTL1`, the [WAL control file](#the-control-file-wal-control1) (both DB 16; their version 2, from DB 17, keeps the magics and raises the file version); `CDBSPIL1`, the [spill files](#spill-file-spill1) (DB 14); and `CDBXSPL1`, the [executor spill files](#executor-spill-file-exec-spill1) (DB 41). The page type IDs are in [Pages](#pages-db-13); only `ROW` (1) is readable so far. The runtime trace and the probe journal have their own magics (on their pages) and predate the file prefix.
 
 ### Epochs
 
@@ -173,7 +174,7 @@ The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack
 | -- | -- | -- |
 | 1 | every format above at version 1, except `wal-segment`, `wal-control` and `crossdb-ir-text` at version 2 | DB 10 (JAM-737); the WAL versions from DB 17 (JAM-744); the IR text version from DB 41 (JAM-768, decision 55) |
 
-The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 46's test-only `crossdb-plan/1` (JAM-773), the rows `EXPLAIN` returns, joined it the same way; its fuzz target is pending on JAM-1058.
+The benchmark harness's two test-only formats, `bench-result/1` and `bench-accepts/1`, joined epoch 1 in DB 9 (JAM-736): until CrossDB's first release, a new format joins the current epoch (approved by the user on 2026-12-09, DB 9 proof decision 24). The CrossQL conformance corpus, `crossql-corpus/1`, joined it the same way in DB 167 (JAM-894). `lock-holder/1` joined it the same way in DB 17a (JAM-953), and `row-record/1` and `row-key/1` in DB 23 (JAM-750). DB 11's `quarantine-log/1` and `otlp-file/1` (JAM-738) joined it the same way. `page-row/1`, `data-file/1` and `doublewrite/1` joined it the same way in DB 13 (JAM-740). DB 11's fuzz targets are pending (`pending:JAM-1008`, DB 6 decision AL): the per-PR gate lists them, and `crossdb-policy formats --release` fails until the targets exist. DB 24's `uca-sortkey/1` (JAM-751) joined it the same way; its fuzz target is pending on JAM-948, the nightly Unicode fuzzing ticket. `wal-segment/1` and `wal-control/1` joined it the same way in DB 16 (JAM-743); their fuzz targets are pending on JAM-1034. DB 17 (JAM-744) added `wal-segment/2` and `wal-control/2`, and epoch 1 now writes them instead of version 1 (DB 17 decision 19, approved by the user on 2026-12-11): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes. Version 1 files are still read (backward compatibility); their fuzz targets are pending on JAM-1035. DB 14's `spill/1` (JAM-741) joined it the same way; its fuzz target is pending on JAM-1043. DB 37's test-only `crossdb-ir-text/1` (JAM-764) joined it the same way; its fuzz target is pending on JAM-1039. DB 28's `version-record/1` (JAM-755) joined it the same way; its fuzz target is pending on JAM-1054. DB 46's test-only `crossdb-plan/1` (JAM-773), the rows `EXPLAIN` returns, joined it the same way; its fuzz target is pending on JAM-1058. DB 41's `exec-spill/1` (JAM-768), the executor's spill files, joined it the same way; its fuzz target is pending on JAM-1069.
 
 ## Primitive format IDs
 
@@ -1010,3 +1011,78 @@ A record is 29 bytes plus its tuple. The link to the next older version of the s
 ### Golden files
 
 Under `crossdb/crates/crossdb-mvcc/golden/version-record/v1/`: `before-image.vr` (commit 42, page 7 of class 12, slot 3, a 15-byte body), `absent.vr` (commit 43, the same page, slot 4) and `empty-body.vr` (commit 2^64 − 2, the last page of class 31, slot 2^32 − 1, an empty body). `crossdb-golden` decodes each one, compares it with the examples in `crossdb-mvcc`, and checks that the encoder still writes the same bytes.
+
+## Executor spill files (DB 41)
+
+The executor (DB 41) runs each query's memory-hungry operators (hash join, hash aggregation, sort, window and MATCH_RECOGNIZE partitions) under a memory grant. When an operator's grant runs out, it writes batches of rows to **executor spill files** and reads them back later: the hash join and aggregation by radix partition, the sort as sorted runs (DB 41 decisions 18 and 19). Like the buffer manager's [spill files](#spill-files-db-14), they are scratch space: never read after the query ends, deleted when it ends however it ends (finished, failed or cancelled), and deleted with the rest of `spill/` when the data directory is opened or closed. Because they are on disk, they are specified, versioned and have golden files (rule 14; DB 41 decisions 7 and 27, approved by the user on 2026-12-11).
+
+### Executor spill file (`exec-spill/1`)
+
+A query's files are `spill/query-<q>.<n>`, where `<q>` is the query's ID and `<n>` numbers the query's files from 0, both in decimal, for example `spill/query-17.3`. A file holds batches of one fixed list of column types, which the operator that wrote it knows; the file does not record the types, only their count. All integers are little-endian.
+
+**Header** (48 bytes):
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..32 | file prefix | magic `CDBXSPL1`, checksum `crc32c/1`, file version 1, header length 48 ([File prefix](#file-prefix)) |
+| 32..40 | query | `u64`, `q`, the same as in the file's name |
+| 40..44 | file | `u32`, `n`, the same as in the file's name |
+| 44..48 | columns | `u32`: the number of columns of every block |
+
+Then zero or more **blocks**, one batch each, until the end of the file. A block holds only the batch's live rows, in order.
+
+**Block header** (24 bytes):
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..4 | rows | `u32`: from 1 to 2048 (the executor's vector size) |
+| 4..8 | columns | `u32`: the same as the file header's |
+| 8..16 | body length | `u64`: the body's length in bytes |
+| 16..20 | checksum | `u32`: `crc32c/1` of the body |
+| 20..24 | reserved | zero |
+
+**Block body.** For each column in order:
+
+1. its **kind** (`u8`), the physical layout of the column's type (table below);
+2. its **validity bitmask**: `⌈rows / 64⌉` `u64` words; bit `i % 64` of word `i / 64` is 1 when row `i` is not NULL. Bits past the last row are zero;
+3. its **values**, one per row, NULL rows included (a NULL row holds the type's zero value), in the layout of its kind.
+
+| Kind | Types | Values |
+| -- | -- | -- |
+| 1 | `BOOLEAN` | one byte per row, 0 or 1 |
+| 2, 3, 4, 5 | `INT8`, `INT16`, `INT32`, `INT64` | `i8`, `i16`, `i32`, `i64` per row |
+| 6, 7, 8, 9 | `UINT8`, `UINT16`, `UINT32`, `UINT64` | `u8`, `u16`, `u32`, `u64` per row |
+| 10, 11, 12 | `FLOAT16`, `FLOAT32`, `FLOAT64` | the IEEE 754 binary16, binary32, binary64 bits per row |
+| 13 | `DATE` | `i32` days per row, as in [Values](#values) |
+| 14 | `TIME` | `i64` ticks per row, as in [Values](#values) |
+| 15 | `TIMETZ` | all rows' `i64` ticks, then all rows' `i16` offsets in minutes |
+| 16 | `TIMESTAMP` | `i64` ticks per row, as in [Values](#values) |
+| 17 | `TIMESTAMPTZ` | all rows' `i64` UTC ticks, then all rows' `i16` offsets in minutes |
+| 18 | `INTERVAL YEAR TO MONTH` | `i32` months per row |
+| 19 | `INTERVAL DAY TO SECOND` | `i64` ticks per row |
+| 20 | `UUID` | 16 bytes per row |
+| 21 | every other type | 16-byte **views**, one per row, then the data length (`u64`) and the data |
+| 22 | `NODE`, `EDGE` | `u32` per row: an index into the block's element table |
+
+A **view** (kind 21) is the value's length `len` (`u32`), then:
+
+- when `len` ≤ 12, the value's bytes, then zeros up to 16 bytes;
+- otherwise the value's first 4 bytes, 4 zero bytes, and the value's offset (`u32`) into the column's data.
+
+A column's data is the bytes of its values longer than 12 bytes, each once, in row order. The bytes of a value are: UTF-8 for `TEXT`; the bytes themselves for `BINARY`; for `PATH`, one `u32` element-table index per element; for every other type, the value's [`row-key/1`](#row-key1) encoding as a one-column ascending key.
+
+**Element table.** After the last column: the number of graph elements (`u32`), then each element as its graph (`u64`), label (`u32`), key length (`u32`) and key bytes. Each element appears once. A `NODE`, `EDGE` or `PATH` value refers to elements by their index in this table, from 0.
+
+**Reading a block** fails with CQ-EXEC-0004 (the spill file is damaged) when: the header's prefix, version or length is wrong, or its column count differs from the operator's; a block header ends early or its reserved bytes are not zero; its column count differs from the file's; its row count is 0 or above 2048; its body length is above 2^31 or runs past the end of the file; the checksum does not match; a column's kind is not the kind of the operator's column type; a validity bitmask has bits past its rows; a `BOOLEAN` byte is not 0 or 1; an inline view has nonzero bytes past its length; a long view's offset and length run past its column's data, or its prefix differs from the data's first 4 bytes, or its middle 4 bytes are not zero; an element is repeated; a non-NULL element index is past the element table; or the body has bytes after its element table. No other version and no other magic is read (DB 41 decision 7).
+
+**Writing.** A file is created directly with its header (not through `<name>.new`), and blocks are appended. It is not flushed to stable storage: it is never read after a crash. An empty batch writes no block. A file being written when its query ends, and every finished file, is deleted when its query ends.
+
+### Golden files
+
+Under `crossdb/crates/crossdb-exec/golden/exec-spill/v1/`:
+
+- `header-only.xspl`: query 1, file 0, three columns, no blocks;
+- `mixed.xspl`: query 9, file 3, one block of 80 live rows (100 written, every fifth row filtered out) of `INT32`, `TEXT` (some NULL, all longer than 12 bytes), `DECIMAL(10,2)`, `TIMESTAMPTZ`, `NODE` (three elements) and `BOOLEAN`;
+- `all-kinds.xspl`: query 2^64 − 1, file 2^32 − 1, one column of each of the 22 kinds, two blocks: one of three rows (the middle one NULL in every column), one of one row.
+
+`crossdb-golden` decodes each one, compares its rows with the examples in `crossdb-exec`, and checks that the encoder still writes the same bytes.
