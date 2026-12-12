@@ -31,6 +31,7 @@
     <Project Path="tests/Crossdock.CrossDb.Native.Tests/Crossdock.CrossDb.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
+    <Project Path="tests/Crossdock.Orm.Generated.Tests/Crossdock.Orm.Generated.Tests.csproj" />
     <Project Path="tests/Crossdock.Orm.Tests/Crossdock.Orm.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />

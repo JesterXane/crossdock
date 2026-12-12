@@ -19,7 +19,7 @@ A project lists its schema files as `OrmSchema` items and references `Crossdock.
 </ItemGroup>
 ```
 
-The root `Directory.Build.targets` imports `build/Crossdock.Orm.targets` into every project. The target does nothing in a project with no `OrmSchema` items. In a project with them, before `CoreCompile` it:
+The targets live in the root `Directory.Build.targets`, which MSBuild imports into every project ([Customize your build by folder](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)). They are written there directly, not imported from another file, because `arch-fitness` reads that file and fails closed on an `Import` (decision 36). They do nothing in a project with no `OrmSchema` items. In a project with them, before `CoreCompile` it:
 
 1. **Hashes the inputs** with MSBuild's built-in `GetFileHash` (SHA-256): each schema file, the namespace, and the compiler's version (decision 7). The compiler's version is the hash of `orm/Cargo.lock` and the sources of `orm-codegen-cli`'s crates.
 2. **Skips the compiler** when the hashes match the stamp `$(IntermediateOutputPath)orm/<file>.stamp`. Touching a file without changing it doesn't regenerate.
@@ -42,7 +42,7 @@ The compiler prints each error in MSBuild's canonical diagnostic format, so `dot
 src/Modules/Crossdock.Pim/pim.cxs(18,52): error ORM-query-bind: CQ-NAME-0002: column "brnd_id" not found
 ```
 
-The code is `ORM-` followed by the ORM checker's or the generator's code (wiki [ORM Schema Format](ORM-Schema-Format) and the codes below). A refused file writes no `.g.cs` and no stamp, so the next build runs the compiler again.
+The code is `ORM-` followed by the ORM checker's or the generator's code (wiki [ORM Schema Format](ORM-Schema-Format) and the codes below). A refused file writes no new `.g.cs`, and its stamp is deleted before the compiler runs, so the next build runs the compiler again. The compiler's own errors (exit code 1, refused; exit code 2, a usage or I/O error) are located; any other failure of `cargo` (it couldn't build the compiler) adds one `ORM-toolchain` error.
 
 The format is Microsoft's ([MSBuild and Visual Studio format for diagnostic messages](https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-diagnostic-format-for-tasks)).
 
