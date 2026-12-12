@@ -3,7 +3,8 @@
 //! Query memory comes from a [`MemoryBudget`]: the buffer pool's budget in the engine
 //! ([`crossdb_buffer::BufferPool::reserve`]), so pages and query memory share one budget, or a [`FixedBudget`] in
 //! tests and the demo. A [`QueryMemory`] is one query's broker: it caps the query's total and hands each operator
-//! (on each worker) a [`Grant`]. A grant reserves from the budget in chunks as the operator grows; when a reservation
+//! (on each worker) a [`Grant`]. A grant reserves from the budget in chunks as the operator grows (each [`CHUNK`] or an eighth of the
+//! query's limit, whichever is smaller); when a reservation
 //! fails, [`Grant::try_use`] says no and the operator spills instead. A grant returns what it holds when it is
 //! dropped, so a cancelled or failed query frees its memory.
 
@@ -67,7 +68,8 @@ impl MemoryBudget for FixedBudget {
     }
 }
 
-/// The bytes a grant reserves at a time (fewer calls into the shared budget).
+/// The most a grant reserves at a time (fewer calls into the shared budget). A chunk is also at most an eighth of
+/// the query's limit, so under a small limit one operator's first chunk doesn't take the whole limit (decision 61).
 pub const CHUNK: u64 = 256 * 1024;
 
 /// One query's memory broker.
@@ -190,7 +192,9 @@ impl Grant {
         }
         if want > self.held {
             let need = want - self.held;
-            let ask = need.max(CHUNK).min(self.cap - self.held);
+            let ask = need
+                .max(CHUNK.min(self.query.limit / 8))
+                .min(self.cap - self.held);
             if self.query.take(ask) {
                 self.held += ask;
             } else if ask > need && self.query.take(need) {
@@ -240,14 +244,14 @@ mod tests {
 
     #[test]
     fn grants_reserve_in_chunks_and_release_on_drop() {
-        let budget = Arc::new(FixedBudget::new(3 * CHUNK));
-        let q = QueryMemory::new(budget.clone(), 2 * CHUNK + 10);
+        let budget = Arc::new(FixedBudget::new(2 * CHUNK + 10));
+        let q = QueryMemory::new(budget.clone(), 16 * CHUNK);
         let mut a = q.grant();
         assert!(a.try_use(10));
         assert_eq!((a.used(), a.held(), budget.used()), (10, CHUNK, CHUNK));
         let mut b = q.grant();
         assert!(b.try_use(CHUNK));
-        // The query's limit leaves 10 bytes: a full chunk fails, the exact need fits.
+        // The budget leaves 10 bytes: a full chunk fails, the exact need fits.
         assert!(a.try_use(CHUNK - 10 + 5));
         assert!(!a.try_use(CHUNK));
         a.free(CHUNK);
@@ -256,5 +260,17 @@ mod tests {
         drop(b);
         assert_eq!((q.held(), budget.used()), (0, 0));
         assert!(q.peak() > 2 * CHUNK);
+    }
+
+    #[test]
+    fn under_a_small_limit_a_chunk_is_an_eighth_of_it() {
+        let q = QueryMemory::fixed(256 * 1024);
+        let mut a = q.grant();
+        assert!(a.try_use(100));
+        assert_eq!(a.held(), 32 * 1024);
+        // The rest of the limit is left for the other operators.
+        let mut b = q.grant();
+        assert!(b.try_use(200 * 1024));
+        assert_eq!(q.held(), 32 * 1024 + 200 * 1024);
     }
 }

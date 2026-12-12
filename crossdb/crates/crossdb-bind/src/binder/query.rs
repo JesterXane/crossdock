@@ -945,7 +945,8 @@ impl Binder<'_> {
             None => None,
         };
         // ORDER BY: an output position, an output name, or an expression over the FROM items.
-        let mut sort: Vec<(Key, bool)> = Vec::new();
+        // Each key, and the select item it names (by position or name), if any.
+        let mut sort: Vec<(Key, Option<usize>)> = Vec::new();
         for spec in order_by {
             let span = self.ast.span(spec.expr);
             let e = if let ast::Expr::Literal(l) = &self.ast[spec.expr]
@@ -953,7 +954,7 @@ impl Binder<'_> {
             {
                 let n = items.len();
                 match self.text(span).parse::<usize>() {
-                    Ok(i) if (1..=n).contains(&i) => (items[i - 1].0, true),
+                    Ok(i) if (1..=n).contains(&i) => (items[i - 1].0, Some(i - 1)),
                     _ => {
                         return Err(self.err(
                             Code::Qry0005,
@@ -966,13 +967,13 @@ impl Binder<'_> {
                     }
                 }
             } else if let ast::Expr::Name(n) = &self.ast[spec.expr]
-                && let Some((e, _)) = items
+                && let Some(i) = items
                     .iter()
-                    .find(|(_, x)| x.as_ref().is_some_and(|x| x.matches(&ident(n))))
+                    .position(|(_, x)| x.as_ref().is_some_and(|x| x.matches(&ident(n))))
             {
-                (*e, true)
+                (items[i].0, Some(i))
             } else {
-                (self.expr(spec.expr, Cx::projection())?, false)
+                (self.expr(spec.expr, Cx::projection())?, None)
             };
             self.sortable_at(e.0, span)?;
             sort.push(((e.0, spec.ascending.unwrap_or(true), spec.nulls_first), e.1));
@@ -986,10 +987,13 @@ impl Binder<'_> {
             for it in &mut items {
                 it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
             }
+            // A key that names a select item reads the item as regrouped (over the aggregate's output); any other
+            // key is regrouped itself.
             for k in &mut sort {
-                if !k.1 {
-                    k.0.0 = self.regroup(k.0.0, &keys, &aggs, agg, Code::Qry0001)?;
-                }
+                k.0.0 = match k.1 {
+                    Some(i) => items[i].0,
+                    None => self.regroup(k.0.0, &keys, &aggs, agg, Code::Qry0001)?,
+                };
             }
             rel = agg;
             if let Some(h) = having {

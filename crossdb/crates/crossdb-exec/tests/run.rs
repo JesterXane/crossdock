@@ -373,6 +373,35 @@ fn aggregates_distinct_and_set_operations() {
             vec![i(9), l(1), Some(Value::Int128(4)), t("e")],
         ])
     );
+    // ORDER BY an aggregate's alias or position reads the aggregate's output.
+    let by_units = vec![
+        vec![i(1), Some(Value::Int128(8))],
+        vec![i(2), Some(Value::Int128(7))],
+        vec![i(9), Some(Value::Int128(4))],
+        vec![None, Some(Value::Int128(2))],
+        vec![i(3), Some(Value::Int128(1))],
+    ];
+    assert_eq!(
+        q(
+            &db,
+            "SELECT part, SUM(qty) AS units FROM orders GROUP BY part ORDER BY units DESC"
+        ),
+        by_units
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT part, SUM(qty) AS units FROM orders GROUP BY part ORDER BY 2 DESC"
+        ),
+        by_units
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT part, COUNT(*) AS n FROM orders GROUP BY part ORDER BY n DESC, part LIMIT 1"
+        ),
+        vec![vec![i(1), l(2)]]
+    );
     assert_eq!(
         q(&db, "SELECT COUNT(*), SUM(v) FROM empty"),
         vec![vec![l(0), None]]
@@ -543,6 +572,38 @@ fn spills(db: &Arc<Db>, sql: &str, small: u64, op: &str, ordered: bool) {
             );
             // Every spill file is deleted and every grant released once the query is done.
             assert!(spill.live_files().is_empty(), "{:?}", spill.live_files());
+            assert_eq!(memory.held(), 0);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// An index nested-loop join under a small grant: its outer side and output may spill, but the inner rows read for
+/// each outer row stay in memory (they are read at once), so it doesn't write a file per outer row.
+#[test]
+fn the_nested_loop_join_reads_its_inner_rows_in_memory() {
+    let db = db();
+    let sql = "SELECT o.id, b.val FROM other o JOIN big b ON b.id = o.id";
+    let want = sorted(q(&db, sql));
+    assert_eq!(want.len(), 20_000);
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let (o, spill, memory, stats) = opts(256 * 1024);
+            let (rows, _) = db.run_with(sql, &ThreadWorkers(4), o).unwrap();
+            assert_eq!(sorted(rows), want);
+            let ops = stats.ops();
+            assert!(
+                ops.contains_key("index nested-loop join"),
+                "the plan is an index nested-loop join: {ops:?}"
+            );
+            assert_eq!(
+                ops.get("nested side").map_or(0, |s| s.spill_files),
+                0,
+                "{ops:?}"
+            );
+            assert!(spill.live_files().is_empty());
             assert_eq!(memory.held(), 0);
         })
         .unwrap()
