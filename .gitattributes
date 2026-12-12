@@ -17,6 +17,10 @@ arch/**/golden/** binary
 # ORM golden files (rule 14; ORM 2, JAM-959), the same: exact bytes. The schema set has a CRLF file on purpose.
 orm/**/golden/** binary
 
+# ORM 5's generated-code snapshots (JAM-962) and their input schema are compared byte for byte, and a declared
+# query's run text keeps its file's line endings: keep LF on every platform, and diff them as text.
+orm/crates/orm-codegen/snapshots/** text eol=lf
+
 # Fuzz corpus and regression inputs (DB 6) are exact bytes named by their hash: never convert line endings.
 crossdb/testing/crossdb-fuzz/corpus/** binary
 crossdb/testing/crossdb-fuzz/regressions/** binary

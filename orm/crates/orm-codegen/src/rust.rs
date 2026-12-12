@@ -408,6 +408,8 @@ fn query_docs(checked: &Checked) -> HashMap<String, Vec<String>> {
 pub fn generate(checked: &Checked) -> Result<String, Error> {
     let model = &checked.model;
     let mut top = Names::new("the schema's module");
+    // Claimed first, so a clash is located at the table or query that makes it.
+    top.claim("queries", "the queries module", Pos::new(1, 1))?;
     let mut tables = Vec::new();
     for t in &model.tables {
         let cols = table_cols(t)?;
@@ -438,7 +440,6 @@ pub fn generate(checked: &Checked) -> Result<String, Error> {
         }
         tables.push((t, cols));
     }
-    top.claim("queries", "the queries module", Pos::new(1, 1))?;
     let mut queries = Vec::new();
     let mut fns = Names::new("the queries module");
     for q in checked.signatures.queries() {
