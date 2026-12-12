@@ -20,6 +20,11 @@
     <ProjectReference Include="..\..\src\Crossdock.Orm\Crossdock.Orm.csproj" />
   </ItemGroup>
 
+  <!-- The generator's C# snapshots, compiled with warnings as errors (JAM-963 decision 18). -->
+  <ItemGroup>
+    <Compile Include="..\..\orm\crates\orm-codegen\snapshots\*.cs" Link="Snapshots\%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
