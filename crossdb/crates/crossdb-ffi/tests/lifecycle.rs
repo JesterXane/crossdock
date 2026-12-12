@@ -149,6 +149,7 @@ fn close(db: *mut crossdb_db) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn another_major_or_a_newer_minor_version_is_refused() {
     let dir = scratch("version");
     for (major, minor) in [(2, 0), (1, 1)] {
@@ -212,6 +213,7 @@ fn run_child(dir: &Path) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn a_second_process_gets_in_use_with_the_holder() {
     let dir = scratch("in-use");
     let db = open(&dir);
@@ -238,6 +240,7 @@ fn a_second_process_gets_in_use_with_the_holder() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn misuse_is_refused_and_counted() {
     let dir = scratch("misuse");
     let db = open(&dir);
@@ -295,6 +298,7 @@ fn misuse_is_refused_and_counted() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn the_wait_handle_is_signalled_while_the_queue_holds_a_completion() {
     let dir = scratch("wait-handle");
     let db = open(&dir);
@@ -337,6 +341,7 @@ fn the_wait_handle_is_signalled_while_the_queue_holds_a_completion() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn a_panic_in_shared_code_poisons_the_database() {
     let dir = scratch("panic-shared");
     let db = open(&dir);

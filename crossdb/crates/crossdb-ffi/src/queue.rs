@@ -288,6 +288,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls the OS: the wait handle is an OS signal")]
     fn take_returns_oldest_first_and_wait_times_out_on_empty() {
         let q = CompletionQueue::new().expect("queue");
         assert!(!q.wait(10));
@@ -302,6 +303,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "calls the OS: the wait handle is an OS signal")]
     fn wait_wakes_when_another_thread_pushes() {
         let q = Arc::new(CompletionQueue::new().expect("queue"));
         let q2 = q.clone();

@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-12, during JAM-754 (DB 27)._
 
-**Status: being built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It is written before the code (rule 14). The decisions behind it are on JAM-754, numbers 1 to 49, all approved by the user from 2026-12-09 to 2026-12-12. They will be in `docs/proof/JAM-754.md`.
+**Status: built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It was written before the code (rule 14). The decisions behind it are numbers 1 to 49 on JAM-754, approved by the user from 2026-12-09 to 2026-12-12, and listed in [`docs/proof/JAM-754.md`](https://github.com/JesterXane/crossdock/blob/main/docs/proof/JAM-754.md).
 
 CrossDB runs inside the calling process through one shared library, `crossdb.dll` on Windows and `libcrossdb.so` on Linux, built from the crate `crossdb/crates/crossdb-ffi`. Every language that can call C can use it: the C header is `crossdb.h`, and .NET calls it through `LibraryImport` declarations in `src/Crossdock.CrossDb.Native`. All three are generated from one declaration file, `crossdb/crates/crossdb-ffi/abi/crossdb.abi`, by `crossdb-abigen` ([ABI declaration file](#abi-declaration-file)).
 

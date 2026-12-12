@@ -216,6 +216,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-ffi-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-ffi",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-ffi-spike"
 version = "0.1.0"
 dependencies = [
