@@ -114,3 +114,25 @@ impl From<crossdb_types::error::ValueError> for ExecError {
 }
 
 pub type Result<T> = std::result::Result<T, ExecError>;
+
+#[cfg(test)]
+mod tests {
+    use super::CODES;
+
+    #[test]
+    fn every_code_is_in_the_catalogue_as_a_run_error() {
+        let cat = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crossdb-crossql/grammar/errors-1.txt"
+        ));
+        for (code, state) in CODES.iter().filter(|(c, _)| *c != "XX000") {
+            let line = cat
+                .lines()
+                .find(|l| l.split_whitespace().next() == Some(code))
+                .unwrap_or_else(|| panic!("{code} isn't in errors-1.txt"));
+            let f: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(f[1], *state, "{code}");
+            assert_eq!(f[2], "run", "{code}");
+        }
+    }
+}
