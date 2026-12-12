@@ -1,0 +1,11 @@
+format 1
+doc "An exempt path, and a column named allow after a path (ORM 4)."
+schema s @4:8
+  table code @6:7
+    column id @7:3 type int32 @7:9
+      key
+    column kind @8:3 type text @8:9
+    comment " reference data, read whole"
+    path by_kind @10:8 (kind @10:17) allow-scan "four rows of reference data, read whole"
+    path by_id @11:8 (id @11:15)
+    column allow @12:3 type text @12:9

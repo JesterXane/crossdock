@@ -1,0 +1,11 @@
+format 1
+
+/// A path exempt from "forbid full scan" (ORM 4): its DDL carries ALLOW SCAN, and it still gets its index.
+schema ref
+
+table code {
+  id    int32  key
+  kind  text
+
+  path by_kind (kind) allow scan "four rows of reference data, read whole"
+}

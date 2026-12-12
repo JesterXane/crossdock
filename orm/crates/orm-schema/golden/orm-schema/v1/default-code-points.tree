@@ -1,0 +1,9 @@
+format 1
+doc "A text default is counted in Unicode code points: \"éa\" is 2 code points and 3 UTF-8 bytes (decision 29)."
+schema s @4:8
+  table t @6:7
+    column id @7:3 type uuid @7:9
+      key
+    column code @8:3 type text @8:9
+      max 2
+      default "éa"

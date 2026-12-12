@@ -1,0 +1,18 @@
+format 1
+
+schema s
+
+table brand {
+  id    uuid  key
+  name  text  unique
+}
+
+table item {
+  id        uuid  key
+  sku       text  unique
+  name      text
+  brand_id  uuid  -> brand.id
+}
+
+/// A row_security predicate that reads the clock.
+row_security now on item for read using `CURRENT_DATE IS NOT NULL`

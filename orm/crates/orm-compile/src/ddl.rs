@@ -3,7 +3,7 @@
 
 use crate::model::*;
 use crate::reserved::is_reserved;
-use orm_schema::ast::{Literal, Type};
+use orm_schema::ast::Literal;
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -30,46 +30,7 @@ fn string(s: &str) -> String {
 
 /// A column's type in DB 23's canonical CrossQL names, with its length or precision option.
 pub fn crossql_type(c: &ColumnModel) -> String {
-    let p = |base: &str, tz: bool| -> String {
-        let head = match c.precision {
-            Some(p) => format!("{base}({p})"),
-            None => base.to_string(),
-        };
-        if tz {
-            format!("{head} WITH TIME ZONE")
-        } else {
-            head
-        }
-    };
-    match c.ty {
-        Type::Boolean => "BOOLEAN".into(),
-        Type::Int(w) => format!("INT{w}"),
-        Type::Uint(w) => format!("UINT{w}"),
-        Type::Decimal(pr, s) => format!("DECIMAL({pr}, {s})"),
-        Type::Float(w) => format!("FLOAT{w}"),
-        Type::Text => match (c.max, c.fixed) {
-            (Some(n), _) => format!("CHARACTER VARYING({n})"),
-            (_, Some(n)) => format!("CHARACTER({n})"),
-            _ => "TEXT".into(),
-        },
-        Type::Binary => match c.max {
-            Some(n) => format!("BINARY VARYING({n})"),
-            None => "BINARY".into(),
-        },
-        Type::Date => "DATE".into(),
-        Type::Time => p("TIME", false),
-        Type::TimeTz => p("TIME", true),
-        Type::Timestamp => p("TIMESTAMP", false),
-        Type::TimestampTz => p("TIMESTAMP", true),
-        Type::IntervalYearToMonth => "INTERVAL YEAR TO MONTH".into(),
-        Type::IntervalDayToSecond => "INTERVAL DAY TO SECOND".into(),
-        Type::Uuid => "UUID".into(),
-        Type::Hierarchy => "HIERARCHY".into(),
-        Type::Node => "NODE".into(),
-        Type::Edge => "EDGE".into(),
-        Type::Json => "JSON".into(),
-        Type::Document => "DOCUMENT".into(),
-    }
+    orm_schema::ast::crossql_type(c.ty, c.max, c.fixed, c.precision)
 }
 
 fn literal(l: &Literal) -> String {
@@ -118,20 +79,39 @@ pub fn order(m: &Model) -> (Vec<usize>, Vec<(usize, usize)>) {
     (out, deferred)
 }
 
-fn foreign_key(m: &Model, t: &TableModel, fk: &ForeignKey) -> String {
+/// A table's name in the DDL: schema-qualified, or bare for [`emit_unqualified`].
+fn table_name(m: &Model, name: &str, qualified: bool) -> String {
+    if qualified {
+        format!("{}.{}", ident(&m.schema), ident(name))
+    } else {
+        ident(name)
+    }
+}
+
+fn foreign_key(m: &Model, t: &TableModel, fk: &ForeignKey, qualified: bool) -> String {
     let target = m.table(&fk.table).expect("a table");
     format!(
-        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} ({})",
+        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
         ident(&fk.name),
         idents(t, &fk.columns),
-        ident(&m.schema),
-        ident(&target.name),
+        table_name(m, &target.name, qualified),
         idents(target, &fk.targets)
     )
 }
 
 /// The whole file's DDL script.
 pub fn emit(m: &Model) -> String {
+    emit_with(m, true)
+}
+
+/// The same script with every table name bare, so texts that name the module's tables unqualified bind against it.
+/// CrossQL has no default schema yet (planned: DB 25), and ORM 4 binds declared queries against this script
+/// (JAM-961 decision 22).
+pub fn emit_unqualified(m: &Model) -> String {
+    emit_with(m, false)
+}
+
+fn emit_with(m: &Model, qualified: bool) -> String {
     let (order, deferred) = order(m);
     let deferred_set: HashSet<(usize, usize)> = deferred.iter().copied().collect();
     let mut out = String::new();
@@ -140,7 +120,7 @@ pub fn emit(m: &Model) -> String {
             out.push('\n');
         }
         let t = &m.tables[i];
-        let q = format!("{}.{}", ident(&m.schema), ident(&t.name));
+        let q = table_name(m, &t.name, qualified);
         let mut lines: Vec<String> = Vec::new();
         for c in &t.columns {
             let mut l = format!("{} {}", ident(&c.name), crossql_type(c));
@@ -186,7 +166,7 @@ pub fn emit(m: &Model) -> String {
         }
         for (k, fk) in t.foreign_keys.iter().enumerate() {
             if !deferred_set.contains(&(i, k)) {
-                lines.push(foreign_key(m, t, fk));
+                lines.push(foreign_key(m, t, fk, qualified));
             }
         }
         for c in &t.checks {
@@ -211,11 +191,11 @@ pub fn emit(m: &Model) -> String {
             lines.push(format!("JOIN DEPENDENCY {}", parts.join(", ")));
         }
         for p in &t.paths {
-            lines.push(format!(
-                "PATH {} ({})",
-                ident(&p.name),
-                idents(t, &p.columns)
-            ));
+            let mut l = format!("PATH {} ({})", ident(&p.name), idents(t, &p.columns));
+            if let Some(r) = &p.allow_scan {
+                let _ = write!(l, " ALLOW SCAN {}", string(r));
+            }
+            lines.push(l);
         }
         let _ = writeln!(out, "CREATE TABLE {q} (\n  {}\n);", lines.join(",\n  "));
         for ix in t.indexes.iter().filter(|ix| !ix.unique) {
@@ -233,10 +213,9 @@ pub fn emit(m: &Model) -> String {
             let t = &m.tables[i];
             let _ = writeln!(
                 out,
-                "ALTER TABLE {}.{} ADD {};",
-                ident(&m.schema),
-                ident(&t.name),
-                foreign_key(m, t, &t.foreign_keys[k])
+                "ALTER TABLE {} ADD {};",
+                table_name(m, &t.name, qualified),
+                foreign_key(m, t, &t.foreign_keys[k], qualified)
             );
         }
     }

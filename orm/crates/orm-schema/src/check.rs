@@ -60,6 +60,9 @@ pub fn check(s: &Schema) -> Result<(), Error> {
                         return Err(dup(&p.name, "parameter"));
                     }
                 }
+                if let Some(t) = &q.returns {
+                    find(t)?;
+                }
             }
             Decl::Policy(p) => policy(p, &find)?,
         }
@@ -248,7 +251,62 @@ fn column(c: &Column) -> Result<(), Error> {
             return bad(format!("'precision {p}' is outside 0 to {MAX_PRECISION}"));
         }
     }
+    if let Some(d) = &c.default {
+        default(c, d)?;
+    }
     Ok(())
+}
+
+/// A `default` fits its column (ORM 4, decisions 26 and 28): `true` and `false` only a boolean column, a number only
+/// a numeric column, and the value must be one DB 23's parser makes for the column's CrossQL type (in range, at its
+/// scale, a valid date or uuid, and so on). A text value is at most `max` or `fixed` characters, counted as Unicode
+/// code points (decision 29; a shorter `fixed` value is padded on assignment), and a binary value at most `max` bytes.
+fn default(c: &Column, d: &Literal) -> Result<(), Error> {
+    use crossdb_types::ty::Type as Cq;
+    use crossdb_types::value::Value;
+    let name = c.crossql_type();
+    let ty = Cq::parse(&name).expect("every column type is a CrossQL type");
+    let numeric = matches!(
+        c.ty,
+        Type::Int(_) | Type::Uint(_) | Type::Decimal(..) | Type::Float(_)
+    );
+    let (text, fits_kind) = match d {
+        Literal::Bool(b) => (b.to_string(), c.ty == Type::Boolean),
+        Literal::Int(n) => (n.to_string(), numeric),
+        Literal::Dec(x) => (x.clone(), numeric),
+        Literal::Str(s) => (s.clone(), true),
+    };
+    let refuse = |why: String| {
+        Err(Error::new(
+            code::BAD_DEFAULT,
+            c.name.loc.0,
+            format!("the default of '{}' doesn't fit {name}: {why}", c.name.text),
+        ))
+    };
+    if !fits_kind {
+        let kind = match d {
+            Literal::Bool(_) => "a boolean",
+            _ => "a number",
+        };
+        return refuse(format!("{kind} is not a value of this type"));
+    }
+    let limit = c.max.or(c.fixed);
+    match Value::parse(&ty, &text) {
+        Ok(Value::Text(t)) if limit.is_some_and(|n| t.chars().count() as i64 > n) => {
+            refuse(format!(
+                "{} characters, more than {}",
+                t.chars().count(),
+                limit.unwrap_or_default()
+            ))
+        }
+        Ok(Value::Binary(b)) if limit.is_some_and(|n| b.len() as i64 > n) => refuse(format!(
+            "{} bytes, more than {}",
+            b.len(),
+            limit.unwrap_or_default()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) => refuse(e.to_string()),
+    }
 }
 
 fn policy<'a>(

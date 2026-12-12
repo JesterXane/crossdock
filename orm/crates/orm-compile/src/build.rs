@@ -381,9 +381,15 @@ fn paths(t: &Table, m: &TableModel) -> Vec<PathModel> {
     t.members
         .iter()
         .filter_map(|mem| match mem {
-            Member::Path { name, columns, .. } => Some(PathModel {
+            Member::Path {
+                name,
+                columns,
+                allow_scan,
+                ..
+            } => Some(PathModel {
                 name: name.text.clone(),
                 columns: cols(m, columns),
+                allow_scan: allow_scan.clone(),
             }),
             _ => None,
         })

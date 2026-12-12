@@ -245,5 +245,5 @@ table pack_level_gtins {
   fd gtin -> item_id, level_role_code
   path by_gtin (gtin)
   path by_item (item_id)
-  check pack_level_gtins_gtin `length(gtin) = 14`
+  check pack_level_gtins_gtin `char_length(gtin) = 14`
 }

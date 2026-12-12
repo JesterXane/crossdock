@@ -1,0 +1,38 @@
+format 1
+
+/// Policy texts in their restricted languages (ORM 4): a row_security predicate, a projection and a duality view
+/// that join on a foreign key, and a downsample.
+schema ops
+
+table holder {
+  id    uuid  key
+  name  text
+}
+
+table account {
+  id        uuid   key
+  holder_id uuid   -> holder.id
+  region    text
+  balance   decimal(18, 2)
+}
+
+table reading {
+  id     uuid  key
+  taken  timestamp with time zone
+  level  float64
+}
+
+table reading_hourly {
+  id     uuid  key
+  taken  timestamp with time zone
+  level  float64
+}
+
+row_security account_region on account for read, update using `region IN ('eu', 'us') AND balance >= 0`
+projection balance_by_holder = `
+  SELECT o.name, SUM(a.balance) AS total
+  FROM account a JOIN holder o ON o.id = a.holder_id
+  GROUP BY o.name
+`
+duality account_doc = `SELECT a.id, a.region, o.name AS holder_name FROM account a JOIN holder o ON a.holder_id = o.id`
+downsample reading_hours on reading by taken every 1 hours into reading_hourly = `FROM reading |> AGGREGATE AVG(level) AS level GROUP BY taken`

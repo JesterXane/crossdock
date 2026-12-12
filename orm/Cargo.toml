@@ -22,5 +22,5 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["syntax", "compile"]
+layers = ["syntax", "compile", "query"]
 path-workspaces = ["../crossdb"]
