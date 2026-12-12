@@ -100,6 +100,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "orm-codegen"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+ "orm-compile",
+ "orm-query",
+ "orm-runtime",
+ "orm-schema",
+]
+
+[[package]]
+name = "orm-codegen-compile"
+version = "0.1.0"
+dependencies = [
+ "orm-codegen",
+ "orm-runtime",
+]
+
+[[package]]
 name = "orm-compile"
 version = "0.1.0"
 dependencies = [
@@ -160,6 +179,13 @@ name = "orm-query-demo"
 version = "0.1.0"
 dependencies = [
  "orm-query",
+]
+
+[[package]]
+name = "orm-runtime"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
 ]
 
 [[package]]
