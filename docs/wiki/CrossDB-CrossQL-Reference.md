@@ -641,6 +641,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0006` | `2201B` | run | - | the regular expression isn't valid |
 | `CQ-RUN-0007` | `22025` | run | - | the LIKE pattern has an escape character with nothing valid after it |
 | `CQ-RUN-0008` | `21000` | run | relational | a scalar subquery returned more than one row |
+| `CQ-RUN-0009` | `2201E` | run | - | a logarithm of zero or a negative number |
+| `CQ-RUN-0010` | `2201F` | run | - | a square root of a negative number, zero to a negative power, or a negative number to a non-integer power |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |

@@ -19,6 +19,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `FormatEpochTooNew` | `0A000` | no | JAM-738 | A file was written by a newer CrossDB whose formats this binary may not write. |
 | `AbiVersionMismatch` | `0A000` | no | JAM-754 | The caller was built for a C ABI version this library cannot serve. |
 
+## Class 21: Cardinality violation
+
+.NET exception: `CrossDbCardinalityException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `CardinalityViolation` | `21000` | no | JAM-745 | A scalar subquery returned more than one row. |
+
 ## Class 22: Data exception
 
 .NET exception: `CrossDbDataException`.
@@ -26,6 +34,15 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `InvalidArgument` | `22023` | no | JAM-738 | A call passed an argument outside the values it accepts. |
+| `DivisionByZero` | `22012` | no | JAM-745 | An expression divided by zero. |
+| `InvalidArgumentForLogarithm` | `2201E` | no | JAM-745 | A logarithm was taken of zero or a negative number. |
+| `InvalidArgumentForPowerFunction` | `2201F` | no | JAM-745 | A square root of a negative number, zero to a negative power, or a negative number to a non-integer power. |
+| `NumericValueOutOfRange` | `22003` | no | JAM-745 | A number is out of range for its type, or a float operation overflowed or underflowed. |
+| `InvalidTextRepresentation` | `22P02` | no | JAM-745 | A text is not a valid value of the type it was converted to. |
+| `InvalidDatetimeFormat` | `22007` | no | JAM-745 | A text is not a valid date or time. |
+| `DatetimeFieldOverflow` | `22008` | no | JAM-745 | A date or time field is out of range. |
+| `InvalidRegularExpression` | `2201B` | no | JAM-745 | A regular expression is not valid. |
+| `InvalidEscapeSequence` | `22025` | no | JAM-745 | A LIKE pattern has an escape character with nothing valid after it. |
 
 ## Class 23: Integrity constraint violation
 

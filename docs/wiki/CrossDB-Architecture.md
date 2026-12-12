@@ -37,9 +37,9 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | -- | -- | -- | -- |
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
 | 1 | storage | `crossdb-buffer` (built, DB 14), `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
-| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
+| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc`, `crossdb-table` (built, DB 18: tables, secondary and filtered indexes) | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-eval` (the expression evaluator, built in part, DB 18), `crossdb-exec`, `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi` (built, DB 27: embedded mode, the C ABI), `crossdb-cli` (binary) | DB 51, DB 52, DB 137 |
@@ -459,6 +459,32 @@ Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` 
 - **Nonnull** (decision 25): a column's declared nullability holds where a node defines it. Above that, a column passed through keeps its input's fact, except on the padded side of an outer join or a left `Apply`, for a group column a grouping set leaves out, and through `GapFill` (only the bucket and partition columns stay). A filter, or the predicate of an inner or semi join, adds the columns whose direct comparison or `is_not_null` test rejects nulls.
 - **Provenance** (decision 16): the base tables each output column may come from, kept while the column passes through; **row ids**: the tables whose row-id column is still an output.
 - **Outer columns**: the columns a subtree uses that no node in it produces. An `Apply` must list exactly its inner side's references to its outer side as `params`, and a returned node may have none.
+
+## The expression evaluator (DB 18)
+
+`crossdb-eval` (`crossdb/crates/crossdb-eval`, query layer) computes one IR expression over one row (DB 18 decisions 100 to 116). `Evaluator::new(ir)` resolves the collations the IR names; `eval(expr, bindings)` returns the value, `None` for NULL, and `eval_bool` a predicate's three-valued result (`crossdb/crates/crossdb-eval/src/eval.rs`). The columns and parameters come from a `Bindings`; `RowBindings` maps IR columns to positions in a row.
+
+| Area | Semantics | Code |
+| -- | -- | -- |
+| Logic and order | Three-valued logic. Arguments are evaluated left to right, and evaluation stops once the result is known: `AND`, `OR`, `CASE`, `COALESCE`, `IN` (decision 116). | `src/eval.rs`, `Evaluator::call` |
+| Comparison | Values compare as their `row-key/1` bytes, so NaN equals NaN and sorts above every number, and −0 equals +0 (decision 113). `TEXT` compares in its collation: an explicit `COLLATE` first, then a column's, else code point order. Rows compare field by field, with ISO/IEC 9075-2's NULL rules. | `src/eval.rs`, `compare`, `equal` |
+| Integers | Computed in 256 bits and checked against the result type: an overflow is CQ-RUN-0002 (22003), and a zero divisor is CQ-RUN-0001 (22012). Division truncates toward zero, and the remainder takes the dividend's sign. | `src/num.rs`, `arith` |
+| `DECIMAL` | Computed exactly on 256-bit coefficients, then rounded once to the result scale, a half away from zero (decision 114). More digits than the precision allows is 22003. | `src/num.rs`, `arith`, `rescale_i256` |
+| Floats | Computed by `crossdb-types`' IEEE 754 core, round to nearest, ties to even. As in PostgreSQL, division by zero is 22012, and a finite overflow, or a non-zero product or quotient that underflows to zero, is 22003 (decision 112). The remainder is exact (C's `fmod`). | `src/num.rs`, `float_arith`, `fmod` |
+| `CAST` | Between numbers (floats round to even, `DECIMAL`s a half away from zero), `BOOLEAN` and integers, text and every non-date type, arrays and rows element by element, and `ANY`. Bad text is CQ-RUN-0003 (22P02). | `src/cast.rs` |
+| Functions | `ABS`, `SIGN`, `CEIL`, `FLOOR`, `ROUND`, `TRUNC`, `MOD`, `GREATEST`, `LEAST`, `COALESCE`, `NULLIF`, `PI`, `SQRT`, `EXP`, `LN`, `LOG`, `LOG10`, `POWER`, the trigonometric functions, all from `grammar/functions-1.txt`. Math domain errors are 2201E (CQ-RUN-0009) and 2201F (CQ-RUN-0010), as in PostgreSQL (decision 115). The libm is `crossdb-prims`' (decision 104). `ROUND(float, n)` rounds the exact binary value, so 2.675 rounds to 2.67. | `src/math.rs`, `src/num.rs`, `round` |
+
+The text, date and time, regular-expression, JSON and graph functions, and the aggregates and windows, return `FeatureNotSupported` (0A000) until they are built. Every error becomes a DB 11 error through `EvalError::to_diag`, with the catalogue code as its `cq` field (decision 111).
+
+**Filtered indexes.** `IrFilter::new(ir, predicate, columns, text)` wraps a predicate as the `RowFilter` that `crossdb-table` calls on every write (decision 103). It refuses, when it is made:
+
+- a predicate that is not `BOOLEAN`;
+- parameters, and columns the table doesn't bind;
+- anything non-deterministic;
+- anything not built yet;
+- rule 19 code, which does not ship until DB 18a (decision 107): a comparison in a non-binary collation, `LIKE`, `SIMILAR` and `LIKE_REGEX`, dates and times, JSON parsing, and the text functions.
+
+A row is in the index when the predicate is TRUE. An evaluation error fails the write with its code (decision 106). The test `a_filtered_index_is_kept_by_an_ir_predicate` (`crossdb/crates/crossdb-eval/tests/filter.rs`) proves this on a real data directory.
 
 ## Access paths and EXPLAIN (DB 46)
 

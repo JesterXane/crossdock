@@ -212,6 +212,22 @@ name = "crossdb-errgen"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-eval"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-io",
+ "crossdb-ir",
+ "crossdb-prims",
+ "crossdb-sys",
+ "crossdb-table",
+ "crossdb-txn",
+ "crossdb-types",
+ "crossdb-unicode",
+ "crossdb-wal",
+]
+
+[[package]]
 name = "crossdb-exec"
 version = "0.1.0"
 

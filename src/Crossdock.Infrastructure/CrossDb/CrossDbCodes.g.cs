@@ -16,8 +16,28 @@ public static class CrossDbCodes
     public const string FormatEpochTooNew = "FormatEpochTooNew";
     /// <summary>The caller was built for a C ABI version this library cannot serve. (0A000.)</summary>
     public const string AbiVersionMismatch = "AbiVersionMismatch";
+    /// <summary>A scalar subquery returned more than one row. (21000.)</summary>
+    public const string CardinalityViolation = "CardinalityViolation";
     /// <summary>A call passed an argument outside the values it accepts. (22023.)</summary>
     public const string InvalidArgument = "InvalidArgument";
+    /// <summary>An expression divided by zero. (22012.)</summary>
+    public const string DivisionByZero = "DivisionByZero";
+    /// <summary>A logarithm was taken of zero or a negative number. (2201E.)</summary>
+    public const string InvalidArgumentForLogarithm = "InvalidArgumentForLogarithm";
+    /// <summary>A square root of a negative number, zero to a negative power, or a negative number to a non-integer power. (2201F.)</summary>
+    public const string InvalidArgumentForPowerFunction = "InvalidArgumentForPowerFunction";
+    /// <summary>A number is out of range for its type, or a float operation overflowed or underflowed. (22003.)</summary>
+    public const string NumericValueOutOfRange = "NumericValueOutOfRange";
+    /// <summary>A text is not a valid value of the type it was converted to. (22P02.)</summary>
+    public const string InvalidTextRepresentation = "InvalidTextRepresentation";
+    /// <summary>A text is not a valid date or time. (22007.)</summary>
+    public const string InvalidDatetimeFormat = "InvalidDatetimeFormat";
+    /// <summary>A date or time field is out of range. (22008.)</summary>
+    public const string DatetimeFieldOverflow = "DatetimeFieldOverflow";
+    /// <summary>A regular expression is not valid. (2201B.)</summary>
+    public const string InvalidRegularExpression = "InvalidRegularExpression";
+    /// <summary>A LIKE pattern has an escape character with nothing valid after it. (22025.)</summary>
+    public const string InvalidEscapeSequence = "InvalidEscapeSequence";
     /// <summary>A NOT NULL column was given no value. (23502.)</summary>
     public const string NotNullViolation = "NotNullViolation";
     /// <summary>A row would duplicate a key that must be unique. (23505.)</summary>
@@ -124,7 +144,17 @@ public static class CrossDbCodes
         [FormatVersionUnknown] = new("FormatVersionUnknown", "0A000", false, "A file or page was written in a format version this binary cannot read."),
         [FormatEpochTooNew] = new("FormatEpochTooNew", "0A000", false, "A file was written by a newer CrossDB whose formats this binary may not write."),
         [AbiVersionMismatch] = new("AbiVersionMismatch", "0A000", false, "The caller was built for a C ABI version this library cannot serve."),
+        [CardinalityViolation] = new("CardinalityViolation", "21000", false, "A scalar subquery returned more than one row."),
         [InvalidArgument] = new("InvalidArgument", "22023", false, "A call passed an argument outside the values it accepts."),
+        [DivisionByZero] = new("DivisionByZero", "22012", false, "An expression divided by zero."),
+        [InvalidArgumentForLogarithm] = new("InvalidArgumentForLogarithm", "2201E", false, "A logarithm was taken of zero or a negative number."),
+        [InvalidArgumentForPowerFunction] = new("InvalidArgumentForPowerFunction", "2201F", false, "A square root of a negative number, zero to a negative power, or a negative number to a non-integer power."),
+        [NumericValueOutOfRange] = new("NumericValueOutOfRange", "22003", false, "A number is out of range for its type, or a float operation overflowed or underflowed."),
+        [InvalidTextRepresentation] = new("InvalidTextRepresentation", "22P02", false, "A text is not a valid value of the type it was converted to."),
+        [InvalidDatetimeFormat] = new("InvalidDatetimeFormat", "22007", false, "A text is not a valid date or time."),
+        [DatetimeFieldOverflow] = new("DatetimeFieldOverflow", "22008", false, "A date or time field is out of range."),
+        [InvalidRegularExpression] = new("InvalidRegularExpression", "2201B", false, "A regular expression is not valid."),
+        [InvalidEscapeSequence] = new("InvalidEscapeSequence", "22025", false, "A LIKE pattern has an escape character with nothing valid after it."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),
@@ -180,6 +210,7 @@ public static class CrossDbCodes
     internal static CrossDbException ForClass(CrossDbCode code, string message, string? traceId, Exception? inner) => code.SqlState[..2] switch
     {
         "0A" => new CrossDbFeatureNotSupportedException(code, message, traceId, inner),
+        "21" => new CrossDbCardinalityException(code, message, traceId, inner),
         "22" => new CrossDbDataException(code, message, traceId, inner),
         "23" => new CrossDbIntegrityException(code, message, traceId, inner),
         "40" => new CrossDbSerializationException(code, message, traceId, inner),
@@ -197,6 +228,10 @@ public static class CrossDbCodes
 
 /// <summary>A CrossDB error in SQLSTATE class 0A (Feature not supported).</summary>
 public sealed class CrossDbFeatureNotSupportedException(CrossDbCode code, string message, string? traceId, Exception? inner)
+    : CrossDbException(code, message, traceId, inner);
+
+/// <summary>A CrossDB error in SQLSTATE class 21 (Cardinality violation).</summary>
+public sealed class CrossDbCardinalityException(CrossDbCode code, string message, string? traceId, Exception? inner)
     : CrossDbException(code, message, traceId, inner);
 
 /// <summary>A CrossDB error in SQLSTATE class 22 (Data exception).</summary>

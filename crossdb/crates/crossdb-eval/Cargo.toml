@@ -1,0 +1,35 @@
+[package]
+name = "crossdb-eval"
+description = "CrossDB query: the expression evaluator over DB 37's logical IR (DB 18 decisions 100-102)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "query"
+
+[dependencies]
+# The expressions it evaluates (DB 37). Query layer.
+crossdb-ir = { path = "../crossdb-ir" }
+# Types, values, decimals, soft floats and `row-key/1` comparison (DB 23, DB 24). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+# Collations for TEXT comparison (DB 24). Platform layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
+# The libm for the math functions (DB 18 decision 104). Platform layer.
+crossdb-prims = { path = "../crossdb-prims" }
+# DB 11's error model (error codes). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
+# The `RowFilter` hook that filtered indexes call (DB 18 decision 103). Transactions layer.
+crossdb-table = { path = "../crossdb-table" }
+
+[dev-dependencies]
+# Data directories for the filtered-index test (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Event sinks for the tests.
+crossdb-sys = { path = "../crossdb-sys" }
+# The engine the filtered-index test writes through (DB 28a).
+crossdb-txn = { path = "../crossdb-txn" }
+# Small log segments for the tests.
+crossdb-wal = { path = "../crossdb-wal" }
