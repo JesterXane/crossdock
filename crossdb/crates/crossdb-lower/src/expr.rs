@@ -33,7 +33,13 @@ impl Lowerer<'_> {
         self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))
     }
 
-    fn call(&mut self, func: Func, ty: Type, args: Vec<Arg>, at: BExpr) -> Result<ExprId> {
+    pub(crate) fn call(
+        &mut self,
+        func: Func,
+        ty: Type,
+        args: Vec<Arg>,
+        at: BExpr,
+    ) -> Result<ExprId> {
         self.add(Expr::Call { func, ty, args }, at)
     }
 

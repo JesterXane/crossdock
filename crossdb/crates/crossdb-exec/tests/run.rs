@@ -822,7 +822,8 @@ fn refused_scans_and_unsupported_operators() {
             let (o, _, _, _) = opts(PLENTY);
             let e = db
                 .run_with(
-                    "SELECT part, COUNT(*) FROM orders GROUP BY ROLLUP (part)",
+                    "FROM orders |> MATCH_RECOGNIZE (ORDER BY id MEASURES COUNT(*) AS n ONE ROW PER MATCH \
+                     SEEK PATTERN (a b) DEFINE b AS b.qty > PREV(b.qty))",
                     &ThreadWorkers(1),
                     o,
                 )

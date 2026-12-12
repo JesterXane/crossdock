@@ -983,6 +983,7 @@ impl Binder<'_> {
         let (mut items, mut sort, having) = (items, sort, having);
         if grouped {
             let aggs = std::mem::take(&mut self.aggregates);
+            self.check_grouping(&keys, &aggs)?;
             let agg = self.aggregate(rel, &keys, &aggs, sets, span);
             for it in &mut items {
                 it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
@@ -1083,6 +1084,7 @@ impl Binder<'_> {
                 ast::Expr::Row(l) if in_sets => vec![list(self, l, keys)?],
                 _ => vec![vec![self.key(*e, keys)?]],
             },
+            GroupingElement::Empty => vec![Vec::new()],
             GroupingElement::Rollup(l) => {
                 let ks = list(self, l, keys)?;
                 (0..=ks.len()).rev().map(|n| ks[..n].to_vec()).collect()

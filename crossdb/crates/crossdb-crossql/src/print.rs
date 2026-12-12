@@ -1510,6 +1510,7 @@ impl<'a> Printer<'a> {
                 self.w(")");
             }
             GroupingElement::Expr(e) => self.expr(*e),
+            GroupingElement::Empty => self.w("()"),
         }
     }
 
@@ -2926,6 +2927,12 @@ impl<'a> Printer<'a> {
             Expr::At => self.w("@"),
             Expr::Name(n) => self.ident(n),
             Expr::Call(c) => self.call(c),
+            Expr::Grouping(v) => {
+                self.kw(Kw::Grouping);
+                self.g("(");
+                self.exprs(v);
+                self.w(")");
+            }
             Expr::Member { base, field } => {
                 self.expr(*base);
                 self.g(".");

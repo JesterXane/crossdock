@@ -755,6 +755,13 @@ impl Parser<'_> {
                 Expr::Interval { value, qualifier }
             }
             Tok::Kw(Kw::Exists) => self.exists()?,
+            Tok::Kw(Kw::Grouping) if self.nth(1) == Tok::Punct(P::LParen) => {
+                self.bump();
+                self.expect_p(P::LParen)?;
+                let args = self.expr_list()?;
+                self.expect_p(P::RParen)?;
+                Expr::Grouping(args)
+            }
             Tok::Kw(Kw::Value) => {
                 self.bump();
                 self.expect_p(P::LBrace)?;

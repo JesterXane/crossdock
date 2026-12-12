@@ -37,6 +37,7 @@
 /*@ ll2 GqlPartCommon: RETURN NO BINDINGS vs a returned column named no */
 /*@ ll2 DropStatement: DROP GRAPH TYPE x vs a graph named type */
 /*@ ll2 BaseType: TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY */
+/*@ ll2 GroupingElement: ( ) (the empty grouping set) vs ( and an expression; GROUPING SETS vs GROUPING ( (the GROUPING function as a key) */
 
 /* == Lexical structure ==
    CrossQL lexes as SQL does by default. Under DIALECT GQL (a statement header, or the session default), the rules in
@@ -189,6 +190,7 @@ GroupByClause ::= 'GROUP' 'BY' SetQuantifier? GroupingElement (',' GroupingEleme
 GroupingElement ::= 'ROLLUP' '(' Expr (',' Expr)* ')'
                   | 'CUBE' '(' Expr (',' Expr)* ')'
                   | 'GROUPING' 'SETS' '(' GroupingElement (',' GroupingElement)* ')'
+                  | '(' ')'
                   | Expr
 HavingClause ::= 'HAVING' Expr
 WindowClause ::= 'WINDOW' WindowDefinition (',' WindowDefinition)*
@@ -640,6 +642,7 @@ Primary ::= Literal
           | ('DATE' | 'TIME' | 'TIMESTAMP' | 'DATETIME' | 'DURATION') StringLiteral?
           | 'INTERVAL' StringLiteral IntervalQualifier
           | 'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')
+          | 'GROUPING' '(' Expr (',' Expr)* ')'
           | 'VALUE' '{' GqlProcedureBody '}'
           | 'DEFAULT'
           | JsonFunction

@@ -445,16 +445,20 @@ impl<'a> Exec<'a> {
                 grouping,
                 aggs,
             } => {
-                if sets.is_some() || grouping.is_some() {
-                    return Err(not_supported("GROUPING SETS, ROLLUP and CUBE"));
-                }
                 let flow = self.node(inputs[0], cx).await?;
-                self.aggregate(n, group, aggs, flow, cx).await
-            }
-            Op::Distinct { on } => {
-                if on.is_some() {
-                    return Err(not_supported("DISTINCT ON"));
+                match sets {
+                    Some(sets) => {
+                        self.grouping_sets(n, group, sets, *grouping, aggs, flow, cx)
+                            .await
+                    }
+                    None => self.aggregate(n, group, aggs, flow, cx).await,
                 }
+            }
+            Op::Distinct { on: Some(on) } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.distinct_on(n, on, flow, cx).await
+            }
+            Op::Distinct { on: None } => {
                 let flow = self.node(inputs[0], cx).await?;
                 let cols = self.outputs(self.ir_node(inputs[0])).to_vec();
                 self.aggregate(n, &cols, &[], flow, cx).await
@@ -801,7 +805,7 @@ impl<'a> Exec<'a> {
         cx: &Cx<'_>,
     ) -> Result<Flow> {
         if kind == ApplyKind::Mark {
-            return Err(not_supported("a mark Apply"));
+            return self.mark_apply(n, params, out, inputs, cx).await;
         }
         let left = self.node(inputs[0], cx).await?;
         let (lrows, llayout, ordered) = self.materialize(left, cx, "apply outer").await?;
@@ -890,6 +894,95 @@ impl<'a> Exec<'a> {
         Ok(self.with_outer(f, cx))
     }
 
+    /// A mark Apply (DB 42 decision 4): each left row gains a BOOLEAN that is the ISO three-valued OR of the
+    /// condition over the inner rows: TRUE when some inner row makes it TRUE, else NULL when some makes it NULL,
+    /// else FALSE (no inner rows give FALSE). This is what `IN`, `= ANY`, `NOT IN` and `EXISTS` in an expression
+    /// need. An inner side with no parameters runs once.
+    async fn mark_apply(
+        &self,
+        n: NodeId,
+        params: &[ColId],
+        out: Option<ColId>,
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let Op::Apply { on: Some(on), .. } = &self.ir.node(n).op else {
+            return Err(ExecError::internal("a mark Apply without a condition"));
+        };
+        let mark = out.ok_or_else(|| ExecError::internal("a mark Apply without a column"))?;
+        let left = self.node(inputs[0], cx).await?;
+        let (lrows, llayout, ordered) = self.materialize(left, cx, "mark apply outer").await?;
+        let mut ppos = Vec::with_capacity(params.len());
+        let mut ptypes = Vec::with_capacity(params.len());
+        for p in params {
+            let i = llayout
+                .iter()
+                .position(|c| c == p)
+                .ok_or_else(|| ExecError::internal("an Apply parameter isn't in its left input"))?;
+            ppos.push(i);
+            ptypes.push(lrows.types[i].clone());
+        }
+        let ilayout = self.outputs(self.ir_node(inputs[1])).to_vec();
+        let mut combined = llayout.clone();
+        combined.extend(ilayout.iter().copied());
+        let cond = self.compile(*on, &combined)?;
+        let mut out_layout = llayout.clone();
+        out_layout.push(mark);
+        let mut out_types = lrows.types.clone();
+        out_types.push(Type::Boolean);
+        let fixed = if params.is_empty() {
+            Some(
+                self.run_inner(inputs[1], &[], &[], Vec::new(), cx, None)
+                    .await?
+                    .values()?,
+            )
+        } else {
+            None
+        };
+        let env = Arc::clone(&cx.shared.env);
+        let mut spool = RowSpool::new(out_types, &cx.shared, "mark apply");
+        for b in lrows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let lv: Vec<Option<Value>> = (0..b.columns.len())
+                    .map(|c| b.value(c, r))
+                    .collect::<Result<_>>()?;
+                let owned;
+                let inner: &[Vec<Option<Value>>] = match &fixed {
+                    Some(rows) => rows,
+                    None => {
+                        let pv: Vec<Option<Value>> = ppos.iter().map(|i| lv[*i].clone()).collect();
+                        owned = self
+                            .run_inner(inputs[1], params, &ptypes, pv, cx, None)
+                            .await?
+                            .values()?;
+                        &owned
+                    }
+                };
+                let mut result = Some(false);
+                let mut row = lv.clone();
+                for iv in inner {
+                    row.truncate(lv.len());
+                    row.extend(iv.iter().cloned());
+                    match cond.test(&row, &env)? {
+                        Some(true) => {
+                            result = Some(true);
+                            break;
+                        }
+                        None => result = None,
+                        Some(false) => {}
+                    }
+                }
+                let mut o = lv;
+                o.push(result.map(Value::Boolean));
+                spool.push_values(&o)?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(spool.into_rows()?), out_layout, ordered);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
     async fn aggregate(
         &self,
         n: NodeId,
@@ -898,6 +991,24 @@ impl<'a> Exec<'a> {
         flow: Flow,
         cx: &Cx<'_>,
     ) -> Result<Flow> {
+        let rows = self.aggregate_by(group, aggs, flow, cx, false).await?;
+        let mut layout = group.to_vec();
+        layout.extend(aggs.iter().map(|a| a.col));
+        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// Aggregates `flow` by `group`: rows of the group columns, then the aggregates. With no group columns there is
+    /// one row even for no input when there are aggregates or `global` is set.
+    async fn aggregate_by(
+        &self,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+        global: bool,
+    ) -> Result<Rows> {
         let ir = self.ir;
         let mut gpos = Vec::with_capacity(group.len());
         let mut gtypes = Vec::with_capacity(group.len());
@@ -967,15 +1078,13 @@ impl<'a> Exec<'a> {
                 within_group,
             }));
         }
-        let mut layout = group.to_vec();
-        layout.extend(aggs.iter().map(|a| a.col));
         let spec = AggSpec {
             group_types: gtypes,
             colls,
             defs,
-            global: group.is_empty() && !aggs.is_empty(),
+            global: group.is_empty() && (global || !aggs.is_empty()),
         };
-        let rows = hash_aggregate(
+        hash_aggregate(
             spec,
             vec![AggSource {
                 flow,
@@ -985,8 +1094,98 @@ impl<'a> Exec<'a> {
             &cx.shared,
             cx.workers,
         )
-        .await?;
-        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        .await
+    }
+
+    /// `GROUPING SETS`, `ROLLUP` and `CUBE` (DB 42 decisions 4 and 14): one aggregation per grouping set, in the
+    /// listed order (a set listed twice gives its groups twice, as ISO says). A group column the set leaves out is
+    /// NULL in that set's rows. The grouping column, when the IR has one, is an `INT64` bitmask over `group`: bit
+    /// `len - 1 - i` is 1 when the set leaves out group column `i`, so `GROUPING(c, …)` is read from it with ISO's
+    /// bit order. An empty set aggregates every row into one, even when there are none.
+    #[allow(clippy::too_many_arguments)]
+    async fn grouping_sets(
+        &self,
+        n: NodeId,
+        group: &[ColId],
+        sets: &[Vec<ColId>],
+        grouping: Option<ColId>,
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (input, layout, _) = self.materialize(flow, cx, "grouping sets input").await?;
+        let mut out_layout = group.to_vec();
+        out_layout.extend(grouping.iter().copied());
+        out_layout.extend(aggs.iter().map(|a| a.col));
+        let mut out_types: Vec<Type> = group
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        if grouping.is_some() {
+            out_types.push(Type::Int64);
+        }
+        out_types.extend(aggs.iter().map(|a| self.ir.column(a.col).ty.clone()));
+        let mut out = RowSpool::new(out_types, &cx.shared, "grouping sets");
+        for set in sets {
+            let mut f = Flow::rows(Arc::clone(&input), layout.clone(), false);
+            f = self.with_outer(f, cx);
+            let agg = self.aggregate_by(set, aggs, f, cx, set.is_empty()).await?;
+            let mut mask = 0i64;
+            for (i, c) in group.iter().enumerate() {
+                if !set.contains(c) {
+                    mask |= 1i64 << (group.len() - 1 - i);
+                }
+            }
+            for row in agg.values()? {
+                cx.shared.cancel.check()?;
+                let mut o = Vec::with_capacity(out_layout.len());
+                for c in group {
+                    o.push(match set.iter().position(|x| x == c) {
+                        Some(p) => row[p].clone(),
+                        None => None,
+                    });
+                }
+                if grouping.is_some() {
+                    o.push(Some(Value::Int64(mask)));
+                }
+                o.extend(row[set.len()..].iter().cloned());
+                out.push_values(&o)?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), out_layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `DISTINCT ON (cols)` (DB 42 decision 15): the first row of each group of equal `cols` values, in the input's
+    /// order (a sort below makes "first" well defined; with none, any row of the group). NULLs are equal here, as in
+    /// `DISTINCT`.
+    async fn distinct_on(&self, n: NodeId, on: &[ColId], flow: Flow, cx: &Cx<'_>) -> Result<Flow> {
+        let mut pos = Vec::with_capacity(on.len());
+        let mut colls = Vec::with_capacity(on.len());
+        for c in on {
+            pos.push(
+                flow.pos(*c).ok_or_else(|| {
+                    ExecError::internal("a DISTINCT ON column isn't in its input")
+                })?,
+            );
+            colls.push(column_collation(self.ir, *c)?);
+        }
+        let (rows, layout, ordered) = self.materialize(flow, cx, "distinct on").await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = RowSpool::new(rows.types.clone(), &cx.shared, "distinct on");
+        for b in rows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let key: Vec<Option<Value>> =
+                    pos.iter().map(|p| b.value(*p, r)).collect::<Result<_>>()?;
+                let k = crate::keys::eq_key(&key, &colls, true)?.unwrap_or_default();
+                if seen.insert(k) {
+                    out.push_row_from(&b, r)?;
+                }
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), layout, ordered);
         f.card = self.card(n);
         Ok(self.with_outer(f, cx))
     }
@@ -1292,9 +1491,13 @@ impl<'a> Exec<'a> {
             f.card = self.card(n);
             return Ok(f);
         }
-        if ties {
-            return Err(not_supported("WITH TIES without ORDER BY"));
-        }
+        // WITH TIES with no ORDER BY (DB 42 decision 4): ISO makes every row a peer of every other, so once one row
+        // is taken all the rest tie with it. A count of 0 takes none.
+        let count_v = if ties && count_v != Some(0) {
+            None
+        } else {
+            count_v
+        };
         let flow = self.node(input, cx).await?;
         let layout = flow.layout.clone();
         let ordered = flow.ordered;

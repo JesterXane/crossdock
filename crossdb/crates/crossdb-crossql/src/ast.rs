@@ -495,6 +495,8 @@ pub enum GroupingElement {
     Cube(Vec<Id<Expr>>),
     Sets(Vec<GroupingElement>),
     Expr(Id<Expr>),
+    /// `()`: the empty grouping set, one group of every row (DB 42 decision 14).
+    Empty,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1674,6 +1676,9 @@ pub enum Expr {
     /// A column, variable or other name.
     Name(Ident),
     Call(Box<Call>),
+    /// `GROUPING(e, …)`: which of the grouping keys `e, …` the current grouping set aggregates away, as a bitmask
+    /// (ISO; DB 42 decision 14).
+    Grouping(Vec<Id<Expr>>),
     Member {
         base: Id<Expr>,
         field: Ident,

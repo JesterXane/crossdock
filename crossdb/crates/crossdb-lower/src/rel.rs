@@ -11,6 +11,7 @@ use crossdb_ir::op::{
 };
 use crossdb_ir::{ColId, ColSet, Column, Expr, ExprId, Func, NodeId, Op};
 use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
 
 use crate::{Lowerer, Result, internal, qname};
 
@@ -729,28 +730,112 @@ impl Lowerer<'_> {
         }
         let mut aggs = Vec::new();
         let mut cols = group.clone();
+        // `GROUPING(…)` calls: each one's column, bound call and argument key positions (DB 42 decision 14).
+        let mut groupings: Vec<(ColId, BExpr, Vec<usize>)> = Vec::new();
         for (i, e) in rel.exprs[keys..].iter().enumerate() {
             let col = self.new_col(&rel.columns[keys + i], span)?;
-            aggs.push(self.agg_call(*e, col, &mut input)?);
+            if let Some(args) = self.grouping_args(*e, &rel.exprs[..keys]) {
+                groupings.push((col, *e, args));
+            } else {
+                aggs.push(self.agg_call(*e, col, &mut input)?);
+            }
             cols.push(col);
         }
         let plain = sets.len() == 1 && sets[0].len() == keys;
+        let grouping = if !plain && !groupings.is_empty() {
+            Some(self.temp_col(Type::Int64, false, span)?)
+        } else {
+            None
+        };
+        let set_lists: Vec<Vec<usize>> = sets.to_vec();
         let sets = (!plain).then(|| {
             sets.iter()
                 .map(|s| s.iter().map(|i| group[*i]).collect())
                 .collect()
         });
-        let n = self.node(
+        let agg_cols: Vec<ColId> = aggs.iter().map(|a| a.col).collect();
+        let mut n = self.node(
             Op::Aggregate {
-                group,
+                group: group.clone(),
                 sets,
-                grouping: None,
+                grouping,
                 aggs,
             },
             vec![input],
             span,
         )?;
+        if !groupings.is_empty() {
+            // Each GROUPING value is a constant per grouping set, so a CASE over the grouping column's bitmask
+            // (bit `keys - 1 - i` set when the set leaves key `i` out) gives it.
+            let mut out: Vec<OutItem> = group
+                .iter()
+                .chain(&agg_cols)
+                .map(|c| OutItem {
+                    col: *c,
+                    expr: None,
+                })
+                .collect();
+            for (col, at, args) in &groupings {
+                let value = |set: &[usize]| -> i32 {
+                    let m = args.len();
+                    let mut v = 0i32;
+                    for (j, k) in args.iter().enumerate() {
+                        if !set.contains(k) {
+                            v |= 1 << (m - 1 - j);
+                        }
+                    }
+                    v
+                };
+                let x = match grouping {
+                    None => self.lit(Type::Int32, Some(Value::Int32(value(&set_lists[0]))), *at)?,
+                    Some(g) => {
+                        let gref = self.add(Expr::Col(g), *at)?;
+                        let mut cargs = Vec::new();
+                        for set in &set_lists {
+                            let mut mask = 0i64;
+                            for k in 0..keys {
+                                if !set.contains(&k) {
+                                    mask |= 1i64 << (keys - 1 - k);
+                                }
+                            }
+                            let m = self.lit(Type::Int64, Some(Value::Int64(mask)), *at)?;
+                            let c = self.call(
+                                Func::Eq,
+                                Type::Boolean,
+                                vec![Arg::Expr(gref), Arg::Expr(m)],
+                                *at,
+                            )?;
+                            let v = self.lit(Type::Int32, Some(Value::Int32(value(set))), *at)?;
+                            cargs.push(Arg::Expr(c));
+                            cargs.push(Arg::Expr(v));
+                        }
+                        self.call(Func::Case, Type::Int32, cargs, *at)?
+                    }
+                };
+                out.push(OutItem {
+                    col: *col,
+                    expr: Some(x),
+                });
+            }
+            n = self.node(Op::Project { out }, vec![n], span)?;
+        }
         Ok((n, cols))
+    }
+
+    /// When `e` is a `GROUPING(…)` call, the positions in `keys` of its arguments (the binder replaced each with
+    /// the key it names).
+    fn grouping_args(&self, e: BExpr, keys: &[BExpr]) -> Option<Vec<usize>> {
+        let bound::ExprKind::Call { function, args, .. } = &self.bexpr(e).kind else {
+            return None;
+        };
+        if !std::ptr::eq(*function, &crossdb_bind::functions::GROUPING) {
+            return None;
+        }
+        Some(
+            args.iter()
+                .map(|a| keys.iter().position(|k| k == a).unwrap_or(0))
+                .collect(),
+        )
     }
 
     fn sort(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {

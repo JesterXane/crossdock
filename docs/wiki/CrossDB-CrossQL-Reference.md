@@ -642,6 +642,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-QRY-0006` | `42803` | bind | relational | an aggregate function is used where aggregates aren't allowed |
 | `CQ-QRY-0007` | `42P10` | bind | relational | the column list names more columns than the query has |
 | `CQ-QRY-0008` | `42P20` | bind | relational | the window frame is invalid |
+| `CQ-QRY-0009` | `42803` | bind | relational | GROUPING takes at most 31 arguments, each a grouping key of its query |
 | `CQ-RUN-0001` | `22012` | run | - | division by zero |
 | `CQ-RUN-0002` | `22003` | run | - | the number is out of range for its type |
 | `CQ-RUN-0003` | `22P02` | run | - | the text isn't a valid value of the target type |
@@ -1010,6 +1011,7 @@ GroupByClause ::= 'GROUP' 'BY' SetQuantifier? GroupingElement (',' GroupingEleme
 GroupingElement ::= 'ROLLUP' '(' Expr (',' Expr)* ')'
                   | 'CUBE' '(' Expr (',' Expr)* ')'
                   | 'GROUPING' 'SETS' '(' GroupingElement (',' GroupingElement)* ')'
+                  | '(' ')'
                   | Expr
 HavingClause ::= 'HAVING' Expr
 WindowClause ::= 'WINDOW' WindowDefinition (',' WindowDefinition)*
@@ -1481,6 +1483,7 @@ Primary ::= Literal
           | ('DATE' | 'TIME' | 'TIMESTAMP' | 'DATETIME' | 'DURATION') StringLiteral?
           | 'INTERVAL' StringLiteral IntervalQualifier
           | 'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')
+          | 'GROUPING' '(' Expr (',' Expr)* ')'
           | 'VALUE' '{' GqlProcedureBody '}'
           | 'DEFAULT'
           | JsonFunction
@@ -1626,6 +1629,7 @@ Each exception lets one rule look at more than one token to choose a branch. Eve
 | `GqlPartCommon` | 2 | RETURN NO BINDINGS vs a returned column named no |
 | `DropStatement` | 2 | DROP GRAPH TYPE x vs a graph named type |
 | `BaseType` | 2 | TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY |
+| `GroupingElement` | 2 | ( ) (the empty grouping set) vs ( and an expression; GROUPING SETS vs GROUPING ( (the GROUPING function as a key) |
 
 <!-- crossql:end exceptions -->
 
