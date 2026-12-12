@@ -60,7 +60,12 @@ pub fn dump(m: &Model) -> String {
             let _ = writeln!(out, "  jd {}", parts.join(", "));
         }
         for p in &t.paths {
-            let _ = writeln!(out, "  path {} ({})", p.name, list(&p.columns));
+            let exempt = p
+                .allow_scan
+                .as_ref()
+                .map(|r| format!(" allow scan {r:?}"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  path {} ({}){exempt}", p.name, list(&p.columns));
         }
         for ix in &t.indexes {
             let _ = writeln!(

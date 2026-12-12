@@ -290,7 +290,17 @@ pub enum StatementBody {
         version: Option<Span>,
     },
     SetSessionCharacteristics(Vec<TransactionMode>),
+    /// `SET SESSION SCAN POLICY FORBID | ALLOW` (DB 46, JAM-773).
+    SetSessionScanPolicy {
+        forbid: bool,
+    },
     SetTransaction(Vec<TransactionMode>),
+    /// `EXPLAIN [ANALYZE] statement` (DB 46, JAM-773). `span` covers `EXPLAIN [ANALYZE]`.
+    Explain {
+        analyze: bool,
+        span: Span,
+        body: Box<StatementBody>,
+    },
     /// GQL session commands, one or more.
     Session(Vec<SessionCommand>),
 }
@@ -1283,8 +1293,13 @@ pub enum Rule5Declaration {
     FunctionalDependency { from: Vec<Ident>, to: Vec<Ident> },
     /// `MULTIVALUED DEPENDENCY (from) ->> (to)`.
     MultivaluedDependency { from: Vec<Ident>, to: Vec<Ident> },
-    /// `PATH name (cols)`: a declared query path.
-    Path { name: Ident, columns: Vec<Ident> },
+    /// `PATH name (cols) [ALLOW SCAN 'reason']`: a declared query path, and the written reason a full scan may
+    /// answer it (DB 46).
+    Path {
+        name: Ident,
+        columns: Vec<Ident>,
+        allow_scan: Option<Literal>,
+    },
     /// `JOIN DEPENDENCY (cols), (cols)...`: two or more components.
     JoinDependency(Vec<Vec<Ident>>),
 }

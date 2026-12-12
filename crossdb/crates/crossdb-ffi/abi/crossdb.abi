@@ -1,0 +1,312 @@
+abi 1.0
+
+# CrossDB's embedded-mode C ABI, c-abi/1 (DB 27, JAM-754). Specified on the wiki page CrossDB-C-ABI; the syntax is in
+# its section "ABI declaration file". crossdb-abigen generates crossdb.h, the Rust structs and signature checks
+# (src/abi.rs) and the C# declarations (src/Crossdock.CrossDb.Native/CrossDbNative.g.cs) from this file.
+
+# Versions.
+const CROSSDB_ABI_MAJOR: u32 = 1
+const CROSSDB_ABI_MINOR: u32 = 0
+
+# Status codes (crossdb_status).
+const CROSSDB_OK: i32 = 0
+const CROSSDB_DONE: i32 = 1
+const CROSSDB_TIMEOUT: i32 = 2
+const CROSSDB_ERROR: i32 = -1
+const CROSSDB_MISUSE: i32 = -2
+const CROSSDB_INVALID_ARGUMENT: i32 = -3
+const CROSSDB_PANIC: i32 = -4
+const CROSSDB_POISONED: i32 = -5
+const CROSSDB_IN_USE: i32 = -6
+const CROSSDB_VERSION_MISMATCH: i32 = -7
+const CROSSDB_QUEUE_FULL: i32 = -8
+
+# Statement languages.
+const CROSSDB_LANG_CROSSQL: u32 = 1
+const CROSSDB_LANG_COMMAND: u32 = 2
+
+# Submission kinds and flags.
+const CROSSDB_SUBMIT_STATEMENT: u32 = 1
+const CROSSDB_SUBMIT_BATCH: u32 = 2
+const CROSSDB_SUBMIT_COMMIT: u32 = 1
+
+# Column layouts.
+const CROSSDB_LAYOUT_FIXED: u8 = 1
+const CROSSDB_LAYOUT_VARIABLE: u8 = 2
+const CROSSDB_LAYOUT_ELEMENT: u8 = 3
+const CROSSDB_LAYOUT_HANDLE: u8 = 4
+
+# Limits.
+const CROSSDB_BATCH_ROWS: u32 = 4096
+const CROSSDB_INLINE_LIMIT: u64 = 1048576
+const CROSSDB_MAX_IN_FLIGHT: u32 = 1024
+const CROSSDB_MAX_BATCH_STATEMENTS: u32 = 4096
+const CROSSDB_WAIT_FOREVER: u32 = 4294967295
+
+handle crossdb_db
+handle crossdb_conn
+handle crossdb_stmt
+handle crossdb_reply
+handle crossdb_batch
+
+struct crossdb_trace size 32 since 1.0
+  trace_id: u8[16]
+  span_id: u8[8]
+  flags: u8
+  reserved: u8[7]
+
+struct crossdb_open_options size 16 since 1.0
+  size: u32
+  abi_major: u16
+  abi_minor: u16
+  flags: u32
+  reserved: u32
+
+struct crossdb_exec_options size 40 since 1.0
+  size: u32
+  flags: u32
+  trace: crossdb_trace
+
+struct crossdb_error_field size 32 since 1.0
+  key: str
+  value: str
+
+struct crossdb_error_info size 96 since 1.0
+  size: u32
+  status: i32
+  sqlstate: u8[8]
+  code: str
+  message: str
+  crossql_code: str
+  span_start_line: u32
+  span_start_column: u32
+  span_end_line: u32
+  span_end_column: u32
+  fields: *const crossdb_error_field
+  field_count: u32
+  transient: u32
+
+struct crossdb_value size 40 since 1.0
+  size: u32
+  is_null: u32
+  descriptor: *const u8
+  descriptor_len: u64
+  bytes: *const u8
+  bytes_len: u64
+
+struct crossdb_submission size 72 since 1.0
+  size: u32
+  kind: u32
+  tag: u64
+  statements: *const *mut crossdb_stmt
+  statement_count: u32
+  flags: u32
+  target_core: u32
+  reserved: u32
+  trace: crossdb_trace
+
+struct crossdb_completion size 24 since 1.0
+  size: u32
+  status: i32
+  tag: u64
+  reply: *mut crossdb_reply
+
+struct crossdb_str size 16 since 1.0
+  ptr: *const u8
+  len: u64
+
+struct crossdb_element size 32 since 1.0
+  graph: u64
+  label: u32
+  reserved: u32
+  key: *const u8
+  key_len: u64
+
+struct crossdb_column size 128 since 1.0
+  size: u32
+  type_code: u8
+  layout: u8
+  reserved8: u8[2]
+  width: u32
+  reserved: u32
+  name: str
+  descriptor: *const u8
+  descriptor_len: u64
+  validity: *const u64
+  data: *const u8
+  data_len: u64
+  offsets: *const u64
+  graph: str
+  labels: *const crossdb_str
+  label_count: u32
+  reserved2: u32
+  shape: str
+
+struct crossdb_batch_header size 56 since 1.0
+  size: u32
+  column_count: u32
+  row_count: u64
+  columns: *const crossdb_column
+  nodes: *const crossdb_element
+  node_count: u64
+  edges: *const crossdb_element
+  edge_count: u64
+
+export crossdb_abi_version since 1.0
+  returns u32
+
+export crossdb_open since 1.0
+  in path: utf8
+  in options: *const crossdb_open_options
+  out out_db: *mut *mut crossdb_db
+  returns crossdb_status
+
+export crossdb_close since 1.0
+  in db: *mut crossdb_db
+  returns crossdb_status
+
+export crossdb_db_error since 1.0
+  in db: *mut crossdb_db
+  out out_info: *mut crossdb_error_info
+  returns crossdb_status
+
+export crossdb_metrics since 1.0
+  in db: *mut crossdb_db
+  out buffer: *mut u8
+  in capacity: u64
+  out out_len: *mut u64
+  returns crossdb_status
+
+export crossdb_connect since 1.0
+  in db: *mut crossdb_db
+  out out_conn: *mut *mut crossdb_conn
+  returns crossdb_status
+
+export crossdb_disconnect since 1.0
+  in conn: *mut crossdb_conn
+  returns crossdb_status
+
+export crossdb_conn_error since 1.0
+  in conn: *mut crossdb_conn
+  out out_info: *mut crossdb_error_info
+  returns crossdb_status
+
+export crossdb_prepare since 1.0
+  in conn: *mut crossdb_conn
+  in language: u32
+  in text: utf8
+  out out_stmt: *mut *mut crossdb_stmt
+  returns crossdb_status
+
+export crossdb_finalize since 1.0
+  in stmt: *mut crossdb_stmt
+  returns crossdb_status
+
+export crossdb_bind since 1.0
+  in stmt: *mut crossdb_stmt
+  in index: u32
+  in value: *const crossdb_value
+  returns crossdb_status
+
+export crossdb_bind_text since 1.0
+  in stmt: *mut crossdb_stmt
+  in index: u32
+  in descriptor: bytes
+  in text: utf8
+  returns crossdb_status
+
+export crossdb_clear_bindings since 1.0
+  in stmt: *mut crossdb_stmt
+  returns crossdb_status
+
+export crossdb_execute since 1.0
+  in stmt: *mut crossdb_stmt
+  in options: *const crossdb_exec_options
+  returns crossdb_status
+
+export crossdb_fetch since 1.0
+  in stmt: *mut crossdb_stmt
+  out out_batch: *mut *mut crossdb_batch
+  returns crossdb_status
+
+export crossdb_explain since 1.0
+  in conn: *mut crossdb_conn
+  in text: utf8
+  in options: *const crossdb_exec_options
+  out out_batch: *mut *mut crossdb_batch
+  returns crossdb_status
+
+export crossdb_submit since 1.0
+  in conn: *mut crossdb_conn
+  in submission: *const crossdb_submission
+  returns crossdb_status
+
+export crossdb_poll since 1.0
+  in conn: *mut crossdb_conn
+  out completions: *mut crossdb_completion
+  in capacity: u32
+  out out_count: *mut u32
+  returns crossdb_status
+
+export crossdb_wait since 1.0
+  in conn: *mut crossdb_conn
+  in timeout_ms: u32
+  returns crossdb_status
+
+export crossdb_wait_handle since 1.0
+  in conn: *mut crossdb_conn
+  out out_handle: *mut u64
+  returns crossdb_status
+
+export crossdb_reply_count since 1.0
+  in reply: *mut crossdb_reply
+  out out_count: *mut u32
+  returns crossdb_status
+
+export crossdb_reply_status since 1.0
+  in reply: *mut crossdb_reply
+  in index: u32
+  out out_status: *mut i32
+  returns crossdb_status
+
+export crossdb_reply_error since 1.0
+  in reply: *mut crossdb_reply
+  in index: u32
+  out out_info: *mut crossdb_error_info
+  returns crossdb_status
+
+export crossdb_reply_batch since 1.0
+  in reply: *mut crossdb_reply
+  in index: u32
+  in batch_index: u32
+  out out_batch: *mut *mut crossdb_batch
+  returns crossdb_status
+
+export crossdb_reply_release since 1.0
+  in reply: *mut crossdb_reply
+  returns crossdb_status
+
+export crossdb_batch_info since 1.0
+  in batch: *mut crossdb_batch
+  out out_header: *mut *const crossdb_batch_header
+  returns crossdb_status
+
+export crossdb_batch_release since 1.0
+  in batch: *mut crossdb_batch
+  returns crossdb_status
+
+export crossdb_value_fetch since 1.0
+  in batch: *mut crossdb_batch
+  in handle: u64
+  out out_bytes: *mut *const u8
+  out out_len: *mut u64
+  returns crossdb_status
+
+export crossdb_value_text since 1.0
+  in batch: *mut crossdb_batch
+  in column: u32
+  in row: u64
+  out buffer: *mut u8
+  in capacity: u64
+  out out_len: *mut u64
+  returns crossdb_status

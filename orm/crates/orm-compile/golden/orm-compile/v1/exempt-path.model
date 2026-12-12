@@ -1,0 +1,9 @@
+schema ref
+table code @6:7
+  column id INT32
+  column kind TEXT
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  path by_kind (kind) allow scan "four rows of reference data, read whole"
+  index ix_code_pk_id (id) unique [pk]
+  index ix_code_path_by_kind (kind) [path]

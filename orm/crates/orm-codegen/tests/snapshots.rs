@@ -1,0 +1,70 @@
+//! The generated Rust for every input schema, compared byte for byte with `snapshots/<name>.rs` (decision 12).
+//! `ORM_SNAPSHOT_WRITE=1 cargo test -p orm-codegen` rewrites them for review. Each snapshot also passes
+//! `rustfmt --check`, so the emitter writes rustfmt's layout itself.
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+/// Each input schema and the snapshot it generates.
+fn inputs() -> Vec<(PathBuf, &'static str)> {
+    let golden = root().join("../orm-query/golden/orm-query/v1");
+    let modules = root().join("../../../src/Modules");
+    vec![
+        (root().join("snapshots/types.cxs"), "types"),
+        (golden.join("queries.cxs"), "queries"),
+        (golden.join("policies.cxs"), "policies"),
+        (golden.join("query-returns-join.cxs"), "query-returns-join"),
+        (modules.join("Crossdock.Pim/pim.cxs"), "pim"),
+        (
+            modules.join("Crossdock.Messaging/messaging.cxs"),
+            "messaging",
+        ),
+    ]
+}
+
+fn rustfmt_check(path: &Path) -> Result<(), String> {
+    let out = Command::new("rustfmt")
+        .args(["--edition", "2024", "--check"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("rustfmt: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+#[test]
+fn snapshots() {
+    let write = std::env::var_os("ORM_SNAPSHOT_WRITE").is_some();
+    let mut failures = Vec::new();
+    for (input, name) in inputs() {
+        let got = match orm_codegen::generate_file(&input) {
+            Ok(code) => code,
+            Err(e) => {
+                failures.push(format!("{name}: refused: {e}"));
+                continue;
+            }
+        };
+        let snap = root().join(format!("snapshots/{name}.rs"));
+        if write {
+            std::fs::write(&snap, &got).unwrap();
+        }
+        match std::fs::read_to_string(&snap) {
+            Ok(want) if want == got => {}
+            Ok(_) => failures.push(format!("{name}: differs from {}", snap.display())),
+            Err(e) => failures.push(format!("{name}: {}: {e}", snap.display())),
+        }
+        if let Err(diff) = rustfmt_check(&snap) {
+            failures.push(format!("{name}: not in rustfmt's layout:\n{diff}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

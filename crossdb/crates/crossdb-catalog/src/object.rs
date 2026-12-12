@@ -82,8 +82,18 @@ pub struct Rule5 {
     pub multivalued: Vec<(Vec<usize>, Vec<usize>)>,
     /// `JOIN DEPENDENCY (cols), (cols), ...`.
     pub join: Vec<Vec<Vec<usize>>>,
-    /// `PATH name (cols)`: the declared query paths.
-    pub paths: Vec<(Ident, Vec<usize>)>,
+    /// `PATH name (cols) [ALLOW SCAN 'reason']`: the declared query paths.
+    pub paths: Vec<QueryPath>,
+}
+
+/// A declared query path (rule 5): `PATH name (cols)`, with `ALLOW SCAN 'reason'` when a full scan may answer it
+/// (DB 46, wiki CrossDB-CrossQL-Reference, "Scan policy").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryPath {
+    pub name: Ident,
+    pub columns: Vec<usize>,
+    /// The written reason a full scan may answer the path; `None` when an index must.
+    pub allow_scan: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

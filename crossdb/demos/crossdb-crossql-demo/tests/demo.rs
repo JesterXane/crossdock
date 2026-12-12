@@ -20,7 +20,7 @@ fn part_1_everything_passes_and_every_family_has_cases() {
     let fams = i.families();
     assert_eq!(
         fams.len(),
-        15,
+        16,
         "every family but fixture, which holds setups"
     );
     assert!(i.setups() > 0);

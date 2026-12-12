@@ -194,8 +194,10 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
         Expect::Error { code, span, .. } => match catalogue.get(code)?.stage {
             Stage::Lex | Stage::Parse => return None,
             Stage::Bind => Some((code.as_str(), span.to_string())),
-            Stage::Lower | Stage::Run => None,
+            Stage::Lower | Stage::Plan | Stage::Run => None,
         },
+        // Version 2 only: not a CrossQL error, so nothing to bind.
+        Expect::Unspanned { .. } => return None,
     };
     Some(bind(c, setups, d, bind_error))
 }

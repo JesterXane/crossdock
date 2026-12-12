@@ -964,6 +964,17 @@ pub struct Statement {
     /// The privileges the statement needs, sorted, each once.
     pub privileges: Vec<Privilege>,
     pub span: Span,
+    /// Set for `EXPLAIN statement` (DB 46): the rest of the statement is the one explained.
+    pub explain: Option<Explain>,
+}
+
+/// `EXPLAIN [ANALYZE]` before a statement (DB 46 decision 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Explain {
+    /// Always false until DB 46b: the binder refuses `EXPLAIN ANALYZE` (`CQ-PLAN-0003`).
+    pub analyze: bool,
+    /// The span of `EXPLAIN [ANALYZE]`.
+    pub span: Span,
 }
 
 impl Statement {

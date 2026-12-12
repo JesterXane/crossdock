@@ -1,0 +1,20 @@
+[package]
+name = "crossdb-plan-demo"
+description = "CrossDB demo: EXPLAIN of a join and a graph MATCH as rows and a tree, SCAN POLICY FORBID refusing a full scan until an index exists, an exempt query path, every declared path of a DDL script planned under FORBID, the planning metrics, and an interactive --repl (DB 46 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+crossdb-opt = { path = "../../crates/crossdb-opt" }

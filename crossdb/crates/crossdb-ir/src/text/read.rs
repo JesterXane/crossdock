@@ -92,6 +92,7 @@ pub(crate) fn read(text: &str) -> Result<Ir, ReadError> {
                 ir: &r.ir,
                 num: &r.num,
                 names: true,
+                base_names: false,
             };
             let want = printer.props_line(&r.ir.node(node).props);
             if line != want {

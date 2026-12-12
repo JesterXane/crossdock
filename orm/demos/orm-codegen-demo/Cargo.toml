@@ -1,0 +1,18 @@
+[package]
+name = "orm-codegen-demo"
+description = "The ORM 5 visual demo (JAM-962 decision 14): generated Rust, dirty bits, views over batches, typed query functions and the module files generated and compiled; plus `generate <file>`."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+orm-codegen = { path = "../../crates/orm-codegen" }
+orm-runtime = { path = "../../crates/orm-runtime" }
+
+[build-dependencies]
+orm-codegen = { path = "../../crates/orm-codegen" }

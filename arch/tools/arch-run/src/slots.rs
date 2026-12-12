@@ -11,9 +11,12 @@ pub const GATEWAY: [u8; 4] = [169, 254, 1, 1];
 /// The interface name inside every instance (decision 69).
 pub const INNER_INTERFACE: &str = "eth0";
 
-/// The host end of an instance's veth pair: `cx` plus the first 13 hex digits of its ID (decision 69).
-pub fn host_interface(id_hex: &str) -> String {
-    format!("cx{}", &id_hex[..13])
+/// The host end of an instance's veth pair: `cx` plus its slot in decimal (decision 69, amended 2026-12-11). A slot
+/// is held by one instance from its start until it is removed and is kept in its state file, so the name is unique
+/// on the node and the same after a runner restart. The node agent picks instance IDs freely (decision 47), so a
+/// name from the ID's first digits could clash. `cx` and at most 10 digits fit IFNAMSIZ.
+pub fn host_interface(slot: u32) -> String {
+    format!("cx{slot}")
 }
 
 /// An IPv4 subnet, `a.b.c.d/p`, with no host bits set.
@@ -195,8 +198,19 @@ mod tests {
 
     #[test]
     fn host_interface_names_fit_ifnamsiz() {
-        let n = host_interface("0123456789abcdef0123456789abcdef");
-        assert_eq!(n, "cx0123456789abc");
+        assert_eq!(host_interface(0), "cx0");
+        let n = host_interface(u32::MAX);
+        assert_eq!(n, "cx4294967295");
         assert!(crate::rtnl::ifname_ok(&n));
+    }
+
+    // Scene 7 of the demo started c000…0005 and c000…0006 side by side; when the name came from the ID's first 13
+    // hex digits, both got `cxc000000000000` and the second start failed with EEXIST.
+    #[test]
+    fn instances_whose_ids_share_a_prefix_get_different_host_interfaces() {
+        let mut s = Slots::default();
+        let a = s.take(4).expect("a free slot");
+        let b = s.take(4).expect("a second free slot");
+        assert_ne!(host_interface(a), host_interface(b));
     }
 }

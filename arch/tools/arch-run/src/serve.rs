@@ -332,6 +332,7 @@ struct StartJob {
     volumes: Vec<Volume>,
     secrets: Vec<Secret>,
     start: u32,
+    slot: u32,
     uid_base: u32,
     address: [u8; 4],
 }
@@ -365,6 +366,7 @@ fn run_start(node: &Node, j: &StartJob) -> Result<(Started, u32), StartError> {
             volumes: &j.volumes,
             secrets: &j.secrets,
             start: j.start,
+            slot: j.slot,
             uid_base: j.uid_base,
             address: j.address,
             filter: Filter::Enforce,
@@ -373,7 +375,7 @@ fn run_start(node: &Node, j: &StartJob) -> Result<(Started, u32), StartError> {
     )?;
     let fail = |s: Started, why: String| {
         let _ = s.launched.init.wait();
-        let _ = start::clean_up_run(&node.state, &j.id);
+        let _ = start::clean_up_run(&node.state, &j.id, j.slot);
         Err(StartError::new("start-failed", why))
     };
     match s.launched.await_entry(START_LIMIT) {
@@ -671,7 +673,7 @@ impl Daemon {
                         self.dir
                             .save(&st)
                             .map_err(|e| format!("save {}: {e}", id_hex(&id)))?;
-                        let _ = start::clean_up_run(&self.node.state, &id);
+                        let _ = start::clean_up_run(&self.node.state, &id, st.slot);
                         self.event(id, EventKind::Exited(st.exit));
                     }
                     Settled::Idle => {}
@@ -1075,6 +1077,7 @@ impl Daemon {
             volumes,
             secrets,
             start: 1,
+            slot: st.slot,
             uid_base: st.uid_base,
             address: st.address,
         };
@@ -1125,6 +1128,7 @@ impl Daemon {
             volumes: i.st.volumes.clone(),
             secrets,
             start: i.st.start,
+            slot: i.st.slot,
             uid_base: i.st.uid_base,
             address: i.st.address,
         };
@@ -1204,7 +1208,7 @@ impl Daemon {
             return;
         };
         let hex = id_hex(&id);
-        let _ = start::clean_up_run(&self.node.state, &id);
+        let _ = start::clean_up_run(&self.node.state, &id, i.st.slot);
         if let Some(cg) = self.node.tree.open(&id)
             && let Err(e) = cg.remove()
         {
@@ -1394,7 +1398,7 @@ impl Daemon {
         if let Err(e) = self.dir.save(&i.st) {
             eprintln!("arch-run serve: save {}: {e}", id_hex(&id));
         }
-        if let Err(e) = start::clean_up_run(&self.node.state, &id) {
+        if let Err(e) = start::clean_up_run(&self.node.state, &id, i.st.slot) {
             eprintln!("arch-run serve: clean up the run of {}: {e}", id_hex(&id));
         }
         self.metrics.exits += 1;

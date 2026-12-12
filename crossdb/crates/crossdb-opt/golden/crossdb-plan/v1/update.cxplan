@@ -1,0 +1,14 @@
+crossdb-plan 1
+-- setup
+CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
+CREATE INDEX item_name_price ON item (name, price);
+CREATE TABLE stock (item_id BIGINT NOT NULL REFERENCES item (id), site TEXT NOT NULL, qty BIGINT NOT NULL,
+  PRIMARY KEY (item_id, site));
+CREATE TABLE codes (code TEXT PRIMARY KEY, kind TEXT NOT NULL, PATH by_kind (kind) ALLOW SCAN 'four rows, read whole');
+-- statement
+EXPLAIN UPDATE stock SET qty = qty - 1 WHERE item_id = $1 AND site = $2
+-- rows
+node	parent	operator	object	access	index	seek_columns	predicate	scan_check	exemption	estimate_rows	actual_rows
+1	\N	Update	stock	\N	\N	\N	\N	\N	\N	\N	\N
+2	1	Filter	\N	\N	\N	\N	and(eq(stock.item_id, $1), eq(stock.site, $2))	\N	\N	\N	\N
+3	2	Scan	stock	index-seek	PRIMARY KEY	item_id, site	and(eq(stock.item_id, $1), eq(stock.site, $2))	indexed	\N	\N	\N

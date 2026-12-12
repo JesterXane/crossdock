@@ -59,7 +59,9 @@ pub fn bind_script(
     for st in &script.statements {
         let bound = bind_statement(src, st, catalog, session, given)?;
         authorize(&bound, auth)?;
-        if let Kind::Ddl(ddl) = &bound.kind {
+        if let Kind::Ddl(ddl) = &bound.kind
+            && bound.explain.is_none()
+        {
             crate::apply::apply(catalog, ddl).map_err(|e| {
                 BindError::new(
                     Code::Ddl0001,

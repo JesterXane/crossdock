@@ -12,8 +12,10 @@ pub enum Kw {
     After,
     Aggregate,
     All,
+    Allow,
     Alter,
     Always,
+    Analyze,
     Ancestor,
     Ancestors,
     And,
@@ -112,6 +114,7 @@ pub enum Kw {
     Except,
     Exclude,
     Exists,
+    Explain,
     Export,
     Extend,
     Extract,
@@ -129,6 +132,7 @@ pub enum Kw {
     Float64,
     Following,
     For,
+    Forbid,
     Foreign,
     Fork,
     Format,
@@ -260,6 +264,7 @@ pub enum Kw {
     Permute,
     Pivot,
     Placing,
+    Policy,
     Preceding,
     Precision,
     Preserve,
@@ -293,6 +298,7 @@ pub enum Kw {
     Rows,
     Savepoint,
     Scalar,
+    Scan,
     Schema,
     Search,
     Second,
@@ -386,7 +392,7 @@ pub enum Kw {
 }
 
 /// The number of keywords.
-pub const COUNT: usize = 378;
+pub const COUNT: usize = 384;
 
 /// The keywords in [`Kw`] order: text and whether the word is reserved.
 pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
@@ -397,8 +403,10 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("AFTER", Kw::After, false),
     ("AGGREGATE", Kw::Aggregate, false),
     ("ALL", Kw::All, true),
+    ("ALLOW", Kw::Allow, false),
     ("ALTER", Kw::Alter, false),
     ("ALWAYS", Kw::Always, false),
+    ("ANALYZE", Kw::Analyze, false),
     ("ANCESTOR", Kw::Ancestor, false),
     ("ANCESTORS", Kw::Ancestors, false),
     ("AND", Kw::And, true),
@@ -497,6 +505,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("EXCEPT", Kw::Except, true),
     ("EXCLUDE", Kw::Exclude, false),
     ("EXISTS", Kw::Exists, true),
+    ("EXPLAIN", Kw::Explain, false),
     ("EXPORT", Kw::Export, false),
     ("EXTEND", Kw::Extend, false),
     ("EXTRACT", Kw::Extract, true),
@@ -514,6 +523,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("FLOAT64", Kw::Float64, true),
     ("FOLLOWING", Kw::Following, false),
     ("FOR", Kw::For, true),
+    ("FORBID", Kw::Forbid, false),
     ("FOREIGN", Kw::Foreign, false),
     ("FORK", Kw::Fork, false),
     ("FORMAT", Kw::Format, false),
@@ -645,6 +655,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("PERMUTE", Kw::Permute, true),
     ("PIVOT", Kw::Pivot, false),
     ("PLACING", Kw::Placing, true),
+    ("POLICY", Kw::Policy, false),
     ("PRECEDING", Kw::Preceding, false),
     ("PRECISION", Kw::Precision, true),
     ("PRESERVE", Kw::Preserve, false),
@@ -678,6 +689,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("ROWS", Kw::Rows, true),
     ("SAVEPOINT", Kw::Savepoint, true),
     ("SCALAR", Kw::Scalar, true),
+    ("SCAN", Kw::Scan, false),
     ("SCHEMA", Kw::Schema, false),
     ("SEARCH", Kw::Search, false),
     ("SECOND", Kw::Second, true),

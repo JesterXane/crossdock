@@ -176,6 +176,18 @@ impl Parser {
         !rest.next().is_some_and(|x| x.tok == Tok::Arrow)
     }
 
+    /// At `allow`: whether it is followed by `scan` (comments skipped), so it starts a path's exemption. No type is
+    /// named `scan`, so `allow scan` can't start a column named `allow`.
+    fn starts_allow_scan(&mut self) -> bool {
+        if !self.is_word("allow") {
+            return false;
+        }
+        self.toks[self.i + 1..]
+            .iter()
+            .find(|x| !matches!(x.tok, Tok::Comment(_)))
+            .is_some_and(|x| matches!(&x.tok, Tok::Word(w) if w == "scan"))
+    }
+
     fn is_word(&mut self, w: &str) -> bool {
         matches!(self.peek(), Tok::Word(x) if x == w)
     }
@@ -495,10 +507,27 @@ impl Parser {
                         _ => {
                             let name = self.ident("a path name")?;
                             let columns = self.name_list("a column name")?;
+                            let allow_scan = if self.starts_allow_scan() {
+                                self.bump();
+                                self.expect_word("scan")?;
+                                let pos = self.pos();
+                                let reason = self.string("the exemption's reason")?;
+                                if reason.is_empty() {
+                                    return Err(Error::new(
+                                        code::SYNTAX,
+                                        pos,
+                                        "an exemption's reason can't be empty",
+                                    ));
+                                }
+                                Some(reason)
+                            } else {
+                                None
+                            };
                             Member::Path {
                                 comments,
                                 name,
                                 columns,
+                                allow_scan,
                             }
                         }
                     };
@@ -751,19 +780,31 @@ impl Parser {
             loop {
                 let pname = self.ident("a parameter name")?;
                 let ty = self.ty()?;
-                params.push(Param { name: pname, ty });
+                let nullable = self.eat(&Tok::Question);
+                params.push(Param {
+                    name: pname,
+                    ty,
+                    nullable,
+                });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
             }
         }
         self.expect(Tok::RParen)?;
+        let returns = if self.is_word("returns") {
+            self.bump();
+            Some(self.ident("a table name")?)
+        } else {
+            None
+        };
         self.expect(Tok::Equals)?;
         let text = self.query_text()?;
         Ok(Query {
             lead,
             name,
             params,
+            returns,
             text,
         })
     }

@@ -29,4 +29,4 @@ pub mod print;
 pub mod script;
 pub mod types;
 
-pub use binder::{Session, bind_statement};
+pub use binder::{ScanPolicy, Session, bind_statement};

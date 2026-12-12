@@ -14,3 +14,8 @@ orm-schema 1 orm-schema ORM-Schema-Format crates/orm-schema/golden/orm-schema/v1
 # The schema compiler's output (ORM 3, JAM-960, decision 32): the model dump and the CrossQL DDL a schema file
 # compiles to, which ORM 7's migrations emit and DB 57 stores. Its fuzz target is ORM 3m's (JAM-1029).
 orm-compile 1 orm-compile ORM-Schema-Format#compilation crates/orm-compile/golden/orm-compile/v1 crates/orm-compile/src/build.rs,crates/orm-compile/src/deps.rs,crates/orm-compile/src/policy.rs,crates/orm-compile/src/ddl.rs,crates/orm-compile/src/dump.rs pending:JAM-1029
+
+# The declared-query checker's signatures (ORM 4, JAM-961, decision 7): the `orm-query/1` dump of what a schema
+# file's queries, CHECKs and policy texts check to, which ORM 5's code generation reads. Its fuzz target is ORM 4m's
+# (JAM-1061).
+orm-query 1 orm-query ORM-Schema-Format#the-signature-dump crates/orm-query/golden/orm-query/v1 crates/orm-query/src/lib.rs,crates/orm-query/src/ddl.rs,crates/orm-query/src/query.rs,crates/orm-query/src/policy.rs,crates/orm-query/src/origin.rs,crates/orm-query/src/render.rs,crates/orm-query/src/text.rs,crates/orm-query/src/dump.rs pending:JAM-1061

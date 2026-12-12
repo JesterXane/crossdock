@@ -81,11 +81,17 @@ fn every_declaration_has_its_node() {
         (vec!["a".to_string()], vec!["b".to_string()])
     );
 
-    let Rule5Declaration::Path { name, columns } = &d[3].1 else {
+    let Rule5Declaration::Path {
+        name,
+        columns,
+        allow_scan,
+    } = &d[3].1
+    else {
         panic!("{:?}", d[3])
     };
     assert_eq!(name.span.text(text), "by_b");
     assert_eq!(names(text, columns), ["b", "c"]);
+    assert!(allow_scan.is_none());
 
     let Rule5Declaration::JoinDependency(components) = &d[4].1 else {
         panic!("{:?}", d[4])

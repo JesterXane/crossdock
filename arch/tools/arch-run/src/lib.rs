@@ -3,7 +3,7 @@
 //!
 //! - [`api`]: the run API's frames and messages, format 1.
 //! - [`client`] (Unix): the client commands `start`, `stop`, `restart`, `status`, `watch` and `remove`.
-//! - [`cgroup`]: cgroup v2 limits and counters for instances, in the runner's delegated subtree.
+//! - [`cgroup`]: cgroup v2 limits and counters for instances, in the delegated subtree of `arch-run-instances.service`.
 //! - [`iosupport`]: whether the kernel applies `io.weight` on the devices instances write to (decisions 88 and 89).
 //! - [`flags`]: the command-line flags of `arch-run`'s commands.
 //! - [`metrics`]: the runner's own metrics, written as OpenMetrics text (decisions 102, 106 and 107).

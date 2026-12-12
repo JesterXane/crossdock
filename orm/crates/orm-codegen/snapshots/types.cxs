@@ -1,0 +1,60 @@
+format 1
+
+/// Every schema type, so the snapshot shows each one's Rust type, view getter and parameter (ORM 5).
+schema kinds
+
+/// One column of every type.
+table sample {
+  id         uuid  key
+  active       boolean
+  i8v        int8
+  i16v       int16
+  i32v       int32
+  i64v       int64
+  i128v      int128
+  i256v      int256
+  u8v        uint8
+  u16v       uint16
+  u32v       uint32
+  u64v       uint64
+  u128v      uint128
+  u256v      uint256
+  total     decimal(18, 2)
+  f16v       float16
+  f32v       float32
+  f64v       float64
+  f128v      float128
+  f256v      float256
+  caption      text
+  raw_data       binary
+  on_day        date
+  at_time    time
+  at_time_tz time with time zone
+  at_stamp      timestamp
+  stamp_tz   timestamp with time zone
+  ym_span     interval year to month
+  ds_span       interval day to second
+  tree_path      hierarchy
+  json_body    json
+    reason "an inbound json_body kept verbatim as received"
+  doc_body        document
+    reason "an inbound document kept verbatim as received"
+  remark       text?
+    reason "only some samples have a remark"
+  unit_price      decimal(9, 3)?
+    reason "only priced samples have a unit_price"
+}
+
+/// Samples by id, as tracked entities.
+query sample_by_id(id uuid) returns sample = `SELECT * FROM sample WHERE id = $id`
+
+/// A few columns as a view, one of them nullable and one encoded.
+query sample_summary(id uuid) = `SELECT caption, remark, total, stamp_tz FROM sample WHERE id = $id`
+
+/// Sets many columns at once: more than seven parameters.
+query set_many(id uuid, active boolean, caption text, raw_data binary, on_day date, total decimal(18, 2), json_body json, remark text?, unit_price decimal(9, 3)?) = `
+  UPDATE sample
+  SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total, json_body = $json_body, remark = $remark,
+      unit_price = $unit_price
+  WHERE id = $id
+`

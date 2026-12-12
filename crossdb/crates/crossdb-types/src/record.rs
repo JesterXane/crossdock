@@ -247,6 +247,36 @@ fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
     }
 }
 
+/// Encodes one value as its `row-record/1` value bytes: the fixed-width bytes of a fixed-width type, or the
+/// variable-width bytes of any other type (CrossDB-Storage-Format, "Fixed-width values" and "Variable-width values").
+/// These are the bytes the C ABI carries for a parameter or a result value (DB 27, JAM-754). The value is checked
+/// against `ty` first.
+pub fn encode_value(ty: &Type, value: &Value) -> Result<Vec<u8>, ValueError> {
+    value.check(ty)?;
+    let mut out = Vec::new();
+    if ty.fixed_width().is_some() {
+        write_fixed(value, &mut out);
+    } else {
+        write_variable(value, ty, &mut out);
+    }
+    Ok(out)
+}
+
+/// Decodes one value of `ty` from its `row-record/1` value bytes, all of `input`, checking them as a record's
+/// decoder does. The inverse of [`encode_value`].
+pub fn decode_value(ty: &Type, input: &[u8]) -> Result<Value, DecodeError> {
+    let d = Dec { s: input, base: 0 };
+    match ty.fixed_width() {
+        Some(w) if input.len() != w => Err(d.err(
+            0,
+            "value",
+            format!("{ty} takes {w} bytes, but {} were given", input.len()),
+        )),
+        Some(_) => d.fixed(ty, 0),
+        None => d.variable(ty, 0),
+    }
+}
+
 /// Decodes a record of `types`. Returns its schema version and its values.
 pub fn decode(types: &[Type], input: &[u8]) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
     let mut r = Dec { s: input, base: 0 };
@@ -640,6 +670,29 @@ mod tests {
             .map(|(t, v)| v.map(|v| Value::parse(t, v).unwrap()))
             .collect();
         (types, values)
+    }
+
+    #[test]
+    fn single_values_round_trip() {
+        for (ty, text) in [
+            ("INT32", "-7"),
+            ("DECIMAL(10,2)", "12.34"),
+            ("TEXT", "héllo"),
+            ("TIMESTAMP WITH TIME ZONE", "2026-12-11T10:00:00+02:00"),
+            ("INT64 ARRAY", "ARRAY[1, NULL, 3]"),
+        ] {
+            let ty = Type::parse(ty).expect("type");
+            let v = Value::parse(&ty, text).expect("value");
+            let bytes = encode_value(&ty, &v).expect("encodes");
+            assert_eq!(decode_value(&ty, &bytes).expect("decodes"), v, "{ty}");
+        }
+        let int = Type::Int32;
+        assert_eq!(
+            encode_value(&int, &Value::Int32(5)).expect("encodes"),
+            5i32.to_le_bytes()
+        );
+        assert!(decode_value(&int, &[1, 2, 3]).is_err());
+        assert!(encode_value(&int, &Value::Int64(5)).is_err());
     }
 
     #[test]

@@ -4,6 +4,11 @@
 # Recorded with `arch-run record` by CI's ARCH job on its aarch64 leg (run 48806257149, commit b602c38) from
 # Crossdock.App: startup and migrations, GET / and GET /api/pim/v1/items, then a stop by SIGTERM. Reviewed
 # and approved by the user (decision 126).
+#
+# Amended (decision 126, approved by the user on 2026-12-11): tgkill, which glibc's pthread_kill and abort use
+# to signal one thread. CI run 48858130899 (attempt 2, x86_64, a runner with an sda disk) recorded it from the
+# app; in the serve test, where it was refused, the app died with SIGSEGV. Added on both architectures:
+# aarch64 glibc uses the same call.
 accept4
 bind
 brk
@@ -81,6 +86,7 @@ sigaltstack
 socket
 statfs
 sysinfo
+tgkill
 uname
 unlinkat
 write

@@ -175,10 +175,10 @@ fn keyword_table_matches_the_grammar() {
 
 #[test]
 fn counts_match_the_reference() {
-    // CrossDB-CrossQL-Reference, "Reserved words": 378 keywords, 235 of them reserved.
+    // CrossDB-CrossQL-Reference, "Reserved words": 384 keywords, 235 of them reserved (six non-reserved words added by DB 46).
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let grammar = std::fs::read_to_string(root.join("grammar/crossql-1.ebnf")).unwrap();
     let k = keywords(&grammar);
-    assert_eq!(k.len(), 378);
+    assert_eq!(k.len(), 384);
     assert_eq!(k.values().filter(|r| **r).count(), 235);
 }

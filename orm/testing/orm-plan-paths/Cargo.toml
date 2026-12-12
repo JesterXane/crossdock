@@ -1,0 +1,19 @@
+[package]
+name = "orm-plan-paths"
+description = "Plans every declared query path of the Messaging schema under SCAN POLICY FORBID: each is an index access (DB 46, JAM-773, decision 11)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[dependencies]
+orm-compile = { path = "../../crates/orm-compile" }
+crossdb-bind = { path = "../../../crossdb/crates/crossdb-bind" }
+crossdb-catalog = { path = "../../../crossdb/crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../../crossdb/crates/crossdb-crossql" }
+crossdb-lower = { path = "../../../crossdb/crates/crossdb-lower" }
+crossdb-opt = { path = "../../../crossdb/crates/crossdb-opt" }

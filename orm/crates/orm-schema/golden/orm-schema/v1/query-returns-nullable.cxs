@@ -1,0 +1,17 @@
+format 1
+
+/// A query that returns tracked entities, with a nullable parameter (ORM 4).
+schema s
+
+table item {
+  id     uuid  key
+  sku    text  unique
+  since  date?
+    reason "only some items have a start date"
+}
+
+/// Items by SKU, with an optional start date.
+query item_by_sku(sku text, since date?) returns item = `
+  FROM item
+  |> WHERE sku = $sku AND (since >= $since OR $since IS NULL)
+`

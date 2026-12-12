@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crossdb_catalog::{
     Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index, Key,
-    Label, Name, Property, PropertyGraph, Table,
+    Label, Name, Property, PropertyGraph, QueryPath, Table,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
 use crossdb_crossql::keywords::Kw;
@@ -702,9 +702,17 @@ impl Binder<'_> {
                     let g = self.table_columns(t, to)?;
                     t.rule5.multivalued.push((f, g));
                 }
-                ast::Rule5Declaration::Path { name: pn, columns } => {
+                ast::Rule5Declaration::Path {
+                    name: pn,
+                    columns,
+                    allow_scan,
+                } => {
                     let ks = self.table_columns(t, columns)?;
-                    t.rule5.paths.push((ident(pn), ks));
+                    t.rule5.paths.push(QueryPath {
+                        name: ident(pn),
+                        columns: ks,
+                        allow_scan: allow_scan.as_ref().map(|r| string_value(self.src, r)),
+                    });
                 }
                 ast::Rule5Declaration::JoinDependency(parts) => {
                     let mut out = Vec::new();
@@ -1312,7 +1320,7 @@ impl Binder<'_> {
                     t.foreign_keys.retain(|k| !is(&k.name));
                     t.checks.retain(|k| !is(&k.name));
                     t.rule5.business_keys.retain(|k| !is(&k.name));
-                    t.rule5.paths.retain(|(p, _)| !p.matches(&cn));
+                    t.rule5.paths.retain(|p| !p.name.matches(&cn));
                     if constraint_count(&t) == before {
                         return Err(self.err(
                             Code::Name0002,
@@ -1739,7 +1747,12 @@ fn drop_column(t: &mut Table, k: usize) {
         .rule5
         .paths
         .drain(..)
-        .filter_map(|(n, cs)| Some((n, shift(&cs)?)))
+        .filter_map(|p| {
+            Some(QueryPath {
+                columns: shift(&p.columns)?,
+                ..p
+            })
+        })
         .collect();
     t.rule5.paths = paths;
     let joins: Vec<_> = t

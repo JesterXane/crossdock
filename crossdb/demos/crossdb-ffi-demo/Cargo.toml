@@ -1,0 +1,17 @@
+[package]
+name = "crossdb-ffi-demo"
+description = "CrossDB demo: embedded mode through the C ABI: the version handshake, a second process refused as in use, every DB 23 type round-tripped, a panic poisoning one connection and then the database, the C and C# conformance drivers, and an interactive shell (DB 27 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+# The library's exports, called as a C caller would; the test hooks give the demo `panic` and `sleep`.
+crossdb-ffi = { path = "../../crates/crossdb-ffi", features = ["test-hooks"] }
+# Type names, descriptors, value bytes and canonical text (DB 23).
+crossdb-types = { path = "../../crates/crossdb-types" }

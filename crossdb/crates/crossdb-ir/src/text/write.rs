@@ -69,6 +69,8 @@ pub(crate) struct Printer<'a> {
     pub ir: &'a Ir,
     pub num: &'a Numbering,
     pub names: bool,
+    /// Print a stored column as `table.column` instead of `#n` (DB 46's plan predicates; never in IR text).
+    pub base_names: bool,
 }
 
 pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
@@ -77,6 +79,7 @@ pub(crate) fn write(ir: &Ir, opts: WriteOptions) -> String {
         ir,
         num: &num,
         names: opts.names,
+        base_names: false,
     };
     let mut out = String::new();
     out.push_str(HEADER);
@@ -144,6 +147,14 @@ impl Printer<'_> {
     }
 
     pub fn col(&self, c: ColId) -> String {
+        if self.base_names
+            && let Some((t, col)) = &self.ir.column(c).base
+        {
+            let mut s = t.0.join(".");
+            s.push('.');
+            s.push_str(col);
+            return s;
+        }
         format!("#{}", self.num.c(c))
     }
 
