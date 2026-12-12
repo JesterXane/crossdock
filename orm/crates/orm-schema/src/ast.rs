@@ -144,11 +144,13 @@ pub enum Member {
         name: Name,
         expr: QueryText,
     },
-    /// `path name (a, b)`.
+    /// `path name (a, b) [allow scan "reason"]`.
     Path {
         comments: Vec<String>,
         name: Name,
         columns: Vec<Name>,
+        /// The scan exemption's reason (ORM 4, JAM-961 decision 12).
+        allow_scan: Option<String>,
     },
 }
 
@@ -189,6 +191,12 @@ pub struct Column {
 }
 
 impl Column {
+    /// The column's type in DB 23's canonical CrossQL names, with its length or precision option: the type the DDL
+    /// declares (wiki ORM-Schema-Format, "Compilation") and the one a `default` must fit.
+    pub fn crossql_type(&self) -> String {
+        crossql_type(self.ty, self.max, self.fixed, self.precision)
+    }
+
     /// A `text` or `binary` column named `*_list`, `*_csv` or `*_ids`: it looks like a list in one column, so it may
     /// carry an atomic reason (wiki ORM-Schema-Format, "Delimited-list names").
     pub fn is_list_like(&self) -> bool {
@@ -264,6 +272,55 @@ impl Type {
     }
 }
 
+/// A type in DB 23's canonical CrossQL names, with its length or precision option.
+pub fn crossql_type(
+    ty: Type,
+    max: Option<i64>,
+    fixed: Option<i64>,
+    precision: Option<i64>,
+) -> String {
+    let p = |base: &str, tz: bool| -> String {
+        let head = match precision {
+            Some(p) => format!("{base}({p})"),
+            None => base.to_string(),
+        };
+        if tz {
+            format!("{head} WITH TIME ZONE")
+        } else {
+            head
+        }
+    };
+    match ty {
+        Type::Boolean => "BOOLEAN".into(),
+        Type::Int(w) => format!("INT{w}"),
+        Type::Uint(w) => format!("UINT{w}"),
+        Type::Decimal(pr, s) => format!("DECIMAL({pr}, {s})"),
+        Type::Float(w) => format!("FLOAT{w}"),
+        Type::Text => match (max, fixed) {
+            (Some(n), _) => format!("CHARACTER VARYING({n})"),
+            (_, Some(n)) => format!("CHARACTER({n})"),
+            _ => "TEXT".into(),
+        },
+        Type::Binary => match max {
+            Some(n) => format!("BINARY VARYING({n})"),
+            None => "BINARY".into(),
+        },
+        Type::Date => "DATE".into(),
+        Type::Time => p("TIME", false),
+        Type::TimeTz => p("TIME", true),
+        Type::Timestamp => p("TIMESTAMP", false),
+        Type::TimestampTz => p("TIMESTAMP", true),
+        Type::IntervalYearToMonth => "INTERVAL YEAR TO MONTH".into(),
+        Type::IntervalDayToSecond => "INTERVAL DAY TO SECOND".into(),
+        Type::Uuid => "UUID".into(),
+        Type::Hierarchy => "HIERARCHY".into(),
+        Type::Node => "NODE".into(),
+        Type::Edge => "EDGE".into(),
+        Type::Json => "JSON".into(),
+        Type::Document => "DOCUMENT".into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     Str(String),
@@ -278,6 +335,8 @@ pub struct Query {
     pub lead: Lead,
     pub name: Name,
     pub params: Vec<Param>,
+    /// `returns t`: rows are tracked entities of `t` (ORM 4, JAM-961 decision 5).
+    pub returns: Option<Name>,
     pub text: QueryText,
 }
 
@@ -285,6 +344,8 @@ pub struct Query {
 pub struct Param {
     pub name: Name,
     pub ty: Type,
+    /// `type?`: the parameter accepts NULL (ORM 4, JAM-961 decision 6).
+    pub nullable: bool,
 }
 
 /// CrossQL or predicate text, byte for byte, and where its opening backtick is.

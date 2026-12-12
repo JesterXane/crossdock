@@ -1,0 +1,32 @@
+format 1
+doc "Defaults of every kind that fit their columns (ORM 4, decision 26)."
+schema s @4:8
+  table t @6:7
+    column id @7:3 type uuid @7:10
+      key
+    column flag @8:3 type boolean @8:10
+      default false
+    column small @9:3 type int8 @9:10
+      default -128
+    column count @10:3 type uint16 @10:10
+      default 65535
+    column price @11:3 type decimal(5, 2) @11:10
+      default 999.99
+    column whole @12:3 type decimal(5, 2) @12:10
+      default 7
+    column ratio @13:3 type float64 @13:10
+      default 0.5
+    column name @14:3 type text @14:10
+      default "anyone"
+    column code @15:3 type text @15:10
+      max 3
+      default "abc"
+    column pad @16:3 type text @16:10
+      fixed 2
+      default "ab"
+    column on @17:3 type date @17:10
+      default "2026-12-12"
+    column at @18:3 type timestamp with time zone @18:10
+      default "2026-12-12 10:30:00+00:00"
+    column ref @19:3 type uuid @19:10
+      default "0193b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b"

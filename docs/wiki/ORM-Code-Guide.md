@@ -282,3 +282,105 @@ Everything it checks is specified on [ORM Schema Format](ORM-Schema-Format#compi
 2. In a copy of `school.cxs`, change `mvd id ->> teacher` to `mvd title ->> teacher` and check it. *Answer: `not-4nf`, because `title` isn't a superkey.*
 3. In a copy of `unique-determinant.cxs`, delete `unique` after `sku` and check it. *Answer: `not-bcnf` at 12:3. Without `unique`, `sku` is no longer a key, and its closure is only (sku, name). Then change the FD to `fd sku -> id, name, note`: the closure is now the whole table, but no key is declared on `sku`, so the error is `undeclared-key`.*
 4. Make a column `tag_ids text` with no `reason`. Which check refuses it, and at which column? *Answer: `delimited-list`, at the column's first character (column 3).*
+
+## ORM 4: declared CrossQL queries checked at build time (JAM-961)
+
+ORM 4 adds the crate `orm-query`, at the new layer `query` above `compile`. It checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, before any code is generated:
+
+- each CHECK constraint, bound as part of its table's `CREATE TABLE`;
+- each declared query: parsed, its `$name` parameters checked, bound, its `returns` checked, and planned under `SCAN POLICY FORBID`, so a query that would read a table whole fails the build;
+- each policy text, against its restricted language (rule 6).
+
+Each declared query gets a typed signature (statement kind, rows, parameters, columns, plan reads and the schema-qualified text to run), with one frozen text form, `orm-query/1`. ORM 5 (JAM-962, planned) generates code from it. A dynamic builder gives queries built at run time the same checks. The spec is [ORM Schema Format](ORM-Schema-Format#query-checking). ORM 4 also amends schema format 1: `allow scan` on a path, `returns` on a query, nullable parameters (`type?`) and the `bad-default` check.
+
+### Code map and flow
+
+| File | What it is |
+| -- | -- |
+| `orm/crates/orm-query/src/lib.rs` | The entry points. `check_source` (line 295) reads the bytes; `check` (line 302) compiles the file, binds its DDL twice (bare and schema-qualified table names), then walks the declarations in file order. The 10 error codes are in `code` (line 39). `Error` (line 68) carries the code, the CrossQL code that caused it, if any, and the position; `located` prints `file:line:column: error[code] (CQ-…): message`. The signature types are `QuerySig` (line 222), `CheckSig`, `PolicySig` and `Signatures` (line 264). |
+| `orm/crates/orm-query/src/ddl.rs` | Step 2. `bind` (line 22) parses the DDL `orm-compile` emits, binds each statement and applies it to a `MemoryCatalog`. `locate` (line 83) maps a refusal back to the schema file: inside a CHECK's text is `check-bind`; anything else is `ddl-bind`, a compiler bug. |
+| `orm/crates/orm-query/src/query.rs` | Step 3. `check_text` (line 60) runs the steps over one text: `parse_one` (line 215), `markers` (line 255, named `$name` only), `bind_statement` with the header's types, `kind_of` (line 284), `check_returns` (line 317, with `check_joins` at line 356 for its joins), `crossdb_lower::lower`, then `plan_statement` under `ScanPolicy::Forbid`. The plan's accesses become the `read` lines. |
+| `orm/crates/orm-query/src/origin.rs` | `origin` (line 12) follows a result column down the bound tree to the table column it reads, or `None` if it is computed. `returns` and the policy checks use it. `source` (line 21) does the same but yields the table scan's relation, `contains` (line 63) tells whether a relation sits under another, and `single_table` (line 73) finds the one table a join side reads; `check_joins` uses them. |
+| `orm/crates/orm-query/src/policy.rs` | Step 4 and CHECKs. `Wrapped` binds a text inside a wrapper query and maps offsets back. `check_expr` (line 81) types a CHECK. `row_security` (line 110) binds `SELECT * FROM t WHERE (<text>)` and allows one filter on its table. `declarative` (line 157) whitelists the relational operators of projections, duality views and downsamples, and `joins_on_a_foreign_key` (line 243) allows only a join on a declared foreign key. `op_refused` (line 369) refuses non-deterministic functions such as `CURRENT_DATE`. |
+| `orm/crates/orm-query/src/render.rs` | `run_text` (line 13) inserts the schema name before every module table the text names (CTE names skipped), giving the text the app runs. |
+| `orm/crates/orm-query/src/text.rs` | `pos` (line 8) maps a byte offset in a backtick text to the schema file's line and column. |
+| `orm/crates/orm-query/src/dump.rs` | `dump` (line 8): the `orm-query/1` text form. |
+| `orm/crates/orm-query/src/dynamic.rs` | The builder: `Dynamic::from` (line 108), `join` (line 161, either end of a declared foreign key), `filter`, `order_by`, `limit`, `returns_entity`, `select`, and `prepare` (line 342), which renders a pipe query and calls `check_text`. |
+| `orm/crates/orm-query/golden/orm-query/v1/` | The registered format `orm-query 1`. `queries.cxs` and `policies.cxs` have `.sig` files; `bad-<code>…` files have `.error` files. `tests/golden.rs` checks them all on a 4 MiB thread, and binds each run text against the qualified catalog. |
+| `orm/crates/orm-query/tests/` | `modules.rs` checks `pim.cxs` and `messaging.cxs`; `dynamic.rs` covers the builder; `ddl_bind.rs` reaches `ddl-bind` through a hand-altered model. |
+| `orm/crates/orm-schema/src/check.rs` | `default` (line 264): the `bad-default` check, which uses `crossdb-types`' `Value::parse` and counts text lengths in code points. |
+| `orm/demos/orm-query-demo/src/main.rs` | The demo: `step` runs `signatures`, `errors`, `policies`, `modules` or `dynamic`; `check` checks any file. |
+
+**Where to start reading:** `check` in `lib.rs`, then `check_text` in `query.rs`. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/queries.cxs` and compare each signature with its query.
+
+**The flow of one declared query.** `items_by_brand(brand uuid) returns item = `…``:
+
+1. `parse_one` parses the text with CrossDB's parser and requires one query, `INSERT`, `UPDATE`, `DELETE` or `MERGE`.
+2. `markers` lexes the text and collects `$brand`. A marker the header doesn't declare, a header parameter never used, or a positional `?` is `query-params`.
+3. `bind_statement` binds it against the bare-name catalog, with `$brand` given the type `UUID`. A wrong name or type is `query-bind`, with CrossDB's code (`CQ-NAME-0002`, `CQ-TYPE-0001`).
+4. `check_returns` checks that the result is every column of `item`, in order, read straight from it.
+5. `lower` and `plan_statement` plan it under `FORBID`. A full scan is `query-scan` (`CQ-PLAN-0001`).
+6. The signature records the plan's read, `item index-seek ix_item_fk_brand_id (brand_id)`, and the run text `FROM pim.item …`.
+
+### Designs and why
+
+- **CrossDB's own front end, not a second parser** (decision 4). The checker binds against a catalog built from the exact DDL the compiler emits, so a query that checks here binds the same way in the engine. The rejected option, a CrossQL subset parsed by the ORM, would drift.
+- **Unqualified names in the file, qualified at run time** (decision 22). CrossQL has no default schema yet (DB 25, planned), so the file's texts bind against a catalog with bare table names, and `render` adds `pim.` for the text the app runs. The golden test proves every run text binds against the qualified catalog with the same column types.
+- **`returns` is explicit and strict** (decisions 5 and 18). A query marked `returns item` must return the whole entity unchanged, so ORM 5 can track it as an entity. Anything else is a view. A join is allowed only if it filters: an inner join whose `ON` equates every column of a candidate key of the other table, so it matches at most one row and cannot repeat the entity (decision 31; golden files `bad-query-returns-join.cxs` and `query-returns-join.cxs`).
+- **Restricted languages as whitelists over the bound tree** (decision 9). The policy checks walk CrossDB's bound operators and expressions and allow a closed list, so a new CrossQL feature is refused until someone allows it.
+- **`bad-default` uses the engine's value parser** (decisions 26 to 29). A default that doesn't fit its column (`int8 default 1000`, `date default "2026-13-45"`) used to pass every check. Now it fails at its column. `Value::parse` is CrossDB's own conversion, so the ORM and the engine agree; text lengths count Unicode code points, as PostgreSQL counts `varchar(n)` in characters.
+- **The stack contract.** CrossDB's parser needs up to 4 MiB of stack ([CrossQL Reference](CrossDB-CrossQL-Reference), "Stack"), so the tests and the demo run the checker on a thread with that much. A long `a + b + …` chain overflows the binder even then (JAM-1062, found here).
+- **Rejected:** a schema-qualified style for texts (decision 22); session values in row-security predicates (decision 20, until CrossQL has them); a fuzz target and benchmarks now (decisions 16 and 17: ORM 4m, JAM-1061, after the MVP ships).
+
+### Stack concepts
+
+- **Builder by value.** Each `Dynamic` step takes `self` and returns `Result<Self, Error>`, so `?` chains steps and a failed step ends the chain ([The Rust Book: the `?` operator](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html)).
+- **`std::thread::Builder::stack_size`** sets a spawned thread's stack ([docs](https://doc.rust-lang.org/std/thread/struct.Builder.html#method.stack_size)). The main thread's stack is set by the OS, so the demo does its work on a spawned one.
+- **Lifetimes on a borrowed builder.** `Dynamic<'a>` borrows the `Checked` file, so a builder can't outlive the schema it checks against ([The Rust Book: lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html)).
+- **`SCAN POLICY FORBID`** is CrossDB's planner mode that refuses any full scan of a table not covered by an exempt path (DB 46; [CrossQL Reference](CrossDB-CrossQL-Reference), "Scan policy").
+
+### Change it yourself
+
+- **Declare a query in a module:** add `query name(p type) [returns t] = `…`` to its `.cxs` file and run `cargo run -q -p orm-query-demo -- check <file>`. A refusal names the line and column; a `query-scan` names the columns an index would need, so add a `path` for them.
+- **Allow a new construct in a restricted language:** specify it on [ORM Schema Format](ORM-Schema-Format#restricted-languages), add it to `declarative`'s operator list or `op_refused` in `policy.rs`, and add a golden file that uses it.
+- **Add a checker code:** add it to `code` and `code::ALL` in `lib.rs` and to the wiki's errors table, return it from the step, and add a `bad-<code>….cxs` golden file. Run `ORM_GOLDEN_WRITE=1 cargo test -p orm-query`, review the `.error`, then `crossdb-policy formats --root . --write-digests`.
+- **What breaks:** the golden test (a changed signature or error, which is a new `orm-query` version under rule 14), `modules.rs` (a module file stops checking), the demo's test, and `crossdb-policy formats` in CI.
+
+### Explain it
+
+**2 minutes.** Our ORM writes each module's queries as CrossQL text inside the schema file. ORM 4 checks every one of them at build time with the database's own parser, binder and planner, against the exact tables the schema compiles to. A misspelled column, a parameter of the wrong type, or a query that would scan a whole table fails the build with the file, line and column. A query that passes gets a typed signature (its parameters, its result columns, and which index each read uses), which the code generator turns into typed methods. Policy texts are held to small whitelisted languages, so no logic slips into the database. A query built at run time goes through exactly the same checks.
+
+**10 minutes.** Add:
+- the six steps, and why binding comes before planning;
+- the two catalogs, and why texts are written without the schema name;
+- how `returns` is proved with `origin`, and why its joins must match a key;
+- the restricted languages and the foreign-key join rule;
+- the signature format and why it is frozen;
+- the dynamic builder, and why its errors are the declared ones;
+- what this ticket found: the `length()` CHECK in `pim.cxs` (CrossQL has `char_length`), defaults that didn't fit, and the binder's stack overflow (JAM-1062).
+
+### Q&A drill
+
+- **Why not trust the database to reject a bad query at run time?** It would, but only when that code path runs. Checking at build time means no query ships that can't bind, and none that scans a table.
+- **How does the checker know a query does a full scan?** It plans it with CrossDB's planner under `SCAN POLICY FORBID`, which refuses a scan with `CQ-PLAN-0001`. No heuristic is involved.
+- **Why does `items_by_brand` read an index on `brand_id`?** The compiler gives every foreign key an index, `ix_item_fk_brand_id`, and the planner seeks it for `brand_id = $brand`.
+- **What is a run text?** The query with its module's tables schema-qualified, ready for the engine, which has no default schema yet.
+- **What does `allow scan` do?** It declares a path whose full scan is acceptable. The planner applies it only when no index serves the query, and the compiler always emits the path's index, so today it never changes a plan.
+
+### Glossary
+
+- **Declared query:** a named CrossQL text with typed parameters in a schema file.
+- **Signature:** what a declared query checks to: statement kind, rows, parameters, columns, plan reads and run text.
+- **Entity query:** a query with `returns t`, whose rows are whole rows of `t`.
+- **Run text:** the text the app sends, with schema-qualified table names.
+- **Restricted language:** the whitelisted subset of CrossQL a policy text may use.
+- **Exempt path:** a `path … allow scan "reason"`, whose full scan the planner accepts.
+- **Scan policy:** CrossDB's planner setting; `FORBID` refuses full scans.
+- **Origin:** the table column a result column reads, found by walking the bound tree.
+
+### Exercises
+
+1. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/bad-query-params-unused.cxs`. Where does the error point, and why there? *Answer: at 18:19, the parameter `id` in the header, because the text never uses it.*
+2. Copy `queries.cxs`, delete the line `path by_kind (kind) allow scan "…"`, and check the copy. *Answer: `query-scan` at 50:7 on `units`: without the path, no index leads with `kind`.*
+3. In a copy of `queries.cxs`, change the `names` join to `ON b.name = i.name` and check it. Does it pass, and how does brand's read change? *Answer: it passes; declared queries may join on any columns. Brand's read becomes `index-seek ix_brand_uq_name (name)`. The same join in a projection is `policy-restricted`, which allows only foreign-key joins.*
+4. Build `Dynamic::from(&checked, "unit")?.filter("unit.kind", Cmp::Eq)?.prepare()?` (see `tests/dynamic.rs`). Which index does it read? *Answer: `ix_unit_path_by_kind`, the exempt path's index.*

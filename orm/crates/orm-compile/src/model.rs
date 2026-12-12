@@ -107,6 +107,8 @@ pub struct CheckModel {
 pub struct PathModel {
     pub name: String,
     pub columns: Vec<usize>,
+    /// `allow scan "reason"`: the path is exempt from "forbid full scan" (ORM 4, JAM-961 decision 12).
+    pub allow_scan: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
