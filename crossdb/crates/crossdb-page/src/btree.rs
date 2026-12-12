@@ -859,7 +859,7 @@ pub fn check_value(
                     ));
                 }
                 let kind = value[DIRECTORY_KIND_AT];
-                if !(1..=3).contains(&kind) {
+                if !(1..=4).contains(&kind) {
                     return Err(fail(
                         base,
                         DIRECTORY_KIND_AT,
@@ -1419,8 +1419,13 @@ mod tests {
             p.insert(&6u64.to_be_bytes(), &long),
             Err(NodeError::Value { len: 17 })
         );
+        // Kind 4, a secondary index being built online (decision 124), passes the page check on read.
+        let mut building = value.clone();
+        building[8] = 4;
+        p.insert(&7u64.to_be_bytes(), &building).unwrap();
         let p = reopen(p);
         assert_eq!(p.value(0), &value[..]);
+        assert_eq!(p.value(1), &building[..]);
         let kind = NodeKind::Leaf(LeafKind::Directory);
         let err = |key_len, v: &[u8]| {
             let e = check_value(kind, 12, key_len, v, 100).unwrap_err();
