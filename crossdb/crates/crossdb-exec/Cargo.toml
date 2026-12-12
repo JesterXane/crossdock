@@ -19,3 +19,9 @@ crossdb-ir = { path = "../crossdb-ir" }
 crossdb-catalog = { path = "../crossdb-catalog" }
 # Collations for TEXT keys and comparisons (DB 24). Platform layer.
 crossdb-unicode = { path = "../crossdb-unicode" }
+
+[dev-dependencies]
+# Binding and lowering CrossQL text in the evaluator's tests.
+crossdb-crossql = { path = "../crossdb-crossql" }
+crossdb-bind = { path = "../crossdb-bind" }
+crossdb-lower = { path = "../crossdb-lower" }

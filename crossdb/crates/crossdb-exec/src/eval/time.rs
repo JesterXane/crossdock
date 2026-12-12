@@ -315,8 +315,9 @@ fn scale(interval: &Value, n: &Value, op: Op) -> Result<Value> {
 }
 
 /// `EXTRACT(field FROM v)`: `INT32`, or `DECIMAL(9, 7)` for `second` (seconds with the fraction). A
-/// `TIMESTAMPTZ` is read in the session zone; `timezone_hour` and `timezone_minute` give that offset's parts.
-pub fn extract(field: &str, v: &Value, zone: &TimeZone) -> Result<Value> {
+/// `TIMESTAMPTZ` or `TIMETZ` is read at its own offset (DB 23 keeps the offset a value was given, and `AT TIME
+/// ZONE` sets it), and `timezone_hour` and `timezone_minute` give that offset's parts.
+pub fn extract(field: &str, v: &Value) -> Result<Value> {
     let bad = || ExecError::datetime_field(format!("{} has no {field} field", v.kind()));
     let sec_of = |ticks_in_minute: i64| -> Result<Value> {
         Ok(Value::Decimal(Decimal::new(
@@ -328,14 +329,11 @@ pub fn extract(field: &str, v: &Value, zone: &TimeZone) -> Result<Value> {
     let (date, tod, off): (Option<Date>, Option<i64>, Option<i16>) = match v {
         Value::Date(d) => (Some(*d), None, None),
         Value::Timestamp(t) => (Some(t.date()), Some(t.time().ticks()), None),
-        Value::TimestampTz(t) => {
-            let z = zone.at(t.utc())?;
-            (
-                Some(z.local().date()),
-                Some(z.local().time().ticks()),
-                Some(z.offset()),
-            )
-        }
+        Value::TimestampTz(t) => (
+            Some(t.local().date()),
+            Some(t.local().time().ticks()),
+            Some(t.offset()),
+        ),
         Value::Time(t) => (None, Some(t.ticks()), None),
         Value::TimeTz(t) => (None, Some(t.ticks()), Some(t.offset())),
         Value::IntervalYm(i) => {
@@ -525,23 +523,17 @@ mod tests {
     fn extract_and_zones() {
         let z = TimeZone::parse("+05:30").unwrap();
         let v = ts("2024-06-01 12:34:56.5");
-        assert_eq!(extract("minute", &v, &z).unwrap(), Value::Int32(34));
+        assert_eq!(extract("minute", &v).unwrap(), Value::Int32(34));
         assert_eq!(
-            extract("second", &v, &z).unwrap(),
+            extract("second", &v).unwrap(),
             Value::Decimal(Decimal::parse("56.5000000").unwrap())
         );
         let tz = convert(&v, &Type::TimestampTz, &z, 0).unwrap().unwrap();
-        assert_eq!(
-            extract("timezone_minute", &tz, &z).unwrap(),
-            Value::Int32(30)
-        );
-        assert_eq!(
-            extract("hour", &tz, &TimeZone::default()).unwrap(),
-            Value::Int32(7)
-        );
+        assert_eq!(extract("timezone_minute", &tz).unwrap(), Value::Int32(30));
+        assert_eq!(extract("hour", &tz).unwrap(), Value::Int32(12));
         let paris = TimeZone::parse("Europe/Paris").unwrap();
         let at = at_zone(&tz, &paris, &z, 0).unwrap();
-        assert_eq!(extract("hour", &at, &paris).unwrap(), Value::Int32(9));
+        assert_eq!(extract("hour", &at).unwrap(), Value::Int32(9));
         assert!(TimeZone::parse("Mars/Olympus").is_err());
     }
 
