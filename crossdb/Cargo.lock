@@ -186,7 +186,10 @@ version = "0.1.0"
 name = "crossdb-exec"
 version = "0.1.0"
 dependencies = [
+ "crossdb-catalog",
+ "crossdb-ir",
  "crossdb-types",
+ "crossdb-unicode",
 ]
 
 [[package]]

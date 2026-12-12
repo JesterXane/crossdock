@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod source;
 pub mod vector;
 
 pub use error::ExecError;

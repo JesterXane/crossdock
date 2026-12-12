@@ -13,3 +13,9 @@ layer = "query"
 [dependencies]
 # Values, types, row-key/1 and row-record/1 (DB 23). Platform layer.
 crossdb-types = { path = "../crossdb-types" }
+# The logical IR the plans point at (DB 37). Query layer.
+crossdb-ir = { path = "../crossdb-ir" }
+# Tables and indexes (DB 35). Catalog layer.
+crossdb-catalog = { path = "../crossdb-catalog" }
+# Collations for TEXT keys and comparisons (DB 24). Platform layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
