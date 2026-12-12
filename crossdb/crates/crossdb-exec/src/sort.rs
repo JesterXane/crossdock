@@ -120,7 +120,7 @@ impl Sink for SortSink {
             shared: self.shared.clone(),
             buf: Buffer::default(),
             runs: Vec::new(),
-            grant: self.shared.memory.grant(),
+            grant: self.shared.working_grant(),
         }))
     }
 }
@@ -196,7 +196,7 @@ impl LocalSink for SortLocal {
             self.runs.push(Run::Mem(sorted));
         }
         let runs = std::mem::take(&mut self.runs);
-        let grant = std::mem::replace(&mut self.grant, self.shared.memory.grant());
+        let grant = std::mem::replace(&mut self.grant, self.shared.working_grant());
         Ok(Box::new((runs, grant)))
     }
 }

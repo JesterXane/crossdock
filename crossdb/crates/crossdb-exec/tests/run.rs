@@ -1,0 +1,750 @@
+//! CrossQL queries end to end: each binds a statement, lowers it to DB 37's IR, plans it with DB 46's planner and
+//! runs it on in-memory tables, on several workers. The spill tests run with a small memory limit, so the hash
+//! join, the hash aggregation and the sort spill, and compare with the same query run in memory.
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crossdb_bind::Session;
+use crossdb_bind::auth::AllowAll;
+use crossdb_bind::script::bind_script;
+use crossdb_catalog::{Catalog, MemoryCatalog};
+use crossdb_crossql::lex::Dialect;
+use crossdb_exec::cancel::CancelToken;
+use crossdb_exec::eval::expr::Env;
+use crossdb_exec::exec::{Options, execute};
+use crossdb_exec::grant::QueryMemory;
+use crossdb_exec::progress::{Progress, QueryStats};
+use crossdb_exec::sched::{ThreadWorkers, Workers, block_on};
+use crossdb_exec::source::{IndexRead, MemTable, MemTables, TableSource, Tables};
+use crossdb_exec::spill::SpillDir;
+use crossdb_exec::{Batch, ExecError};
+use crossdb_ir::op::QName;
+use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
+
+type Row = Vec<Option<Value>>;
+
+const SCHEMA: &str = "CREATE TABLE parts (id INT32 PRIMARY KEY, name TEXT, kind TEXT);
+CREATE TABLE orders (id INT32 PRIMARY KEY, part INT32, qty INT32, note TEXT);
+CREATE INDEX orders_part ON orders (part);
+CREATE TABLE big (id INT32 PRIMARY KEY, grp INT32, val INT64, tag TEXT);
+CREATE TABLE other (id INT32 PRIMARY KEY, grp INT32, w INT64);
+CREATE TABLE empty (id INT32 PRIMARY KEY, v INT32)";
+
+fn i(v: i32) -> Option<Value> {
+    Some(Value::Int32(v))
+}
+
+fn l(v: i64) -> Option<Value> {
+    Some(Value::Int64(v))
+}
+
+fn t(s: &str) -> Option<Value> {
+    Some(Value::Text(s.into()))
+}
+
+struct Db {
+    cat: MemoryCatalog,
+    tables: Arc<MemTables>,
+}
+
+impl Db {
+    fn new() -> Db {
+        let mut cat = MemoryCatalog::new();
+        let mut session = Session::default();
+        bind_script(
+            SCHEMA,
+            Dialect::CrossQl1,
+            &mut cat,
+            &mut session,
+            &[],
+            &AllowAll,
+        )
+        .unwrap();
+        let tables = Arc::new(MemTables::new());
+        for tb in cat.tables() {
+            let idx: Vec<crossdb_catalog::Index> = cat
+                .indexes_on(&tb.name)
+                .iter()
+                .map(|x| (**x).clone())
+                .collect();
+            let m = MemTable::for_table(tb, &idx).unwrap();
+            let q = QName(tb.name.parts.iter().map(|p| p.text.clone()).collect());
+            tables.insert(q, Arc::new(m));
+        }
+        let db = Db { cat, tables };
+        db.insert(
+            "parts",
+            vec![
+                vec![i(1), t("bolt"), t("metal")],
+                vec![i(2), t("nut"), t("metal")],
+                vec![i(3), t("gear"), t("plastic")],
+                vec![i(4), t("unused"), None],
+            ],
+        );
+        db.insert(
+            "orders",
+            vec![
+                vec![i(10), i(1), i(5), t("a")],
+                vec![i(11), i(1), i(3), None],
+                vec![i(12), i(2), i(7), t("b")],
+                vec![i(13), i(3), i(1), t("c")],
+                vec![i(14), None, i(2), t("d")],
+                vec![i(15), i(9), i(4), t("e")],
+            ],
+        );
+        let big: Vec<Row> = (0..60_000)
+            .map(|k| {
+                vec![
+                    i(k),
+                    i(k % 997),
+                    l(i64::from(k) * 3),
+                    t(&format!("label-{:05}", (k * 7919) % 60_000)),
+                ]
+            })
+            .collect();
+        db.insert("big", big);
+        let other: Vec<Row> = (0..20_000)
+            .map(|k| vec![i(k), i(k % 1500), l(i64::from(k))])
+            .collect();
+        db.insert("other", other);
+        db
+    }
+
+    fn insert(&self, table: &str, rows: Vec<Row>) {
+        self.tables
+            .get(&QName(vec![table.into()]))
+            .unwrap()
+            .insert(rows)
+            .unwrap();
+    }
+
+    fn run_with(
+        &self,
+        sql: &str,
+        workers: &dyn Workers,
+        opts: Options,
+    ) -> Result<(Vec<Row>, Vec<String>), ExecError> {
+        self.run_on(sql, workers, opts, self.tables.as_ref())
+    }
+
+    fn run_on(
+        &self,
+        sql: &str,
+        workers: &dyn Workers,
+        opts: Options,
+        tables: &dyn Tables,
+    ) -> Result<(Vec<Row>, Vec<String>), ExecError> {
+        let mut cat = self.cat.clone();
+        let mut session = Session::default();
+        let st = bind_script(
+            sql,
+            Dialect::CrossQl1,
+            &mut cat,
+            &mut session,
+            &[],
+            &AllowAll,
+        )
+        .map_err(|e| ExecError::internal(format!("{e:?}")))?
+        .pop()
+        .unwrap();
+        let ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
+            .map_err(|e| ExecError::internal(e.to_string()))?;
+        let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
+        let mut res = block_on(execute(&ir, &plan, tables, Env::default(), workers, opts))?;
+        let r = res.pop().unwrap();
+        let names = r.columns.iter().map(|c| c.name.clone()).collect();
+        Ok((r.rows.values()?, names))
+    }
+}
+
+/// Options with `memory` bytes and a fresh spill directory.
+fn opts(memory: u64) -> (Options, SpillDir, Arc<QueryMemory>, Arc<QueryStats>) {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "crossdb-exec-run-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let spill = SpillDir::new(dir, 1);
+    let memory = QueryMemory::fixed(memory);
+    let stats = QueryStats::new();
+    let o = Options {
+        memory: Arc::clone(&memory),
+        spill: spill.clone(),
+        cancel: CancelToken::default(),
+        progress: Progress::new(),
+        stats: Arc::clone(&stats),
+        forbid_scans: false,
+    };
+    (o, spill, memory, stats)
+}
+
+const PLENTY: u64 = 1 << 30;
+
+/// Runs `sql` on 4 workers with plenty of memory, on a thread with room for the parser and evaluator.
+fn q(db: &Arc<Db>, sql: &str) -> Vec<Row> {
+    try_q(db, sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+fn try_q(db: &Arc<Db>, sql: &str) -> Result<Vec<Row>, ExecError> {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let (o, _, _, _) = opts(PLENTY);
+            db.run_with(&sql, &ThreadWorkers(4), o).map(|r| r.0)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
+    rows.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    rows
+}
+
+fn db() -> Arc<Db> {
+    Arc::new(Db::new())
+}
+
+#[test]
+fn scan_filter_project_limit_and_order() {
+    let db = db();
+    assert_eq!(
+        sorted(q(&db, "SELECT id, qty * 2 FROM orders WHERE qty > 3")),
+        vec![vec![i(10), i(10)], vec![i(12), i(14)], vec![i(15), i(8)]]
+    );
+    assert_eq!(
+        q(&db, "SELECT id FROM orders ORDER BY qty DESC"),
+        vec![
+            vec![i(12)],
+            vec![i(10)],
+            vec![i(15)],
+            vec![i(11)],
+            vec![i(14)],
+            vec![i(13)]
+        ]
+    );
+    assert_eq!(
+        q(&db, "SELECT id FROM orders ORDER BY qty LIMIT 2 OFFSET 1"),
+        vec![vec![i(14)], vec![i(11)]]
+    );
+    assert_eq!(q(&db, "SELECT id FROM orders LIMIT 4").len(), 4);
+    assert_eq!(q(&db, "SELECT id FROM orders LIMIT 2 OFFSET 5").len(), 1);
+    assert_eq!(
+        q(
+            &db,
+            "SELECT note FROM orders ORDER BY note NULLS FIRST LIMIT 2"
+        ),
+        vec![vec![None], vec![t("a")]]
+    );
+    // Top-N over the big table, and a full sort of it.
+    let top = q(&db, "SELECT id FROM big ORDER BY tag DESC, id LIMIT 3");
+    assert_eq!(top.len(), 3);
+    let all = q(&db, "SELECT id, tag FROM big ORDER BY tag DESC, id");
+    assert_eq!(all.len(), 60_000);
+    assert_eq!(
+        top,
+        all[..3]
+            .iter()
+            .map(|r| vec![r[0].clone()])
+            .collect::<Vec<_>>()
+    );
+    assert!(all.windows(2).all(|w| w[0][1].as_ref().map(|v| v.to_text()) >= w[1][1].as_ref().map(|v| v.to_text())));
+    assert_eq!(q(&db, "SELECT 1 + 2"), vec![vec![i(3)]]);
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT * FROM (VALUES (1, 'x'), (2, 'y')) AS v (a, b) WHERE a > 1"
+        )),
+        vec![vec![i(2), t("y")]]
+    );
+}
+
+#[test]
+fn hash_joins_of_every_kind() {
+    let db = db();
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT o.id, p.name FROM orders o JOIN parts p ON p.id = o.part AND o.qty > 2"
+        )),
+        vec![
+            vec![i(10), t("bolt")],
+            vec![i(11), t("bolt")],
+            vec![i(12), t("nut")]
+        ]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT o.id, p.name FROM orders o LEFT JOIN parts p ON p.id = o.part"
+        ))
+        .len(),
+        6
+    );
+    let right = sorted(q(
+        &db,
+        "SELECT o.id, p.id FROM orders o RIGHT JOIN parts p ON p.id = o.part",
+    ));
+    assert!(right.contains(&vec![None, i(4)]));
+    assert_eq!(right.len(), 5);
+    let full = sorted(q(
+        &db,
+        "SELECT o.id, p.id FROM orders o FULL JOIN parts p ON p.id = o.part",
+    ));
+    assert_eq!(full.len(), 7);
+    assert!(full.contains(&vec![i(14), None]) && full.contains(&vec![None, i(4)]));
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT p.id FROM parts p WHERE EXISTS (SELECT 1 FROM orders o WHERE o.part = p.id AND o.qty > 4)"
+        )),
+        vec![vec![i(1)], vec![i(2)]]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT p.id FROM parts p WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.part = p.id)"
+        )),
+        vec![vec![i(4)]]
+    );
+    assert_eq!(
+        q(&db, "SELECT COUNT(*) FROM parts CROSS JOIN orders"),
+        vec![vec![l(24)]]
+    );
+    // A join of two large inputs.
+    let n = q(
+        &db,
+        "SELECT COUNT(*), SUM(b.val) FROM big b JOIN other o ON o.grp = b.grp",
+    );
+    let expect: i64 = (0..60_000i64)
+        .map(|k| {
+            let g = k % 997;
+            (0..20_000i64).filter(|x| x % 1500 == g).count() as i64
+        })
+        .sum();
+    assert_eq!(n[0][0], l(expect));
+}
+
+#[test]
+fn aggregates_distinct_and_set_operations() {
+    let db = db();
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT part, COUNT(*), SUM(qty), MIN(note) FROM orders GROUP BY part"
+        )),
+        sorted(vec![
+            vec![i(1), l(2), Some(Value::Int128(8)), t("a")],
+            vec![i(2), l(1), Some(Value::Int128(7)), t("b")],
+            vec![i(3), l(1), Some(Value::Int128(1)), t("c")],
+            vec![None, l(1), Some(Value::Int128(2)), t("d")],
+            vec![i(9), l(1), Some(Value::Int128(4)), t("e")],
+        ])
+    );
+    assert_eq!(
+        q(&db, "SELECT COUNT(*), SUM(v) FROM empty"),
+        vec![vec![l(0), None]]
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT STRING_AGG(note, ',' ORDER BY qty DESC) FILTER (WHERE qty > 2) FROM orders"
+        ),
+        vec![vec![t("b,a,e")]]
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY qty) FROM orders"
+        ),
+        vec![vec![i(3)]]
+    );
+    assert_eq!(
+        sorted(q(&db, "SELECT DISTINCT kind FROM parts")),
+        vec![vec![None], vec![t("metal")], vec![t("plastic")]]
+    );
+    assert_eq!(
+        sorted(q(&db, "SELECT part FROM orders UNION SELECT id FROM parts")),
+        sorted(vec![
+            vec![None],
+            vec![i(1)],
+            vec![i(2)],
+            vec![i(3)],
+            vec![i(4)],
+            vec![i(9)]
+        ])
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT COUNT(*) FROM (SELECT part FROM orders UNION ALL SELECT id FROM parts) AS u"
+        ),
+        vec![vec![l(10)]]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT part FROM orders INTERSECT SELECT id FROM parts"
+        )),
+        vec![vec![i(1)], vec![i(2)], vec![i(3)]]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT part FROM orders INTERSECT ALL SELECT part FROM orders WHERE qty > 2"
+        )),
+        sorted(vec![vec![i(1)], vec![i(1)], vec![i(2)], vec![i(9)]])
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT id FROM parts EXCEPT SELECT part FROM orders"
+        )),
+        vec![vec![i(4)]]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT part FROM orders EXCEPT ALL SELECT id FROM parts"
+        )),
+        sorted(vec![vec![None], vec![i(1)], vec![i(9)]])
+    );
+    let groups = q(&db, "SELECT grp, COUNT(*), SUM(val) FROM big GROUP BY grp");
+    assert_eq!(groups.len(), 997);
+    let total: i64 = groups
+        .iter()
+        .map(|r| match &r[1] {
+            Some(Value::Int64(x)) => *x,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(total, 60_000);
+}
+
+#[test]
+fn index_seeks_ranges_and_nested_loop_joins() {
+    let db = db();
+    assert_eq!(
+        q(&db, "SELECT qty FROM orders WHERE id = 12"),
+        vec![vec![i(7)]]
+    );
+    assert_eq!(
+        sorted(q(&db, "SELECT id FROM orders WHERE id > 12 AND id <= 14")),
+        vec![vec![i(13)], vec![i(14)]]
+    );
+    assert_eq!(
+        sorted(q(&db, "SELECT id FROM big WHERE id BETWEEN 100 AND 103")),
+        vec![vec![i(100)], vec![i(101)], vec![i(102)], vec![i(103)]]
+    );
+    assert_eq!(
+        q(&db, "SELECT id FROM orders WHERE id = NULL"),
+        Vec::<Row>::new()
+    );
+    assert_eq!(
+        sorted(q(&db, "SELECT id FROM orders WHERE part = 1")),
+        vec![vec![i(10)], vec![i(11)]]
+    );
+    // An index nested-loop join: the parts side is read by its primary key for each order.
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT o.id, p.name FROM orders o JOIN parts p ON p.id = o.part WHERE o.id < 13"
+        )),
+        vec![
+            vec![i(10), t("bolt")],
+            vec![i(11), t("bolt")],
+            vec![i(12), t("nut")]
+        ]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT o.id, p.name FROM orders o LEFT JOIN parts p ON p.id = o.part WHERE o.id >= 14"
+        )),
+        vec![vec![i(14), None], vec![i(15), None]]
+    );
+}
+
+#[test]
+fn subqueries_through_apply() {
+    let db = db();
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT id FROM orders WHERE part IN (SELECT id FROM parts WHERE kind = 'metal')"
+        )),
+        vec![vec![i(10)], vec![i(11)], vec![i(12)]]
+    );
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT id, (SELECT MAX(qty) FROM orders o2 WHERE o2.part = o.part) FROM orders o WHERE id < 13"
+        )),
+        vec![vec![i(10), i(5)], vec![i(11), i(5)], vec![i(12), i(7)]]
+    );
+    let e = try_q(&db, "SELECT id, (SELECT qty FROM orders) FROM parts").unwrap_err();
+    assert_eq!(e.code, "CQ-RUN-0008");
+}
+
+/// Runs `sql` in plenty of memory and in `small`, and checks the results agree and that `op` spilled.
+fn spills(db: &Arc<Db>, sql: &str, small: u64, op: &str, ordered: bool) {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    let op = op.to_owned();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let (o, _, _, _) = opts(PLENTY);
+            let (want, _) = db.run_with(&sql, &ThreadWorkers(4), o).unwrap();
+            let (o, spill, memory, stats) = opts(small);
+            let (got, _) = db.run_with(&sql, &ThreadWorkers(4), o).unwrap();
+            if ordered {
+                assert_eq!(got, want, "{sql}");
+            } else {
+                assert_eq!(sorted(got), sorted(want), "{sql}");
+            }
+            let s = stats.ops();
+            let st = s.get(&op).cloned().unwrap_or_default();
+            assert!(
+                st.spill_files > 0 && st.spill_bytes > 0,
+                "{op} didn't spill: {s:?}"
+            );
+            // Every spill file is deleted and every grant released once the query is done.
+            assert!(spill.live_files().is_empty(), "{:?}", spill.live_files());
+            assert_eq!(memory.held(), 0);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn the_hash_join_spills_partitions() {
+    let db = db();
+    spills(
+        &db,
+        "SELECT b.id, o.id FROM big b JOIN other o ON o.w = b.val",
+        512 * 1024,
+        "hash join",
+        false,
+    );
+    // Too little memory for any partition: they are split again.
+    spills(
+        &db,
+        "SELECT b.id, o.id FROM big b LEFT JOIN other o ON o.w = b.val AND o.grp > 5",
+        96 * 1024,
+        "hash join",
+        false,
+    );
+}
+
+#[test]
+fn the_hash_aggregation_spills_states() {
+    let db = db();
+    spills(
+        &db,
+        "SELECT tag, COUNT(*), SUM(val), MAX(id) FROM big GROUP BY tag",
+        512 * 1024,
+        "hash aggregate",
+        false,
+    );
+    spills(
+        &db,
+        "SELECT grp, STRING_AGG(tag, ',' ORDER BY id) FROM big GROUP BY grp",
+        512 * 1024,
+        "hash aggregate",
+        false,
+    );
+}
+
+#[test]
+fn the_sort_spills_runs() {
+    let db = db();
+    spills(
+        &db,
+        "SELECT id, tag FROM big ORDER BY tag, id",
+        512 * 1024,
+        "sort",
+        true,
+    );
+}
+
+/// A table that cancels a token once `after` morsels were read.
+struct Cancelling {
+    inner: Arc<dyn TableSource>,
+    token: CancelToken,
+    after: usize,
+    reads: AtomicUsize,
+}
+
+impl TableSource for Cancelling {
+    fn types(&self) -> Vec<Type> {
+        self.inner.types()
+    }
+    fn row_count(&self) -> usize {
+        self.inner.row_count()
+    }
+    fn scan(&self, m: usize, cols: &[usize]) -> Result<Vec<Batch>, ExecError> {
+        if self.reads.fetch_add(1, Ordering::Relaxed) + 1 >= self.after {
+            self.token.cancel();
+        }
+        self.inner.scan(m, cols)
+    }
+    fn read(&self, read: &IndexRead, cols: &[usize]) -> Result<Vec<Batch>, ExecError> {
+        self.inner.read(read, cols)
+    }
+}
+
+struct Wrapped {
+    base: Arc<MemTables>,
+    big: Arc<Cancelling>,
+}
+
+impl Tables for Wrapped {
+    fn source(&self, name: &QName) -> Option<Arc<dyn TableSource>> {
+        if name.0 == ["big"] {
+            return Some(Arc::clone(&self.big) as Arc<dyn TableSource>);
+        }
+        self.base.source(name)
+    }
+}
+
+#[test]
+fn cancellation_frees_grants_and_spill_files() {
+    let db = db();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            // Cancelled midway through a spilling sort: the error, no files left, every grant released.
+            let (mut o, spill, memory, stats) = opts(256 * 1024);
+            let token = CancelToken::default();
+            o.cancel = token.clone();
+            let wrapped = Wrapped {
+                base: Arc::clone(&db.tables),
+                big: Arc::new(Cancelling {
+                    inner: db.tables.source(&QName(vec!["big".into()])).unwrap(),
+                    token,
+                    after: 2,
+                    reads: AtomicUsize::new(0),
+                }),
+            };
+            let e = db
+                .run_on(
+                    "SELECT id, tag FROM big ORDER BY tag",
+                    &ThreadWorkers(2),
+                    o,
+                    &wrapped,
+                )
+                .unwrap_err();
+            assert_eq!((e.code, e.sqlstate), ("CQ-EXEC-0001", "57014"));
+            assert!(spill.live_files().is_empty(), "{:?}", spill.live_files());
+            assert_eq!(memory.held(), 0);
+            let _ = stats;
+            // A deadline that already passed.
+            let (mut o, _, _, _) = opts(PLENTY);
+            o.cancel = CancelToken::new(Some(std::time::Instant::now()));
+            let e = db
+                .run_with("SELECT COUNT(*) FROM big", &ThreadWorkers(2), o)
+                .unwrap_err();
+            assert_eq!(e.code, "CQ-EXEC-0001");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn runs_on_the_runtime_cores_with_progress() {
+    let db = db();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let config = crossdb_rt::RuntimeConfig {
+                cores: 3,
+                pin_threads: false,
+                ..crossdb_rt::RuntimeConfig::default()
+            };
+            let (o, _, _, stats) = opts(PLENTY);
+            let progress = Arc::clone(&o.progress);
+            let db2 = Arc::clone(&db);
+            let rows = crossdb_rt::RealRuntime::block_on(config, move |rt| async move {
+                let w = crossdb_exec::sched::RtWorkers(rt);
+                let mut cat = db2.cat.clone();
+                let mut session = Session::default();
+                let st = bind_script(
+                    "SELECT grp, COUNT(*) FROM big WHERE val > 30 GROUP BY grp",
+                    Dialect::CrossQl1,
+                    &mut cat,
+                    &mut session,
+                    &[],
+                    &AllowAll,
+                )
+                .unwrap()
+                .pop()
+                .unwrap();
+                let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap();
+                let plan = crossdb_opt::plan(&ir, &cat).unwrap();
+                let mut r = execute(&ir, &plan, db2.tables.as_ref(), Env::default(), &w, o)
+                    .await
+                    .unwrap();
+                r.pop().unwrap().rows.values().unwrap()
+            });
+            let rows = rows.unwrap();
+            assert_eq!(rows.len(), 997);
+            let ps = progress.pipelines();
+            let scan = ps.iter().find(|p| p.name == "hash aggregate").unwrap();
+            assert_eq!(scan.morsels_done(), scan.morsels);
+            assert!(scan.morsels >= 2);
+            assert_eq!(scan.per_worker().iter().sum::<u64>(), scan.morsels);
+            assert!(stats.total().rows > 0);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn refused_scans_and_unsupported_operators() {
+    let db = db();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let (mut o, _, _, _) = opts(PLENTY);
+            o.forbid_scans = true;
+            let e = db
+                .run_with("SELECT id FROM orders WHERE qty = 3", &ThreadWorkers(1), o)
+                .unwrap_err();
+            assert_eq!(e.code, "CQ-PLAN-0001");
+            let (mut o, _, _, _) = opts(PLENTY);
+            o.forbid_scans = true;
+            let (rows, names) = db
+                .run_with(
+                    "SELECT id, qty FROM orders WHERE id = 13",
+                    &ThreadWorkers(1),
+                    o,
+                )
+                .unwrap();
+            assert_eq!(rows, vec![vec![i(13), i(1)]]);
+            assert_eq!(names, vec!["id".to_owned(), "qty".to_owned()]);
+            let (o, _, _, _) = opts(PLENTY);
+            let e = db
+                .run_with(
+                    "SELECT part, COUNT(*) FROM orders GROUP BY ROLLUP (part)",
+                    &ThreadWorkers(1),
+                    o,
+                )
+                .unwrap_err();
+            assert_eq!(e.code, "CQ-EXEC-0003");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

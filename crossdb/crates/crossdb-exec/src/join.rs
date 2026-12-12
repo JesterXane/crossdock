@@ -526,7 +526,7 @@ impl Sink for BuildSink {
             parts: Partitioner::new(
                 self.spec.build_types().to_vec(),
                 0,
-                Some(self.shared.memory.grant()),
+                Some(self.shared.working_grant()),
                 &self.shared,
             ),
             nulls: Spool::new(self.spec.build_types().to_vec(), &self.shared, OP),
@@ -654,6 +654,7 @@ pub async fn hash_join(
     .await?;
     let mut parts: Vec<PartRows> = (0..FANOUT).map(|_| PartRows::default()).collect();
     let mut grants: Vec<Grant> = Vec::new();
+    let mut build_grants: Vec<Grant> = Vec::new();
     let mut null_rows: Vec<Rows> = Vec::new();
     for o in outs {
         let (ps, g, nulls): (Vec<PartRows>, Option<Grant>, Rows) = take(o)?;
@@ -661,12 +662,12 @@ pub async fn hash_join(
             parts[p].mem.extend(pr.mem);
             parts[p].files.extend(pr.files);
         }
-        grants.extend(g);
+        build_grants.extend(g);
         null_rows.push(nulls);
     }
     // Hash tables for the partitions held wholly in memory (built in parallel).
     let spilled: Vec<bool> = parts.iter().map(|p| !p.files.is_empty()).collect();
-    let mut table_grant = shared.memory.grant();
+    let mut table_grant = shared.working_grant();
     let mut slots: Vec<Mutex<Option<Vec<Batch>>>> = Vec::with_capacity(FANOUT);
     let mut deferred_build: Vec<Option<PartRows>> = Vec::with_capacity(FANOUT);
     for (p, pr) in parts.into_iter().enumerate() {
@@ -750,8 +751,10 @@ pub async fn hash_join(
             }
         }
     }
+    // The in-memory partitions are done: their memory goes to the spilled ones.
     drop(tables);
     drop(table_grant);
+    drop(build_grants);
     for (p, build) in deferred_build.into_iter().enumerate() {
         if let Some(build) = build {
             let probe = std::mem::take(&mut deferred_probe[p]);
@@ -775,7 +778,7 @@ fn join_spilled(
 ) -> Result<()> {
     shared.cancel.check()?;
     let spec = em.spec;
-    let mut grant = shared.memory.grant();
+    let mut grant = shared.working_grant();
     let bytes = build.bytes();
     let rows_est = build.mem.iter().map(|b| b.len() as u64).sum::<u64>()
         + build.files.iter().map(SpillFile::rows).sum::<u64>();

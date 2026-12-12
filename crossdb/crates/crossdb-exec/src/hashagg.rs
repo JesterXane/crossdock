@@ -200,7 +200,7 @@ impl Sink for AggSink {
             aggs: Arc::clone(&self.aggs),
             parts: (0..FANOUT).map(|_| Groups::default()).collect(),
             writers: (0..FANOUT).map(|_| None).collect(),
-            grant: self.shared.memory.grant(),
+            grant: self.shared.working_grant(),
             shared: self.shared.clone(),
             spilled: 0,
         }))
@@ -363,7 +363,7 @@ impl LocalSink for AggLocal {
             s.spilled += spilled;
         });
         let parts = std::mem::take(&mut self.parts);
-        let grant = std::mem::replace(&mut self.grant, self.shared.memory.grant());
+        let grant = std::mem::replace(&mut self.grant, self.shared.working_grant());
         let out: AggPart = (parts, files, grant);
         Ok(Box::new(out))
     }
@@ -379,7 +379,7 @@ fn merge_partition(
     out: &mut RowSpool,
 ) -> Result<u64> {
     shared.cancel.check()?;
-    let mut grant = shared.memory.grant();
+    let mut grant = shared.working_grant();
     let mut map: HashMap<Vec<u8>, Group> = HashMap::new();
     let mut overflow: Option<Vec<Option<SpillWriter>>> = None;
     let mut add = |key: Vec<u8>,
@@ -442,6 +442,9 @@ fn merge_partition(
         }
     }
     drop(files);
+    // The groups merged here went to the next level's files: free their memory before merging those.
+    drop(add);
+    grant.release();
     if let Some(ws) = overflow {
         shared.stats.add(OP, |s| s.spilled += 1);
         let mut n = 0;
@@ -496,6 +499,8 @@ pub async fn hash_aggregate(
             grants.push(g);
         }
     }
+    // The groups now move into the merge, which accounts for them as it inserts them.
+    drop(grants);
     // Merge each partition on the workers.
     let slots: Arc<Vec<Mutex<Option<MergeInput>>>> = Arc::new(
         mem.into_iter()
@@ -521,7 +526,6 @@ pub async fn hash_aggregate(
     });
     let outs = workers.run(task).await?;
     shared.cancel.check()?;
-    drop(grants);
     let mut parts: Vec<Part> = Vec::new();
     let mut gs = Vec::new();
     let mut total = 0u64;

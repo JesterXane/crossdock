@@ -38,6 +38,18 @@ pub struct Shared {
     pub stats: Arc<QueryStats>,
     /// Pipelines aren't listed in the progress handle (an inner side run once per outer row).
     pub quiet: bool,
+    /// The workers the pipelines run on.
+    pub workers: usize,
+}
+
+impl Shared {
+    /// A worker's grant for an operator's working memory (hash tables, sort buffers, merges): at most its share of
+    /// half the query's memory. The other half is for materialized rows ([`Spool`]), so concurrent workers and the
+    /// rows waiting to be read don't starve each other.
+    pub fn working_grant(&self) -> Grant {
+        let cap = (self.memory.limit() / 2 / self.workers.max(1) as u64).max(1);
+        self.memory.grant_capped(cap)
+    }
 }
 
 /// One part of materialized rows.
@@ -411,6 +423,7 @@ pub struct Spool {
     types: Vec<Type>,
     parts: Vec<Part>,
     grant: Grant,
+    memory: Arc<QueryMemory>,
     spill: SpillDir,
     writer: Option<SpillWriter>,
     op: String,
@@ -423,6 +436,7 @@ impl Spool {
             types,
             parts: Vec::new(),
             grant: shared.memory.grant(),
+            memory: Arc::clone(&shared.memory),
             spill: shared.spill.clone(),
             writer: None,
             op: op.to_owned(),
@@ -438,7 +452,12 @@ impl Spool {
         if let Some(w) = &mut self.writer {
             return w.push(&batch);
         }
-        if self.grant.try_use(batch.bytes() as u64) {
+        // Materialized rows keep in memory only while the query holds less than half its limit, so the working
+        // memory of the hash tables and sorts that read them later isn't taken by rows waiting to be read.
+        let bytes = batch.bytes() as u64;
+        if self.memory.held().saturating_add(bytes) <= self.memory.limit() / 2
+            && self.grant.try_use(bytes)
+        {
             self.parts.push(Part::Mem(batch));
             return Ok(());
         }

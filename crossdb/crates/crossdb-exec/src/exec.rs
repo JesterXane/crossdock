@@ -101,6 +101,7 @@ pub async fn execute(
         progress: opts.progress,
         stats: opts.stats,
         quiet: false,
+        workers: workers.count(),
     };
     let ex = Exec { ir, plan, tables };
     let cx = Cx {
@@ -652,6 +653,7 @@ impl<'a> Exec<'a> {
         let one = ThreadWorkers(1);
         let mut shared = cx.shared.clone();
         shared.quiet = true;
+        shared.workers = 1;
         let icx = Cx {
             outer: Arc::new(outer),
             workers: &one,

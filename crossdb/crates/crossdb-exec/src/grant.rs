@@ -109,11 +109,17 @@ impl QueryMemory {
 
     /// An operator's grant, starting empty.
     pub fn grant(self: &Arc<Self>) -> Grant {
+        self.grant_capped(u64::MAX)
+    }
+
+    /// A grant that never uses more than `cap` bytes.
+    pub fn grant_capped(self: &Arc<Self>, cap: u64) -> Grant {
         Grant {
             query: Arc::clone(self),
             held: 0,
             used: 0,
             peak: 0,
+            cap,
         }
     }
 
@@ -170,6 +176,8 @@ pub struct Grant {
     held: u64,
     used: u64,
     peak: u64,
+    /// The most the grant uses.
+    cap: u64,
 }
 
 impl Grant {
@@ -177,9 +185,12 @@ impl Grant {
     /// query's limit has no room, so the operator spills.
     pub fn try_use(&mut self, bytes: u64) -> bool {
         let want = self.used + bytes;
+        if want > self.cap {
+            return false;
+        }
         if want > self.held {
             let need = want - self.held;
-            let ask = need.max(CHUNK);
+            let ask = need.max(CHUNK).min(self.cap - self.held);
             if self.query.take(ask) {
                 self.held += ask;
             } else if ask > need && self.query.take(need) {
