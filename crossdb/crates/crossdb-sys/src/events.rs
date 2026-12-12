@@ -409,6 +409,17 @@ pub enum Event {
     },
     /// DB 28: the background pruner removed `versions` row versions (`bytes` bytes) that no pinned snapshot can see.
     MvccPruned { versions: u64, bytes: u64 },
+    /// DB 18: the online build of index object `index` finished and the index is ready: `entries` entries, after
+    /// `rounds` catch-up rounds, in `ms` milliseconds (decisions 25 and 122 to 124).
+    OnlineBuildDone {
+        index: u64,
+        entries: u64,
+        rounds: u32,
+        ms: u64,
+    },
+    /// DB 18: the online build of index object `index` did not finish, and its `pages` pages were freed: on open
+    /// after a crash, or when the build failed (decision 124).
+    OnlineBuildAbandoned { index: u64, pages: u64 },
 }
 
 impl Event {
@@ -455,6 +466,8 @@ impl Event {
             Event::BufferFull { .. } => "buffer.full",
             Event::TxnVersionStoreLarge { .. } => "txn.version_store_large",
             Event::MvccPruned { .. } => "mvcc.pruned",
+            Event::OnlineBuildDone { .. } => "btree.online_build_done",
+            Event::OnlineBuildAbandoned { .. } => "btree.online_build_abandoned",
         }
     }
 
@@ -857,6 +870,21 @@ impl Event {
             Event::MvccPruned { versions, bytes } => {
                 f.push(("versions", versions.to_string()));
                 f.push(("bytes", bytes.to_string()));
+            }
+            Event::OnlineBuildDone {
+                index,
+                entries,
+                rounds,
+                ms,
+            } => {
+                f.push(("index", index.to_string()));
+                f.push(("entries", entries.to_string()));
+                f.push(("rounds", rounds.to_string()));
+                f.push(("ms", ms.to_string()));
+            }
+            Event::OnlineBuildAbandoned { index, pages } => {
+                f.push(("index", index.to_string()));
+                f.push(("pages", pages.to_string()));
             }
         }
         f

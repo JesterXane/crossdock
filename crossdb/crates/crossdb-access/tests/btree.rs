@@ -558,3 +558,85 @@ fn scans_read_the_next_leaves_ahead_through_the_prefetcher() {
     assert!(pool.stats().prefetch_issued > 0);
     db.cache.unpin(seq);
 }
+
+#[test]
+fn a_diff_of_two_snapshots_reads_only_changed_leaves_and_matches_a_reference() {
+    let db = open(&scratch("diff"));
+    db.cache.begin_private(1).unwrap();
+    let mut w = Writer::new(&db.cache, 1);
+    let mut model: BTreeMap<Vec<u8>, Vec<u8>> = (0..6_000u32)
+        .map(|n| (key(n * 2), value(u64::from(n), 8)))
+        .collect();
+    let t = Btree::bulk_load(
+        &mut w,
+        12,
+        LeafKind::Secondary,
+        model.clone(),
+        BulkOptions::default(),
+    )
+    .unwrap();
+    db.cache.commit(1, Durability::Durable).unwrap();
+    let leaves = t.check(&Writer::new(&db.cache, 9)).unwrap().leaves;
+    let s = db.cache.pin();
+    // Transaction 2 inserts, updates and deletes keys in a few narrow ranges, splitting some leaves.
+    db.cache.begin_private(2).unwrap();
+    let mut w = Writer::new(&db.cache, 2);
+    let old = model.clone();
+    let mut rng = Rng(7);
+    for _ in 0..300 {
+        let n = 1_000 + rng.below(400) as u32;
+        let k = key(n);
+        match rng.below(3) {
+            0 => {
+                let v = value(u64::from(n) + 1_000_000, 8);
+                if model.contains_key(&k) {
+                    t.update(&mut w, &k, &v).unwrap();
+                } else {
+                    t.insert(&mut w, &k, &v).unwrap();
+                }
+                model.insert(k, v);
+            }
+            1 => {
+                t.delete(&mut w, &k).unwrap();
+                model.remove(&k);
+            }
+            _ => {
+                let v = value(u64::from(n) + 2_000_000, 8);
+                if model.contains_key(&k) {
+                    t.update(&mut w, &k, &v).unwrap();
+                    model.insert(k, v);
+                }
+            }
+        }
+    }
+    db.cache.commit(2, Durability::Durable).unwrap();
+    let s2 = db.cache.pin();
+    let d = t
+        .diff(&Snapshot::new(&db.cache, s), &Snapshot::new(&db.cache, s2))
+        .unwrap();
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for (k, v) in &old {
+        if model.get(k) != Some(v) {
+            removed.push((k.clone(), v.clone()));
+        }
+    }
+    for (k, v) in &model {
+        if old.get(k) != Some(v) {
+            added.push((k.clone(), v.clone()));
+        }
+    }
+    assert_eq!(d.removed, removed);
+    assert_eq!(d.added, added);
+    assert!(
+        d.changed_leaves > 0 && d.changed_leaves * 4 < leaves,
+        "{d:?}"
+    );
+    // A snapshot against itself has no difference.
+    let same = t
+        .diff(&Snapshot::new(&db.cache, s2), &Snapshot::new(&db.cache, s2))
+        .unwrap();
+    assert_eq!(same, Default::default());
+    db.cache.unpin(s);
+    db.cache.unpin(s2);
+}

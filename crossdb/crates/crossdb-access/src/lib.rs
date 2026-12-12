@@ -17,6 +17,7 @@
 pub mod alloc;
 pub mod anchor;
 pub mod bulk;
+pub mod diff;
 pub mod directory;
 mod error;
 pub mod locator;
@@ -25,6 +26,8 @@ pub mod scan;
 pub mod tree;
 pub mod uid;
 
+pub use bulk::{BulkLoader, BulkOptions};
+pub use diff::TreeDiff;
 pub use directory::{Object, ObjectDirectory, ObjectKind};
 pub use error::AccessError;
 pub use locator::Locator;

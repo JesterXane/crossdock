@@ -128,7 +128,9 @@ impl Event {
             | Event::TxnCommit { .. }
             | Event::TxnRollback { .. }
             | Event::BufferSpill { .. }
-            | Event::MvccPruned { .. } => Severity::Info,
+            | Event::MvccPruned { .. }
+            | Event::OnlineBuildDone { .. } => Severity::Info,
+            Event::OnlineBuildAbandoned { .. } => Severity::Warn,
         }
     }
 
@@ -383,6 +385,16 @@ mod tests {
             Event::MvccPruned {
                 versions: 7,
                 bytes: 448,
+            },
+            Event::OnlineBuildDone {
+                index: 9,
+                entries: 1_000,
+                rounds: 2,
+                ms: 15,
+            },
+            Event::OnlineBuildAbandoned {
+                index: 9,
+                pages: 12,
             },
         ]
     }

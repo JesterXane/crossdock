@@ -833,6 +833,42 @@ impl Btree {
 
     // Checks.
 
+    /// Every page of the tree: each node reached from the root through its children, and each leaf reached through
+    /// a leaf's right sibling, so a tree whose leaves are linked but whose inner levels are not built yet (an online
+    /// build, decision 124) is covered too. In no particular order, each page once.
+    pub fn pages<P: Pages>(&self, p: &P) -> Result<Vec<PageId>, AccessError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut todo = vec![self.root];
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            out.push(id);
+            let bytes = self.read(p, id)?;
+            let n = node(&bytes);
+            if n.is_leaf() {
+                todo.extend(n.right());
+            } else {
+                todo.push(child_at(&n, 0));
+                for e in 0..n.entry_count() {
+                    todo.push(n.child(e));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Frees every page of the tree ([`Btree::pages`]) in the writer's transaction and returns how many. The tree must
+    /// not be used afterwards; its directory entry is the caller's to remove.
+    pub fn free_pages<W: PagesMut>(&self, w: &mut W) -> Result<u64, AccessError> {
+        let pages = self.pages(w)?;
+        for id in &pages {
+            free(w, *id)?;
+        }
+        Ok(pages.len() as u64)
+    }
+
     /// Walks the whole tree and checks what it keeps (in a primary tree, also each row's Locator entry): levels fall by one per step down, each child's fences are its
     /// parent's separators around it, the leaves are linked in key order both ways, and no node other than the root is
     /// empty. Returns its shape.

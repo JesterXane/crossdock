@@ -123,11 +123,11 @@ impl LeafKind {
     }
 }
 
-/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 3 at byte 8 and zero
+/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 4 at byte 8 and zero
 /// bytes after it.
 pub fn directory_value_ok(value: &[u8]) -> bool {
     value.len() == DIRECTORY_VALUE_LEN
-        && (1..=3).contains(&value[DIRECTORY_KIND_AT])
+        && (1..=4).contains(&value[DIRECTORY_KIND_AT])
         && value[DIRECTORY_KIND_AT + 1..] == [0; 7]
 }
 
@@ -1405,7 +1405,7 @@ mod tests {
         value[8] = 2;
         p.insert(&5u64.to_be_bytes(), &value).unwrap();
         assert_eq!(p.insert(b"short", &value), Err(NodeError::Key { len: 5 }));
-        for (at, v) in [(8, 0u8), (8, 4), (9, 1), (15, 1)] {
+        for (at, v) in [(8, 0u8), (8, 5), (9, 1), (15, 1)] {
             let mut bad = value.clone();
             bad[at] = v;
             assert_eq!(

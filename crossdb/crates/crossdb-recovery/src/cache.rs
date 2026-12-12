@@ -120,10 +120,14 @@ impl Inner {
             .find(|v| v.until > seq)
             .expect("the current version is never replaced");
         let end = v.seq.saturating_add(1);
+        // A base version at or before the pin needs no records: the range is empty (and inverted when the base is
+        // older than the pin).
+        let from = seq.saturating_add(1);
         let lsn = self
             .row_commits
             .get(&id)
-            .and_then(|m| m.range(seq.saturating_add(1)..end).next())
+            .filter(|_| from < end)
+            .and_then(|m| m.range(from..end).next())
             .map(|(_, lsn)| *lsn);
         Named {
             key: Key::committed(id, v.seq),

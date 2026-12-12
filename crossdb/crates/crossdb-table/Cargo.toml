@@ -17,6 +17,8 @@ crossdb-access = { path = "../crossdb-access" }
 crossdb-diag = { path = "../crossdb-diag" }
 # Leaf kinds (DB 18).
 crossdb-page = { path = "../crossdb-page" }
+# Events: an online build's done and abandoned events (DB 18 decision 124).
+crossdb-sys = { path = "../crossdb-sys" }
 # Write transactions: the writer's pages and new UIDs (DB 28a, DB 18 decision 87).
 crossdb-txn = { path = "../crossdb-txn" }
 # Typed values, `row-key/1` and `row-record/1` (DB 24, DB 18 decision 83).
@@ -29,7 +31,5 @@ crossdb-unicode = { path = "../crossdb-unicode" }
 crossdb-buffer = { path = "../crossdb-buffer" }
 # Data directories for the tests (DB 2), with the fault-injection hook for the poisoned engine test.
 crossdb-io = { path = "../crossdb-io", features = ["fault-injection"] }
-# Event sinks for the tests.
-crossdb-sys = { path = "../crossdb-sys" }
 # Small log segments for the tests.
 crossdb-wal = { path = "../crossdb-wal" }

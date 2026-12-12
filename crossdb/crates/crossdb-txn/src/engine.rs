@@ -166,7 +166,47 @@ impl Engine {
             uids: Mutex::new(UidBlocks::new()),
         };
         engine.create_anchor()?;
+        engine.drop_abandoned_builds()?;
         Ok(engine)
+    }
+
+    /// The name of the log retention hold an online build of index object `index` keeps (DB 18 decision 122).
+    pub fn online_build_hold(index: u64) -> String {
+        format!("online-build-{index}")
+    }
+
+    /// Frees the pages of every index an online build left unfinished, in one system transaction, and releases its
+    /// log hold; each gets an `OnlineBuildAbandoned` event (DB 18 decision 124).
+    fn drop_abandoned_builds(&self) -> Result<(), TxnError> {
+        let r = self.begin_read();
+        let building: Vec<(u64, crossdb_access::Object)> =
+            crossdb_access::ObjectDirectory::list(&r.pages()?)?
+                .into_iter()
+                .filter(|(_, o)| o.kind == crossdb_access::ObjectKind::Building)
+                .collect();
+        drop(r);
+        if building.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.begin_write()?;
+        let mut freed = Vec::with_capacity(building.len());
+        {
+            let mut p = w.pages();
+            for (id, o) in &building {
+                let pages = o.tree().free_pages(&mut p)?;
+                crossdb_access::ObjectDirectory::remove(&mut p, *id)?;
+                freed.push((*id, pages));
+            }
+        }
+        w.commit()?;
+        for (index, pages) in freed {
+            let hold = Self::online_build_hold(index);
+            if self.wal.holds().iter().any(|h| h.name == hold) {
+                self.wal.release_hold(&hold)?;
+            }
+            self.emit(&Event::OnlineBuildAbandoned { index, pages });
+        }
+        Ok(())
     }
 
     /// What recovery found and did when the engine opened.

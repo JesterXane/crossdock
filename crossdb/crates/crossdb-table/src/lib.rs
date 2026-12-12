@@ -10,6 +10,7 @@ pub mod table;
 pub use crossdb_access::Direction;
 pub use def::{ColumnDef, IndexDef, KeyPart, RowFilter, TableDef};
 pub use error::TableError;
+pub use table::online::{OnlineBuild, OnlineOptions};
 pub use table::{
     Index, IndexEntry, IndexScan, KeyBound, Row, RowScan, SecondaryIndex, Table, TableStore,
 };

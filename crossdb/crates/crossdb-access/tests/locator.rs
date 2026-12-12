@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,7 +12,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crossdb_access::alloc::{allocate, free, is_allocated};
 use crossdb_access::anchor::{self, OBJECT_ID_LIMIT};
 use crossdb_access::{
-    AccessError, Btree, Locator, ObjectDirectory, ObjectKind, Pages, UidBlocks, Writer,
+    AccessError, Btree, BulkLoader, BulkOptions, Direction, Locator, Object, ObjectDirectory,
+    ObjectKind, Pages, UidBlocks, Writer,
 };
 use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Code;
@@ -383,4 +385,85 @@ fn primary_trees_keep_each_rows_locator_entry_on_its_leaf() {
     t.check(&r).unwrap();
     assert_eq!(Locator::get(&r, 1).unwrap(), Some(leaf_of_first));
     assert_eq!(Locator::get(&r, 1000).unwrap(), None);
+}
+
+fn ikey(n: u32) -> Vec<u8> {
+    format!("index-key-{n:08}").into_bytes()
+}
+
+#[test]
+fn a_bulk_load_in_committed_chunks_matches_one_load_and_frees_every_page() {
+    let (_dir, cache) = database("chunked");
+    let input: Vec<_> = (0..12_000u32)
+        .map(|n| (ikey(n), u64::from(n).to_le_bytes().to_vec()))
+        .collect();
+    let before = commit(&cache, 2, |w| allocated(w, 12));
+    // Decision 124: the build registers its first leaf as a Building object, in the transaction that starts it.
+    let (id, mut loader) = commit(&cache, 3, |w| {
+        let mut l = BulkLoader::new(w, 12, LeafKind::Secondary, BulkOptions::default()).unwrap();
+        l.push(w, Vec::new()).unwrap();
+        let o = Object {
+            root: l.first_leaf(),
+            kind: ObjectKind::Building,
+        };
+        (ObjectDirectory::register(w, o).unwrap(), l)
+    });
+    let mut txn = 4;
+    for chunk in input.chunks(1_000) {
+        commit(&cache, txn, |w| loader.push(w, chunk.to_vec()).unwrap());
+        txn += 1;
+        // After each chunk, the committed leaves are one chain from the first leaf holding every entry so far.
+        let r = Writer::new(&cache, 99);
+        let first = Btree::open(loader.first_leaf(), LeafKind::Secondary);
+        let pages = first.pages(&r).unwrap();
+        let mut seen = 0;
+        for p in &pages {
+            let bytes = r.page(*p).unwrap().unwrap();
+            seen += crossdb_page::BtreePage::trusted(&bytes[..]).entry_count();
+        }
+        assert_eq!(seen as usize, (txn - 4) as usize * 1_000);
+    }
+    let tree = commit(&cache, txn, |w| {
+        let t = loader.finish(w).unwrap();
+        let o = Object {
+            root: t.root(),
+            kind: ObjectKind::Secondary,
+        };
+        let was = ObjectDirectory::set(w, id, o).unwrap().unwrap();
+        assert_eq!(was.kind, ObjectKind::Building);
+        t
+    });
+    let one = commit(&cache, txn + 1, |w| {
+        Btree::bulk_load(
+            w,
+            12,
+            LeafKind::Secondary,
+            input.clone(),
+            BulkOptions::default(),
+        )
+        .unwrap()
+    });
+    let r = Writer::new(&cache, 99);
+    assert_eq!(
+        ObjectDirectory::get(&r, id).unwrap().unwrap().root,
+        tree.root()
+    );
+    let a = tree.check(&r).unwrap();
+    assert_eq!(a, one.check(&r).unwrap());
+    let scan = |t: &Btree| -> Vec<_> {
+        t.scan(&r, Bound::Unbounded, Bound::Unbounded, Direction::Forward)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(scan(&tree), input);
+    assert_eq!(scan(&one), input);
+    // Freeing both trees gives back every page they took.
+    let freed = commit(&cache, txn + 2, |w| {
+        ObjectDirectory::remove(w, id).unwrap().unwrap();
+        tree.free_pages(w).unwrap() + one.free_pages(w).unwrap()
+    });
+    assert_eq!(freed, 2 * (a.leaves + a.inner));
+    let after = commit(&cache, txn + 3, |w| allocated(w, 12));
+    assert_eq!(after, before);
 }

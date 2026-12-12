@@ -707,7 +707,7 @@ In an inner node, the value is 8 bytes: the page ID of the child that holds keys
 | 1 | secondary index (decision 22) | the index key (with the UID appended when non-unique) | the record's UID (`u64`), then, when the index has `INCLUDE` columns, their [`row-record/1`](#row-record1) body (decision 26) |
 | 2 | primary tree clustered by key (decision 55) | the primary key | the record's UID (`u64`), then the row's `row-record/1` body |
 | 3 | co-access tree (decision 35) | the 8-byte coordinate, big-endian | the table ID (`u32`), 4 reserved zero bytes, the UID (`u64`), then the row's `row-record/1` body |
-| 4 | object directory (decisions 77, 79 and 80) | the object ID, 8 bytes big-endian | exactly 16 bytes: the object's root page ID (`u64`), its object kind (`u8`: 1 primary tree, 2 secondary index, 3 co-access tree; others reserved), then 7 reserved zero bytes |
+| 4 | object directory (decisions 77, 79 and 80) | the object ID, 8 bytes big-endian | exactly 16 bytes: the object's root page ID (`u64`), its object kind (`u8`: 1 primary tree, 2 secondary index, 3 co-access tree, 4 secondary index being built online, whose pages are freed when the database opens (decision 124); others reserved), then 7 reserved zero bytes |
 
 A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes; for kind 4 the key's and value's exact lengths, the object kind and the reserved bytes); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
 

@@ -26,6 +26,9 @@ pub enum ObjectKind {
     Secondary = 2,
     /// A co-access tree.
     CoAccess = 3,
+    /// A secondary index being built online (decision 124): it becomes [`ObjectKind::Secondary`] when it is ready,
+    /// and its pages are freed when the database opens.
+    Building = 4,
 }
 
 impl ObjectKind {
@@ -34,6 +37,7 @@ impl ObjectKind {
             1 => Some(ObjectKind::Primary),
             2 => Some(ObjectKind::Secondary),
             3 => Some(ObjectKind::CoAccess),
+            4 => Some(ObjectKind::Building),
             _ => None,
         }
     }
@@ -42,7 +46,7 @@ impl ObjectKind {
     pub fn leaf_kind(self) -> LeafKind {
         match self {
             ObjectKind::Primary => LeafKind::Primary,
-            ObjectKind::Secondary => LeafKind::Secondary,
+            ObjectKind::Secondary | ObjectKind::Building => LeafKind::Secondary,
             ObjectKind::CoAccess => LeafKind::CoAccess,
         }
     }
@@ -89,6 +93,18 @@ impl ObjectDirectory {
             .map(|r| Btree::open(r, LeafKind::Directory)))
     }
 
+    /// The directory's tree, created (and named in the anchor) when the database has none yet.
+    fn tree_or_create<W: PagesMut>(w: &mut W) -> Result<Btree, AccessError> {
+        Ok(match Self::tree(w)? {
+            Some(t) => t,
+            None => {
+                let t = Btree::create(w, DIRECTORY_CLASS, LeafKind::Directory)?;
+                anchor::set(w, AnchorField::ObjectDirectory, t.root().raw())?;
+                t
+            }
+        })
+    }
+
     /// Creates an empty tree of `kind` with nodes of size class `class`, gives it a new object ID and records it.
     /// Returns the ID and the object.
     pub fn create<W: PagesMut>(
@@ -96,14 +112,7 @@ impl ObjectDirectory {
         kind: ObjectKind,
         class: u8,
     ) -> Result<(u64, Object), AccessError> {
-        let dir = match Self::tree(w)? {
-            Some(t) => t,
-            None => {
-                let t = Btree::create(w, DIRECTORY_CLASS, LeafKind::Directory)?;
-                anchor::set(w, AnchorField::ObjectDirectory, t.root().raw())?;
-                t
-            }
-        };
+        let dir = Self::tree_or_create(w)?;
         let id = anchor::new_object_id(w)?;
         let tree = Btree::create(w, class, kind.leaf_kind())?;
         let object = Object {
@@ -112,6 +121,29 @@ impl ObjectDirectory {
         };
         dir.insert(w, &id.to_be_bytes(), &encode(&object))?;
         Ok((id, object))
+    }
+
+    /// Gives an existing tree a new object ID and records it as `object`. Returns the ID.
+    pub fn register<W: PagesMut>(w: &mut W, object: Object) -> Result<u64, AccessError> {
+        let dir = Self::tree_or_create(w)?;
+        let id = anchor::new_object_id(w)?;
+        dir.insert(w, &id.to_be_bytes(), &encode(&object))?;
+        Ok(id)
+    }
+
+    /// Records object `id` as `object` (a new root or kind) and returns what it was; `None`, and no change, when the
+    /// directory has no such object.
+    pub fn set<W: PagesMut>(
+        w: &mut W,
+        id: u64,
+        object: Object,
+    ) -> Result<Option<Object>, AccessError> {
+        let Some(dir) = Self::tree(w)? else {
+            return Ok(None);
+        };
+        dir.update(w, &id.to_be_bytes(), &encode(&object))?
+            .map(|v| decode(dir.root(), &v))
+            .transpose()
     }
 
     /// Object `id`; `None` when the directory has no such object.

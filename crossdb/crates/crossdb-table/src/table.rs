@@ -25,6 +25,8 @@ use crossdb_types::value::Value;
 use crate::def::{IndexDef, KeyPart, TableDef};
 use crate::error::TableError;
 
+pub mod online;
+
 /// A row: its UID and its values, in column order (NULL is `None`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
