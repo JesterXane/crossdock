@@ -184,7 +184,7 @@ fn bool_table(out: &mut String, doc: &str, table: &str, map: &RangeMap<String>) 
 
 fn props_file(ucd_dir: &Path) -> Result<String, String> {
     let mut out = format!(
-        "{HEADER}\n//! Character properties for segmentation (UAX 29), casing contexts and identifiers (UAX 31).\n\n"
+        "{HEADER}\n//! Character properties for segmentation (UAX 29), casing contexts, identifiers (UAX 31), and General_Category and\n//! Block for regular expressions.\n\n"
     );
     out.push_str("#![allow(clippy::upper_case_acronyms)]\n\n");
 
@@ -290,6 +290,8 @@ fn props_file(ucd_dir: &Path) -> Result<String, String> {
         "CONNECTOR_PUNCTUATION",
         &pc,
     );
+    general_category_table(&mut out, &read(ucd_dir, "UnicodeData.txt")?)?;
+    blocks_table(&mut out, &read(ucd_dir, "Blocks.txt")?)?;
     out.push_str("/// Canonical_Combining_Class (UnicodeData.txt field 3); code points not covered have class 0.\n");
     out.push_str("pub static CANONICAL_COMBINING_CLASS: &[(u32, u32, u8)] = &[\n");
     for (lo, hi, v) in ccc.merged() {
@@ -297,6 +299,90 @@ fn props_file(ucd_dir: &Path) -> Result<String, String> {
     }
     out.push_str("];\n");
     Ok(out)
+}
+
+/// The General_Category values of UAX 44, Table 12, in its order, with their long names. A value in
+/// `UnicodeData.txt` not listed here stops the generator, so a new Unicode version cannot add one silently.
+const GENERAL_CATEGORIES: [(&str, &str); 30] = [
+    ("Lu", "Uppercase_Letter"),
+    ("Ll", "Lowercase_Letter"),
+    ("Lt", "Titlecase_Letter"),
+    ("Lm", "Modifier_Letter"),
+    ("Lo", "Other_Letter"),
+    ("Mn", "Nonspacing_Mark"),
+    ("Mc", "Spacing_Mark"),
+    ("Me", "Enclosing_Mark"),
+    ("Nd", "Decimal_Number"),
+    ("Nl", "Letter_Number"),
+    ("No", "Other_Number"),
+    ("Pc", "Connector_Punctuation"),
+    ("Pd", "Dash_Punctuation"),
+    ("Ps", "Open_Punctuation"),
+    ("Pe", "Close_Punctuation"),
+    ("Pi", "Initial_Punctuation"),
+    ("Pf", "Final_Punctuation"),
+    ("Po", "Other_Punctuation"),
+    ("Sm", "Math_Symbol"),
+    ("Sc", "Currency_Symbol"),
+    ("Sk", "Modifier_Symbol"),
+    ("So", "Other_Symbol"),
+    ("Zs", "Space_Separator"),
+    ("Zl", "Line_Separator"),
+    ("Zp", "Paragraph_Separator"),
+    ("Cc", "Control"),
+    ("Cf", "Format"),
+    ("Cs", "Surrogate"),
+    ("Co", "Private_Use"),
+    ("Cn", "Unassigned"),
+];
+
+/// General_Category (UnicodeData.txt field 2) for every code point: an enum of UAX 44's values and a range table.
+/// Code points the file does not list are `Cn` (UAX 44, section 5.7.1: the default value of General_Category).
+fn general_category_table(out: &mut String, unicode_data: &str) -> Result<(), String> {
+    let mut map = RangeMap::default();
+    for row in ucd::unicode_data(unicode_data)? {
+        if !GENERAL_CATEGORIES
+            .iter()
+            .any(|(v, _)| *v == row.general_category)
+        {
+            return Err(format!(
+                "UnicodeData.txt: unknown General_Category {:?} at {:04X}",
+                row.general_category, row.first
+            ));
+        }
+        map.insert((row.first, row.last), row.general_category.clone())?;
+    }
+    out.push_str("/// General_Category (UAX 44, Table 12), in that table's order.\n");
+    out.push_str("#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\n#[repr(u8)]\npub enum GeneralCategory {\n");
+    for (short, long) in GENERAL_CATEGORIES {
+        let _ = writeln!(out, "    /// `{short}`, {long}\n    {short},");
+    }
+    out.push_str("}\n\n/// Every General_Category value with its short and long names, in UAX 44 Table 12's order.\n");
+    out.push_str("pub static GENERAL_CATEGORY_NAMES: &[(GeneralCategory, &str, &str)] = &[\n");
+    for (short, long) in GENERAL_CATEGORIES {
+        let _ = writeln!(out, "    (GeneralCategory::{short}, \"{short}\", \"{long}\"),");
+    }
+    out.push_str("];\n\n/// Ranges of General_Category values (UnicodeData.txt); code points not covered are `Cn`.\n");
+    out.push_str("pub static GENERAL_CATEGORY: &[(u32, u32, GeneralCategory)] = &[\n");
+    for (lo, hi, v) in map.merged() {
+        let _ = writeln!(out, "    ({}, {}, GeneralCategory::{v}),", hex(lo), hex(hi));
+    }
+    out.push_str("];\n\n");
+    Ok(())
+}
+
+/// The Block property (Blocks.txt): `(first, last, name)` with the name as the file spells it. Code points not
+/// covered are `No_Block` (the file's `@missing` line).
+fn blocks_table(out: &mut String, blocks: &str) -> Result<(), String> {
+    let map = ucd::property_file(blocks, None).map_err(|e| format!("Blocks.txt: {e}"))?;
+    out.push_str("/// Block (Blocks.txt): `(first, last, name)`, with the block name as the file spells it; code points not\n/// covered have the value `No_Block`.\n");
+    out.push_str("pub static BLOCKS: &[(u32, u32, &str)] = &[\n");
+    // Blocks never merge: two adjacent blocks always have different names.
+    for (lo, hi, name) in map.merged() {
+        let _ = writeln!(out, "    ({}, {}, {}),", hex(lo), hex(hi), rust_str(&name));
+    }
+    out.push_str("];\n\n");
+    Ok(())
 }
 
 fn case_file(ucd_dir: &Path) -> Result<String, String> {

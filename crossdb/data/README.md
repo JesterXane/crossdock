@@ -16,7 +16,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 ## Unicode 18.0.0
 
-Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08.
+Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names.
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
@@ -25,6 +25,7 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/uca/CollationTest_SHIFTED.txt` | 19732416 | `769e6efbc8fb6fbfd500b57d28c329bb5d381e495553b86b19e744819c523f13` |
 | `unicode/18.0.0/uca/ReadMe.txt` | 386 | `0a77ab64da0b7f3576be49672cc9ebff4d4f4a3cf6148a816413690efe338b07` |
 | `unicode/18.0.0/uca/allkeys.txt` | 2350263 | `9b7539f54715e9b9f6686eee87fd846185e689eef7f182ac23fd5eae1eca5814` |
+| `unicode/18.0.0/ucd/Blocks.txt` | 11906 | `a58f8d322f3c5e254f9f97b1cbf76a454a7e02de6ac35619a5e4f27aaabfd553` |
 | `unicode/18.0.0/ucd/CaseFolding.txt` | 88776 | `a004797658a457bec4dc11683e39f69249ea3b595b752dbea6721c4c9f587b0d` |
 | `unicode/18.0.0/ucd/CompositionExclusions.txt` | 9007 | `c759b100e9ae8960ae6b50fc5765950a7581fd9f30d4ef95f68f25a6d97e818e` |
 | `unicode/18.0.0/ucd/DerivedCoreProperties.txt` | 1159889 | `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9` |
