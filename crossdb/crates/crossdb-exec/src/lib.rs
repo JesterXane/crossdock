@@ -6,7 +6,8 @@
 //! - [`source`]: table sources;
 //! - [`cancel`]: cancel tokens and deadlines;
 //! - [`grant`]: memory grants from the shared budget;
-//! - [`spill`]: spill files (`exec-spill/1`).
+//! - [`spill`]: spill files (`exec-spill/1`);
+//! - [`sched`]: workers and the morsel dispenser.
 #![forbid(unsafe_code)]
 
 pub mod cancel;
@@ -14,7 +15,9 @@ pub mod error;
 pub mod eval;
 pub mod grant;
 pub mod jsonpath;
+pub mod keys;
 pub mod regex;
+pub mod sched;
 pub mod source;
 pub mod spill;
 pub mod vector;
