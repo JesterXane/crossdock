@@ -192,8 +192,10 @@ struct State {
     /// The clock: the resident, non-empty frames.
     ring: Vec<Key>,
     hand: usize,
-    /// Bytes of resident frames, plus the room reserved by loads in progress.
+    /// Bytes of resident frames, plus the room reserved by loads in progress and by query memory grants.
     used: u64,
+    /// Bytes reserved for query memory ([`BufferPool::reserve`], DB 41 decision 8), counted in `used` too.
+    reserved: u64,
     dirty: u64,
     spilled: u64,
     spills: HashMap<SpillId, SpillFile>,
@@ -327,7 +329,8 @@ impl BufferPool {
 
     fn gauges(&self, st: &State) {
         use std::sync::atomic::Ordering::Relaxed;
-        self.stats.bytes_used.store(st.used, Relaxed);
+        self.stats.bytes_used.store(st.used - st.reserved, Relaxed);
+        self.stats.reserved_bytes.store(st.reserved, Relaxed);
         self.stats.dirty_bytes.store(st.dirty, Relaxed);
         self.stats.spilled_bytes.store(st.spilled, Relaxed);
     }
@@ -644,6 +647,31 @@ impl BufferPool {
         Self::install(&mut st, key, Arc::clone(&bytes));
         self.gauges(&st);
         Ok(Some(PageRef(bytes)))
+    }
+
+    /// Reserves `bytes` of the budget for query memory (DB 41 decision 8): unpinned frames are evicted as a load
+    /// evicts them, then the bytes count as used until [`BufferPool::release`] returns them, so pages and query
+    /// memory share one budget. `OutOfMemory` when pinned pages leave no room; the operator then spills instead.
+    pub fn reserve(&self, bytes: u64) -> Result<(), BufferError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let mut st = lock(&self.state);
+        self.make_room(&mut st, bytes)?;
+        st.used += bytes;
+        st.reserved += bytes;
+        self.gauges(&st);
+        Ok(())
+    }
+
+    /// Returns `bytes` that [`BufferPool::reserve`] reserved. Returning more than is reserved is a caller bug; the
+    /// count stops at zero.
+    pub fn release(&self, bytes: u64) {
+        let mut st = lock(&self.state);
+        let n = bytes.min(st.reserved);
+        st.reserved -= n;
+        st.used -= n;
+        self.gauges(&st);
     }
 
     /// Whether frame `key` is resident now.
