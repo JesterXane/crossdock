@@ -16,6 +16,8 @@ mod engine;
 mod error;
 mod queue;
 mod stats;
+#[cfg(all(test, not(miri)))]
+mod tests;
 
 /// The version store and its options (DB 28), re-exported so callers of the engine need no other crate.
 pub use crossdb_mvcc::{Freed, Mvcc, MvccOptions, Name, StoreStats};

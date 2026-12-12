@@ -499,6 +499,7 @@ name = "crossdb-table"
 version = "0.1.0"
 dependencies = [
  "crossdb-access",
+ "crossdb-buffer",
  "crossdb-diag",
  "crossdb-io",
  "crossdb-page",

@@ -25,6 +25,8 @@ crossdb-types = { path = "../crossdb-types" }
 crossdb-unicode = { path = "../crossdb-unicode" }
 
 [dev-dependencies]
+# Buffer pool budgets for the tests (DB 14).
+crossdb-buffer = { path = "../crossdb-buffer" }
 # Data directories for the tests (DB 2).
 crossdb-io = { path = "../crossdb-io" }
 # Event sinks for the tests.

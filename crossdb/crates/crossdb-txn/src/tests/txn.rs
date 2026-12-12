@@ -1,27 +1,25 @@
 //! Single-writer transactions (DB 28a): commit, rollback, snapshots, the writer queue, the age limit, restarts and
 //! crashes. A "crash" drops the engine without closing it: the log keeps every record appended (dropping the log
 //! flushes its open batch), the data files keep only what a flush or close wrote.
-#![cfg(not(miri))]
-#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::{Engine, EngineOptions, TxnError, tuple};
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::telemetry::Config;
 use crossdb_diag::{Code, Diagnostic, Telemetry};
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::{CheckpointSource, PageId};
 use crossdb_sys::events::RecordingSink;
-use crossdb_txn::{Engine, EngineOptions, TxnError, tuple};
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 use crossdb_wal::{Durability, RecordBody, WalOptions};
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let dir = std::env::temp_dir().as_path().join(format!(
         "crossdb-txn-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -61,7 +59,7 @@ fn page(index: u64) -> PageId {
     PageId::new(16, index).unwrap()
 }
 
-fn text(rows: Vec<crossdb_txn::Row>) -> Vec<String> {
+fn text(rows: Vec<crate::Row>) -> Vec<String> {
     rows.iter()
         .map(|r| String::from_utf8(r.body().to_vec()).unwrap())
         .collect()

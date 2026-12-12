@@ -1,13 +1,12 @@
 //! Multi-version reads (DB 28): row undo and page copies (the hybrid), snapshots at several commits, inline GC, the
 //! pruner, the size alert, the has-older-versions flag across restarts, and a crash with row versions held.
-#![cfg(not(miri))]
-#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::{Engine, EngineOptions, MvccOptions, Name, ReadTxn, tuple};
 use crossdb_buffer::BufferOptions;
 use crossdb_diag::Telemetry;
 use crossdb_diag::metrics::MetricValue;
@@ -16,13 +15,12 @@ use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::PageId;
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
 use crossdb_sys::events::RecordingSink;
-use crossdb_txn::{Engine, EngineOptions, MvccOptions, Name, ReadTxn, tuple};
 use crossdb_wal::WalOptions;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let dir = std::env::temp_dir().as_path().join(format!(
         "crossdb-mvcc-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)

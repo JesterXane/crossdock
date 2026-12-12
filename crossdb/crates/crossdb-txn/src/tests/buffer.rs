@@ -1,18 +1,16 @@
 //! The engine on a buffer pool far smaller than its data (DB 14): a write transaction larger than the budget spills
 //! its private pages and commits; a reader's snapshot keeps its old versions in the versions spill file; rollbacks,
 //! restarts and crashes keep every committed row; `spill/` is empty after a clean close.
-#![cfg(not(miri))]
-#![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::{Engine, EngineOptions, MvccOptions, tuple};
 use crossdb_buffer::BufferOptions;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_page::PageId;
 use crossdb_sys::events::RecordingSink;
-use crossdb_txn::{Engine, EngineOptions, MvccOptions, tuple};
 use crossdb_wal::WalOptions;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 
@@ -22,7 +20,7 @@ const PAGES: u64 = 40;
 
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+    let dir = std::env::temp_dir().as_path().join(format!(
         "crossdb-txn-buffer-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
