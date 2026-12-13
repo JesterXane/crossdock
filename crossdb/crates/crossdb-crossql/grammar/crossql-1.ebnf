@@ -97,8 +97,12 @@ Statement ::= Query
 
 Query ::= WithClause? QuerySource PipeStep*
 QuerySource ::= 'FROM' FromSource
-              | 'VALUES' Expr (',' Expr)*
+              | 'VALUES' ValuesRow (',' ValuesRow)*
               | MatchStep
+/* A row of values. An item may name its column; an unnamed item is column1, column2 and so on by position, and
+   every row gives the same names (the binder checks it). */
+ValuesRow ::= '(' ValuesItem (',' ValuesItem)* ')'
+ValuesItem ::= Expr ('AS' Identifier)?
 WithClause ::= 'WITH' CommonTable (',' CommonTable)*
 CommonTable ::= Identifier ('(' IdentifierList ')')? 'AS' '(' Query ')'
 FromSource ::= Name Alias?
