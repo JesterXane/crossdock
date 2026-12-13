@@ -1,7 +1,8 @@
 //! CrossQL statements through the ABI (wiki CrossDB-C-ABI, "Statements" and "Explain"): parsed and bound against the
-//! database's in-memory catalog (decision 30). DDL changes the catalog when it executes; `EXPLAIN` returns its plan
-//! as `crossdb-plan/1` rows; any other statement is planned under the session's scan policy and then refused with
-//! `FeatureNotSupported` until CrossQL runs (DB 167a, JAM-970).
+//! database's in-memory catalog (decision 30). DDL changes the catalog, and the rows follow it, when it executes;
+//! `EXPLAIN` returns its plan as `crossdb-plan/2` rows; queries and data changes are planned under the session's
+//! scan policy and run by DB 41's executor on the database's [`RowStore`] (JAM-1057), and `EXPLAIN ANALYZE` runs its
+//! statement and returns the plan rows with `actual_rows` filled.
 
 use crossdb_bind::bound::Kind;
 use crossdb_bind::{Session, bind_statement};
@@ -12,8 +13,17 @@ use crossdb_opt::{PlanRow, Planned, plan_statement};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
+use crossdb_exec::ExecError;
+use crossdb_exec::eval::expr::Env;
+use crossdb_exec::exec::{self, explain_analyze};
+use crossdb_exec::sched::{ThreadWorkers, block_on};
+use crossdb_exec::vector::ColumnMeta;
+
 use crate::batch::ColumnSpec;
 use crate::error::Failure;
+use crate::handles::RunConfig;
+use crate::store::RowStore;
+use crate::value::Param;
 
 /// A prepared CrossQL statement: its text, already checked to be one statement that binds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +36,15 @@ pub struct Prepared {
 pub enum Outcome {
     /// DDL or a session statement: no batch.
     Done,
-    /// An `EXPLAIN`: the plan's rows.
+    /// An `EXPLAIN` or `EXPLAIN ANALYZE`: the plan's rows.
     Plan(Vec<PlanRow>),
+    /// A query or data change: its result columns and rows (none for a change without `RETURNING`), and for a
+    /// change the rows it inserted, updated or deleted.
+    Rows {
+        columns: Vec<ColumnSpec>,
+        rows: Vec<Vec<Option<Value>>>,
+        affected: Option<u64>,
+    },
 }
 
 fn one_statement(text: &str) -> Result<ParsedStatement, Failure> {
@@ -84,51 +101,177 @@ fn planned(
         .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, st.span))
 }
 
+/// What a statement runs against besides the catalog and session: the rows, the bound parameters and how it runs.
+pub struct Run<'a> {
+    pub rows: &'a dyn RowStore,
+    /// The ABI's parameters: index 0 is `$1` (and the first `?`).
+    pub params: &'a [Option<Param>],
+    pub config: &'a RunConfig,
+}
+
+/// The ABI index of a bound parameter: `$N` and `?N` are index N-1. A named parameter (`$name`) can't be bound
+/// through the ABI (decision 22).
+fn abi_index(text: &str, p: &crossdb_bind::bound::Param) -> Result<usize, Failure> {
+    let digits = p
+        .name
+        .strip_prefix('$')
+        .or_else(|| p.name.strip_prefix('?'));
+    match digits.and_then(|d| d.parse::<usize>().ok()) {
+        Some(n) if n >= 1 => Ok(n - 1),
+        _ => Err(Failure::invalid(format!(
+            "named parameter {} can't be bound through the C ABI; use $1, $2, ... or ? (at byte {} of `{text}`)",
+            p.name, p.span.start
+        ))),
+    }
+}
+
+/// A statement's parameter values in the bound statement's order: `Err` names a parameter the caller didn't bind,
+/// which fails only when the statement runs (a plain `EXPLAIN` doesn't need its values).
+type Values = Result<Vec<Option<Value>>, String>;
+
+/// Binds `st` with the types of the ABI parameters that are bound, and gives the values in the bound statement's
+/// order.
+fn bind_with_params(
+    text: &str,
+    st: &ParsedStatement,
+    catalog: &MemoryCatalog,
+    session: &mut Session,
+    params: &[Option<Param>],
+) -> Result<(crossdb_bind::bound::Statement, Values), Failure> {
+    // A first bind, on a copy of the session, names the parameters the statement uses.
+    let mut probe = session.clone();
+    let first =
+        bind_statement(text, st, catalog, &mut probe, &[]).map_err(|e| bind_failure(text, e))?;
+    if first.params.is_empty() {
+        let bound =
+            bind_statement(text, st, catalog, session, &[]).map_err(|e| bind_failure(text, e))?;
+        return Ok((bound, Ok(Vec::new())));
+    }
+    let mut given = Vec::with_capacity(first.params.len());
+    let mut values: Values = Ok(Vec::with_capacity(first.params.len()));
+    for p in &first.params {
+        let i = abi_index(text, p)?;
+        match params.get(i) {
+            Some(Some(param)) => {
+                given.push((p.name.clone(), param.ty.clone()));
+                if let Ok(v) = &mut values {
+                    v.push(param.value.clone());
+                }
+            }
+            _ => {
+                if values.is_ok() {
+                    values = Err(format!(
+                        "parameter {} (index {}) is not bound",
+                        p.name,
+                        i + 1
+                    ));
+                }
+            }
+        }
+    }
+    let bound =
+        bind_statement(text, st, catalog, session, &given).map_err(|e| bind_failure(text, e))?;
+    Ok((bound, values))
+}
+
+fn exec_failure(text: &str, span: crossdb_crossql::span::Span, e: ExecError) -> Failure {
+    Failure::crossql(e.code, e.sqlstate, e.message, text, span)
+}
+
+/// The columns of a result, for its batches.
+fn columns(meta: &[ColumnMeta]) -> Vec<ColumnSpec> {
+    meta.iter()
+        .map(|c| ColumnSpec::new(c.name.clone(), c.ty.clone()))
+        .collect()
+}
+
 /// Executes a prepared statement against the catalog and the connection's session, both of which it may change.
 pub fn execute(
     p: &Prepared,
     catalog: &mut MemoryCatalog,
     session: &mut Session,
+    run: &Run<'_>,
 ) -> Result<Outcome, Failure> {
-    let st = one_statement(&p.text)?;
-    let bound = bind_statement(&p.text, &st, catalog, session, &[])
-        .map_err(|e| bind_failure(&p.text, e))?;
-    if bound.explain.as_ref().is_some_and(|e| e.analyze) {
-        planned(&p.text, &bound, catalog, session)?;
-        return Err(Failure::unsupported(
-            "running EXPLAIN ANALYZE through the C ABI arrives with the rest of statement execution (JAM-1057)",
-        ));
-    }
-    if bound.explain.is_some() {
-        return match planned(&p.text, &bound, catalog, session)? {
+    let text = p.text.as_str();
+    let st = one_statement(text)?;
+    let (bound, values) = bind_with_params(text, &st, catalog, session, run.params)?;
+    let analyze = bound.explain.as_ref().is_some_and(|e| e.analyze);
+    if bound.explain.is_some() && !analyze {
+        return match planned(text, &bound, catalog, session)? {
             Planned::Explain(rows) => Ok(Outcome::Plan(rows)),
-            Planned::Run(_) => unreachable!("an EXPLAIN plans to its rows"),
+            Planned::Run(_) => unreachable!("a plain EXPLAIN plans to its rows"),
         };
     }
     match &bound.kind {
-        Kind::Ddl(ddl) => {
-            crossdb_bind::apply::apply(catalog, ddl).map_err(|e| {
+        Kind::Ddl(ddl) if !analyze => {
+            // The rows follow a copy of the changed catalog first, so a change the rows refuse (a NOT NULL column
+            // added to a table with rows) leaves both as they were.
+            let mut next = catalog.clone();
+            crossdb_bind::apply::apply(&mut next, ddl).map_err(|e| {
                 Failure::crossql(
                     crossdb_bind::error::Code::Ddl0001.as_str(),
                     crossdb_bind::error::Code::Ddl0001.sqlstate(),
                     format!("the catalog refused the change: {e}"),
-                    &p.text,
+                    text,
                     bound.span,
                 )
             })?;
+            run.rows
+                .follow(&next, ddl)
+                .map_err(|e| exec_failure(text, bound.span, e))?;
+            *catalog = next;
             Ok(Outcome::Done)
         }
         // Binding applied the setting to the session.
-        Kind::Session(_) => Ok(Outcome::Done),
-        Kind::Query | Kind::Change => {
-            planned(&p.text, &bound, catalog, session)?;
-            Err(Failure::unsupported(
-                "running CrossQL queries and data changes arrives with DB 167a (JAM-970); DDL, session settings and EXPLAIN run now",
-            ))
-        }
+        Kind::Session(_) if !analyze => Ok(Outcome::Done),
         Kind::Transaction(_) => Err(Failure::unsupported(
-            "CrossQL transaction control arrives with DB 167a (JAM-970); DDL, session settings and EXPLAIN run now",
+            "CrossQL transaction control arrives with DB 25's durable transactions; DDL, session settings, \
+             queries and data changes run now, each in its own transaction",
         )),
+        _ => {
+            let plan = match planned(text, &bound, catalog, session)? {
+                Planned::Run(plan) => plan,
+                Planned::Explain(_) => unreachable!("only a plain EXPLAIN plans to its rows"),
+            };
+            let ir = crossdb_lower::lower(&bound, Dialect::CrossQl1).map_err(|e| {
+                Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span)
+            })?;
+            let values = values.map_err(Failure::invalid)?;
+            let tables = run.rows.tables()?;
+            let env = Env {
+                params: values,
+                ..Env::default()
+            };
+            let workers = ThreadWorkers(run.config.workers);
+            let opts = run.config.options();
+            if analyze {
+                let rows = block_on(explain_analyze(&ir, &plan, tables, env, &workers, opts))
+                    .map_err(|e| exec_failure(text, bound.span, e))?;
+                return Ok(Outcome::Plan(rows));
+            }
+            let mut results = block_on(exec::execute(&ir, &plan, tables, env, &workers, opts))
+                .map_err(|e| exec_failure(text, bound.span, e))?;
+            let Some(last) = results.pop() else {
+                return Ok(Outcome::Done);
+            };
+            let affected = last.affected;
+            if matches!(bound.kind, Kind::Change) && last.columns.is_empty() {
+                return Ok(Outcome::Rows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                    affected,
+                });
+            }
+            let rows = last
+                .rows
+                .values()
+                .map_err(|e| exec_failure(text, bound.span, e))?;
+            Ok(Outcome::Rows {
+                columns: columns(&last.columns),
+                rows,
+                affected,
+            })
+        }
     }
 }
 
@@ -200,7 +343,38 @@ pub fn plan_rows(rows: &[PlanRow]) -> Vec<Vec<Option<Value>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::NoRows;
     use crossdb_diag::Code;
+
+    fn config() -> RunConfig {
+        let dir = std::env::temp_dir().join(format!("crossdb-ffi-crossql-{}", std::process::id()));
+        RunConfig::new(
+            std::sync::Arc::new(crossdb_exec::grant::FixedBudget::new(64 << 20)),
+            256 << 20,
+            0,
+            2,
+            dir,
+        )
+    }
+
+    /// Runs `p` with no rows store (DDL, session settings and EXPLAIN only) and no parameters.
+    fn execute(
+        p: &Prepared,
+        cat: &mut MemoryCatalog,
+        session: &mut Session,
+    ) -> Result<Outcome, Failure> {
+        let config = config();
+        super::execute(
+            p,
+            cat,
+            session,
+            &Run {
+                rows: &NoRows,
+                params: &[],
+                config: &config,
+            },
+        )
+    }
 
     const DDL: &str = "CREATE TABLE t (id BIGINT PRIMARY KEY, name TEXT NOT NULL)";
 
@@ -245,7 +419,8 @@ mod tests {
         let point = prepare("SELECT name FROM t WHERE id = $1", &cat, &session).expect("prepares");
         assert_eq!(
             execute(&point, &mut cat, &mut session).unwrap_err().code,
-            Code::FeatureNotSupported
+            Code::InvalidArgument,
+            "$1 is not bound"
         );
     }
 

@@ -77,19 +77,30 @@ mod mem {
         QName(n.parts.iter().map(|p| p.text.clone()).collect())
     }
 
-
     impl MemRows {
         /// A fresh table for `t`, with its keys and indexes.
-        fn build(&self, cat: &MemoryCatalog, t: &crossdb_catalog::Table) -> Result<MemTable, ExecError> {
-            let indexes: Vec<crossdb_catalog::Index> =
-                cat.indexes_on(&t.name).iter().map(|x| (**x).clone()).collect();
+        fn build(
+            &self,
+            cat: &MemoryCatalog,
+            t: &crossdb_catalog::Table,
+        ) -> Result<MemTable, ExecError> {
+            let indexes: Vec<crossdb_catalog::Index> = cat
+                .indexes_on(&t.name)
+                .iter()
+                .map(|x| (**x).clone())
+                .collect();
             MemTable::for_table(t, &indexes)
         }
 
         /// Rebuilds table `from` as `t` (renamed, altered or reindexed), keeping its rows: each column takes the
         /// old column of the same name, or NULL for a new column. A NOT NULL column without a value fails with
         /// 23502, as ISO SQL's `ADD COLUMN` does on a table with rows.
-        fn rebuild(&self, cat: &MemoryCatalog, from: &QName, t: &crossdb_catalog::Table) -> Result<(), ExecError> {
+        fn rebuild(
+            &self,
+            cat: &MemoryCatalog,
+            from: &QName,
+            t: &crossdb_catalog::Table,
+        ) -> Result<(), ExecError> {
             let fresh = self.build(cat, t)?;
             if let Some(old) = self.tables.remove(from) {
                 let names: Vec<String> = old

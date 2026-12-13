@@ -418,7 +418,31 @@ fn open_database(path: &str, options: Option<crossdb_open_options>) -> Result<Db
     })?;
     let engine = Engine::open(storage, Some(&telemetry), EngineOptions::default())
         .map_err(|e| Failure::from_diag(CROSSDB_ERROR, &crossdb_diag::Error::from(e)))?;
-    Ok(DbShared::new(engine, telemetry))
+    // Storage::open holds the directory lock, so no other process uses the spill directory: what a crash left
+    // there is emptied (decision 20).
+    let spill = dir.join("spill");
+    let io = |what: &str, e: std::io::Error| {
+        Failure::new(
+            CROSSDB_ERROR,
+            crossdb_diag::error::io_code(&e),
+            format!("cannot {what} the spill directory {}: {e}", spill.display()),
+        )
+    };
+    match std::fs::remove_dir_all(&spill) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io("empty", e)),
+    }
+    std::fs::create_dir_all(&spill).map_err(|e| io("create", e))?;
+    let pool = Arc::clone(engine.pool());
+    let pool_budget = pool.options().budget;
+    let run = crate::handles::RunConfig::new(pool, pool_budget, 0, 0, spill);
+    Ok(DbShared::new(
+        engine,
+        telemetry,
+        crate::store::open_store(),
+        run,
+    ))
 }
 
 /// Opens a database. Writes a handle to `*out_db` even on failure (except a null `out_db`).
@@ -729,6 +753,7 @@ pub unsafe extern "C" fn crossdb_prepare(
                     prepared: Arc::new(prepared),
                     params: Vec::new(),
                     output: None,
+                    changes: 0,
                     in_flight: false,
                 },
             );
@@ -901,10 +926,13 @@ pub unsafe extern "C" fn crossdb_execute(
                 ));
             }
             entry.output = None;
+            entry.changes = 0;
             let (prepared, params) = (entry.prepared.clone(), entry.params.clone());
-            let output =
+            let executed =
                 statement::run(&prepared, &params, &c.shared).map_err(|f| f.traced(trace))?;
-            st.stmts.get_mut(&id).expect("still open").output = Some(output);
+            let entry = st.stmts.get_mut(&id).expect("still open");
+            entry.output = Some(executed.output);
+            entry.changes = executed.changes;
             Ok(CROSSDB_OK)
         };
         // SAFETY: the export's contract.

@@ -209,7 +209,7 @@ pub fn run_caught(
     conn: &ConnShared,
 ) -> Result<Vec<Arc<BatchData>>, Failure> {
     match catch_unwind(AssertUnwindSafe(|| {
-        statement::run(p, params, conn).and_then(|o| o.all(&conn.pool))
+        statement::run(p, params, conn).and_then(|e| e.output.all(&conn.pool))
     })) {
         Ok(r) => r,
         Err(payload) => {

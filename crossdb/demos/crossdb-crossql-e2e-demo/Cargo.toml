@@ -1,0 +1,18 @@
+[package]
+name = "crossdb-crossql-e2e-demo"
+description = "CrossDB demo: CrossQL end to end through the C ABI: tables created, rows inserted, queries with joins and pipe steps, EXPLAIN ANALYZE with each plan node's actual rows, the scan policy, located errors, and an interactive REPL (JAM-1057 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+# DB 27's demo wrapper over the library's exports: open, connect, prepare, bind, execute, fetch and read batches as
+# a C caller would.
+crossdb-ffi-demo = { path = "../crossdb-ffi-demo" }
+# The library itself, with DB 42's in-memory tables until DB 18's durable storage exists (JAM-1057 decision 14).
+crossdb-ffi = { path = "../../crates/crossdb-ffi", features = ["mem-rows"] }

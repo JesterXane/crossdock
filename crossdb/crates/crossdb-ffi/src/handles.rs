@@ -12,7 +12,8 @@
 #![allow(non_camel_case_types)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossdb_bind::Session;
@@ -25,6 +26,7 @@ use crate::error::{ErrorRecord, Failure};
 use crate::metrics::{Kind, METRICS};
 use crate::queue::{CompletionQueue, Workers};
 use crate::statement::{Output, Prepared};
+use crate::store::RowStore;
 use crate::value::Param;
 
 pub use crate::batch::BatchHandle as crossdb_batch;
@@ -72,6 +74,73 @@ pub struct DbShared {
     /// Open connections.
     pub connections: AtomicU32,
     pub workers: Workers,
+    /// Where the database's CrossQL rows live (decisions 12 to 14).
+    pub rows: Box<dyn RowStore>,
+    /// How CrossQL statements run: memory, workers and the spill directory (decisions 20 and 21).
+    pub run: RunConfig,
+}
+
+/// How a database runs its CrossQL statements (JAM-1057 decisions 20 and 21).
+pub struct RunConfig {
+    /// Query memory comes from the engine's buffer-pool budget (DB 41 decision 8).
+    pub budget: Arc<dyn crossdb_exec::grant::MemoryBudget>,
+    /// The most one statement may hold at once.
+    pub memory_limit: u64,
+    /// The workers a statement runs on.
+    pub workers: usize,
+    /// `<data dir>/spill`.
+    pub spill: PathBuf,
+    /// Each statement spills under its own number.
+    next_query: AtomicU64,
+}
+
+impl RunConfig {
+    /// `memory_limit` 0 is a quarter of the pool's budget, `workers` 0 one per available CPU (decision 21).
+    pub fn new(
+        budget: Arc<dyn crossdb_exec::grant::MemoryBudget>,
+        pool_budget: u64,
+        memory_limit: u64,
+        workers: u32,
+        spill: PathBuf,
+    ) -> RunConfig {
+        let memory_limit = if memory_limit == 0 {
+            (pool_budget / 4).max(1)
+        } else {
+            memory_limit
+        };
+        let workers = if workers == 0 {
+            std::thread::available_parallelism().map_or(1, |n| n.get())
+        } else {
+            workers as usize
+        };
+        RunConfig {
+            budget,
+            memory_limit,
+            workers,
+            spill,
+            next_query: AtomicU64::new(1),
+        }
+    }
+
+    /// The executor's options for one statement.
+    pub fn options(&self) -> crossdb_exec::exec::Options {
+        crossdb_exec::exec::Options {
+            memory: crossdb_exec::grant::QueryMemory::new(
+                Arc::clone(&self.budget),
+                self.memory_limit,
+            ),
+            spill: crossdb_exec::spill::SpillDir::new(
+                self.spill.clone(),
+                self.next_query.fetch_add(1, Ordering::Relaxed),
+            ),
+            cancel: crossdb_exec::cancel::CancelToken::default(),
+            progress: crossdb_exec::progress::Progress::new(),
+            stats: crossdb_exec::progress::QueryStats::new(),
+            // The planner already refused a forbidden full scan (`plan_statement`).
+            forbid_scans: false,
+            analyze: None,
+        }
+    }
 }
 
 /// Poisons the database if a panic unwinds through shared code.
@@ -86,8 +155,15 @@ impl Drop for SharedGuard<'_> {
 }
 
 impl DbShared {
-    pub fn new(engine: Engine, telemetry: Arc<Telemetry>) -> DbShared {
+    pub fn new(
+        engine: Engine,
+        telemetry: Arc<Telemetry>,
+        rows: Box<dyn RowStore>,
+        run: RunConfig,
+    ) -> DbShared {
         DbShared {
+            rows,
+            run,
             engine: Mutex::new(Some(engine)),
             catalog: Mutex::new(MemoryCatalog::new()),
             telemetry,
@@ -195,6 +271,8 @@ pub struct StmtEntry {
     pub params: Vec<Option<Param>>,
     /// The batches of the last execute not yet fetched.
     pub output: Option<Output>,
+    /// The rows the last `crossdb_execute` changed (decision 19).
+    pub changes: u64,
     /// Whether a submission holding the statement is in flight (its completion not yet polled).
     pub in_flight: bool,
 }

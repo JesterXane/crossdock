@@ -76,37 +76,72 @@ pub fn prepare(language: u32, text: &str, conn: &ConnShared) -> Result<Prepared,
     }
 }
 
+/// An executed statement: its batches, and the rows it changed (decision 19; 0 for a statement that changes
+/// nothing).
+pub struct Executed {
+    pub output: Output,
+    pub changes: u64,
+}
+
 /// Runs a prepared statement with its parameters, on the calling thread.
-pub fn run(p: &Prepared, params: &[Option<Param>], conn: &ConnShared) -> Result<Output, Failure> {
+pub fn run(p: &Prepared, params: &[Option<Param>], conn: &ConnShared) -> Result<Executed, Failure> {
+    let ready = |output: Output| Executed { output, changes: 0 };
     match p {
         Prepared::Command(c) => {
             let shared = |f: &dyn Fn()| conn.db.shared(|_| f());
-            match c.run(params, &shared)? {
-                Produced::Nothing => Ok(Output::Ready(VecDeque::new())),
-                Produced::Rows(specs, rows) => Ok(Output::Ready(VecDeque::from([build(
-                    &specs,
-                    &rows,
-                    Some(&conn.pool),
-                )?]))),
-                Produced::Generate { rows, batch } => Ok(Output::Generate {
+            Ok(ready(match c.run(params, &shared)? {
+                Produced::Nothing => Output::Ready(VecDeque::new()),
+                Produced::Rows(specs, rows) => {
+                    Output::Ready(VecDeque::from([build(&specs, &rows, Some(&conn.pool))?]))
+                }
+                Produced::Generate { rows, batch } => Output::Generate {
                     next: 0,
                     rows,
                     batch,
-                }),
-            }
+                },
+            }))
         }
         Prepared::CrossQl(q) => {
-            let outcome = conn.db.shared(|catalog| {
+            let db = &conn.db;
+            let outcome = db.shared(|catalog| {
                 let mut session = conn.session.lock().unwrap_or_else(|p| p.into_inner());
-                crossql::execute(q, catalog, &mut session)
+                let run = crossql::Run {
+                    rows: db.rows.as_ref(),
+                    params,
+                    config: &db.run,
+                };
+                crossql::execute(q, catalog, &mut session, &run)
             })?;
             match outcome {
-                Outcome::Done => Ok(Output::Ready(VecDeque::new())),
-                Outcome::Plan(rows) => Ok(Output::Ready(VecDeque::from([build(
+                Outcome::Done => Ok(ready(Output::Ready(VecDeque::new()))),
+                Outcome::Plan(rows) => Ok(ready(Output::Ready(VecDeque::from([build(
                     &crossql::plan_columns(),
                     &crossql::plan_rows(&rows),
                     Some(&conn.pool),
-                )?]))),
+                )?])))),
+                Outcome::Rows {
+                    columns,
+                    rows,
+                    affected,
+                } => {
+                    let mut batches = VecDeque::new();
+                    if !columns.is_empty() {
+                        // One batch per CROSSDB_BATCH_ROWS rows; a query with no rows still gives one empty batch,
+                        // which carries its columns.
+                        let per = crate::abi::CROSSDB_BATCH_ROWS as usize;
+                        let mut chunks = rows.chunks(per).peekable();
+                        if chunks.peek().is_none() {
+                            batches.push_back(build(&columns, &[], Some(&conn.pool))?);
+                        }
+                        for chunk in chunks {
+                            batches.push_back(build(&columns, chunk, Some(&conn.pool))?);
+                        }
+                    }
+                    Ok(Executed {
+                        output: Output::Ready(batches),
+                        changes: affected.unwrap_or(0),
+                    })
+                }
             }
         }
     }
