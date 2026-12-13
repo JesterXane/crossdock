@@ -963,6 +963,13 @@ impl Lowerer<'_> {
                 let x = operand.ok_or_else(|| internal(span, "IN with no operand"))?;
                 let lhs = self.expr_opt(x, input)?;
                 let rhs = self.ir_col(c, e)?;
+                // The binder unified the operand with the subquery's column; cast the column to that type.
+                let want = self.ir.expr_type(lhs);
+                let rhs = if self.ir.column(c).ty == want {
+                    rhs
+                } else {
+                    self.add(Expr::Cast { arg: rhs, ty: want }, e)?
+                };
                 let (f, all) = match kind {
                     SubqueryKind::Quantified(op, q) => {
                         (cmp(op, span)?, q.eq_ignore_ascii_case("ALL"))

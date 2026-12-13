@@ -63,7 +63,19 @@ impl Lowerer<'_> {
                 let mut input = self.rel(rel.inputs[0])?;
                 let (n, cols) = self.project(&rel.exprs, rel, &mut input)?;
                 if *distinct {
-                    let d = self.node(Op::Distinct { on: None }, vec![n], span)?;
+                    // DISTINCT doesn't keep its input's order; an ORDER BY below it (on selected columns, as ISO
+                    // requires with DISTINCT) is applied again above it.
+                    let order: Vec<crossdb_ir::op::SortKey> = self
+                        .ir
+                        .node(n)
+                        .props
+                        .order
+                        .iter()
+                        .take_while(|k| cols.contains(&k.col))
+                        .cloned()
+                        .collect();
+                    let mut d = self.node(Op::Distinct { on: None }, vec![n], span)?;
+                    self.keep_order(order, &mut d, span)?;
                     return Ok((d, cols));
                 }
                 Ok((n, cols))
@@ -485,6 +497,13 @@ impl Lowerer<'_> {
                 let x = operand.ok_or_else(|| internal(span, "IN with no operand"))?;
                 let lhs = self.expr(x, &mut inner)?;
                 let rhs = self.add(Expr::Col(c0), sub)?;
+                // The binder unified the operand with the subquery's column; cast the column to that type.
+                let want = self.ir.expr_type(lhs);
+                let rhs = if self.ir.column(c0).ty == want {
+                    rhs
+                } else {
+                    self.add(Expr::Cast { arg: rhs, ty: want }, sub)?
+                };
                 let pred = self.add(
                     Expr::Call {
                         func: Func::Eq,
@@ -688,7 +707,17 @@ impl Lowerer<'_> {
             .outer
             .intersect(&ColSet::from_cols(self.outputs(left)))
             .is_empty();
-        if lateral || reads_left {
+        // A subquery in `ON` needs each pair of rows, which a `Join` condition can't run: an inner or left join
+        // becomes an `Apply` of the right side filtered by `ON`, and a right join the same with the sides swapped.
+        let on_subquery = rel.exprs.first().is_some_and(|e| self.has_subquery(*e));
+        if on_subquery && kind == BJoin::Right {
+            if let Some(on) = rel.exprs.first() {
+                self.filter(*on, &mut left)?;
+            }
+            self.apply(ApplyKind::Left, None, None, left, &mut right, span)?;
+            return Ok((right, cols));
+        }
+        if lateral || reads_left || (on_subquery && kind != BJoin::Full) {
             if let Some(on) = rel.exprs.first() {
                 self.filter(*on, &mut right)?;
             }
@@ -714,6 +743,20 @@ impl Lowerer<'_> {
         let k = if on.is_none() { JoinKind::Cross } else { k };
         let n = self.node(Op::Join { kind: k, on }, vec![left, right], span)?;
         Ok((n, cols))
+    }
+
+    /// Whether a bound expression holds a subquery.
+    fn has_subquery(&self, e: BExpr) -> bool {
+        match &self.bexpr(e).kind {
+            ExprKind::Subquery { .. } => true,
+            ExprKind::Op { args, .. } => args.iter().any(|a| self.has_subquery(*a)),
+            ExprKind::Call { args, filter, .. } => {
+                args.iter().any(|a| self.has_subquery(*a))
+                    || filter.is_some_and(|f| self.has_subquery(f))
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Collate(expr) => self.has_subquery(*expr),
+            _ => false,
+        }
     }
 
     fn aggregate(

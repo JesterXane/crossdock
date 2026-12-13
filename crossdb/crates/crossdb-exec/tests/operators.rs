@@ -355,3 +355,64 @@ fn sorted_aggregation_matches_hash_aggregation() {
     assert!(plan_ops(&y, hashed).contains(&"Aggregate".to_owned()));
     assert_eq!(sorted(q(&x, sql)), sorted(q(&y, hashed)));
 }
+
+/// Wrong results the DB 42 oracles found on CrossDB (TLP, PQS and the PostgreSQL differential), kept as tests.
+#[test]
+fn bugs_the_logic_oracles_found() {
+    let db = Db::new(
+        "CREATE TABLE f (x FLOAT64, n INT64); CREATE TABLE g (y INT64); CREATE TABLE h (z FLOAT64)",
+    );
+    db.insert(
+        "f",
+        vec![
+            vec![Some(Value::Float64(1.0)), l(2)],
+            vec![Some(Value::Float64(2.5)), None],
+            vec![None, l(1)],
+        ],
+    );
+    db.insert("g", vec![vec![l(1)], vec![l(2)], vec![None]]);
+    // 1. FLOAT64 IN (SELECT INT64 …): the subquery's column is cast to the unified type.
+    assert_eq!(
+        sorted(q(&db, "SELECT x FROM f WHERE x IN (SELECT y FROM g)")),
+        vec![vec![Some(Value::Float64(1.0))]]
+    );
+    assert_eq!(
+        q(
+            &db,
+            "SELECT count(*) FROM f WHERE (x IN (SELECT y FROM g)) IS NULL"
+        ),
+        vec![vec![l(2)]]
+    );
+    // 2. DISTINCT keeps no order: ORDER BY on the select items sorts the distinct rows.
+    for _ in 0..8 {
+        assert_eq!(
+            q(
+                &db,
+                "SELECT DISTINCT coalesce(n, 0), 7 FROM f ORDER BY 1 DESC, 2"
+            ),
+            vec![vec![l(2), i(7)], vec![l(1), i(7)], vec![l(0), i(7)]]
+        );
+    }
+    // 3. A subquery in a join's ON, for inner, left and right joins.
+    let on = "ON f.n IN (SELECT y FROM g WHERE y = 1)";
+    assert_eq!(
+        q(&db, &format!("SELECT count(*) FROM f JOIN g {on}")),
+        vec![vec![l(3)]]
+    );
+    assert_eq!(
+        q(&db, &format!("SELECT count(*) FROM f LEFT JOIN g {on}")),
+        vec![vec![l(5)]]
+    );
+    assert_eq!(
+        q(&db, &format!("SELECT count(*) FROM f RIGHT JOIN g {on}")),
+        vec![vec![l(3)]]
+    );
+    // 4. An uncorrelated subquery in ON over an empty table.
+    assert_eq!(
+        q(
+            &db,
+            "SELECT count(*) FROM f AS a JOIN f AS b ON NOT (CAST(0.0 AS FLOAT64) IN (SELECT z FROM h))"
+        ),
+        vec![vec![l(9)]]
+    );
+}

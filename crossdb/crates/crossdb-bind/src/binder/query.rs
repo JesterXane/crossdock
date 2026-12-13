@@ -1002,6 +1002,25 @@ impl Binder<'_> {
                 rel = self.filter(rel, h);
             }
         }
+        // With DISTINCT, an ORDER BY that names select items sorts the distinct rows: DISTINCT keeps no order.
+        if distinct && !sort.is_empty() && sort.iter().all(|k| k.1.is_some()) {
+            let cols = self.item_columns(&items);
+            let project = self.rel(
+                RelOp::Project { distinct },
+                vec![rel],
+                items.into_iter().map(|i| i.0).collect(),
+                cols,
+                span,
+            );
+            let keys = sort
+                .into_iter()
+                .map(|((_, asc, nulls), i)| {
+                    let e = self.output_ref(project, i.expect("checked above"), span);
+                    (e, asc, nulls)
+                })
+                .collect();
+            return Ok(self.sort(project, keys));
+        }
         if !sort.is_empty() {
             rel = self.sort(rel, sort.into_iter().map(|k| k.0).collect());
         }

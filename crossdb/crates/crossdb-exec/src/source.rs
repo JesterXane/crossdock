@@ -169,6 +169,35 @@ impl MemTables {
             .insert(name, table);
     }
 
+    /// Removes a table.
+    pub fn remove(&self, name: &QName) -> Option<Arc<MemTable>> {
+        self.tables
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(name)
+    }
+
+    /// The tables' names.
+    pub fn names(&self) -> Vec<QName> {
+        self.tables
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the table has a sorted index on exactly these table positions.
+    pub fn has_index(&self, name: &QName, columns: &[usize]) -> bool {
+        self.get(name).is_some_and(|t| {
+            t.indexes
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|i| i.columns == columns)
+        })
+    }
+
     pub fn get(&self, name: &QName) -> Option<Arc<MemTable>> {
         self.tables
             .read()
