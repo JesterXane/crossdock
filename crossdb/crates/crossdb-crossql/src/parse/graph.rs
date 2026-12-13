@@ -7,6 +7,9 @@ use crate::ast::*;
 use crate::keywords::Kw;
 use crate::token::{P, Tok};
 
+/// `name = value` pairs of a graph write.
+type Properties = Vec<(Ident, Id<Expr>)>;
+
 impl Parser<'_> {
     /// `MatchStep ::= 'MATCH' ('ON' Name)? 'NODE' Identifier NodeFilter`.
     pub(crate) fn match_step(&mut self) -> R<MatchStep> {
@@ -351,7 +354,7 @@ impl Parser<'_> {
     }
 
     /// `WriteProperties?`: `'WITH' '(' Assignment (',' Assignment)* ')'`.
-    fn write_properties_opt(&mut self) -> R<Option<Vec<(Ident, Id<Expr>)>>> {
+    fn write_properties_opt(&mut self) -> R<Option<Properties>> {
         if !self.eat_kw(Kw::With) {
             return Ok(None);
         }

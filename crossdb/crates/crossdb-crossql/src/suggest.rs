@@ -68,7 +68,7 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
 
 /// The closest of `candidates` to `word`, if close enough to be a likely typo: at most 2 edits, and fewer edits
 /// than half the word's length (so `AS` is never "corrected" to `AT`).
-fn closest(word: &str, candidates: impl IntoIterator<Item = Kw>) -> Option<Kw> {
+pub(crate) fn closest(word: &str, candidates: impl IntoIterator<Item = Kw>) -> Option<Kw> {
     if word.len() < 3 || !word.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_') {
         return None;
     }
@@ -245,10 +245,15 @@ fn lexical(at: &At) -> Option<String> {
         _ => {
             let found = at.found();
             // `/*` with no `*/` is not a comment: the lexer reads `/` and `*`.
-            if found == Tok::Punct(P::Star)
+            let slash_star = (found == Tok::Punct(P::Star)
                 && at.prev_is(Tok::Punct(P::Slash))
-                && at.toks[at.i].touches
-            {
+                && at.toks[at.i].touches)
+                || (found == Tok::Punct(P::Slash)
+                    && at
+                        .toks
+                        .get(at.i + 1)
+                        .is_some_and(|t| t.kind == Tok::Punct(P::Star) && t.touches));
+            if slash_star {
                 return Some("this /* starts no comment because nothing closes it; close it with */".into());
             }
             if found == Tok::Punct(P::Eq) && at.prev_is(Tok::Punct(P::Eq)) && at.toks[at.i].touches {
@@ -312,6 +317,10 @@ fn pipes(at: &At) -> Option<String> {
         at.kind(at.first),
         Tok::Kw(Kw::From | Kw::Values | Kw::Match)
     ) {
+        return None;
+    }
+    // Only where a step could follow: `FROM t WHERE x` reads WHERE as an alias, and `|>` is then expected.
+    if !at.expects("|>") {
         return None;
     }
     let mut word = at.i;
@@ -426,7 +435,12 @@ fn expressions(at: &At) -> Option<String> {
         let c = at.text(p);
         return Some(format!("give every column a type: {c} INT"));
     }
-    if at.statement_has(Kw::Navigate) && at.text(at.i).eq_ignore_ascii_case("RETURNING") {
+    if at.statement_has(Kw::Navigate)
+        && (at.text(at.i).eq_ignore_ascii_case("RETURNING")
+            || at
+                .before(1)
+                .is_some_and(|p| at.text(p).eq_ignore_ascii_case("RETURNING")))
+    {
         return Some("a typed path is written NAVIGATE path AS type".into());
     }
     if at.prev_is(Tok::Kw(Kw::Navigate)) && found == Tok::Punct(P::Dollar) {
@@ -490,6 +504,12 @@ fn dialect_habits(at: &At) -> Option<String> {
         if at.kind(p) == Tok::Kw(Kw::With) && at.text(at.i).eq_ignore_ascii_case("RECURSIVE") {
             return Some(
                 "a recursive query is a step: FROM base |> RECURSIVE UNION ALL (|> ...)".into(),
+            );
+        }
+        if at.kind(p) == Tok::Kw(Kw::Delete) && found == Tok::Kw(Kw::From) {
+            return Some(
+                "|> DELETE names no table: it deletes the rows before it, FROM t |> WHERE ... |> DELETE"
+                    .into(),
             );
         }
         if found == Tok::Punct(P::LBracket)

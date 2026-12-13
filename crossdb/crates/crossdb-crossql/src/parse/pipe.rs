@@ -5,6 +5,9 @@ use crate::ast::*;
 use crate::keywords::Kw;
 use crate::token::{P, Tok};
 
+/// A row pattern exclusion's brackets, `{-` and `-}`, named in CQ-SYN-0003's message.
+const EXCLUSION: &str = "a row pattern exclusion ({- and -})";
+
 impl Parser<'_> {
     /// `PipeStep*`. An error in a step resynchronises at the next `|>`.
     pub(crate) fn pipe_steps(&mut self) -> R<Vec<Id<PipeStep>>> {
@@ -600,6 +603,64 @@ impl Parser<'_> {
         self.fail_with_class("a pipe operator")
     }
 
+    /// Every word a pipe step starts with, for "did you mean" on a misspelt step (decision 25ax).
+    const STEP_STARTS: &'static [Kw] = &[
+        Kw::Select,
+        Kw::Extend,
+        Kw::Set,
+        Kw::Drop,
+        Kw::Rename,
+        Kw::As,
+        Kw::Where,
+        Kw::Aggregate,
+        Kw::Distinct,
+        Kw::Join,
+        Kw::Inner,
+        Kw::Cross,
+        Kw::Natural,
+        Kw::Left,
+        Kw::Right,
+        Kw::Full,
+        Kw::Union,
+        Kw::Intersect,
+        Kw::Except,
+        Kw::Order,
+        Kw::Limit,
+        Kw::Tablesample,
+        Kw::With,
+        Kw::Pivot,
+        Kw::Unpivot,
+        Kw::MatchRecognize,
+        Kw::Optional,
+        Kw::Match,
+        Kw::Follow,
+        Kw::Reach,
+        Kw::Use,
+        Kw::Add,
+        Kw::Connect,
+        Kw::Change,
+        Kw::Disconnect,
+        Kw::Remove,
+        Kw::Outer,
+        Kw::Unnest,
+        Kw::Ancestors,
+        Kw::Descendants,
+        Kw::Recursive,
+        Kw::Assert,
+        Kw::Describe,
+        Kw::If,
+        Kw::Tee,
+        Kw::Fork,
+        Kw::Finish,
+        Kw::Create,
+        Kw::Insert,
+        Kw::Update,
+        Kw::Delete,
+        Kw::Merge,
+        Kw::Upsert,
+        Kw::Export,
+    ];
+
     /// A failure whose expected set is summarised as `class`, the few most common starts listed in the hint.
     fn fail_with_class(&mut self, class: &str) -> Fail {
         let examples: Vec<String> = self
@@ -618,6 +679,11 @@ impl Parser<'_> {
             && let Some(found) = d.message.strip_prefix("unexpected ")
         {
             d.message = format!("expected {class}, found {found}");
+            if d.suggestion.is_none() {
+                let word = d.span.text(self.src);
+                d.suggestion = crate::suggest::closest(word, Self::STEP_STARTS.iter().copied())
+                    .map(|k| k.text().to_string());
+            }
             d.expected = vec![class.to_string()];
             if d.hint.is_none() && !examples.is_empty() {
                 d.hint = Some(format!("pipe operators include {}", examples.join(", ")));
@@ -833,10 +899,10 @@ impl Parser<'_> {
             }
             Tok::Punct(P::LBrace) => {
                 self.bump();
-                if self.eat_touch(P::Minus)? {
+                if self.eat_touch_in(P::Minus, EXCLUSION)? {
                     let inner = self.row_pattern()?;
                     self.expect_p(P::Minus)?;
-                    self.expect_touch(P::RBrace)?;
+                    self.expect_touch(P::RBrace, EXCLUSION)?;
                     RowPatternItem::Exclusion(inner)
                 } else {
                     let (min, comma, max) = self.bounds()?;

@@ -42,7 +42,7 @@ impl Parser<'_> {
     /// `QuerySource`.
     fn query_source(&mut self) -> R<QuerySource> {
         if self.eat_kw(Kw::From) {
-            return Ok(QuerySource::From(self.from_source()?));
+            return Ok(QuerySource::From(self.table_source()?));
         }
         if self.at_kw(Kw::Values) {
             self.bump();
@@ -139,7 +139,7 @@ impl Parser<'_> {
     }
 
     /// `FromSource ::= Name Alias? | '(' Query ')' Alias? | GraphTable Alias?`.
-    pub(crate) fn from_source(&mut self) -> R<Id<TableRef>> {
+    pub(crate) fn table_source(&mut self) -> R<Id<TableRef>> {
         let start = self.span().start;
         let t = if self.at_p(P::LParen) {
             self.bump();
@@ -171,7 +171,7 @@ impl Parser<'_> {
     /// `JoinSource ::= FromSource | 'LATERAL' '(' Query ')' Alias?`.
     pub(crate) fn join_source(&mut self) -> R<Id<TableRef>> {
         if !self.at_kw(Kw::Lateral) {
-            return self.from_source();
+            return self.table_source();
         }
         let start = self.bump().start;
         self.expect_p(P::LParen)?;

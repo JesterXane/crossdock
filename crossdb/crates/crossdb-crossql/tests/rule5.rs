@@ -3,16 +3,15 @@
 #![forbid(unsafe_code)]
 
 use crossdb_crossql::ast::{
-    AlterTableAction, ColumnOption, ReasonKind, Rule5Declaration, Statement, StatementBody,
-    TableConstraintKind, TableElement,
+    AlterTableAction, ColumnOption, ReasonKind, Rule5Declaration, Statement, TableConstraintKind,
+    TableElement,
 };
 use crossdb_crossql::fingerprint;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::{ParsedStatement, parse};
 use crossdb_crossql::print;
 
 fn one(text: &str) -> ParsedStatement {
-    let mut s = parse(text, Dialect::CrossQl1);
+    let mut s = parse(text);
     assert!(s.is_ok(), "{text}: {:?}", s.diagnostics);
     assert_eq!(s.statements.len(), 1, "{text}");
     s.statements.remove(0)
@@ -25,7 +24,7 @@ fn names(text: &str, v: &[crossdb_crossql::ast::Ident]) -> Vec<String> {
 /// The rule 5 declarations of a CREATE TABLE, in order, with each constraint's name.
 fn declarations(text: &str, st: &ParsedStatement) -> Vec<(Option<String>, Rule5Declaration)> {
     let root: &Statement = &st.ast[st.root];
-    let StatementBody::CreateTable(id) = &root.body else {
+    let Statement::CreateTable(id) = root else {
         panic!("{text}: not a CREATE TABLE");
     };
     st.ast[*id]
@@ -106,7 +105,7 @@ fn reasons_are_column_options() {
                 b DOCUMENT NOT NULL ATOMIC REASON 'kept as received')";
     let st = one(text);
     let root: &Statement = &st.ast[st.root];
-    let StatementBody::CreateTable(id) = &root.body else {
+    let Statement::CreateTable(id) = root else {
         panic!()
     };
     let reasons: Vec<(ReasonKind, String)> = st.ast[*id]
@@ -117,9 +116,7 @@ fn reasons_are_column_options() {
             TableElement::Constraint(_) => Vec::new(),
         })
         .filter_map(|o| match o {
-            ColumnOption::Reason { kind, text: t } => {
-                Some((kind, t.parts[0].text(text).to_string()))
-            }
+            ColumnOption::Reason { kind, text: t } => Some((kind, t.span.text(text).to_string())),
             _ => None,
         })
         .collect();
@@ -137,7 +134,7 @@ fn alter_table_adds_declarations() {
     let text = "ALTER TABLE t ADD BUSINESS KEY (a), ADD CONSTRAINT p PATH by_a (a)";
     let st = one(text);
     let root: &Statement = &st.ast[st.root];
-    let StatementBody::AlterTable { actions, .. } = &root.body else {
+    let Statement::AlterTable { actions, .. } = root else {
         panic!()
     };
     let kinds: Vec<bool> = actions
@@ -173,7 +170,7 @@ fn canonical_text_and_masked_reasons() {
 
 /// Each case's diagnostics as `code 'spanned text' message`.
 fn first_error(text: &str) -> (String, String, String) {
-    let s = parse(text, Dialect::CrossQl1);
+    let s = parse(text);
     let d = s
         .diagnostics
         .first()
@@ -209,8 +206,6 @@ fn dependency_arrows_must_touch() {
             "{text}: {message}"
         );
     }
-    let (_, _, message) = first_error("MATCH (a)- >(b) RETURN a");
-    assert!(message.contains("graph arrow"), "{message}");
 }
 
 #[test]

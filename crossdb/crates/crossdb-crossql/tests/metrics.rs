@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use crossdb_crossql::error::Code;
 use crossdb_crossql::fingerprint;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::metrics::{HISTOGRAM_SCALE, ParseMetrics, parse_observed};
 use crossdb_crossql::parse::parse;
 use crossdb_diag::metrics::{MetricValue, MetricsRegistry, MetricsSnapshot};
@@ -58,9 +57,9 @@ fn a_fresh_registry_shows_the_histograms_and_no_attribute_series() {
 fn observed_returns_parse_results_and_their_fingerprints() {
     let r = MetricsRegistry::new(1, 0);
     let m = ParseMetrics::new(&r);
-    let text = "SELECT a FROM t WHERE x = 1; SELECT a FROM t WHERE x = 2; SELEC 3";
-    let o = parse_observed(text, Dialect::CrossQl1, &m, 0);
-    assert_eq!(o.script, parse(text, Dialect::CrossQl1));
+    let text = "FROM t |> WHERE x = 1; FROM t |> WHERE x = 2; FORM t";
+    let o = parse_observed(text, &m, 0);
+    assert_eq!(o.script, parse(text));
     assert_eq!(o.fingerprints.len(), o.script.statements.len());
     for (f, st) in o.fingerprints.iter().zip(&o.script.statements) {
         assert_eq!(*f, fingerprint::of(text, st));
@@ -72,29 +71,24 @@ fn every_series_matches_what_parse_reported() {
     let r = MetricsRegistry::new(4, 0);
     let m = ParseMetrics::new(&r);
     let workload = [
-        ("SELECT a FROM t WHERE x = 1", Dialect::CrossQl1),
-        (
-            "SELECT a FROM t WHERE x = 2; SELECT b FROM u",
-            Dialect::CrossQl1,
-        ),
-        ("SELEC 1", Dialect::CrossQl1),
-        ("SELECT 'open", Dialect::CrossQl1),
-        ("SELECT a FROM t WHERE x = 3 ORDER", Dialect::CrossQl1),
-        ("MATCH (n) RETURN n", Dialect::Gql),
-        ("MATCH (n:Person) RETURN n", Dialect::Gql),
+        "FROM t |> WHERE x = 1",
+        "FROM t |> WHERE x = 2; FROM u |> SELECT b",
+        "FORM t",
+        "VALUES ('open)",
+        "FROM t |> WHERE x = 3 |> ORDER",
+        "MATCH ON g NODE n",
+        "MATCH ON g NODE n IS Person",
     ];
     let mut errors: BTreeMap<Code, u64> = BTreeMap::new();
     let mut stmts = 0u64;
-    let mut per_dialect: BTreeMap<&str, u64> = BTreeMap::new();
-    for (i, (text, d)) in workload.iter().enumerate() {
-        let o = parse_observed(text, *d, &m, i);
+    let mut fingerprinted = 0u64;
+    for (i, text) in workload.iter().enumerate() {
+        let o = parse_observed(text, &m, i);
         for diag in &o.script.diagnostics {
             *errors.entry(diag.code).or_default() += 1;
         }
         stmts += o.script.statements.len() as u64;
-        for f in &o.fingerprints {
-            *per_dialect.entry(f.dialect.name()).or_default() += 1;
-        }
+        fingerprinted += o.fingerprints.len() as u64;
     }
     assert!(
         errors.len() >= 2,
@@ -116,23 +110,16 @@ fn every_series_matches_what_parse_reported() {
     assert_eq!(got, want);
 
     let got = series(&s, "crossql.parse.fingerprints");
-    let want: BTreeMap<_, _> = per_dialect
-        .iter()
-        .map(|(d, n)| (key(&[("dialect", d)]), MetricValue::Counter(*n)))
-        .collect();
-    assert_eq!(got, want);
-    assert_eq!(per_dialect.values().sum::<u64>(), stmts);
-
-    // CrossQL: two shapes. x = 1 and x = 2 share one, SELECT b FROM u is the other, and the x = 3 statement fails.
-    // GQL: two.
-    let got = series(&s, "crossql.parse.fingerprints.distinct");
     assert_eq!(
         got,
-        BTreeMap::from([
-            (key(&[("dialect", "CROSSQL 1")]), MetricValue::Gauge(2)),
-            (key(&[("dialect", "GQL")]), MetricValue::Gauge(2)),
-        ])
+        BTreeMap::from([(vec![], MetricValue::Counter(fingerprinted))])
     );
+    assert_eq!(fingerprinted, stmts);
+
+    // Four shapes: x = 1 and x = 2 share one, the FROM u statement is the second, the two graph statements are the
+    // third and fourth, and the x = 3 statement fails.
+    let got = series(&s, "crossql.parse.fingerprints.distinct");
+    assert_eq!(got, BTreeMap::from([(vec![], MetricValue::Gauge(4))]));
 
     match &series(&s, "crossql.parse.statements")[&vec![]] {
         MetricValue::Histogram(h) => {
@@ -151,21 +138,6 @@ fn every_series_matches_what_parse_reported() {
 }
 
 #[test]
-fn the_same_text_in_two_dialects_is_two_fingerprints() {
-    let r = MetricsRegistry::new(1, 0);
-    let m = ParseMetrics::new(&r);
-    let text = "MATCH (n) RETURN n";
-    for d in [Dialect::CrossQl1, Dialect::Gql] {
-        let o = parse_observed(text, d, &m, 0);
-        assert!(o.script.is_ok(), "{d:?}: {:?}", o.script.diagnostics);
-    }
-    let s = r.snapshot(1);
-    let got = series(&s, "crossql.parse.fingerprints.distinct");
-    assert_eq!(got.len(), 2, "{got:?}");
-    assert!(got.values().all(|v| *v == MetricValue::Gauge(1)));
-}
-
-#[test]
 fn the_distinct_estimate_tracks_many_shapes() {
     let r = MetricsRegistry::new(8, 0);
     let m = ParseMetrics::new(&r);
@@ -173,17 +145,14 @@ fn the_distinct_estimate_tracks_many_shapes() {
     let shapes = 5_000u64;
     for i in 0..shapes {
         for lit in 0..3 {
-            let text = format!("SELECT a FROM t{i} WHERE x = {lit}");
-            parse_observed(&text, Dialect::CrossQl1, &m, (i + lit) as usize);
+            let text = format!("FROM t{i} |> WHERE x = {lit} |> SELECT a");
+            parse_observed(&text, &m, (i + lit) as usize);
         }
     }
     let s = r.snapshot(1);
     let got = series(&s, "crossql.parse.fingerprints");
-    assert_eq!(
-        got[&key(&[("dialect", "CROSSQL 1")])],
-        MetricValue::Counter(shapes * 3)
-    );
-    match series(&s, "crossql.parse.fingerprints.distinct")[&key(&[("dialect", "CROSSQL 1")])] {
+    assert_eq!(got[&vec![]], MetricValue::Counter(shapes * 3));
+    match series(&s, "crossql.parse.fingerprints.distinct")[&vec![]] {
         MetricValue::Gauge(n) => {
             let err = (n as f64 - shapes as f64).abs() / shapes as f64;
             // 4096 registers: standard error about 1.04 / sqrt(4096) = 1.6% (Flajolet et al. 2007); 5% is over 3 of them.

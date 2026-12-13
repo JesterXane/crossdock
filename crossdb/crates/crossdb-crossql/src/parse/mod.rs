@@ -328,20 +328,17 @@ impl<'s> Parser<'s> {
     }
 
     /// A terminal that must touch the token before it (`^'x'` in the grammar): a non-touching one is CQ-SYN-0003.
-    pub(crate) fn expect_touch(&mut self, p: P) -> R<Span> {
-        if self.eat_touch(p)? {
+    /// `what` names the construct in the message.
+    pub(crate) fn expect_touch(&mut self, p: P, what: &str) -> R<Span> {
+        if self.eat_touch_in(p, what)? {
             Ok(self.prev_span())
         } else {
             Err(self.fail())
         }
     }
 
-    /// An optional terminal that must touch: absent is `false`; present without touching is CQ-SYN-0003.
-    pub(crate) fn eat_touch(&mut self, p: P) -> R<bool> {
-        self.eat_touch_in(p, "a graph arrow")
-    }
-
-    /// [`Self::eat_touch`] for an arrow other than a graph arrow; `arrow` names it in the message.
+    /// An optional terminal that must touch: absent is `false`; present without touching is CQ-SYN-0003. `arrow`
+    /// names the construct in the message.
     pub(crate) fn eat_touch_in(&mut self, p: P, arrow: &str) -> R<bool> {
         if !self.at_p(p) {
             return Ok(false);
