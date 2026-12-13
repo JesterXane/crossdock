@@ -1,0 +1,68 @@
+crossql-corpus 1
+# The result-model cases in CrossQL syntax (DB 46b, JAM-1057, decisions 24 and 25). Each case replaces the
+# result-01 case with its id, which is on the withdrawn list.
+
+case result-mixed-models
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+given customer-orders
+expect valid
+FROM customer_orders AS o
+|> WHERE o.id = 500
+|> MATCH ON supply NODE c IS Customer WHERE c.id = o.customer_id
+|> REACH OUT SHIPS_TO 1 TIMES TO w IS Warehouse AS p
+|> SELECT o.id AS order_id, {city: w.city}::DOCUMENT AS ship_to, p AS route
+----
+order exact
+column order_id BIGINT
+column ship_to DOCUMENT
+column route PATH graph=supply labels=Customer|SHIPS_TO|Warehouse
+row 500, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02'))
+====
+
+case result-node-identity
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> FOLLOW OUT SHIPS_TO TO w IS Warehouse WHERE w.id = 'W-02'
+|> SELECT w
+|> DISTINCT
+----
+order exact
+column w NODE graph=supply labels=Warehouse
+row NODE(supply, Warehouse, 'W-02')
+====
+
+case result-document-only-query
+spec CrossDB-CrossQL-Reference#result-model
+expect valid
+VALUES ('{"a":[1,null]}'::DOCUMENT AS d)
+====
+
+case result-gql-returns-a-relation
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE w IS Warehouse
+|> SELECT w.city AS city
+|> ORDER BY city
+----
+order exact
+column city TEXT
+row 'Leeds'
+row 'York'
+====
+
+case result-empty-relation
+spec CrossDB-CrossQL-Reference#result-model
+given orders-basic
+expect valid
+FROM orders |> WHERE status = 'cancelled' |> SELECT id
+----
+order any
+column id BIGINT
+====

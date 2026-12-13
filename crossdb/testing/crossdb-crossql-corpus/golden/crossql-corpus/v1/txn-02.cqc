@@ -1,0 +1,33 @@
+crossql-corpus 1
+# The transaction cases with pipe change steps (DB 46b, JAM-1057, decision 24). Each case replaces the txn-01 case
+# with its id, which is on the withdrawn list.
+
+case txn-start-commit
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect valid
+START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE;
+FROM orders |> WHERE id = 10231 |> UPDATE SET status = 'open';
+COMMIT WORK
+====
+
+case txn-savepoints
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect valid
+START TRANSACTION;
+FROM orders |> WHERE id = 10231 |> DELETE;
+SAVEPOINT before_second;
+FROM orders |> WHERE id = 10244 |> DELETE;
+ROLLBACK TO SAVEPOINT before_second;
+RELEASE SAVEPOINT before_second;
+COMMIT AND NO CHAIN
+====
+
+case txn-read-only
+spec CrossDB-CrossQL-Reference#transactions-and-sessions
+given orders-basic
+expect error 25006 CQ-TXN-0004 2:1-2:42
+START TRANSACTION READ ONLY;
+FROM orders |> WHERE id = 10231 |> DELETE
+====

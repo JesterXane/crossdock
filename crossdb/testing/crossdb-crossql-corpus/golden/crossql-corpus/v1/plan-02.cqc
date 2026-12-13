@@ -6,12 +6,12 @@ case plan-explain-analyze
 spec CrossDB-CrossQL-Reference#explain
 given orders-basic
 expect valid
-EXPLAIN ANALYZE SELECT status FROM orders WHERE id = 10231
+EXPLAIN ANALYZE FROM orders |> WHERE id = 10231 |> SELECT status
 ====
 
 case plan-explain-analyze-change
 spec CrossDB-CrossQL-Reference#explain
 given orders-basic
 expect valid
-EXPLAIN ANALYZE UPDATE orders SET status = 'open' WHERE id = 10231
+EXPLAIN ANALYZE FROM orders |> WHERE id = 10231 |> UPDATE SET status = 'open'
 ====

@@ -1,0 +1,38 @@
+crossql-corpus 1
+# The EXPLAIN cases in pipe syntax (DB 46b, JAM-1057, decision 24). Each case replaces the plan-01 case with its id,
+# which is on the withdrawn list.
+
+case plan-explain-select
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN FROM orders |> WHERE id = 10231 |> SELECT status
+====
+
+case plan-explain-change
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN FROM orders |> WHERE id = 10231 |> UPDATE SET status = 'open'
+====
+
+case plan-explain-match
+spec CrossDB-CrossQL-Reference#explain
+given supply-tables
+given supply-graph
+expect valid
+EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'C-88' |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT w.city
+====
+
+case plan-explain-explain
+spec CrossDB-CrossQL-Reference#explain
+expect error 42601 CQ-PLAN-0004 1:9-1:16
+EXPLAIN EXPLAIN VALUES (1 AS x)
+====
+
+case plan-words-are-names
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+CREATE TABLE explain (scan BIGINT PRIMARY KEY, policy TEXT, allow TEXT, forbid TEXT, analyze TEXT);
+FROM explain |> SELECT scan, policy, allow, forbid, analyze
+====
