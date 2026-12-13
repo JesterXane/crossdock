@@ -1064,7 +1064,7 @@ Redoing any change also sets the page's LSN to the record's LSN. Compaction insi
 
 ### BTREE operations (DB 18)
 
-Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14); operation 6 on 2026-12-12 (decision 135). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to a [`BTREE` page](#btree-pages-page-btree1) names its slot, a position in key order, and carries whole keys: a redo strips the node's prefix itself, so a record does not depend on the node's fences.
+Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14); operations 6 and 7 on 2026-12-12 (decision 135). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to a [`BTREE` page](#btree-pages-page-btree1) names its slot, a position in key order, and carries whole keys: a redo strips the node's prefix itself, so a record does not depend on the node's fences.
 
 | Operation | Name | Old bytes | New bytes | Redo | Undo |
 | -- | -- | -- | -- | -- | -- |
@@ -1073,9 +1073,10 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14
 | 3 | delete | an entry | none | remove the entry at `slot` | insert the old entry at `slot` |
 | 4 | replace | the old entry | the new entry, with the same key | put the new value in `slot` | put the old value in `slot` |
 | 5 | rewrite | the old body | the new body | make bytes `72..page_len` the new body | make them the old body |
-| 6 | append delta | none | a [delta](#compressed-leaves) | append the delta to the compressed leaf's delta area and raise its delta count by 1; the page must be a compressed leaf with room for it, and slot must be 0 | remove the last delta, which must equal the record's delta, and lower the delta count by 1 |
+| 6 | append delta | none | a [delta](#compressed-leaves) | append the delta to the compressed leaf's delta area and raise its delta count by 1; the page must be a compressed leaf with room for it, and slot must be 0 | operation 7 with the same delta |
+| 7 | remove delta | a delta | none | remove the compressed leaf's last delta, which must equal the record's delta, and lower its delta count by 1; slot must be 0 | operation 6 with the same delta |
 
-Operations 2 to 4 apply only to an uncompressed node, and operation 6 only to a compressed leaf (decision 135). Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order (for a compressed leaf, the same image length and the same entries after its deltas are applied). The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
+Operations 2 to 4 apply only to an uncompressed node, and operations 6 and 7 only to a compressed leaf (decision 135; operation 7 is how a rollback undoes operation 6, logged in its CLR). Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order (for a compressed leaf, the same image length and the same entries after its deltas are applied). The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
 
 A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed. One caused by a user's write is logged in that writer's transaction and commits or rolls back with it; structure work done between user transactions (bulk load, the online build, scheduler jobs) runs in a system transaction of its own (decision 68, amending decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
 

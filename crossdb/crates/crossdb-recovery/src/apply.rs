@@ -103,6 +103,13 @@ fn apply_btree(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &BtreeOp) -> Resu
         slot < page.entry_count() && page.key(slot) == key && page.value(slot) == value
     };
     let node = |e: NodeError| format!("{e:?}");
+    let in_page = matches!(
+        op,
+        BtreeOp::Insert { .. } | BtreeOp::Delete { .. } | BtreeOp::Replace { .. }
+    );
+    if in_page && page.codec() != crossdb_page::btree::CODEC_NONE {
+        return Err(format!("{} on a compressed leaf", op.name()));
+    }
     match op {
         BtreeOp::Format { .. } => unreachable!("handled above"),
         BtreeOp::Insert { key, value } => page.insert_at(slot, key, value).map_err(node),
@@ -129,6 +136,8 @@ fn apply_btree(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: &BtreeOp) -> Resu
             page.set_body(new);
             Ok(())
         }
+        BtreeOp::AppendDelta { delta } => page.append_delta(delta).map_err(node),
+        BtreeOp::RemoveDelta { delta } => page.remove_last_delta(delta).map_err(node),
     }
 }
 
@@ -242,6 +251,12 @@ pub(crate) fn inverse(change: &PageChange, locator_empty: Option<u64>) -> Option
             BtreeOp::Rewrite { old, new } => BtreeOp::Rewrite {
                 old: new.clone(),
                 new: old.clone(),
+            },
+            BtreeOp::AppendDelta { delta } => BtreeOp::RemoveDelta {
+                delta: delta.clone(),
+            },
+            BtreeOp::RemoveDelta { delta } => BtreeOp::AppendDelta {
+                delta: delta.clone(),
             },
         }
         .into(),

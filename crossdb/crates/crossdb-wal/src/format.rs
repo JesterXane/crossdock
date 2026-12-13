@@ -6,7 +6,7 @@
 
 use crossdb_page::alloc;
 use crossdb_page::anchor::{AnchorField, anchor_id};
-use crossdb_page::btree::{HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
+use crossdb_page::btree::{Delta, HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
 use crossdb_page::header::HEADER_LEN;
 use crossdb_page::locator::{self, LOCATOR_CLASS};
 use crossdb_page::row::check_tuple;
@@ -344,6 +344,10 @@ pub enum BtreeOp {
     },
     /// Make the page's bytes `72..page_len` `new` in place of `old`. Its slot is 0.
     Rewrite { old: Vec<u8>, new: Vec<u8> },
+    /// Append the delta to a compressed leaf (decision 135). Its slot is 0.
+    AppendDelta { delta: Delta },
+    /// Remove a compressed leaf's last delta, which is this one: how a rollback undoes an append. Its slot is 0.
+    RemoveDelta { delta: Delta },
 }
 
 impl BtreeOp {
@@ -354,6 +358,8 @@ impl BtreeOp {
             BtreeOp::Delete { .. } => 3,
             BtreeOp::Replace { .. } => 4,
             BtreeOp::Rewrite { .. } => 5,
+            BtreeOp::AppendDelta { .. } => 6,
+            BtreeOp::RemoveDelta { .. } => 7,
         }
     }
 
@@ -364,6 +370,8 @@ impl BtreeOp {
             BtreeOp::Delete { .. } => "delete",
             BtreeOp::Replace { .. } => "replace",
             BtreeOp::Rewrite { .. } => "rewrite",
+            BtreeOp::AppendDelta { .. } => "append delta",
+            BtreeOp::RemoveDelta { .. } => "remove delta",
         }
     }
 }
@@ -540,7 +548,10 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Delete { key, value }) => encode_entry(key, value),
             PageOp::Btree(BtreeOp::Replace { key, old, .. }) => encode_entry(key, old),
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.clone(),
-            PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => Vec::new(),
+            PageOp::Btree(BtreeOp::RemoveDelta { delta }) => delta.encode(),
+            PageOp::Btree(
+                BtreeOp::Format { .. } | BtreeOp::Insert { .. } | BtreeOp::AppendDelta { .. },
+            ) => Vec::new(),
             PageOp::Alloc(_) => Vec::new(),
             PageOp::Locator(LocatorOp::Set { old, .. } | LocatorOp::Clear { old }) => {
                 old.to_le_bytes().to_vec()
@@ -560,7 +571,8 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Insert { key, value }) => encode_entry(key, value),
             PageOp::Btree(BtreeOp::Replace { key, new, .. }) => encode_entry(key, new),
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.clone(),
-            PageOp::Btree(BtreeOp::Delete { .. }) => Vec::new(),
+            PageOp::Btree(BtreeOp::AppendDelta { delta }) => delta.encode(),
+            PageOp::Btree(BtreeOp::Delete { .. } | BtreeOp::RemoveDelta { .. }) => Vec::new(),
             PageOp::Alloc(_) => Vec::new(),
             PageOp::Locator(LocatorOp::Format { level, first }) => {
                 locator::encode_format(*level, *first).to_vec()
@@ -579,7 +591,10 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Delete { key, value }) => entry_len(key, value),
             PageOp::Btree(BtreeOp::Replace { key, old, .. }) => entry_len(key, old),
             PageOp::Btree(BtreeOp::Rewrite { old, .. }) => old.len(),
-            PageOp::Btree(BtreeOp::Format { .. } | BtreeOp::Insert { .. }) => 0,
+            PageOp::Btree(BtreeOp::RemoveDelta { delta }) => delta_len(delta),
+            PageOp::Btree(
+                BtreeOp::Format { .. } | BtreeOp::Insert { .. } | BtreeOp::AppendDelta { .. },
+            ) => 0,
             PageOp::Alloc(_) => 0,
             PageOp::Locator(LocatorOp::Set { .. } | LocatorOp::Clear { .. })
             | PageOp::Anchor(AnchorOp::Set { .. }) => 8,
@@ -594,7 +609,8 @@ impl PageOp {
             PageOp::Btree(BtreeOp::Insert { key, value }) => entry_len(key, value),
             PageOp::Btree(BtreeOp::Replace { key, new, .. }) => entry_len(key, new),
             PageOp::Btree(BtreeOp::Rewrite { new, .. }) => new.len(),
-            PageOp::Btree(BtreeOp::Delete { .. }) => 0,
+            PageOp::Btree(BtreeOp::AppendDelta { delta }) => delta_len(delta),
+            PageOp::Btree(BtreeOp::Delete { .. } | BtreeOp::RemoveDelta { .. }) => 0,
             PageOp::Alloc(_) => 0,
             PageOp::Locator(LocatorOp::Format { .. }) => locator::FORMAT_PAYLOAD_LEN,
             PageOp::Locator(LocatorOp::Set { .. }) | PageOp::Anchor(AnchorOp::Set { .. }) => 8,
@@ -1019,10 +1035,36 @@ fn change_parts(b: &[u8], base: u64) -> Result<(u32, &[u8], &[u8]), FormatError>
     ))
 }
 
+/// The length of a delta's encoding.
+fn delta_len(d: &Delta) -> usize {
+    let (k, v) = match d {
+        Delta::Put { key, value } => (key.len(), value.len()),
+        Delta::Delete { key } => (key.len(), 0),
+    };
+    crossdb_page::btree::DELTA_HEADER_LEN + round8(k) + round8(v)
+}
+
+/// Decodes a delta that must take exactly `b`, read from byte `base`.
+fn decode_delta(b: &[u8], base: u64) -> Result<Delta, FormatError> {
+    let (delta, len) = Delta::decode(b, base)?;
+    if len != b.len() {
+        return Err(fail(
+            base,
+            0,
+            "delta",
+            Problem::LengthMismatch {
+                stored: b.len() as u64,
+                computed: len as u64,
+            },
+        ));
+    }
+    Ok(delta)
+}
+
 /// Decodes a `BTREE` change body (wiki: "BTREE operations (DB 18)").
 fn decode_btree_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
     let op = b[10];
-    if !(1..=5).contains(&op) {
+    if !(1..=7).contains(&op) {
         return Err(fail(
             base,
             10,
@@ -1037,13 +1079,13 @@ fn decode_btree_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, 
         fail(base, at, field, Problem::NotAllowed { value: n as u64 })
     };
     // Format has only a header, insert only a new entry, delete only an old one; format and rewrite are slot 0.
-    if matches!(op, 1 | 2) && !old.is_empty() {
+    if matches!(op, 1 | 2 | 6) && !old.is_empty() {
         return Err(len_fail(16, "old length", old.len()));
     }
-    if op == 3 && !new.is_empty() {
+    if matches!(op, 3 | 7) && !new.is_empty() {
         return Err(len_fail(20, "new length", new.len()));
     }
-    if matches!(op, 1 | 5) && slot != 0 {
+    if matches!(op, 1 | 5 | 6 | 7) && slot != 0 {
         return Err(len_fail(12, "slot", slot as usize));
     }
     let op = match op {
@@ -1073,6 +1115,12 @@ fn decode_btree_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, 
             }
             BtreeOp::Replace { key, old, new }
         }
+        6 => BtreeOp::AppendDelta {
+            delta: decode_delta(new, new_at)?,
+        },
+        7 => BtreeOp::RemoveDelta {
+            delta: decode_delta(old, old_at)?,
+        },
         _ => {
             let body = page.size() - HEADER_LEN;
             if old.len() != body {
@@ -2471,6 +2519,21 @@ mod tests {
                     new: body,
                 },
             ),
+            btree(
+                0,
+                BtreeOp::AppendDelta {
+                    delta: Delta::Put {
+                        key: b"k".to_vec(),
+                        value: vec![3; 8],
+                    },
+                },
+            ),
+            btree(
+                0,
+                BtreeOp::RemoveDelta {
+                    delta: Delta::Delete { key: b"k".to_vec() },
+                },
+            ),
         ]
     }
 
@@ -2503,8 +2566,32 @@ mod tests {
         };
         let ops = btree_ops();
         let mut b = enc(&ops[1]);
-        b[10] = 6;
+        b[10] = 8;
         assert_eq!(err(&b), (10, "operation"));
+        // An append-delta with old bytes, a remove-delta with new bytes, either at a slot other than 0.
+        let mut b = enc(&ops[5]);
+        b[16] = 8;
+        b.splice(32..32, [0u8; 8]);
+        assert_eq!(err(&b), (16, "old length"));
+        let mut b = enc(&ops[6]);
+        b[20] = 8;
+        b.extend_from_slice(&[0u8; 8]);
+        assert_eq!(err(&b), (20, "new length"));
+        for n in [5, 6] {
+            let mut b = enc(&ops[n]);
+            b[12] = 1;
+            assert_eq!(err(&b), (12, "slot"));
+        }
+        // A delta whose fields disagree with its length, a bad delta operation, a delete with a value.
+        let mut b = enc(&ops[5]);
+        b[32 + 4] = 9; // key length 9: 16 + 16 + 8 bytes, but 40 are logged
+        assert_eq!(err(&b), (32 + 4, "delta"));
+        let mut b = enc(&ops[5]);
+        b[32] = 3;
+        assert_eq!(err(&b), (32, "delta operation"));
+        let mut b = enc(&ops[6]);
+        b[32 + 8] = 8;
+        assert_eq!(err(&b), (32 + 8, "delta value length"));
         // An insert with old bytes.
         let mut b = enc(&ops[1]);
         b[16] = 8;

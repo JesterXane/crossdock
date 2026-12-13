@@ -10,10 +10,11 @@
 //! - `wal-control/2` (DB 17): a control file with no checkpoint and no holds, and one with a checkpoint LSN and two
 //!   holds.
 //! - `wal-segment/3` (DB 18): the records of version 2, plus a batch of changes to a `BTREE` page with every
-//!   operation, in records and a CLR.
+//!   operation, in records and CLRs.
 
 use std::collections::BTreeMap;
 
+use crossdb_page::btree::Delta;
 use crossdb_page::row::HAS_OLDER_VERSIONS;
 use crossdb_page::{BtreePage, LeafKind, NodeSpec, PageId};
 use crossdb_prims::format::{FormatError, Problem};
@@ -479,7 +480,9 @@ fn segments_example_in(version: u16) -> SegmentsExample {
 /// 4. replaces `c`'s value with one carrying `INCLUDE` bytes;
 /// 5. deletes `m`;
 /// 6. rewrites the whole body (a split's left half: the high fence lowered to `k`);
-/// 7. rolls the rewrite back with a CLR (undo-next: the delete) and commits.
+/// 7. rolls the rewrite back with a CLR (undo-next: the delete);
+/// 8. appends a put delta and a delete delta to compressed leaf 3, rolls the delete back with a remove-delta CLR, and
+///    commits.
 pub fn segments_example_v3() -> SegmentsExample {
     segments_example_in(3)
 }
@@ -613,6 +616,33 @@ fn btree_batch(l: &mut Layout) {
                     new: old_body,
                 },
             ),
+        },
+    );
+    // Deltas on compressed leaf 3 (decision 135): a put and a delete, the delete rolled back with a CLR.
+    let put = Delta::Put {
+        key: b"q".to_vec(),
+        value: uid(12),
+    };
+    let delete = Delta::Delete { key: b"r".to_vec() };
+    let put_lsn = l.add(
+        6,
+        RecordBody::Change(btree_change(3, 0, BtreeOp::AppendDelta { delta: put })),
+    );
+    l.add(
+        6,
+        RecordBody::Change(btree_change(
+            3,
+            0,
+            BtreeOp::AppendDelta {
+                delta: delete.clone(),
+            },
+        )),
+    );
+    l.add(
+        6,
+        RecordBody::Clr {
+            undo_next: put_lsn,
+            change: btree_change(3, 0, BtreeOp::RemoveDelta { delta: delete }),
         },
     );
     l.add(6, RecordBody::Commit);

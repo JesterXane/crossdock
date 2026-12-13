@@ -147,7 +147,16 @@ fn the_version_3_example_covers_every_btree_and_alloc_operation_in_records_and_a
     assert_eq!(
         btree,
         [
-            "format", "insert", "insert", "replace", "delete", "rewrite", "rewrite"
+            "format",
+            "insert",
+            "insert",
+            "replace",
+            "delete",
+            "rewrite",
+            "rewrite",
+            "append delta",
+            "append delta",
+            "remove delta"
         ]
     );
     let alloc: Vec<_> = all[v2.len()..]
