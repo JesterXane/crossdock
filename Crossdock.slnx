@@ -5,6 +5,7 @@
   </Folder>
   <Folder Name="/demos/">
     <Project Path="demos/Crossdock.Messaging.Demo/Crossdock.Messaging.Demo.csproj" />
+    <Project Path="demos/Crossdock.Rpc.Demo/Crossdock.Rpc.Demo.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
@@ -34,6 +35,7 @@
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
+    <Project Path="tests/Crossdock.Rpc.Demo.Tests/Crossdock.Rpc.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Tests/Crossdock.Rpc.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />

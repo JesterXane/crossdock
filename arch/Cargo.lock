@@ -176,6 +176,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-rpc-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-next",
+ "arch-wire-compile-sample",
+ "arch-wire-compile-sample-next",
+ "contract-kernel",
+ "contract-pim",
+ "contract-pim-wire",
+ "crossdb-rt",
+ "crossdb-types",
+]
+
+[[package]]
 name = "arch-rulekit"
 version = "0.1.0"
 dependencies = [
@@ -274,7 +294,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-wire-compile-next"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-kernel-wire",
+ "arch-wire-compile-sample-next",
+ "crossdb-types",
+]
+
+[[package]]
 name = "arch-wire-compile-sample"
+version = "0.1.0"
+dependencies = [
+ "arch-wire-compile-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-sample-next"
 version = "0.1.0"
 dependencies = [
  "arch-wire-compile-kernel",
