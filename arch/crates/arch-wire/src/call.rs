@@ -15,7 +15,9 @@ use std::time::Duration;
 use arch_json::Value;
 use crossdb_types::uuid::Uuid;
 
-use crate::codec::{RecordCodec, decode, decode_json, encode, json_limits};
+use crate::codec::{
+    Codec, Field, RecordCodec, ResultReply, decode, decode_json, encode, json_limits,
+};
 use crate::frame::{Failure, Status};
 use crate::meta::Metadata;
 
@@ -605,6 +607,24 @@ pub fn json_outcome<R>(codec: &dyn RecordCodec<R>, r: Result<R, Failure>) -> Jso
             }
         },
     }
+}
+
+/// The outcome of a method with `! E`: the result's JSON, or the error's JSON for the problem details.
+pub fn json_outcome_checked<T, E, FV: Field<T>, CE: Codec<E>>(
+    reply: &ResultReply<FV, CE>,
+    r: Result<T, CallError<E>>,
+) -> JsonOutcome {
+    let written = match split(r) {
+        Err(f) => return JsonOutcome::Failed(f),
+        Ok(Ok(v)) => reply
+            .0
+            .to_json(&v)
+            .map(|j| JsonOutcome::Value(j.unwrap_or(Value::Null))),
+        Ok(Err(e)) => reply.error_json(&e).map(JsonOutcome::ContractError),
+    };
+    written.unwrap_or_else(|e| {
+        JsonOutcome::Failed(Failure::new(Status::INTERNAL, format!("the reply: {e}")))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

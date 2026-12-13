@@ -646,15 +646,18 @@ impl<T, R: RecordCodec<T>> RecordCodec<T> for &R {
 // ---------------------------------------------------------------------------------------------------------------
 // Enums
 
-/// A generated enum: its numbers and lower snake case names.
-pub trait WireEnum: Sized + Copy {
-    fn number(self) -> u64;
-    fn from_number(n: u64) -> Option<Self>;
-    fn name(self) -> &'static str;
-    fn from_name(s: &str) -> Option<Self>;
+/// A generated enum's numbers and lower snake case names. The wire package implements it on a type of its own
+/// (`KindCodec` for the contract's `Kind`), since it owns neither this trait nor the contract's enum.
+pub trait WireEnum {
+    /// The contract's enum.
+    type Value: Copy;
+    fn number(v: Self::Value) -> u64;
+    fn from_number(n: u64) -> Option<Self::Value>;
+    fn name(v: Self::Value) -> &'static str;
+    fn from_name(s: &str) -> Option<Self::Value>;
 }
 
-/// An enum as a value: its number, as a `VARINT`; its name in JSON.
+/// An enum as a value: its number, as a `VARINT`; its name in JSON. `E` is the [`WireEnum`] of the enum.
 pub struct Enum<E>(PhantomData<fn() -> E>);
 
 impl<E> Enum<E> {
@@ -683,17 +686,17 @@ impl<E> std::fmt::Debug for Enum<E> {
     }
 }
 
-impl<E: WireEnum> Codec<E> for Enum<E> {
+impl<E: WireEnum> Codec<E::Value> for Enum<E> {
     fn wire(&self) -> WireType {
         WireType::Varint
     }
 
-    fn write(&self, w: &mut Writer, v: &E) -> Result<(), Error> {
-        w.varint(v.number());
+    fn write(&self, w: &mut Writer, v: &E::Value) -> Result<(), Error> {
+        w.varint(E::number(*v));
         Ok(())
     }
 
-    fn read(&self, r: &mut Reader<'_>) -> Result<E, Error> {
+    fn read(&self, r: &mut Reader<'_>) -> Result<E::Value, Error> {
         let n = r.varint()?;
         if n == 0 {
             return Err(r.error(Code::OutOfRange, "0 is not an enum value"));
@@ -702,11 +705,11 @@ impl<E: WireEnum> Codec<E> for Enum<E> {
             .ok_or_else(|| r.error(Code::UnknownEnum, format!("enum value {n} is unknown")))
     }
 
-    fn to_json(&self, v: &E) -> Result<Value, Error> {
-        Ok(Value::str(v.name()))
+    fn to_json(&self, v: &E::Value) -> Result<Value, Error> {
+        Ok(Value::str(E::name(*v)))
     }
 
-    fn read_json(&self, v: &Value, _depth: u32) -> Result<E, Error> {
+    fn read_json(&self, v: &Value, _depth: u32) -> Result<E::Value, Error> {
         let s = json_str(v, "an enum name")?;
         E::from_name(s)
             .ok_or_else(|| json_error(Code::UnknownEnum, format!("enum name `{s}` is unknown")))
@@ -714,6 +717,115 @@ impl<E: WireEnum> Codec<E> for Enum<E> {
 
     fn is_enum(&self) -> bool {
         true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Type arguments
+
+/// A type argument of a generic record, which its fields use both as an item ([`Codec`]: `list<T>`) and as a field
+/// ([`Field`]: `first: T`). Generated code passes one per type parameter: [`Plain`], [`OptArg`], [`CollArg`] or
+/// [`OptCollArg`], by the form of the argument.
+pub trait Arg<T>: Codec<T> + Field<T> {}
+
+impl<T, A: Codec<T> + Field<T>> Arg<T> for A {}
+
+/// A type argument that is a plain type: `Page<Money>`.
+#[derive(Debug, Clone, Copy)]
+pub struct Plain<C>(pub C);
+
+/// A type argument that is optional: `Page<int32?>`.
+#[derive(Debug, Clone, Copy)]
+pub struct OptArg<C>(pub C);
+
+/// A type argument that is a list or a map: `Pair<int32, list<text>>`. `F` is its field codec ([`List`] or [`Map`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CollArg<F>(pub F);
+
+/// A type argument that is an optional list or map: `Page<list<text>?>`.
+#[derive(Debug, Clone, Copy)]
+pub struct OptCollArg<F>(pub F);
+
+macro_rules! arg_impls {
+    ($name:ident, $t:ty, [$($g:tt)*], $codec:expr, $field:expr) => {
+        impl<$($g)*> Codec<$t> for $name<A> {
+            fn wire(&self) -> WireType {
+                let c = $codec(&self.0);
+                c.wire()
+            }
+            fn write(&self, w: &mut Writer, v: &$t) -> Result<(), Error> {
+                $codec(&self.0).write(w, v)
+            }
+            fn read(&self, r: &mut Reader<'_>) -> Result<$t, Error> {
+                $codec(&self.0).read(r)
+            }
+            fn to_json(&self, v: &$t) -> Result<Value, Error> {
+                Codec::to_json(&$codec(&self.0), v)
+            }
+            fn read_json(&self, v: &Value, depth: u32) -> Result<$t, Error> {
+                Codec::read_json(&$codec(&self.0), v, depth)
+            }
+            fn is_enum(&self) -> bool {
+                $codec(&self.0).is_enum()
+            }
+        }
+
+        impl<$($g)*> Field<$t> for $name<A> {
+            fn write_field(&self, w: &mut Writer, field: u32, v: &$t) -> Result<(), Error> {
+                $field(&self.0).write_field(w, field, v)
+            }
+            fn read_field(
+                &self,
+                r: &mut Reader<'_>,
+                field: u32,
+                wire: WireType,
+                slot: &mut Option<$t>,
+            ) -> Result<(), Error> {
+                $field(&self.0).read_field(r, field, wire, slot)
+            }
+            fn finish(&self, slot: Option<$t>, field: u32) -> Result<$t, Error> {
+                $field(&self.0).finish(slot, field)
+            }
+            fn to_json(&self, v: &$t) -> Result<Option<Value>, Error> {
+                Field::to_json(&$field(&self.0), v)
+            }
+            fn read_json(&self, v: Option<&Value>, depth: u32) -> Result<$t, Error> {
+                Field::read_json(&$field(&self.0), v, depth)
+            }
+        }
+    };
+}
+
+arg_impls!(Plain, T, [T, A: Codec<T>], |c| c, Req);
+arg_impls!(OptArg, Option<T>, [T, A: Codec<T>], OptItem, Opt);
+arg_impls!(CollArg, T, [T, A: Field<T>], Wrap, |f| f);
+arg_impls!(OptCollArg, Option<T>, [T, A: Field<T>], |f| OptItem(Wrap(f)), OptColl);
+
+impl<T, F: Field<T>> Field<T> for &F {
+    fn write_field(&self, w: &mut Writer, field: u32, v: &T) -> Result<(), Error> {
+        (**self).write_field(w, field, v)
+    }
+
+    fn read_field(
+        &self,
+        r: &mut Reader<'_>,
+        field: u32,
+        wire: WireType,
+        slot: &mut Option<T>,
+    ) -> Result<(), Error> {
+        (**self).read_field(r, field, wire, slot)
+    }
+
+    fn finish(&self, slot: Option<T>, field: u32) -> Result<T, Error> {
+        (**self).finish(slot, field)
+    }
+
+    fn to_json(&self, v: &T) -> Result<Option<Value>, Error> {
+        (**self).to_json(v)
+    }
+
+    fn read_json(&self, v: Option<&Value>, depth: u32) -> Result<T, Error> {
+        (**self).read_json(v, depth)
     }
 }
 
@@ -1680,8 +1792,8 @@ mod tests {
 
     #[test]
     fn a_result_reply_has_exactly_one_field_or_an_empty_collection() {
-        let list = ResultReply(List(Int32), Enum::<Fake>::new());
-        let scalar = ResultReply(Req(Int32), Enum::<Fake>::new());
+        let list = ResultReply(List(Int32), Enum::<FakeCodec>::new());
+        let scalar = ResultReply(Req(Int32), Enum::<FakeCodec>::new());
         // Neither field: an empty list for a list result, bad-reply otherwise (decision 30).
         assert_eq!(decode(&list, &[]), Ok(Ok(vec![])));
         assert_eq!(decode(&scalar, &[]).unwrap_err().code, Code::BadReply);
@@ -1700,18 +1812,47 @@ mod tests {
         One,
     }
 
-    impl WireEnum for Fake {
-        fn number(self) -> u64 {
+    struct FakeCodec;
+
+    impl WireEnum for FakeCodec {
+        type Value = Fake;
+        fn number(_: Fake) -> u64 {
             1
         }
         fn from_number(n: u64) -> Option<Fake> {
             (n == 1).then_some(Fake::One)
         }
-        fn name(self) -> &'static str {
+        fn name(_: Fake) -> &'static str {
             "one"
         }
         fn from_name(s: &str) -> Option<Fake> {
             (s == "one").then_some(Fake::One)
         }
+    }
+
+    #[test]
+    fn an_enum_is_its_number_and_its_name() {
+        let c = Enum::<FakeCodec>::new();
+        let mut w = Writer::new();
+        c.write(&mut w, &Fake::One).unwrap();
+        assert_eq!(w.into_bytes(), [1]);
+        assert_eq!(Codec::to_json(&c, &Fake::One).unwrap(), Value::str("one"));
+        assert!(c.is_enum());
+    }
+
+    #[test]
+    fn a_type_argument_is_both_an_item_and_a_field() {
+        // `Pair<int32?, list<text>>`: field 1 is `A`, an optional; an item of `list<B>` wraps B's list.
+        let a = OptArg(Int32);
+        let mut w = Writer::new();
+        a.write_field(&mut w, 1, &Some(5)).unwrap();
+        a.write_field(&mut w, 2, &None).unwrap();
+        assert_eq!(w.into_bytes(), [0x08, 0x0a]);
+        let b = CollArg(List(Text));
+        let mut w = Writer::new();
+        List(&b)
+            .write_field(&mut w, 1, &vec![vec!["x".to_owned()]])
+            .unwrap();
+        assert_eq!(w.into_bytes(), [0x0a, 0x03, 0x0a, 0x01, b'x']);
     }
 }

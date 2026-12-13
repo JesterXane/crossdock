@@ -281,7 +281,7 @@ fn generate() -> bool {
         }
     }
     println!(
-        "\n{same} of {total} generated files (2 packages, 6 files each) are byte-identical to the committed ones."
+        "\n{same} of {total} generated files (2 packages, 9 files each: 6 contract files and 3 wire files) are byte-identical to the committed ones."
     );
     note("\n$ arch-idlgen check (on this repository)");
     let args: Vec<String> = ["check", "--root", &s(&repo())]
@@ -289,7 +289,7 @@ fn generate() -> bool {
         .map(|a| a.to_string())
         .collect();
     let checked = arch_idlgen::cli::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
-    code == 0 && same == total && total == 12 && checked == 0
+    code == 0 && same == total && total == 18 && checked == 0
 }
 
 /// Scene 2: a contract change needs exactly its version bump.

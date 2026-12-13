@@ -128,7 +128,9 @@ fn step(name: &str) -> bool {
             true
         }
         "generate" => {
-            title("2. arch-idlgen generate: three packages, six files each");
+            title(
+                "2. arch-idlgen generate: three packages, nine files each (six contract files, three wire files)",
+            );
             let (root, contracts) = sample_folders();
             let code = idlgen(&[
                 "generate",

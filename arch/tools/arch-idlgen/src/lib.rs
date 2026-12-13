@@ -10,6 +10,7 @@ pub mod cs;
 pub mod project;
 pub mod rs;
 pub mod snapshot;
+pub mod wire_rs;
 
 use std::fs;
 use std::io;
@@ -72,13 +73,37 @@ pub fn package_outputs(model: &Model, file: &File, source: &str) -> Vec<Output> 
     ]
 }
 
-/// The files of every package in `model`; `sources[i]` names the `.cxi` file of `model.files[i]`.
+/// The three files of package `file`'s Rust wire package (ARCH 7; wiki ARCH-Contract-IDL-Format, "Wire packages").
+pub fn wire_outputs(model: &Model, file: &File, source: &str) -> Vec<Output> {
+    let dir = format!("arch/contracts/{}", wire_rs::wire_dir(&file.name.text));
+    vec![
+        Output {
+            path: format!("{dir}/Cargo.toml"),
+            text: wire_rs::cargo_toml(file, source),
+        },
+        Output {
+            path: format!("{dir}/src/lib.rs"),
+            text: wire_rs::lib(file, source),
+        },
+        Output {
+            path: format!("{dir}/src/wire.rs"),
+            text: wire_rs::wire(model, file, source),
+        },
+    ]
+}
+
+/// The files of every package in `model`, its contract package and its wire package; `sources[i]` names the `.cxi`
+/// file of `model.files[i]`.
 pub fn all_outputs(model: &Model, sources: &[String]) -> Vec<Output> {
     model
         .files
         .iter()
         .zip(sources)
-        .flat_map(|(f, s)| package_outputs(model, f, s))
+        .flat_map(|(f, s)| {
+            let mut o = package_outputs(model, f, s);
+            o.extend(wire_outputs(model, f, s));
+            o
+        })
         .collect()
 }
 
@@ -156,7 +181,7 @@ pub fn generated_files(root: &Path) -> Vec<String> {
     if let Ok(dirs) = fs::read_dir(root.join("arch/contracts")) {
         for d in dirs.flatten() {
             let name = d.file_name().to_string_lossy().into_owned();
-            for f in ["Cargo.toml", "src/lib.rs", "src/contract.rs"] {
+            for f in ["Cargo.toml", "src/lib.rs", "src/contract.rs", "src/wire.rs"] {
                 candidates.push(format!("arch/contracts/{name}/{f}"));
             }
         }

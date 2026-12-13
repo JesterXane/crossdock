@@ -109,7 +109,7 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert_eq!(run(&["check", "--root", r]).0, 1, "nothing generated yet");
     let (code, out) = run(&["generate", "--root", r]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("3 package(s), 18 file(s) written"), "{out}");
+    assert!(out.contains("3 package(s), 27 file(s) written"), "{out}");
     let (code, out) = run(&["check", "--root", r]);
     assert_eq!(code, 1, "no snapshots yet: {out}");
     assert!(
@@ -135,7 +135,7 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert!(
         run(&["generate", "--root", r])
             .1
-            .contains("0 file(s) written, 18 unchanged")
+            .contains("0 file(s) written, 27 unchanged")
     );
     // CRLF in a checkout is not a difference.
     let lib = root.join("arch/contracts/sample/src/lib.rs");
