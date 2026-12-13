@@ -59,3 +59,10 @@ crossdb/crates/crossdb-types/golden/** diff
 crossdb/testing/crossdb-logic/data/sqllogictest/** filter=lfs diff=lfs merge=lfs -text
 crossdb/testing/crossdb-logic/data/sqllogictest/README.md -filter -diff -merge text
 crossdb/testing/crossdb-logic/data/sqllogictest/SHA1SUMS -filter -diff -merge text eol=lf
+
+# arch-scaffold's snapshot of the rendered template (ARCH 5, JAM-672) is compared after CRLF is read as LF; keep LF
+# on every platform so a diff of it reads as the generated files do.
+arch/tools/arch-scaffold/snapshots/** text eol=lf
+# The template itself is built into the binary with include_str!, so its checkout's line endings become the generated
+# files' line endings: keep LF on every platform, so a service is scaffolded with the same bytes everywhere.
+arch/tools/arch-scaffold/template/** text eol=lf

@@ -1,0 +1,18 @@
+[package]
+name = "arch-scaffold-demo"
+description = "The ARCH 5 visual demo: a service scaffolded on the golden path builds and passes its rule tests with no edits, a normalization break fails, drift is reported, and the endpoint answers over HTTP (JAM-672)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-scaffold = { path = "../../tools/arch-scaffold" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }
+
+[dev-dependencies]
+arch-rulekit = { path = "../../testing/arch-rulekit" }

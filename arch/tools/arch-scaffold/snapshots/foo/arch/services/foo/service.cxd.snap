@@ -1,0 +1,33 @@
+# Generated from arch-scaffold template service/1 for foo. Edit freely: `arch-scaffold drift foo` compares it with the current template.
+# Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness and by the chassis at
+# startup.
+format: 3
+kind: service
+name: foo
+context: Foo
+owner: crossdock-core
+tier: 3
+
+libraries:
+  - kernel
+  - foo-contracts
+
+stores:
+  - relational: foo
+
+publishes:
+  - api: FooHttp v1 http
+  - event: FooItemCreated v1
+
+run:
+  runtime: static-native
+  entry: foo
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 64MiB
+  io-weight: 100
+  pids: 16
+  ports:
+    - tcp 8080
+  identity: foo.crossdock

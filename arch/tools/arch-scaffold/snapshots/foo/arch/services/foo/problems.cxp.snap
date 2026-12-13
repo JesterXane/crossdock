@@ -1,0 +1,11 @@
+# Generated from arch-scaffold template service/1 for foo. Edit freely: `arch-scaffold drift foo` compares it with the current template.
+# Problem types of the service foo (problem catalog format 1): wiki ARCH-Problem-Catalog-Format. build.rs makes
+# them Rust constants; arch-fitness lists them on the Problem Types page.
+format: 1
+module: foo
+
+types:
+  - code: foo-item-missing
+    status: 404
+    title: The item does not exist
+    description: No item has this id. Check the id and retry.

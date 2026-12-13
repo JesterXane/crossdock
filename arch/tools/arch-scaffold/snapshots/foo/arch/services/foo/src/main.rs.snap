@@ -1,0 +1,15 @@
+// Generated from arch-scaffold template service/1 for foo. Edit freely: `arch-scaffold drift foo` compares it with the current template.
+//! Runs the service foo until SIGTERM, SIGINT or Ctrl+C (wiki ARCH-Chassis-HTTP-Format, "Shutdown").
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match arch_chassis::run(foo::Service::new(foo::Items::sample())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("foo: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

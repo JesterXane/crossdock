@@ -76,6 +76,20 @@ pub struct Repo {
     /// Folders of Rust packages in layers that are not deployable, with the package name and layer, so a descriptor
     /// next to one can be explained.
     pub not_deployable: BTreeMap<String, (String, String)>,
+    /// The problem catalogs (`problems.cxp`, ARCH 5) that parsed, in file order.
+    pub catalogs: Vec<CatalogFile>,
+}
+
+/// A problem catalog that parsed (wiki ARCH-Problem-Catalog-Format).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogFile {
+    /// The `problems.cxp` file, relative to the repository root.
+    pub file: String,
+    /// Its folder.
+    pub dir: String,
+    /// Whether a `Cargo.toml` is next to it.
+    pub beside_cargo: bool,
+    pub catalog: arch_problems::Catalog,
 }
 
 /// Reads the repository at `root`. Problems reading it are findings; what could be read is returned.
@@ -114,6 +128,9 @@ pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
         }
         let mut files = Vec::new();
         walk(&dir, &mut files);
+        for f in files.iter().filter(|f| is_catalog(f)) {
+            catalog(&root, f, &mut repo, &mut findings);
+        }
         let found: Vec<PathBuf> = files.into_iter().filter(|f| is_descriptor(f)).collect();
         rust(&root, &dir, !found.is_empty(), &mut repo, &mut findings);
         cxd.extend(found);
@@ -137,7 +154,71 @@ pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
     }
     repo.projects.sort_by(|a, b| a.file.cmp(&b.file));
     repo.descriptors.sort_by(|a, b| a.file.cmp(&b.file));
+    contract_crates(&mut repo);
     (repo, findings)
+}
+
+/// A Rust path dependency on a generated contract crate, `arch/contracts/<package>` (ARCH 7a), refers to that
+/// package's descriptor, which sits next to its C# project: `<package>-contracts`, or `kernel` for the Kernel (ARCH
+/// 5, JAM-672). So a Rust service declares its contracts under `libraries` as a C# one does.
+fn contract_crates(repo: &mut Repo) {
+    let dirs: BTreeMap<String, String> = repo
+        .descriptors
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.desc.kind(),
+                arch_catalog_model::Kind::Contracts | arch_catalog_model::Kind::Kernel
+            )
+        })
+        .map(|d| (d.desc.name.name.clone(), d.dir.clone()))
+        .collect();
+    for p in &mut repo.projects {
+        for r in &mut p.refs {
+            let Some(package) = r.target_dir.strip_prefix("arch/contracts/") else {
+                continue;
+            };
+            if package.contains('/') {
+                continue;
+            }
+            let name = if package == "kernel" {
+                "kernel".to_string()
+            } else {
+                format!("{package}-contracts")
+            };
+            if let Some(dir) = dirs.get(&name) {
+                r.target_dir = dir.clone();
+            }
+        }
+    }
+}
+
+fn is_catalog(f: &Path) -> bool {
+    f.file_name().is_some_and(|n| n == arch_problems::FILE_NAME)
+}
+
+/// Reads one problem catalog.
+fn catalog(root: &Path, f: &Path, repo: &mut Repo, findings: &mut Vec<Finding>) {
+    let file = rel(root, f);
+    let parent = f.parent().unwrap_or(root);
+    let dir = rel(root, parent);
+    match fs::read(f) {
+        Err(e) => findings.push(Finding::new(
+            &file,
+            None,
+            code::PROJECT_FILE,
+            format!("cannot be read: {e}"),
+        )),
+        Ok(bytes) => match arch_problems::parse(&bytes) {
+            Ok(catalog) => repo.catalogs.push(CatalogFile {
+                file,
+                dir,
+                beside_cargo: parent.join("Cargo.toml").is_file(),
+                catalog,
+            }),
+            Err(e) => findings.push(Finding::new(&file, Some(e.pos), e.code, e.message)),
+        },
+    }
 }
 
 fn is_descriptor(f: &Path) -> bool {

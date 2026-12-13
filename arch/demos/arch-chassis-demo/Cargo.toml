@@ -15,3 +15,6 @@ arch-chassis = { path = "../../crates/arch-chassis" }
 arch-http = { path = "../../crates/arch-http" }
 arch-json = { path = "../../crates/arch-json" }
 crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+
+[build-dependencies]
+arch-problems = { path = "../../crates/arch-problems" }

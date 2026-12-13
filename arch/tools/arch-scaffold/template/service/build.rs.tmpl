@@ -1,0 +1,7 @@
+// %%header%%
+//! Generates the service's problem type constants from problems.cxp (wiki ARCH-Problem-Catalog-Format).
+#![forbid(unsafe_code)]
+
+fn main() {
+    arch_problems::build();
+}

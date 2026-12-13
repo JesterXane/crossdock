@@ -1,0 +1,19 @@
+[package]
+name = "arch-scaffold"
+description = "The golden-path service template: `arch-scaffold new` creates a Rust service that builds and passes every rule test with no edits, and `arch-scaffold drift` compares a service with the current template (ARCH 5, JAM-672)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[dependencies]
+arch-catalog-model = { path = "../../crates/arch-catalog-model" }
+arch-descriptor = { path = "../../crates/arch-descriptor" }
+arch-fitness = { path = "../arch-fitness" }
+arch-idlgen = { path = "../arch-idlgen" }
+arch-problems = { path = "../../crates/arch-problems" }
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

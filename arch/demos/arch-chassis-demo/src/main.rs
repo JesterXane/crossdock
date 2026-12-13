@@ -19,7 +19,7 @@
 //! exits 0 only when every response is the one the scene expects, so a recording's exit code proves it.
 #![forbid(unsafe_code)]
 
-use arch_chassis::problem::{ProblemTable, ProblemType, Raised};
+use arch_chassis::problem::Raised;
 use arch_chassis::telemetry::MetricValue;
 use arch_chassis::{
     CheckResult, Ctx, Descriptor, Json, LISTEN_ENV, Options, ServiceModule, Setup, descriptor,
@@ -33,17 +33,9 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-/// The demo module's own problem type.
-pub const ITEM_MISSING: ProblemType = ProblemType {
-    code: "demo-item-missing",
-    status: 404,
-    title: "The item does not exist",
-    description: "No item has this id. The demo service has every id except `missing`.",
-};
-pub const DEMO: ProblemTable = ProblemTable {
-    module: "demo",
-    types: &[ITEM_MISSING],
-};
+// The demo module's own problem types, generated from problems.cxp by build.rs: `DEMO_ITEM_MISSING` and the table
+// `PROBLEMS` (ARCH 5, JAM-672).
+include!(concat!(env!("OUT_DIR"), "/problems.rs"));
 
 /// How long the `warm-up` readiness check stays not ready after start.
 const WARM_UP: Duration = Duration::from_secs(3);
@@ -63,7 +55,10 @@ impl ServiceModule for DemoCatalog {
             let id = ctx.param("id").unwrap_or_default().to_string();
             async move {
                 if id == "missing" {
-                    return Err(Raised::new(&ITEM_MISSING, "no item has the id missing"));
+                    return Err(Raised::new(
+                        &DEMO_ITEM_MISSING,
+                        "no item has the id missing",
+                    ));
                 }
                 Ok(Json(
                     200,
