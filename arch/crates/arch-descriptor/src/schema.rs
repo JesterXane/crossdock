@@ -229,7 +229,7 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
     let kind_field = root.required("kind")?;
     let kind = typed(
         kind_field,
-        "service, library, host, contracts or kernel",
+        "service, library, host, contracts, wire or kernel",
         |t| {
             let v = values::plain(t)?;
             Kind::ALL.into_iter().find(|k| k.as_str() == v)
@@ -239,7 +239,7 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         Kind::Service => SERVICE_KEYS.to_vec(),
         Kind::Library => LIBRARY_KEYS.to_vec(),
         Kind::Host => HOST_KEYS.to_vec(),
-        Kind::Contracts => CONTRACTS_KEYS.to_vec(),
+        Kind::Contracts | Kind::Wire => CONTRACTS_KEYS.to_vec(),
         Kind::Kernel => KERNEL_KEYS.to_vec(),
     };
     // A `run:` section says how a process starts, so only the kinds that run as processes take one.
@@ -280,6 +280,15 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
         Kind::Contracts => {
             let f = root.required("context")?;
             Role::Contracts {
+                context: Ref::new(
+                    word(f, "the name of the service whose package it is")?,
+                    text(f)?.pos,
+                ),
+            }
+        }
+        Kind::Wire => {
+            let f = root.required("context")?;
+            Role::Wire {
                 context: Ref::new(
                     word(f, "the name of the service whose package it is")?,
                     text(f)?.pos,

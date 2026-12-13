@@ -219,7 +219,7 @@ _Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17, 21 and 2
 
 | File | Holds |
 | -- | -- |
-| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `foundation` (decision 23), with path dependencies on `contract-pim`, `arch-wire`, `arch-json`, `crossdb-types` and the wire crate of each package `pim` uses |
+| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `foundation` (decision 23), with path dependencies on `contract-pim`, `arch-wire`, `arch-json`, `crossdb-types` and, for each package `pim` uses, both its contract crate and its wire crate (the generated codecs name the used package's types and their codecs) |
 | `arch/contracts/pim-wire/src/lib.rs` | `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod wire;` and `pub use wire::*;` |
 | `arch/contracts/pim-wire/src/wire.rs` | For each record, a codec value implementing `arch_wire::RecordCodec` (decision 28), and for each enum, `arch_wire::WireEnum`; together they give cxw and the JSON mapping. For each service, an async server trait, `ItemCatalogServer`, the dispatch that `arch-rpc` calls, `ItemCatalogService<S>`, and a typed client, `ItemCatalogClient<C>`, over any `arch_wire::Channel` ([Rust wire API](#rust-wire-api)). |
 | `src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj` | A class library with `ProjectReference`s to `Crossdock.Pim.Contracts`, to `Crossdock.Rpc` and to each used package's wire project |

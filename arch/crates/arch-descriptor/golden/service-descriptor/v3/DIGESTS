@@ -50,3 +50,7 @@ service-minimal-run.cxd len=253 xxh64=762a9eed43815e1f
 service-minimal-run.model len=265 xxh64=8f63372338663ad2
 wiki-example.cxd len=464 xxh64=f82368a44d046fb4
 wiki-example.model len=433 xxh64=ea66a7c5f3e3ddd6
+bad-run-in-wire.cxd len=87 xxh64=3f55f801fcf20d9d
+bad-run-in-wire.error len=16 xxh64=5597c64b42ce024b
+format-3-wire.cxd len=100 xxh64=3cabd6a83fe5f553
+format-3-wire.model len=104 xxh64=7eb5f22cc85f615c

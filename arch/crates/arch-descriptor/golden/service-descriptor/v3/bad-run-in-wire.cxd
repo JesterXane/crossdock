@@ -1,0 +1,7 @@
+format: 3
+kind: wire
+name: pim-wire
+context: pim
+owner: crossdock-core
+run:
+  entry: x

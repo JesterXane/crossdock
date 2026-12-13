@@ -94,6 +94,7 @@ impl ServiceDescriptor {
             Role::Library => Kind::Library,
             Role::Host { .. } => Kind::Host,
             Role::Contracts { .. } => Kind::Contracts,
+            Role::Wire { .. } => Kind::Wire,
             Role::Kernel => Kind::Kernel,
         }
     }
@@ -115,7 +116,7 @@ impl ServiceDescriptor {
         }
         match &mut self.role {
             Role::Library | Role::Kernel => {}
-            Role::Contracts { context } => context.pos = zero,
+            Role::Contracts { context } | Role::Wire { context } => context.pos = zero,
             Role::Host { services } => services.iter_mut().for_each(|s| s.pos = zero),
             Role::Service(s) => {
                 for c in &mut s.consumes {
@@ -137,15 +138,17 @@ pub enum Kind {
     Library,
     Host,
     Contracts,
+    Wire,
     Kernel,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Service,
         Kind::Library,
         Kind::Host,
         Kind::Contracts,
+        Kind::Wire,
         Kind::Kernel,
     ];
 
@@ -155,6 +158,7 @@ impl Kind {
             Kind::Library => "library",
             Kind::Host => "host",
             Kind::Contracts => "contracts",
+            Kind::Wire => "wire",
             Kind::Kernel => "kernel",
         }
     }
@@ -177,6 +181,9 @@ pub enum Role {
     /// A context's contract package, generated from `contracts/<package>.cxi`. `context` names the service whose
     /// package it is.
     Contracts { context: Ref },
+    /// A context's wire package (`Crossdock.<Ctx>.Contracts.Wire`, ARCH 7): the codecs, client and server of its
+    /// contract package, generated with it. `context` names the service whose package it is.
+    Wire { context: Ref },
     /// The Kernel, `Crossdock.Kernel`: the few types every context shares. It is named `kernel` and uses nothing.
     Kernel,
     /// A deployable that wires services together (`Crossdock.App`). `services` is checked against its references.

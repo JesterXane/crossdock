@@ -37,7 +37,9 @@ pub fn write(d: &ServiceDescriptor) -> String {
     l(format!("name: {}", d.name.name));
     match &d.role {
         Role::Service(s) => l(format!("context: {}", text(&s.context))),
-        Role::Contracts { context } => l(format!("context: {}", context.name)),
+        Role::Contracts { context } | Role::Wire { context } => {
+            l(format!("context: {}", context.name))
+        }
         _ => {}
     }
     l(format!("owner: {}", d.owner));
@@ -51,7 +53,7 @@ pub fn write(d: &ServiceDescriptor) -> String {
         }
     }
     match &d.role {
-        Role::Library | Role::Contracts { .. } | Role::Kernel => {}
+        Role::Library | Role::Contracts { .. } | Role::Wire { .. } | Role::Kernel => {}
         Role::Host { services } => {
             l("services:".into());
             for x in services {

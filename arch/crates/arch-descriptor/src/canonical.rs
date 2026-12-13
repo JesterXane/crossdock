@@ -27,7 +27,7 @@ pub fn canonical(d: &ServiceDescriptor) -> String {
     }
     match &d.role {
         Role::Library | Role::Kernel => {}
-        Role::Contracts { context } => {
+        Role::Contracts { context } | Role::Wire { context } => {
             line(format!("context {} @{}", context.name, context.pos));
         }
         Role::Host { services } => {

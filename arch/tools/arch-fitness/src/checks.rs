@@ -10,14 +10,22 @@ use crate::{Finding, code};
 /// The kinds a descriptor of kind `user` may list under `libraries` (CLAUDE.md rule 1, ARCH 2; wiki
 /// ARCH-Service-Descriptor-Format, "Checks after parsing"). A service uses only the Kernel, Chassis libraries (every
 /// `library` until ARCH 4) and contract packages; a contract package only the Kernel and contract packages; a Chassis
-/// library only the Kernel and Chassis libraries; the Kernel nothing; a host anything.
+/// library only the Kernel and Chassis libraries; a wire package (ARCH 7) the Kernel, Chassis libraries, contract
+/// packages and other wire packages; the Kernel nothing; a host anything.
 pub fn may_use(user: Kind) -> &'static [Kind] {
     match user {
-        Kind::Service => &[Kind::Kernel, Kind::Library, Kind::Contracts],
+        Kind::Service => &[Kind::Kernel, Kind::Library, Kind::Contracts, Kind::Wire],
         Kind::Contracts => &[Kind::Kernel, Kind::Contracts],
+        Kind::Wire => &[Kind::Kernel, Kind::Library, Kind::Contracts, Kind::Wire],
         Kind::Library => &[Kind::Kernel, Kind::Library],
         Kind::Kernel => &[],
-        Kind::Host => &[Kind::Kernel, Kind::Library, Kind::Contracts, Kind::Service],
+        Kind::Host => &[
+            Kind::Kernel,
+            Kind::Library,
+            Kind::Contracts,
+            Kind::Wire,
+            Kind::Service,
+        ],
     }
 }
 
@@ -29,6 +37,7 @@ fn may_use_text(user: Kind) -> String {
             Kind::Kernel => "the Kernel",
             Kind::Library => "Chassis libraries",
             Kind::Contracts => "contract packages",
+            Kind::Wire => "wire packages",
             Kind::Service => "services",
             Kind::Host => "hosts",
         })
@@ -57,6 +66,7 @@ pub fn label(d: &ServiceDescriptor) -> String {
         Role::Library => format!("library {}", d.name.name),
         Role::Host { .. } => format!("host {}", d.name.name),
         Role::Contracts { context } => format!("contracts {} ({})", d.name.name, context.name),
+        Role::Wire { context } => format!("wire {} ({})", d.name.name, context.name),
         Role::Kernel => "the Kernel".to_string(),
     }
 }
@@ -244,14 +254,14 @@ fn references(d: &Described, names: &BTreeMap<&str, &Described>, out: &mut Vec<F
     for l in &d.desc.libraries {
         want(
             l,
-            &[Kind::Library, Kind::Contracts, Kind::Kernel],
+            &[Kind::Library, Kind::Contracts, Kind::Wire, Kind::Kernel],
             "libraries",
             out,
         );
     }
     match &d.desc.role {
         Role::Library | Role::Kernel => {}
-        Role::Contracts { context } => {
+        Role::Contracts { context } | Role::Wire { context } => {
             want(context, &[Kind::Service], "context", out);
         }
         Role::Host { services } => {
@@ -423,10 +433,15 @@ fn rule_1(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding
     }
 }
 
-/// No cycles between libraries, contract packages and the Kernel through `libraries`. One finding per cycle group,
+/// No cycles between libraries, contract packages, wire packages and the Kernel through `libraries`. One finding per cycle group,
 /// at the alphabetically first member's entry for the next member on the cycle.
 fn library_cycles(names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding>) {
-    let shared = |k: Kind| matches!(k, Kind::Library | Kind::Contracts | Kind::Kernel);
+    let shared = |k: Kind| {
+        matches!(
+            k,
+            Kind::Library | Kind::Contracts | Kind::Wire | Kind::Kernel
+        )
+    };
     let mut graph: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (&n, d) in names {
         if !shared(d.desc.kind()) {

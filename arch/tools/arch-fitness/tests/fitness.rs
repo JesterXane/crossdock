@@ -357,6 +357,130 @@ fn a_contract_package_names_a_service_as_its_context() {
     );
 }
 
+/// A wire package `a-wire` of service `a` at `src/A.Contracts.Wire` (ARCH 7), using `libs`, on top of
+/// [`with_a_contracts`]; service `a` uses it.
+fn with_a_wire(s: &Scratch, libs: &[&str], refs: &[&str]) {
+    with_a_contracts(s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    let mut d = format!("{HDR}kind: wire\nname: a-wire\ncontext: a\n");
+    if !libs.is_empty() {
+        d.push_str("libraries:\n");
+        for l in libs {
+            d.push_str(&format!("  - {l}\n"));
+        }
+    }
+    s.write(
+        "src/A.Contracts.Wire/A.Contracts.Wire.csproj",
+        &csproj(refs),
+    );
+    s.write("src/A.Contracts.Wire/service.cxd", &d);
+    s.write(
+        "src/Modules/A/A.csproj",
+        &csproj(&[
+            CONTRACTS,
+            "../../A.Contracts/A.Contracts.csproj",
+            "../../A.Contracts.Wire/A.Contracts.Wire.csproj",
+        ]),
+    );
+    s.write(
+        "src/Modules/A/service.cxd",
+        &service(
+            "a",
+            "Alpha",
+            1,
+            &["kernel", "a-contracts", "a-wire"],
+            "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n",
+        ),
+    );
+}
+
+const WIRE_REFS: [&str; 3] = [
+    CONTRACTS_FROM_SRC,
+    "../A.Contracts/A.Contracts.csproj",
+    "../Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+];
+
+#[test]
+fn a_wire_package_uses_contracts_and_chassis_libraries_and_services_use_it() {
+    // A wire package may use the Kernel, contract packages and Chassis libraries; its service uses it.
+    let s = clean_repo();
+    with_a_wire(&s, &["kernel", "a-contracts", "infrastructure"], &WIRE_REFS);
+    assert_eq!(findings(&s), Vec::new());
+    let pages = arch_fitness::pages::render(&arch_fitness::check(&s.root).0);
+    let services = &pages[1].1;
+    assert!(
+        services.contains("| [a-wire](#a-wire) | wire | Alpha ([a](#a)) | – |"),
+        "{services}"
+    );
+    assert!(
+        services.contains("- **Kind:** wire. **Context:** Alpha ([a](#a))."),
+        "{services}"
+    );
+
+    // A wire package may not use a service.
+    let s = clean_repo();
+    with_a_wire(
+        &s,
+        &["kernel", "a-contracts", "infrastructure", "b"],
+        &WIRE_REFS,
+    );
+    s.write(
+        "src/A.Contracts.Wire/A.Contracts.Wire.csproj",
+        &csproj(&[
+            CONTRACTS_FROM_SRC,
+            "../A.Contracts/A.Contracts.csproj",
+            "../Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+            "../Modules/B/B.csproj",
+        ]),
+    );
+    let f = findings(&s);
+    assert!(
+        f.iter().any(|f| f.code == code::RULE_1
+            && f.message.contains("wire a-wire (a) lists")
+            && f.message.contains(
+                "a wire uses only the Kernel, Chassis libraries, contract packages and wire packages"
+            )),
+        "{f:#?}"
+    );
+
+    // A contract package may not use a wire package.
+    let s = clean_repo();
+    with_a_wire(&s, &["kernel", "a-contracts", "infrastructure"], &WIRE_REFS);
+    s.write("src/Modules/B/B.csproj", &csproj(&[CONTRACTS]));
+    s.write(
+        "src/B.Contracts/B.Contracts.csproj",
+        &csproj(&[
+            CONTRACTS_FROM_SRC,
+            "../A.Contracts.Wire/A.Contracts.Wire.csproj",
+        ]),
+    );
+    s.write(
+        "src/B.Contracts/service.cxd",
+        &format!("{HDR}kind: contracts\nname: b-contracts\ncontext: b\nlibraries:\n  - kernel\n  - a-wire\n"),
+    );
+    let f = only(&s, code::RULE_1);
+    assert!(
+        f.message
+            .contains("a contracts uses only the Kernel and contract packages"),
+        "{}",
+        f.message
+    );
+
+    // A wire package's context names a service.
+    let s = clean_repo();
+    with_a_wire(&s, &["kernel", "a-contracts", "infrastructure"], &WIRE_REFS);
+    s.replace(
+        "src/A.Contracts.Wire/service.cxd",
+        "context: a",
+        "context: eventing",
+    );
+    let f = only(&s, code::WRONG_KIND);
+    assert!(
+        f.message.contains("which must name a service"),
+        "{}",
+        f.message
+    );
+}
+
 #[test]
 fn a_cycle_through_libraries_fails() {
     let s = clean_repo();
@@ -710,6 +834,43 @@ fn a_rust_contract_crate_counts_as_its_contract_package() {
     let f = only(&s, code::UNDECLARED);
     assert_eq!(f.file, "arch/services/foo/Cargo.toml");
     assert!(f.message.contains("foo-contracts"), "{}", f.message);
+}
+
+#[test]
+fn a_rust_wire_crate_counts_as_its_wire_package() {
+    let s = clean_repo();
+    rust_service_with_contracts(&s, &["foo-contracts", "foo-wire"]);
+    s.write(
+        "arch/contracts/foo-wire/Cargo.toml",
+        "[package]\nname = \"contract-foo-wire\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[package.metadata.policy]\nlayer = \"contract\"\n",
+    );
+    s.write(
+        "arch/contracts/foo-wire/src/lib.rs",
+        "#![forbid(unsafe_code)]\n",
+    );
+    s.replace(
+        "arch/services/foo/Cargo.toml",
+        "contract-foo = { path = \"../../contracts/foo\" }\n",
+        "contract-foo = { path = \"../../contracts/foo\" }\ncontract-foo-wire = { path = \"../../contracts/foo-wire\" }\n",
+    );
+    s.write(
+        "src/Crossdock.Foo.Contracts.Wire/Crossdock.Foo.Contracts.Wire.csproj",
+        &csproj(&["../Crossdock.Foo.Contracts/Crossdock.Foo.Contracts.csproj"]),
+    );
+    s.write(
+        "src/Crossdock.Foo.Contracts.Wire/service.cxd",
+        &format!("{HDR}kind: wire\nname: foo-wire\ncontext: foo\nlibraries:\n  - foo-contracts\n"),
+    );
+    assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+
+    // Without the declaration, the path dependency is an undeclared reference to the wire package.
+    s.write(
+        "arch/services/foo/service.cxd",
+        &service("foo", "Foo", 3, &["foo-contracts"], ""),
+    );
+    let f = only(&s, code::UNDECLARED);
+    assert_eq!(f.file, "arch/services/foo/Cargo.toml");
+    assert!(f.message.contains("foo-wire"), "{}", f.message);
 }
 
 #[test]
