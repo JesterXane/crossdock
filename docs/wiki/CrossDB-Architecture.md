@@ -671,6 +671,27 @@ These count every B+tree, the object directory included. Prefetch is counted by 
 | Counters | `crates/crossdb-access/src/stats.rs`, `src/pages.rs` (`Pages::stats`) |
 | Tests | `crates/crossdb-access/tests/locator.rs` (a chunked load matches one load and frees every page); `tests/btree.rs` (a diff matches a reference); `crates/crossdb-table/tests/online.rs`: writes between every step and from another thread, each build compared with an offline `add_index` at the same commit; a unique repeat; a crash mid-build; the metrics and `index_stats` |
 
+## Compressed leaves (DB 18)
+
+DB 18 (JAM-745, in progress) compresses cold B+tree leaves. The page layout is on [CrossDB Storage Format, "Compressed leaves"](CrossDB-Storage-Format#compressed-leaves). The codec is `lz4-block/1`, implemented in `crossdb-compress` (decisions 41 and 130 to 133).
+
+**What a compressed leaf is** (decision 134). A leaf with codec 1 stands for a virtual uncompressed leaf of up to four pages, stored as one LZ4 block. Changes made after compression are kept as **deltas** after the block (decision 42). A put inserts or replaces an entry; a delete removes one. Readers decode the leaf: they decompress the block and apply the deltas (`BtreePage::decoded`, `crates/crossdb-page/src/btree/compressed.rs`). Nothing caches the decoded leaf yet. That is optimization, deferred under rule 20.
+
+**Compressing** (decisions 137 and 138). `Btree::compress_leaves(w, key, max)` takes the run of up to `max` adjacent uncompressed leaves under one parent, starting at the leaf that holds `key`. It packs their entries into compressed leaves, left to right. Each compressed leaf takes as many entries as fit, with 1/8 of its page kept free for deltas. The run is replaced only when that uses fewer pages. The compressed leaves reuse the run's first pages, the rest are freed, and the parent's separators are replaced. Until the scheduler (decision 39) exists, callers choose the runs.
+
+**Writing to a compressed leaf** (decisions 135, 136 and 139). An insert, update or delete appends a delta (WAL operation 6) when the leaf has room. Otherwise the writer first expands the leaf back into uncompressed leaves: as few as its entries need, the entries shared evenly by bytes, with their separators inserted into the parent. Then it does the write as usual. A compressed leaf never triggers a merge, and an uncompressed leaf never merges with a compressed neighbour. A delete that would remove a compressed leaf's last entry expands it first, so the leaf is freed like an empty uncompressed one.
+
+**Empty leaves** (decision 140). When deletes empty an uncompressed leaf whose only neighbours are compressed, the leaf is freed. Its neighbour is rebuilt as one compressed leaf with the wider fences and the same entries, deltas folded in. When that no longer fits, the neighbour is expanded and the empty leaf merged as usual.
+
+**Logging and recovery.** Compression, expansion and rebuilding are rewrites (operation 5). A rollback undoes a delta with operation 7, which removes it again. Row undo keeps whole page images for compressed leaves (decision 94).
+
+| Piece | Where |
+| -- | -- |
+| The page: check, decode, deltas, build | `crates/crossdb-page/src/btree/compressed.rs` |
+| WAL operations 6 and 7 | `crates/crossdb-wal/src/format.rs`; redo and undo in `crates/crossdb-recovery/src/apply.rs` |
+| The tree: reads, writes, expansion, `compress_leaves` | `crates/crossdb-access/src/tree.rs` (`Contents`, `expand`, `drop_empty_leaf`, `compress_leaves`), `src/scan.rs`, `src/diff.rs`, `src/stats.rs` (`IndexStats::compressed_leaves`) |
+| Tests | `crates/crossdb-page/src/btree/compressed.rs` (every page rule, deltas and their undo); `crates/crossdb-access/tests/compressed.rs` (reads and scans, a random mix of writes against a reference map, the empty-leaf rule, a primary tree's Locator, rollback, crash recovery) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

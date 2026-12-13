@@ -192,9 +192,12 @@ pub struct IndexStats {
     /// The bytes of all its nodes.
     pub bytes: u64,
     /// The bytes its leaves' entries and slots take, and the bytes they could hold: their ratio is the average
-    /// leaf fill ([`IndexStats::leaf_fill_percent`]).
+    /// leaf fill ([`IndexStats::leaf_fill_percent`]). A compressed leaf counts the bytes its compressed image and
+    /// deltas take of its page after byte 136.
     pub leaf_used: u64,
     pub leaf_capacity: u64,
+    /// How many of its leaves are compressed (decision 134).
+    pub compressed_leaves: u64,
     /// Zero when the view carries no counters.
     pub ops: TreeOps,
 }
@@ -230,13 +233,21 @@ pub fn index_stats<P: Pages>(p: &P, id: u64) -> Result<Option<IndexStats>, Acces
         bytes: 0,
         leaf_used: 0,
         leaf_capacity: 0,
+        compressed_leaves: 0,
         ops: p.stats().map(|s| s.tree(tree.root())).unwrap_or_default(),
     };
     for id in pages {
         st.bytes += id.size() as u64;
         let bytes = tree.page(p, id)?;
         let n = BtreePage::trusted(&bytes[..]);
-        if n.is_leaf() {
+        if n.is_leaf() && n.codec() == crossdb_page::btree::CODEC_LZ4 {
+            // A compressed leaf (decision 134): the page bytes after the slot area's start that its compressed image
+            // and deltas take, of all those bytes.
+            let body = id.size() - crossdb_page::btree::SLOTS_AT;
+            st.leaf_used += (body - n.delta_free()) as u64;
+            st.leaf_capacity += body as u64;
+            st.compressed_leaves += 1;
+        } else if n.is_leaf() {
             st.leaf_used +=
                 (n.used() + n.entry_count() as usize * crossdb_page::btree::SLOT_LEN) as u64;
             st.leaf_capacity += n.capacity() as u64;

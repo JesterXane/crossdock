@@ -26,7 +26,7 @@
 //! fit in one node.
 
 use crossdb_buffer::PageRef;
-use crossdb_page::btree::{SLOT_LEN, SLOTS_AT, entry_len};
+use crossdb_page::btree::{CODEC_LZ4, Delta, SLOT_LEN, SLOTS_AT, entry_len};
 use crossdb_page::{BtreePage, LeafKind, NodeKind, NodeSpec, PageId};
 use crossdb_wal::BtreeOp;
 
@@ -56,12 +56,13 @@ impl<'w, W: PagesMut> Located<'w, W> {
         let Some(bytes) = self.inner.page(id)? else {
             return Ok(());
         };
-        let n = node(&bytes);
+        let c = Contents::of(bytes);
+        let n = node(&c);
         if n.kind() != NodeKind::Leaf(LeafKind::Primary) {
             return Ok(());
         }
         let uids: Vec<u64> = (0..n.entry_count()).map(|s| uid_of(n.value(s))).collect();
-        drop(bytes);
+        drop(c);
         for uid in uids {
             Locator::set(self.inner, uid, id.raw())?;
         }
@@ -101,13 +102,19 @@ impl<W: PagesMut> PagesMut for Located<'_, W> {
         let page = change.page;
         let follow = match (&change.op, self.on) {
             (PageOp::Btree(BtreeOp::Insert { value, .. }), true) => Some(Some(uid_of(value))),
+            (
+                PageOp::Btree(BtreeOp::AppendDelta {
+                    delta: Delta::Put { value, .. },
+                }),
+                true,
+            ) => Some(Some(uid_of(value))),
             (PageOp::Btree(BtreeOp::Rewrite { .. }), true) => Some(None),
             _ => None,
         };
         let lsn = self.inner.change(change)?;
         match follow {
-            // An insert in place: the page is a leaf of this tree when it takes a value that starts with a UID; an
-            // inner node's insert is a separator, whose value is a child page ID.
+            // An insert in place or a put delta: the page is a leaf of this tree when it takes a value that starts
+            // with a UID; an inner node's insert is a separator, whose value is a child page ID.
             Some(Some(uid)) => {
                 let leaf = self
                     .inner
@@ -163,8 +170,45 @@ pub struct Shape {
     pub entries: u64,
 }
 
-fn node(bytes: &PageRef) -> BtreePage<&[u8]> {
-    BtreePage::trusted(&bytes[..])
+fn node(bytes: &[u8]) -> BtreePage<&[u8]> {
+    BtreePage::trusted(bytes)
+}
+
+/// A node's contents: an uncompressed node's page as read, or a compressed leaf decoded (its virtual node with its
+/// deltas applied, decision 134). Readers that look at a leaf's fences or entries go through it; a decoded leaf is
+/// never written.
+pub(crate) enum Contents {
+    Page(PageRef),
+    Decoded(Vec<u8>),
+}
+
+impl Contents {
+    pub(crate) fn of(bytes: PageRef) -> Contents {
+        let p = BtreePage::trusted(&bytes[..]);
+        if p.codec() == CODEC_LZ4 {
+            let d = p.decoded().into_inner();
+            drop(bytes);
+            Contents::Decoded(d)
+        } else {
+            Contents::Page(bytes)
+        }
+    }
+}
+
+impl std::ops::Deref for Contents {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Contents::Page(b) => b,
+            Contents::Decoded(v) => v,
+        }
+    }
+}
+
+/// Whether page bytes hold a compressed leaf.
+fn compressed(bytes: &[u8]) -> bool {
+    BtreePage::trusted(bytes).codec() == CODEC_LZ4
 }
 
 fn spec_of<B: AsRef<[u8]>>(p: &BtreePage<B>) -> NodeSpec {
@@ -242,6 +286,68 @@ pub(crate) fn build(id: PageId, spec: &NodeSpec, entries: &[Entry]) -> Option<Ve
         p.insert_at(n as u32, k, v).ok()?;
     }
     Some(p.body().to_vec())
+}
+
+/// Splits a compressed leaf's entries into as few uncompressed leaves as hold them (decision 136): the smallest
+/// count `k` for which sharing them evenly by bytes gives `k` parts that each fit a node of `id`'s size with their
+/// fences.
+fn plain_chunks(id: PageId, spec: &NodeSpec, entries: Vec<Entry>) -> Vec<Vec<Entry>> {
+    if build(id, spec, &entries).is_some() {
+        return vec![entries];
+    }
+    let total: usize = entries.iter().map(|(k, v)| entry_size(k, v)).sum();
+    for k in 2..=entries.len() {
+        let mut parts: Vec<Vec<Entry>> = Vec::with_capacity(k);
+        let mut cur = Vec::new();
+        let mut acc = 0;
+        for (n, e) in entries.iter().enumerate() {
+            let size = entry_size(&e.0, &e.1);
+            let left = entries.len() - n;
+            let open = k - parts.len();
+            // Close a part once it reaches its share, while enough entries remain for the parts after it.
+            if !cur.is_empty()
+                && open > 1
+                && (acc + size) * k > total * (parts.len() + 1)
+                && left >= open - 1
+            {
+                parts.push(std::mem::take(&mut cur));
+            }
+            acc += size;
+            cur.push(e.clone());
+        }
+        parts.push(cur);
+        let seps: Vec<Vec<u8>> = parts
+            .windows(2)
+            .map(|p| shortest_separator(&p[0].last().expect("not empty").0, &p[1][0].0))
+            .collect();
+        let all_fit = parts.iter().enumerate().all(|(i, part)| {
+            let s = NodeSpec {
+                low: if i == 0 {
+                    spec.low.clone()
+                } else {
+                    Some(seps[i - 1].clone())
+                },
+                high: if i + 1 == parts.len() {
+                    spec.high.clone()
+                } else {
+                    Some(seps[i].clone())
+                },
+                ..spec.clone()
+            };
+            build(id, &s, part).is_some()
+        });
+        if all_fit {
+            return parts;
+        }
+    }
+    unreachable!("one entry per node always fits (decision 72)")
+}
+
+/// What [`Btree::compress_leaves`] did: the run's leaves before and after. Equal when it left the run as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compression {
+    pub before: u32,
+    pub after: u32,
 }
 
 /// Whether a node is under a quarter full (decision 71).
@@ -392,8 +498,8 @@ impl Btree {
     pub fn get<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Option<Vec<u8>>, AccessError> {
         self.count(p, crate::stats::Op::Lookup);
         let leaf = self.leaf_for(p, key)?;
-        let bytes = self.read(p, leaf)?;
-        let n = node(&bytes);
+        let c = Contents::of(self.read(p, leaf)?);
+        let n = node(&c);
         Ok(n.search(key).ok().map(|s| n.value(s).to_vec()))
     }
 
@@ -422,7 +528,8 @@ impl Btree {
         if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
             return Ok(None);
         }
-        let n = node(&bytes);
+        let c = Contents::of(bytes);
+        let n = node(&c);
         if n.kind() != NodeKind::Leaf(LeafKind::Primary) {
             return Ok(None);
         }
@@ -433,7 +540,7 @@ impl Btree {
         else {
             return Ok(None);
         };
-        drop(bytes);
+        drop(c);
         if self.leaf_for(p, &key)? != leaf {
             return Ok(None);
         }
@@ -450,9 +557,27 @@ impl Btree {
         self.check_size(key, value)?;
         self.count(w, crate::stats::Op::Insert);
         let w = &mut Located::new(w, self.kind);
-        let path = self.descend(w, key)?;
+        let (path, bytes) = loop {
+            let path = self.descend(w, key)?;
+            let leaf = path.last().expect("not empty").id;
+            let bytes = self.read(w, leaf)?;
+            if !compressed(&bytes) {
+                break (path, bytes);
+            }
+            // A compressed leaf takes a put delta when it has room, and is expanded otherwise (decision 136).
+            if node(&Contents::of(bytes)).search(key).is_ok() {
+                return Err(AccessError::Duplicate { key: key.to_vec() });
+            }
+            let delta = Delta::Put {
+                key: key.to_vec(),
+                value: value.to_vec(),
+            };
+            if self.append_delta(w, leaf, delta)? {
+                return Ok(());
+            }
+            self.expand(w, &path)?;
+        };
         let leaf = path.last().expect("not empty").id;
-        let bytes = self.read(w, leaf)?;
         let n = node(&bytes);
         let slot = match n.search(key) {
             Ok(_) => return Err(AccessError::Duplicate { key: key.to_vec() }),
@@ -487,9 +612,30 @@ impl Btree {
         self.check_size(key, value)?;
         self.count(w, crate::stats::Op::Update);
         let w = &mut Located::new(w, self.kind);
-        let path = self.descend(w, key)?;
+        let (path, bytes) = loop {
+            let path = self.descend(w, key)?;
+            let leaf = path.last().expect("not empty").id;
+            let bytes = self.read(w, leaf)?;
+            if !compressed(&bytes) {
+                break (path, bytes);
+            }
+            let c = Contents::of(bytes);
+            let n = node(&c);
+            let Ok(slot) = n.search(key) else {
+                return Ok(None);
+            };
+            let old = n.value(slot).to_vec();
+            drop(c);
+            let delta = Delta::Put {
+                key: key.to_vec(),
+                value: value.to_vec(),
+            };
+            if self.append_delta(w, leaf, delta)? {
+                return Ok(Some(old));
+            }
+            self.expand(w, &path)?;
+        };
         let leaf = path.last().expect("not empty").id;
-        let bytes = self.read(w, leaf)?;
         let n = node(&bytes);
         let Ok(slot) = n.search(key) else {
             return Ok(None);
@@ -525,9 +671,29 @@ impl Btree {
     ) -> Result<Option<Vec<u8>>, AccessError> {
         self.count(w, crate::stats::Op::Delete);
         let w = &mut Located::new(w, self.kind);
-        let path = self.descend(w, key)?;
+        let (path, bytes) = loop {
+            let path = self.descend(w, key)?;
+            let leaf = path.last().expect("not empty").id;
+            let bytes = self.read(w, leaf)?;
+            if !compressed(&bytes) {
+                break (path, bytes);
+            }
+            // A compressed leaf takes a delete delta, unless it would lose its last entry: then it is expanded and
+            // the delete frees it like an empty uncompressed leaf (decision 139). It never triggers a merge.
+            let c = Contents::of(bytes);
+            let n = node(&c);
+            let Ok(slot) = n.search(key) else {
+                return Ok(None);
+            };
+            let value = n.value(slot).to_vec();
+            let last = n.entry_count() == 1;
+            drop(c);
+            if !last && self.append_delta(w, leaf, Delta::Delete { key: key.to_vec() })? {
+                return Ok(Some(value));
+            }
+            self.expand(w, &path)?;
+        };
         let leaf = path.last().expect("not empty").id;
-        let bytes = self.read(w, leaf)?;
         let n = node(&bytes);
         let Ok(slot) = n.search(key) else {
             return Ok(None);
@@ -743,9 +909,11 @@ impl Btree {
         }
         let id = path[depth].id;
         let bytes = self.read(w, id)?;
-        if !underfull(&node(&bytes)) {
+        // A compressed leaf never triggers a merge (decision 139).
+        if compressed(&bytes) || !underfull(&node(&bytes)) {
             return Ok(());
         }
+        let empty = node(&bytes).entry_count() == 0;
         drop(bytes);
         let parent_id = path[depth - 1].id;
         let pbytes = self.read(w, parent_id)?;
@@ -754,7 +922,29 @@ impl Btree {
             return Ok(());
         }
         let pos = path[depth].pos;
-        let (apos, bpos) = if pos > 0 { (pos - 1, pos) } else { (0, 1) };
+        // The left neighbour first, then the right; a compressed neighbour is skipped (decision 139).
+        let left = (pos > 0).then(|| (pos - 1, pos, child_at(&parent, pos - 1)));
+        let right =
+            (pos < parent.entry_count()).then(|| (pos, pos + 1, child_at(&parent, pos + 1)));
+        drop(pbytes);
+        let mut chosen = None;
+        for (apos, bpos, partner) in [left, right].into_iter().flatten() {
+            if !compressed(&self.read(w, partner)?) {
+                chosen = Some((apos, bpos));
+                break;
+            }
+        }
+        let Some((apos, bpos)) = chosen else {
+            if !empty {
+                return Ok(());
+            }
+            let (apos, bpos, _) = left
+                .or(right)
+                .expect("a parent with entries has two children");
+            return self.drop_empty_leaf(w, path, depth, apos, bpos);
+        };
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
         let (a, b) = (child_at(&parent, apos), child_at(&parent, bpos));
         let sep = parent.key(bpos - 1);
         drop(pbytes);
@@ -854,6 +1044,340 @@ impl Btree {
         }
     }
 
+    // Compressed leaves (decisions 134 to 140).
+
+    /// Appends `delta` to compressed leaf `leaf` when it has room: `false`, and no change, when it does not.
+    fn append_delta<W: PagesMut>(
+        &self,
+        w: &mut W,
+        leaf: PageId,
+        delta: Delta,
+    ) -> Result<bool, AccessError> {
+        let bytes = self.read(w, leaf)?;
+        let fits = delta.encode().len() <= node(&bytes).delta_free();
+        drop(bytes);
+        if fits {
+            w.apply(leaf, 0, BtreeOp::AppendDelta { delta })?;
+        }
+        Ok(fits)
+    }
+
+    /// Turns compressed leaf `path.last()` back into uncompressed leaves (decision 136): as few as its entries need,
+    /// sharing the entries evenly by bytes. The first keeps the page and the others are new pages whose separators go
+    /// into the parent; a root leaf keeps its page as an inner node over new leaves.
+    fn expand<W: PagesMut>(&self, w: &mut W, path: &[Step]) -> Result<(), AccessError> {
+        let depth = path.len() - 1;
+        let id = path[depth].id;
+        let c = Contents::of(self.read(w, id)?);
+        let (spec, entries) = (spec_of(&node(&c)), entries_of(&node(&c)));
+        drop(c);
+        let chunks = plain_chunks(id, &spec, entries);
+        if chunks.len() == 1 {
+            return self.put(w, id, &spec, &chunks[0]);
+        }
+        let seps: Vec<Vec<u8>> = chunks
+            .windows(2)
+            .map(|p| shortest_separator(&p[0].last().expect("not empty").0, &p[1][0].0))
+            .collect();
+        let class = id.class();
+        let k = chunks.len();
+        let leaf_spec =
+            |i: usize, ids: &[PageId], left: Option<PageId>, right: Option<PageId>| NodeSpec {
+                kind: spec.kind,
+                low: if i == 0 {
+                    spec.low.clone()
+                } else {
+                    Some(seps[i - 1].clone())
+                },
+                high: if i + 1 == k {
+                    spec.high.clone()
+                } else {
+                    Some(seps[i].clone())
+                },
+                left: if i == 0 { left } else { Some(ids[i - 1]) },
+                right: if i + 1 == k { right } else { Some(ids[i + 1]) },
+                first_child: None,
+            };
+        if depth == 0 {
+            let ids = (0..k)
+                .map(|_| allocate(w, class))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (i, chunk) in chunks.iter().enumerate() {
+                self.create_node(w, ids[i], &leaf_spec(i, &ids, None, None), chunk)?;
+            }
+            let root = NodeSpec {
+                kind: NodeKind::Inner { level: 1 },
+                low: None,
+                high: None,
+                left: None,
+                right: None,
+                first_child: Some(ids[0]),
+            };
+            let routes: Vec<Entry> = seps
+                .iter()
+                .zip(&ids[1..])
+                .map(|(s, c)| (s.clone(), child_value(*c)))
+                .collect();
+            return self.put(w, id, &root, &routes);
+        }
+        let mut ids = vec![id];
+        for _ in 1..k {
+            ids.push(allocate(w, class)?);
+        }
+        for (i, chunk) in chunks.iter().enumerate() {
+            let s = leaf_spec(i, &ids, spec.left, spec.right);
+            if i == 0 {
+                self.put(w, id, &s, chunk)?;
+            } else {
+                self.create_node(w, ids[i], &s, chunk)?;
+            }
+        }
+        if let Some(next) = spec.right {
+            self.set_left(w, next, Some(ids[k - 1]))?;
+        }
+        self.insert_separators(w, seps.into_iter().zip(ids[1..].iter().copied()))
+    }
+
+    /// Inserts each separator and its child into the parent that routes the separator, finding that parent afresh
+    /// each time, since an insert may split it.
+    fn insert_separators<W: PagesMut>(
+        &self,
+        w: &mut W,
+        seps: impl IntoIterator<Item = (Vec<u8>, PageId)>,
+    ) -> Result<(), AccessError> {
+        for (sep, child) in seps {
+            let path = self.descend(w, &sep)?;
+            self.insert_separator(w, &path, path.len() - 2, sep, child)?;
+        }
+        Ok(())
+    }
+
+    /// Frees empty leaf `path[depth]` whose only neighbours under its parent are compressed (decision 140): the pair
+    /// at positions `apos` and `bpos` becomes one compressed leaf on `a`'s page, holding the compressed neighbour's
+    /// entries (its deltas folded in) with the pair's outer fences. When that no longer fits, the neighbour is expanded
+    /// and the empty leaf rebalanced again.
+    fn drop_empty_leaf<W: PagesMut>(
+        &self,
+        w: &mut W,
+        path: &[Step],
+        depth: usize,
+        apos: u32,
+        bpos: u32,
+    ) -> Result<(), AccessError> {
+        let parent_id = path[depth - 1].id;
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
+        let (a, b) = (child_at(&parent, apos), child_at(&parent, bpos));
+        let sep = parent.key(bpos - 1);
+        drop(pbytes);
+        let (ac, bc) = (
+            Contents::of(self.read(w, a)?),
+            Contents::of(self.read(w, b)?),
+        );
+        let (aspec, bspec) = (spec_of(&node(&ac)), spec_of(&node(&bc)));
+        let mut combined = entries_of(&node(&ac));
+        combined.extend(entries_of(&node(&bc)));
+        drop((ac, bc));
+        let merged = NodeSpec {
+            low: aspec.low.clone(),
+            high: bspec.high.clone(),
+            left: aspec.left,
+            right: bspec.right,
+            ..aspec.clone()
+        };
+        let Some(page) =
+            crossdb_page::btree::build_compressed(a, 0, &merged, &combined, a.size() / 8)
+        else {
+            let empty = &path[depth];
+            let empty_low = if empty.id == a { aspec.low } else { bspec.low };
+            let partner = self.descend(w, &combined[0].0)?;
+            self.expand(w, &partner)?;
+            let again = self.descend(w, &empty_low.unwrap_or_default())?;
+            return self.rebalance(w, &again, again.len() - 1);
+        };
+        let old = node(&self.read(w, a)?).body().to_vec();
+        w.apply(
+            a,
+            0,
+            BtreeOp::Rewrite {
+                old,
+                new: page.body().to_vec(),
+            },
+        )?;
+        if let Some(next) = bspec.right {
+            self.set_left(w, next, Some(a))?;
+        }
+        free(w, b)?;
+        self.count(w, crate::stats::Op::Merge);
+        w.apply(
+            parent_id,
+            bpos - 1,
+            BtreeOp::Delete {
+                key: sep,
+                value: child_value(b),
+            },
+        )?;
+        self.rebalance(w, path, depth - 1)
+    }
+
+    /// Compresses the run of up to `max` adjacent uncompressed leaves under one parent that starts at the leaf
+    /// holding `key` (decisions 137 and 138): their entries are packed greedily, left to right, into compressed leaves
+    /// with 1/8 of each page kept free for deltas, and the run is replaced only when that takes fewer pages. The
+    /// compressed leaves reuse the run's first pages; the rest are freed. Until the scheduler (decision 39) exists,
+    /// callers choose the runs.
+    pub fn compress_leaves<W: PagesMut>(
+        &self,
+        w: &mut W,
+        key: &[u8],
+        max: usize,
+    ) -> Result<Compression, AccessError> {
+        let w = &mut Located::new(w, self.kind);
+        let path = self.descend(w, key)?;
+        let unchanged = |leaves| Compression {
+            before: leaves,
+            after: leaves,
+        };
+        if path.len() < 2 {
+            return Ok(unchanged(1));
+        }
+        let depth = path.len() - 1;
+        let parent_id = path[depth - 1].id;
+        let pos = path[depth].pos;
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
+        let last_pos = parent
+            .entry_count()
+            .min(pos.saturating_add(max.max(1) as u32 - 1));
+        let candidates: Vec<PageId> = (pos..=last_pos).map(|q| child_at(&parent, q)).collect();
+        drop(pbytes);
+        // The run: the leaves from the first, while they are uncompressed.
+        let mut run = Vec::new();
+        let mut all: Vec<Entry> = Vec::new();
+        let (mut low, mut high, mut left, mut right) = (None, None, None, None);
+        for id in candidates {
+            let bytes = self.read(w, id)?;
+            if compressed(&bytes) {
+                break;
+            }
+            let n = node(&bytes);
+            if run.is_empty() {
+                low = n.low_fence().map(<[u8]>::to_vec);
+                left = n.left();
+            }
+            high = n.high_fence().map(<[u8]>::to_vec);
+            right = n.right();
+            all.extend(entries_of(&n));
+            run.push(id);
+        }
+        let before = run.len() as u32;
+        if run.len() < 2 {
+            return Ok(unchanged(before));
+        }
+        let reserve = run[0].size() / 8;
+        let kind = NodeKind::Leaf(self.kind);
+        let sep_at = |i: usize| shortest_separator(&all[i - 1].0, &all[i].0);
+        let spec_for = |i: usize, j: usize| NodeSpec {
+            kind,
+            low: if i == 0 { low.clone() } else { Some(sep_at(i)) },
+            high: if j == all.len() {
+                high.clone()
+            } else {
+                Some(sep_at(j))
+            },
+            left: None,
+            right: None,
+            first_child: None,
+        };
+        let fits = |i: usize, j: usize| {
+            crossdb_page::btree::build_compressed(run[0], 0, &spec_for(i, j), &all[i..j], reserve)
+                .is_some()
+        };
+        // Greedy packing: each compressed leaf takes as many entries as fit (the largest `j`, by doubling then
+        // halving).
+        let mut ranges = Vec::new();
+        let mut i = 0;
+        while i < all.len() {
+            if !fits(i, i + 1) {
+                return Ok(unchanged(before));
+            }
+            let (mut lo, mut hi, mut step) = (i + 1, all.len() + 1, 1);
+            while lo + step < hi {
+                let t = (lo + step).min(all.len());
+                if fits(i, t) {
+                    lo = t;
+                    step *= 2;
+                    if t == all.len() {
+                        break;
+                    }
+                } else {
+                    hi = t;
+                    break;
+                }
+            }
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if fits(i, mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            ranges.push((i, lo));
+            i = lo;
+        }
+        if ranges.len() >= run.len() {
+            return Ok(unchanged(before));
+        }
+        let k = ranges.len();
+        let ids = &run[..k];
+        for (n, &(i, j)) in ranges.iter().enumerate() {
+            let spec = NodeSpec {
+                left: if n == 0 { left } else { Some(ids[n - 1]) },
+                right: if n + 1 == k { right } else { Some(ids[n + 1]) },
+                ..spec_for(i, j)
+            };
+            let page = crossdb_page::btree::build_compressed(ids[n], 0, &spec, &all[i..j], reserve)
+                .expect("the packing checked it fits");
+            let old = node(&self.read(w, ids[n])?).body().to_vec();
+            w.apply(
+                ids[n],
+                0,
+                BtreeOp::Rewrite {
+                    old,
+                    new: page.body().to_vec(),
+                },
+            )?;
+        }
+        if let Some(next) = right {
+            self.set_left(w, next, Some(ids[k - 1]))?;
+        }
+        // The parent's separators for the run's second to last leaves go; the new leaves' come in.
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
+        let old_seps: Vec<(u32, Entry)> = (pos..pos + before - 1)
+            .map(|s| (s, (parent.key(s), parent.value(s).to_vec())))
+            .collect();
+        drop(pbytes);
+        for (slot, (key, value)) in old_seps.into_iter().rev() {
+            w.apply(parent_id, slot, BtreeOp::Delete { key, value })?;
+        }
+        for id in &run[k..] {
+            free(w, *id)?;
+        }
+        let new_seps: Vec<(Vec<u8>, PageId)> = ranges[1..]
+            .iter()
+            .zip(&ids[1..])
+            .map(|(&(i, _), id)| (sep_at(i), *id))
+            .collect();
+        self.insert_separators(w, new_seps)?;
+        let path = self.descend(w, key)?;
+        self.rebalance(w, &path, path.len() - 2)?;
+        Ok(Compression {
+            before,
+            after: k as u32,
+        })
+    }
+
     // Checks.
 
     /// Every page of the tree: each node reached from the root through its children, and each leaf reached through
@@ -914,7 +1438,7 @@ impl Btree {
         self.check_node(p, self.root, None, None, None, &mut shape, &mut leaves)?;
         for (i, id) in leaves.iter().enumerate() {
             let bytes = self.read(p, *id)?;
-            let n = node(&bytes);
+            let n = node(&bytes); // siblings are in a compressed leaf's own header too
             let want_left = i.checked_sub(1).map(|j| leaves[j]);
             let want_right = leaves.get(i + 1).copied();
             if n.left() != want_left || n.right() != want_right {
@@ -938,7 +1462,7 @@ impl Btree {
         shape: &mut Shape,
         leaves: &mut Vec<PageId>,
     ) -> Result<(), AccessError> {
-        let bytes = self.read(p, id)?;
+        let bytes = Contents::of(self.read(p, id)?);
         let n = node(&bytes);
         if level.is_some_and(|l| l != n.level()) {
             return Err(AccessError::corrupt(

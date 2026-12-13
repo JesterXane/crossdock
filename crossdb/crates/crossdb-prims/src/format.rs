@@ -557,6 +557,7 @@ pub const FORMATS: &[&str] = &[
     "page-anchor",
     "crossdb-plan",
     "c-abi",
+    "lz4-block",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -602,6 +603,7 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("page-anchor", 1),
         ("crossdb-plan", 1),
         ("c-abi", 1),
+        ("lz4-block", 1),
     ],
 }];
 

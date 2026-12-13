@@ -309,6 +309,7 @@ dependencies = [
  "crossdb-abigen",
  "crossdb-bench-format",
  "crossdb-buffer",
+ "crossdb-compress",
  "crossdb-crossql-corpus",
  "crossdb-diag-store",
  "crossdb-io",

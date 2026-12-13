@@ -931,7 +931,56 @@ fn check_page_btree(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
             ));
         }
     }
-    Ok(examples.len())
+    // Compressed leaves (codec 1): the virtual node's entries before the deltas, then the deltas.
+    let compressed = crossdb_page::golden::btree_compressed_examples();
+    for (name, expected) in &compressed {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::BtreePage::open(&bytes[..], expected.leaf.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = crossdb_page::golden::summarize_compressed_btree(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len() + compressed.len())
+}
+
+/// Every `lz4-block/1` block `<name>.lz4` decodes under the strict rules to `<name>.raw`, and the encoder still
+/// writes it from `<name>.raw` (wiki: CrossDB-Storage-Format, "LZ4 blocks").
+fn check_lz4_block(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, ".", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".lz4").map(str::to_owned))
+        .collect();
+    names.sort();
+    for name in &names {
+        let block_name = format!("{name}.lz4");
+        let block = read(dir, &block_name)?;
+        let raw = read(dir, &format!("{name}.raw"))?;
+        let found = crossdb_compress::lz4::decompress(&block, raw.len())
+            .map_err(|e| fail(dir, &block_name, e.offset as u64, "block", e.what))?;
+        if found != raw {
+            return Err(fail(dir, &block_name, 0, "block", "decodes to other bytes"));
+        }
+        if crossdb_compress::lz4::compress(&raw) != block {
+            return Err(fail(
+                dir,
+                &block_name,
+                0,
+                "block",
+                "re-encodes to other bytes",
+            ));
+        }
+    }
+    Ok(names.len())
 }
 
 /// Every `page-alloc/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ALLOC pages").
@@ -1509,6 +1558,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "version-record",
         version: 2,
         check: check_version_record,
+    },
+    Golden {
+        id: "lz4-block",
+        version: 1,
+        check: check_lz4_block,
     },
 ];
 

@@ -12,7 +12,7 @@ use crossdb_page::{BtreePage, PageId};
 
 use crate::error::AccessError;
 use crate::pages::Pages;
-use crate::tree::{Btree, Entry, child_at};
+use crate::tree::{Btree, Contents, Entry, child_at};
 
 /// Which way a scan goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +51,8 @@ pub struct Scan<'p, P: Pages> {
     dir: Direction,
     /// The far bound: the scan ends when it passes it.
     end: Bound<Vec<u8>>,
-    /// The leaf being read and the next slot in it; `None` once the scan is done.
-    at: Option<(PageRef, i64)>,
+    /// The leaf being read (decoded when compressed) and the next slot in it; `None` once the scan is done.
+    at: Option<(Contents, i64)>,
     failed: bool,
     ahead: u32,
     parent: Option<Parent>,
@@ -91,7 +91,7 @@ impl Btree {
             Bound::Unbounded => self.edge_leaf(pages, dir == Direction::Backward)?,
             Bound::Included(k) | Bound::Excluded(k) => self.leaf_for(pages, k)?,
         };
-        let bytes = self.page(pages, leaf)?;
+        let bytes = Contents::of(self.page(pages, leaf)?);
         let slot = {
             let n = BtreePage::trusted(&bytes[..]);
             let count = i64::from(n.entry_count());
@@ -148,11 +148,11 @@ impl<P: Pages> Scan<'_, P> {
     }
 
     /// The next leaf in the scan's direction, positioned at its first slot that way.
-    fn step(&mut self, from: Option<PageId>) -> Result<Option<(PageRef, i64)>, AccessError> {
+    fn step(&mut self, from: Option<PageId>) -> Result<Option<(Contents, i64)>, AccessError> {
         let Some(id) = from else {
             return Ok(None);
         };
-        let bytes = self.tree.page(self.pages, id)?;
+        let bytes = Contents::of(self.tree.page(self.pages, id)?);
         self.look_ahead(id, &bytes)?;
         let slot = match self.dir {
             Direction::Forward => 0,
@@ -163,7 +163,7 @@ impl<P: Pages> Scan<'_, P> {
 
     /// Notes that the scan entered leaf `leaf` (whose bytes are `bytes`) and keeps up to `ahead` of the next leaves
     /// under its parent being read.
-    fn look_ahead(&mut self, leaf: PageId, bytes: &PageRef) -> Result<(), AccessError> {
+    fn look_ahead(&mut self, leaf: PageId, bytes: &[u8]) -> Result<(), AccessError> {
         if self.ahead == 0 || leaf == self.tree.root() {
             return Ok(());
         }
@@ -185,7 +185,7 @@ impl<P: Pages> Scan<'_, P> {
         });
         if !found {
             self.parent = None;
-            let key = BtreePage::trusted(&bytes[..])
+            let key = BtreePage::trusted(bytes)
                 .low_fence()
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default();

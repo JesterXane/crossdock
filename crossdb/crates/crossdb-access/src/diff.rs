@@ -59,8 +59,8 @@ impl Btree {
             }
             changed += 1;
             let bytes = self.page(p, *id)?;
-            for (k, v) in BtreePage::trusted(&bytes[..]).entries() {
-                out.insert(k, v.to_vec());
+            for (k, v) in BtreePage::trusted(&bytes[..]).leaf_entries() {
+                out.insert(k, v);
             }
         }
         Ok((changed, out))

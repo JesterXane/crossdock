@@ -35,5 +35,5 @@ pub use locator::Locator;
 pub use pages::{Pages, PagesMut, Snapshot, Writer};
 pub use scan::{Direction, Scan, ScanOptions};
 pub use stats::{BtreeStats, IndexStats, Op, TreeOps, index_stats};
-pub use tree::{Btree, Entry, Shape, max_entry};
+pub use tree::{Btree, Compression, Entry, Shape, max_entry};
 pub use uid::UidBlocks;
