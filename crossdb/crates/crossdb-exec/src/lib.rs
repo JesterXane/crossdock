@@ -11,6 +11,7 @@
 //! - [`sched`]: workers and the morsel dispenser;
 //! - [`pipeline`]: pipelines, sinks and materialized rows;
 //! - [`join`], [`hashagg`], [`sort`]: the hash join, the hash aggregation, the sort and top-N;
+//! - [`mergejoin`], [`sortagg`]: the merge join and the sorted aggregation (DB 42);
 //! - [`window`]: the Window operator;
 //! - [`mr`]: row pattern matching (`MATCH_RECOGNIZE`);
 //! - [`exec`]: lowering DB 46's plan and running it;
@@ -20,6 +21,7 @@
 
 pub mod agg;
 pub mod cancel;
+pub mod dml;
 pub mod error;
 pub mod eval;
 pub mod exec;
@@ -29,6 +31,7 @@ pub mod hashagg;
 pub mod join;
 pub mod jsonpath;
 pub mod keys;
+pub mod mergejoin;
 pub mod metrics;
 pub mod mr;
 pub mod pipeline;
@@ -36,6 +39,7 @@ pub mod progress;
 pub mod regex;
 pub mod sched;
 pub mod sort;
+pub mod sortagg;
 pub mod source;
 pub mod spill;
 pub mod vector;

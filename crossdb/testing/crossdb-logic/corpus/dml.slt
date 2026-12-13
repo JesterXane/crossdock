@@ -1,0 +1,158 @@
+# DB 42's own corpus: INSERT, UPDATE, DELETE and MERGE, with keys, NOT NULL, CHECK and foreign keys. A failed
+# statement changes nothing.
+
+statement ok
+CREATE TABLE part (id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE, price INTEGER NOT NULL DEFAULT 10, CHECK (price >= 0))
+
+statement ok
+CREATE TABLE line (id INTEGER PRIMARY KEY, part INTEGER REFERENCES part (id), qty INTEGER NOT NULL)
+
+statement ok
+CREATE INDEX line_part ON line (part)
+
+statement ok
+INSERT INTO part (id, sku) VALUES (1, 'a'), (2, 'b')
+
+statement ok
+INSERT INTO part VALUES (3, 'c', 5)
+
+query ITI rowsort
+SELECT * FROM part
+----
+1
+a
+10
+2
+b
+10
+3
+c
+5
+
+# Keys, NOT NULL and CHECK.
+statement error
+INSERT INTO part VALUES (1, 'x', 1)
+
+statement error
+INSERT INTO part VALUES (4, 'a', 1)
+
+statement error
+INSERT INTO part VALUES (4, NULL, 1)
+
+statement error
+INSERT INTO part VALUES (4, 'd', -1)
+
+# Two rows of one statement that clash: neither is inserted.
+statement error
+INSERT INTO part VALUES (5, 'e', 1), (6, 'e', 1)
+
+query I
+SELECT count(*) FROM part
+----
+3
+
+# INSERT ... SELECT.
+statement ok
+INSERT INTO line SELECT id + 10, id, id * 2 FROM part
+
+skipif sqlite
+statement error
+INSERT INTO line VALUES (20, 99, 1)
+
+statement ok
+UPDATE part SET price = price + 1 WHERE sku <> 'c'
+
+query TI rowsort
+SELECT sku, price FROM part
+----
+a
+11
+b
+11
+c
+5
+
+statement error
+UPDATE part SET price = price - 6
+
+query I
+SELECT sum(price) FROM part
+----
+27
+
+# A parent row still referenced can't go.
+skipif sqlite
+statement error
+DELETE FROM part WHERE id = 1
+
+statement ok
+DELETE FROM line WHERE part = 1
+
+statement ok
+DELETE FROM part WHERE id = 1
+
+query I
+SELECT count(*) FROM part
+----
+2
+
+# MERGE (PostgreSQL 15 and later; not SQLite).
+statement ok
+DELETE FROM line
+
+statement ok
+CREATE TABLE incoming (sku TEXT NOT NULL, price INTEGER NOT NULL)
+
+statement ok
+INSERT INTO incoming VALUES ('b', 0), ('c', 30), ('z', 40)
+
+skipif sqlite
+statement ok
+MERGE INTO part p USING incoming i ON p.sku = i.sku WHEN MATCHED AND i.price = 0 THEN DELETE WHEN MATCHED THEN UPDATE SET price = i.price WHEN NOT MATCHED THEN INSERT (id, sku, price) VALUES (9, i.sku, i.price)
+
+skipif sqlite
+query TI rowsort
+SELECT sku, price FROM part
+----
+c
+30
+z
+40
+
+skipif sqlite
+statement ok
+INSERT INTO incoming VALUES ('c', 50)
+
+skipif sqlite
+statement error
+MERGE INTO part p USING incoming i ON p.sku = i.sku WHEN MATCHED THEN UPDATE SET price = i.price
+
+skipif sqlite
+query TI rowsort
+SELECT sku, price FROM part
+----
+c
+30
+z
+40
+
+# An UPDATE that swaps two unique keys: ISO checks constraints at the end of the statement, as CrossDB does;
+# PostgreSQL (without DEFERRABLE) and SQLite check each row as it changes, so they refuse it.
+statement ok
+CREATE TABLE code (id INTEGER PRIMARY KEY, c TEXT NOT NULL UNIQUE)
+
+statement ok
+INSERT INTO code VALUES (1, 'x'), (2, 'y')
+
+onlyif crossdb
+statement ok
+UPDATE code SET c = CASE c WHEN 'x' THEN 'y' ELSE 'x' END
+
+onlyif crossdb
+query IT rowsort
+SELECT id, c FROM code
+----
+1
+y
+2
+x

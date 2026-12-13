@@ -61,6 +61,18 @@ pub struct Overload {
     pub source: &'static str,
 }
 
+/// `GROUPING(e, …)` (ISO; DB 42 decision 14). Its argument list has its own grammar (`GROUPING` is reserved), so it
+/// isn't in the generated table: the binder builds its calls directly, as an aggregate of the grouping it is in.
+pub static GROUPING: Overload = Overload {
+    name: "GROUPING",
+    kind: Kind::Aggregate,
+    params: &[Param::Any],
+    variadic: true,
+    within: None,
+    ret: Ret::Type("INT32"),
+    source: "iso-grouping",
+};
+
 fn named(n: &str) -> Type {
     Type::parse(n).expect("gen-functions checks every type name")
 }

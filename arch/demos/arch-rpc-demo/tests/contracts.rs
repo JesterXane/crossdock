@@ -2,6 +2,7 @@
 //! (`contract-kernel-wire`, `contract-pim-wire`), in cxw and in the JSON debug mapping (ARCH 7, JAM-674, Done when:
 //! "a round-trip test covers every Kernel type and every contract"). The golden `sample.cxi` covers every IDL type;
 //! this covers the real contracts. The C# twin is `tests/Crossdock.Rpc.Demo.Tests/Contracts.cs`.
+#![forbid(unsafe_code)]
 
 use arch_wire::codec::{self as wc, RecordCodec};
 use contract_kernel::{Error, IdempotencyKey, Money, Page, Quantity};

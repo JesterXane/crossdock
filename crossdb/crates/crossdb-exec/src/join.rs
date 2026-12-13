@@ -641,6 +641,7 @@ pub async fn hash_join(
         (right, left)
     };
     // Build.
+    let build_start = std::time::Instant::now();
     let outs = run(
         build,
         Arc::new(BuildSink {
@@ -665,6 +666,13 @@ pub async fn hash_join(
         build_grants.extend(g);
         null_rows.push(nulls);
     }
+    let entries: u64 = parts
+        .iter()
+        .map(|p| {
+            p.mem.iter().map(|b| b.len() as u64).sum::<u64>()
+                + p.files.iter().map(|f| f.rows()).sum::<u64>()
+        })
+        .sum();
     // Hash tables for the partitions held wholly in memory (built in parallel).
     let spilled: Vec<bool> = parts.iter().map(|p| !p.files.is_empty()).collect();
     let mut table_grant = shared.working_grant();
@@ -707,7 +715,9 @@ pub async fn hash_join(
         .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).take())
         .collect();
     let tables = Arc::new(tables);
-    // Probe.
+    let build_ns = crate::progress::nanos_since(build_start);
+    // Probe (the spilled partitions' build and probe count here too).
+    let probe_start = std::time::Instant::now();
     let outs = run(
         probe,
         Arc::new(ProbeSink {
@@ -764,7 +774,15 @@ pub async fn hash_join(
     let (tp, tg) = tail.finish()?;
     out_parts.extend(tp);
     grants.push(tg);
-    Ok(Rows::new(spec.out_types(), out_parts, grants))
+    let rows = Rows::new(spec.out_types(), out_parts, grants);
+    let probe_ns = crate::progress::nanos_since(probe_start);
+    shared.stats.add(OP, |s| {
+        s.hash_entries += entries;
+        s.build_ns += build_ns;
+        s.probe_ns += probe_ns;
+    });
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }
 
 /// Joins one spilled partition: in memory if its build rows fit, else split again by the next bits.

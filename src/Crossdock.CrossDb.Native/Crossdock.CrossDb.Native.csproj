@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Crossdock.CrossDb.Native.Tests" />
+    <!-- The ORM's C# runtime reads result batches through these declarations (JAM-963 decision 25). -->
+    <InternalsVisibleTo Include="Crossdock.Orm" />
   </ItemGroup>
 
 </Project>

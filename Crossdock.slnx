@@ -5,6 +5,7 @@
   </Folder>
   <Folder Name="/demos/">
     <Project Path="demos/Crossdock.Messaging.Demo/Crossdock.Messaging.Demo.csproj" />
+    <Project Path="demos/Crossdock.Orm.Demo/Crossdock.Orm.Demo.csproj" />
     <Project Path="demos/Crossdock.Rpc.Demo/Crossdock.Rpc.Demo.csproj" />
   </Folder>
   <Folder Name="/src/">
@@ -18,6 +19,7 @@
     <Project Path="src/Crossdock.CrossDb.Native/Crossdock.CrossDb.Native.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
+    <Project Path="src/Crossdock.Orm/Crossdock.Orm.csproj" />
   </Folder>
   <Folder Name="/src/Modules/">
     <Project Path="src/Modules/Crossdock.Billing/Crossdock.Billing.csproj" />
@@ -34,6 +36,9 @@
     <Project Path="tests/Crossdock.CrossDb.Native.Tests/Crossdock.CrossDb.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
+    <Project Path="tests/Crossdock.Orm.Demo.Tests/Crossdock.Orm.Demo.Tests.csproj" />
+    <Project Path="tests/Crossdock.Orm.Generated.Tests/Crossdock.Orm.Generated.Tests.csproj" />
+    <Project Path="tests/Crossdock.Orm.Tests/Crossdock.Orm.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Demo.Tests/Crossdock.Rpc.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Tests/Crossdock.Rpc.Tests.csproj" />

@@ -548,6 +548,7 @@ impl Binder<'_> {
             ));
         }
         let aggs = std::mem::replace(&mut self.aggregates, saved);
+        self.check_grouping(&keys, &aggs)?;
         let agg = self.aggregate(rel, &keys, &aggs, vec![(0..keys.len()).collect()], span);
         let mut out = Vec::new();
         for (i, n) in key_names.into_iter().enumerate() {

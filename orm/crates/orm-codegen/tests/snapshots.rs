@@ -68,3 +68,37 @@ fn snapshots() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The namespace of a C# snapshot: `Crossdock.Orm.Snapshots.<Stem>` (JAM-963 decision 33).
+fn csharp_namespace(name: &str) -> String {
+    let stem = orm_codegen::csharp::pascal(&name.replace('-', "_"));
+    format!("Crossdock.Orm.Snapshots.{stem}")
+}
+
+/// The generated C# for every input schema, compared byte for byte with `snapshots/<name>.cs` (JAM-963 decision 18).
+/// `tests/Crossdock.Orm.Tests` compiles them with warnings as errors.
+#[test]
+fn csharp_snapshots() {
+    let write = std::env::var_os("ORM_SNAPSHOT_WRITE").is_some();
+    let mut failures = Vec::new();
+    for (input, name) in inputs() {
+        let src = std::fs::read(&input).unwrap();
+        let got = match orm_codegen::generate_csharp_file(src, &csharp_namespace(name)).unwrap() {
+            Ok(code) => code,
+            Err(e) => {
+                failures.push(format!("{name}: refused: {}", e.msbuild(name)));
+                continue;
+            }
+        };
+        let snap = root().join(format!("snapshots/{name}.cs"));
+        if write {
+            std::fs::write(&snap, &got).unwrap();
+        }
+        match std::fs::read_to_string(&snap) {
+            Ok(want) if want == got => {}
+            Ok(_) => failures.push(format!("{name}: differs from {}", snap.display())),
+            Err(e) => failures.push(format!("{name}: {}: {e}", snap.display())),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

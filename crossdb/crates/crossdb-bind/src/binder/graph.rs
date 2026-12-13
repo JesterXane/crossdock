@@ -1567,6 +1567,8 @@ impl Binder<'_> {
                     }
                 }
             }
+            self.check_grouping(&keys, &aggs)?;
+            self.check_grouping(&keys, &aggs)?;
             let agg = self.aggregate(rel, &keys, &aggs, vec![(0..keys.len()).collect()], span);
             for it in &mut items {
                 it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;

@@ -8,31 +8,37 @@
 //!
 //! An operator the executor doesn't run yet is `CQ-EXEC-0003`.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{ApplyKind, FrameUnits, JoinKind, Op, SetKind, SortKey};
+use crossdb_ir::op::{
+    ApplyKind, FrameUnits, JoinKind, MergeAction, MergeWhen, Op, OutItem, QName, SetKind, SortKey,
+};
 use crossdb_ir::{ColId, Expr, ExprId, Func, Ir, NodeId};
-use crossdb_opt::{Method, Plan, PlanId, PlanOp};
+use crossdb_opt::{Method, OrdCol, Order, Plan, PlanId, PlanOp};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
 use crate::agg::AggDef;
 use crate::cancel::CancelToken;
+use crate::dml::{TableRules, rows_of};
 use crate::error::{ExecError, Result};
 use crate::eval::expr::{self, Env, Program, collation_of, column_collation};
 use crate::grant::QueryMemory;
 use crate::hashagg::{AggInput, AggSource, AggSpec, hash_aggregate};
 use crate::join::{JoinSpec, hash_join};
 use crate::keys::SortCol;
+use crate::mergejoin::{MergeSpec, merge_join};
 use crate::mr::{MatchParts, MatchSpec, match_recognize};
 use crate::pipeline::{Flow, Item, RowSpool, Rows, Shared, Source, Step, collect};
 use crate::progress::{Progress, QueryStats};
 use crate::sched::{ThreadWorkers, Workers};
 use crate::sort::{SortSpec, TopN, sort, top_n};
-use crate::source::{IndexRead, RangeEnd, Tables};
+use crate::sortagg::sorted_aggregate;
+use crate::source::{Changes, IndexRead, ROWID, RangeEnd, Row, RowId, TableSink, Tables};
 use crate::spill::SpillDir;
 use crate::vector::{BatchBuilder, ColumnMeta};
 use crate::window::{Bound, Offset, WinFrame, WinFunc, WindowSpec, window};
@@ -56,6 +62,8 @@ pub struct Options {
 pub struct QueryResult {
     pub columns: Vec<ColumnMeta>,
     pub rows: Rows,
+    /// For a data change: the rows it inserted, updated or deleted.
+    pub affected: Option<u64>,
 }
 
 /// The values of an outer row: its columns, their types and values.
@@ -75,6 +83,8 @@ struct Exec<'a> {
     ir: &'a Ir,
     plan: &'a Plan,
     tables: &'a dyn Tables,
+    /// The rows the last data change touched, for its result.
+    affected: Mutex<Option<u64>>,
 }
 
 /// Runs every root of `plan`, in order.
@@ -105,7 +115,12 @@ pub async fn execute(
         quiet: false,
         workers: workers.count(),
     };
-    let ex = Exec { ir, plan, tables };
+    let ex = Exec {
+        ir,
+        plan,
+        tables,
+        affected: Mutex::new(None),
+    };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
         workers,
@@ -125,9 +140,26 @@ pub async fn execute(
                 ColumnMeta::new(col.name.clone(), col.ty.clone(), col.nullable)
             })
             .collect();
-        out.push(QueryResult { columns, rows });
+        let affected = ex.affected.lock().unwrap_or_else(|p| p.into_inner()).take();
+        out.push(QueryResult {
+            columns,
+            rows,
+            affected,
+        });
     }
     Ok(out)
+}
+
+/// The row id at position `p` of an input row.
+fn row_id(row: &Row, p: usize) -> Result<RowId> {
+    match row.get(p) {
+        Some(Some(Value::Int64(id))) => Ok(*id),
+        _ => Err(ExecError::internal("a data change's input has no row id")),
+    }
+}
+
+fn row_ids(rows: &[Row], p: usize) -> Result<Vec<RowId>> {
+    rows.iter().map(|r| row_id(r, p)).collect()
 }
 
 fn not_supported(what: impl Into<String>) -> ExecError {
@@ -157,6 +189,9 @@ impl<'a> Exec<'a> {
             PlanOp::Logical(n) => *n,
             PlanOp::Scan { ir, .. }
             | PlanOp::IndexNestedLoopJoin { ir, .. }
+            | PlanOp::MergeJoin { ir, .. }
+            | PlanOp::SortedAggregate { ir }
+            | PlanOp::ChainJoin { ir, .. }
             | PlanOp::ElementScan { ir, .. } => *ir,
         }
     }
@@ -238,6 +273,77 @@ impl<'a> Exec<'a> {
                     self.inl_join(*n, pn.inputs[0], pn.inputs[1], *inner, cx)
                         .await
                 }
+                PlanOp::MergeJoin { ir: n, keys, dirs } => {
+                    let left = self.node(pn.inputs[0], cx).await?;
+                    let right = self.node(pn.inputs[1], cx).await?;
+                    self.merge_join(*n, keys, dirs, left, right, cx).await
+                }
+                PlanOp::SortedAggregate { ir: n } => {
+                    let Op::Aggregate { group, aggs, .. } = &self.ir.node(*n).op else {
+                        return Err(ExecError::internal(
+                            "a sorted aggregation over another operator",
+                        ));
+                    };
+                    let flow = self.node(pn.inputs[0], cx).await?;
+                    self.sorted_aggregate(*n, group, aggs, flow, cx).await
+                }
+                PlanOp::ChainJoin {
+                    ir: n,
+                    conjs,
+                    lookup,
+                } => {
+                    if *lookup {
+                        self.inl_join_on(
+                            *n,
+                            JoinKind::Inner,
+                            conjs,
+                            pn.inputs[0],
+                            pn.inputs[1],
+                            1,
+                            cx,
+                        )
+                        .await
+                    } else {
+                        let size = |p: PlanId| {
+                            self.ir
+                                .node(self.ir_node(p))
+                                .props
+                                .card
+                                .max
+                                .unwrap_or(u64::MAX)
+                        };
+                        let build_left = size(pn.inputs[0]) < size(pn.inputs[1]);
+                        let left = self.node(pn.inputs[0], cx).await?;
+                        let right = self.node(pn.inputs[1], cx).await?;
+                        let outer: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
+                        let lout: Vec<ColId> = left
+                            .layout
+                            .iter()
+                            .copied()
+                            .filter(|c| !outer.contains(c))
+                            .collect();
+                        let rout: Vec<ColId> = right
+                            .layout
+                            .iter()
+                            .copied()
+                            .filter(|c| !outer.contains(c))
+                            .collect();
+                        let mut f = self
+                            .hash_join_on(
+                                JoinKind::Inner,
+                                conjs.clone(),
+                                (&lout, &rout),
+                                build_left,
+                                left,
+                                right,
+                                cx,
+                            )
+                            .await?;
+                        // A chain join's estimate is the whole chain's; its rows are known once joined.
+                        f.card = (0, None);
+                        Ok(f)
+                    }
+                }
                 PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
                 PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
             }
@@ -254,26 +360,37 @@ impl<'a> Exec<'a> {
             ));
         };
         let outputs = self.outputs(n);
-        if let Some(r) = rowid
-            && outputs.contains(r)
-        {
-            return Err(not_supported("reading row ids"));
-        }
         let src = self.tables.source(table).ok_or_else(|| {
             ExecError::internal(format!("the table {} has no source", table.0.join(".")))
         })?;
         let mut positions = Vec::with_capacity(outputs.len());
         let mut types = Vec::with_capacity(outputs.len());
         for c in outputs {
-            positions.push(
-                cols.iter().position(|x| x == c).ok_or_else(|| {
-                    ExecError::internal("a scan outputs a column it doesn't read")
-                })?,
-            );
+            positions.push(if Some(*c) == *rowid {
+                ROWID
+            } else {
+                cols.iter()
+                    .position(|x| x == c)
+                    .ok_or_else(|| ExecError::internal("a scan outputs a column it doesn't read"))?
+            });
             types.push(self.ir.column(*c).ty.clone());
         }
         let table_types = src.types();
         let read = self.index_read(access, cols, &table_types, cx)?;
+        // An index read delivers its rows in the index's key order (decision 17): ascending, NULLs first.
+        let mut sorted = crossdb_opt::Order::new();
+        if read.is_some() {
+            for p in &access.index_columns {
+                match cols.get(*p) {
+                    Some(c) if outputs.contains(c) => sorted.push(crossdb_opt::OrdCol {
+                        col: *c,
+                        desc: false,
+                        nulls_first: true,
+                    }),
+                    _ => break,
+                }
+            }
+        }
         let flow = Flow {
             source: Source::Table {
                 table: src,
@@ -283,10 +400,19 @@ impl<'a> Exec<'a> {
             steps: Vec::new(),
             layout: outputs.to_vec(),
             types,
-            ordered: false,
+            ordered: !sorted.is_empty(),
+            sorted,
             card: self.card(n),
         };
-        Ok(self.with_outer(flow, cx))
+        let mut flow = self.with_outer(flow, cx);
+        // DB 42 decision 25: the conjuncts the planner found this read can apply, applied as it reads. One whose
+        // known values aren't here is left to the Filter above, which applies every conjunct anyway.
+        for &c in &access.filter {
+            if let Ok(p) = self.compile(c, &flow.layout) {
+                flow.steps.push(Step::Filter(p));
+            }
+        }
+        Ok(flow)
     }
 
     /// The index read of an access path, from its conjuncts' known sides; `None` (a full scan, which the filters
@@ -298,6 +424,14 @@ impl<'a> Exec<'a> {
         table_types: &[Type],
         cx: &Cx<'_>,
     ) -> Result<Option<IndexRead>> {
+        if access.method == Method::IndexScan {
+            return Ok(Some(IndexRead {
+                columns: access.index_columns.clone(),
+                index: access.index_columns.clone(),
+                equal: Vec::new(),
+                range: None,
+            }));
+        }
         if access.method == Method::FullScan || access.seek_columns.is_empty() {
             return Ok(None);
         }
@@ -385,6 +519,7 @@ impl<'a> Exec<'a> {
                             // A comparison with NULL matches nothing.
                             return Ok(Some(IndexRead {
                                 columns: access.seek_columns.clone(),
+                                index: access.index_columns.clone(),
                                 equal: vec![None],
                                 range: None,
                             }));
@@ -411,6 +546,7 @@ impl<'a> Exec<'a> {
         }
         Ok(Some(IndexRead {
             columns: access.seek_columns.clone(),
+            index: access.index_columns.clone(),
             equal,
             range,
         }))
@@ -445,16 +581,20 @@ impl<'a> Exec<'a> {
                 grouping,
                 aggs,
             } => {
-                if sets.is_some() || grouping.is_some() {
-                    return Err(not_supported("GROUPING SETS, ROLLUP and CUBE"));
-                }
                 let flow = self.node(inputs[0], cx).await?;
-                self.aggregate(n, group, aggs, flow, cx).await
-            }
-            Op::Distinct { on } => {
-                if on.is_some() {
-                    return Err(not_supported("DISTINCT ON"));
+                match sets {
+                    Some(sets) => {
+                        self.grouping_sets(n, group, sets, *grouping, aggs, flow, cx)
+                            .await
+                    }
+                    None => self.aggregate(n, group, aggs, flow, cx).await,
                 }
+            }
+            Op::Distinct { on: Some(on) } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.distinct_on(n, on, flow, cx).await
+            }
+            Op::Distinct { on: None } => {
                 let flow = self.node(inputs[0], cx).await?;
                 let cols = self.outputs(self.ir_node(inputs[0])).to_vec();
                 self.aggregate(n, &cols, &[], flow, cx).await
@@ -464,7 +604,16 @@ impl<'a> Exec<'a> {
                 let spec = self.sort_spec(keys, &flow)?;
                 let layout = flow.layout.clone();
                 let rows = sort(spec, flow, &cx.shared, cx.workers).await?;
-                Ok(self.with_outer(Flow::rows(Arc::new(rows), layout, true), cx))
+                let mut f = Flow::rows(Arc::new(rows), layout, true);
+                f.sorted = keys
+                    .iter()
+                    .map(|k| crossdb_opt::OrdCol {
+                        col: k.col,
+                        desc: k.desc,
+                        nulls_first: k.nulls_first,
+                    })
+                    .collect();
+                Ok(self.with_outer(f, cx))
             }
             Op::Limit {
                 count,
@@ -480,8 +629,479 @@ impl<'a> Exec<'a> {
                 let flow = self.node(inputs[0], cx).await?;
                 self.match_recognize(n, flow, cx).await
             }
+            Op::Insert {
+                table,
+                map,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.insert(n, table, map, returning, flow, cx).await
+            }
+            Op::Update {
+                table,
+                rowid,
+                set,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.update(n, table, *rowid, set, returning, flow, cx)
+                    .await
+            }
+            Op::Delete {
+                table,
+                rowid,
+                returning,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.delete(n, table, *rowid, returning, flow, cx).await
+            }
+            Op::Merge {
+                table,
+                rowid,
+                on,
+                when,
+                returning,
+            } => {
+                let target = self.node(inputs[0], cx).await?;
+                let source = self.node(inputs[1], cx).await?;
+                self.merge(n, table, *rowid, *on, when, returning, target, source, cx)
+                    .await
+            }
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
+    }
+
+    /// The write side and the compiled rules of a data change's table.
+    fn target(&self, table: &QName) -> Result<(&'a dyn TableSink, TableRules)> {
+        let sink = self
+            .tables
+            .sink()
+            .ok_or_else(|| ExecError::internal("the tables are read-only"))?;
+        let def = sink.definition(table).ok_or_else(|| {
+            ExecError::internal(format!("the table {} has no definition", table.0.join(".")))
+        })?;
+        Ok((sink, TableRules::compile(table, &def)?))
+    }
+
+    /// A data change's input rows, with their layout and types.
+    async fn change_input(
+        &self,
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<(Vec<Row>, Vec<ColId>, Vec<Type>)> {
+        let layout = flow.layout.clone();
+        let types = flow.types.clone();
+        let rows = collect(flow, &cx.shared, cx.workers, "change", None).await?;
+        Ok((rows.values()?, layout, types))
+    }
+
+    /// Compiles `e` over `layout` and evaluates it for each value it is asked for, cast to column `p`'s type.
+    fn column_value(
+        &self,
+        rules: &TableRules,
+        p: usize,
+        prog: &Program,
+        row: &Row,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Value>> {
+        let v = prog.eval(row, &cx.shared.env)?;
+        rules.to_column(p, v, prog.ty(), &cx.shared.env)
+    }
+
+    /// RETURNING (decision 20): evaluated over the input row, with the target table's columns replaced by the
+    /// row as written (the new values, or the deleted row for a delete).
+    #[allow(clippy::too_many_arguments)]
+    fn returning(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rules: &TableRules,
+        items: &[OutItem],
+        layout: &[ColId],
+        types: &[Type],
+        rows: Vec<(Row, Row)>,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let outputs = self.outputs(n).to_vec();
+        let out_types: Vec<Type> = outputs
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        if items.is_empty() {
+            let rows = rows_of(out_types, &[])?;
+            return Ok(Flow::rows(Arc::new(rows), outputs, false));
+        }
+        // Each input position that holds a column of the target table, and its table position.
+        let mut base = Vec::new();
+        for (i, c) in layout.iter().enumerate() {
+            if let Some((t, col)) = &self.ir.column(*c).base
+                && t == table
+                && col != "rowid"
+                && let Ok(p) = rules.position(col)
+            {
+                base.push((i, p));
+            }
+        }
+        let mut progs = Vec::with_capacity(items.len());
+        for o in items {
+            progs.push(match o.expr {
+                Some(e) => Some(self.compile(e, layout)?),
+                None => None,
+            });
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for (mut input, written) in rows {
+            for (i, p) in &base {
+                let v = written[*p].clone();
+                input[*i] = match v {
+                    Some(v) if types[*i] != rules.types()[*p] => Some(crate::eval::cast::cast(
+                        &v,
+                        &rules.types()[*p],
+                        &types[*i],
+                        &cx.shared.env.cast_env(),
+                    )?),
+                    v => v,
+                };
+            }
+            let mut row = Vec::with_capacity(items.len());
+            for (o, prog) in items.iter().zip(&progs) {
+                row.push(match prog {
+                    Some(p) => p.eval(&input, &cx.shared.env)?,
+                    None => {
+                        let i = layout.iter().position(|c| *c == o.col).ok_or_else(|| {
+                            ExecError::internal("a returned column isn't in the input")
+                        })?;
+                        input[i].clone()
+                    }
+                });
+            }
+            out.push(row);
+        }
+        let layout: Vec<ColId> = items.iter().map(|o| o.col).collect();
+        let rows = rows_of(out_types, &out)?;
+        Ok(Flow::rows(Arc::new(rows), layout, false))
+    }
+
+    /// Applies a statement's changes and counts the rows written (decision 24's `crossql.exec.written`).
+    fn write(
+        &self,
+        sink: &dyn TableSink,
+        table: &QName,
+        changes: Changes,
+        cx: &Cx<'_>,
+    ) -> Result<Vec<RowId>> {
+        let counts = [
+            ("insert", changes.insert.len()),
+            ("update", changes.update.len()),
+            ("delete", changes.delete.len()),
+        ];
+        let ids = sink.write(table, changes)?;
+        for (change, n) in counts {
+            if n > 0 {
+                cx.shared.stats.wrote(change, n as u64);
+            }
+        }
+        Ok(ids)
+    }
+
+    fn set_affected(&self, n: usize) {
+        *self.affected.lock().unwrap_or_else(|p| p.into_inner()) = Some(n as u64);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn insert(
+        &self,
+        n: NodeId,
+        table: &QName,
+        map: &[(ColId, String)],
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let mut mapped = Vec::with_capacity(map.len());
+        for (c, name) in map {
+            let i = layout
+                .iter()
+                .position(|x| x == c)
+                .ok_or_else(|| ExecError::internal("an inserted column isn't in the input"))?;
+            mapped.push((i, rules.position(name)?));
+        }
+        let env = &cx.shared.env;
+        let mut new = Vec::with_capacity(input.len());
+        for row in &input {
+            let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
+            for (i, p) in &mapped {
+                given[*p] = Some(rules.to_column(*p, row[*i].clone(), &types[*i], env)?);
+            }
+            new.push(rules.insert(sink, given, env)?);
+        }
+        self.write(
+            sink,
+            table,
+            Changes {
+                insert: new.clone(),
+                ..Changes::default()
+            },
+            cx,
+        )?;
+        self.set_affected(new.len());
+        let pairs = input.into_iter().zip(new).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        set: &[(String, ExprId)],
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let rid = layout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the input"))?;
+        let mut sets = Vec::with_capacity(set.len());
+        for (name, e) in set {
+            sets.push((rules.position(name)?, self.compile(*e, &layout)?));
+        }
+        let ids = row_ids(&input, rid)?;
+        let old = sink.rows(table, &ids)?;
+        let mut update = Vec::with_capacity(input.len());
+        for ((row, old), id) in input.iter().zip(old).zip(&ids) {
+            let mut vals = Vec::with_capacity(sets.len());
+            for (p, prog) in &sets {
+                vals.push((*p, self.column_value(&rules, *p, prog, row, cx)?));
+            }
+            update.push((*id, rules.update(old, vals, &cx.shared.env)?));
+        }
+        let new: Vec<Row> = update.iter().map(|(_, r)| r.clone()).collect();
+        self.write(
+            sink,
+            table,
+            Changes {
+                update,
+                ..Changes::default()
+            },
+            cx,
+        )?;
+        self.set_affected(new.len());
+        let pairs = input.into_iter().zip(new).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn delete(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        returning: &[OutItem],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (sink, rules) = self.target(table)?;
+        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let rid = layout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the input"))?;
+        // A row a join reaches twice is deleted, and returned, once.
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = Vec::new();
+        let mut ids = Vec::new();
+        for row in input {
+            let id = row_id(&row, rid)?;
+            if seen.insert(id) {
+                ids.push(id);
+                kept.push(row);
+            }
+        }
+        let old = sink.rows(table, &ids)?;
+        self.write(
+            sink,
+            table,
+            Changes {
+                delete: ids,
+                ..Changes::default()
+            },
+            cx,
+        )?;
+        self.set_affected(kept.len());
+        let pairs = kept.into_iter().zip(old).collect();
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+    }
+
+    /// MERGE (decision 9): each source row matches the target rows `on` is true for. A matched pair takes the
+    /// first `WHEN MATCHED` clause whose condition holds; an unmatched source row takes the first `WHEN NOT
+    /// MATCHED` clause. A target row matched by two source rows is `CQ-DML-0006`.
+    #[allow(clippy::too_many_arguments)]
+    async fn merge(
+        &self,
+        n: NodeId,
+        table: &QName,
+        rowid: ColId,
+        on: ExprId,
+        when: &[MergeWhen],
+        returning: &[OutItem],
+        target: Flow,
+        source: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        enum Act {
+            Update(Vec<(usize, Program)>),
+            Delete,
+            Insert(Vec<(usize, Program)>),
+        }
+        struct Clause {
+            matched: bool,
+            cond: Option<Program>,
+            action: Act,
+        }
+        /// What one row of the merge does, in order, until the target rows it changes are read.
+        enum Step {
+            Update(RowId, Vec<(usize, Option<Value>)>, Row),
+            Delete(RowId, Row),
+            Insert(Row, Row),
+        }
+        let (sink, rules) = self.target(table)?;
+        let (trows, tlayout, ttypes) = self.change_input(target, cx).await?;
+        let (srows, slayout, stypes) = self.change_input(source, cx).await?;
+        let layout: Vec<ColId> = tlayout.iter().chain(&slayout).copied().collect();
+        let types: Vec<Type> = ttypes.iter().chain(&stypes).cloned().collect();
+        let rid = tlayout
+            .iter()
+            .position(|c| *c == rowid)
+            .ok_or_else(|| ExecError::internal("the row id isn't in the target"))?;
+        let env = &cx.shared.env;
+        let on = self.compile(on, &layout)?;
+        let compile_set = |set: &[(String, ExprId)]| -> Result<Vec<(usize, Program)>> {
+            set.iter()
+                .map(|(name, e)| Ok((rules.position(name)?, self.compile(*e, &layout)?)))
+                .collect()
+        };
+        let mut clauses = Vec::with_capacity(when.len());
+        for w in when {
+            clauses.push(Clause {
+                matched: w.matched,
+                cond: w.cond.map(|c| self.compile(c, &layout)).transpose()?,
+                action: match &w.action {
+                    MergeAction::Update(set) => Act::Update(compile_set(set)?),
+                    MergeAction::Delete => Act::Delete,
+                    MergeAction::Insert(set) => Act::Insert(compile_set(set)?),
+                },
+            });
+        }
+        let holds = |p: &Option<Program>, row: &Row| -> Result<bool> {
+            Ok(match p {
+                None => true,
+                Some(p) => p.eval(row, env)? == Some(Value::Boolean(true)),
+            })
+        };
+        let mut matched_by: HashMap<usize, usize> = HashMap::new();
+        let mut steps = Vec::new();
+        for (si, s) in srows.iter().enumerate() {
+            let mut any = false;
+            for (ti, t) in trows.iter().enumerate() {
+                let row: Row = t.iter().chain(s).cloned().collect();
+                if on.eval(&row, env)? != Some(Value::Boolean(true)) {
+                    continue;
+                }
+                any = true;
+                if matched_by.insert(ti, si).is_some() {
+                    return Err(ExecError::merge_many(
+                        "MERGE matched one target row with more than one source row",
+                    ));
+                }
+                for c in clauses.iter().filter(|c| c.matched) {
+                    if !holds(&c.cond, &row)? {
+                        continue;
+                    }
+                    let id = row_id(t, rid)?;
+                    match &c.action {
+                        Act::Update(set) => {
+                            let mut vals = Vec::with_capacity(set.len());
+                            for (p, prog) in set {
+                                vals.push((*p, self.column_value(&rules, *p, prog, &row, cx)?));
+                            }
+                            steps.push(Step::Update(id, vals, row));
+                        }
+                        Act::Delete => steps.push(Step::Delete(id, row)),
+                        Act::Insert(_) => {
+                            return Err(ExecError::internal("a WHEN MATCHED clause inserts"));
+                        }
+                    }
+                    break;
+                }
+            }
+            if any {
+                continue;
+            }
+            let row: Row = std::iter::repeat_n(None, tlayout.len())
+                .chain(s.iter().cloned())
+                .collect();
+            for c in clauses.iter().filter(|c| !c.matched) {
+                if !holds(&c.cond, &row)? {
+                    continue;
+                }
+                let Act::Insert(set) = &c.action else {
+                    return Err(ExecError::internal(
+                        "a WHEN NOT MATCHED clause doesn't insert",
+                    ));
+                };
+                let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
+                for (p, prog) in set {
+                    given[*p] = Some(self.column_value(&rules, *p, prog, &row, cx)?);
+                }
+                let new = rules.insert(sink, given, env)?;
+                steps.push(Step::Insert(row, new));
+                break;
+            }
+        }
+        // Read the target rows the matched clauses change, then complete the updated ones.
+        let ids: Vec<RowId> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Update(id, _, _) | Step::Delete(id, _) => Some(*id),
+                Step::Insert(..) => None,
+            })
+            .collect();
+        let mut old = sink.rows(table, &ids)?.into_iter();
+        let mut changes = Changes::default();
+        let mut pairs = Vec::with_capacity(steps.len());
+        for s in steps {
+            match s {
+                Step::Update(id, vals, row) => {
+                    let o = old
+                        .next()
+                        .ok_or_else(|| ExecError::internal("a missing target row"))?;
+                    let new = rules.update(o, vals, env)?;
+                    changes.update.push((id, new.clone()));
+                    pairs.push((row, new));
+                }
+                Step::Delete(id, row) => {
+                    let o = old
+                        .next()
+                        .ok_or_else(|| ExecError::internal("a missing target row"))?;
+                    changes.delete.push(id);
+                    pairs.push((row, o));
+                }
+                Step::Insert(row, new) => {
+                    changes.insert.push(new.clone());
+                    pairs.push((row, new));
+                }
+            }
+        }
+        self.write(sink, table, changes, cx)?;
+        self.set_affected(pairs.len());
+        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
     }
 
     fn project(&self, n: NodeId, mut flow: Flow, cx: &Cx<'_>) -> Result<Flow> {
@@ -520,6 +1140,7 @@ impl<'a> Exec<'a> {
         flow.steps.push(Step::Project(items));
         flow.layout = layout;
         flow.types = types;
+        flow.keep_sorted();
         flow.card = self.card(n);
         Ok(flow)
     }
@@ -551,6 +1172,7 @@ impl<'a> Exec<'a> {
             layout: cols.to_vec(),
             types,
             ordered: false,
+            sorted: crossdb_opt::Order::new(),
             card: self.card(n),
         };
         Ok(self.with_outer(flow, cx))
@@ -568,8 +1190,42 @@ impl<'a> Exec<'a> {
         let ir = self.ir;
         let node = ir.node(n);
         let (ln, rn) = (node.inputs[0], node.inputs[1]);
-        let lout = self.outputs(ln);
-        let rout = self.outputs(rn);
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(ir, e, &mut conjs);
+        }
+        // Decision 14: the smaller side by DB 37's cardinality is the build side.
+        let size = |x: NodeId| ir.node(x).props.card.max.unwrap_or(u64::MAX);
+        let build_left = size(ln) < size(rn);
+        let mut f = self
+            .hash_join_on(
+                kind,
+                conjs,
+                (self.outputs(ln), self.outputs(rn)),
+                build_left,
+                left,
+                right,
+                cx,
+            )
+            .await?;
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    /// A hash join of `left` and `right` on `conjs`: the equalities between the sides (`lout` and `rout`, plus
+    /// outer columns) are its keys, the rest its residual.
+    #[allow(clippy::too_many_arguments)]
+    async fn hash_join_on(
+        &self,
+        kind: JoinKind,
+        conjs: Vec<ExprId>,
+        (lout, rout): (&[ColId], &[ColId]),
+        build_left: bool,
+        left: Flow,
+        right: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
         let outer: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
         let side = |e: ExprId, mine: &[ColId]| {
             let cs = ir.expr_cols(e);
@@ -583,10 +1239,6 @@ impl<'a> Exec<'a> {
             }
             any
         };
-        let mut conjs = Vec::new();
-        if let Some(e) = on {
-            conjuncts(ir, e, &mut conjs);
-        }
         let (mut lk, mut rk, mut colls, mut residual) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut combined = left.layout.clone();
@@ -619,9 +1271,6 @@ impl<'a> Exec<'a> {
             }
             residual.push(self.compile(c, &combined)?);
         }
-        // Decision 14: the smaller side by DB 37's cardinality is the build side.
-        let size = |x: NodeId| ir.node(x).props.card.max.unwrap_or(u64::MAX);
-        let build_left = size(ln) < size(rn);
         let mut layout = left.layout.clone();
         if !matches!(kind, JoinKind::Semi | JoinKind::Anti) {
             layout.extend(right.layout.iter().copied());
@@ -637,9 +1286,7 @@ impl<'a> Exec<'a> {
             right_types: right.types.clone(),
         };
         let rows = hash_join(spec, left, right, &cx.shared, cx.workers).await?;
-        let mut f = Flow::rows(Arc::new(rows), layout, false);
-        f.card = self.card(n);
-        Ok(f)
+        Ok(Flow::rows(Arc::new(rows), layout, false))
     }
 
     /// Runs `inner` for an outer row: the outer row's columns join the context.
@@ -685,7 +1332,27 @@ impl<'a> Exec<'a> {
                 "an index nested-loop join over another operator",
             ));
         };
-        let kind = *kind;
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(self.ir, *e, &mut conjs);
+        }
+        self.inl_join_on(n, *kind, &conjs, left_id, right_id, inner, cx)
+            .await
+    }
+
+    /// An index nested-loop join of `left_id` and `right_id` on `conjs`: the `inner` input (0 or 1) runs once per
+    /// row of the other, with that row's columns known.
+    #[allow(clippy::too_many_arguments)]
+    async fn inl_join_on(
+        &self,
+        n: NodeId,
+        kind: JoinKind,
+        conjs: &[ExprId],
+        left_id: PlanId,
+        right_id: PlanId,
+        inner: usize,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
         let (outer_id, inner_id) = if inner == 1 {
             (left_id, right_id)
         } else {
@@ -718,12 +1385,8 @@ impl<'a> Exec<'a> {
         let mut combined = llayout.clone();
         combined.extend(rlayout.iter().copied());
         let mut conds = Vec::new();
-        if let Some(e) = on {
-            let mut cs = Vec::new();
-            conjuncts(self.ir, *e, &mut cs);
-            for c in cs {
-                conds.push(self.compile(c, &combined)?);
-            }
+        for &c in conjs {
+            conds.push(self.compile(c, &combined)?);
         }
         let semi_anti = matches!(kind, JoinKind::Semi | JoinKind::Anti);
         let mut out_types = ltypes.clone();
@@ -801,7 +1464,7 @@ impl<'a> Exec<'a> {
         cx: &Cx<'_>,
     ) -> Result<Flow> {
         if kind == ApplyKind::Mark {
-            return Err(not_supported("a mark Apply"));
+            return self.mark_apply(n, params, out, inputs, cx).await;
         }
         let left = self.node(inputs[0], cx).await?;
         let (lrows, llayout, ordered) = self.materialize(left, cx, "apply outer").await?;
@@ -890,6 +1553,270 @@ impl<'a> Exec<'a> {
         Ok(self.with_outer(f, cx))
     }
 
+    /// A mark Apply (DB 42 decision 4): each left row gains a BOOLEAN that is the ISO three-valued OR of the
+    /// condition over the inner rows: TRUE when some inner row makes it TRUE, else NULL when some makes it NULL,
+    /// else FALSE (no inner rows give FALSE). This is what `IN`, `= ANY`, `NOT IN` and `EXISTS` in an expression
+    /// need. An inner side with no parameters runs once.
+    async fn mark_apply(
+        &self,
+        n: NodeId,
+        params: &[ColId],
+        out: Option<ColId>,
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let Op::Apply { on: Some(on), .. } = &self.ir.node(n).op else {
+            return Err(ExecError::internal("a mark Apply without a condition"));
+        };
+        let mark = out.ok_or_else(|| ExecError::internal("a mark Apply without a column"))?;
+        let left = self.node(inputs[0], cx).await?;
+        let (lrows, llayout, ordered) = self.materialize(left, cx, "mark apply outer").await?;
+        let mut ppos = Vec::with_capacity(params.len());
+        let mut ptypes = Vec::with_capacity(params.len());
+        for p in params {
+            let i = llayout
+                .iter()
+                .position(|c| c == p)
+                .ok_or_else(|| ExecError::internal("an Apply parameter isn't in its left input"))?;
+            ppos.push(i);
+            ptypes.push(lrows.types[i].clone());
+        }
+        let ilayout = self.outputs(self.ir_node(inputs[1])).to_vec();
+        let mut combined = llayout.clone();
+        combined.extend(ilayout.iter().copied());
+        let cond = self.compile(*on, &combined)?;
+        let mut out_layout = llayout.clone();
+        out_layout.push(mark);
+        let mut out_types = lrows.types.clone();
+        out_types.push(Type::Boolean);
+        let fixed = if params.is_empty() {
+            Some(
+                self.run_inner(inputs[1], &[], &[], Vec::new(), cx, None)
+                    .await?
+                    .values()?,
+            )
+        } else {
+            None
+        };
+        let env = Arc::clone(&cx.shared.env);
+        let mut spool = RowSpool::new(out_types, &cx.shared, "mark apply");
+        for b in lrows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let lv: Vec<Option<Value>> = (0..b.columns.len())
+                    .map(|c| b.value(c, r))
+                    .collect::<Result<_>>()?;
+                let owned;
+                let inner: &[Vec<Option<Value>>] = match &fixed {
+                    Some(rows) => rows,
+                    None => {
+                        let pv: Vec<Option<Value>> = ppos.iter().map(|i| lv[*i].clone()).collect();
+                        owned = self
+                            .run_inner(inputs[1], params, &ptypes, pv, cx, None)
+                            .await?
+                            .values()?;
+                        &owned
+                    }
+                };
+                let mut result = Some(false);
+                let mut row = lv.clone();
+                for iv in inner {
+                    row.truncate(lv.len());
+                    row.extend(iv.iter().cloned());
+                    match cond.test(&row, &env)? {
+                        Some(true) => {
+                            result = Some(true);
+                            break;
+                        }
+                        None => result = None,
+                        Some(false) => {}
+                    }
+                }
+                let mut o = lv;
+                o.push(result.map(Value::Boolean));
+                spool.push_values(&o)?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(spool.into_rows()?), out_layout, ordered);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `flow` with its rows in an order that starts with `want`: as it is when it is known to be (decision 17), or
+    /// sorted.
+    async fn ordered_by(&self, flow: Flow, want: &[OrdCol], cx: &Cx<'_>) -> Result<Flow> {
+        if flow.sorted_on(want) {
+            return Ok(flow);
+        }
+        let mut keys = Vec::with_capacity(want.len());
+        for o in want {
+            let p = flow
+                .pos(o.col)
+                .ok_or_else(|| ExecError::internal("an order column isn't in its input"))?;
+            keys.push((
+                p,
+                SortCol {
+                    ty: flow.types[p].clone(),
+                    desc: o.desc,
+                    nulls_first: o.nulls_first,
+                    coll: column_collation(self.ir, o.col)?,
+                },
+            ));
+        }
+        let layout = flow.layout.clone();
+        let types = flow.types.clone();
+        let rows = sort(SortSpec { keys, types }, flow, &cx.shared, cx.workers).await?;
+        let mut f = Flow::rows(Arc::new(rows), layout, true);
+        f.sorted = want.to_vec();
+        Ok(f)
+    }
+
+    /// A `MergeJoin` (decisions 1 and 17): both inputs ordered on the key pairs, as the planner found them; an
+    /// input that turns out not to be (an index read that fell back to a scan) is sorted first.
+    async fn merge_join(
+        &self,
+        n: NodeId,
+        keys: &[(ColId, ColId)],
+        dirs: &[(bool, bool)],
+        left: Flow,
+        right: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
+        let Op::Join { kind, on } = &ir.node(n).op else {
+            return Err(ExecError::internal("a merge join over another operator"));
+        };
+        let kind = *kind;
+        let want = |side: usize| -> Order {
+            keys.iter()
+                .zip(dirs)
+                .map(|(k, (desc, nulls_first))| OrdCol {
+                    col: if side == 0 { k.0 } else { k.1 },
+                    desc: *desc,
+                    nulls_first: *nulls_first,
+                })
+                .collect()
+        };
+        let left = self.ordered_by(left, &want(0), cx).await?;
+        let right = self.ordered_by(right, &want(1), cx).await?;
+        let left_sorted = left.sorted.clone();
+        let (lrows, llayout, _) = self.materialize(left, cx, "merge join left").await?;
+        let (rrows, rlayout, _) = self.materialize(right, cx, "merge join right").await?;
+        let pos = |layout: &[ColId], c: ColId| {
+            layout
+                .iter()
+                .position(|x| *x == c)
+                .ok_or_else(|| ExecError::internal("a merge join key isn't in its input"))
+        };
+        let (mut lk, mut rk, mut cols) = (Vec::new(), Vec::new(), Vec::new());
+        for ((l, r), (desc, nulls_first)) in keys.iter().zip(dirs) {
+            let lp = pos(&llayout, *l)?;
+            lk.push(lp);
+            rk.push(pos(&rlayout, *r)?);
+            cols.push(SortCol {
+                ty: lrows.types[lp].clone(),
+                desc: *desc,
+                nulls_first: *nulls_first,
+                coll: column_collation(ir, *l)?,
+            });
+        }
+        let mut combined = llayout.clone();
+        combined.extend(rlayout.iter().copied());
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(ir, *e, &mut conjs);
+        }
+        let mut residual = Vec::new();
+        for c in conjs {
+            let is_key = match ir.expr(c) {
+                Expr::Call {
+                    func: Func::Eq,
+                    args,
+                    ..
+                } => {
+                    let vals: Vec<&Expr> = args
+                        .iter()
+                        .filter_map(Arg::expr)
+                        .map(|e| ir.expr(e))
+                        .collect();
+                    matches!(vals.as_slice(), [Expr::Col(a), Expr::Col(b)]
+                        if keys.iter().any(|k| *k == (*a, *b) || *k == (*b, *a)))
+                }
+                _ => false,
+            };
+            if !is_key {
+                residual.push(self.compile(c, &combined)?);
+            }
+        }
+        let spec = MergeSpec {
+            kind,
+            left_keys: lk,
+            right_keys: rk,
+            cols,
+            residual,
+            left_types: lrows.types.clone(),
+            right_types: rrows.types.clone(),
+        };
+        let (rows, _) = merge_join(&spec, &lrows, &rrows, &cx.shared)?;
+        let mut layout = llayout;
+        if !matches!(kind, JoinKind::Semi | JoinKind::Anti) {
+            layout.extend(rlayout);
+        }
+        // Inner, left, semi and anti joins emit in the left input's order.
+        let keeps = matches!(
+            kind,
+            JoinKind::Inner | JoinKind::Left | JoinKind::Semi | JoinKind::Anti
+        );
+        let mut f = Flow::rows(Arc::new(rows), layout, keeps);
+        if keeps {
+            f.sorted = left_sorted;
+            f.keep_sorted();
+        }
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    /// A `SortedAggregate` (decisions 1 and 17): the input ordered on the grouping columns, in the order the
+    /// planner found, or sorted on them first.
+    async fn sorted_aggregate(
+        &self,
+        n: NodeId,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let g = group.len();
+        let covered = flow.ordered
+            && flow.sorted.len() >= g
+            && flow.sorted[..g].iter().all(|o| group.contains(&o.col))
+            && group
+                .iter()
+                .all(|c| flow.sorted[..g].iter().any(|o| o.col == *c));
+        let want: Order = if covered {
+            flow.sorted[..g].to_vec()
+        } else {
+            group
+                .iter()
+                .map(|c| OrdCol {
+                    col: *c,
+                    desc: false,
+                    nulls_first: true,
+                })
+                .collect()
+        };
+        let flow = self.ordered_by(flow, &want, cx).await?;
+        let rows = self
+            .aggregate_with(group, aggs, flow, cx, false, true)
+            .await?;
+        let mut layout = group.to_vec();
+        layout.extend(aggs.iter().map(|a| a.col));
+        let mut f = Flow::rows(Arc::new(rows), layout, true);
+        f.sorted = want;
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
     async fn aggregate(
         &self,
         n: NodeId,
@@ -898,6 +1825,38 @@ impl<'a> Exec<'a> {
         flow: Flow,
         cx: &Cx<'_>,
     ) -> Result<Flow> {
+        let rows = self.aggregate_by(group, aggs, flow, cx, false).await?;
+        let mut layout = group.to_vec();
+        layout.extend(aggs.iter().map(|a| a.col));
+        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// Aggregates `flow` by `group`: rows of the group columns, then the aggregates. With no group columns there is
+    /// one row even for no input when there are aggregates or `global` is set.
+    async fn aggregate_by(
+        &self,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+        global: bool,
+    ) -> Result<Rows> {
+        self.aggregate_with(group, aggs, flow, cx, global, false)
+            .await
+    }
+
+    /// As [`Exec::aggregate_by`], by hash or, with `sorted`, over a flow whose groups' rows are adjacent.
+    async fn aggregate_with(
+        &self,
+        group: &[ColId],
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+        global: bool,
+        sorted: bool,
+    ) -> Result<Rows> {
         let ir = self.ir;
         let mut gpos = Vec::with_capacity(group.len());
         let mut gtypes = Vec::with_capacity(group.len());
@@ -967,15 +1926,23 @@ impl<'a> Exec<'a> {
                 within_group,
             }));
         }
-        let mut layout = group.to_vec();
-        layout.extend(aggs.iter().map(|a| a.col));
         let spec = AggSpec {
             group_types: gtypes,
             colls,
             defs,
-            global: group.is_empty() && !aggs.is_empty(),
+            global: group.is_empty() && (global || !aggs.is_empty()),
         };
-        let rows = hash_aggregate(
+        if sorted {
+            let source = AggSource {
+                flow,
+                group: gpos,
+                aggs: inputs,
+            };
+            return Ok(sorted_aggregate(spec, source, &cx.shared, cx.workers)
+                .await?
+                .0);
+        }
+        hash_aggregate(
             spec,
             vec![AggSource {
                 flow,
@@ -985,8 +1952,98 @@ impl<'a> Exec<'a> {
             &cx.shared,
             cx.workers,
         )
-        .await?;
-        let mut f = Flow::rows(Arc::new(rows), layout, false);
+        .await
+    }
+
+    /// `GROUPING SETS`, `ROLLUP` and `CUBE` (DB 42 decisions 4 and 14): one aggregation per grouping set, in the
+    /// listed order (a set listed twice gives its groups twice, as ISO says). A group column the set leaves out is
+    /// NULL in that set's rows. The grouping column, when the IR has one, is an `INT64` bitmask over `group`: bit
+    /// `len - 1 - i` is 1 when the set leaves out group column `i`, so `GROUPING(c, …)` is read from it with ISO's
+    /// bit order. An empty set aggregates every row into one, even when there are none.
+    #[allow(clippy::too_many_arguments)]
+    async fn grouping_sets(
+        &self,
+        n: NodeId,
+        group: &[ColId],
+        sets: &[Vec<ColId>],
+        grouping: Option<ColId>,
+        aggs: &[crossdb_ir::op::AggCall],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (input, layout, _) = self.materialize(flow, cx, "grouping sets input").await?;
+        let mut out_layout = group.to_vec();
+        out_layout.extend(grouping.iter().copied());
+        out_layout.extend(aggs.iter().map(|a| a.col));
+        let mut out_types: Vec<Type> = group
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        if grouping.is_some() {
+            out_types.push(Type::Int64);
+        }
+        out_types.extend(aggs.iter().map(|a| self.ir.column(a.col).ty.clone()));
+        let mut out = RowSpool::new(out_types, &cx.shared, "grouping sets");
+        for set in sets {
+            let mut f = Flow::rows(Arc::clone(&input), layout.clone(), false);
+            f = self.with_outer(f, cx);
+            let agg = self.aggregate_by(set, aggs, f, cx, set.is_empty()).await?;
+            let mut mask = 0i64;
+            for (i, c) in group.iter().enumerate() {
+                if !set.contains(c) {
+                    mask |= 1i64 << (group.len() - 1 - i);
+                }
+            }
+            for row in agg.values()? {
+                cx.shared.cancel.check()?;
+                let mut o = Vec::with_capacity(out_layout.len());
+                for c in group {
+                    o.push(match set.iter().position(|x| x == c) {
+                        Some(p) => row[p].clone(),
+                        None => None,
+                    });
+                }
+                if grouping.is_some() {
+                    o.push(Some(Value::Int64(mask)));
+                }
+                o.extend(row[set.len()..].iter().cloned());
+                out.push_values(&o)?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), out_layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `DISTINCT ON (cols)` (DB 42 decision 15): the first row of each group of equal `cols` values, in the input's
+    /// order (a sort below makes "first" well defined; with none, any row of the group). NULLs are equal here, as in
+    /// `DISTINCT`.
+    async fn distinct_on(&self, n: NodeId, on: &[ColId], flow: Flow, cx: &Cx<'_>) -> Result<Flow> {
+        let mut pos = Vec::with_capacity(on.len());
+        let mut colls = Vec::with_capacity(on.len());
+        for c in on {
+            pos.push(
+                flow.pos(*c).ok_or_else(|| {
+                    ExecError::internal("a DISTINCT ON column isn't in its input")
+                })?,
+            );
+            colls.push(column_collation(self.ir, *c)?);
+        }
+        let (rows, layout, ordered) = self.materialize(flow, cx, "distinct on").await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = RowSpool::new(rows.types.clone(), &cx.shared, "distinct on");
+        for b in rows.batches()? {
+            for r in b.live() {
+                cx.shared.cancel.check()?;
+                let key: Vec<Option<Value>> =
+                    pos.iter().map(|p| b.value(*p, r)).collect::<Result<_>>()?;
+                let k = crate::keys::eq_key(&key, &colls, true)?.unwrap_or_default();
+                if seen.insert(k) {
+                    out.push_row_from(&b, r)?;
+                }
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), layout, ordered);
         f.card = self.card(n);
         Ok(self.with_outer(f, cx))
     }
@@ -1292,9 +2349,13 @@ impl<'a> Exec<'a> {
             f.card = self.card(n);
             return Ok(f);
         }
-        if ties {
-            return Err(not_supported("WITH TIES without ORDER BY"));
-        }
+        // WITH TIES with no ORDER BY (DB 42 decision 4): ISO makes every row a peer of every other, so once one row
+        // is taken all the rest tie with it. A count of 0 takes none.
+        let count_v = if ties && count_v != Some(0) {
+            None
+        } else {
+            count_v
+        };
         let flow = self.node(input, cx).await?;
         let layout = flow.layout.clone();
         let ordered = flow.ordered;

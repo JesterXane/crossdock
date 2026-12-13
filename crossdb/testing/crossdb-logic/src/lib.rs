@@ -7,10 +7,12 @@
 //! - [`sqlite`] and [`postgres`]: SQLite (one long-running `sqlite3` process) and PostgreSQL (our own wire protocol v3
 //!   client) as reference engines. Test-only; never shipped.
 //! - [`oracles`]: fetches and builds SQLite from its pinned amalgamation (`crossdb-oracles sqlite`).
+//! - [`crossdb`]: CrossDB itself, on in-memory tables, as the engine under test (DB 42).
 //! - [`slt`]: a reader and runner for SQLite's sqllogictest scripts.
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod crossdb;
 pub mod engine;
 pub mod generate;
 pub mod oracle;

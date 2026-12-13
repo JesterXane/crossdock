@@ -39,6 +39,7 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [ORM Schema Format](ORM-Schema-Format): the schema language every module's `.cxs` file is written in (format 1): its grammar, types, policies, errors and canonical form
 - [ORM Rust Output](ORM-Rust-Output): the Rust that ORM 5 generates from a schema file: entities with dirty bits, views over batches, typed query functions and handles, and the runtime they use
+- [ORM C# Output](ORM-CSharp-Output): the C# that ORM 6 generates from a schema file, the `Crossdock.Orm` runtime it uses, and the MSBuild target that generates it on every `dotnet build`
 - [ORM Code Guide](ORM-Code-Guide): how the `orm/` workspace's code is organized, and a chapter per ORM ticket that teaches it
 - [Setup and Run](Setup-and-Run): how to build, test and run it
 - [Progress Log](Progress-Log): every finished ticket, with its proof of done

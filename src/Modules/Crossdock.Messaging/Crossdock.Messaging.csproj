@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- The ORM generates C# from the schema file into Crossdock.Messaging.Orm (JAM-963; wiki ORM-CSharp-Output). -->
+  <ItemGroup>
+    <OrmSchema Include="messaging.cxs" />
+    <ProjectReference Include="..\..\Crossdock.Orm\Crossdock.Orm.csproj" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\Crossdock.Kernel\Crossdock.Kernel.csproj" />
     <ProjectReference Include="..\..\Crossdock.Wire\Crossdock.Wire.csproj" />

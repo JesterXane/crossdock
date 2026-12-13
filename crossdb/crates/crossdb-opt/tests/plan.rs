@@ -135,9 +135,13 @@ fn outer_joins_look_up_only_their_null_supplying_side() {
         "SELECT i.name FROM item i LEFT JOIN stock s ON s.item_id = i.id WHERE s.item_id = 3",
     );
     assert_eq!(a[0].1, Method::FullScan, "{a:?}");
-    // A full join gets no lookup.
+    // A full join gets no lookup: both tables are read whole, as index scans for a merge join (DB 42).
     let a = accesses("SELECT i.name FROM item i FULL JOIN stock s ON s.item_id = i.id");
-    assert!(a.iter().all(|x| x.1 == Method::FullScan), "{a:?}");
+    assert!(
+        a.iter()
+            .all(|x| x.1 == Method::IndexScan && x.4 == ScanCheck::Refused),
+        "{a:?}"
+    );
 }
 
 #[test]
@@ -152,9 +156,10 @@ fn a_correlated_subquery_seeks_on_its_outer_columns() {
 fn a_filter_above_a_limit_or_an_aggregate_does_not_reach_the_read() {
     let a = one("SELECT * FROM (SELECT id, sku FROM item LIMIT 5) t WHERE sku = 'x'");
     assert_eq!(a.1, Method::FullScan);
+    // The aggregate's input is read whole, in `sku` order for a sorted aggregation (DB 42), never sought.
     let a =
         one("SELECT * FROM (SELECT sku, COUNT(*) AS n FROM item GROUP BY sku) t WHERE sku = 'x'");
-    assert_eq!(a.1, Method::FullScan);
+    assert_eq!((a.1, a.4), (Method::IndexScan, ScanCheck::Refused));
 }
 
 #[test]

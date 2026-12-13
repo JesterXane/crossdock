@@ -107,6 +107,22 @@ impl AggDef {
         }
     }
 
+    /// Whether merging states gives exactly the state the rows added one by one give, in any grouping of the rows
+    /// (a window frame's segment tree, DB 42 decision 2): `COUNT`, `MIN`, `MAX`, `ANY_VALUE`, the boolean
+    /// aggregates, and `SUM` and `AVG` over integers and decimals. Floating-point sums and the variance family
+    /// round differently when grouped differently, and collecting aggregates hold every row, so they don't.
+    pub fn merges_exactly(&self) -> bool {
+        if self.collects() {
+            return false;
+        }
+        match self.func.as_str() {
+            "count" | "min" | "max" | "any_value" | "bool_and" | "every" | "bool_or" => true,
+            "sum" => num::integer(&self.ty).is_some() || matches!(self.ty, Type::Decimal { .. }),
+            "avg" => !matches!(self.avg_sum_type(), Type::Float64),
+            _ => false,
+        }
+    }
+
     /// A new, empty state.
     pub fn init(&self) -> Result<State> {
         if self.collects() {
