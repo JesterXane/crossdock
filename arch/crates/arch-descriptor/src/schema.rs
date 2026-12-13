@@ -229,7 +229,7 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
     let kind_field = root.required("kind")?;
     let kind = typed(
         kind_field,
-        "service, library, host, contracts or kernel",
+        "service, library, host, contracts, wire, kernel or kernel-wire",
         |t| {
             let v = values::plain(t)?;
             Kind::ALL.into_iter().find(|k| k.as_str() == v)
@@ -237,9 +237,9 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
     )?;
     let mut allowed: Vec<&str> = match kind {
         Kind::Service => SERVICE_KEYS.to_vec(),
-        Kind::Library => LIBRARY_KEYS.to_vec(),
+        Kind::Library | Kind::KernelWire => LIBRARY_KEYS.to_vec(),
         Kind::Host => HOST_KEYS.to_vec(),
-        Kind::Contracts => CONTRACTS_KEYS.to_vec(),
+        Kind::Contracts | Kind::Wire => CONTRACTS_KEYS.to_vec(),
         Kind::Kernel => KERNEL_KEYS.to_vec(),
     };
     // A `run:` section says how a process starts, so only the kinds that run as processes take one.
@@ -261,6 +261,16 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
             code::BAD_VALUE,
             name.pos,
             format!("the Kernel is named 'kernel', not '{}'", name.name),
+        ));
+    }
+    if kind == Kind::KernelWire && name.name != "kernel-wire" {
+        return Err(Error::new(
+            code::BAD_VALUE,
+            name.pos,
+            format!(
+                "the Kernel's wire package is named 'kernel-wire', not '{}'",
+                name.name
+            ),
         ));
     }
     let owner = word(
@@ -286,7 +296,17 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
                 ),
             }
         }
+        Kind::Wire => {
+            let f = root.required("context")?;
+            Role::Wire {
+                context: Ref::new(
+                    word(f, "the name of the service whose package it is")?,
+                    text(f)?.pos,
+                ),
+            }
+        }
         Kind::Kernel => Role::Kernel,
+        Kind::KernelWire => Role::KernelWire,
     };
     let run = match root.get("run") {
         Some(f) => Some(run(f)?),

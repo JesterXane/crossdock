@@ -113,6 +113,7 @@ pub type CheckResult = Result<(), Option<String>>;
 /// What [`ServiceModule::configure`] registers into.
 pub struct Setup {
     routes: Vec<Route>,
+    rpc: Vec<Rc<dyn arch_wire::Service>>,
     checks: Vec<(String, Rc<dyn Fn() -> CheckResult>)>,
     telemetry: Telemetry,
     clock: Rc<dyn Clock>,
@@ -252,6 +253,14 @@ impl Setup {
                 Box::pin(async move { fut.await.into_response() })
             }),
         });
+    }
+
+    /// Serves an RPC service: a generated `<Service>Service` dispatch (wiki ARCH-RPC-Format; JAM-674 decision 42).
+    /// Its calls are answered on the service's port, in the binary mode over HTTP/2 and in the JSON debug mode on both
+    /// versions, before the module's routes are matched. A path served twice, or one a route also matches, refuses
+    /// to start.
+    pub fn rpc(&mut self, service: Rc<dyn arch_wire::Service>) {
+        self.rpc.push(service);
     }
 
     /// Registers a readiness check (decision 12). `startup` and `shutdown` are the chassis's own.
@@ -478,6 +487,7 @@ pub fn start<R: Runtime, M: ServiceModule>(
     let clock: Rc<dyn Clock> = Rc::new(RuntimeClock::new(rt.clone(), options.wall_start));
     let mut setup = Setup {
         routes: Vec::new(),
+        rpc: Vec::new(),
         checks: Vec::new(),
         telemetry: Telemetry::default(),
         clock: Rc::clone(&clock),
@@ -496,9 +506,31 @@ pub fn start<R: Runtime, M: ServiceModule>(
                 .push(format!("the readiness check {n} is the chassis's own"));
         }
     }
+    let mut rpc = arch_rpc::RpcServer::new(
+        rt.clone(),
+        arch_rpc::Options::default(),
+        Rc::new(problem::rpc_response),
+    );
+    for service in std::mem::take(&mut setup.rpc) {
+        if let Err(e) = rpc.add(service) {
+            setup.errors.push(e);
+        }
+    }
+    for m in rpc.methods() {
+        let segs = router::path_segments(m.path).unwrap_or_default();
+        for r in &setup.routes {
+            if router::matches(&r.segments, &segs).is_some() {
+                setup.errors.push(format!(
+                    "route {} {} matches the RPC method {}, which is answered first",
+                    r.method, r.template, m.path
+                ));
+            }
+        }
+    }
     if !setup.errors.is_empty() {
         return Err(StartError(setup.errors));
     }
+    let rpc = Rc::new(rpc);
     let listener = rt
         .listen(addr)
         .map_err(|e| StartError(vec![format!("cannot listen on {addr}: {e}")]))?;
@@ -527,9 +559,21 @@ pub fn start<R: Runtime, M: ServiceModule>(
     let handler: Handler = {
         let shutdown = shutdown.clone();
         let clock = Rc::clone(&clock);
+        let rpc = Rc::clone(&rpc);
         Rc::new(move |req: Request| {
             requests.inc();
             in_flight.add(1);
+            if rpc.claims(&req.path, &req.headers) {
+                let call = rpc.handle(req);
+                let by_class = by_class.clone();
+                let in_flight = in_flight.clone();
+                return Box::pin(async move {
+                    let resp = call.await;
+                    in_flight.add(-1);
+                    count_class(&by_class, resp.status);
+                    resp
+                });
+            }
             let routes = Rc::clone(&routes);
             let health = Rc::clone(&health);
             let shutdown = shutdown.clone();
@@ -552,6 +596,17 @@ pub fn start<R: Runtime, M: ServiceModule>(
     config.limits = options.limits.clone();
     config.drain = options.drain;
     config.errors = errors;
+    // RPC calls have no total content limit: the framing limits each message (decision 43).
+    config.body_limit = {
+        let body_bytes = options.limits.body_bytes;
+        Some(Rc::new(move |_: &str, path: &str, headers: &Headers| {
+            if rpc.claims(path, headers) {
+                None
+            } else {
+                Some(body_bytes)
+            }
+        }))
+    };
     let done = {
         let rt2 = rt.clone();
         let s = shutdown.clone();

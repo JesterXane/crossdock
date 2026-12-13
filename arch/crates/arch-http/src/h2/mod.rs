@@ -1,6 +1,9 @@
 //! HTTP/2 ([RFC 9113](https://www.rfc-editor.org/rfc/rfc9113)): frames (§4, §6) and the server connection.
 
+pub mod client;
 pub(crate) mod server;
+
+pub use client::{Client, ClientError};
 
 /// The client connection preface (§3.4).
 pub const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -37,6 +40,7 @@ pub mod code {
     pub const STREAM_CLOSED: u32 = 0x5;
     pub const FRAME_SIZE_ERROR: u32 = 0x6;
     pub const REFUSED_STREAM: u32 = 0x7;
+    pub const CANCEL: u32 = 0x8;
     pub const COMPRESSION_ERROR: u32 = 0x9;
     pub const ENHANCE_YOUR_CALM: u32 = 0xb;
 }

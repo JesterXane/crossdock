@@ -1,0 +1,4 @@
+format: 1
+kind: wire
+name: pim-wire
+owner: crossdock-core

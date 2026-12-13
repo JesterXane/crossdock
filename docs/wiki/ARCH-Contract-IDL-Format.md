@@ -173,6 +173,150 @@ Format 1 has three annotations. Any other annotation, one in the wrong place, on
 - `@cache(max_age: <duration>)` on a method: a hint that a reply may be reused for that long. The duration is a whole number of seconds (`1500ms` is `bad-annotation`), at least `1s` and at most `1d`.
 - `@command` on a method, with no arguments (added by ARCH 2, approved by the user on 2026-12-11): the method changes state. Its parameter numbered 1 must have the type `IdempotencyKey` declared by package `kernel`, not optional, so every command carries an explicit idempotency key (CLAUDE.md rule 4). Anything else is `bad-command`. ARCH 17 builds the machinery that carries the key across hops.
 
+## Format 2: streams
+
+_Approved by the user in ARCH 7 (JAM-674, decisions 4 and 17 to 20) and built there._
+
+Format 2 adds **streaming methods** for ARCH 7's RPC protocol ([ARCH RPC Format](ARCH-RPC-Format)). A format-2 reader reads every format-1 file to the same model and generates the same code, so a file needs no version marker.
+
+```
+method       = doc { annotation } method_name "(" [ params ] ")" "->" result [ "!" type ] ";"
+params       = param { "," param } | stream_param
+stream_param = doc number ":" param_name ":" "stream" type_ref
+result       = type | "stream" type_ref
+```
+
+- **`-> stream T`** is a server-streaming method: one request, then zero or more items of `T`.
+- **`(1: name: stream T)`** is a client-streaming method: zero or more items of `T`, then one reply.
+- **`stream` is a contextual word.** It means a stream only directly before a type in those two places. Everywhere else it is still an identifier, so a format-1 file with a field or parameter named `stream` reads the same. No type can be called `stream`, because types are scalars or Pascal case.
+- These are `bad-stream`, a new error code:
+  - a client-streaming method with any other parameter, or whose parameter is not numbered 1;
+  - a streamed type that is not a record or a generic record with its type arguments (a scalar, list, map, enum, type parameter or optional type);
+  - a method that streams both ways. Bidirectional streaming is left for a later format.
+- `@cache` on a streaming method is `bad-annotation`.
+- A client-streaming method can't be `@command`, since parameter 1 is not an `IdempotencyKey` (`bad-command`). A server-streaming method can be.
+- **`! E` on a streaming method:** the error comes before the stream, never part-way through it. A failure part-way through is a transport status ([ARCH RPC Format](ARCH-RPC-Format#status-codes)).
+
+**Generated code for a streaming method:**
+
+| | C# interface | Rust sync trait |
+| -- | -- | -- |
+| `-> stream T` | `IAsyncEnumerable<T> NameAsync(..., CancellationToken cancellationToken = default)` | `fn name(&self, ...) -> ::std::boxed::Box<dyn ::core::iter::Iterator<Item = T>>` |
+| `-> stream T ! E` | `Task<Result<IAsyncEnumerable<T>, E>> NameAsync(...)` | `-> Result<Box<dyn Iterator<Item = T>>, E>` |
+| `(1: items: stream T)` | the parameter `IAsyncEnumerable<T> items` | the parameter `items: Box<dyn Iterator<Item = T>>` |
+
+The paths are written in full in generated code, as for every other type. The header of a file generated from a source with a streaming method names format 2; every other source's headers still name format 1, so its generated files are unchanged.
+
+**Snapshots and bumps.** The snapshot prints `stream` where the source has it. A new streaming method is a minor change. Adding or removing `stream` on an existing method is a type change, so it is major.
+
+**Golden files.** `arch/crates/arch-idl/golden/idl/v2/` holds the streaming cases, valid and invalid, with every `bad-stream` case. `golden/idl/v1/` is unchanged and still read. `arch/formats.txt` registers `contract-idl 2`.
+
+## Wire packages (ARCH 7)
+
+_Approved by the user in ARCH 7 (JAM-674, decisions 5, 7, 9, 17, 21, 23, 47 to 52 and 55) and built there._
+
+`arch-idlgen generate` also writes a **wire package** for every contract package: the cxw codec ([ARCH RPC Format](ARCH-RPC-Format)), the async server binding and the typed client. It is separate from the contract package, so the contract package's generated files stay as format 1 defines them, and a project that only needs the types doesn't take the RPC code.
+
+| File | Holds |
+| -- | -- |
+| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `foundation` (decision 23), with path dependencies on `contract-pim`, `arch-wire`, `arch-json`, `crossdb-types` and, for each package `pim` uses, both its contract crate and its wire crate (the generated codecs name the used package's types and their codecs) |
+| `arch/contracts/pim-wire/src/lib.rs` | `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod wire;` and `pub use wire::*;` |
+| `arch/contracts/pim-wire/src/wire.rs` | For each record, a codec value implementing `arch_wire::RecordCodec` (decision 28), and for each enum, `arch_wire::WireEnum`; together they give cxw and the JSON mapping. For each service, an async server trait, `ItemCatalogServer`, the dispatch that `arch-rpc` calls, `ItemCatalogService<S>`, and a typed client, `ItemCatalogClient<C>`, over any `arch_wire::Channel` ([Rust wire API](#rust-wire-api)). |
+| `src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj` | A class library with `ProjectReference`s to `Crossdock.Pim.Contracts`, to `Crossdock.Rpc` and to each used package's wire project |
+| `src/Crossdock.Pim.Contracts.Wire/service.cxd` | `kind: wire`, `name: pim-wire`, `context: pim`, the `@owner` team, and `libraries:` listing `pim-contracts`, `rpc` and each used package's wire package |
+| `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` | The C# codec for every record and enum, a client class implementing `IItemCatalog` over HTTP/2, and an ASP.NET Core endpoint binding that serves any `IItemCatalog` |
+
+- **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`). Its `service.cxd` has the kind `kernel-wire` (decision 55), with `name: kernel-wire` and no context: it uses only the Kernel and libraries (`kernel`, `rpc`), and wire packages, services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
+- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `foundation`, beside `arch-json`, which its JSON mapping uses (decision 23): the cxw primitives, the codec values, `CallContext`, the `Channel` and `Call` traits, `ItemSink`, `ItemStream` and the `Service` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
+- **The new kind `wire`** (decision 21) uses the Kernel, contract packages, Chassis libraries and other wire packages, and holds no business logic. Services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
+- **Checking.** `arch-idlgen check` checks the wire packages as it checks the contract packages. A wire package has no snapshot of its own: its surface follows from its contract package's.
+- **Tests** (decisions 32 and 53). `tools/arch-idlgen/snapshots/wire/` holds the wire code generated from the rpc/v1 golden contracts: for `sample.cxi` and `kernel.cxi`, the Rust and the C# (`<pkg>.contract.cs`, `<pkg>.wire.cs` and the project files); for `sample-next.cxi` (sample 1.1.0), the Rust only. `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-idlgen` rewrites them.
+  - `testing/arch-wire-compile` compiles the Rust and runs every rpc/v1 golden file through it: its bytes and JSON must equal the reference codec's (`testing/arch-wire-ref`, decision 25). `testing/arch-wire-compile-next` compiles the 1.1.0 code, which `arch-rpc-demo` uses.
+  - `tests/Crossdock.Rpc.Tests` compiles the C# and runs the same golden files through it (`Golden.cs`): every value case round-trips through cxw and JSON, every reply goes through the generated client and dispatch, each skip case reads as the older reader must, and every `bad-` case is refused with its code. It also runs the generated client and dispatch over Kestrel (`Transport.cs`) and against the Rust demo, both ways (`CrossLanguage.cs`).
+
+### Rust wire API
+
+_Approved by the user in ARCH 7 (decisions 33 to 36) and built there._
+
+For `service Catalog` of package `sample`, `wire.rs` holds the items below. Futures are not `Send`: crossdb-rt runs each core's tasks on that core (decision 33).
+
+```rust
+#[allow(async_fn_in_trait)]
+pub trait CatalogServer {
+    // unary, `! E`: CallError<E> (decision 34)
+    async fn get(&self, ctx: &CallContext, id: Uuid) -> Result<Money, CallError<CatalogError>>;
+    // unary, no `! E`: Failure
+    async fn find(&self, ctx: &CallContext, name: String, limit: Option<i32>) -> Result<Option<Money>, Failure>;
+    // server streaming: the handler sends into a sink (decision 35)
+    async fn watch(&self, ctx: &CallContext, name: String, items: &mut ItemSink<'_, Money>) -> Result<(), Failure>;
+    // server streaming with `! E`: the head is sent before the first item (decision 36)
+    async fn follow(&self, ctx: &CallContext, name: String, items: &mut ItemSink<'_, Money>) -> Result<(), CallError<CatalogError>>;
+    // client streaming: the handler reads a stream
+    async fn upload(&self, ctx: &CallContext, items: ItemStream<'_, Money>) -> Result<i64, Failure>;
+}
+
+pub struct CatalogService<S>(pub S);              // impl<S: CatalogServer> arch_wire::Service
+pub struct CatalogClient<C> { /* channel */ }     // impl<C: arch_wire::Channel>
+
+impl<C: Channel> CatalogClient<C> {
+    pub fn new(channel: C) -> Self;
+    pub async fn get(&self, ctx: &CallContext, id: Uuid) -> Result<Money, CallError<CatalogError>>;
+    pub async fn watch<'c>(&'c self, ctx: &'c CallContext, name: String) -> Result<ItemStream<'c, Money>, Failure>;
+    pub async fn follow<'c>(&'c self, ctx: &'c CallContext, name: String) -> Result<ItemStream<'c, Money>, CallError<CatalogError>>;
+    pub async fn upload<'c>(&'c self, ctx: &'c CallContext) -> Result<ClientStream<'c, Money, i64>, Failure>;
+}
+```
+
+A method's parameters come in field-number order, as in the contract trait. `arch-wire` holds the shared types:
+
+| Type | What it is |
+| -- | -- |
+| `CallError<E>` | `Contract(E)` or `Status(Failure)`; `From<Failure>`, so `?` works on a `Failure` (decision 34) |
+| `Failure` | A gRPC status and message ([Status codes](ARCH-RPC-Format#status-codes)) |
+| `CallContext` | The deadline (on the runtime's monotonic clock, `Duration` since it started), the cancellation signal `Cancel` and the `Metadata`. `CallContext::new()`, `with_deadline`, `with_metadata`. A handler passes its own `ctx` to the calls it makes, so its deadline and cancellation carry on to them. |
+| `Metadata` | `traceparent: Option<TraceParent>`, `identity: Option<Vec<u8>>`, `idempotency_key: Option<Uuid>`, `priority: Priority`, with the header parsers and writers of [Metadata](ARCH-RPC-Format#metadata), so both ends share them |
+| `Cancel` | A one-shot signal: `is_cancelled()`, `cancelled().await`, and `fire()` for the transport |
+| `Channel` | The client side of a transport: `start(CallStart { path, ctx, idempotency_key })` opens a call. `arch-rpc` implements it on HTTP/2; a test can implement it in memory. A command's client sets `idempotency_key` from parameter 1, never from `ctx`. |
+| `Call` | One open call, at either end: `send(message)`, `close()` (the end of this side's messages), and `recv()`, which gives the peer's next message, `None` at its end, or the `Failure` the call ended with. Messages are cxw records; the transport frames them. |
+| `ItemSink<'c, T>` | Sends items: `send(&mut self, item).await`, which waits for HTTP/2 flow control. For a `! E` method it sends the success head before the first item. |
+| `ItemStream<'c, T>` | Reads items: `next(&mut self).await -> Option<Result<T, Failure>>` |
+| `ClientStream<'c, T, R>` | A client-streaming call: `items()` gives its `ItemSink`; `finish(self).await` ends the items and reads the reply, `Result<R, Failure>`. For a `! E` method, `R` is `Result<T, E>` and `finish_checked` gives `Result<T, CallError<E>>`. |
+| `Service` | What `arch-rpc` routes to: `methods()`, the path, kind and `@command` flag of each method, `call(index, ctx, &mut dyn Call)`, and `call_json(index, ctx, body)` for the JSON debug mode, which gives a `JsonOutcome` (`Value`, `ContractError` or `Failed`). |
+
+The generated dispatch does what the format requires of a server: exactly one request message for unary and server-streaming calls (otherwise status 13), `INVALID_ARGUMENT` for a request that doesn't decode or a command whose `idempotency-key` header is missing or differs from parameter 1, the reply record or the stream head, and `INTERNAL` for a reply the codec refuses to write or a `! E` error returned after items were sent. Deadlines and cancellation are `arch-rpc`'s: it fires `Cancel` and drops the handler's future.
+
+### C# wire API
+
+For `service Catalog` of package `sample`, `Sample.Wire.g.cs` (namespace `Crossdock.Sample.Contracts.Wire`) holds:
+
+| Item | What it is |
+| -- | -- |
+| `<Record>Codec` | The cxw and JSON codec of a record, an `IRecordCodec<T>`. A plain record's codec is a singleton, `Instance`; a generic record's takes one `IArg<P>` per type parameter, for example `new PageCodec<Money>(...)`. |
+| `<Enum>Codec` | A static class whose `Instance` is the enum's `EnumCodec` (its numbers and lower snake case names). |
+| `Catalog<Method>Request` | The request record of each method (its parameters, by field number) and its codec. A client-streaming method has none. |
+| `CatalogClient(IRpcChannel channel)` | Implements `ICatalog`: each method builds the request record, opens a call and reads the reply. |
+| `CatalogDispatch` | `IRpcDispatch<ICatalog>`: the method table and the server side of each method, cxw and JSON. `CatalogDispatch.Instance`. |
+| `CatalogEndpoints.MapCatalog()` | An `IEndpointRouteBuilder` extension: `POST /sample.Catalog/<method>` for each method. Each call resolves `ICatalog` from the request's services (decision 52). |
+
+`src/Crossdock.Rpc` holds the shared code:
+- `RpcChannel`, the HTTP/2 client: one `SocketsHttpHandler`, with HTTP/2 required, over a base address or a caller's `HttpMessageInvoker`.
+- `RpcEndpoints`, the ASP.NET Core binding.
+- `RpcScope`, an `AsyncLocal` deadline and `RpcMetadata` that a call sends and a handler runs in (decision 49).
+- `RpcException`, a transport failure with its `Status` and `Detail`.
+
+How failures surface (decision 51):
+- A contract error is a `Result<T, E>`'s error.
+- A transport failure is an `RpcException`.
+- Cancelling the caller's `CancellationToken` throws `OperationCanceledException`.
+- A handler that throws anything other than an `RpcException` ends the call with `INTERNAL`, "the handler threw an exception", and the exception is logged.
+
+What differs from the Rust side:
+- **Unknown paths.** Only a service's own paths are mapped, so a request for another path gets ASP.NET Core's 404, which a gRPC client reads as `UNIMPLEMENTED`. Rust's `arch-rpc` answers it Trailers-Only with status 12.
+- **Identity.** The client sends `crossdock-identity` only as visible ASCII (0x21 to 0x7E): .NET's header values are strings, not bytes (`src/Crossdock.Rpc/RpcChannel.cs`). Any other identity is `INVALID_ARGUMENT` before the call is sent.
+- **Unlistened streams.** A caller that never enumerates a server stream should dispose its enumerator; otherwise the call stays open until its deadline.
+- **`-> T? ! E`** can't be generated: `Result<T, TError>` constrains `T` to `notnull`. The contract generator has this limit for every method of that form, not only on the wire.
+
+
 ## Packages and versions
 
 - A file declares exactly one package, and its file name is `<package>.cxi`. Two files with the same package name are a `duplicate-name` error.
@@ -241,7 +385,7 @@ A package name with an underscore is joined in Pascal case for C# (`sample_base`
 
 **Layers.** The contract crates are in a new lowest policy layer, `contract`, below `foundation`, so a contract crate may depend only on other contract crates and on `crossdb-types`, never on ARCH's tooling. `arch-idl` is in `catalog` and `arch-idlgen` in `checks`. Approved by the user on 2026-12-10.
 
-**Every generated file** starts with a header naming the generator, the format version and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
+**Every generated file** starts with a header naming the generator, the format version (the lowest one that reads the source: 2 if it has a streaming method, otherwise 1) and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
 
 ## The Kernel
 
@@ -295,7 +439,7 @@ With no difference, the version must equal the snapshot's. With a difference, it
 
 ## Errors
 
-The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`, `bad-command`, `bad-const`. The last two were added by ARCH 2 (approved by the user on 2026-12-11).
+The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`, `bad-command`, `bad-const`, `bad-stream`. `bad-command` and `bad-const` were added by ARCH 2 (approved by the user on 2026-12-11), and `bad-stream` by format 2 (ARCH 7).
 
 When a file has more than one error after parsing, the one reported is the one with the smallest position. A number with a leading zero is reported by its context: `bad-version` in the version, `bad-number` for a field, parameter or enum number, `bad-decimal` in `decimal(p, s)`, `bad-annotation` in a duration, and `bad-const` in a constant's value.
 

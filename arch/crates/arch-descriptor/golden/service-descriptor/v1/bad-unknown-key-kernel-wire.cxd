@@ -1,0 +1,5 @@
+format: 1
+kind: kernel-wire
+name: kernel-wire
+context: kernel
+owner: crossdock-core

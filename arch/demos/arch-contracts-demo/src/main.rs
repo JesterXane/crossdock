@@ -281,7 +281,7 @@ fn generate() -> bool {
         }
     }
     println!(
-        "\n{same} of {total} generated files (2 packages, 6 files each) are byte-identical to the committed ones."
+        "\n{same} of {total} generated files (2 packages, 12 files each: 6 contract files and 6 wire files, 3 Rust and 3 C#) are byte-identical to the committed ones."
     );
     note("\n$ arch-idlgen check (on this repository)");
     let args: Vec<String> = ["check", "--root", &s(&repo())]
@@ -289,7 +289,7 @@ fn generate() -> bool {
         .map(|a| a.to_string())
         .collect();
     let checked = arch_idlgen::cli::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
-    code == 0 && same == total && total == 12 && checked == 0
+    code == 0 && same == total && total == 24 && checked == 0
 }
 
 /// Scene 2: a contract change needs exactly its version bump.
@@ -416,9 +416,9 @@ fn fitness_copy() -> Scratch {
     c
 }
 
-/// Removes from the copy `c` each C# contract package (`kind: contracts`) whose context has no descriptor under
-/// `src/`: the package of a Rust service in `arch/services/` (ARCH 5), whose own descriptor this C#-only copy does not
-/// hold. Descriptors are `key: value` lines (wiki ARCH-Service-Descriptor-Format), so a line scan finds the keys.
+/// Removes from the copy `c` each C# contract package (`kind: contracts`) and its wire package (`kind: wire`, ARCH 7)
+/// whose context has no descriptor under `src/`: the packages of a Rust service in `arch/services/` (ARCH 5), whose
+/// own descriptor this C#-only copy does not hold. Descriptors are `key: value` lines (wiki ARCH-Service-Descriptor-Format), so a line scan finds the keys.
 fn drop_rust_service_packages(c: &Scratch) {
     let mut descriptors = Vec::new();
     let mut stack = vec![c.path("src")];
@@ -442,7 +442,7 @@ fn drop_rust_service_packages(c: &Scratch) {
         .filter_map(|(_, t)| value(t, "name:"))
         .collect();
     for (path, text) in &descriptors {
-        let orphan = value(text, "kind:").as_deref() == Some("contracts")
+        let orphan = matches!(value(text, "kind:").as_deref(), Some("contracts" | "wire"))
             && value(text, "context:").is_some_and(|ctx| !names.contains(&ctx));
         if orphan {
             fs::remove_dir_all(path.parent().expect("project folder")).expect("remove");

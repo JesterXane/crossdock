@@ -1,4 +1,5 @@
-//! Rule 14: the generated code of every valid format-1 golden file (`arch/crates/arch-idl/golden/idl/v1/`). For each
+//! Rule 14: the generated code of every valid golden file of format 1 (`arch/crates/arch-idl/golden/idl/v1/`) and
+//! format 2 (`v2/`, streams, ARCH 7). For each
 //! `<name>.cxi` with a `.model` file, the generator's six files must equal `<name>.csproj`, `<name>.service.cxd`,
 //! `<name>.cs`, `<name>.Cargo.toml`, `<name>.lib.rs` and `<name>.rs`. The C# and Rust of `sample` and `sample_base`
 //! are compiled by `tests/Crossdock.ContractIdl.Tests` and `arch/testing/arch-idl-compile`.
@@ -11,11 +12,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/arch-idl/golden/idl/v1")
+    version_dir(1)
 }
 
-fn valid_cases() -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir())
+fn version_dir(v: u32) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../crates/arch-idl/golden/idl/v{v}"))
+}
+
+fn valid_cases(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
         .expect("golden directory")
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter_map(|n| n.strip_suffix(".model").map(str::to_string))
@@ -26,15 +31,24 @@ fn valid_cases() -> Vec<String> {
 
 #[test]
 fn every_valid_golden_file_generates_its_golden_code() {
+    check_generated(&dir(), 6);
+}
+
+#[test]
+fn every_valid_format_2_golden_file_generates_its_golden_code() {
+    check_generated(&version_dir(2), 3);
+}
+
+fn check_generated(dir: &Path, at_least: usize) {
     let write = std::env::var_os("ARCH_GOLDEN_WRITE").is_some();
-    let names = valid_cases();
-    assert!(names.len() >= 6, "{names:?}");
+    let names = valid_cases(dir);
+    assert!(names.len() >= at_least, "{names:?}");
     for name in &names {
-        let model = arch_idl::read_case(&dir(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let model = arch_idl::read_case(dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         let outputs = arch_idlgen::package_outputs(&model, &model.files[0], &format!("{name}.cxi"));
         assert_eq!(outputs.len(), arch_idlgen::KINDS.len());
         for (o, (kind, suffix)) in outputs.iter().zip(arch_idlgen::KINDS) {
-            let path = dir().join(format!("{name}{suffix}"));
+            let path = dir.join(format!("{name}{suffix}"));
             if !path.exists() && write {
                 fs::write(&path, &o.text).unwrap();
                 continue;
@@ -95,7 +109,7 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert_eq!(run(&["check", "--root", r]).0, 1, "nothing generated yet");
     let (code, out) = run(&["generate", "--root", r]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("3 package(s), 18 file(s) written"), "{out}");
+    assert!(out.contains("3 package(s), 36 file(s) written"), "{out}");
     let (code, out) = run(&["check", "--root", r]);
     assert_eq!(code, 1, "no snapshots yet: {out}");
     assert!(
@@ -121,7 +135,7 @@ fn generate_then_check_passes_and_a_hand_edit_or_a_removed_package_fails() {
     assert!(
         run(&["generate", "--root", r])
             .1
-            .contains("0 file(s) written, 18 unchanged")
+            .contains("0 file(s) written, 36 unchanged")
     );
     // CRLF in a checkout is not a difference.
     let lib = root.join("arch/contracts/sample/src/lib.rs");

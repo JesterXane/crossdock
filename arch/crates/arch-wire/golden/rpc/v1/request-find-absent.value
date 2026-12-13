@@ -1,0 +1,1 @@
+sample.Catalog.find(name: "A-1")

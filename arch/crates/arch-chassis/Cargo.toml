@@ -15,5 +15,13 @@ arch-catalog-model = { path = "../arch-catalog-model" }
 arch-descriptor = { path = "../arch-descriptor" }
 arch-http = { path = "../arch-http" }
 arch-json = { path = "../arch-json" }
+arch-rpc = { path = "../arch-rpc" }
+arch-wire = { path = "../arch-wire" }
 crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
 crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
+
+[dev-dependencies]
+arch-wire-compile = { path = "../../testing/arch-wire-compile" }
+contract-kernel = { package = "arch-wire-compile-kernel", path = "../../testing/arch-wire-compile-kernel" }
+contract-sample = { package = "arch-wire-compile-sample", path = "../../testing/arch-wire-compile-sample" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

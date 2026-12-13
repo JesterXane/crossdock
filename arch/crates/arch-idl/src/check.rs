@@ -254,6 +254,7 @@ impl Ctx<'_> {
                         }
                         self.not_raw(&m.name);
                         self.method_annotations(&m.annotations);
+                        self.streams(m);
                         if m.is_command() {
                             self.command(m);
                         }
@@ -284,7 +285,7 @@ impl Ctx<'_> {
                         self.ty(&m.result, &[], &mut used);
                         if let Some(e) = &m.error {
                             self.ty(e, &[], &mut used);
-                            if m.result.optional {
+                            if m.result.optional && !m.result_stream {
                                 self.err(
                                     code::BAD_RESULT,
                                     m.result.pos,
@@ -383,6 +384,84 @@ impl Ctx<'_> {
         }
     }
 
+    /// Format 2's streams: a client-streaming method has one parameter, numbered 1; no method streams both ways;
+    /// a streamed type is a record, not optional; and a streaming method has no `@cache`.
+    fn streams(&mut self, m: &Method) {
+        let client = m.client_streams();
+        if client {
+            for (i, p) in m.params.iter().enumerate() {
+                if !p.stream {
+                    self.err(
+                        code::BAD_STREAM,
+                        p.number.pos,
+                        format!(
+                            "client-streaming method `{}` takes only its stream parameter",
+                            m.name.text
+                        ),
+                    );
+                } else if i > 0 || m.params.len() > 1 {
+                    self.err(
+                        code::BAD_STREAM,
+                        p.number.pos,
+                        format!(
+                            "client-streaming method `{}` takes exactly one parameter",
+                            m.name.text
+                        ),
+                    );
+                } else if p.number.value() != Some(1) {
+                    self.err(
+                        code::BAD_STREAM,
+                        p.number.pos,
+                        "a client-streaming method's stream parameter is numbered 1",
+                    );
+                }
+            }
+            if m.result_stream {
+                self.err(
+                    code::BAD_STREAM,
+                    m.result.pos,
+                    format!("method `{}` cannot stream both ways (bidirectional streaming is left for a later format)", m.name.text),
+                );
+            }
+        }
+        for p in m.params.iter().filter(|p| p.stream) {
+            self.streamed(&p.ty);
+        }
+        if m.result_stream {
+            self.streamed(&m.result);
+        }
+        if client || m.result_stream {
+            for a in m.annotations.iter().filter(|a| a.name.text == "cache") {
+                self.err(
+                    code::BAD_ANNOTATION,
+                    a.pos,
+                    "`@cache` cannot be given on a streaming method",
+                );
+            }
+        }
+    }
+
+    /// A streamed type: a record (or a generic record with its type arguments), not optional.
+    fn streamed(&mut self, t: &Type) {
+        let ok = !t.optional
+            && match &t.base {
+                Base::Named(name, _) => match resolve(self.files, self.f, &[], &name.text) {
+                    Some(Target::Decl { decl, .. }) => matches!(decl.kind, DeclKind::Record(_)),
+                    // Already reported as unknown-type.
+                    None => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+        if !ok {
+            self.err(
+                code::BAD_STREAM,
+                t.pos,
+                "a stream carries records: the streamed type must be a record, not optional",
+            );
+        }
+    }
+
     /// `@command`: parameter 1 is the Kernel's `IdempotencyKey`, not optional.
     fn command(&mut self, m: &Method) {
         let Some(p) = m.params.iter().find(|p| p.number.value() == Some(1)) else {
@@ -398,6 +477,17 @@ impl Ctx<'_> {
             );
             return;
         };
+        if p.stream {
+            self.err(
+                code::BAD_COMMAND,
+                p.ty.pos,
+                format!(
+                    "command `{}` cannot stream its parameters: parameter 1 must be `IdempotencyKey` from package `kernel`",
+                    m.name.text
+                ),
+            );
+            return;
+        }
         let ok = !p.ty.optional
             && matches!(&p.ty.base, Base::Named(n, args) if args.is_empty()
                 && n.text == "IdempotencyKey"

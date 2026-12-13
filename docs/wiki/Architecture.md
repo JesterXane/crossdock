@@ -11,7 +11,7 @@ The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech 
 | The app and its modules (`src/`) | C# on .NET 10 | Built |
 | CrossDB (`crossdb/`) | Rust, standard library only | In progress |
 | MSG, the broker | C# today (`src/Modules/Crossdock.Messaging`). Rust, standard library only, after the rewrite | Rewrite planned (JAM-910) |
-| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1); the contract IDL and its C# and Rust generator (ARCH 7a); the Kernel and per-context contract packages, with snapshots and version checks (ARCH 2); the service chassis (ARCH 4); the golden-path service template, the rule test kit and problem catalogs (ARCH 5) |
+| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1); the contract IDL and its C# and Rust generator (ARCH 7a); the Kernel and per-context contract packages, with snapshots and version checks (ARCH 2); the service chassis (ARCH 4); the golden-path service template, the rule test kit and problem catalogs (ARCH 5); the internal RPC protocol, with its Rust and C# codecs and transports (ARCH 7) |
 | The ORM (epic JAM-956) | Rust core, standard library only (`orm/`); C# wrapper (`src/Crossdock.Orm`, planned) | In progress: the `orm/` workspace and its CI job (ORM 1); the schema language's parser and printer, `orm-schema` (ORM 2). EF Core and SQLite run the app until ORM 12 |
 | Every other epic | C# on .NET until the epic decides at its start | Decided at epic start |
 | Frontends | Each gets its own stack review when built | Not chosen |
@@ -111,6 +111,17 @@ Since ARCH 7a (JAM-1031) a contract package can be declared once, in our own int
 - **Committed, and checked.** The generated files are committed. The ARCH CI job runs `arch-idlgen check`, which fails if any differs from a fresh run. So `dotnet build` needs no Rust.
 - **Packages (ARCH 2).** `contracts/kernel.cxi` (the Kernel, 1.0.0) and `contracts/pim.cxi` (PIM, 1.0.0). A context gets its package with its first published type.
 - **Versions are checked (ARCH 2).** Each package has a snapshot, `contracts/<package>.api`, its checked model printed as canonical `.cxi`. `arch-idlgen check` grades the changes since the snapshot (major, minor or patch; wiki [ARCH Contract IDL Format](ARCH-Contract-IDL-Format)) and fails unless the version is exactly the next one of that size. `arch-idlgen snapshot` writes the snapshot, and refuses a wrong version. A Kernel version also needs its reason in `contracts/kernel.changes`. On the .NET side, `SurfaceSnapshotTests` compares each package's hand-written C# surface with `contracts/<package>.cs.api`, and holds the Kernel's exact type list.
+
+## Internal RPC (ARCH 7)
+
+Since ARCH 7 (JAM-674) one service can call another over our own RPC protocol, specified on [ARCH RPC Format](ARCH-RPC-Format) (format `rpc/1`): gRPC's HTTP/2 wire protocol, implemented from scratch, carrying **cxw** messages (Protocol Buffers' wire format keyed by the IDL's field numbers), plus a JSON debug mode on the same paths for curl.
+
+- **Rust:** `arch-wire` (`arch/crates/arch-wire`, layer `foundation`) is the message layer: cxw, the JSON mapping, the framing, status codes, metadata and the call context. `arch-rpc` (`arch/crates/arch-rpc`, layer `runtime`) is the transport on `arch-http`'s HTTP/2: `RpcServer`, which the chassis mounts with `Setup::rpc`, and the client `RpcChannel`.
+- **C#:** `src/Crossdock.Rpc` (a `library`) is the same protocol on ASP.NET Core and `HttpClient`.
+- **Generated wire packages.** `arch-idlgen` writes, beside each contract package, its wire package: the Rust crate `arch/contracts/<package>-wire` and the C# project `Crossdock.<Ctx>.Contracts.Wire` (descriptor kind `wire`), with a codec per record and enum, a client and a dispatch per service. The Kernel's is `kernel-wire` (`Crossdock.Kernel.Wire`, kind `kernel-wire`). Today they exist for the Kernel and PIM.
+- **Methods** can be unary, server-streaming or client-streaming (`stream` in the IDL, format 2); bidirectional streaming is left for a later format. Every call carries an optional deadline (`grpc-timeout`), cancellation, a trace context, a caller identity and, for an `@command` method, its idempotency key.
+- **Tested both ways.** Both implementations read and write every golden file in `arch/crates/arch-wire/golden/rpc/v1/`, and the cross-language tests run the C# client against the Rust server and the Rust client against the C# server.
+- **Not yet used by the app.** No module calls another over RPC yet. Wiring cross-context calls through generated clients is ARCH 8 (CLAUDE.md rule 9).
 
 ## Data
 

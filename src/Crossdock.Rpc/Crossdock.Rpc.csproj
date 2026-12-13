@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 7 (JAM-674): the hand-written C# side of the internal RPC protocol (wiki ARCH-RPC-Format): the cxw codec
+       objects, the JSON debug mode, the client channel over HttpClient (HTTP/2) and the ASP.NET Core server binding
+       that the generated `.Wire` projects build on. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

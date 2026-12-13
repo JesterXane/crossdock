@@ -160,7 +160,8 @@ pub fn load(root: &Path) -> (Repo, Vec<Finding>) {
 
 /// A Rust path dependency on a generated contract crate, `arch/contracts/<package>` (ARCH 7a), refers to that
 /// package's descriptor, which sits next to its C# project: `<package>-contracts`, or `kernel` for the Kernel (ARCH
-/// 5, JAM-672). So a Rust service declares its contracts under `libraries` as a C# one does.
+/// 5, JAM-672). A wire crate, `arch/contracts/<package>-wire` (ARCH 7), refers to the wire package's descriptor,
+/// `<package>-wire`. So a Rust service declares its contracts under `libraries` as a C# one does.
 fn contract_crates(repo: &mut Repo) {
     let dirs: BTreeMap<String, String> = repo
         .descriptors
@@ -168,7 +169,10 @@ fn contract_crates(repo: &mut Repo) {
         .filter(|d| {
             matches!(
                 d.desc.kind(),
-                arch_catalog_model::Kind::Contracts | arch_catalog_model::Kind::Kernel
+                arch_catalog_model::Kind::Contracts
+                    | arch_catalog_model::Kind::Wire
+                    | arch_catalog_model::Kind::Kernel
+                    | arch_catalog_model::Kind::KernelWire
             )
         })
         .map(|d| (d.desc.name.name.clone(), d.dir.clone()))
@@ -181,8 +185,9 @@ fn contract_crates(repo: &mut Repo) {
             if package.contains('/') {
                 continue;
             }
-            let name = if package == "kernel" {
-                "kernel".to_string()
+            // A wire crate, `arch/contracts/<package>-wire` (ARCH 7), is the wire package `<package>-wire`.
+            let name = if package == "kernel" || package.ends_with("-wire") {
+                package.to_string()
             } else {
                 format!("{package}-contracts")
             };

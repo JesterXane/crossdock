@@ -1,0 +1,11 @@
+/// `stream` is still an identifier everywhere but before a streamed type.
+@owner(team: "crossdock-core")
+package stream_word 1.0.0;
+
+record Flow {
+  1: stream: text;
+}
+
+service Streams {
+  stream(1: stream: text) -> Flow;
+}
