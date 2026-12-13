@@ -464,7 +464,7 @@ An `ANY` value is its type's descriptor and the value. A `RECORD` value is its f
 
 ## doc-binary/1
 
-**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 and 190; rule 14).
 
 How a `DOCUMENT` is stored (decisions 43 and 188). It has the same nodes and tags as [Document values](#document-values), which stays the value and key form. Each array and object adds an offset table, so a member is found by binary search on its name and an element by its index, without decoding the nodes before it. The idea follows PostgreSQL's binary `jsonb` storage ([JSON Types](https://www.postgresql.org/docs/current/datatype-json.html)); the byte layout is CrossDB's own. Owner: `crossdb-types`. Integers are little-endian `u32`; the image has no alignment.
 
@@ -547,7 +547,7 @@ An **element block** holds m elements of one type: `u32` m, 4 reserved zero byte
 
 ## row-record/2
 
-**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 and 191; rule 14).
 
 `row-record/2` is [`row-record/1`](#row-record1) with record version 2, and with new bytes for `DOCUMENT` and `JSON` columns only (decision 188). Every other type, the header, the null bitmap, the fixed part, the offset array and the padding are as in version 1, and a nested `ROW` value is a version 2 record. Version 1 records stay readable; new records are version 2.
 
@@ -908,7 +908,7 @@ Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). The a
 
 ### DOC pages (`page-doc/1`)
 
-**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 and 192; rule 14).
 
 A document or `JSON` value too large to store inline is stored as a chain of `DOC` pages (page type 5), in the size class of its table's nodes (decisions 44 and 189). Each page holds the next chunk of the value's stored bytes.
 
@@ -1213,7 +1213,7 @@ Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). Valid
 
 ### DOC operations (DB 18)
 
-**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet. Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment.
+Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 and 192; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment.
 
 | Operation | Name | Old bytes | New bytes | Redo | Undo |
 | -- | -- | -- | -- | -- | -- |
