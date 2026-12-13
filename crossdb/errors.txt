@@ -52,6 +52,7 @@ SqlJsonItemCannotBeCastToTargetType 2203G no JAM-745 A SQL/JSON item cannot be c
 class 23 CrossDbIntegrityException Integrity constraint violation
 NotNullViolation 23502 no JAM-738 A NOT NULL column was given no value.
 UniqueViolation 23505 no JAM-738 A row would duplicate a key that must be unique.
+JsonSchemaViolation 23514 no JAM-745 A document does not match the JSON Schema its column declares.
 
 class 40 CrossDbSerializationException Transaction rollback
 SerializationFailure 40001 yes JAM-738 The transaction could not be serialized with concurrent ones and was rolled back.
@@ -69,6 +70,7 @@ class 54 CrossDbProgramLimitException Program limit exceeded
 WalHoldLimitReached 54000 no JAM-743 A retention hold could not be set because the log already has the most holds it allows.
 IndexEntryTooLarge 54000 no JAM-745 A B+tree entry is larger than the quarter of a node that one entry may take.
 IdSpaceExhausted 54000 no JAM-745 An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32.
+RegexStepBudgetExhausted 54001 no JAM-745 A regular expression used up its step budget while matching.
 
 class 55 CrossDbObjectStateException Object not in prerequisite state
 DirectoryInUse 55006 no JAM-738 The data directory is locked by another CrossDB process.

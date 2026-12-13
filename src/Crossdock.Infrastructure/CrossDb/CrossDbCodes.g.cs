@@ -60,6 +60,8 @@ public static class CrossDbCodes
     public const string NotNullViolation = "NotNullViolation";
     /// <summary>A row would duplicate a key that must be unique. (23505.)</summary>
     public const string UniqueViolation = "UniqueViolation";
+    /// <summary>A document does not match the JSON Schema its column declares. (23514.)</summary>
+    public const string JsonSchemaViolation = "JsonSchemaViolation";
     /// <summary>The transaction could not be serialized with concurrent ones and was rolled back. (40001, transient.)</summary>
     public const string SerializationFailure = "SerializationFailure";
     /// <summary>The transaction was chosen as the victim of a deadlock and was rolled back. (40P01, transient.)</summary>
@@ -78,6 +80,8 @@ public static class CrossDbCodes
     public const string IndexEntryTooLarge = "IndexEntryTooLarge";
     /// <summary>An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. (54000.)</summary>
     public const string IdSpaceExhausted = "IdSpaceExhausted";
+    /// <summary>A regular expression used up its step budget while matching. (54001.)</summary>
+    public const string RegexStepBudgetExhausted = "RegexStepBudgetExhausted";
     /// <summary>The data directory is locked by another CrossDB process. (55006.)</summary>
     public const string DirectoryInUse = "DirectoryInUse";
     /// <summary>The unit named for release from quarantine is not quarantined. (55000.)</summary>
@@ -184,6 +188,7 @@ public static class CrossDbCodes
         [SqlJsonItemCannotBeCastToTargetType] = new("SqlJsonItemCannotBeCastToTargetType", "2203G", false, "A SQL/JSON item cannot be converted to the requested type."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
+        [JsonSchemaViolation] = new("JsonSchemaViolation", "23514", false, "A document does not match the JSON Schema its column declares."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),
         [Deadlock] = new("Deadlock", "40P01", true, "The transaction was chosen as the victim of a deadlock and was rolled back."),
         [CrossQlError] = new("CrossQlError", "42000", false, "A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why."),
@@ -193,6 +198,7 @@ public static class CrossDbCodes
         [WalHoldLimitReached] = new("WalHoldLimitReached", "54000", false, "A retention hold could not be set because the log already has the most holds it allows."),
         [IndexEntryTooLarge] = new("IndexEntryTooLarge", "54000", false, "A B+tree entry is larger than the quarter of a node that one entry may take."),
         [IdSpaceExhausted] = new("IdSpaceExhausted", "54000", false, "An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32."),
+        [RegexStepBudgetExhausted] = new("RegexStepBudgetExhausted", "54001", false, "A regular expression used up its step budget while matching."),
         [DirectoryInUse] = new("DirectoryInUse", "55006", false, "The data directory is locked by another CrossDB process."),
         [UnitNotQuarantined] = new("UnitNotQuarantined", "55000", false, "The unit named for release from quarantine is not quarantined."),
         [WalHoldUnknown] = new("WalHoldUnknown", "55000", false, "The retention hold named for moving or release does not exist."),

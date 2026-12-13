@@ -99,6 +99,8 @@ codes! {
     /// `AFTER MATCH SKIP TO` names a variable that maps no row of the match, or the match's first row (DB 41
     /// decision 59).
     skip_failed = "CQ-RUN-0020", "22000";
+    /// An ECMA-262 regular expression's backtracking matcher used up its step budget (DB 18 decision 222).
+    regex_budget = "CQ-RUN-0021", "54001";
     /// A NOT NULL column would get a null.
     not_null_violation = "CQ-DML-0002", "23502";
     /// A primary or unique key would be duplicated.
@@ -107,6 +109,8 @@ codes! {
     foreign_key_violation = "CQ-DML-0004", "23503";
     /// A CHECK constraint would be false.
     check_violation = "CQ-DML-0005", "23514";
+    /// A document doesn't match the JSON Schema its column declares (DB 18 decision 223).
+    json_schema_violation = "CQ-DML-0009", "23514";
     /// MERGE matched one target row with more than one source row.
     merge_many = "CQ-DML-0006", "21000";
     /// An identity column `GENERATED ALWAYS` or a generated column was given a value.

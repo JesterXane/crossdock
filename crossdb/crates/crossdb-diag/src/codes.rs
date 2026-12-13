@@ -58,6 +58,8 @@ pub enum Code {
     NotNullViolation,
     /// A row would duplicate a key that must be unique. (23505.)
     UniqueViolation,
+    /// A document does not match the JSON Schema its column declares. (23514.)
+    JsonSchemaViolation,
     /// The transaction could not be serialized with concurrent ones and was rolled back. (40001, transient.)
     SerializationFailure,
     /// The transaction was chosen as the victim of a deadlock and was rolled back. (40P01, transient.)
@@ -76,6 +78,8 @@ pub enum Code {
     IndexEntryTooLarge,
     /// An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. (54000.)
     IdSpaceExhausted,
+    /// A regular expression used up its step budget while matching. (54001.)
+    RegexStepBudgetExhausted,
     /// The data directory is locked by another CrossDB process. (55006.)
     DirectoryInUse,
     /// The unit named for release from quarantine is not quarantined. (55000.)
@@ -183,6 +187,7 @@ impl Code {
         Code::SqlJsonItemCannotBeCastToTargetType,
         Code::NotNullViolation,
         Code::UniqueViolation,
+        Code::JsonSchemaViolation,
         Code::SerializationFailure,
         Code::Deadlock,
         Code::CrossQlError,
@@ -192,6 +197,7 @@ impl Code {
         Code::WalHoldLimitReached,
         Code::IndexEntryTooLarge,
         Code::IdSpaceExhausted,
+        Code::RegexStepBudgetExhausted,
         Code::DirectoryInUse,
         Code::UnitNotQuarantined,
         Code::WalHoldUnknown,
@@ -261,6 +267,7 @@ impl Code {
             Code::SqlJsonItemCannotBeCastToTargetType => "SqlJsonItemCannotBeCastToTargetType",
             Code::NotNullViolation => "NotNullViolation",
             Code::UniqueViolation => "UniqueViolation",
+            Code::JsonSchemaViolation => "JsonSchemaViolation",
             Code::SerializationFailure => "SerializationFailure",
             Code::Deadlock => "Deadlock",
             Code::CrossQlError => "CrossQlError",
@@ -270,6 +277,7 @@ impl Code {
             Code::WalHoldLimitReached => "WalHoldLimitReached",
             Code::IndexEntryTooLarge => "IndexEntryTooLarge",
             Code::IdSpaceExhausted => "IdSpaceExhausted",
+            Code::RegexStepBudgetExhausted => "RegexStepBudgetExhausted",
             Code::DirectoryInUse => "DirectoryInUse",
             Code::UnitNotQuarantined => "UnitNotQuarantined",
             Code::WalHoldUnknown => "WalHoldUnknown",
@@ -340,6 +348,7 @@ impl Code {
             Code::SqlJsonItemCannotBeCastToTargetType => "2203G",
             Code::NotNullViolation => "23502",
             Code::UniqueViolation => "23505",
+            Code::JsonSchemaViolation => "23514",
             Code::SerializationFailure => "40001",
             Code::Deadlock => "40P01",
             Code::CrossQlError => "42000",
@@ -349,6 +358,7 @@ impl Code {
             Code::WalHoldLimitReached => "54000",
             Code::IndexEntryTooLarge => "54000",
             Code::IdSpaceExhausted => "54000",
+            Code::RegexStepBudgetExhausted => "54001",
             Code::DirectoryInUse => "55006",
             Code::UnitNotQuarantined => "55000",
             Code::WalHoldUnknown => "55000",
@@ -419,6 +429,7 @@ impl Code {
             Code::SqlJsonItemCannotBeCastToTargetType => false,
             Code::NotNullViolation => false,
             Code::UniqueViolation => false,
+            Code::JsonSchemaViolation => false,
             Code::SerializationFailure => true,
             Code::Deadlock => true,
             Code::CrossQlError => false,
@@ -428,6 +439,7 @@ impl Code {
             Code::WalHoldLimitReached => false,
             Code::IndexEntryTooLarge => false,
             Code::IdSpaceExhausted => false,
+            Code::RegexStepBudgetExhausted => false,
             Code::DirectoryInUse => false,
             Code::UnitNotQuarantined => false,
             Code::WalHoldUnknown => false,
@@ -498,6 +510,7 @@ impl Code {
             Code::SqlJsonItemCannotBeCastToTargetType => "A SQL/JSON item cannot be converted to the requested type.",
             Code::NotNullViolation => "A NOT NULL column was given no value.",
             Code::UniqueViolation => "A row would duplicate a key that must be unique.",
+            Code::JsonSchemaViolation => "A document does not match the JSON Schema its column declares.",
             Code::SerializationFailure => "The transaction could not be serialized with concurrent ones and was rolled back.",
             Code::Deadlock => "The transaction was chosen as the victim of a deadlock and was rolled back.",
             Code::CrossQlError => "A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why.",
@@ -507,6 +520,7 @@ impl Code {
             Code::WalHoldLimitReached => "A retention hold could not be set because the log already has the most holds it allows.",
             Code::IndexEntryTooLarge => "A B+tree entry is larger than the quarter of a node that one entry may take.",
             Code::IdSpaceExhausted => "An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32.",
+            Code::RegexStepBudgetExhausted => "A regular expression used up its step budget while matching.",
             Code::DirectoryInUse => "The data directory is locked by another CrossDB process.",
             Code::UnitNotQuarantined => "The unit named for release from quarantine is not quarantined.",
             Code::WalHoldUnknown => "The retention hold named for moving or release does not exist.",

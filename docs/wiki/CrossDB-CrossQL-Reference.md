@@ -602,6 +602,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0006` | `21000` | run | relational | MERGE matched one target row with more than one source row |
 | `CQ-DML-0007` | `428C9` | run | relational | an identity column GENERATED ALWAYS or a generated column was given a value |
 | `CQ-DML-0008` | `21000` | run | relational | one statement would change the same row more than once |
+| `CQ-DML-0009` | `23514` | run | document | a document doesn't match the JSON Schema its column declares |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -682,6 +683,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0018` | `22013` | run | relational | a window frame's PRECEDING or FOLLOWING offset is negative |
 | `CQ-RUN-0019` | `22004` | run | relational | a window frame's PRECEDING or FOLLOWING offset is NULL |
 | `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
+| `CQ-RUN-0021` | `54001` | run | - | a regular expression used up its step budget while matching |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |

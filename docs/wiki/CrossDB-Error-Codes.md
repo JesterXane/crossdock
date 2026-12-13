@@ -61,6 +61,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | -- | -- | -- | -- | -- |
 | `NotNullViolation` | `23502` | no | JAM-738 | A NOT NULL column was given no value. |
 | `UniqueViolation` | `23505` | no | JAM-738 | A row would duplicate a key that must be unique. |
+| `JsonSchemaViolation` | `23514` | no | JAM-745 | A document does not match the JSON Schema its column declares. |
 
 ## Class 40: Transaction rollback
 
@@ -98,6 +99,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `WalHoldLimitReached` | `54000` | no | JAM-743 | A retention hold could not be set because the log already has the most holds it allows. |
 | `IndexEntryTooLarge` | `54000` | no | JAM-745 | A B+tree entry is larger than the quarter of a node that one entry may take. |
 | `IdSpaceExhausted` | `54000` | no | JAM-745 | An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. |
+| `RegexStepBudgetExhausted` | `54001` | no | JAM-745 | A regular expression used up its step budget while matching. |
 
 ## Class 55: Object not in prerequisite state
 

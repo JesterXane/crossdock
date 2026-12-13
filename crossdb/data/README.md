@@ -7,6 +7,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 ## Licences
 
 - `unicode/18.0.0/`: Unicode License v3, `unicode/18.0.0/license.txt`, fetched from https://www.unicode.org/license.txt. The Unicode terms of use (https://www.unicode.org/copyright.html, section 3.3) apply it to all Unicode Data Files under https://www.unicode.org/Public/.
+- `unicode/17.0.0/`: Unicode License v3, `unicode/17.0.0/license.txt`, fetched from https://www.unicode.org/license.txt (byte for byte the same file as 18.0.0's).
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
 - `icu/79.1/`: Unicode License v3, `icu/79.1/LICENSE`, the `LICENSE` file of the ICU repository at tag `release-79.1`.
 - `tz/2026f/`: public domain, `tz/2026f/LICENSE` ("all files in the tz code and data (including this LICENSE file) are in the public domain"; the BSD-licensed files it names are not pinned).
@@ -19,7 +20,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 ## Unicode 18.0.0
 
-Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names, and `ucd/PropertyAliases.txt`, `ucd/PropertyValueAliases.txt`, `ucd/ScriptExtensions.txt` and `ucd/extracted/DerivedBinaryProperties.txt`, fetched 2026-12-13 by DB 18 (JAM-745) for the ECMA-262 regular expressions' property escapes.
+Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names, and `ucd/PropertyAliases.txt`, `ucd/PropertyValueAliases.txt`, `ucd/ScriptExtensions.txt` and `ucd/extracted/DerivedBinaryProperties.txt`, fetched 2026-12-13 by DB 18 (JAM-745) for the ECMA-262 regular expressions' property escapes, and `ucd/extracted/DerivedGeneralCategory.txt`, fetched 2026-12-13 by DB 18 for the test262 runner (below).
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
@@ -50,6 +51,26 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/ucd/auxiliary/WordBreakTest.txt` | 322136 | `3dd70c071781276067c680d87303f60434adce7b067bd063194af374edad86a5` |
 | `unicode/18.0.0/ucd/emoji/emoji-data.txt` | 108719 | `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1` |
 | `unicode/18.0.0/ucd/extracted/DerivedBinaryProperties.txt` | 18081 | `f4336d325727d94c31f06b660488f5213a5b6f6cf8bb55b090f87bac704805a5` |
+| `unicode/18.0.0/ucd/extracted/DerivedGeneralCategory.txt` | 282143 | `d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94` |
+
+## Unicode 17.0.0 (test only)
+
+Released 2025-09-09 (https://www.unicode.org/versions/Unicode17.0.0/). Source: `ucd/` from https://www.unicode.org/Public/17.0.0/ucd/, fetched 2026-12-13 by DB 18 (JAM-745, decision 221). Nothing CrossDB ships is generated from these files. test262's property escape tests (`test262/e4a5a93/`) are generated for Unicode 17.0.0, while CrossDB's tables are Unicode 18.0.0; the runner (`crates/crossdb-exec/tests/test262.rs`) reads these files and the 18.0.0 ones to allow a difference only at a code point whose property value changed between the two versions. Licence: `unicode/17.0.0/license.txt`, the same Unicode License v3 file as 18.0.0's.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `unicode/17.0.0/license.txt` | 1995 | `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96` |
+| `unicode/17.0.0/ucd/DerivedCoreProperties.txt` | 1134783 | `24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08` |
+| `unicode/17.0.0/ucd/DerivedNormalizationProps.txt` | 1377582 | `71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488` |
+| `unicode/17.0.0/ucd/PropList.txt` | 145465 | `130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd` |
+| `unicode/17.0.0/ucd/PropertyAliases.txt` | 9619 | `4441f573caf952ffece1d7c892e7715bd7136dfc26f96eb6f268bf1e474715fb` |
+| `unicode/17.0.0/ucd/PropertyValueAliases.txt` | 81858 | `64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a` |
+| `unicode/17.0.0/ucd/ReadMe.txt` | 740 | `9fe1a90bd32659d7953616283dc2bffaa165518aae9ace026040c42c559ba606` |
+| `unicode/17.0.0/ucd/ScriptExtensions.txt` | 20707 | `ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6` |
+| `unicode/17.0.0/ucd/Scripts.txt` | 192460 | `9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf` |
+| `unicode/17.0.0/ucd/emoji/emoji-data.txt` | 107324 | `2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b` |
+| `unicode/17.0.0/ucd/extracted/DerivedBinaryProperties.txt` | 17476 | `13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a` |
+| `unicode/17.0.0/ucd/extracted/DerivedGeneralCategory.txt` | 277514 | `d62e5bab70ca74f099343f71224fa051cb1fdd61a1ab45c0488c44cfc0b6102e` |
 
 ## CLDR 49
 
