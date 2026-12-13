@@ -189,6 +189,7 @@ dependencies = [
  "arch-wire-compile-sample",
  "arch-wire-compile-sample-next",
  "contract-kernel",
+ "contract-kernel-wire",
  "contract-pim",
  "contract-pim-wire",
  "crossdb-rt",

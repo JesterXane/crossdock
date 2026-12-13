@@ -175,7 +175,7 @@ Format 1 has three annotations. Any other annotation, one in the wrong place, on
 
 ## Format 2: streams
 
-_Draft for the user's approval (ARCH 7, JAM-674, decisions 4 and 17 to 20)._
+_Approved by the user in ARCH 7 (JAM-674, decisions 4 and 17 to 20) and built there._
 
 Format 2 adds **streaming methods** for ARCH 7's RPC protocol ([ARCH RPC Format](ARCH-RPC-Format)). A format-2 reader reads every format-1 file to the same model and generates the same code, so a file needs no version marker.
 
@@ -213,7 +213,7 @@ The paths are written in full in generated code, as for every other type. The he
 
 ## Wire packages (ARCH 7)
 
-_Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17, 21 and 23)._
+_Approved by the user in ARCH 7 (JAM-674, decisions 5, 7, 9, 17, 21, 23, 47 to 52 and 55) and built there._
 
 `arch-idlgen generate` also writes a **wire package** for every contract package: the cxw codec ([ARCH RPC Format](ARCH-RPC-Format)), the async server binding and the typed client. It is separate from the contract package, so the contract package's generated files stay as format 1 defines them, and a project that only needs the types doesn't take the RPC code.
 
@@ -226,15 +226,17 @@ _Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17, 21 and 2
 | `src/Crossdock.Pim.Contracts.Wire/service.cxd` | `kind: wire`, `name: pim-wire`, `context: pim`, the `@owner` team, and `libraries:` listing `pim-contracts`, `rpc` and each used package's wire package |
 | `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` | The C# codec for every record and enum, a client class implementing `IItemCatalog` over HTTP/2, and an ASP.NET Core endpoint binding that serves any `IItemCatalog` |
 
-- **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`, `name: kernel-wire`).
+- **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`). Its `service.cxd` has the kind `kernel-wire` (decision 55), with `name: kernel-wire` and no context: it uses only the Kernel and libraries (`kernel`, `rpc`), and wire packages, services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 - **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `foundation`, beside `arch-json`, which its JSON mapping uses (decision 23): the cxw primitives, the codec values, `CallContext`, the `Channel` and `Call` traits, `ItemSink`, `ItemStream` and the `Service` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
 - **The new kind `wire`** (decision 21) uses the Kernel, contract packages, Chassis libraries and other wire packages, and holds no business logic. Services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 - **Checking.** `arch-idlgen check` checks the wire packages as it checks the contract packages. A wire package has no snapshot of its own: its surface follows from its contract package's.
-- **Tests** (decision 32). `tools/arch-idlgen/snapshots/wire/` holds the wire code generated from the rpc/v1 golden contracts (`sample.cxi`, `kernel.cxi`); `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-idlgen` rewrites it. `testing/arch-wire-compile` compiles it and runs every rpc/v1 golden file through it: its bytes and JSON must equal the reference codec's (`testing/arch-wire-ref`, decision 25).
+- **Tests** (decisions 32 and 53). `tools/arch-idlgen/snapshots/wire/` holds the wire code generated from the rpc/v1 golden contracts: for `sample.cxi` and `kernel.cxi`, the Rust and the C# (`<pkg>.contract.cs`, `<pkg>.wire.cs` and the project files); for `sample-next.cxi` (sample 1.1.0), the Rust only. `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-idlgen` rewrites them.
+  - `testing/arch-wire-compile` compiles the Rust and runs every rpc/v1 golden file through it: its bytes and JSON must equal the reference codec's (`testing/arch-wire-ref`, decision 25). `testing/arch-wire-compile-next` compiles the 1.1.0 code, which `arch-rpc-demo` uses.
+  - `tests/Crossdock.Rpc.Tests` compiles the C# and runs the same golden files through it (`Golden.cs`): every value case round-trips through cxw and JSON, every reply goes through the generated client and dispatch, each skip case reads as the older reader must, and every `bad-` case is refused with its code. It also runs the generated client and dispatch over Kestrel (`Transport.cs`) and against the Rust demo, both ways (`CrossLanguage.cs`).
 
 ### Rust wire API
 
-_Draft for the user's approval (decisions 33 to 36)._
+_Approved by the user in ARCH 7 (decisions 33 to 36) and built there._
 
 For `service Catalog` of package `sample`, `wire.rs` holds the items below. Futures are not `Send`: crossdb-rt runs each core's tasks on that core (decision 33).
 
@@ -282,6 +284,38 @@ A method's parameters come in field-number order, as in the contract trait. `arc
 | `Service` | What `arch-rpc` routes to: `methods()`, the path, kind and `@command` flag of each method, `call(index, ctx, &mut dyn Call)`, and `call_json(index, ctx, body)` for the JSON debug mode, which gives a `JsonOutcome` (`Value`, `ContractError` or `Failed`). |
 
 The generated dispatch does what the format requires of a server: exactly one request message for unary and server-streaming calls (otherwise status 13), `INVALID_ARGUMENT` for a request that doesn't decode or a command whose `idempotency-key` header is missing or differs from parameter 1, the reply record or the stream head, and `INTERNAL` for a reply the codec refuses to write or a `! E` error returned after items were sent. Deadlines and cancellation are `arch-rpc`'s: it fires `Cancel` and drops the handler's future.
+
+### C# wire API
+
+For `service Catalog` of package `sample`, `Sample.Wire.g.cs` (namespace `Crossdock.Sample.Contracts.Wire`) holds:
+
+| Item | What it is |
+| -- | -- |
+| `<Record>Codec` | The cxw and JSON codec of a record, an `IRecordCodec<T>`. A plain record's codec is a singleton, `Instance`; a generic record's takes one `IArg<P>` per type parameter, for example `new PageCodec<Money>(...)`. |
+| `<Enum>Codec` | A static class whose `Instance` is the enum's `EnumCodec` (its numbers and lower snake case names). |
+| `Catalog<Method>Request` | The request record of each method (its parameters, by field number) and its codec. A client-streaming method has none. |
+| `CatalogClient(IRpcChannel channel)` | Implements `ICatalog`: each method builds the request record, opens a call and reads the reply. |
+| `CatalogDispatch` | `IRpcDispatch<ICatalog>`: the method table and the server side of each method, cxw and JSON. `CatalogDispatch.Instance`. |
+| `CatalogEndpoints.MapCatalog()` | An `IEndpointRouteBuilder` extension: `POST /sample.Catalog/<method>` for each method. Each call resolves `ICatalog` from the request's services (decision 52). |
+
+`src/Crossdock.Rpc` holds the shared code:
+- `RpcChannel`, the HTTP/2 client: one `SocketsHttpHandler`, with HTTP/2 required, over a base address or a caller's `HttpMessageInvoker`.
+- `RpcEndpoints`, the ASP.NET Core binding.
+- `RpcScope`, an `AsyncLocal` deadline and `RpcMetadata` that a call sends and a handler runs in (decision 49).
+- `RpcException`, a transport failure with its `Status` and `Detail`.
+
+How failures surface (decision 51):
+- A contract error is a `Result<T, E>`'s error.
+- A transport failure is an `RpcException`.
+- Cancelling the caller's `CancellationToken` throws `OperationCanceledException`.
+- A handler that throws anything other than an `RpcException` ends the call with `INTERNAL`, "the handler threw an exception", and the exception is logged.
+
+What differs from the Rust side:
+- **Unknown paths.** Only a service's own paths are mapped, so a request for another path gets ASP.NET Core's 404, which a gRPC client reads as `UNIMPLEMENTED`. Rust's `arch-rpc` answers it Trailers-Only with status 12.
+- **Identity.** The client sends `crossdock-identity` only as visible ASCII (0x21 to 0x7E): .NET's header values are strings, not bytes (`src/Crossdock.Rpc/RpcChannel.cs`). Any other identity is `INVALID_ARGUMENT` before the call is sent.
+- **Unlistened streams.** A caller that never enumerates a server stream should dispose its enumerator; otherwise the call stays open until its deadline.
+- **`-> T? ! E`** can't be generated: `Result<T, TError>` constrains `T` to `notnull`. The contract generator has this limit for every method of that form, not only on the wire.
+
 
 ## Packages and versions
 

@@ -482,3 +482,55 @@ Three crates and one change to `arch-fitness`:
 1. Run `cargo run -q -p arch-scaffold -- new Foo --root ..`. *Exit code 2: the name must start with a lowercase letter and hold only lowercase letters and digits. `check_name` refuses it before anything is written.*
 2. Run `cargo run -q -p arch-scaffold-demo -- --scene 3`, then open `<temp>/arch-scaffold-demo/repo/arch/services/foo/foo.cxs` and add `fd name -> id` to table `items`. Run `CARGO_TARGET_DIR=../../target cargo test -p foo --test rules` there. *The normalization, no-database-code and query-plan tests fail. `fd name -> id` makes `name` determine every column, but `name` is not declared as a key, so the compiler reports `foo.cxs:13:3: error[undeclared-key] (rule 5)` and says to declare it with `unique`. The other two checks cannot run on a file rule 5 refuses, and they say so.*
 3. In the same copy, delete `services/foo/tests/contract.rs` and run `cargo run -q -p arch-scaffold -- drift foo --root ..`. *Exit code 1, with `missing  arch/services/foo/tests/contract.rs` and `1 of 10 template files differ; 0 extra files.`*
+
+## ARCH 7: the internal RPC protocol and its codecs
+
+ARCH 7 (JAM-674) is an MVP ticket (CLAUDE.md rule 22), so this chapter is short: a code map, the main designs and how to change them. The formats are on [ARCH RPC Format](ARCH-RPC-Format) (the wire) and [ARCH Contract IDL Format](ARCH-Contract-IDL-Format) (streams, the generated wire packages and the C# wire API). How to run the demo is on [Setup and Run](Setup-and-Run#arch).
+
+### Code map and flow
+
+Two Rust crates, one C# library, and two generators in `arch-idlgen`:
+
+- `arch/crates/arch-wire`: the message layer. Start at `src/lib.rs`, which lists the modules.
+  - `cxw.rs`: the cxw primitives, `Writer` (`cxw.rs:70`) and `Reader` (`cxw.rs:131`). They use Protocol Buffers' wire types, with shortest-form varints only.
+  - `codec.rs`: the codec values each IDL type maps to. `Codec<T>` (`codec.rs:25`) handles one value, `Field<T>` (`codec.rs:43`) one record field, and `RecordCodec<T>` (`codec.rs:61`) a whole record. `encode`, `decode`, `encode_json` and `decode_json` (`codec.rs:94`–`124`) are the entry points.
+  - `frame.rs`: gRPC's 5-byte message prefix, `Deframer` (`frame.rs:109`), `Status` and `grpc-timeout` (`parse_timeout`, `frame.rs:192`).
+  - `call.rs`: what generated code calls. `CallContext` (`call.rs:115`) carries the deadline, cancellation and metadata. The `Channel` trait (`call.rs:180`) is the client side and the `Service` trait the server side. `check_command_key` (`call.rs:493`) refuses an `@command` call whose key is missing or differs.
+  - `error.rs`: the stable reader error codes (`Code`, `error.rs:7`), which C# reports with the same names.
+- `arch/crates/arch-rpc`: the transport on `arch-http`'s HTTP/2.
+  - `RpcServer::handle` (`server.rs:87`) checks the method, version and content type, finds the method by path, then runs `binary` (`server.rs:467`) or `json` (`server.rs:517`). `guarded` (`server.rs:258`) races the handler against the deadline and the client's reset, and turns a panic into `INTERNAL`.
+  - `RpcChannel` (`client.rs:26`) is a `Channel` over one HTTP/2 connection. `start` (`client.rs:131`) sends the headers, and the call reads the status from the trailers.
+  - The chassis mounts a server with `Setup::rpc` (`arch/crates/arch-chassis/src/lib.rs:262`).
+- `src/Crossdock.Rpc`: the same protocol in C#, on ASP.NET Core and `HttpClient`.
+  - `Cxw.cs`, `Codec.cs`, `Json.cs`, `Scalars.cs` and `WireText.cs` mirror `arch-wire`'s codec.
+  - `RpcEndpoints.Map<TService>` (`RpcEndpoints.cs:49`) mounts one generated dispatch on Kestrel. Calls go through `HandleAsync` (`RpcEndpoints.cs:69`), then `BinaryAsync` (`RpcEndpoints.cs:189`) or `JsonAsync` (`RpcEndpoints.cs:380`).
+  - `RpcChannel` (`RpcChannel.cs:25`) is the client. `RpcScope.Begin` (`RpcScope.cs:66`) sets the deadline and metadata for the calls made inside it.
+- `arch/tools/arch-idlgen`: `wire_rs.rs` writes `arch/contracts/<package>-wire/src/wire.rs`, and `wire_cs.rs` writes `src/Crossdock.<Ctx>.Contracts.Wire/<Ctx>.Wire.g.cs`. Each output holds one codec per record and enum, a client per service and a dispatch per service. `wire_outputs` (`lib.rs:79`) lists them.
+
+One unary call, from the C# client to a Rust service:
+
+1. The generated C# client encodes the parameters as a record (`WireCodec.Encode`, `Codec.cs:124`) and opens a call on `RpcChannel`. The channel sends `POST /pim.ItemCatalog/get_by_sku` with `content-type: application/grpc+cxw`, plus `grpc-timeout` when a deadline is set.
+2. `RpcServer::handle` finds the generated dispatch by path, and `binary` reads one length-prefixed message.
+3. The dispatch decodes the parameters and calls the service's handler inside `guarded`.
+4. The reply record is written as one message, then `grpc-status: 0` in the trailers.
+5. The C# client reads the message, checks the status and decodes the reply.
+
+### Designs and why
+
+- **gRPC's wire protocol, our own message encoding.** The transport is gRPC's HTTP/2 protocol ([PROTOCOL-HTTP2.md](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)), so the framing, status codes, trailers and deadlines follow a published spec instead of a new one. The messages are cxw, Protocol Buffers' wire format keyed by the IDL's field numbers. Protocol Buffers has no decimal, date, time or UUID types, so cxw adds its own encodings for them (decisions in the proof).
+- **One spec, two implementations, one set of golden files.** Rust and C# are written separately from the same page, and both read and write every file in `arch/crates/arch-wire/golden/rpc/v1/`. The cross-language tests then run each side's client against the other side's server. The C# golden run found two bugs: optional list items were refused as null, and NaN read from JSON had the wrong sign bit.
+- **Codecs are values, not reflection.** The generated code builds each record codec from small codec objects (`Req`, `Opt`, `List`, ...), so nothing is looked up at run time and one codec serves both cxw and JSON.
+- **Deadlines and cancellation travel with the call.** The client sends `grpc-timeout` and resets the stream on cancel. The server races the handler against both, so a handler that never returns still ends the call with `DEADLINE_EXCEEDED` or `CANCELLED`.
+- **JSON debug mode on the same paths.** `application/json` on the same path gives a person a curl-friendly unary call. Errors come back as problem details, the same as the chassis's HTTP routes.
+
+### Change it yourself
+
+- **Add a method to a service:** add it to `contracts/<package>.cxi`, bump the package's minor version, then from `arch/` run `cargo run -p arch-idlgen -- generate --root ..` and `snapshot --root ..`. Both the Rust trait and the C# interface gain the method, so every implementation fails to compile until it has one. Run `cargo test --workspace` and `dotnet test`.
+- **Add an IDL type:** add its codec to `arch-wire/src/codec.rs` and `src/Crossdock.Rpc/Codec.cs`, map it in `wire_rs.rs` and `wire_cs.rs`, and add golden cases (`ARCH_GOLDEN_WRITE=1`, then `crossdb-policy formats --root ../arch --write-digests`). A new encoding is a new format version (rule 14).
+- **Add a metadata header:** parse it in `arch-wire/src/meta.rs` and `src/Crossdock.Rpc/Metadata.cs`, send it in both `RpcChannel`s, and describe it on [ARCH RPC Format](ARCH-RPC-Format) first.
+
+### Exercises (with answers)
+
+1. Run `target/debug/arch-rpc-demo serve` from `arch/`, then `curl -s -H 'content-type: application/json' -d '{"sku":"NOPE"}' http://127.0.0.1:8080/pim.ItemCatalog/get_by_sku`. *`422 Unprocessable Content` with `application/problem+json`, code `rpc-contract-error` and `"error":{"code":"item_not_found",...}`: the handler returned the method's IDL error (`! Error<CatalogErrorCode>`), and the JSON debug mode renders it as problem details. With `"WIDGET-12"` the answer is 200 and the item as JSON.*
+2. In `src/Crossdock.Rpc/Scalars.cs`, set `ScalarRules.F64NaN` to `double.NaN` and run `dotnet test tests/Crossdock.Rpc.Tests --filter GoldenTests`. *The `floats-special` JSON case fails: .NET's `double.NaN` has the sign bit set (`0xFFF8000000000000`), but the format's quiet NaN is `0x7FF8000000000000`.*
+3. Run `target/debug/arch-rpc-demo --scene 5`. *A call with a 200 ms deadline to a handler that never returns ends with `4 DEADLINE_EXCEEDED`, and one cancelled after 100 ms ends with `1 CANCELLED`. The server drops both handlers with their cancellation signal fired, and the same connection still answers `ping()`.*

@@ -27,3 +27,7 @@ sample-v1 = { package = "arch-wire-compile-sample", path = "../../testing/arch-w
 sample-v1-wire = { package = "arch-wire-compile", path = "../../testing/arch-wire-compile" }
 sample-v2 = { package = "arch-wire-compile-sample-next", path = "../../testing/arch-wire-compile-sample-next" }
 sample-v2-wire = { package = "arch-wire-compile-next", path = "../../testing/arch-wire-compile-next" }
+
+[dev-dependencies]
+# tests/contracts.rs: every Kernel type through its generated wire package.
+contract-kernel-wire = { path = "../../contracts/kernel-wire" }

@@ -1,6 +1,6 @@
 # ARCH RPC Format
 
-_Last updated: 2026-12-13, during JAM-674 (ARCH 7). Draft for the user's approval; nothing on this page is built yet._
+_Last updated: 2026-12-13, during JAM-674 (ARCH 7). Approved by the user in ARCH 7 and built there, in Rust (`arch/crates/arch-wire`, `arch/crates/arch-rpc`) and C# (`src/Crossdock.Rpc`)._
 
 This page specifies how one service calls another (ARCH 7): format `rpc`, version 1. It has three layers:
 
@@ -52,7 +52,7 @@ The client ends the stream (`END_STREAM`) after its last message.
 - **Trailers:** `grpc-status` (decimal) and, when it is not 0, `grpc-message`, which is UTF-8, percent-encoded as gRPC's `Percent-Encoded` production defines. Status is sent in trailers even when it is OK, as gRPC requires.
 - **Trailers-Only:** a call that fails before any reply message is answered with one HEADERS frame holding `:status 200`, `content-type`, `grpc-status` and `grpc-message`, and `END_STREAM`.
 
-`arch-http`'s HTTP/2 server gains response trailers for this. Request trailers are still read and discarded.
+`arch-http`'s HTTP/2 server sends response trailers for this. Request trailers are read and discarded.
 
 ### HTTP-level refusals
 
@@ -62,7 +62,7 @@ Before a call starts, the server answers with plain HTTP, not gRPC status:
 - a method other than `POST` on an RPC path gets **405**;
 - HTTP/1.1 gets **505**, except in JSON debug mode, which works on both versions.
 
-An unknown `/<package>.<Service>/<method>` gets gRPC status 12 (`UNIMPLEMENTED`) in Trailers-Only form.
+An unknown `/<package>.<Service>/<method>` gets gRPC status 12 (`UNIMPLEMENTED`) in Trailers-Only form. The C# server differs here: an unknown path gets ASP.NET Core's 404, which the C# and Rust clients read as `UNIMPLEMENTED` ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format#c-wire-api)).
 
 ### Framing
 
