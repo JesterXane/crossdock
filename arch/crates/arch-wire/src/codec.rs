@@ -91,19 +91,19 @@ fn json_str<'v>(v: &'v Value, want: &str) -> Result<&'v str, Error> {
 // Messages
 
 /// The cxw message of a record.
-pub fn encode<T, R: RecordCodec<T>>(codec: &R, v: &T) -> Result<Vec<u8>, Error> {
+pub fn encode<T, R: RecordCodec<T> + ?Sized>(codec: &R, v: &T) -> Result<Vec<u8>, Error> {
     let mut w = Writer::new();
     codec.write_body(&mut w, v)?;
     Ok(w.into_bytes())
 }
 
 /// Reads a cxw message as a record.
-pub fn decode<T, R: RecordCodec<T>>(codec: &R, bytes: &[u8]) -> Result<T, Error> {
+pub fn decode<T, R: RecordCodec<T> + ?Sized>(codec: &R, bytes: &[u8]) -> Result<T, Error> {
     codec.read_body(&mut Reader::new(bytes))
 }
 
 /// The JSON text of a record, in `arch-json`'s canonical form.
-pub fn encode_json<T, R: RecordCodec<T>>(codec: &R, v: &T) -> Result<String, Error> {
+pub fn encode_json<T, R: RecordCodec<T> + ?Sized>(codec: &R, v: &T) -> Result<String, Error> {
     Ok(codec.to_json(v)?.to_text())
 }
 
@@ -121,7 +121,7 @@ pub fn json_limits() -> arch_json::Limits {
 }
 
 /// Reads a JSON text as a record (at depth 1).
-pub fn decode_json<T, R: RecordCodec<T>>(
+pub fn decode_json<T, R: RecordCodec<T> + ?Sized>(
     codec: &R,
     text: &[u8],
     limits: &arch_json::Limits,

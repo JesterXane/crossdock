@@ -221,15 +221,67 @@ _Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17, 21 and 2
 | -- | -- |
 | `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `foundation` (decision 23), with path dependencies on `contract-pim`, `arch-wire`, `arch-json`, `crossdb-types` and the wire crate of each package `pim` uses |
 | `arch/contracts/pim-wire/src/lib.rs` | `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod wire;` and `pub use wire::*;` |
-| `arch/contracts/pim-wire/src/wire.rs` | For each record and enum, its `arch_wire::Encode` and `arch_wire::Decode` implementations and its JSON mapping. For each service, an async server trait, `ItemCatalogServer`, whose methods take an `&arch_wire::CallContext` and real streams, plus the dispatch that `arch-rpc` calls, and a typed client, `ItemCatalogClient`, over any `arch_wire::Channel`. |
+| `arch/contracts/pim-wire/src/wire.rs` | For each record, a codec value implementing `arch_wire::RecordCodec` (decision 28), and for each enum, `arch_wire::WireEnum`; together they give cxw and the JSON mapping. For each service, an async server trait, `ItemCatalogServer`, the dispatch that `arch-rpc` calls, `ItemCatalogService<S>`, and a typed client, `ItemCatalogClient<C>`, over any `arch_wire::Channel` ([Rust wire API](#rust-wire-api)). |
 | `src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj` | A class library with `ProjectReference`s to `Crossdock.Pim.Contracts`, to `Crossdock.Rpc` and to each used package's wire project |
 | `src/Crossdock.Pim.Contracts.Wire/service.cxd` | `kind: wire`, `name: pim-wire`, `context: pim`, the `@owner` team, and `libraries:` listing `pim-contracts`, `rpc` and each used package's wire package |
 | `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` | The C# codec for every record and enum, a client class implementing `IItemCatalog` over HTTP/2, and an ASP.NET Core endpoint binding that serves any `IItemCatalog` |
 
 - **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`, `name: kernel-wire`).
-- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `foundation`, beside `arch-json`, which its JSON mapping uses (decision 23): the cxw primitives, the `Encode` and `Decode` traits, `CallContext` and the `Channel` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
+- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `foundation`, beside `arch-json`, which its JSON mapping uses (decision 23): the cxw primitives, the codec values, `CallContext`, the `Channel` and `Call` traits, `ItemSink`, `ItemStream` and the `Service` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
 - **The new kind `wire`** (decision 21) uses the Kernel, contract packages, Chassis libraries and other wire packages, and holds no business logic. Services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 - **Checking.** `arch-idlgen check` checks the wire packages as it checks the contract packages. A wire package has no snapshot of its own: its surface follows from its contract package's.
+- **Tests** (decision 32). `tools/arch-idlgen/snapshots/wire/` holds the wire code generated from the rpc/v1 golden contracts (`sample.cxi`, `kernel.cxi`); `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-idlgen` rewrites it. `testing/arch-wire-compile` compiles it and runs every rpc/v1 golden file through it: its bytes and JSON must equal the reference codec's (`testing/arch-wire-ref`, decision 25).
+
+### Rust wire API
+
+_Draft for the user's approval (decisions 33 to 36)._
+
+For `service Catalog` of package `sample`, `wire.rs` holds the items below. Futures are not `Send`: crossdb-rt runs each core's tasks on that core (decision 33).
+
+```rust
+#[allow(async_fn_in_trait)]
+pub trait CatalogServer {
+    // unary, `! E`: CallError<E> (decision 34)
+    async fn get(&self, ctx: &CallContext, id: Uuid) -> Result<Money, CallError<CatalogError>>;
+    // unary, no `! E`: Failure
+    async fn find(&self, ctx: &CallContext, name: String, limit: Option<i32>) -> Result<Option<Money>, Failure>;
+    // server streaming: the handler sends into a sink (decision 35)
+    async fn watch(&self, ctx: &CallContext, name: String, items: &mut ItemSink<'_, Money>) -> Result<(), Failure>;
+    // server streaming with `! E`: the head is sent before the first item (decision 36)
+    async fn follow(&self, ctx: &CallContext, name: String, items: &mut ItemSink<'_, Money>) -> Result<(), CallError<CatalogError>>;
+    // client streaming: the handler reads a stream
+    async fn upload(&self, ctx: &CallContext, items: ItemStream<'_, Money>) -> Result<i64, Failure>;
+}
+
+pub struct CatalogService<S>(pub S);              // impl<S: CatalogServer> arch_wire::Service
+pub struct CatalogClient<C> { /* channel */ }     // impl<C: arch_wire::Channel>
+
+impl<C: Channel> CatalogClient<C> {
+    pub fn new(channel: C) -> Self;
+    pub async fn get(&self, ctx: &CallContext, id: Uuid) -> Result<Money, CallError<CatalogError>>;
+    pub async fn watch<'c>(&'c self, ctx: &'c CallContext, name: String) -> Result<ItemStream<'c, Money>, Failure>;
+    pub async fn follow<'c>(&'c self, ctx: &'c CallContext, name: String) -> Result<ItemStream<'c, Money>, CallError<CatalogError>>;
+    pub async fn upload<'c>(&'c self, ctx: &'c CallContext) -> Result<ClientStream<'c, Money, i64>, Failure>;
+}
+```
+
+A method's parameters come in field-number order, as in the contract trait. `arch-wire` holds the shared types:
+
+| Type | What it is |
+| -- | -- |
+| `CallError<E>` | `Contract(E)` or `Status(Failure)`; `From<Failure>`, so `?` works on a `Failure` (decision 34) |
+| `Failure` | A gRPC status and message ([Status codes](ARCH-RPC-Format#status-codes)) |
+| `CallContext` | The deadline (on the runtime's monotonic clock, `Duration` since it started), the cancellation signal `Cancel` and the `Metadata`. `CallContext::new()`, `with_deadline`, `with_metadata`. A handler passes its own `ctx` to the calls it makes, so its deadline and cancellation carry on to them. |
+| `Metadata` | `traceparent: Option<TraceParent>`, `identity: Option<Vec<u8>>`, `idempotency_key: Option<Uuid>`, `priority: Priority`, with the header parsers and writers of [Metadata](ARCH-RPC-Format#metadata), so both ends share them |
+| `Cancel` | A one-shot signal: `is_cancelled()`, `cancelled().await`, and `fire()` for the transport |
+| `Channel` | The client side of a transport: `start(CallStart { path, ctx, idempotency_key })` opens a call. `arch-rpc` implements it on HTTP/2; a test can implement it in memory. A command's client sets `idempotency_key` from parameter 1, never from `ctx`. |
+| `Call` | One open call, at either end: `send(message)`, `close()` (the end of this side's messages), and `recv()`, which gives the peer's next message, `None` at its end, or the `Failure` the call ended with. Messages are cxw records; the transport frames them. |
+| `ItemSink<'c, T>` | Sends items: `send(&mut self, item).await`, which waits for HTTP/2 flow control. For a `! E` method it sends the success head before the first item. |
+| `ItemStream<'c, T>` | Reads items: `next(&mut self).await -> Option<Result<T, Failure>>` |
+| `ClientStream<'c, T, R>` | A client-streaming call: `items()` gives its `ItemSink`; `finish(self).await` ends the items and reads the reply, `Result<R, Failure>`. For a `! E` method, `R` is `Result<T, E>` and `finish_checked` gives `Result<T, CallError<E>>`. |
+| `Service` | What `arch-rpc` routes to: `methods()`, the path, kind and `@command` flag of each method, `call(index, ctx, &mut dyn Call)`, and `call_json(index, ctx, body)` for the JSON debug mode, which gives a `JsonOutcome` (`Value`, `ContractError` or `Failed`). |
+
+The generated dispatch does what the format requires of a server: exactly one request message for unary and server-streaming calls (otherwise status 13), `INVALID_ARGUMENT` for a request that doesn't decode or a command whose `idempotency-key` header is missing or differs from parameter 1, the reply record or the stream head, and `INTERNAL` for a reply the codec refuses to write or a `! E` error returned after items were sent. Deadlines and cancellation are `arch-rpc`'s: it fires `Cancel` and drops the handler's future.
 
 ## Packages and versions
 
