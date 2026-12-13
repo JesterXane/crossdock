@@ -416,9 +416,9 @@ fn fitness_copy() -> Scratch {
     c
 }
 
-/// Removes from the copy `c` each C# contract package (`kind: contracts`) whose context has no descriptor under
-/// `src/`: the package of a Rust service in `arch/services/` (ARCH 5), whose own descriptor this C#-only copy does not
-/// hold. Descriptors are `key: value` lines (wiki ARCH-Service-Descriptor-Format), so a line scan finds the keys.
+/// Removes from the copy `c` each C# contract package (`kind: contracts`) and its wire package (`kind: wire`, ARCH 7)
+/// whose context has no descriptor under `src/`: the packages of a Rust service in `arch/services/` (ARCH 5), whose
+/// own descriptor this C#-only copy does not hold. Descriptors are `key: value` lines (wiki ARCH-Service-Descriptor-Format), so a line scan finds the keys.
 fn drop_rust_service_packages(c: &Scratch) {
     let mut descriptors = Vec::new();
     let mut stack = vec![c.path("src")];
@@ -442,7 +442,7 @@ fn drop_rust_service_packages(c: &Scratch) {
         .filter_map(|(_, t)| value(t, "name:"))
         .collect();
     for (path, text) in &descriptors {
-        let orphan = value(text, "kind:").as_deref() == Some("contracts")
+        let orphan = matches!(value(text, "kind:").as_deref(), Some("contracts" | "wire"))
             && value(text, "context:").is_some_and(|ctx| !names.contains(&ctx));
         if orphan {
             fs::remove_dir_all(path.parent().expect("project folder")).expect("remove");
