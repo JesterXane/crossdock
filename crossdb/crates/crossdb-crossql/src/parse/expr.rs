@@ -235,7 +235,8 @@ impl Parser<'_> {
     /// `IsTest` (or `CastIsTest`), with ll2 on SOURCE, DESTINATION, ANCESTOR and DESCENDANT: followed by OF, the
     /// test; otherwise a label of that name.
     fn is_test(&mut self, cast: bool) -> R<IsTest> {
-        if let Tok::Kw(w @ (Kw::Source | Kw::Destination | Kw::Ancestor | Kw::Descendant)) = self.peek()
+        if let Tok::Kw(w @ (Kw::Source | Kw::Destination | Kw::Ancestor | Kw::Descendant)) =
+            self.peek()
             && self.nth(1) == Tok::Kw(Kw::Of)
         {
             self.bump();

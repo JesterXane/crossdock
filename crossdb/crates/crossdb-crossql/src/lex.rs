@@ -444,7 +444,9 @@ mod tests {
         let touches: Vec<bool> = t.iter().map(|t| t.touches).collect();
         assert_eq!(
             touches,
-            vec![false, true, true, true, true, true, true, true, false, false, true]
+            vec![
+                false, true, true, true, true, true, true, true, false, false, true
+            ]
         );
         assert_eq!(t[3].kind, Tok::Punct(P::Minus));
         assert_eq!(t[8].kind, Tok::Punct(P::Minus));

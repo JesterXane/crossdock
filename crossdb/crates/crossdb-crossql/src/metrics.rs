@@ -10,13 +10,13 @@
 //! | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | |
 //! | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | |
 //! | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` |
-//! | `crossql.parse.fingerprints` | counter | `{statement}` | `dialect` |
-//! | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | `dialect` |
+//! | `crossql.parse.fingerprints` | counter | `{statement}` | |
+//! | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | |
 //!
-//! The two histograms are registry instruments. The counters with attributes and the distinct gauge are kept here,
-//! sharded like DB 11's counters, and a registry source adds them to each snapshot. A series appears once its count
-//! is non-zero (decision 29). The distinct count is a HyperLogLog estimate ([`crate::hll`]), one sketch per dialect
-//! (decision 27).
+//! The two histograms are registry instruments. The counters and the distinct gauge are kept here, sharded like DB
+//! 11's counters, and a registry source adds them to each snapshot. A series appears once its count is non-zero
+//! (decision 29). The distinct count is a HyperLogLog estimate ([`crate::hll`]) (decision 27; one sketch since CrossQL
+//! has no dialects, JAM-1057 decision 25ay).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,13 +28,10 @@ use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, Met
 use crate::error::Code;
 use crate::fingerprint::{self, Fingerprint};
 use crate::hll::Hll;
-use crate::lex::Dialect;
 use crate::parse::{Script, parse};
 
 /// The scale of both histograms (decisions 22 and 26): 8 buckets per power of two.
 pub const HISTOGRAM_SCALE: u8 = 3;
-
-const DIALECTS: [Dialect; 3] = [Dialect::CrossQl1, Dialect::Gql, Dialect::Tsql];
 
 const ERRORS: Descriptor = Descriptor {
     name: "crossql.parse.errors",
@@ -44,21 +41,13 @@ const ERRORS: Descriptor = Descriptor {
 const FINGERPRINTS: Descriptor = Descriptor {
     name: "crossql.parse.fingerprints",
     unit: "{statement}",
-    description: "Statements parsed and fingerprinted, by dialect.",
+    description: "Statements parsed and fingerprinted.",
 };
 const DISTINCT: Descriptor = Descriptor {
     name: "crossql.parse.fingerprints.distinct",
     unit: "{fingerprint}",
-    description: "Estimated distinct statement fingerprints seen (HyperLogLog), by dialect.",
+    description: "Estimated distinct statement fingerprints seen (HyperLogLog).",
 };
-
-fn dialect_index(d: Dialect) -> usize {
-    match d {
-        Dialect::CrossQl1 => 0,
-        Dialect::Gql => 1,
-        Dialect::Tsql => 2,
-    }
-}
 
 fn code_index(c: Code) -> usize {
     Code::ALL
@@ -72,12 +61,12 @@ fn code_index(c: Code) -> usize {
 #[derive(Default)]
 struct Cells {
     errors: [AtomicU64; Code::ALL.len()],
-    fingerprints: [AtomicU64; DIALECTS.len()],
+    fingerprints: AtomicU64,
 }
 
 struct Shared {
     shards: Box<[Cells]>,
-    sketches: [Hll; DIALECTS.len()],
+    sketch: Hll,
 }
 
 impl Shared {
@@ -87,10 +76,14 @@ impl Shared {
         })
     }
 
-    fn fingerprints(&self, i: usize) -> u64 {
+    fn fingerprints(&self) -> u64 {
         self.shards.iter().fold(0u64, |a, s| {
-            a.wrapping_add(s.fingerprints[i].load(Ordering::Relaxed))
+            a.wrapping_add(s.fingerprints.load(Ordering::Relaxed))
         })
+    }
+
+    fn shared_estimate(&self) -> i64 {
+        self.sketch.estimate().round() as i64
     }
 
     fn points(&self, out: &mut Vec<MetricPoint>) {
@@ -107,24 +100,18 @@ impl Shared {
                 });
             }
         }
-        let counts: Vec<u64> = (0..DIALECTS.len()).map(|i| self.fingerprints(i)).collect();
-        for (d, n) in DIALECTS.iter().zip(&counts) {
-            if *n > 0 {
-                out.push(MetricPoint {
-                    descriptor: FINGERPRINTS,
-                    attributes: vec![Field::new("dialect", d.name())],
-                    value: MetricValue::Counter(*n),
-                });
-            }
-        }
-        for ((d, n), sketch) in DIALECTS.iter().zip(&counts).zip(&self.sketches) {
-            if *n > 0 {
-                out.push(MetricPoint {
-                    descriptor: DISTINCT,
-                    attributes: vec![Field::new("dialect", d.name())],
-                    value: MetricValue::Gauge(sketch.estimate().round() as i64),
-                });
-            }
+        let n = self.fingerprints();
+        if n > 0 {
+            out.push(MetricPoint {
+                descriptor: FINGERPRINTS,
+                attributes: Vec::new(),
+                value: MetricValue::Counter(n),
+            });
+            out.push(MetricPoint {
+                descriptor: DISTINCT,
+                attributes: Vec::new(),
+                value: MetricValue::Gauge(self.shared_estimate()),
+            });
         }
     }
 }
@@ -154,7 +141,7 @@ impl ParseMetrics {
         );
         let shared = Arc::new(Shared {
             shards: (0..registry.shards()).map(|_| Cells::default()).collect(),
-            sketches: [Hll::new(), Hll::new(), Hll::new()],
+            sketch: Hll::new(),
         });
         let source = Arc::clone(&shared);
         registry.add_source(move |out| source.points(out));
@@ -175,9 +162,8 @@ impl ParseMetrics {
             cells.errors[code_index(d.code)].fetch_add(1, Ordering::Relaxed);
         }
         for f in fingerprints {
-            let i = dialect_index(f.dialect);
-            cells.fingerprints[i].fetch_add(1, Ordering::Relaxed);
-            self.shared.sketches[i].add(f.hash);
+            cells.fingerprints.fetch_add(1, Ordering::Relaxed);
+            self.shared.sketch.add(f.hash);
         }
     }
 }
@@ -192,14 +178,9 @@ pub struct Observed {
 
 /// Parses `text` as [`parse`] does, and records the call in `metrics` on shard `shard` (taken modulo the shard
 /// count; crossdb-rt callers pass their core). Only [`parse`] is timed, not the fingerprinting (decision 22).
-pub fn parse_observed(
-    text: &str,
-    session: Dialect,
-    metrics: &ParseMetrics,
-    shard: usize,
-) -> Observed {
+pub fn parse_observed(text: &str, metrics: &ParseMetrics, shard: usize) -> Observed {
     let start = Instant::now();
-    let script = parse(text, session);
+    let script = parse(text);
     let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let fingerprints: Vec<Fingerprint> = script
         .statements

@@ -141,21 +141,6 @@ impl At<'_> {
         self.d.expected.iter().any(|e| e == what)
     }
 
-    /// The statement's tokens before the diagnostic, outside any parenthesis or bracket.
-    fn top_level_before(&self) -> Vec<usize> {
-        let mut out = Vec::new();
-        let mut depth = 0i32;
-        for j in self.first..self.i {
-            match self.kind(j) {
-                Tok::Punct(P::LParen | P::LBracket | P::LBrace) => depth += 1,
-                Tok::Punct(P::RParen | P::RBracket | P::RBrace) => depth -= 1,
-                _ if depth == 0 => out.push(j),
-                _ => {}
-            }
-        }
-        out
-    }
-
     /// The last `(` before the diagnostic that no `)` closes.
     fn unclosed_paren(&self) -> Option<usize> {
         let mut open = Vec::new();
@@ -323,7 +308,10 @@ fn pipes(at: &At) -> Option<String> {
     }
     // A step word with no |> before it: `FROM t WHERE x`. WHERE may have been read as an alias, so the error can
     // fall on the word after it.
-    if !matches!(at.kind(at.first), Tok::Kw(Kw::From | Kw::Values | Kw::Match)) {
+    if !matches!(
+        at.kind(at.first),
+        Tok::Kw(Kw::From | Kw::Values | Kw::Match)
+    ) {
         return None;
     }
     let mut word = at.i;
@@ -331,13 +319,18 @@ fn pipes(at: &At) -> Option<String> {
     if step.is_none()
         && let Some(p) = at.before(1)
         && is_word(at.kind(p))
-        && at.before(2).is_some_and(|pp| at.kind(pp) != Tok::Punct(P::PipeGt))
+        && at
+            .before(2)
+            .is_some_and(|pp| at.kind(pp) != Tok::Punct(P::PipeGt))
     {
         step = step_for(at.text(p));
         word = p;
     }
     let step = step?;
-    if at.before(1).is_some_and(|p| p != word && at.kind(p) == Tok::Punct(P::PipeGt)) {
+    if at
+        .before(1)
+        .is_some_and(|p| p != word && at.kind(p) == Tok::Punct(P::PipeGt))
+    {
         return None;
     }
     Some(format!(
@@ -366,16 +359,7 @@ fn alias_typo(at: &At) -> Option<String> {
         return None;
     }
     let word = at.text(p);
-    let k = closest(
-        word,
-        [
-            Kw::From,
-            Kw::Join,
-            Kw::On,
-            Kw::Union,
-            Kw::Using,
-        ],
-    )?;
+    let k = closest(word, [Kw::From, Kw::Join, Kw::On, Kw::Union, Kw::Using])?;
     Some(format!(
         "{word} was read as an alias; did you mean {}?",
         k.text()
@@ -509,11 +493,12 @@ fn dialect_habits(at: &At) -> Option<String> {
             );
         }
         if found == Tok::Punct(P::LBracket)
-            && matches!(at.kind(p), Tok::Kw(Kw::From | Kw::Join | Kw::Into | Kw::Table))
+            && matches!(
+                at.kind(p),
+                Tok::Kw(Kw::From | Kw::Join | Kw::Into | Kw::Table)
+            )
         {
-            return Some(
-                "quote names with double quotes, \"name\"; [name] is T-SQL".into(),
-            );
+            return Some("quote names with double quotes, \"name\"; [name] is T-SQL".into());
         }
     }
     if at.i != at.first || !at.expects("a statement") {
@@ -522,7 +507,9 @@ fn dialect_habits(at: &At) -> Option<String> {
     let first = at.text(at.first).to_ascii_uppercase();
     let hint = match first.as_str() {
         "SELECT" => "a query starts with its source: FROM t |> SELECT a",
-        "INSERT" => "rows are inserted by a step: VALUES (...) |> INSERT INTO t, or FROM s |> INSERT INTO t",
+        "INSERT" => {
+            "rows are inserted by a step: VALUES (...) |> INSERT INTO t, or FROM s |> INSERT INTO t"
+        }
         "UPDATE" => "rows are changed by a step: FROM t |> WHERE ... |> UPDATE SET c = v",
         "DELETE" => "rows are deleted by a step: FROM t |> WHERE ... |> DELETE",
         "MERGE" => "a merge is a step: FROM s |> MERGE INTO t ON ... WHEN ...",

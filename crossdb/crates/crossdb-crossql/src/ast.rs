@@ -629,7 +629,10 @@ pub enum RowPatternItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeStep {
     /// `INSERT INTO t [(cols)]`.
-    Insert { table: Name, columns: Vec<Ident> },
+    Insert {
+        table: Name,
+        columns: Vec<Ident>,
+    },
     /// `UPDATE SET ...`.
     Update(Vec<SetClause>),
     Delete,
@@ -641,7 +644,10 @@ pub enum ChangeStep {
         whens: Vec<MergeWhen>,
     },
     /// `UPSERT INTO t [ON KEY (cols)]`.
-    Upsert { table: Name, key: Option<Vec<Ident>> },
+    Upsert {
+        table: Name,
+        key: Option<Vec<Ident>>,
+    },
 }
 
 /// `SetClause`: `a.b = e` or `(a, b) = e`.

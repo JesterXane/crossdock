@@ -282,13 +282,7 @@ impl Parser<'_> {
 
     /// `GraphWriteStep`, at its first word.
     pub(crate) fn graph_write_step(&mut self) -> R<GraphWrite> {
-        match self.expect_one_of(&[
-            Kw::Add,
-            Kw::Connect,
-            Kw::Change,
-            Kw::Disconnect,
-            Kw::Remove,
-        ])? {
+        match self.expect_one_of(&[Kw::Add, Kw::Connect, Kw::Change, Kw::Disconnect, Kw::Remove])? {
             Kw::Add => {
                 self.expect_kw(Kw::Node)?;
                 Ok(GraphWrite::AddNode(self.add_node_rest()?))

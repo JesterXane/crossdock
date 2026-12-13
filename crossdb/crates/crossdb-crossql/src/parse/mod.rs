@@ -394,17 +394,6 @@ impl<'s> Parser<'s> {
         Ok(self.make_ident(t, kind))
     }
 
-    /// `Identifier - 'TYPE'` (and the other words given).
-    pub(crate) fn ident_except(&mut self, except: &[Kw]) -> R<Ident> {
-        if let Tok::Kw(k) = self.peek()
-            && except.contains(&k)
-        {
-            self.note(Exp::Name);
-            return Err(self.fail());
-        }
-        self.ident()
-    }
-
     pub(crate) fn make_ident(&mut self, t: Token, kind: Tok) -> Ident {
         let text = t.span.text(self.src);
         let (value, quoted) = match kind {
