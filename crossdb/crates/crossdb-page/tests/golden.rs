@@ -11,10 +11,11 @@ use crossdb_prims::xxhash::xxh64;
 
 use crossdb_page::anchor::anchor_id;
 use crossdb_page::golden::{
-    alloc_examples, anchor_examples, btree_examples, build_alloc, build_anchor, build_btree,
-    build_data_file, build_doublewrite, build_locator, build_row, data_file_example,
-    doublewrite_example, locator_examples, row_examples, summarize_alloc, summarize_anchor,
-    summarize_btree, summarize_data_file, summarize_doublewrite, summarize_locator, summarize_row,
+    alloc_examples, anchor_examples, btree_compressed_examples, btree_examples, build_alloc,
+    build_anchor, build_btree, build_compressed_btree, build_data_file, build_doublewrite,
+    build_locator, build_row, data_file_example, doublewrite_example, locator_examples,
+    row_examples, summarize_alloc, summarize_anchor, summarize_btree, summarize_compressed_btree,
+    summarize_data_file, summarize_doublewrite, summarize_locator, summarize_row,
 };
 use crossdb_page::{AllocPage, AnchorPage, BtreePage, LocatorPage, RowPage};
 
@@ -38,6 +39,12 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
         let p = BtreePage::open(&bytes[..], s.id, 0).unwrap();
         assert_eq!(summarize_btree(&p), s, "{name}");
         assert_eq!(build_btree(&s), bytes, "{name}");
+    }
+    for (name, s) in btree_compressed_examples() {
+        let bytes = std::fs::read(dir("page-btree").join(name)).unwrap();
+        let p = BtreePage::open(&bytes[..], s.leaf.id, 0).unwrap();
+        assert_eq!(summarize_compressed_btree(&p), s, "{name}");
+        assert_eq!(build_compressed_btree(&s), bytes, "{name}");
     }
     for (name, s) in alloc_examples() {
         let bytes = std::fs::read(dir("page-alloc").join(name)).unwrap();
@@ -77,6 +84,11 @@ fn write_missing_new_golden_files() {
     let btree: Vec<_> = btree_examples()
         .into_iter()
         .map(|(n, s)| (n, build_btree(&s)))
+        .chain(
+            btree_compressed_examples()
+                .into_iter()
+                .map(|(n, s)| (n, build_compressed_btree(&s))),
+        )
         .collect();
     let alloc: Vec<_> = alloc_examples()
         .into_iter()

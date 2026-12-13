@@ -18,13 +18,17 @@
 //! | 116..120 | heap start `t` (`u32`) |
 //! | 120..124 | compressed length (`u32`) |
 //! | 124..128 | delta count (`u32`) |
-//! | 128..136 | reserved, zero |
+//! | 128..132 | image length `V` (`u32`): zero for codec 0 |
+//! | 132..136 | reserved, zero |
 //! | 136..136 + 8c | slots in key order: entry offset (`u32`), key head (`u32`) |
 //! | 136 + 8c..t | free space, zero |
 //! | t..page_len | entries, then the low fence, then the high fence at the page's end; each 8-byte aligned |
 //!
 //! An entry is suffix length `k` (`u32`), value length `v` (`u32`), the key's suffix (the bytes after the prefix),
 //! zero padding to 8, the value, zero padding to 8.
+//!
+//! A compressed leaf (codec 1, [`compressed`]) holds the image of a virtual node of `V` bytes as one `lz4-block/1`
+//! block, then its deltas (DB 18 decisions 41, 42 and 134 to 139).
 
 use std::cmp::Ordering;
 
@@ -77,6 +81,10 @@ const PREFIX_AT: usize = 112;
 const HEAP_AT: usize = 116;
 const COMPRESSED_AT: usize = 120;
 const DELTAS_AT: usize = 124;
+const IMAGE_AT: usize = 128;
+
+mod compressed;
+pub use compressed::{DELTA_HEADER_LEN, Delta, MAX_IMAGE_PAGES, build_compressed};
 
 /// What a leaf holds (wiki: "Leaf kinds").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -193,6 +201,12 @@ pub enum NodeError {
     Child { raw: u64 },
     /// The node is compressed; it must be decompressed before it is changed entry by entry.
     Compressed,
+    /// The node is not a compressed leaf, so it has no deltas.
+    Plain,
+    /// A delete delta names a key the leaf does not hold.
+    Absent,
+    /// The leaf's last delta is not the one to remove (or it has none).
+    LastDelta,
 }
 
 /// A `BTREE` page in a buffer of exactly its size. Reading needs `B: AsRef<[u8]>`; changing it needs `AsMut` too.
@@ -508,12 +522,22 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> BtreePage<B> {
     ///
     /// Panics if the spec breaks the format: an inner node without a first child or a leaf with one, a child or
     /// sibling of another size class, fences out of order, or fences that leave no room for an entry.
-    pub fn init(mut buf: B, id: PageId, lsn: u64, spec: &NodeSpec) -> BtreePage<B> {
+    pub fn init(buf: B, id: PageId, lsn: u64, spec: &NodeSpec) -> BtreePage<B> {
+        assert_eq!(buf.as_ref().len(), id.size(), "page length");
+        Self::init_len(buf, id, lsn, spec)
+    }
+
+    /// [`BtreePage::init`] for a buffer of at least `id.size()` bytes, a multiple of 8: a compressed leaf's virtual
+    /// node (decision 134) is longer than its page.
+    fn init_len(mut buf: B, id: PageId, lsn: u64, spec: &NodeSpec) -> BtreePage<B> {
         let class = id.class();
         let b = buf.as_mut();
-        assert_eq!(b.len(), id.size(), "page length");
+        assert!(
+            b.len() >= id.size() && b.len().is_multiple_of(8),
+            "node length"
+        );
         b.fill(0);
-        write_header(b, PageType::Btree, id, lsn);
+        write_header(&mut b[..id.size()], PageType::Btree, id, lsn);
         let (level, kind) = match spec.kind {
             NodeKind::Inner { level } => {
                 assert!(level >= 1, "an inner node is level 1 or up");
@@ -603,6 +627,11 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> BtreePage<B> {
         if self.codec() != CODEC_NONE {
             return Err(NodeError::Compressed);
         }
+        self.check_kind_entry(key, value)
+    }
+
+    /// Checks that `key` and `value` fit the node's kind (lengths and fixed parts), whatever its codec.
+    fn check_kind_entry(&self, key: &[u8], value: &[u8]) -> Result<(), NodeError> {
         match self.kind() {
             NodeKind::Inner { .. } => {
                 let raw = u64::from_le_bytes(
@@ -902,16 +931,28 @@ pub fn same_node(id: PageId, a: &[u8], b: &[u8]) -> bool {
         return false;
     };
     let (a, b) = (BtreePage::trusted(&a[..]), BtreePage::trusted(&b[..]));
+    if a.codec() != b.codec() {
+        return false;
+    }
+    if a.codec() == CODEC_LZ4 {
+        // A compressed leaf: the same header, image length and entries after the deltas.
+        return a.image_len() == b.image_len()
+            && same_header(&a.decoded(), &b.decoded())
+            && a.leaf_entries() == b.leaf_entries();
+    }
+    same_header(&a, &b) && a.entries().eq(b.entries())
+}
+
+/// Whether two uncompressed nodes have the same level, kind, flags, siblings, first child and fences.
+fn same_header(a: &BtreePage<impl AsRef<[u8]>>, b: &BtreePage<impl AsRef<[u8]>>) -> bool {
     a.level() == b.level()
         && a.bytes()[KIND_AT] == b.bytes()[KIND_AT]
-        && a.codec() == b.codec()
         && a.flags() == b.flags()
         && a.left() == b.left()
         && a.right() == b.right()
         && a.first_child() == b.first_child()
         && a.low_fence() == b.low_fence()
         && a.high_fence() == b.high_fence()
-        && a.entries().eq(b.entries())
 }
 
 /// Checks the `BTREE` body of a page whose common header has passed. `page` is exactly the page.
@@ -935,7 +976,9 @@ fn check_body(page: &[u8], id: PageId, base: u64) -> Result<(), FormatError> {
         }
     };
     let codec = page[CODEC_AT];
-    // Compressed leaves come with `lz4-block/1` (DB 18, decision 41); until then a reader refuses them.
+    if codec == CODEC_LZ4 && level == 0 {
+        return compressed::check(page, id, base);
+    }
     if codec != CODEC_NONE {
         return Err(fail(
             base,
@@ -957,7 +1000,8 @@ fn check_body(page: &[u8], id: PageId, base: u64) -> Result<(), FormatError> {
             },
         ));
     }
-    zero(page, 128, SLOTS_AT, base, "reserved")?;
+    zero(page, IMAGE_AT, IMAGE_AT + 4, base, "image length")?;
+    zero(page, IMAGE_AT + 4, SLOTS_AT, base, "reserved")?;
     for (at, field) in [(LEFT_AT, "left sibling"), (RIGHT_AT, "right sibling")] {
         let raw = u64_at(page, at);
         if raw != NO_PAGE && PageId::from_raw(raw).is_none_or(|p| p.class() != class || p == id) {
@@ -1476,9 +1520,10 @@ mod tests {
         assert!(BtreePage::open(sealed(|_| {}), id(), 0).is_ok());
         assert_eq!(field(sealed(|b| b[73] = 5)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[72] = 1)), (73, "leaf kind"));
-        assert_eq!(field(sealed(|b| b[74] = 1)), (74, "codec"));
+        assert_eq!(field(sealed(|b| b[74] = 2)), (74, "codec"));
         assert_eq!(field(sealed(|b| b[75] = 4)), (75, "node flags"));
-        assert_eq!(field(sealed(|b| b[130] = 1)), (130, "reserved"));
+        assert_eq!(field(sealed(|b| b[130] = 1)), (130, "image length"));
+        assert_eq!(field(sealed(|b| b[133] = 1)), (133, "reserved"));
         assert_eq!(
             field(sealed(
                 |b| b[80..88].copy_from_slice(&id().raw().to_le_bytes())

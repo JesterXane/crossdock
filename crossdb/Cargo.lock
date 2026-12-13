@@ -445,6 +445,7 @@ dependencies = [
 name = "crossdb-page"
 version = "0.1.0"
 dependencies = [
+ "crossdb-compress",
  "crossdb-diag",
  "crossdb-diag-store",
  "crossdb-io",

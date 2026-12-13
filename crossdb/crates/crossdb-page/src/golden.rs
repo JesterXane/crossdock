@@ -4,7 +4,7 @@
 
 use crate::alloc::{AllocPage, bits_per_page};
 use crate::anchor::{AnchorField, AnchorPage};
-use crate::btree::{BtreePage, LeafKind, NodeKind, NodeSpec};
+use crate::btree::{BtreePage, Delta, LeafKind, NodeKind, NodeSpec, build_compressed};
 use crate::data_file;
 use crate::doublewrite::{self, RING_AT};
 use crate::header::PageId;
@@ -289,6 +289,79 @@ pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
             },
         ),
     ]
+}
+
+/// What a compressed `BTREE` leaf holds (codec 1): the virtual node's ID, LSN, header and entries before the deltas,
+/// then the deltas in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompressedSummary {
+    pub leaf: BtreeSummary,
+    pub deltas: Vec<Delta>,
+}
+
+/// Builds the compressed leaf a summary describes: compressed with 1/8 of the page kept free (decision 137), then
+/// each delta appended.
+pub fn build_compressed_btree(s: &CompressedSummary) -> Vec<u8> {
+    let l = &s.leaf;
+    let mut p = build_compressed(l.id, l.lsn, &l.spec, &l.entries, l.id.size() / 8)
+        .expect("the example compresses to fit");
+    for d in &s.deltas {
+        p.append_delta(d).expect("the delta fits");
+    }
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked compressed `BTREE` leaf.
+pub fn summarize_compressed_btree<B: AsRef<[u8]>>(p: &BtreePage<B>) -> CompressedSummary {
+    CompressedSummary {
+        leaf: BtreeSummary {
+            lsn: p.header().lsn,
+            ..summarize_btree(&p.image())
+        },
+        deltas: p.deltas(),
+    }
+}
+
+/// The compressed `page-btree/1` examples, by file name.
+pub fn btree_compressed_examples() -> Vec<(&'static str, CompressedSummary)> {
+    let class = 14;
+    let key = |n: u64| {
+        let mut k = text_key(&format!("customer {n:05}"));
+        k.extend_from_slice(&n.to_be_bytes());
+        k
+    };
+    vec![(
+        // A secondary-index leaf between siblings whose 600 entries need more than two 16 KiB pages uncompressed,
+        // with a put of a new key, a replace and a delete applied after compression.
+        "compressed-leaf-16k.page",
+        CompressedSummary {
+            leaf: BtreeSummary {
+                id: id(class, 30),
+                lsn: 0x0002_0000_0000_0040,
+                spec: NodeSpec {
+                    kind: NodeKind::Leaf(LeafKind::Secondary),
+                    low: Some(key(1000)),
+                    high: Some(key(2000)),
+                    left: Some(id(class, 29)),
+                    right: Some(id(class, 31)),
+                    first_child: None,
+                },
+                entries: (1000..1600).map(|n| (key(n), uid_value(n, b""))).collect(),
+            },
+            deltas: vec![
+                Delta::Put {
+                    key: key(1700),
+                    value: uid_value(1700, &body(5, 6)),
+                },
+                Delta::Put {
+                    key: key(1001),
+                    value: uid_value(1001, b"\x01"),
+                },
+                Delta::Delete { key: key(1002) },
+            ],
+        },
+    )]
 }
 
 /// What an `ALLOC` page holds: its ID, its LSN and its set bits after bit 0, in order.

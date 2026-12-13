@@ -668,7 +668,8 @@ A node is slotted like a `ROW` page: the **slot array** grows up from byte 136, 
 | 116..120 | heap start | `u32`, `t`: the lowest byte used by an entry or a fence key; `page_len` when there are none |
 | 120..124 | compressed length | `u32`: zero for codec 0; see [Compressed leaves](#compressed-leaves) |
 | 124..128 | delta count | `u32`: zero for codec 0; see [Compressed leaves](#compressed-leaves) |
-| 128..136 | reserved | zero |
+| 128..132 | image length | `u32`: zero for codec 0; see [Compressed leaves](#compressed-leaves) |
+| 132..136 | reserved | zero |
 | 136..136 + 8c | slots | `c` slots of 8 bytes, in key order |
 | 136 + 8c..t | free space | zero |
 | t..page_len | heap | the entries, then the low fence, then the high fence at the very end; each 8-byte aligned; gaps between entries are zero |
@@ -714,16 +715,16 @@ A page check verifies the value's fixed part (its length, and for kind 3 the key
 
 #### Compressed leaves
 
-A cold leaf may be compressed (decision 41). Its **image** is the bytes `136..page_len` of the same leaf uncompressed; the body header's entry count, prefix length and heap start describe the image. The compressed body holds:
+A cold leaf may be compressed (decision 41). Only a leaf (level 0) has codec 1. A compressed leaf stands for a **virtual node**: an uncompressed leaf of `V` bytes, where `V` is the body header's image length, a multiple of 8 with `page_len ≤ V ≤ 4 · page_len` and `V ≤ 2^32 − 8` (decision 134). The virtual node may therefore hold up to four pages' worth of entries. Its **image** is its bytes `136..V`: the slots, free space, entries and fences, laid out exactly as in an uncompressed node of `V` bytes, with slot offsets and the heap start counted from the virtual node's byte 0 and the fences at its end. The compressed page's body header holds the virtual node's level, leaf kind, flags, siblings, entry count, fence lengths, prefix length and heap start; its codec is 1 and its first child is zero.
 
 | Bytes | Field | Value |
 | -- | -- | -- |
-| 136..136 + z | compressed image | the image as one `lz4-block/1` block, `z` = compressed length bytes |
+| 136..136 + z | compressed image | the image as one [`lz4-block/1`](#lz4-blocks-lz4-block1) block of `z` bytes (the body header's compressed length, at least 1); it decodes to exactly `V − 136` bytes |
 | .. | padding | zero, to a multiple of 8 |
 | .. | delta area | `delta count` deltas, one after another, each 8-byte aligned |
 | .. | free space | zero, to `page_len` |
 
-A **delta** (decision 42; per-page deltas as in the Bw-tree, Levandoski et al., ICDE 2013) is a change made to the leaf after it was compressed. A reader decompresses the image and applies the deltas in order:
+A **delta** (decision 42; per-page deltas as in the Bw-tree, Levandoski et al., ICDE 2013) is a change made to the leaf after it was compressed:
 
 | Bytes | Field | Value |
 | -- | -- | -- |
@@ -737,7 +738,13 @@ A **delta** (decision 42; per-page deltas as in the Bw-tree, Levandoski et al., 
 | .. | value | `v` bytes |
 | .. | padding | zero, to a multiple of 8 |
 
-Every delta's key lies between the leaf's fences.
+A delta's length is exactly `16 + align8(k) + align8(v)`. Every delta's key lies between the leaf's fences, and a put's value passes its leaf kind's check ([Leaf kinds](#leaf-kinds)).
+
+**Reading.** The leaf's entries are the virtual node's entries with the deltas applied in order. A compressed leaf's entries need not fit one virtual node of `V` bytes once the deltas are applied.
+
+**Checks.** A reader checks the body header as for an uncompressed leaf, then: the codec is 1 only at level 0; `V` is in range; `136 + align8(z)` plus the delta area fits the page; padding and free space are zero; the block decodes under `lz4-block/1`'s strict rules to exactly `V − 136` bytes; the virtual node, with the page's body header and codec 0, passes every check of an uncompressed node of `V` bytes; each delta is well formed and in the fences; and a delete names a key present when it is applied.
+
+**Writing** (decisions 136 to 139; wiki CrossDB-Architecture has the algorithm). A compression keeps 1/8 of the page free for deltas, packs entries greedily into compressed leaves of at most four pages' image, and is done only when it uses fewer pages than the leaves it replaces. A write to a compressed leaf appends a delta when it fits; otherwise, or when the leaf would split or be freed, the writer first expands it back into uncompressed leaves.
 
 #### LZ4 blocks (`lz4-block/1`)
 
@@ -1057,7 +1064,7 @@ Redoing any change also sets the page's LSN to the record's LSN. Compaction insi
 
 ### BTREE operations (DB 18)
 
-Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to a [`BTREE` page](#btree-pages-page-btree1) names its slot, a position in key order, and carries whole keys: a redo strips the node's prefix itself, so a record does not depend on the node's fences.
+Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14); operation 6 on 2026-12-12 (decision 135). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment. A change to a [`BTREE` page](#btree-pages-page-btree1) names its slot, a position in key order, and carries whole keys: a redo strips the node's prefix itself, so a record does not depend on the node's fences.
 
 | Operation | Name | Old bytes | New bytes | Redo | Undo |
 | -- | -- | -- | -- | -- | -- |
@@ -1066,8 +1073,9 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14
 | 3 | delete | an entry | none | remove the entry at `slot` | insert the old entry at `slot` |
 | 4 | replace | the old entry | the new entry, with the same key | put the new value in `slot` | put the old value in `slot` |
 | 5 | rewrite | the old body | the new body | make bytes `72..page_len` the new body | make them the old body |
+| 6 | append delta | none | a [delta](#compressed-leaves) | append the delta to the compressed leaf's delta area and raise its delta count by 1; the page must be a compressed leaf with room for it, and slot must be 0 | remove the last delta, which must equal the record's delta, and lower the delta count by 1 |
 
-Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order. The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
+Operations 2 to 4 apply only to an uncompressed node, and operation 6 only to a compressed leaf (decision 135). Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order (for a compressed leaf, the same image length and the same entries after its deltas are applied). The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
 
 A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed. One caused by a user's write is logged in that writer's transaction and commits or rolls back with it; structure work done between user transactions (bulk load, the online build, scheduler jobs) runs in a system transaction of its own (decision 68, amending decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
 
