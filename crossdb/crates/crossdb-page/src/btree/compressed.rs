@@ -274,6 +274,11 @@ impl<B: AsRef<[u8]>> BtreePage<B> {
             .collect()
     }
 
+    /// Bytes a compressed leaf's deltas take, headers included; 0 for an uncompressed node.
+    pub fn delta_used(&self) -> usize {
+        self.delta_offsets().1 - (SLOTS_AT + round8(self.compressed_len()))
+    }
+
     /// Bytes free after a compressed leaf's delta area: the longest delta it can still take.
     pub fn delta_free(&self) -> usize {
         self.bytes().len() - self.delta_offsets().1

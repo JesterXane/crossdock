@@ -30,6 +30,7 @@ pub mod stats;
 pub mod trace;
 pub mod tree;
 pub mod uid;
+pub mod usage;
 pub mod writes;
 
 pub use bulk::{BulkLoader, BulkOptions};
@@ -44,4 +45,5 @@ pub use stats::{BtreeStats, IndexStats, Op, TreeOps, index_stats};
 pub use trace::{Notes, Trace, TraceSink};
 pub use tree::{Btree, Compression, Entry, LeafInfo, Shape, leaf_info, leaf_room, max_entry};
 pub use uid::UidBlocks;
+pub use usage::{Allocated, allocated, locator_bytes};
 pub use writes::{LeafWrites, Write, WriteSink, Writes};

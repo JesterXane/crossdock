@@ -27,11 +27,13 @@
 //! forecast net bytes per period; a leaf whose net bytes are not forecast to grow never fills (decision 38).
 
 use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use crossdb_access::{AccessError, LeafWrites, Notes, Pages, WriteSink, leaf_room};
 use crossdb_page::PageId;
+use crossdb_sys::events::{Event, EventSink};
 
 /// The forecasts' options (decisions 162, 163 and 165), engine options.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,6 +146,17 @@ pub struct Forecaster {
     state: Mutex<State>,
     /// Signalled at each period's end, for the scheduler's wakeups (decision 169).
     period_end: Condvar,
+    /// Where fallback splits are reported while the scheduler is on (decision 184).
+    fallback: Mutex<Option<Fallback>>,
+    /// Writes and fallback splits counted while the scheduler was on.
+    counted_writes: AtomicU64,
+    fallbacks: AtomicU64,
+}
+
+/// The scheduler's switch and the event sink, for fallback splits.
+struct Fallback {
+    on: Arc<AtomicBool>,
+    events: Arc<dyn EventSink>,
 }
 
 impl Forecaster {
@@ -151,6 +164,9 @@ impl Forecaster {
         Forecaster {
             options,
             period_end: Condvar::new(),
+            fallback: Mutex::new(None),
+            counted_writes: AtomicU64::new(0),
+            fallbacks: AtomicU64::new(0),
             state: Mutex::new(State {
                 leaves: BTreeMap::new(),
                 current: BTreeMap::new(),
@@ -239,7 +255,64 @@ impl Forecaster {
     }
 
     /// Adds one committed write transaction's counts, ending the period when it is the period's last.
+    /// Reports fallback splits to `events` while `on` is set: the scheduler's switch (decision 184). A later call
+    /// replaces an earlier one.
+    pub fn attach(&self, on: Arc<AtomicBool>, events: Arc<dyn EventSink>) {
+        *self.fallback.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Fallback { on, events });
+    }
+
+    /// Writes counted while the scheduler was on.
+    pub fn counted_writes(&self) -> u64 {
+        self.counted_writes.load(Ordering::Relaxed)
+    }
+
+    /// Fallback splits: ordinary splits under a user's write while the scheduler was on (decision 184).
+    pub fn fallbacks(&self) -> u64 {
+        self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    /// Fallback splits per million counted writes; 0 before any write.
+    pub fn fallbacks_per_million(&self) -> u64 {
+        let w = self.counted_writes();
+        if w == 0 {
+            return 0;
+        }
+        (u128::from(self.fallbacks()) * 1_000_000 / u128::from(w)) as u64
+    }
+
+    /// Counts a commit's writes and splits for the fallback rate, and emits one event per split leaf.
+    fn count_fallbacks(&self, counts: &BTreeMap<PageId, LeafWrites>, forecast: &[bool]) {
+        let hook = self.fallback.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(h) = hook.as_ref().filter(|h| h.on.load(Ordering::Acquire)) else {
+            return;
+        };
+        let writes: u64 = counts
+            .values()
+            .map(|w| w.inserts + w.updates + w.deletes)
+            .sum();
+        self.counted_writes.fetch_add(writes, Ordering::Relaxed);
+        for ((&leaf, w), &forecast) in counts.iter().zip(forecast) {
+            if w.splits == 0 {
+                continue;
+            }
+            self.fallbacks.fetch_add(w.splits, Ordering::Relaxed);
+            h.events.emit(&Event::BtreeSplitFallback {
+                leaf: leaf.raw(),
+                tree: w.tree.map_or(0, PageId::raw),
+                splits: w.splits,
+                forecast,
+                per_million: self.fallbacks_per_million(),
+            });
+        }
+    }
+
     pub fn add_commit(&self, counts: &BTreeMap<PageId, LeafWrites>) {
+        let forecast: Vec<bool> = {
+            let s = self.state();
+            counts.keys().map(|l| s.leaves.contains_key(l)).collect()
+        };
+        self.count_fallbacks(counts, &forecast);
         let mut s = self.state();
         for (&leaf, w) in counts {
             let c = s.current.entry(leaf).or_default();
@@ -308,6 +381,7 @@ mod tests {
             updates: 0,
             deletes: 0,
             net_bytes: net,
+            splits: 0,
         }
     }
 

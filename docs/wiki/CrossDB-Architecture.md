@@ -875,6 +875,32 @@ The outcome is `Undone`, `NothingToUndo`, `AlreadyUndone`, `NoLongerApplies` (th
 | Inverses | `crates/crossdb-access/src/tree.rs` (`merge_with_right`, `expand_leaf`); `crates/crossdb-access/src/coaccess.rs` (`restore`) |
 | Tests | `crates/crossdb-table/src/journal.rs` (IDs and the ring); `crates/crossdb-table/tests/journal.rs` (a pre-split journaled, emitted and merged back; a sweep step expanded; a merge with nothing to undo; a re-placement restored; the switch; an entry gone from the ring) |
 
+### The memory cap and fallback splits (DB 18)
+
+**The cap.** The predictive tree's extra structures may take at most `EngineOptions::extra_cap` (default 0.25) times the data size (decisions 15 and 181 to 187). `Scheduler::usage` measures both:
+
+- **Data size:** every allocated table and index page. It is the sum of the `ALLOC` pages' allocated counts times the page size (`crossdb_access::allocated`), minus the `ALLOC` pages themselves, the Locator's pages and the anchor. Only classes 12 to 16 are read, the classes pages are allocated from today.
+- **Extra structures:** the Locator's pages (`crossdb_access::locator_bytes`, found by walking the Locator from the anchor), change-buffer bytes, and the `memory_bytes` of the tracker, the forecasts and the decision journal.
+- **Change-buffer bytes** come from the cold sweep. As it passes a tree's leaves, it adds up each compressed leaf's delta bytes (`LeafInfo::deltas`). At the end of each pass it keeps the tree's total, so the figure is at most one full pass old.
+
+`Scheduler::check_cap` runs at every wake, before planning. If usage is over the cap:
+
+1. The tracker ages at once (`Tracker::age`).
+2. If usage is still over, the tracker halves its capacity, keeping its most frequent pairs and records (`Tracker::shrink`).
+3. Re-placement waits until a check finds usage under the cap. Pre-splits, merges and the sweep keep running.
+
+Under the cap, the tracker's capacity doubles back towards its option (`Tracker::grow`). `Scheduler::with_telemetry` reports the gauges `crossdb.place.data_bytes`, `crossdb.place.extra_bytes`, `crossdb.place.over_cap` and `crossdb.place.fallbacks_per_million`.
+
+**Fallback splits.** Every leaf split under a write is noted in the transaction's write counts (`Write::Split`). Writes inside scheduler steps are not counted. The scheduler shares its switch with the forecaster (`Forecaster::attach`). While the switch is on, each committed transaction's writes are counted, and each leaf that split is a fallback: a split the forecasts did not pre-empt. Each fallback emits a `btree.split_fallback` event (`Event::BtreeSplitFallback`) with the leaf, its tree, its split count, whether the leaf was forecast, and the engine-wide rate in fallbacks per million counted writes (`Forecaster::fallbacks_per_million`).
+
+| Piece | Where |
+| -- | -- |
+| Page accounting | `crates/crossdb-access/src/usage.rs` |
+| Usage, cap check, gauges | `crates/crossdb-table/src/schedule.rs` (`usage`, `check_cap`, `with_telemetry`) |
+| Tracker cut back | `crates/crossdb-table/src/track.rs` (`age`, `shrink`, `grow`) |
+| Fallback counting | `crates/crossdb-access/src/tree.rs` (`split`); `crates/crossdb-table/src/forecast.rs` (`attach`, `fallbacks_per_million`) |
+| Tests | `crates/crossdb-table/tests/cap.rs` (usage, the cut back and re-placement waiting, growing back, change-buffer bytes, fallback events on and off) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

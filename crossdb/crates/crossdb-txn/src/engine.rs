@@ -44,6 +44,10 @@ pub struct EngineOptions {
     /// Whether the background scheduler starts on (DB 18 decision 178). Default on; it can also be switched at run
     /// time.
     pub scheduler: bool,
+    /// The memory cap of the predictive tree's extra structures (Locator pages, change buffers, tracker, forecasts
+    /// and decision journal), as a multiple of the data size: every allocated table and index page (DB 18 decisions
+    /// 15 and 181 to 183). Default 0.25. Above it the scheduler stops re-placing and cuts tracker history back.
+    pub extra_cap: f64,
 }
 
 impl Default for EngineOptions {
@@ -56,6 +60,7 @@ impl Default for EngineOptions {
             buffer: BufferOptions::default(),
             mvcc: MvccOptions::default(),
             scheduler: true,
+            extra_cap: 0.25,
         }
     }
 }

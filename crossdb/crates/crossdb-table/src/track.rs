@@ -94,6 +94,18 @@ impl<K: Ord + Copy> SpaceSaving<K> {
     }
 
     /// Halves every count; counters left at zero are dropped.
+    /// Sets the capacity, keeping the `capacity` most frequent keys (ties by key) when it shrinks.
+    fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity.max(1);
+        if self.counters.len() > self.capacity {
+            let mut all: Vec<(K, Counter)> =
+                std::mem::take(&mut self.counters).into_iter().collect();
+            all.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(&b.0)));
+            all.truncate(self.capacity);
+            self.counters = all.into_iter().collect();
+        }
+    }
+
     fn halve(&mut self) {
         for c in self.counters.values_mut() {
             c.count /= 2;
@@ -242,6 +254,39 @@ impl Tracker {
     pub fn memory_bytes(&self) -> u64 {
         let s = self.state();
         32 * (s.pairs.counters.len() + s.records.counters.len()) as u64
+    }
+
+    /// Ages the summaries now, as at the end of an aging period: every count is halved and keys that reach zero are
+    /// dropped. The memory cap's first cut (decision 183).
+    pub fn age(&self) {
+        let mut s = self.state();
+        s.pairs.halve();
+        s.records.halve();
+    }
+
+    /// The summaries' capacity now: `options().capacity` unless the memory cap has cut it.
+    pub fn capacity(&self) -> usize {
+        self.state().pairs.capacity
+    }
+
+    /// Halves the summaries' capacity, keeping the most frequent keys: the memory cap's second cut (decision 183).
+    pub fn shrink(&self) {
+        let mut s = self.state();
+        let c = (s.pairs.capacity / 2).max(1);
+        s.pairs.set_capacity(c);
+        s.records.set_capacity(c);
+    }
+
+    /// Doubles the summaries' capacity, up to `options().capacity`, once usage is back under the cap.
+    pub fn grow(&self) {
+        let mut s = self.state();
+        let c = s
+            .pairs
+            .capacity
+            .saturating_mul(2)
+            .min(self.options.capacity.max(1));
+        s.pairs.set_capacity(c);
+        s.records.set_capacity(c);
     }
 
     /// Forgets records `uids` and every pair with a leaf in `leaves`: after a re-placement moved them, their counts

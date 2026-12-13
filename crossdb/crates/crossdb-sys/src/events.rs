@@ -420,6 +420,17 @@ pub enum Event {
     /// DB 18: the online build of index object `index` did not finish, and its `pages` pages were freed: on open
     /// after a crash, or when the build failed (decision 124).
     OnlineBuildAbandoned { index: u64, pages: u64 },
+    /// DB 18: a user's write split leaf `leaf` of the tree with root page `tree` (0 when unknown) `splits` times while
+    /// the scheduler was on: an ordinary split the forecasts did not pre-empt (decisions 59 and 184). `forecast` says
+    /// whether the leaf was forecast. `per_million` is the engine-wide fallback rate so far, in fallbacks per million
+    /// writes counted while the scheduler was on.
+    BtreeSplitFallback {
+        leaf: u64,
+        tree: u64,
+        splits: u64,
+        forecast: bool,
+        per_million: u64,
+    },
     /// DB 18: a scheduler decision, its undo, or the scheduler being switched off or on (decisions 40 and 176 to
     /// 180). `kind` is the job (`presplit`, `merge_deltas`, `compress`, `replace`, `undo`, `switch`); `pages` the
     /// pages it changed; `records` the records it moved; `reason` a short code; `urgency_milli` the job's urgency in
@@ -486,6 +497,7 @@ impl Event {
             Event::MvccPruned { .. } => "mvcc.pruned",
             Event::OnlineBuildDone { .. } => "btree.online_build_done",
             Event::OnlineBuildAbandoned { .. } => "btree.online_build_abandoned",
+            Event::BtreeSplitFallback { .. } => "btree.split_fallback",
             Event::Decision { .. } => "crossdb.decisions",
         }
     }
@@ -904,6 +916,19 @@ impl Event {
             Event::OnlineBuildAbandoned { index, pages } => {
                 f.push(("index", index.to_string()));
                 f.push(("pages", pages.to_string()));
+            }
+            Event::BtreeSplitFallback {
+                leaf,
+                tree,
+                splits,
+                forecast,
+                per_million,
+            } => {
+                f.push(("leaf", leaf.to_string()));
+                f.push(("tree", tree.to_string()));
+                f.push(("splits", splits.to_string()));
+                f.push(("forecast", forecast.to_string()));
+                f.push(("per_million", per_million.to_string()));
             }
             Event::Decision {
                 id,

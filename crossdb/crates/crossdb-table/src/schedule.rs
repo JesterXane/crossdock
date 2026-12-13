@@ -31,13 +31,15 @@
 //! step's transaction is [`crossdb_txn::WriteTxn::uncounted`]: the scheduler's commits are not the workload, so they
 //! do not end forecast periods.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossdb_access::{Object, ObjectDirectory, ObjectKind, Pages, QuietMut, leaf_info};
+use crossdb_diag::Telemetry;
+use crossdb_diag::metrics::Gauge;
 use crossdb_page::PageId;
 use crossdb_txn::Engine;
 
@@ -230,6 +232,50 @@ impl TokenBucket {
 struct Cursor {
     object: u64,
     key: Option<Vec<u8>>,
+    /// Change-buffer bytes of the leaves passed so far in the current tree (decision 186).
+    pass_deltas: u64,
+    /// Each tree's change-buffer bytes at the end of its last full pass, by object ID.
+    tree_deltas: BTreeMap<u64, u64>,
+}
+
+/// Space used against the memory cap (decisions 15 and 181 to 187).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Usage {
+    /// Bytes of every allocated table and index page: all allocated pages except the `ALLOC` pages, the Locator's
+    /// pages and the anchor.
+    pub data_bytes: u64,
+    pub locator_bytes: u64,
+    /// Change-buffer bytes, as the sweep last counted them.
+    pub buffer_bytes: u64,
+    pub tracker_bytes: u64,
+    pub forecast_bytes: u64,
+    pub journal_bytes: u64,
+    /// The cap: `EngineOptions::extra_cap` × `data_bytes`.
+    pub cap_bytes: u64,
+}
+
+impl Usage {
+    /// The extra structures' bytes, on disk and in memory.
+    pub fn extra_bytes(&self) -> u64 {
+        self.locator_bytes
+            + self.buffer_bytes
+            + self.tracker_bytes
+            + self.forecast_bytes
+            + self.journal_bytes
+    }
+
+    /// Whether the extra structures are over the cap.
+    pub fn over(&self) -> bool {
+        self.extra_bytes() > self.cap_bytes
+    }
+}
+
+/// The `crossdb.place.*` gauges.
+struct Gauges {
+    data: Arc<Gauge>,
+    extra: Arc<Gauge>,
+    over: Arc<Gauge>,
+    fallbacks: Arc<Gauge>,
 }
 
 struct Clock {
@@ -248,7 +294,10 @@ pub struct Scheduler {
     clock: Mutex<Clock>,
     failures: AtomicU64,
     journal: Arc<Journal>,
-    enabled: AtomicBool,
+    enabled: Arc<AtomicBool>,
+    /// Whether the last check found usage over the cap: re-placement waits while it is (decision 185).
+    over_cap: AtomicBool,
+    gauges: Option<Gauges>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -275,16 +324,112 @@ impl Scheduler {
             }),
             failures: AtomicU64::new(0),
             journal: Arc::new(Journal::new(JournalOptions::default())),
-            enabled: AtomicBool::new(true),
+            enabled: Arc::new(AtomicBool::new(true)),
+            over_cap: AtomicBool::new(false),
+            gauges: None,
         }
         .with_switch()
     }
 
-    /// The switch as the engine's options set it (decision 178).
+    /// The switch as the engine's options set it (decision 178), shared with the forecaster for fallback splits
+    /// (decision 184).
     fn with_switch(self) -> Scheduler {
         self.enabled
             .store(self.engine.options().scheduler, Ordering::Release);
+        self.forecaster.attach(
+            self.enabled.clone(),
+            self.engine.wal().storage().events_arc(),
+        );
         self
+    }
+
+    /// The same scheduler reporting the `crossdb.place.*` gauges to `telemetry` (decision 186).
+    pub fn with_telemetry(mut self, telemetry: &Telemetry) -> Scheduler {
+        let m = telemetry.metrics();
+        self.gauges = Some(Gauges {
+            data: m.gauge(
+                "crossdb.place.data_bytes",
+                "By",
+                "Bytes of allocated table and index pages, the memory cap's base.",
+            ),
+            extra: m.gauge(
+                "crossdb.place.extra_bytes",
+                "By",
+                "Bytes of the predictive tree's extra structures: Locator, change buffers, tracker, forecasts, journal.",
+            ),
+            over: m.gauge(
+                "crossdb.place.over_cap",
+                "1",
+                "1 while the extra structures are over the memory cap, else 0.",
+            ),
+            fallbacks: m.gauge(
+                "crossdb.place.fallbacks_per_million",
+                "{split}",
+                "Ordinary splits under user writes per million writes while the scheduler is on.",
+            ),
+        });
+        self
+    }
+
+    /// Space used against the memory cap now (decisions 181 and 182).
+    pub fn usage(&self) -> Result<Usage, TableError> {
+        let (allocated, locator) = {
+            let r = self.engine.begin_read();
+            let p = r.pages()?;
+            (
+                crossdb_access::allocated(&p)?,
+                crossdb_access::locator_bytes(&p)?,
+            )
+        };
+        let anchor = 1u64 << crossdb_page::header::MIN_CLASS;
+        let data_bytes = allocated
+            .bytes
+            .saturating_sub(allocated.alloc_bytes)
+            .saturating_sub(locator)
+            .saturating_sub(anchor);
+        let buffer_bytes = lock(&self.cursor).tree_deltas.values().sum();
+        Ok(Usage {
+            data_bytes,
+            locator_bytes: locator,
+            buffer_bytes,
+            tracker_bytes: self.tracker.as_ref().map_or(0, |t| t.memory_bytes()),
+            forecast_bytes: self.forecaster.memory_bytes(),
+            journal_bytes: self.journal.memory_bytes(),
+            cap_bytes: (data_bytes as f64 * self.engine.options().extra_cap.max(0.0)) as u64,
+        })
+    }
+
+    /// Whether the last check found usage over the cap.
+    pub fn over_cap(&self) -> bool {
+        self.over_cap.load(Ordering::Acquire)
+    }
+
+    /// Checks usage against the cap (decision 187). Over it, the tracker ages at once and, if still over, halves its
+    /// capacity (decision 183), and re-placement waits (decision 185). Under it, the tracker's capacity grows back.
+    pub fn check_cap(&self) -> Result<Usage, TableError> {
+        let mut u = self.usage()?;
+        if let Some(t) = &self.tracker {
+            if u.over() {
+                t.age();
+                u.tracker_bytes = t.memory_bytes();
+                if u.over() {
+                    t.shrink();
+                    u.tracker_bytes = t.memory_bytes();
+                }
+            } else if t.capacity() < t.options().capacity {
+                t.grow();
+            }
+        }
+        let over = u.over();
+        self.over_cap.store(over, Ordering::Release);
+        if let Some(g) = &self.gauges {
+            let i = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+            g.data.set(i(u.data_bytes));
+            g.extra.set(i(u.extra_bytes()));
+            g.over.set(i64::from(over));
+            g.fallbacks.set(i(self.forecaster.fallbacks_per_million()));
+        }
+        Ok(u)
     }
 
     /// The same scheduler with its journal's options (decision 176).
@@ -407,7 +552,7 @@ impl Scheduler {
                 }
             }
         }
-        if let Some(t) = &self.tracker {
+        if let Some(t) = self.tracker.as_ref().filter(|_| !self.over_cap()) {
             let groups = lock(&self.groups).clone();
             let mut due: Vec<_> = t
                 .records()
@@ -642,7 +787,11 @@ impl Scheduler {
             };
             if id != cursor.object {
                 cursor.key = None;
+                cursor.pass_deltas = 0;
             }
+            // Trees that are gone no longer count.
+            let live: BTreeSet<u64> = objects.iter().map(|(id, _)| *id).collect();
+            cursor.tree_deltas.retain(|id, _| live.contains(id));
             let (leaves, next) =
                 object
                     .tree()
@@ -667,6 +816,12 @@ impl Scheduler {
             if run.len() < 2 {
                 run.clear();
             }
+            // The change-buffer bytes of the leaves this step passes (decision 186).
+            let passed = run.last().map_or(leaves.len(), |&i| i + 1);
+            cursor.pass_deltas += leaves[..passed]
+                .iter()
+                .map(|l| l.deltas as u64)
+                .sum::<u64>();
             // Resume after the run when there is one, else after the leaves looked at.
             let resume = match run.last() {
                 Some(&i) if i + 1 < leaves.len() => leaves[i + 1].first_key.clone(),
@@ -692,6 +847,8 @@ impl Scheduler {
                 cursor.key = Some(k);
             }
             None => {
+                let pass = std::mem::take(&mut cursor.pass_deltas);
+                cursor.tree_deltas.insert(object_id, pass);
                 cursor.object = object_id + 1;
                 cursor.key = None;
             }
@@ -728,6 +885,7 @@ impl Scheduler {
         if !self.enabled() {
             return Ok(vec![]);
         }
+        self.check_cap()?;
         let jobs = self.plan()?;
         let mut done = Vec::new();
         for job in jobs {

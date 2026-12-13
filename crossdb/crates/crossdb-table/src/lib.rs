@@ -22,6 +22,7 @@ pub use journal::{Entry, EntryKind, Inverse, Journal, JournalOptions};
 pub use placement::{PlaceOptions, PlacementGroup, PlacementParent, Replaced};
 pub use schedule::{
     Done, Job, JobKind, Running, ScheduleOptions, Scheduler, Target, TokenBucket, UndoOutcome,
+    Usage,
 };
 pub use table::online::{OnlineBuild, OnlineOptions};
 pub use table::{

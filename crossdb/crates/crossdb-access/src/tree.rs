@@ -219,6 +219,8 @@ pub struct LeafInfo {
     pub entries: u32,
     /// [`leaf_room`]'s bytes.
     pub room: usize,
+    /// Bytes its change buffer (delta area) holds; 0 for an uncompressed leaf.
+    pub deltas: usize,
     /// The mean bytes an entry takes, slot included, in the leaf's uncompressed form; 0 for an empty leaf.
     pub mean_entry: usize,
     /// The leaf's first key; `None` for an empty leaf.
@@ -234,6 +236,7 @@ pub fn leaf_info<P: Pages>(p: &P, id: PageId) -> Result<Option<LeafInfo>, Access
     };
     let bytes = p.page(id)?.expect("leaf_room found it");
     let is_compressed = compressed(&bytes);
+    let deltas = BtreePage::trusted(&bytes[..]).delta_used();
     let c = Contents::of(bytes);
     let n = node(&c);
     let NodeKind::Leaf(kind) = n.kind() else {
@@ -251,6 +254,7 @@ pub fn leaf_info<P: Pages>(p: &P, id: PageId) -> Result<Option<LeafInfo>, Access
         compressed: is_compressed,
         entries,
         room,
+        deltas,
         mean_entry,
         first_key: (entries > 0).then(|| n.key(0)),
         right: n.right(),
@@ -986,6 +990,10 @@ impl Btree {
         }
         let class = id.class();
         let leaf = matches!(spec.kind, NodeKind::Leaf(_));
+        if leaf {
+            // An ordinary split, for the fallback count (DB 18 decision 184).
+            note_write(w, self.root, id, Write::Split);
+        }
         if entries.len() < 2 {
             return Err(AccessError::corrupt(
                 id,

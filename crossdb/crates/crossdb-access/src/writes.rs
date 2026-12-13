@@ -21,6 +21,8 @@ pub struct LeafWrites {
     pub deletes: u64,
     /// Bytes inserted minus bytes freed.
     pub net_bytes: i64,
+    /// Times the leaf split under a write: ordinary splits, the forecasts' misses (DB 18 decision 184).
+    pub splits: u64,
 }
 
 /// What one write transaction wrote, per leaf.
@@ -38,6 +40,8 @@ pub enum Write {
     Update(i64),
     /// An entry of this many bytes was deleted.
     Delete(u64),
+    /// The leaf split.
+    Split,
 }
 
 impl Writes {
@@ -63,6 +67,7 @@ impl Writes {
                 c.deletes += 1;
                 c.net_bytes = c.net_bytes.saturating_sub_unsigned(b);
             }
+            Write::Split => c.splits += 1,
         }
     }
 
@@ -110,7 +115,8 @@ mod tests {
                 inserts: 2,
                 updates: 1,
                 deletes: 0,
-                net_bytes: 56
+                net_bytes: 56,
+                splits: 0,
             }
         );
         assert_eq!(
@@ -120,7 +126,8 @@ mod tests {
                 inserts: 0,
                 updates: 0,
                 deletes: 1,
-                net_bytes: -32
+                net_bytes: -32,
+                splits: 0,
             }
         );
     }

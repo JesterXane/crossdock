@@ -130,6 +130,7 @@ impl Event {
             | Event::BufferSpill { .. }
             | Event::MvccPruned { .. }
             | Event::OnlineBuildDone { .. }
+            | Event::BtreeSplitFallback { .. }
             | Event::Decision { .. } => Severity::Info,
             Event::OnlineBuildAbandoned { .. } => Severity::Warn,
         }
@@ -396,6 +397,13 @@ mod tests {
             Event::OnlineBuildAbandoned {
                 index: 9,
                 pages: 12,
+            },
+            Event::BtreeSplitFallback {
+                leaf: 4103,
+                tree: 4097,
+                splits: 1,
+                forecast: true,
+                per_million: 250,
             },
             Event::Decision {
                 id: 3,
