@@ -1,0 +1,177 @@
+crossql-corpus 1
+# What the GQL cases tested, in CrossQL's own graph steps (DB 46b, JAM-1057, decisions 24 and 25): MATCH, FOLLOW,
+# REACH, label words, directions, and graph writes. GQL's own syntax is refused. Each case with an id from gql-01 or
+# gql-02 replaces that case, which is on the withdrawn list.
+
+case gql-match-return
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
+|> SELECT c.name AS name, w.city AS city
+|> ORDER BY name, city
+----
+order exact
+column name TEXT
+column city TEXT
+row 'Acme', 'Leeds'
+row 'Bolt', 'Leeds'
+row 'Bolt', 'York'
+====
+
+case gql-return-nodes
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer WHERE c.id = 'C-88'
+|> FOLLOW OUT SHIPS_TO AS e TO w
+|> SELECT c, e, w
+----
+order exact
+column c NODE graph=supply labels=Customer
+column e EDGE graph=supply labels=SHIPS_TO
+column w NODE graph=supply
+row NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02')
+====
+
+case gql-path-variable
+spec CrossDB-CrossQL-Reference#result-model
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer WHERE c.id = 'C-88'
+|> REACH OUT SHIPS_TO 1 TIMES TO w IS Warehouse AS p
+|> SELECT p
+----
+order exact
+column p PATH graph=supply labels=Customer|SHIPS_TO|Warehouse
+row PATH(NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02'))
+====
+
+case gql-label-expressions-and-quantifiers
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE a IS Customer OR Warehouse
+|> REACH SHORTEST PATH NO REPEATED EDGES OUT NOT Customer 1 TO 3 TIMES TO b IS ANY LABEL AS p WHERE a <> b
+|> SELECT p
+====
+
+case gql-arrow-kinds
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE a
+|> FOLLOW IN ANY LABEL AS e1 TO b
+|> FOLLOW EITHER ANY LABEL AS e2 TO c
+|> FOLLOW OUT ANY LABEL TO g
+|> SELECT a
+====
+
+case gql-optional-let-filter-limit
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> OPTIONAL FOLLOW OUT SHIPS_TO TO w
+|> EXTEND w.city AS city
+|> WHERE city IS NOT NULL
+|> ORDER BY c.name
+|> LIMIT 10
+|> SELECT c.name AS name, city
+====
+
+case gql-next-and-union
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> SELECT c.id AS id
+|> UNION ALL (MATCH ON supply NODE w IS Warehouse |> SELECT w.id AS id)
+====
+
+case gql-group-by
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> FOLLOW OUT SHIPS_TO TO w
+|> AGGREGATE COUNT(w) AS warehouses GROUP BY c.name AS name
+====
+
+case gql-insert-set-remove-delete
+spec CrossDB-CrossQL-Reference#graph-writes
+given supply-tables
+given supply-graph
+expect valid
+ADD NODE ON supply c IS Customer WITH (id = 'C-99', name = 'Cog');
+MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> CHANGE c SET name = 'Cogs';
+MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> REMOVE NODE c
+====
+
+case gql-session-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0001 1:1-1:8
+SESSION SET GRAPH supply;
+MATCH NODE c IS Customer |> SELECT c.name AS name
+====
+
+case gql-no-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42704 CQ-GRAPH-0002 1:1-1:25
+MATCH NODE c IS Customer |> SELECT c.name AS name
+====
+
+case gql-unknown-graph
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42704 CQ-GRAPH-0001 1:10-1:17
+MATCH ON nograph NODE n |> SELECT n
+====
+
+case gql-node-used-as-edge
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42804 CQ-GRAPH-0004 3:28-3:29
+MATCH ON supply NODE a
+|> FOLLOW OUT ANY LABEL AS e TO b
+|> FOLLOW OUT ANY LABEL AS a TO c
+|> SELECT c
+====
+
+case gql-arrow-with-space
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0001 1:7-1:8
+MATCH (c:Customer)-[e]- >(w)
+RETURN w
+====
+
+case gql-return-refused
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect error 42601 CQ-SYN-0001 1:36-1:42
+MATCH ON supply NODE c IS Customer RETURN c.name
+====
+
+case gql-insert-unknown-label
+spec CrossDB-CrossQL-Reference#graph-writes
+given supply-tables
+given supply-graph
+expect error 42704 CQ-GRAPH-0006 1:25-1:30
+ADD NODE ON supply r IS Robot WITH (id = 'R-1')
+====
