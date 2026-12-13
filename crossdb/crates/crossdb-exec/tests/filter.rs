@@ -402,6 +402,7 @@ fn a_filtered_index_is_kept_by_an_ir_predicate() {
         include: vec![],
         node_class: 12,
         filter: Some(Arc::new(Stock::many_boxes())),
+        path: None,
     };
     let mut w = engine.begin_write().unwrap();
     let t = Table::create(&mut w, def, vec![index]).unwrap();

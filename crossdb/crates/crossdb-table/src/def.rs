@@ -88,8 +88,62 @@ pub trait RowFilter: Send + Sync {
     fn describe(&self) -> String;
 }
 
+/// The values a path key part takes from a row (DB 18 decisions 45 and 199): for a path index such as
+/// `(doc PATH '$.lines[*].sku' AS TEXT)`, every item the path finds, converted to the part's type. The table layer
+/// sits below the query layer, so it knows the path only through this trait; `crossdb-exec` implements it with its
+/// SQL/JSON path evaluator.
+///
+/// Like a filter, it is deterministic. A path that finds nothing gives no values, and the row has no entry in the
+/// index (decision 202). An item that can't be converted to the part's type is an error, which fails the write
+/// (decision 201).
+pub trait KeyValues: Send + Sync {
+    /// The values for `row`, each of type [`KeyValues::ty`], in any order and possibly repeated.
+    fn values(&self, row: &[Option<Value>]) -> Result<Vec<Value>, crossdb_diag::Error>;
+
+    /// The type every value has.
+    fn ty(&self) -> Type;
+
+    /// The path's canonical text, for messages and for comparing two definitions.
+    fn describe(&self) -> String;
+}
+
+/// An index's path key part (decision 45): at most one per index (decision 200). Its values go at position `at` of
+/// the key, among the column parts of [`IndexDef::key`]; a row gets one entry per distinct value (decision 203).
+#[derive(Clone)]
+pub struct PathKey {
+    pub at: usize,
+    pub values: Arc<dyn KeyValues>,
+    pub descending: bool,
+    pub nulls_last: bool,
+    pub collation: Option<Collation>,
+}
+
+impl fmt::Debug for PathKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PathKey")
+            .field("at", &self.at)
+            .field("path", &self.values.describe())
+            .field("ty", &self.values.ty())
+            .field("descending", &self.descending)
+            .field("nulls_last", &self.nulls_last)
+            .field("collation", &self.collation)
+            .finish()
+    }
+}
+
+impl PartialEq for PathKey {
+    fn eq(&self, other: &PathKey) -> bool {
+        self.at == other.at
+            && self.values.describe() == other.values.describe()
+            && self.values.ty() == other.values.ty()
+            && self.descending == other.descending
+            && self.nulls_last == other.nulls_last
+            && self.collation == other.collation
+    }
+}
+
 /// A secondary index: its key, whether it is unique, the `INCLUDE` columns stored beside each entry, the size class
-/// of its nodes and, for a filtered index, its predicate.
+/// of its nodes, for a filtered index its predicate and, for a path index, its path key part.
 #[derive(Clone)]
 pub struct IndexDef {
     pub key: Vec<KeyPart>,
@@ -98,6 +152,8 @@ pub struct IndexDef {
     pub node_class: u8,
     /// Only rows for which it is true have an entry (a filtered index); `None` indexes every row.
     pub filter: Option<Arc<dyn RowFilter>>,
+    /// A path index's path key part, placed among the column parts of `key`; `None` for a column index.
+    pub path: Option<PathKey>,
 }
 
 impl fmt::Debug for IndexDef {
@@ -108,12 +164,13 @@ impl fmt::Debug for IndexDef {
             .field("include", &self.include)
             .field("node_class", &self.node_class)
             .field("filter", &self.filter.as_ref().map(|x| x.describe()))
+            .field("path", &self.path)
             .finish()
     }
 }
 
-/// Two definitions are equal when their keys, uniqueness, `INCLUDE` columns and node sizes are, and their filters
-/// are both absent or describe the same predicate.
+/// Two definitions are equal when their keys, uniqueness, `INCLUDE` columns, node sizes and path parts are, and
+/// their filters are both absent or describe the same predicate.
 impl PartialEq for IndexDef {
     fn eq(&self, other: &IndexDef) -> bool {
         self.key == other.key
@@ -122,6 +179,7 @@ impl PartialEq for IndexDef {
             && self.node_class == other.node_class
             && self.filter.as_ref().map(|x| x.describe())
                 == other.filter.as_ref().map(|x| x.describe())
+            && self.path == other.path
     }
 }
 
@@ -178,12 +236,32 @@ impl TableDef {
 
     /// Checks an index definition against this table.
     pub fn check_index(&self, index: &IndexDef) -> Result<(), TableError> {
-        if index.key.is_empty() {
+        if index.key.is_empty() && index.path.is_none() {
             return Err(TableError::definition(
                 "an index has at least one key column",
             ));
         }
         self.check_key(&index.key, "the index key")?;
+        if let Some(path) = &index.path {
+            let ty = path.values.ty();
+            if path.at > index.key.len() {
+                return Err(TableError::definition(format!(
+                    "the path key part's position {} is past the key's {} column parts",
+                    path.at,
+                    index.key.len()
+                )));
+            }
+            if !ty.is_keyable() {
+                return Err(TableError::definition(format!(
+                    "the path key part's type {ty} has no key"
+                )));
+            }
+            if path.collation.is_some() && ty != Type::Text {
+                return Err(TableError::definition(
+                    "the path key part has a collation; only a TEXT part takes one",
+                ));
+            }
+        }
         let mut seen = HashSet::new();
         for &i in &index.include {
             if i >= self.columns.len() {
@@ -230,6 +308,23 @@ impl TableDef {
             }
         }
         Ok(())
+    }
+
+    /// The `row-key/1` columns of an index's key: its column parts, with its path part at its position.
+    pub(crate) fn index_key_columns(&self, index: &IndexDef) -> Vec<KeyColumn> {
+        let mut out = self.key_columns(&index.key);
+        if let Some(path) = &index.path {
+            out.insert(
+                path.at,
+                KeyColumn {
+                    ty: path.values.ty(),
+                    descending: path.descending,
+                    nulls_last: path.nulls_last,
+                    collation: path.collation.clone(),
+                },
+            );
+        }
+        out
     }
 
     /// The `row-key/1` columns of a key.

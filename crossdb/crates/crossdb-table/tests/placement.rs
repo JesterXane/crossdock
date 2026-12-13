@@ -103,6 +103,7 @@ fn by_sku() -> IndexDef {
         include: vec![],
         node_class: 12,
         filter: None,
+        path: None,
     }
 }
 
@@ -561,6 +562,7 @@ fn an_online_index_build_on_a_placed_table_matches_an_offline_one() {
                 include: vec![1],
                 node_class: 12,
                 filter: None,
+                path: None,
             },
             OnlineOptions::default(),
         )

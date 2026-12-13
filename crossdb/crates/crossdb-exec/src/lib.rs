@@ -35,6 +35,7 @@ pub mod keys;
 pub mod mergejoin;
 pub mod metrics;
 pub mod mr;
+pub mod pathkey;
 pub mod pipeline;
 pub mod progress;
 pub mod regex;

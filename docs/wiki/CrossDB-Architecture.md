@@ -478,6 +478,18 @@ The SQL/JSON functions, JSON parsing and document paths are allowed (decision 19
 
 A row is in the index when the predicate is TRUE; FALSE and unknown leave it out, as `WHERE` does. An evaluation error fails the write with its SQLSTATE (decision 106): `FilterError` maps the evaluator's error to the engine code with the same SQLSTATE in [CrossDB-Error-Codes](CrossDB-Error-Codes), with the CrossQL catalogue code as its `cq` field. DB 18 added the codes the SQL/JSON and string-length errors needed (decision 198). A syntax-class SQLSTATE (a SQL/JSON path text that doesn't parse, found when the filter is compiled) is reported as `CrossQlError`. The tests in `crossdb/crates/crossdb-exec/tests/filter.rs` prove this, `a_filtered_index_is_kept_by_an_ir_predicate` on a real data directory.
 
+## Path indexes (DB 18)
+
+A path index keys a B+tree on the values a SQL/JSON path finds in a document, one entry per value (DB 18 decision 45), so `ON orders (doc PATH '$.lines[*].sku' AS TEXT)` finds every order with a given SKU.
+
+- **The hook.** `crossdb-table` declares a `KeyValues` trait (`crossdb/crates/crossdb-table/src/def.rs`) that turns a row into the values of the index's path part, its type and its text; `crossdb-exec` implements it as `PathValues` (`crossdb/crates/crossdb-exec/src/pathkey.rs`), the same split as `RowFilter` and `IrFilter` (decision 199). An `IndexDef` holds at most one path part, a `PathKey` with its position among the column parts, its order, its null order and an optional collation for a `TEXT` part (decision 200).
+- **The column.** The path reads a `DOCUMENT` or `JSON` column; a text value is parsed as JSON first. The path is evaluated with DB 41's SQL/JSON path engine, in the mode its text gives (lax by default).
+- **Values.** Each item is converted to the index's type with the SQL/JSON conversion rules. An item the type can't hold fails the write with its SQLSTATE, as a filter error does (`TableError::Path`, decision 201). A NULL document, a path that finds nothing and JSON `null` items give no entry (decision 202).
+- **Entries.** A row gets one entry per distinct value it holds, however often the value repeats in the document (decision 203). A non-unique index appends the row's UID to each key; a unique one is checked across rows, so two rows can't share a value but one row may repeat it (decision 204).
+- **Maintenance.** An update deletes the keys the row no longer has, rewrites those whose stored values changed and inserts the new ones, and the unique check looks at new keys only (`crossdb/crates/crossdb-table/src/table.rs`, `entries_of`, `taken` and `apply`). `add_index` and the online build use the same entries.
+
+The tests in `crossdb/crates/crossdb-exec/tests/pathkey.rs` prove this on a real data directory: distinct values, no entry, an update and a delete, conversion errors and their SQLSTATEs, unique values across rows, a path part after a column part built by `add_index`, and an online build that follows writes made during it.
+
 ## Access paths and EXPLAIN (DB 46)
 
 DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate: for each table a statement's IR reads, it picks an access path from the catalog's indexes and keys, and checks it against the session's scan policy. The rules are in the CrossQL Reference, [Plans and EXPLAIN](CrossDB-CrossQL-Reference#plans-and-explain). `EXPLAIN` returns the plan as [crossdb-plan/1](CrossDB-Plan-Format) rows. DB 41 runs these plans ([Execution](#execution-db-41)).

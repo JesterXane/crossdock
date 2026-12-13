@@ -142,7 +142,7 @@ impl<'e> OnlineBuild<'e> {
                 .scan(&p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)?
             {
                 let r = r?;
-                if let Some((k, v)) = self.index.entry_if(self.position, r.uid, &r.values)? {
+                for (k, v) in self.index.entries_of(self.position, r.uid, &r.values)? {
                     check_size(&self.index.tree, &k, &v)?;
                     entries.push((k, v));
                 }
@@ -267,9 +267,7 @@ impl<'e> OnlineBuild<'e> {
                 let Some(row) = self.table.decode_entry(&*p, k, v)? else {
                     continue;
                 };
-                if let Some(e) = self.index.entry_if(self.position, row.uid, &row.values)? {
-                    out.insert(e);
-                }
+                out.extend(self.index.entries_of(self.position, row.uid, &row.values)?);
             }
             Ok(out)
         };

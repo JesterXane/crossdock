@@ -74,6 +74,7 @@ fn by_name() -> IndexDef {
         include: vec![0],
         node_class: 12,
         filter: None,
+        path: None,
     }
 }
 
@@ -85,6 +86,7 @@ fn by_email() -> IndexDef {
         include: vec![],
         node_class: 12,
         filter: None,
+        path: None,
     }
 }
 
@@ -478,6 +480,7 @@ fn a_new_index_is_filled_from_the_rows() {
                 include: vec![1],
                 node_class: 13,
                 filter: None,
+                path: None,
             },
         )
         .unwrap();
@@ -710,6 +713,7 @@ impl RowFilter for NameStarts {
 fn vip_email() -> IndexDef {
     IndexDef {
         filter: Some(Arc::new(NameStarts { prefix: "vip" })),
+        path: None,
         ..by_email()
     }
 }

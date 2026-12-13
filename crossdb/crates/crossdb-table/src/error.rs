@@ -31,6 +31,12 @@ pub enum TableError {
         index: usize,
         error: crossdb_diag::Error,
     },
+    /// A path index's path failed on a row, or found an item it can't convert to its type, so the write fails
+    /// (decision 201). Its code is the path error's own; `index` is the index's position in the table.
+    Path {
+        index: usize,
+        error: crossdb_diag::Error,
+    },
 }
 
 impl TableError {
@@ -63,6 +69,9 @@ impl fmt::Display for TableError {
             TableError::Filter { index, error } => {
                 write!(f, "the filter of index {index} failed: {}", error.message())
             }
+            TableError::Path { index, error } => {
+                write!(f, "the path of index {index} failed: {}", error.message())
+            }
         }
     }
 }
@@ -73,7 +82,7 @@ impl std::error::Error for TableError {
             TableError::Txn(e) => Some(e),
             TableError::Value(e) => Some(e),
             TableError::Decode(e) => Some(e),
-            TableError::Filter { error, .. } => Some(error),
+            TableError::Filter { error, .. } | TableError::Path { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -113,7 +122,7 @@ impl Diagnostic for TableError {
             TableError::NotNull { .. } => Code::NotNullViolation,
             TableError::Unique { .. } => Code::UniqueViolation,
             TableError::Decode(_) => Code::EncodingInvalid,
-            TableError::Filter { error, .. } => error.code(),
+            TableError::Filter { error, .. } | TableError::Path { error, .. } => error.code(),
         }
     }
 
@@ -126,7 +135,9 @@ impl Diagnostic for TableError {
                 out.push(Field::new("offset", e.offset as u64));
                 out.push(Field::new("field", e.field.to_string()));
             }
-            TableError::Filter { index, .. } => out.push(Field::new("index", *index as u64)),
+            TableError::Filter { index, .. } | TableError::Path { index, .. } => {
+                out.push(Field::new("index", *index as u64))
+            }
             _ => {}
         }
     }

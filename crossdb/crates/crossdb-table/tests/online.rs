@@ -92,6 +92,7 @@ fn by_name() -> IndexDef {
         include: vec![2],
         node_class: 12,
         filter: None,
+        path: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn by_email() -> IndexDef {
         include: vec![],
         node_class: 12,
         filter: None,
+        path: None,
     }
 }
 
