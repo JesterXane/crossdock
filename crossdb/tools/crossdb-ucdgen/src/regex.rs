@@ -188,7 +188,11 @@ pub fn regex_file(ucd_dir: &Path, header: &str) -> Result<String, String> {
     let mut out = format!(
         "{header}\n//! The tables of ECMA-262's Unicode property escapes (`\\p{{…}}`, ECMA-262 2026, section 22.2.2.9): the binary\n\
          //! properties of its table 68, General_Category with its groups, Script and Script_Extensions, with the aliases of\n\
-         //! `PropertyAliases.txt` and `PropertyValueAliases.txt`.\n\n"
+         //! `PropertyAliases.txt` and `PropertyValueAliases.txt`.\n\n\
+         /// A property's names: its canonical name first, then its aliases.\n\
+         pub type Names = &'static [&'static str];\n\n\
+         /// Code point ranges, sorted and disjoint.\n\
+         pub type Ranges = &'static [(u32, u32)];\n\n"
     );
     let aliases = property_aliases(&read(ucd_dir, "PropertyAliases.txt")?);
     let pva = read(ucd_dir, "PropertyValueAliases.txt")?;
@@ -198,7 +202,7 @@ pub fn regex_file(ucd_dir: &Path, header: &str) -> Result<String, String> {
     let mut files: BTreeMap<&str, String> = BTreeMap::new();
     out.push_str(
         "/// The binary properties: their names (canonical first, then the alias) and their code point ranges.\n\
-         pub static BINARY_PROPERTIES: &[(&[&str], &[(u32, u32)])] = &[\n",
+         pub static BINARY_PROPERTIES: &[(Names, Ranges)] = &[\n",
     );
     for (name, file) in BINARY {
         let ranges = match *name {
@@ -261,7 +265,7 @@ pub fn regex_file(ucd_dir: &Path, header: &str) -> Result<String, String> {
     by_short.insert("Cn".to_string(), cn);
     out.push_str(
         "/// General_Category values and groups: every alias (`PropertyValueAliases.txt`) and the code point ranges.\n\
-         pub static GENERAL_CATEGORIES: &[(&[&str], &[(u32, u32)])] = &[\n",
+         pub static GENERAL_CATEGORIES: &[(Names, Ranges)] = &[\n",
     );
     for (names, comment) in &gc_values {
         let short = &names[0];
@@ -341,7 +345,7 @@ pub fn regex_file(ucd_dir: &Path, header: &str) -> Result<String, String> {
     out.push_str(
         "/// Scripts: every alias (`PropertyValueAliases.txt`, short name first), the Script ranges and the\n\
          /// Script_Extensions ranges (a code point `ScriptExtensions.txt` doesn't list has its Script value).\n\
-         pub static SCRIPTS: &[(&[&str], &[(u32, u32)], &[(u32, u32)])] = &[\n",
+         pub static SCRIPTS: &[(Names, Ranges, Ranges)] = &[\n",
     );
     for (names, _) in &sc_values {
         let long = &names[1];
