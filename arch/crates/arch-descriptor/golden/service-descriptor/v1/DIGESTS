@@ -80,3 +80,9 @@ wire-minimal.cxd len=71 xxh64=ddfd616ddb57e82f
 wire-minimal.model len=77 xxh64=f49c84075c133aca
 wire.cxd len=124 xxh64=a4a6cefe4a13da08
 wire.model len=146 xxh64=aacadd2b75b3ca0e
+bad-unknown-key-kernel-wire.cxd len=84 xxh64=972bb3f3da8e68f9
+bad-unknown-key-kernel-wire.error len=16 xxh64=762d14d7698994a1
+bad-value-kernel-wire-name.cxd len=61 xxh64=db131c96298b5688
+bad-value-kernel-wire-name.error len=14 xxh64=167aa517b504a9a2
+kernel-wire.cxd len=99 xxh64=341ee17f16ff8b20
+kernel-wire.model len=106 xxh64=6ae30f8a5b70ba61

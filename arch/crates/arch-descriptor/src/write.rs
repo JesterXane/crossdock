@@ -53,7 +53,11 @@ pub fn write(d: &ServiceDescriptor) -> String {
         }
     }
     match &d.role {
-        Role::Library | Role::Contracts { .. } | Role::Wire { .. } | Role::Kernel => {}
+        Role::Library
+        | Role::Contracts { .. }
+        | Role::Wire { .. }
+        | Role::Kernel
+        | Role::KernelWire => {}
         Role::Host { services } => {
             l("services:".into());
             for x in services {

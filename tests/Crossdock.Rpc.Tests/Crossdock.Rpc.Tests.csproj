@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="GitHubActionsTestLogger" Version="3.0.6" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <!-- Only Crossdock.Rpc: the rpc/v1 golden Kernel (kernel.cxi) differs from the real one, so the real Kernel is not
+       referenced. Its hand-written Result and contract attributes are compiled here with the golden contract C#. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+  </ItemGroup>
+
+  <!-- The C# arch-idlgen generates from the rpc/v1 golden contracts (decision 53; snapshots under
+       arch/tools/arch-idlgen/snapshots/wire/, decision 32), compiled and run against every rpc/v1 golden file. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Crossdock.Kernel\Result.cs" Link="Golden\Result.cs" />
+    <Compile Include="..\..\src\Crossdock.Kernel\ContractAttributes.cs" Link="Golden\ContractAttributes.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\kernel.contract.cs" Link="Golden\kernel.contract.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\kernel.wire.cs" Link="Golden\kernel.wire.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\sample.contract.cs" Link="Golden\sample.contract.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\sample.wire.cs" Link="Golden\sample.wire.g.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

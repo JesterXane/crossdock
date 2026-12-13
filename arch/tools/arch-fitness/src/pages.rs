@@ -85,8 +85,9 @@ fn order(d: &ServiceDescriptor) -> u8 {
         Kind::Contracts => 1,
         Kind::Wire => 2,
         Kind::Kernel => 3,
-        Kind::Library => 4,
-        Kind::Host => 5,
+        Kind::KernelWire => 4,
+        Kind::Library => 5,
+        Kind::Host => 6,
     }
 }
 
@@ -292,7 +293,11 @@ fn section(o: &mut String, d: &Described, project: Option<&Project>, all: &[&Des
     let libs = desc.libraries.iter().map(|l| l.name.clone()).collect();
     let _ = writeln!(o, "- **Libraries:** {}", none_or(libs));
     match &desc.role {
-        Role::Library | Role::Contracts { .. } | Role::Wire { .. } | Role::Kernel => {}
+        Role::Library
+        | Role::Contracts { .. }
+        | Role::Wire { .. }
+        | Role::Kernel
+        | Role::KernelWire => {}
         Role::Host { services } => {
             let names = services
                 .iter()

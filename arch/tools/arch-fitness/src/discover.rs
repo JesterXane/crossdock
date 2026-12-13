@@ -172,6 +172,7 @@ fn contract_crates(repo: &mut Repo) {
                 arch_catalog_model::Kind::Contracts
                     | arch_catalog_model::Kind::Wire
                     | arch_catalog_model::Kind::Kernel
+                    | arch_catalog_model::Kind::KernelWire
             )
         })
         .map(|d| (d.desc.name.name.clone(), d.dir.clone()))

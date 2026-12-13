@@ -9,7 +9,10 @@
   <Folder Name="/src/">
     <Project Path="src/Crossdock.App/Crossdock.App.csproj" />
     <Project Path="src/Crossdock.Kernel/Crossdock.Kernel.csproj" />
+    <Project Path="src/Crossdock.Kernel.Wire/Crossdock.Kernel.Wire.csproj" />
     <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
+    <Project Path="src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj" />
+    <Project Path="src/Crossdock.Rpc/Crossdock.Rpc.csproj" />
     <Project Path="src/Crossdock.Wire/Crossdock.Wire.csproj" />
     <Project Path="src/Crossdock.CrossDb.Native/Crossdock.CrossDb.Native.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
@@ -31,6 +34,7 @@
     <Project Path="tests/Crossdock.Messaging.Demo.Tests/Crossdock.Messaging.Demo.Tests.csproj" />
     <Project Path="tests/Crossdock.Messaging.Tests/Crossdock.Messaging.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
+    <Project Path="tests/Crossdock.Rpc.Tests/Crossdock.Rpc.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />
     <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />

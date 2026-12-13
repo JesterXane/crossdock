@@ -96,6 +96,7 @@ impl ServiceDescriptor {
             Role::Contracts { .. } => Kind::Contracts,
             Role::Wire { .. } => Kind::Wire,
             Role::Kernel => Kind::Kernel,
+            Role::KernelWire => Kind::KernelWire,
         }
     }
 
@@ -115,7 +116,7 @@ impl ServiceDescriptor {
             l.pos = zero;
         }
         match &mut self.role {
-            Role::Library | Role::Kernel => {}
+            Role::Library | Role::Kernel | Role::KernelWire => {}
             Role::Contracts { context } | Role::Wire { context } => context.pos = zero,
             Role::Host { services } => services.iter_mut().for_each(|s| s.pos = zero),
             Role::Service(s) => {
@@ -140,16 +141,18 @@ pub enum Kind {
     Contracts,
     Wire,
     Kernel,
+    KernelWire,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Service,
         Kind::Library,
         Kind::Host,
         Kind::Contracts,
         Kind::Wire,
         Kind::Kernel,
+        Kind::KernelWire,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -160,6 +163,7 @@ impl Kind {
             Kind::Contracts => "contracts",
             Kind::Wire => "wire",
             Kind::Kernel => "kernel",
+            Kind::KernelWire => "kernel-wire",
         }
     }
 }
@@ -186,6 +190,9 @@ pub enum Role {
     Wire { context: Ref },
     /// The Kernel, `Crossdock.Kernel`: the few types every context shares. It is named `kernel` and uses nothing.
     Kernel,
+    /// The Kernel's wire package, `Crossdock.Kernel.Wire` (ARCH 7, JAM-674 decision 55): the codecs of the Kernel's
+    /// types. It is named `kernel-wire`, belongs to no context, and uses only the Kernel and libraries.
+    KernelWire,
     /// A deployable that wires services together (`Crossdock.App`). `services` is checked against its references.
     Host { services: Vec<Ref> },
 }

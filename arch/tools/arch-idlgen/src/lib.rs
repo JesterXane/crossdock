@@ -10,6 +10,7 @@ pub mod cs;
 pub mod project;
 pub mod rs;
 pub mod snapshot;
+pub mod wire_cs;
 pub mod wire_rs;
 
 use std::fs;
@@ -73,9 +74,12 @@ pub fn package_outputs(model: &Model, file: &File, source: &str) -> Vec<Output> 
     ]
 }
 
-/// The three files of package `file`'s Rust wire package (ARCH 7; wiki ARCH-Contract-IDL-Format, "Wire packages").
+/// The six files of package `file`'s wire packages (ARCH 7; wiki ARCH-Contract-IDL-Format, "Wire packages"): the
+/// Rust crate's `Cargo.toml`, `src/lib.rs` and `src/wire.rs`, then the C# project, its descriptor and its code.
 pub fn wire_outputs(model: &Model, file: &File, source: &str) -> Vec<Output> {
-    let dir = format!("arch/contracts/{}", wire_rs::wire_dir(&file.name.text));
+    let pkg = &file.name.text;
+    let dir = format!("arch/contracts/{}", wire_rs::wire_dir(pkg));
+    let proj = wire_cs::wire_project(pkg);
     vec![
         Output {
             path: format!("{dir}/Cargo.toml"),
@@ -88,6 +92,18 @@ pub fn wire_outputs(model: &Model, file: &File, source: &str) -> Vec<Output> {
         Output {
             path: format!("{dir}/src/wire.rs"),
             text: wire_rs::wire(model, file, source),
+        },
+        Output {
+            path: format!("src/{proj}/{proj}.csproj"),
+            text: wire_cs::csproj(file, source),
+        },
+        Output {
+            path: format!("src/{proj}/service.cxd"),
+            text: wire_cs::service_cxd(file, source),
+        },
+        Output {
+            path: format!("src/{proj}/{}", wire_cs::wire_file(pkg)),
+            text: wire_cs::generate(model, file, source),
         },
     ]
 }
@@ -158,7 +174,8 @@ pub fn compare(root: &Path, outputs: &[Output]) -> Vec<Finding> {
     out
 }
 
-/// Every file under `root` that the generator wrote: in `src/Crossdock.<X>.Contracts/`, `src/Crossdock.Kernel/` and
+/// Every file under `root` that the generator wrote: in `src/Crossdock.<X>.Contracts/`, `src/Crossdock.<X>.Contracts.Wire/`,
+/// `src/Crossdock.Kernel/`, `src/Crossdock.Kernel.Wire/` and
 /// `arch/contracts/<x>/`,
 /// with [`MARKER`] in its first two lines.
 pub fn generated_files(root: &Path) -> Vec<String> {
@@ -170,7 +187,12 @@ pub fn generated_files(root: &Path) -> Vec<String> {
             let parts: Vec<&str> = name.split('.').collect();
             let package_dir =
                 (parts.len() == 3 && parts[0] == "Crossdock" && parts[2] == "Contracts")
-                    || name == "Crossdock.Kernel";
+                    || (parts.len() == 4
+                        && parts[0] == "Crossdock"
+                        && parts[2] == "Contracts"
+                        && parts[3] == "Wire")
+                    || name == "Crossdock.Kernel"
+                    || name == "Crossdock.Kernel.Wire";
             if package_dir && let Ok(files) = fs::read_dir(d.path()) {
                 for f in files.flatten() {
                     candidates.push(format!("src/{name}/{}", f.file_name().to_string_lossy()));

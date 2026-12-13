@@ -393,6 +393,70 @@ fn with_a_wire(s: &Scratch, libs: &[&str], refs: &[&str]) {
     );
 }
 
+/// Adds the Kernel's wire package (decision 55), `src/Crossdock.Contracts.Wire`, using `libs` through `refs`.
+fn with_kernel_wire(s: &Scratch, libs: &[&str], refs: &[&str]) {
+    let mut d = format!("{HDR}kind: kernel-wire\nname: kernel-wire\n");
+    if !libs.is_empty() {
+        d.push_str("libraries:\n");
+        for l in libs {
+            d.push_str(&format!("  - {l}\n"));
+        }
+    }
+    s.write(
+        "src/Crossdock.Contracts.Wire/Crossdock.Contracts.Wire.csproj",
+        &csproj(refs),
+    );
+    s.write("src/Crossdock.Contracts.Wire/service.cxd", &d);
+}
+
+#[test]
+fn the_kernel_wire_package_uses_the_kernel_and_libraries_and_wire_packages_use_it() {
+    // It may use the Kernel and Chassis libraries, and a context's wire package may use it.
+    let s = clean_repo();
+    with_kernel_wire(
+        &s,
+        &["kernel", "infrastructure"],
+        &[
+            CONTRACTS_FROM_SRC,
+            "../Crossdock.Infrastructure/Crossdock.Infrastructure.csproj",
+        ],
+    );
+    let mut refs = WIRE_REFS.to_vec();
+    refs.push("../Crossdock.Contracts.Wire/Crossdock.Contracts.Wire.csproj");
+    with_a_wire(
+        &s,
+        &["kernel", "a-contracts", "infrastructure", "kernel-wire"],
+        &refs,
+    );
+    assert_eq!(findings(&s), Vec::new());
+    let pages = arch_fitness::pages::render(&arch_fitness::check(&s.root).0);
+    assert!(
+        pages[1]
+            .1
+            .contains("[kernel-wire](#kernel-wire) | kernel-wire |"),
+        "{}",
+        pages[1].1
+    );
+
+    // It may not use a contract package.
+    let s = clean_repo();
+    with_a_contracts(&s, &["kernel"], &[CONTRACTS_FROM_SRC]);
+    with_kernel_wire(
+        &s,
+        &["kernel", "a-contracts"],
+        &[CONTRACTS_FROM_SRC, "../A.Contracts/A.Contracts.csproj"],
+    );
+    let f = findings(&s);
+    assert!(
+        f.iter().any(|f| f.code == code::RULE_1
+            && f.message
+                .contains("the Kernel's wire package lists contracts a-contracts")
+            && f.message
+                .contains("a kernel-wire uses only the Kernel and Chassis libraries")),
+        "{f:#?}"
+    );
+}
+
 const WIRE_REFS: [&str; 3] = [
     CONTRACTS_FROM_SRC,
     "../A.Contracts/A.Contracts.csproj",
@@ -437,7 +501,7 @@ fn a_wire_package_uses_contracts_and_chassis_libraries_and_services_use_it() {
         f.iter().any(|f| f.code == code::RULE_1
             && f.message.contains("wire a-wire (a) lists")
             && f.message.contains(
-                "a wire uses only the Kernel, Chassis libraries, contract packages and wire packages"
+                "a wire uses only the Kernel, Chassis libraries, contract packages, wire packages and the Kernel's wire package"
             )),
         "{f:#?}"
     );

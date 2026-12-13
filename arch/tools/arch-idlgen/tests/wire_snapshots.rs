@@ -2,8 +2,10 @@
 //! (decision 32). `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-idlgen` rewrites them for review. `testing/arch-wire-compile`
 //! compiles them and runs every rpc/v1 golden file through them.
 //!
-//! Each package has its contract code (`<pkg>.contract.rs`, which the compile crates need) and its wire package's three
-//! files (`<pkg>.wire.Cargo.toml`, `<pkg>.wire.lib.rs`, `<pkg>.wire.rs`).
+//! Each package has its contract code (`<pkg>.contract.rs`, which the compile crates need) and its Rust wire package's
+//! three files (`<pkg>.wire.Cargo.toml`, `<pkg>.wire.lib.rs`, `<pkg>.wire.rs`); then its C# contract code
+//! (`<pkg>.contract.cs`, which `tests/Crossdock.Rpc.Tests` compiles) and its C# wire package's three files
+//! (`<pkg>.wire.csproj`, `<pkg>.wire.service.cxd`, `<pkg>.wire.cs`).
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -34,6 +36,13 @@ fn the_wire_snapshots_are_current() {
             (format!("{pkg}.wire.Cargo.toml"), wire[0].text.clone()),
             (format!("{pkg}.wire.lib.rs"), wire[1].text.clone()),
             (format!("{pkg}.wire.rs"), wire[2].text.clone()),
+            (
+                format!("{pkg}.contract.cs"),
+                arch_idlgen::cs::generate(&model, file, &source),
+            ),
+            (format!("{pkg}.wire.csproj"), wire[3].text.clone()),
+            (format!("{pkg}.wire.service.cxd"), wire[4].text.clone()),
+            (format!("{pkg}.wire.cs"), wire[5].text.clone()),
         ];
         for (name, text) in files {
             let path = snapshots().join(&name);
