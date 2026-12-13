@@ -9,11 +9,12 @@
 # or a lower one. Besides the built-in `test`, `tool` and `demo` layers, each ORM ticket adds the layer of the crate it
 # creates (JAM-958 decision 3): `syntax` (ORM 2, JAM-959: the schema language's parser and printer),
 # `compile` (ORM 3, JAM-960: the schema compiler), `query` (ORM 4, JAM-961: the declared-query checker), and
-# `runtime` and `codegen` (ORM 5, JAM-962: what generated code uses, lowest; and the code generator, highest).
+# `runtime` and `codegen` (ORM 5, JAM-962: what generated code uses, lowest; and the code generator), and `cli`
+# (ORM 6, JAM-963: the command-line generator the MSBuild target runs, highest).
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "testing/*", "demos/*"]
+members = ["crates/*", "testing/*", "demos/*", "tools/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,5 +24,5 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["runtime", "syntax", "compile", "query", "codegen"]
+layers = ["runtime", "syntax", "compile", "query", "codegen", "cli"]
 path-workspaces = ["../crossdb"]

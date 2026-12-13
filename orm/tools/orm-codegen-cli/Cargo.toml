@@ -1,0 +1,14 @@
+[package]
+name = "orm-codegen-cli"
+description = "The ORM's command-line code generator (ORM 6, JAM-963 decision 22): `csharp <schema.cxs> --out <dir> --namespace <ns>`, which the MSBuild target runs; errors in MSBuild's canonical format."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "cli"
+
+[dependencies]
+orm-codegen = { path = "../../crates/orm-codegen" }

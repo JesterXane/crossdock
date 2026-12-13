@@ -1,0 +1,159 @@
+<Project>
+  <!--
+    Imported by MSBuild into every project after its own file (Customize your build by folder,
+    https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory). It holds the ORM's targets itself,
+    not an Import, because arch-fitness reads this file and fails closed on Import (JAM-963 decision 36).
+
+    The ORM's C# code generation (ORM 6, JAM-963; wiki ORM-CSharp-Output, "Using it").
+
+    A project lists its schema files as OrmSchema items; in a project with none, the targets do nothing. Before
+    CoreCompile, for each one:
+      1. hash the schema file, its namespace and the compiler's sources with MSBuild's GetFileHash (SHA-256)
+         (decision 7);
+      2. skip the compiler when the hashes match the stamp $(IntermediateOutputPath)orm/<file>.stamp;
+      3. otherwise run orm-codegen-cli through cargo, on the toolchain pinned in orm/rust-toolchain.toml (decision 6);
+         its errors are in MSBuild's canonical format, so the build fails located in the schema file (decision 8);
+      4. add <obj>/orm/<file stem>.g.cs to Compile, and write the stamp.
+
+    An item's Namespace metadata overrides the default namespace, $(RootNamespace).Orm (decision 9).
+  -->
+
+  <PropertyGroup>
+    <_OrmRepo>$(MSBuildThisFileDirectory)</_OrmRepo>
+  </PropertyGroup>
+
+  <!-- The inputs and stamps of each schema file. -->
+  <Target Name="_OrmPrepare" Condition="'@(OrmSchema)' != ''">
+    <PropertyGroup>
+      <_OrmOut>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'orm'))</_OrmOut>
+    </PropertyGroup>
+
+    <!-- The compiler's version: its lock file, toolchain and every source of the crates it is built from. -->
+    <ItemGroup>
+      <_OrmToolInput Include="$(_OrmRepo)orm/Cargo.lock;$(_OrmRepo)orm/Cargo.toml;$(_OrmRepo)orm/rust-toolchain.toml" />
+      <_OrmToolInput Include="$(_OrmRepo)orm/crates/**/*.rs;$(_OrmRepo)orm/crates/**/Cargo.toml" />
+      <_OrmToolInput Include="$(_OrmRepo)orm/tools/**/*.rs;$(_OrmRepo)orm/tools/**/Cargo.toml" />
+      <_OrmToolInput Include="$(_OrmRepo)crossdb/Cargo.toml;$(_OrmRepo)crossdb/crates/**/*.rs;$(_OrmRepo)crossdb/crates/**/Cargo.toml" />
+    </ItemGroup>
+    <MakeDir Directories="$(_OrmOut)" />
+    <GetFileHash Files="@(_OrmToolInput)">
+      <Output TaskParameter="Items" ItemName="_OrmToolHashed" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(_OrmOut)compiler.inputs" Lines="@(_OrmToolHashed->'%(FileHash) %(Identity)')"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <GetFileHash Files="$(_OrmOut)compiler.inputs">
+      <Output TaskParameter="Hash" PropertyName="_OrmToolHash" />
+    </GetFileHash>
+
+    <ItemGroup>
+      <_OrmFile Include="@(OrmSchema->'%(FullPath)')" />
+      <_OrmFile Condition="'%(_OrmFile.Namespace)' == ''">
+        <Namespace>$(RootNamespace).Orm</Namespace>
+      </_OrmFile>
+    </ItemGroup>
+    <GetFileHash Files="@(_OrmFile)" MetadataName="SchemaHash">
+      <Output TaskParameter="Items" ItemName="_OrmHashed" />
+    </GetFileHash>
+    <ItemGroup>
+      <_OrmJob Include="@(_OrmHashed)">
+        <Stamp>$(_OrmOut)%(Filename)%(Extension).stamp</Stamp>
+        <Code>$(_OrmOut)%(Filename).g.cs</Code>
+        <Expected>%(SchemaHash) %(Namespace) $(_OrmToolHash)</Expected>
+        <Found></Found>
+        <Run>false</Run>
+      </_OrmJob>
+      <_OrmJob Condition="Exists('%(_OrmJob.Stamp)') And Exists('%(_OrmJob.Code)')">
+        <Found>$([System.IO.File]::ReadAllText('%(_OrmJob.Stamp)').Trim())</Found>
+      </_OrmJob>
+      <_OrmJob Condition="'%(_OrmJob.Found)' != '%(_OrmJob.Expected)'">
+        <Run>true</Run>
+      </_OrmJob>
+    </ItemGroup>
+  </Target>
+
+  <!-- A missing cargo, or a missing pinned toolchain, is one clear error that quotes what the shell or rustup said. -->
+  <Target Name="_OrmToolchain" Condition="'@(_OrmJob->WithMetadataValue('Run', 'true'))' != ''">
+    <Exec Command="cargo --version" WorkingDirectory="$(_OrmRepo)orm" IgnoreExitCode="true" EchoOff="true"
+          IgnoreStandardErrorWarningFormat="true" ConsoleToMSBuild="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_OrmCargoExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_OrmCargoSaid" />
+    </Exec>
+    <Error Condition="'$(_OrmCargoExit)' != '0'" Code="ORM-toolchain" File="$(MSBuildProjectFullPath)"
+           Text="cargo was not found or could not run (cargo --version: @(_OrmCargoSaid, ' ')). Building a project with OrmSchema items needs Rust and the toolchain pinned in orm/rust-toolchain.toml: see the wiki page Setup-and-Run." />
+  </Target>
+
+  <!--
+    Logs a failed run of the compiler and fails, so the build stops before CoreCompile (decision 8). MSBuild's own
+    canonical-format parser (TaskLoggingHelper.LogMessageFromText) turns each line of exit code 1 (refused) or 2
+    (usage or I/O) into a located error; Exec can parse them too, but with IgnoreExitCode it lets the build go on to
+    compile the stale code, and without it adds error MSB3073. Any other exit code means cargo failed before the
+    compiler ran: its output is shown and one ORM-toolchain error added. An inline task (RoslynCodeTaskFactory, part of
+    MSBuild), compiled only when a run fails.
+  -->
+  <UsingTask TaskName="_OrmReport" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Lines ParameterType="Microsoft.Build.Framework.ITaskItem[]" />
+      <ExitCode ParameterType="System.Int32" Required="true" />
+      <File ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Method" Language="cs">
+        public override bool Execute()
+        {
+            var refused = ExitCode == 1 || ExitCode == 2;
+            foreach (var line in Lines ?? new Microsoft.Build.Framework.ITaskItem[0])
+            {
+                if (refused)
+                {
+                    Log.LogMessageFromText(line.ItemSpec, MessageImportance.High);
+                }
+                else
+                {
+                    Log.LogMessage(MessageImportance.High, line.ItemSpec);
+                }
+            }
+            if (!Log.HasLoggedErrors)
+            {
+                Log.LogError(null, "ORM-toolchain", null, File, 0, 0, 0, 0, "cargo failed with exit code " + ExitCode
+                    + " before orm-codegen-cli could check the file: see the output above, and the wiki page Setup-and-Run.");
+            }
+            return false;
+        }
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Runs the compiler for one schema file whose stamp doesn't match (target batching: once per file). -->
+  <Target Name="_OrmRun" Outputs="%(_OrmJob.Identity)"
+          Condition="'@(_OrmJob)' != ''">
+    <PropertyGroup>
+      <_OrmRunThis>%(_OrmJob.Run)</_OrmRunThis>
+    </PropertyGroup>
+    <ItemGroup>
+      <_OrmOutput Remove="@(_OrmOutput)" />
+    </ItemGroup>
+    <Delete Condition="'$(_OrmRunThis)' == 'true'" Files="%(_OrmJob.Stamp)" />
+    <!-- The output is captured, not logged as it comes: _OrmReport logs it, so a refusal stops the build. -->
+    <Exec Condition="'$(_OrmRunThis)' == 'true'"
+          Command="cargo run -q --release --locked --manifest-path &quot;$(_OrmRepo)orm/Cargo.toml&quot; -p orm-codegen-cli -- csharp &quot;%(_OrmJob.FullPath)&quot; --out &quot;$(_OrmOut.TrimEnd('/').TrimEnd('\'))&quot; --namespace %(_OrmJob.Namespace)"
+          WorkingDirectory="$(_OrmRepo)orm" IgnoreExitCode="true" EchoOff="true" IgnoreStandardErrorWarningFormat="true"
+          ConsoleToMSBuild="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_OrmExit" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_OrmOutput" />
+    </Exec>
+    <_OrmReport Condition="'$(_OrmRunThis)' == 'true' And '$(_OrmExit)' != '0'" Lines="@(_OrmOutput)" ExitCode="$(_OrmExit)"
+                File="%(_OrmJob.FullPath)" />
+    <WriteLinesToFile Condition="'$(_OrmRunThis)' == 'true' And '$(_OrmExit)' == '0'" File="%(_OrmJob.Stamp)" Lines="%(_OrmJob.Expected)"
+                      Overwrite="true" />
+  </Target>
+
+  <!-- Runs the steps in order (a target's Condition is evaluated before its DependsOnTargets run, so each step is
+       listed here rather than depending on the one before), then adds the generated files to the compilation. -->
+  <Target Name="OrmGenerate" BeforeTargets="CoreCompile" DependsOnTargets="_OrmPrepare;_OrmToolchain;_OrmRun" Condition="'@(OrmSchema)' != ''">
+    <ItemGroup>
+      <Compile Include="@(_OrmJob->'%(Code)')" />
+      <FileWrites Include="@(_OrmJob->'%(Code)');@(_OrmJob->'%(Stamp)');$(_OrmOut)compiler.inputs" />
+    </ItemGroup>
+  </Target>
+</Project>

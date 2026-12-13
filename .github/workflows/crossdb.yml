@@ -350,8 +350,8 @@ jobs:
           -- cargo test --workspace --all-features --locked
 
       # DB 27 (JAM-754): the C ABI conformance suite through the C# driver, on every OS, as the C driver runs in the
-      # cargo tests above. The test builds libcrossdb with the test hooks through cargo; the .NET job in ci.yml has no
-      # Rust, so it leaves these tests out (trait Toolchain=Rust).
+      # cargo tests above. The test builds libcrossdb with the test hooks through cargo; the .NET job in ci.yml leaves
+      # these tests out (trait Toolchain=Rust).
       - name: Set up .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
