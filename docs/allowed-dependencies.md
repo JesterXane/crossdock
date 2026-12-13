@@ -47,7 +47,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 - `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
 - GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
 - `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.
-- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18), the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08) and SQLite's sqllogictest scripts (`crossdb/testing/crossdb-logic/data/sqllogictest/`, DB 6, JAM-733)
+- Git LFS, for proof-of-done media (`docs/proof/media/**`, `.gitattributes`), spike datasets (`benchmarks/data/`, CLAUDE.md rule 18), the pinned Unicode and CLDR data files over 1 MB (`crossdb/data/`, DB 24, user-approved 2026-12-08) and SQLite's sqllogictest scripts (`crossdb/testing/crossdb-logic/data/sqllogictest/`, DB 6, JAM-733), and the JSON-Schema-Test-Suite and test262's RegExp tests (`crossdb/data/json-schema-test-suite/`, `crossdb/data/test262/`, DB 18, JAM-745)
 
 ## CrossDB only (never ship)
 
@@ -60,6 +60,8 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
   - the YCSB tool
   - Apache Arrow and DuckDB, as reference readers (DuckDB also as a speed competitor)
   - SQLite's public-domain sqllogictest scripts
+  - the JSON-Schema-Test-Suite (json-schema-org, MIT licence), its `validation/tests` at a pinned commit in `crossdb/data/json-schema-test-suite/`, in Git LFS, for Draft 2020-12 validation (user-approved, DB 18 decision 52, JAM-745)
+  - test262 (tc39, Ecma International's BSD licence), its `test/built-ins/RegExp` directory at a pinned commit in `crossdb/data/test262/`, in Git LFS, the conformance suite of the ECMA-262 regex engine (CLAUDE.md rule 19; user-approved 2026-12-13, DB 18 decision 215, JAM-745)
   - the platform C compiler, to build the `sqlite3` oracle from SQLite's official amalgamation (DB 6, JAM-733, approved 2026-12-09): the system `cc` (gcc) on Linux and MSVC `cl.exe` (Visual Studio Build Tools) on Windows. The DB 4 rival harness also builds its reference C with the system compiler. DB 27 (JAM-754, decision 15, approved by the user) builds the C ABI conformance driver and the header check with the same compilers: GCC with `-std=c11 -Wall -Wextra -Werror -pedantic` and `cl.exe` with `/std:c11 /W4 /WX`
   - the OpenSSL command line (`openssl dgst -sha3-256`), to check the SQLite download against the SHA3-256 that sqlite.org publishes (DB 6, JAM-733, approved 2026-12-09)
   - the reference and competitor code of the DB 4 primitives, built locally from pinned sources and never committed: the SipHash authors' reference C (veorq/SipHash); the FastLanes authors' C++ (cwida/FastLanes); corsix/fast-crc32; Intel ISA-L; the xxHash library (Cyan4973/xxHash), without the GPL `xxhsum` tool; Google Highway; MaskedVByte; SPIDER, sux and pasta (with its pasta-toolbox/utils and tlx dependencies) for rank and select; DuckDB's official prebuilt library; NASM, the assembler ISA-L needs; and, in a separate cargo project outside the std-only workspace, the Rust crates `varint-simd`, `bumpalo`, `crossbeam-epoch` and `seize`

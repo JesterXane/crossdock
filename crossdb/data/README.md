@@ -14,6 +14,8 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 - `rfc/rfc8032.txt`: the text of RFC 8032, kept whole and unchanged, under the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info), which allow copying an RFC in its entirety.
 - `wycheproof/`: Apache License 2.0, `wycheproof/LICENSE`, the `LICENSE` file of the Wycheproof repository at the pinned commit.
 - `libc-test/63e36e9/`: the MIT licence in `libc-test/63e36e9/COPYRIGHT`, the `COPYRIGHT` file of the libc-test repository at the pinned commit. The `ucb/` files are also under Sun Microsystems' notice at the top of each file (free to copy and distribute, not for a fee beyond media costs, the notice kept), which the files carry unchanged. libc-test's `crlibm/` vectors are GPL v2 and are not pinned (JAM-745 decision 109).
+- `json-schema-test-suite/c03f61e/`: MIT licence, `json-schema-test-suite/c03f61e/LICENSE`, the `LICENSE` file of the JSON-Schema-Test-Suite repository at the pinned commit.
+- `test262/e4a5a93/`: Ecma International's BSD licence for Test262, `test262/e4a5a93/LICENSE`, the `LICENSE` file of the test262 repository at the pinned commit.
 
 ## Unicode 18.0.0
 
@@ -294,3 +296,11 @@ The double-precision test vectors of the 11 functions of `crossdb-prims`' libm (
 | `libc-test/63e36e9/ucb/pow.h` | 163594 | `9fc49fb91af37ce0409b4e00bf9148218c905bc68f75cff8ff0aa62dd0fb130f` |
 | `libc-test/63e36e9/ucb/sin.h` | 14101 | `1e2e547f4f167496b5184fb1ce0bcb6c9ecf8ff1a94c221ca020c7208d4393c2` |
 | `libc-test/63e36e9/ucb/tan.h` | 15266 | `6ad4745c0608e2c1aadde4e75d89c7f3d273c975f1bcfe896ffa22b6d778d643` |
+
+## JSON-Schema-Test-Suite: validation tests
+
+The `validation/tests` directory (with that directory's `README.md`) of https://github.com/json-schema-org/JSON-Schema-Test-Suite at commit `c03f61e290a7f2d36f31ec16d2570c391c594797` (2026-12-09), with the repository's `LICENSE`. Each file holds test cases: a schema, optional `externalSchemas` keyed by retrieval URI, an optional `compatibility` range of dialects, and tests (an instance and whether it is valid). `crossdb-exec`'s JSON Schema tests run the cases compatible with Draft 2020-12. Test-only data, added by DB 18 (JAM-745, decision 52, user-approved). Fetched 2026-12-13. Every file is in Git LFS; `json-schema-test-suite/c03f61e/SHA256SUMS` lists each file's SHA-256 (89 files), and the tests check them.
+
+## test262: RegExp tests
+
+The `test/built-ins/RegExp` directory of https://github.com/tc39/test262 at commit `e4a5a93b463b02653ce963c58c9fabbfaec528d3` (2026-12-12), with the repository's `LICENSE`. Each file is a JavaScript test with a YAML front matter (`features`, `flags`, `negative`, `includes`). `crossdb-exec`'s ECMA-262 regex tests read the cases they can run without a JavaScript engine and list the rest as not run. The generated property-escape tests are for Unicode 17.0.0 (their front matter says so). Test-only data, added by DB 18 (JAM-745, decision 215, user-approved 2026-12-13). Fetched 2026-12-13. Every file is in Git LFS; `test262/e4a5a93/SHA256SUMS` lists each file's SHA-256 (1,884 files), and the tests check them.
