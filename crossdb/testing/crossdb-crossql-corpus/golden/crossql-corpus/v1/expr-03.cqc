@@ -1,0 +1,259 @@
+crossql-corpus 1
+# Revised expression cases (DB 46b, JAM-1057, decisions 25e, 25y to 25ad, 25as). Expressions with no table use named
+# VALUES items. Each case with an id from expr-01 or expr-02 replaces that case, which is on the withdrawn list.
+
+case expr-precedence
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+VALUES (1 + 2 * 3 = 7 AND NOT FALSE OR FALSE XOR TRUE AS b)
+====
+
+case expr-three-valued-logic
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+VALUES (NULL = NULL IS UNKNOWN AS a, (NULL AND FALSE) IS FALSE AS b, (NULL OR TRUE) IS TRUE AS c)
+----
+order exact
+column a BOOLEAN
+column b BOOLEAN
+column c BOOLEAN
+row TRUE, TRUE, TRUE
+====
+
+case expr-predicates
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given orders-basic
+expect valid
+FROM orders
+|> WHERE id BETWEEN SYMMETRIC 10300 AND 10200
+     AND status NOT IN ('open', 'closed')
+     AND status LIKE 'l%' ESCAPE '!'
+     AND status NOT SIMILAR TO '(x|y)%'
+     AND status LIKE_REGEX '^l' FLAG 'i'
+     AND id IS DISTINCT FROM NULL
+     AND status IS NOT NULL
+|> SELECT id
+====
+
+case expr-case
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given orders-basic
+expect valid
+FROM orders
+|> SELECT id, CASE status WHEN 'late' THEN 1 WHEN 'open' THEN 2 ELSE 3 END AS k,
+          CASE WHEN id > 10240 THEN 'new' END AS age
+====
+
+case expr-cast
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+VALUES (CAST('12' AS INTEGER) + '1'::INTEGER AS n, CAST(2.5 AS DOUBLE PRECISION) AS d, NULL::DATE AS dt)
+----
+order exact
+column n INTEGER
+column d DOUBLE PRECISION
+column dt DATE
+row 13, 2.5E0, NULL
+====
+
+case expr-string-functions
+spec CrossDB-CrossQL-Reference#functions
+expect valid
+VALUES (substring('crossdock', 6, 4) AS a,
+        ltrim('xxab', 'x') AS b,
+        trim('  c  ') AS c,
+        overlay('abcdef', 'ZZ', 2, 3) AS d,
+        'cross' || 'dock' AS e,
+        position('d', 'crossdock') AS f)
+----
+order exact
+column a TEXT
+column b TEXT
+column c TEXT
+column d TEXT
+column e TEXT
+column f INTEGER
+row 'dock', 'ab', 'c', 'aZZef', 'crossdock', 6
+====
+
+case expr-keyword-argument-forms-refused
+spec CrossDB-CrossQL-Reference#functions
+expect error 42601 CQ-SYN-0001 1:31-1:35
+VALUES (substring('crossdock' FROM 6 FOR 4) AS a)
+====
+
+case expr-datetime
+spec CrossDB-CrossQL-Reference#functions
+expect valid
+VALUES (date_part('year', DATE '2026-12-09') AS y,
+        CURRENT_DATE AS today,
+        TIMESTAMP '2026-12-09 10:00:00' AT TIME ZONE 'UTC' AS utc,
+        DATE '2026-12-09' + INTERVAL '1' DAY AS tomorrow)
+====
+
+case expr-aggregates-with-modifiers
+spec CrossDB-CrossQL-Reference#grammar-expressions
+given customer-orders
+expect valid
+FROM customer_orders
+|> AGGREGATE COUNT(DISTINCT customer_id) AS customers,
+             SUM(total) FILTER (WHERE status = 'late') AS late_total,
+             PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY total) AS median,
+             STRING_AGG(status, ',' ORDER BY id) AS statuses
+====
+
+case expr-aggregates-with-window
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> EXTEND FIRST_VALUE(total) IGNORE NULLS OVER (ORDER BY id) AS first_total
+|> AGGREGATE COUNT(DISTINCT customer_id) AS customers, MAX(first_total) AS first_total
+----
+order exact
+column customers BIGINT
+column first_total DECIMAL(10,2)
+row 2, 120.00
+====
+
+case expr-window-reads-ungrouped-column
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect error 42P20 CQ-QRY-0004 2:29-2:66
+FROM customer_orders
+|> AGGREGATE COUNT(*) AS n, FIRST_VALUE(total) OVER (ORDER BY id) AS first_total
+====
+
+case expr-aggregate-in-where
+spec CrossDB-CrossQL-Reference#binder
+given customer-orders
+expect error 42803 CQ-QRY-0006 1:31-1:41
+FROM customer_orders |> WHERE SUM(total) > 100 |> SELECT id
+====
+
+case expr-row-and-collection-values
+spec CrossDB-CrossQL-Reference#grammar-expressions
+expect valid
+VALUES (ROW(1, 'a') AS r, ARRAY[1, 2, 3] AS a, [1, 2] AS l, {x: 1, y: 2} AS rec)
+====
+
+case expr-untyped-literal-takes-context-type
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect valid
+FROM orders |> WHERE id = '10231' |> SELECT status
+----
+order exact
+column status TEXT
+row 'late'
+====
+
+case expr-number-widens
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect valid
+VALUES (CAST(1 AS SMALLINT) + CAST(2 AS BIGINT) AS a, CAST(1 AS INTEGER) * 1.5E0 AS b)
+----
+order exact
+column a BIGINT
+column b DOUBLE PRECISION
+row 3, 1.5E0
+====
+
+case expr-no-implicit-cross-family
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect error 42804 CQ-TYPE-0001 1:22-1:33
+FROM orders |> WHERE id = status |> SELECT id
+====
+
+case expr-malformed-untyped-literal
+spec CrossDB-CrossQL-Reference#types-and-conversions
+given orders-basic
+expect error 22P02 CQ-RUN-0003 1:27-1:32
+FROM orders |> WHERE id = 'abc' |> SELECT id
+====
+
+case expr-division-by-zero
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22012 CQ-RUN-0001 1:9-1:14
+VALUES (1 / 0 AS x)
+====
+
+case expr-out-of-range
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22003 CQ-RUN-0002 1:9-1:33
+VALUES (CAST(100000 AS SMALLINT) AS x)
+====
+
+case expr-bad-date
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22008 CQ-RUN-0005 1:9-1:26
+VALUES (DATE '2026-13-01' AS d)
+====
+
+case expr-unknown-function
+spec CrossDB-CrossQL-Reference#name-resolution
+expect error 42883 CQ-NAME-0004 1:9-1:19
+VALUES (no_such_fn(1) AS x)
+====
+
+case expr-unknown-column
+spec CrossDB-CrossQL-Reference#name-resolution
+given orders-basic
+expect error 42703 CQ-PIPE-0002 1:23-1:28
+FROM orders |> SELECT total
+====
+
+case expr-untyped-parameter
+spec CrossDB-CrossQL-Reference#types-and-conversions
+expect error 42P18 CQ-TYPE-0002 1:9-1:11
+VALUES ($1 AS x)
+====
+
+case expr-missing-parameter-value
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+expect error 42P02 CQ-PARAM-0002 1:27-1:34
+FROM orders |> WHERE id = $wanted |> SELECT id
+====
+
+case expr-bad-regex
+spec CrossDB-CrossQL-Reference#error-catalogue
+given orders-basic
+expect error 2201B CQ-RUN-0006 1:40-1:43
+FROM orders |> WHERE status LIKE_REGEX '(' |> SELECT id
+====
+
+case expr-bad-like-escape
+spec CrossDB-CrossQL-Reference#error-catalogue
+given orders-basic
+expect error 22025 CQ-RUN-0007 1:34-1:39
+FROM orders |> WHERE status LIKE 'ab!' ESCAPE '!' |> SELECT id
+====
+
+case expr-bad-date-format
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 22007 CQ-RUN-0004 1:9-1:29
+VALUES (DATE 'yesterday-ish' AS d)
+====
+
+case expr-collation-explicit-conflict
+spec CrossDB-CrossQL-Reference#binder
+given supply-tables
+expect error 42P21 CQ-COLL-0001 1:25-1:73
+FROM customers |> WHERE name COLLATE "und-u-ks-level1" = id COLLATE "sv" |> SELECT id
+====
+
+case expr-collation-implicit-conflict
+spec CrossDB-CrossQL-Reference#binder
+expect error 42P22 CQ-COLL-0002 2:24-2:30
+CREATE TABLE names (k BIGINT PRIMARY KEY, a TEXT COLLATE "sv", b TEXT COLLATE "de");
+FROM names |> ORDER BY a || b |> SELECT k
+====
+
+case expr-collation-implicit-and-explicit
+spec CrossDB-CrossQL-Reference#binder
+expect valid
+CREATE TABLE names (k BIGINT PRIMARY KEY, a TEXT COLLATE "sv", b TEXT COLLATE "de");
+FROM names |> ORDER BY a || b COLLATE "sv" |> SELECT k
+====

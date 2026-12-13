@@ -1,0 +1,35 @@
+crossql-corpus 1
+# Revised reject cases for the parse stage (DB 46b, JAM-1057). Each replaces the case of the same id in error-01,
+# which is on the withdrawn list. CQ-SYN-0005 (adjacent strings) is retired with string joining (decision 25aa), so its
+# case now expects the parse error the second string gets.
+
+case error-syn-unexpected-token
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0001 1:17-1:26
+FROM t |> WHERE |> SELECT 1
+====
+
+case error-syn-missing-close-paren
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0002 1:19-1:19
+VALUES ((1 + 2 * 3
+====
+
+case error-syn-arrow-must-touch
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0003 2:31-2:32
+CREATE TABLE t (a BIGINT PRIMARY KEY, b BIGINT NOT NULL,
+  FUNCTIONAL DEPENDENCY (a) - > (b))
+====
+
+case error-syn-reserved-word-as-alias
+spec CrossDB-CrossQL-Reference#error-catalogue
+expect error 42601 CQ-SYN-0004 1:14-1:18
+VALUES (1 AS from)
+====
+
+case error-syn-adjacent-strings
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0001 1:15-1:20
+VALUES ('one' 'two' AS s)
+====
