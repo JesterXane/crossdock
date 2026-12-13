@@ -36,25 +36,11 @@ pub(crate) struct Override {
 
 pub(crate) const OVERRIDES: &[Override] = &[
     Override {
-        case: "expr-aggregates-with-modifiers",
-        code: Some("CQ-QRY-0001"),
-        span: "5:20-5:25",
-        reason: "the window function reads total and id, which aren't grouped in a query with aggregates; ISO SQL \
-                 rejects it. The corrected case is expr-02.cqc's expr-aggregates-with-window",
-    },
-    Override {
         case: "ddl-create-table-elements",
         code: Some("CQ-COLL-0003"),
         span: "3:21-3:37",
         reason: "crossdb-unicode ships no en collation (user decision 32). The corrected case is ddl-03.cqc's \
                  ddl-create-table-elements-root",
-    },
-    Override {
-        case: "plan-explain-analyze-not-yet",
-        code: None,
-        span: "",
-        reason: "DB 46b (JAM-1057) runs EXPLAIN ANALYZE, so CQ-PLAN-0003 is no longer raised. The corrected case is \
-                 plan-02.cqc's plan-explain-analyze",
     },
 ];
 
