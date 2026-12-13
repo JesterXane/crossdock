@@ -53,6 +53,8 @@ pub enum Reply {
     /// The result; [`V::Absent`] for an absent optional result.
     Value(V),
     Error(V),
+    /// The success head of a server-streaming method with `! E` (decision 36): its items follow.
+    Stream,
 }
 
 /// A top-level form without a value: the type a `bad-` case is read as.
@@ -93,6 +95,7 @@ pub fn print(model: &Model, top: &Top) -> String {
         Top::Reply(m, r) => {
             o.push_str(&format!("{}.{}.{} -> ", m.package, m.service, m.name));
             match r {
+                Reply::Stream => o.push_str("stream"),
                 Reply::Value(V::Absent) => o.push_str("absent"),
                 Reply::Value(v) => value(model, &m.result, v, &mut o),
                 Reply::Error(v) => {
@@ -752,12 +755,24 @@ pub fn parse(model: &Model, ctx: &File, s: &str) -> R<Top> {
             Top::Request(m, v)
         }
         HeadParse::Reply(m) => {
+            if m.server_streams && m.error.is_none() {
+                return Err(
+                    "a server-streaming method without `!` has no reply: its items are records"
+                        .into(),
+                );
+            }
             let r = if p.eat('!') {
                 let e = m
                     .error
                     .clone()
                     .ok_or("a `!` reply of a method without an error")?;
                 Reply::Error(p.value(&e)?)
+            } else if m.server_streams {
+                if p.peek() != Some(&Tok::Ident("stream".into())) {
+                    return Err("a server-streaming reply is `stream` or `! error`".into());
+                }
+                p.pos += 1;
+                Reply::Stream
             } else if p.peek() == Some(&Tok::Ident("absent".into())) {
                 p.pos += 1;
                 Reply::Value(V::Absent)

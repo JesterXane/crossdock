@@ -115,6 +115,9 @@ service Catalog {
   /// Server streaming.
   watch(1: name: text) -> stream Money;
 
+  /// Server streaming that can fail before its items: a head message first (decision 36).
+  follow(1: name: text) -> stream Money ! CatalogError;
+
   /// Client streaming.
   upload(1: items: stream Money) -> int64;
 

@@ -1575,9 +1575,68 @@ impl<T, E, FV: Field<T>, CE: Codec<E>> RecordCodec<Result<T, E>> for ResultReply
     }
 }
 
+/// The head message of a server-streaming method with `! E` (wiki ARCH-RPC-Format, "Replies"; decision 36):
+/// `Ok(())`, the empty record, when the call succeeded and its items follow, or `Err(e)`, field 2, as the call's only
+/// message. Any other field is skipped, as for unknown fields. The JSON debug mode has no streaming calls, so the head
+/// has no JSON.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamHead<CE>(pub CE);
+
+impl<E, CE: Codec<E>> RecordCodec<Result<(), E>> for StreamHead<CE> {
+    fn write_body(&self, w: &mut Writer, v: &Result<(), E>) -> Result<(), Error> {
+        match v {
+            Ok(()) => Ok(()),
+            Err(e) => Req(&self.0).write_field(w, 2, e),
+        }
+    }
+
+    fn read_body(&self, r: &mut Reader<'_>) -> Result<Result<(), E>, Error> {
+        let mut error = None;
+        while let Some((n, wt)) = r.next_field()? {
+            match n {
+                2 => Req(&self.0).read_field(r, 2, wt, &mut error)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        Ok(match error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        })
+    }
+
+    fn to_json(&self, _: &Result<(), E>) -> Result<Value, Error> {
+        Err(Error::new(
+            Code::WrongType,
+            "a stream head has no JSON: the JSON debug mode is unary only",
+        ))
+    }
+
+    fn read_json(&self, _: &Value, _: u32) -> Result<Result<(), E>, Error> {
+        Err(Error::new(
+            Code::WrongType,
+            "a stream head has no JSON: the JSON debug mode is unary only",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_head_is_empty_or_the_error() {
+        let head = StreamHead(Text);
+        assert_eq!(
+            encode(&head, &Ok::<(), String>(())).unwrap(),
+            Vec::<u8>::new()
+        );
+        let e = encode(&head, &Err::<(), String>("x".to_owned())).unwrap();
+        assert_eq!(e, [0x12, 0x01, b'x']);
+        assert_eq!(decode(&head, &e).unwrap(), Err("x".to_owned()));
+        assert_eq!(decode(&head, &[]).unwrap(), Ok(()));
+        // A field 1 is skipped, as an unknown field is.
+        assert_eq!(decode(&head, &[0x08, 0x01]).unwrap(), Ok(()));
+    }
 
     #[test]
     fn twos_complement_is_minimal() {

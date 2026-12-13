@@ -48,7 +48,7 @@ The client ends the stream (`END_STREAM`) after its last message.
 - **Headers:** `:status 200` and `content-type: application/grpc+cxw`.
 - **Body:** the reply's messages, each length-prefixed:
   - **unary** and **client-streaming** calls get exactly one message, the reply record ([Replies](#replies)), when the status is OK, and none otherwise;
-  - **server-streaming** calls get zero or more messages, one per item.
+  - **server-streaming** calls get zero or more messages, one per item; for a method with `! E`, a head message comes first ([Replies](#replies)).
 - **Trailers:** `grpc-status` (decimal) and, when it is not 0, `grpc-message`, which is UTF-8, percent-encoded as gRPC's `Percent-Encoded` production defines. Status is sent in trailers even when it is OK, as gRPC requires.
 - **Trailers-Only:** a call that fails before any reply message is answered with one HEADERS frame holding `:status 200`, `content-type`, `grpc-status` and `grpc-message`, and `END_STREAM`.
 
@@ -200,7 +200,7 @@ Skipped fields are not kept. A record that is decoded and written again loses th
 
 - **A request** is an implicit record of the method's parameters, numbered as declared. A new optional parameter is a minor change, as for record fields.
 - **A client-streaming request** is one message per item: the item's record. Items are always records (IDL format 2, `bad-stream`).
-- **A server-streaming reply** is likewise one message per item, after the method's error check ([Replies](#replies)).
+- **A server-streaming reply** is likewise one message per item. For a method with `! E`, a head message comes first ([Replies](#replies)).
 
 ### Replies
 
@@ -212,7 +212,7 @@ The reply of a unary or client-streaming call is an implicit record:
 | `-> T?` | field 1: the value, absent when the result is absent |
 | `-> T ! E` | exactly one of field 1 (the value) or field 2 (the error, a record or an enum) |
 
-A server-streaming method with `! E` sends its error as the call's only message, the implicit record with field 2, before any item. Its items follow only when it doesn't fail. A reader refuses a reply with both fields. With neither field, a `! E` reply whose result is a list or map is a success with the empty list or map, since an empty list or map is no field (decision 30); any other `! E` reply with neither is refused.
+A server-streaming method with `! E` first sends a **head** message (decision 36), since an item is a record too and could have a field 2 of its own: the empty record (zero bytes) when the call succeeded, followed by the items, or the implicit record with field 2, the error, as the call's only message. A reader skips any other field of the head, as for unknown fields. A call that ends with status OK and no head is refused with status 13 (`INTERNAL`). A server-streaming method without `! E` sends no head: its items start straight away. A reader refuses a reply with both fields. With neither field, a `! E` reply whose result is a list or map is a success with the empty list or map, since an empty list or map is no field (decision 30); any other `! E` reply with neither is refused.
 
 ### Limits
 
@@ -333,7 +333,7 @@ A `.value` or `.skip` file holds one record, request or reply on one line, in an
 | A nested record | `Money { amount: 1.50, currency: "EUR" }`: the record's name as the containing file refers to it |
 | Fields | `name: value`, in ascending field number, separated by `, `. A present field is always written, an empty list as `[]` and an empty map as `{}`. An absent optional field is left out. A record with no fields present is `Name {}`. |
 | A request | `sample.Catalog.get(sku: "A-1", limit: 10)`: the package, service and method, then the parameters in the same field form |
-| A reply | `sample.Catalog.get -> value`, `-> absent` for an absent optional result, or `-> ! value` for the error |
+| A reply | `sample.Catalog.get -> value`, `-> absent` for an absent optional result, or `-> ! value` for the error. The head of a server-streaming method with `! E` is `-> stream` on success (decision 37) or `-> ! value`; a server-streaming method without `! E` has no reply form, since its items are records. |
 | `boolean` | `true`, `false` |
 | Integers | Decimal digits, with `-` for a negative value |
 | `float32`, `float64` | The shortest decimal that reads back to the same value, with no exponent (`1.5`, `-0`, `100`); `nan`, `inf` and `-inf` for the quiet NaN with no payload (`0x7FC00000`, `0x7FF8000000000000`) and the infinities. Any other NaN is its bits: `f32 0x7fc00001`, `f64 0xfff8000000000000`, in lowercase hex. |

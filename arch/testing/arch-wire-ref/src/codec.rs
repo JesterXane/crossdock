@@ -52,6 +52,7 @@ pub fn encode(model: &Model, top: &Top) -> Result<Vec<u8>, Error> {
     match top {
         Top::Record(r, v) => write_fields(model, &mut w, &ty::fields(model, r), v)?,
         Top::Request(m, v) => write_fields(model, &mut w, &m.params, v)?,
+        Top::Reply(_, Reply::Stream) => {}
         Top::Reply(m, Reply::Value(v)) => write_field(model, &mut w, 1, &m.result, present(v))?,
         Top::Reply(m, Reply::Error(v)) => write_field(
             model,
@@ -490,10 +491,18 @@ fn read_reply(model: &Model, m: &ty::MethodTy, r: &mut Reader<'_>) -> Result<Rep
     let (mut vs, mut es) = (Slot::default(), Slot::default());
     while let Some((n, wt)) = r.next_field()? {
         match (n, &m.error) {
-            (1, _) => read_field(model, &m.result, 1, wt, &mut vs, r)?,
+            (1, _) if !m.server_streams => read_field(model, &m.result, 1, wt, &mut vs, r)?,
             (2, Some(e)) => read_field(model, e, 2, wt, &mut es, r)?,
             _ => r.skip(wt)?,
         }
+    }
+    if m.server_streams {
+        // The head of a `stream T ! E` reply (decision 36): field 2 is the error; no field 2 is the success head.
+        return Ok(if es.seen {
+            Reply::Error(es.one.expect("a seen error"))
+        } else {
+            Reply::Stream
+        });
     }
     let Some(_) = &m.error else {
         return Ok(Reply::Value(finish(&m.result, 1, vs)?.unwrap_or(V::Absent)));
@@ -521,7 +530,7 @@ pub fn to_json(model: &Model, top: &Top) -> Option<Value> {
         Top::Request(m, v) => record_json(model, &m.params, v),
         Top::Reply(_, Reply::Value(V::Absent)) => Value::Null,
         Top::Reply(m, Reply::Value(v)) => json(model, &m.result, v),
-        Top::Reply(_, Reply::Error(_)) => return None,
+        Top::Reply(_, Reply::Error(_) | Reply::Stream) => return None,
     })
 }
 
@@ -653,6 +662,12 @@ pub fn from_json(model: &Model, head: &Head, text_bytes: &[u8]) -> Result<Top, E
                 return Err(wrong("an object", &v));
             }
             Top::Request(m.clone(), read_record_json(model, &m.params, &v, 1)?)
+        }
+        Head::Reply(m) if m.server_streams => {
+            return Err(err(
+                Code::WrongType,
+                "the JSON debug mode has no streaming replies",
+            ));
         }
         Head::Reply(m) => {
             let f = read_field_json(model, &m.result, Some(&v), 1)?;

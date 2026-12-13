@@ -217,8 +217,8 @@ request-put.value len=151 xxh64=ae07b80924aeae6c
 request-watch.cxw len=5 xxh64=738bf3f8890ea5dc
 request-watch.json len=15 xxh64=8a1540a47d2fb4cd
 request-watch.value len=34 xxh64=298727d3987e2ef4
-sample-next.cxi len=2721 xxh64=6556099977c17dde
-sample.cxi len=2686 xxh64=771d2536ef1ef005
+sample-next.cxi len=2869 xxh64=ed3dd54eea4c85cb
+sample.cxi len=2834 xxh64=99cd9052a050d240
 scalars-max.cxw len=155 xxh64=11ca963366f75c8c
 scalars-max.json len=484 xxh64=24dacdf21ac6ae67
 scalars-max.value len=535 xxh64=242a45d678795c81
@@ -242,3 +242,7 @@ tree-depth-64.value len=1992 xxh64=49fbb25fda926117
 tree-nested.cxw len=21 xxh64=1533003b4f85a51b
 tree-nested.json len=109 xxh64=de87e9694f75f00c
 tree-nested.value len=141 xxh64=226da4124464932e
+reply-follow-error.cxw len=10 xxh64=5c1dd9ce329222cc
+reply-follow-error.value len=61 xxh64=b3240cab890f348c
+reply-follow-stream.cxw len=0 xxh64=ef46db3751d8e999
+reply-follow-stream.value len=32 xxh64=73868c9ed8b9a920
