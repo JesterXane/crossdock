@@ -1,5 +1,6 @@
 //! DB 42's operators end to end (JAM-769): grouping sets with `GROUPING()`, the mark Apply's three-valued `IN`
-//! and `EXISTS`, `DISTINCT ON` (from IR text, decision 15) and `WITH TIES` with no `ORDER BY`.
+//! and `EXISTS`, `DISTINCT ON` (from IR text, decision 15), `WITH TIES` with no `ORDER BY`, merge joins, sorted
+//! aggregation and join chains (decisions 25 and 26).
 #![forbid(unsafe_code)]
 
 mod common;
@@ -414,5 +415,54 @@ fn bugs_the_logic_oracles_found() {
             "SELECT count(*) FROM f AS a JOIN f AS b ON NOT (CAST(0.0 AS FLOAT64) IN (SELECT z FROM h))"
         ),
         vec![vec![l(9)]]
+    );
+}
+
+/// DB 42 decisions 25 and 26: a chain of inner and cross joins is ordered on its WHERE equalities, which become join
+/// keys, so no cross product is formed while a linked table is left; filters on one table apply at its scan.
+#[test]
+fn join_chains_follow_their_equalities() {
+    let db = db();
+    let sql = "SELECT o.id, p.name, p2.name FROM parts p2, orders o, parts p \
+               WHERE p2.kind = p.kind AND p.id = o.part AND o.qty IN (3, 5, 7)";
+    // Written order is p2, o, p. The planner starts at o (the only table a conjunct restricts), looks p up through
+    // its key, then joins p2 on kind: no step is a cross product.
+    assert_eq!(
+        plan_ops(&db, sql),
+        [
+            "Project",
+            "Filter",
+            "Join",
+            "IndexNestedLoopJoin",
+            "Scan full-scan",
+            "Scan index-seek",
+            "Scan full-scan"
+        ]
+    );
+    let (bolt, nut) = (t("bolt"), t("nut"));
+    assert_eq!(
+        sorted(q(&db, sql)),
+        sorted(vec![
+            vec![i(10), bolt.clone(), bolt.clone()],
+            vec![i(10), bolt.clone(), nut.clone()],
+            vec![i(11), bolt.clone(), bolt.clone()],
+            vec![i(11), bolt.clone(), nut.clone()],
+            vec![i(12), nut.clone(), bolt.clone()],
+            vec![i(12), nut.clone(), nut],
+        ])
+    );
+    // A table no equality links is joined last, as a cross product; here it is empty, so is the result.
+    let cross = "SELECT o.id FROM orders o, empty e, parts p WHERE p.id = o.part";
+    let ops = plan_ops(&db, cross);
+    assert_eq!(ops[2..4], ["Join", "IndexNestedLoopJoin"], "{ops:?}");
+    assert!(q(&db, cross).is_empty());
+    // The same tables with the empty one linked give the rows its link allows.
+    db.insert("empty", vec![vec![i(1), i(5)]]);
+    assert_eq!(
+        sorted(q(
+            &db,
+            "SELECT o.id FROM orders o, empty e, parts p WHERE p.id = o.part AND e.v = o.qty"
+        )),
+        vec![vec![i(10)]]
     );
 }
