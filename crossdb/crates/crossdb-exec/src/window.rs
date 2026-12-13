@@ -154,6 +154,7 @@ pub async fn window(
     let mut part: Vec<Vec<Option<Value>>> = Vec::new();
     let mut held = 0u64;
     let mut part_key: Option<Vec<u8>> = None;
+    let mut trees = 0u64;
     for i in 0..sorted.parts.len() {
         for b in sorted.part(i)? {
             shared.cancel.check()?;
@@ -165,7 +166,13 @@ pub async fn window(
                     .collect();
                 let key = eq_key(&pvals, &colls, true)?.unwrap_or_default();
                 if part_key.as_ref().is_some_and(|k| *k != key) {
-                    finish_partition(&spec, std::mem::take(&mut part), &shared.env, &mut out)?;
+                    finish_partition(
+                        &spec,
+                        std::mem::take(&mut part),
+                        &shared.env,
+                        &mut out,
+                        &mut trees,
+                    )?;
                     grant.free(held);
                     held = 0;
                 }
@@ -182,10 +189,13 @@ pub async fn window(
         }
     }
     if !part.is_empty() {
-        finish_partition(&spec, part, &shared.env, &mut out)?;
+        finish_partition(&spec, part, &shared.env, &mut out, &mut trees)?;
     }
     grant.free(held);
-    out.into_rows()
+    let rows = out.into_rows()?;
+    shared.stats.add(OP, |s| s.segment_trees += trees);
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }
 
 /// The peer groups of a partition: each row's group, and each group's first row and end.
@@ -282,6 +292,7 @@ fn finish_partition(
     rows: Vec<Vec<Option<Value>>>,
     env: &Env,
     out: &mut RowSpool,
+    trees: &mut u64,
 ) -> Result<()> {
     let n = rows.len();
     if n == 0 {
@@ -299,7 +310,7 @@ fn finish_partition(
             }
             args.push(a);
         }
-        results.push(compute(spec, f, &rows, &args, &peers, env)?);
+        results.push(compute(spec, f, &rows, &args, &peers, env, trees)?);
     }
     for (i, mut r) in rows.into_iter().enumerate() {
         for res in &results {
@@ -330,6 +341,7 @@ fn compute(
     args: &[Vec<Option<Value>>],
     peers: &Peers,
     env: &Env,
+    trees: &mut u64,
 ) -> Result<Vec<Option<Value>>> {
     let n = rows.len();
     let ngroups = peers.starts.len();
@@ -444,7 +456,7 @@ fn compute(
                     }
                     out
                 }
-                _ => aggregate(f, args, &frames, n, ngroups)?,
+                _ => aggregate(f, args, &frames, n, ngroups, trees)?,
             }
         }
     })
@@ -750,6 +762,7 @@ fn aggregate(
     frames: &Frames<'_>,
     n: usize,
     _ngroups: usize,
+    trees: &mut u64,
 ) -> Result<Vec<Option<Value>>> {
     let def = f.agg.as_ref().ok_or_else(|| {
         ExecError::not_supported(format!("the window function {} is not supported", f.func))
@@ -786,6 +799,7 @@ fn aggregate(
     type Last = (Vec<(usize, usize)>, Option<Value>);
     let mut last: Option<Last> = None;
     let tree = if def.merges_exactly() {
+        *trees += 1;
         Some(SegTree::new(def, args)?)
     } else {
         None

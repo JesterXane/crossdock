@@ -162,5 +162,7 @@ pub async fn sorted_aggregate(
         parts.extend(p);
         grants.push(g);
     }
-    Ok((Rows::new(spec.out_types(), parts, grants), n))
+    let rows = Rows::new(spec.out_types(), parts, grants);
+    shared.stats.produced(OP, &rows);
+    Ok((rows, n))
 }

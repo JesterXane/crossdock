@@ -1140,7 +1140,9 @@ pub async fn match_recognize(
         partition(&spec, &part, shared, &mut out)?;
     }
     grant.free(held);
-    out.into_rows()
+    let rows = out.into_rows()?;
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }
 
 /// Matches one partition and writes its output rows.

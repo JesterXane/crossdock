@@ -716,6 +716,28 @@ impl<'a> Exec<'a> {
         Ok(Flow::rows(Arc::new(rows), layout, false))
     }
 
+    /// Applies a statement's changes and counts the rows written (decision 24's `crossql.exec.written`).
+    fn write(
+        &self,
+        sink: &dyn TableSink,
+        table: &QName,
+        changes: Changes,
+        cx: &Cx<'_>,
+    ) -> Result<Vec<RowId>> {
+        let counts = [
+            ("insert", changes.insert.len()),
+            ("update", changes.update.len()),
+            ("delete", changes.delete.len()),
+        ];
+        let ids = sink.write(table, changes)?;
+        for (change, n) in counts {
+            if n > 0 {
+                cx.shared.stats.wrote(change, n as u64);
+            }
+        }
+        Ok(ids)
+    }
+
     fn set_affected(&self, n: usize) {
         *self.affected.lock().unwrap_or_else(|p| p.into_inner()) = Some(n as u64);
     }
@@ -749,12 +771,14 @@ impl<'a> Exec<'a> {
             }
             new.push(rules.insert(sink, given, env)?);
         }
-        sink.write(
+        self.write(
+            sink,
             table,
             Changes {
                 insert: new.clone(),
                 ..Changes::default()
             },
+            cx,
         )?;
         self.set_affected(new.len());
         let pairs = input.into_iter().zip(new).collect();
@@ -793,12 +817,14 @@ impl<'a> Exec<'a> {
             update.push((*id, rules.update(old, vals, &cx.shared.env)?));
         }
         let new: Vec<Row> = update.iter().map(|(_, r)| r.clone()).collect();
-        sink.write(
+        self.write(
+            sink,
             table,
             Changes {
                 update,
                 ..Changes::default()
             },
+            cx,
         )?;
         self.set_affected(new.len());
         let pairs = input.into_iter().zip(new).collect();
@@ -833,12 +859,14 @@ impl<'a> Exec<'a> {
             }
         }
         let old = sink.rows(table, &ids)?;
-        sink.write(
+        self.write(
+            sink,
             table,
             Changes {
                 delete: ids,
                 ..Changes::default()
             },
+            cx,
         )?;
         self.set_affected(kept.len());
         let pairs = kept.into_iter().zip(old).collect();
@@ -1005,7 +1033,7 @@ impl<'a> Exec<'a> {
                 }
             }
         }
-        sink.write(table, changes)?;
+        self.write(sink, table, changes, cx)?;
         self.set_affected(pairs.len());
         self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
     }

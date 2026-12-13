@@ -242,5 +242,8 @@ pub fn merge_join(
             },
         }
     }
-    Ok((out.spool.into_rows()?, stats))
+    let rows = out.spool.into_rows()?;
+    shared.stats.add(OP, |s| s.merge_runs += stats.matched_runs);
+    shared.stats.produced(OP, &rows);
+    Ok((rows, stats))
 }

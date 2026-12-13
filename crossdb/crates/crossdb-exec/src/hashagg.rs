@@ -567,6 +567,7 @@ pub async fn hash_aggregate(
         gs.push(g);
         total += n;
     }
+    shared.stats.add(OP, |s| s.hash_entries += total);
     if total == 0 && spec.global {
         let mut out = RowSpool::new(spec.out_types(), shared, OP);
         let mut row = Vec::with_capacity(spec.defs.len());
@@ -578,5 +579,7 @@ pub async fn hash_aggregate(
         parts.extend(p);
         gs.push(g);
     }
-    Ok(Rows::new(spec.out_types(), parts, gs))
+    let rows = Rows::new(spec.out_types(), parts, gs);
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }

@@ -420,6 +420,8 @@ pub async fn sort(
         runs.extend(r);
         grants.push(g);
     }
+    let formed = runs.len() as u64;
+    shared.stats.add(OP, |s| s.sort_runs += formed);
     let runs = merge_passes(runs, &spec, shared)?;
     let n = spec.types.len();
     let cols: Vec<usize> = (0..n).collect();
@@ -427,7 +429,9 @@ pub async fn sort(
     merge(runs, shared, |b, r| out.push_cells(b, &cols, r, &[]))?;
     drop(grants);
     let (parts, g): (Vec<Part>, Grant) = out.finish()?;
-    Ok(Rows::new(spec.types.clone(), parts, vec![g]))
+    let rows = Rows::new(spec.types.clone(), parts, vec![g]);
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }
 
 /// What top-N keeps.
@@ -549,5 +553,7 @@ pub async fn top_n(
     for (_, _, row) in all.into_iter().skip(skip) {
         out.push_values(&row)?;
     }
-    out.into_rows()
+    let rows = out.into_rows()?;
+    shared.stats.produced("top-n", &rows);
+    Ok(rows)
 }

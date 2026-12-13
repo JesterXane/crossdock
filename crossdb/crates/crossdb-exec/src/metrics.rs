@@ -5,6 +5,13 @@
 //! | -- | -- | -- | -- |
 //! | `crossql.exec.duration` | exponential histogram, scale 3 | `ns` | |
 //! | `crossql.exec.rows` | counter | `{row}` | `operator` |
+//! | `crossql.exec.rows.out` | counter | `{row}` | `operator` |
+//! | `crossql.exec.hash.entries` | counter | `{entry}` | `operator` |
+//! | `crossql.exec.build.time` | counter | `ns` | `operator` |
+//! | `crossql.exec.probe.time` | counter | `ns` | `operator` |
+//! | `crossql.exec.sort.runs` | counter | `{run}` | `operator` |
+//! | `crossql.exec.merge.runs` | counter | `{run}` | `operator` |
+//! | `crossql.exec.segment_trees` | counter | `{tree}` | `operator` |
 //! | `crossql.exec.batches` | counter | `{batch}` | `operator` |
 //! | `crossql.exec.morsels` | counter | `{morsel}` | `operator` |
 //! | `crossql.exec.spill.bytes` | counter | `By` | `operator` |
@@ -12,8 +19,16 @@
 //! | `crossql.exec.grant.bytes` | exponential histogram, scale 3 | `By` | |
 //! | `crossql.exec.cancelled` | counter | `{statement}` | |
 //! | `crossql.exec.errors` | counter | `{error}` | `code`, `sqlstate` |
+//! | `crossql.exec.written` | counter | `{row}` | `change` |
+//! | `crossql.exec.violations` | counter | `{error}` | `sqlstate` |
 //!
-//! `operator` is the name [`QueryStats`] counts under (`hash join`, `hash aggregation`, `sort`, `result`, ...).
+//! `operator` is the name [`QueryStats`] counts under (`hash join`, `hash aggregate`, `sort`, `result`, ...).
+//! `crossql.exec.rows` counts the rows reaching each operator (the pipelines feeding it), and
+//! `crossql.exec.rows.out` the rows it produced (DB 42 decision 24). `crossql.exec.hash.entries` counts hash-join
+//! build rows and hash-aggregation groups; `build.time` and `probe.time` are a hash join's (a spilled partition's
+//! build and probe count as probe time). `crossql.exec.written` counts the rows a DML statement wrote, by `change`
+//! (`insert`, `update`, `delete`). `crossql.exec.violations` counts statements that failed on a constraint
+//! (SQLSTATE class 23), which also count in `crossql.exec.errors`).
 //! `crossql.exec.grant.bytes` records each statement's peak query memory. A cancelled statement (or one past its
 //! deadline) counts in `crossql.exec.cancelled` and not in `crossql.exec.errors`. A series appears once it has a
 //! value.
@@ -45,7 +60,52 @@ const DURATION: Descriptor = Descriptor {
 const ROWS: Descriptor = Descriptor {
     name: "crossql.exec.rows",
     unit: "{row}",
+    description: "Rows reaching each operator.",
+};
+const ROWS_OUT: Descriptor = Descriptor {
+    name: "crossql.exec.rows.out",
+    unit: "{row}",
     description: "Rows each operator produced.",
+};
+const HASH_ENTRIES: Descriptor = Descriptor {
+    name: "crossql.exec.hash.entries",
+    unit: "{entry}",
+    description: "Rows in each operator's hash tables: hash-join build rows and hash-aggregation groups.",
+};
+const BUILD_TIME: Descriptor = Descriptor {
+    name: "crossql.exec.build.time",
+    unit: "ns",
+    description: "Time each hash join spent building its hash tables.",
+};
+const PROBE_TIME: Descriptor = Descriptor {
+    name: "crossql.exec.probe.time",
+    unit: "ns",
+    description: "Time each hash join spent probing them.",
+};
+const SORT_RUNS: Descriptor = Descriptor {
+    name: "crossql.exec.sort.runs",
+    unit: "{run}",
+    description: "Sorted runs each operator formed, in memory or spilled.",
+};
+const MERGE_RUNS: Descriptor = Descriptor {
+    name: "crossql.exec.merge.runs",
+    unit: "{run}",
+    description: "Runs of equal keys a merge join found on both sides.",
+};
+const SEGMENT_TREES: Descriptor = Descriptor {
+    name: "crossql.exec.segment_trees",
+    unit: "{tree}",
+    description: "Segment trees a window operator built.",
+};
+const WRITTEN: Descriptor = Descriptor {
+    name: "crossql.exec.written",
+    unit: "{row}",
+    description: "Rows DML statements wrote, by change.",
+};
+const VIOLATIONS: Descriptor = Descriptor {
+    name: "crossql.exec.violations",
+    unit: "{error}",
+    description: "Statements that failed on a constraint, by SQLSTATE.",
 };
 const BATCHES: Descriptor = Descriptor {
     name: "crossql.exec.batches",
@@ -91,6 +151,8 @@ struct Counts {
     ops: BTreeMap<String, OpStats>,
     cancelled: u64,
     errors: BTreeMap<(&'static str, &'static str), u64>,
+    written: BTreeMap<&'static str, u64>,
+    violations: BTreeMap<&'static str, u64>,
 }
 
 struct Shared {
@@ -113,8 +175,15 @@ impl Shared {
             }
         }
         let c = self.counts.lock().unwrap_or_else(|p| p.into_inner());
-        let per_op: [PerOp; 5] = [
+        let per_op: [PerOp; 12] = [
             (ROWS, |s| s.rows),
+            (ROWS_OUT, |s| s.rows_out),
+            (HASH_ENTRIES, |s| s.hash_entries),
+            (BUILD_TIME, |s| s.build_ns),
+            (PROBE_TIME, |s| s.probe_ns),
+            (SORT_RUNS, |s| s.sort_runs),
+            (MERGE_RUNS, |s| s.merge_runs),
+            (SEGMENT_TREES, |s| s.segment_trees),
             (BATCHES, |s| s.batches),
             (MORSELS, |s| s.morsels),
             (SPILL_BYTES, |s| s.spill_bytes),
@@ -143,6 +212,20 @@ impl Shared {
             out.push(MetricPoint {
                 descriptor: ERRORS,
                 attributes: vec![Field::new("code", *code), Field::new("sqlstate", *state)],
+                value: MetricValue::Counter(*n),
+            });
+        }
+        for (change, n) in &c.written {
+            out.push(MetricPoint {
+                descriptor: WRITTEN,
+                attributes: vec![Field::new("change", *change)],
+                value: MetricValue::Counter(*n),
+            });
+        }
+        for (state, n) in &c.violations {
+            out.push(MetricPoint {
+                descriptor: VIOLATIONS,
+                attributes: vec![Field::new("sqlstate", *state)],
                 value: MetricValue::Counter(*n),
             });
         }
@@ -195,19 +278,19 @@ pub async fn execute_observed(
         .record(shard, memory.peak());
     let mut c = s.counts.lock().unwrap_or_else(|p| p.into_inner());
     for (op, st) in stats.ops() {
-        let t = c.ops.entry(op).or_default();
-        t.rows += st.rows;
-        t.batches += st.batches;
-        t.morsels += st.morsels;
-        t.spill_bytes += st.spill_bytes;
-        t.spill_files += st.spill_files;
-        t.spilled += st.spilled;
+        c.ops.entry(op).or_default().add(&st);
+    }
+    for (change, n) in stats.written() {
+        *c.written.entry(change).or_insert(0) += n;
     }
     if let Err(e) = &r {
         if e.code == "CQ-EXEC-0001" {
             c.cancelled += 1;
         } else {
             *c.errors.entry((e.code, e.sqlstate)).or_insert(0) += 1;
+            if e.sqlstate.starts_with("23") {
+                *c.violations.entry(e.sqlstate).or_insert(0) += 1;
+            }
         }
     }
     drop(c);
