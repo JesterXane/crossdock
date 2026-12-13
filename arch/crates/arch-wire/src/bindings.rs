@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::frame::Failure;
+
 /// How calls to one service are made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Binding {
@@ -47,6 +49,7 @@ impl Bindings {
     pub fn get(&self, service: &str) -> Result<&Binding, BindingError> {
         self.entries.get(service).ok_or_else(|| BindingError {
             service: service.to_owned(),
+            problem: BindingProblem::Missing,
         })
     }
 
@@ -61,19 +64,49 @@ impl Bindings {
     }
 }
 
-/// A service the host calls has no binding: a startup error (decision 26).
+/// A service the host calls can't be bound at startup (decision 26).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingError {
     pub service: String,
+    pub problem: BindingProblem,
+}
+
+/// Why a service can't be bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingProblem {
+    /// The table has no binding for it.
+    Missing,
+    /// Its remote address could not be connected.
+    Connect { address: String, failure: Failure },
+}
+
+impl BindingError {
+    /// The startup error of a remote binding whose address could not be connected.
+    pub fn connect(service: &str, address: &str, failure: Failure) -> BindingError {
+        BindingError {
+            service: service.to_owned(),
+            problem: BindingProblem::Connect {
+                address: address.to_owned(),
+                failure,
+            },
+        }
+    }
 }
 
 impl fmt::Display for BindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "no binding for service `{}`: add it to the host's binding table as local or remote",
-            self.service
-        )
+        match &self.problem {
+            BindingProblem::Missing => write!(
+                f,
+                "no binding for service `{}`: add it to the host's binding table as local or remote",
+                self.service
+            ),
+            BindingProblem::Connect { address, failure } => write!(
+                f,
+                "service `{}` is bound to {address}, which could not be connected: {failure}",
+                self.service
+            ),
+        }
     }
 }
 

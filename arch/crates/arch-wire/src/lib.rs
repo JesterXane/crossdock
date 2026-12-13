@@ -29,7 +29,7 @@ pub mod local;
 pub mod meta;
 pub mod text;
 
-pub use bindings::{Binding, BindingError, Bindings};
+pub use bindings::{Binding, BindingError, BindingProblem, Bindings};
 pub use call::{
     Call, CallContext, CallError, CallScope, CallStart, Cancel, Channel, ClientStream, Clock,
     ItemSink, ItemStream, JsonOutcome, LocalBoxFuture, MethodInfo, MethodKind, Service,
@@ -38,5 +38,5 @@ pub use codec::{Codec, Field, RecordCodec, WireEnum};
 pub use cxw::{Reader, WireType, Writer};
 pub use error::{Code, Error};
 pub use frame::{Failure, Status};
-pub use local::LocalOptions;
+pub use local::{LocalChannel, LocalOptions};
 pub use meta::{Metadata, Priority, TraceParent};

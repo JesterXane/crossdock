@@ -26,7 +26,7 @@ use arch_wire::frame::DEFAULT_MAX_MESSAGE_BYTES;
 use arch_wire::{Clock, Failure, Status};
 use crossdb_rt::Runtime;
 
-pub use arch_wire::bindings::{Binding, BindingError, Bindings};
+pub use arch_wire::bindings::{Binding, BindingError, BindingProblem, Bindings};
 pub use client::RpcChannel;
 pub use server::RpcServer;
 

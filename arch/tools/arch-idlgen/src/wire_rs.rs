@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use arch_idl::names::{pascal, rust_ident};
+use arch_idl::names::{pascal, rust_ident, screaming};
 use arch_idl::{Base, DeclKind, Field, File, Ident, Method, Model, Scalar, Target, Type};
 
 use crate::rs::crate_name;
@@ -903,6 +903,201 @@ impl Gen<'_> {
             }
         }
         o.push_str("}\n");
+        self.o.push_str(&o);
+        self.local_and_caller(name, &pkg, methods);
+    }
+
+    /// The location-transparency code of a service (ARCH 8; wiki ARCH-Contract-IDL-Format, "Location
+    /// transparency"): `<Service>Local`, `<Service>Caller` and the `<Service>Binding` trait on `Bindings`.
+    fn local_and_caller(&mut self, name: &str, pkg: &str, methods: &[Method]) {
+        let mut o = String::new();
+        let service_name = format!("{pkg}.{name}");
+        // The in-process adapter.
+        let _ = writeln!(
+            o,
+            "\n/// The in-process adapter of service `{name}` (ARCH 8): the client's methods, served by an implementation in this\n/// process. A unary method calls it directly after the checks a remote call makes (cancellation, the minimum budget,\n/// strict mode's chatty-call count and the command key); in strict mode the request and the reply also go through\n/// cxw. A streaming method runs the client over a [`::arch_wire::LocalChannel`].\npub struct {name}Local<S> {{\n    channel: ::arch_wire::LocalChannel<{name}Service<S>>,\n}}\n"
+        );
+        let _ = writeln!(o, "impl<S: {name}Server> {name}Local<S> {{");
+        let _ = writeln!(
+            o,
+            "    pub fn new(server: S, options: ::arch_wire::LocalOptions) -> {name}Local<S> {{\n        {name}Local {{ channel: ::arch_wire::LocalChannel::new({name}Service(server), options) }}\n    }}\n"
+        );
+        let _ = writeln!(
+            o,
+            "    /// The implementation.\n    pub fn server(&self) -> &S {{\n        &self.channel.service().0\n    }}"
+        );
+        let mut caller = String::new();
+        for m in methods {
+            let mname = rust_ident(&m.name.text);
+            let path = format!("/{pkg}.{name}/{}", m.name.text);
+            let batch = m.is_batch();
+            let result = self.ty(&[], &m.result);
+            let fail = self.fail_type(m);
+            o.push('\n');
+            method_doc(&mut o, m);
+            caller.push('\n');
+            method_doc(&mut caller, m);
+            if m.client_streams() {
+                let item = self.ty(&[], &m.params[0].ty);
+                let sig = format!(
+                    "    pub async fn {mname}<'c>(&'c self, ctx: &'c ::arch_wire::CallContext) -> {R}<::arch_wire::ClientStream<'c, {item}, {}>, ::arch_wire::Failure> {{",
+                    self.reply_type(m)
+                );
+                let _ = writeln!(o, "{sig}");
+                let _ = writeln!(
+                    o,
+                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: ::core::option::Option::None, batch: {batch} }};"
+                );
+                let _ = writeln!(
+                    o,
+                    "        aw::client_streaming(&self.channel, start, const {{ &{} }}, const {{ &{} }}).await\n    }}",
+                    self.item_codec(&m.params[0].ty),
+                    self.reply_codec(m)
+                );
+                let _ = writeln!(
+                    caller,
+                    "{sig}\n        match self {{\n            {name}Caller::Remote(c) => c.{mname}(ctx).await,\n            {name}Caller::Local(l) => l.{mname}(ctx).await,\n        }}\n    }}"
+                );
+                continue;
+            }
+            let mut ps: Vec<&Field> = m.params.iter().collect();
+            ps.sort_by_key(|p| p.number());
+            let args: Vec<String> = ps
+                .iter()
+                .map(|p| format!("{}: {}", rust_ident(&p.name.text), self.ty(&[], &p.ty)))
+                .collect();
+            let fields: Vec<String> = ps.iter().map(|p| rust_ident(&p.name.text)).collect();
+            let extra = if args.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", args.join(", "))
+            };
+            let pass = if fields.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", fields.join(", "))
+            };
+            let req = format!("{name}{}Request", pascal(&m.name.text));
+            let build = if fields.is_empty() {
+                format!("        let q = {req} {{}};")
+            } else {
+                format!("        let q = {req} {{ {} }};", fields.join(", "))
+            };
+            let key = if m.is_command() {
+                format!(
+                    "::core::option::Option::Some(q.{}.value)",
+                    rust_ident(&m.params[0].name.text)
+                )
+            } else {
+                "::core::option::Option::None".to_string()
+            };
+            let (sig, lt) = if m.result_stream {
+                (
+                    format!(
+                        "    pub async fn {mname}<'c>(&'c self, ctx: &'c ::arch_wire::CallContext{extra}) -> {R}<::arch_wire::ItemStream<'c, {result}>, {fail}> {{"
+                    ),
+                    true,
+                )
+            } else {
+                (
+                    format!(
+                        "    pub async fn {mname}(&self, ctx: &::arch_wire::CallContext{extra}) -> {R}<{result}, {fail}> {{"
+                    ),
+                    false,
+                )
+            };
+            let _ = writeln!(o, "{sig}");
+            let _ = writeln!(o, "{build}");
+            if lt {
+                let _ = writeln!(
+                    o,
+                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: {key}, batch: {batch} }};"
+                );
+                let item = self.item_codec(&m.result);
+                match &m.error {
+                    Some(e) => {
+                        let _ = writeln!(
+                            o,
+                            "        aw::server_streaming_checked(&self.channel, start, &{req}Codec, &q, &wc::StreamHead({}), const {{ &{item} }}).await\n    }}",
+                            self.codec(&[], e)
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(
+                            o,
+                            "        aw::server_streaming(&self.channel, start, &{req}Codec, &q, const {{ &{item} }}).await\n    }}"
+                        );
+                    }
+                }
+            } else {
+                let reply = self.reply_codec(m);
+                let call_args: Vec<String> = ps
+                    .iter()
+                    .map(|p| format!("q.{}", rust_ident(&p.name.text)))
+                    .collect();
+                let call_args = if call_args.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", call_args.join(", "))
+                };
+                let strict_q = if fields.is_empty() {
+                    format!(
+                        "        if options.strict {{\n            ::arch_wire::local::strict_request(&{req}Codec, q)?;\n        }}"
+                    )
+                } else {
+                    format!(
+                        "        let q = if options.strict {{ ::arch_wire::local::strict_request(&{req}Codec, q)? }} else {{ q }};"
+                    )
+                };
+                let _ = writeln!(
+                    o,
+                    "        let options = self.channel.options();\n        let callee = ::arch_wire::local::enter(ctx, options, \"{path}\", {batch}, {key}.as_ref())?;\n{strict_q}\n        let r = self.channel.service().0.{mname}(&callee{call_args}).await;"
+                );
+                if m.error.is_some() {
+                    let _ = writeln!(
+                        o,
+                        "        if options.strict {{\n            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&{reply}, v)))\n        }} else {{\n            r\n        }}\n    }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        o,
+                        "        if options.strict {{ ::arch_wire::local::strict_reply(&{reply}, r?) }} else {{ r }}\n    }}"
+                    );
+                }
+            }
+            let _ = writeln!(
+                caller,
+                "{sig}\n        match self {{\n            {name}Caller::Remote(c) => c.{mname}(ctx{pass}).await,\n            {name}Caller::Local(l) => l.{mname}(ctx{pass}).await,\n        }}\n    }}"
+            );
+        }
+        o.push_str("}\n");
+        // One caller type.
+        let _ = writeln!(
+            o,
+            "\n/// Service `{name}` as calling code sees it (ARCH 8, decision 22): the generated client, or the in-process adapter,\n/// with the same methods, as the host's binding table says.\npub enum {name}Caller<C, S> {{\n    Remote({name}Client<C>),\n    Local({name}Local<S>),\n}}\n"
+        );
+        let _ = writeln!(
+            o,
+            "impl<C: ::arch_wire::Channel, S: {name}Server> {name}Caller<C, S> {{"
+        );
+        let caller = caller.strip_prefix('\n').unwrap_or(&caller);
+        o.push_str(caller);
+        o.push_str("}\n");
+        // The binding.
+        let fname = screaming(name).to_lowercase();
+        let _ = writeln!(
+            o,
+            "\n/// The service name of `{name}` in a host's binding table.\npub const {}_SERVICE_NAME: &str = \"{service_name}\";\n",
+            screaming(name)
+        );
+        let _ = writeln!(
+            o,
+            "/// Gives service `{name}`'s caller from a host's binding table (ARCH 8, decision 11). A missing binding, or a\n/// remote address that can't be connected, is a startup error (decision 26).\npub trait {name}Binding {{\n    /// `local` gives the implementation for a local binding; `connect` opens the channel to a remote binding's address.\n    fn {fname}<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> impl ::core::future::Future<Output = {R}<{name}Caller<C, S>, ::arch_wire::BindingError>>\n    where\n        C: ::arch_wire::Channel,\n        S: {name}Server,\n        F: ::core::future::Future<Output = {R}<C, ::arch_wire::Failure>>;\n}}\n"
+        );
+        let _ = writeln!(
+            o,
+            "impl {name}Binding for ::arch_wire::Bindings {{\n    async fn {fname}<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> {R}<{name}Caller<C, S>, ::arch_wire::BindingError>\n    where\n        C: ::arch_wire::Channel,\n        S: {name}Server,\n        F: ::core::future::Future<Output = {R}<C, ::arch_wire::Failure>>,\n    {{\n        match self.get(\"{service_name}\")? {{\n            ::arch_wire::Binding::Local => ::core::result::Result::Ok({name}Caller::Local({name}Local::new(local(), options))),\n            ::arch_wire::Binding::Remote(address) => match connect(address.clone()).await {{\n                ::core::result::Result::Ok(c) => ::core::result::Result::Ok({name}Caller::Remote({name}Client::new(c))),\n                ::core::result::Result::Err(f) => ::core::result::Result::Err(::arch_wire::BindingError::connect(\"{service_name}\", address, f)),\n            }},\n        }}\n    }}\n}}"
+        );
         self.o.push_str(&o);
     }
 }

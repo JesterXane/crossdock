@@ -343,6 +343,7 @@ Calling code uses the contract and never knows whether the callee runs in the sa
 - the minimum budget and an expired deadline fail the call with `DEADLINE_EXCEEDED` before the implementation runs ([Deadlines](ARCH-RPC-Format#deadlines-and-cancellation));
 - the callee runs in the caller's call context: the deadline, cancellation and metadata, with the actor and correlation ID set in a new DI scope in C# (decision 13);
 - a command's `idempotency-key` is checked against parameter 1, as the server does.
+- a streaming method's items are cxw messages on every path, so its `Local` method runs the generated client over an in-process channel (`LocalChannel` in Rust) that drives the handler in the caller's task, one message at a time: the handler's next item waits until the caller has read the last one, so an endless stream is read lazily.
 
 **Strict mode** (`StrictMode` in C#, `strict` in Rust; off by default, on in test hosts, decision 21) also writes the request and the reply through the cxw codec and reads them back, so a value that would not survive the wire fails in-process too, and counts calls per method within one call context (one inbound call: a handler's `CallContext` or `RpcScope`, or a scope a test opens; a nested handler on the callee side has its own count; decision 25): a method that is not `@batch`, called a second time in the same context, fails with `FAILED_PRECONDITION` and the message `chatty call: <path> called twice in one call context` (decision 9).
 
@@ -351,7 +352,7 @@ Calling code uses the contract and never knows whether the callee runs in the sa
 - `remote <address>`: the generated client over HTTP/2 to that address (the loopback in monolith mode);
 - `native <library path>` (C# only, decision 1): the generated client over a native channel to a Rust service loaded from that library ([ARCH RPC FFI Format](ARCH-RPC-FFI-Format)).
 
-A service with no binding is a startup error. ARCH 9 will fill the table from the topology manifest, and ARCH 11 will replace fixed addresses with discovery.
+In Rust, `Bindings::catalog(local, options, connect)` (the generated `CatalogBinding` trait; `Bindings` is defined in `arch-wire` and re-exported by `arch-rpc`, because the generated wire packages that read it sit on the foundation layer) takes a function that gives the implementation for a local binding and one that connects a remote binding's address. A service with no binding, or a remote address that can't be connected, is a startup error. ARCH 9 will fill the table from the topology manifest, and ARCH 11 will replace fixed addresses with discovery.
 
 
 ## Packages and versions

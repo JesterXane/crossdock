@@ -1264,3 +1264,196 @@ impl<C: ::arch_wire::Channel> ItemCatalogClient<C> {
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogConvertBySkuRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ConversionResultCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ConversionErrorCodeCodec>::new()))))).await)
     }
 }
+
+/// The in-process adapter of service `ItemCatalog` (ARCH 8): the client's methods, served by an implementation in this
+/// process. A unary method calls it directly after the checks a remote call makes (cancellation, the minimum budget,
+/// strict mode's chatty-call count and the command key); in strict mode the request and the reply also go through
+/// cxw. A streaming method runs the client over a [`::arch_wire::LocalChannel`].
+pub struct ItemCatalogLocal<S> {
+    channel: ::arch_wire::LocalChannel<ItemCatalogService<S>>,
+}
+
+impl<S: ItemCatalogServer> ItemCatalogLocal<S> {
+    pub fn new(server: S, options: ::arch_wire::LocalOptions) -> ItemCatalogLocal<S> {
+        ItemCatalogLocal { channel: ::arch_wire::LocalChannel::new(ItemCatalogService(server), options) }
+    }
+
+    /// The implementation.
+    pub fn server(&self) -> &S {
+        &self.channel.service().0
+    }
+
+    pub async fn get_by_id(&self, ctx: &::arch_wire::CallContext, id: ::contract_pim::ItemId) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        let q = ItemCatalogGetByIdRequest { id };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/get_by_id", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogGetByIdRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.get_by_id(&callee, q.id).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn get_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        let q = ItemCatalogGetBySkuRequest { sku };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/get_by_sku", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogGetBySkuRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.get_by_sku(&callee, q.sku).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    /// Up to `max_page_size` SKUs in one call. More is `invalid_limit`. A SKU that matches no item is listed in
+    /// `missing`, not an error.
+    ///
+    /// Batch API (`@batch`): exempt from the chatty-interface check.
+    pub async fn get_many_by_sku(&self, ctx: &::arch_wire::CallContext, skus: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<::contract_pim::ItemBatch, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        let q = ItemCatalogGetManyBySkuRequest { skus };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/get_many_by_sku", true, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogGetManyBySkuRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.get_many_by_sku(&callee, q.skus).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ItemBatchCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    /// Keyset paging in id order. Pass no cursor for the first page, then the previous page's `next_cursor`.
+    pub async fn list_items(&self, ctx: &::arch_wire::CallContext, cursor: ::core::option::Option<::std::string::String>, limit: i32) -> ::core::result::Result<::contract_kernel::Page<::contract_pim::Item>, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        let q = ItemCatalogListItemsRequest { cursor, limit };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/list_items", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogListItemsRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.list_items(&callee, q.cursor, q.limit).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::PageCodec(wc::Plain(wc::Rec(crate::ItemCodec))))), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    /// Converts a quantity between two levels of an item. `from` and `to` are level role codes (BASE, INNER, CASE,
+    /// PALLET) or EA as an alias for BASE.
+    pub async fn convert(&self, ctx: &::arch_wire::CallContext, item_id: ::contract_pim::ItemId, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
+        let q = ItemCatalogConvertRequest { item_id, quantity, from, to };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/convert", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogConvertRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.convert(&callee, q.item_id, q.quantity, q.from, q.to).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ConversionResultCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ConversionErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn convert_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
+        let q = ItemCatalogConvertBySkuRequest { sku, quantity, from, to };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/pim.ItemCatalog/convert_by_sku", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&ItemCatalogConvertBySkuRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.convert_by_sku(&callee, q.sku, q.quantity, q.from, q.to).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ConversionResultCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ConversionErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+}
+
+/// Service `ItemCatalog` as calling code sees it (ARCH 8, decision 22): the generated client, or the in-process adapter,
+/// with the same methods, as the host's binding table says.
+pub enum ItemCatalogCaller<C, S> {
+    Remote(ItemCatalogClient<C>),
+    Local(ItemCatalogLocal<S>),
+}
+
+impl<C: ::arch_wire::Channel, S: ItemCatalogServer> ItemCatalogCaller<C, S> {
+    pub async fn get_by_id(&self, ctx: &::arch_wire::CallContext, id: ::contract_pim::ItemId) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.get_by_id(ctx, id).await,
+            ItemCatalogCaller::Local(l) => l.get_by_id(ctx, id).await,
+        }
+    }
+
+    pub async fn get_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.get_by_sku(ctx, sku).await,
+            ItemCatalogCaller::Local(l) => l.get_by_sku(ctx, sku).await,
+        }
+    }
+
+    /// Up to `max_page_size` SKUs in one call. More is `invalid_limit`. A SKU that matches no item is listed in
+    /// `missing`, not an error.
+    ///
+    /// Batch API (`@batch`): exempt from the chatty-interface check.
+    pub async fn get_many_by_sku(&self, ctx: &::arch_wire::CallContext, skus: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<::contract_pim::ItemBatch, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.get_many_by_sku(ctx, skus).await,
+            ItemCatalogCaller::Local(l) => l.get_many_by_sku(ctx, skus).await,
+        }
+    }
+
+    /// Keyset paging in id order. Pass no cursor for the first page, then the previous page's `next_cursor`.
+    pub async fn list_items(&self, ctx: &::arch_wire::CallContext, cursor: ::core::option::Option<::std::string::String>, limit: i32) -> ::core::result::Result<::contract_kernel::Page<::contract_pim::Item>, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.list_items(ctx, cursor, limit).await,
+            ItemCatalogCaller::Local(l) => l.list_items(ctx, cursor, limit).await,
+        }
+    }
+
+    /// Converts a quantity between two levels of an item. `from` and `to` are level role codes (BASE, INNER, CASE,
+    /// PALLET) or EA as an alias for BASE.
+    pub async fn convert(&self, ctx: &::arch_wire::CallContext, item_id: ::contract_pim::ItemId, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.convert(ctx, item_id, quantity, from, to).await,
+            ItemCatalogCaller::Local(l) => l.convert(ctx, item_id, quantity, from, to).await,
+        }
+    }
+
+    pub async fn convert_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
+        match self {
+            ItemCatalogCaller::Remote(c) => c.convert_by_sku(ctx, sku, quantity, from, to).await,
+            ItemCatalogCaller::Local(l) => l.convert_by_sku(ctx, sku, quantity, from, to).await,
+        }
+    }
+}
+
+/// The service name of `ItemCatalog` in a host's binding table.
+pub const ITEM_CATALOG_SERVICE_NAME: &str = "pim.ItemCatalog";
+
+/// Gives service `ItemCatalog`'s caller from a host's binding table (ARCH 8, decision 11). A missing binding, or a
+/// remote address that can't be connected, is a startup error (decision 26).
+pub trait ItemCatalogBinding {
+    /// `local` gives the implementation for a local binding; `connect` opens the channel to a remote binding's address.
+    fn item_catalog<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> impl ::core::future::Future<Output = ::core::result::Result<ItemCatalogCaller<C, S>, ::arch_wire::BindingError>>
+    where
+        C: ::arch_wire::Channel,
+        S: ItemCatalogServer,
+        F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>;
+}
+
+impl ItemCatalogBinding for ::arch_wire::Bindings {
+    async fn item_catalog<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> ::core::result::Result<ItemCatalogCaller<C, S>, ::arch_wire::BindingError>
+    where
+        C: ::arch_wire::Channel,
+        S: ItemCatalogServer,
+        F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>,
+    {
+        match self.get("pim.ItemCatalog")? {
+            ::arch_wire::Binding::Local => ::core::result::Result::Ok(ItemCatalogCaller::Local(ItemCatalogLocal::new(local(), options))),
+            ::arch_wire::Binding::Remote(address) => match connect(address.clone()).await {
+                ::core::result::Result::Ok(c) => ::core::result::Result::Ok(ItemCatalogCaller::Remote(ItemCatalogClient::new(c))),
+                ::core::result::Result::Err(f) => ::core::result::Result::Err(::arch_wire::BindingError::connect("pim.ItemCatalog", address, f)),
+            },
+        }
+    }
+}
