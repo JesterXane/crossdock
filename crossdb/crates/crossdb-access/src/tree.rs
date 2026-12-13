@@ -357,6 +357,39 @@ fn plain_chunks(id: PageId, spec: &NodeSpec, entries: Vec<Entry>) -> Vec<Vec<Ent
     unreachable!("one entry per node always fits (decision 72)")
 }
 
+/// Splits any chunk that does not fit a node of `id`'s size with the fences it gets between its neighbours, until
+/// every chunk fits (one entry always does, decision 72).
+fn fit_chunks(id: PageId, spec: &NodeSpec, mut chunks: Vec<Vec<Entry>>) -> Vec<Vec<Entry>> {
+    loop {
+        let k = chunks.len();
+        let sep = |i: usize, chunks: &[Vec<Entry>]| {
+            shortest_separator(&chunks[i].last().expect("not empty").0, &chunks[i + 1][0].0)
+        };
+        let bad = (0..k).find(|&i| {
+            let s = NodeSpec {
+                low: if i == 0 {
+                    spec.low.clone()
+                } else {
+                    Some(sep(i - 1, &chunks))
+                },
+                high: if i + 1 == k {
+                    spec.high.clone()
+                } else {
+                    Some(sep(i, &chunks))
+                },
+                ..spec.clone()
+            };
+            build(id, &s, &chunks[i]).is_none()
+        });
+        let Some(i) = bad else {
+            return chunks;
+        };
+        let m = split_point(&chunks[i]);
+        let right = chunks[i].split_off(m);
+        chunks.insert(i + 1, right);
+    }
+}
+
 /// What [`Btree::compress_leaves`] did: the run's leaves before and after. Equal when it left the run as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Compression {
@@ -1088,6 +1121,21 @@ impl Btree {
         let (spec, entries) = (spec_of(&node(&c)), entries_of(&node(&c)));
         drop(c);
         let chunks = plain_chunks(id, &spec, entries);
+        self.replace_leaf(w, path, spec, chunks)
+    }
+
+    /// Makes leaf `path.last()`, whose header is `spec`, into one uncompressed leaf per chunk (each non-empty and
+    /// fitting a node with its fences), in order: the first keeps the page, the others are new pages whose separators
+    /// go into the parent; a root leaf keeps its page as an inner node over new leaves.
+    fn replace_leaf<W: PagesMut>(
+        &self,
+        w: &mut W,
+        path: &[Step],
+        spec: NodeSpec,
+        chunks: Vec<Vec<Entry>>,
+    ) -> Result<(), AccessError> {
+        let depth = path.len() - 1;
+        let id = path[depth].id;
         if chunks.len() == 1 {
             return self.put(w, id, &spec, &chunks[0]);
         }
@@ -1392,6 +1440,86 @@ impl Btree {
             before,
             after: k as u32,
         })
+    }
+
+    // Re-placement (decision 159).
+
+    /// Replaces the entries in `[lo, hi)` (`hi` of `None` is the end of the key space) with `entries`, which are in
+    /// strictly increasing key order inside the range: the old entries are deleted, then the new ones are loaded into
+    /// fresh leaves at the leaf that now holds the range, packed in order to `fill_percent` of a node (10 to 100)
+    /// together with that leaf's own entries, with their separators inserted into the parent (decision 159). Returns
+    /// the old entries.
+    pub fn replace_range<W: PagesMut>(
+        &self,
+        w: &mut W,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+        entries: &[Entry],
+        fill_percent: u8,
+    ) -> Result<Vec<Entry>, AccessError> {
+        if !(10..=100).contains(&fill_percent) {
+            return Err(AccessError::Invalid {
+                what: format!("a fill factor is 10 to 100 percent, not {fill_percent}"),
+            });
+        }
+        let inside = |k: &[u8]| k >= lo && hi.is_none_or(|h| k < h);
+        if entries.windows(2).any(|p| p[0].0 >= p[1].0) || entries.iter().any(|(k, _)| !inside(k)) {
+            return Err(AccessError::Invalid {
+                what: "replacement entries must be strictly increasing and inside their range"
+                    .into(),
+            });
+        }
+        for (k, v) in entries {
+            self.check_size(k, v)?;
+        }
+        let w = &mut Located::new(w, self.kind);
+        let old = self
+            .scan(
+                &*w,
+                Bound::Included(lo),
+                hi.map_or(Bound::Unbounded, Bound::Excluded),
+                Direction::Forward,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (k, _) in &old {
+            self.delete(w, k)?;
+        }
+        if entries.is_empty() {
+            return Ok(old);
+        }
+        let path = loop {
+            let path = self.descend(w, lo)?;
+            let leaf = path.last().expect("not empty").id;
+            if !compressed(&self.read(w, leaf)?) {
+                break path;
+            }
+            self.expand(w, &path)?;
+        };
+        let id = path.last().expect("not empty").id;
+        let bytes = self.read(w, id)?;
+        let n = node(&bytes);
+        let spec = spec_of(&n);
+        let here = entries_of(&n);
+        drop(bytes);
+        let split = here.partition_point(|(k, _)| k.as_slice() < lo);
+        let mut all = here[..split].to_vec();
+        all.extend(entries.iter().cloned());
+        all.extend(here[split..].iter().cloned());
+        let limit = (id.size() - SLOTS_AT) * usize::from(fill_percent) / 100;
+        let mut chunks: Vec<Vec<Entry>> = vec![Vec::new()];
+        let mut used = 0;
+        for e in all {
+            let size = entry_size(&e.0, &e.1);
+            if used + size > limit && !chunks.last().expect("not empty").is_empty() {
+                chunks.push(Vec::new());
+                used = 0;
+            }
+            used += size;
+            chunks.last_mut().expect("not empty").push(e);
+        }
+        let chunks = fit_chunks(id, &spec, chunks);
+        self.replace_leaf(w, &path, spec, chunks)?;
+        Ok(old)
     }
 
     // Relabeling (decisions 32, 145, 146 and 149).

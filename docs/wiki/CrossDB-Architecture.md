@@ -764,6 +764,33 @@ A key the summary does not hold replaces the counter with the smallest count, ti
 | Summaries | `crates/crossdb-table/src/track.rs` (`Tracker`, `SpaceSaving`) |
 | Tests | `crates/crossdb-table/src/track.rs` (error bounds, unordered pairs, drift, sampling, aging); `crates/crossdb-table/tests/placement.rs` (sampled reads counted, a writer's own reads not, removing the sink) |
 
+### Placement ordering (DB 18)
+
+A re-placement moves records that are read together into the same leaves (decisions 37 and 158 to 161). `PlacementGroup::replace_region` (`crates/crossdb-table/src/placement.rs`) re-places one region of a group's co-access tree in one system transaction (its own write transaction, committed at the end).
+
+1. **Region.** The region is the run of up to `max_leaves` leaves (default 256) that starts at the leaf holding a start coordinate. `CoAccessTree::region` follows the leaves' right links.
+2. **Edges.** Each region record is a vertex. There are two kinds of edge:
+   - each placement-parent link between two records of the region, with weight 1;
+   - for each leaf pair the tracker holds with count c, an edge of weight c between every drifting record of one leaf and every drifting record of the other. A record is drifting when the tracker's record summary holds it with at least one read that came with another leaf.
+
+   Without a tracker only the parent links count.
+3. **Order.** Recursive graph bisection (`crates/crossdb-table/src/bisect.rs`), after Dhulipala et al., "Compressing Graphs and Indexes with Recursive Graph Bisection" (KDD 2016), orders the vertices:
+   - Each set is shuffled with a seeded xorshift64* sequence and split in half. The paper also starts from a random split: a symmetric start makes every gain equal.
+   - For up to `iterations` rounds (default 20), each half's vertices are ranked by the paper's move gain, with the cost `Σ d log₂(n / (d + 1))` per query and half.
+   - Pairs are swapped while the two gains sum above zero. A swap is skipped when, counted after the swaps before it, it would not lower the cost. Two vertices with the same neighbours would otherwise only trade places. A round with no swap ends the level.
+   - A part stops splitting when it holds at most one leaf's share of the records, or when no edge joins its vertices. Such a part keeps its input order.
+   - The result depends only on the input and the seed.
+4. **Rewrite.** `CoAccessTree::rearrange` (`crates/crossdb-access/src/coaccess.rs`) checks that the new order lists exactly the records in the region's coordinate range. It then gives them new coordinates, spread evenly over the free range between the records just outside the region: the j-th of n gets `lo + (2j + 1)·(hi − lo) / 2n`. `Btree::replace_range` (`crates/crossdb-access/src/tree.rs`) deletes the old entries and packs the new ones, with the leaf's entries on either side of the range, into fresh leaves at `fill_percent` (default 90). Each record's Locator entry moves to its new coordinate.
+
+Lookups by key still find every record, through UID and then Locator. Secondary indexes hold UIDs, not coordinates, so they do not change. `Replaced::next` is the coordinate where the next region starts.
+
+| Piece | Where |
+| -- | -- |
+| Bisection | `crates/crossdb-table/src/bisect.rs` (`bisect`, `BisectOptions`) |
+| Region, rewrite | `crates/crossdb-access/src/coaccess.rs` (`region`, `rearrange`); `src/tree.rs` (`replace_range`, `replace_leaf`, `fit_chunks`) |
+| Re-placement | `crates/crossdb-table/src/placement.rs` (`replace_region`, `PlaceOptions`, `Replaced`) |
+| Tests | `crates/crossdb-table/src/bisect.rs` (interleaved clusters come out together, deterministic; no edges keep the order); `crates/crossdb-access/tests/coaccess.rs` (regions, a reversed range, refusals, rollback); `crates/crossdb-table/tests/placement.rs` (two orders read together end up in one leaf, every row is still found by key and index, a capped region and the next one) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

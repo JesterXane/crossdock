@@ -433,3 +433,124 @@ fn committed_relabels_survive_a_crash_and_an_unfinished_writer_does_not() {
     let r = Writer::new(&db.cache, 9);
     verify(&t, &r, &order, &bodies);
 }
+
+/// `n` appended records, in UID order.
+fn appended(w: &mut Writer<'_>, t: &CoAccessTree, n: u64) -> (Vec<u64>, BTreeMap<u64, Vec<u8>>) {
+    let mut order = Vec::new();
+    let mut bodies = BTreeMap::new();
+    for uid in 1..=n {
+        t.insert_after(w, None, 7, uid, &body(uid)).unwrap();
+        order.push(uid);
+        bodies.insert(uid, body(uid));
+    }
+    (order, bodies)
+}
+
+#[test]
+fn a_region_is_a_run_of_leaves_from_the_one_that_holds_its_start() {
+    let db = open(&scratch("region"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = setup(&mut w);
+    let (order, _) = appended(&mut w, &t, 1000);
+    let leaves = leaf_of(&t.tree(), &w);
+    let all = t.region(&w, 0, usize::MAX).unwrap();
+    assert!(all.len() > 4, "1,000 records fill several 4 KiB leaves");
+    let flat: Vec<u64> = all
+        .iter()
+        .flat_map(|(_, rs)| rs.iter().map(|r| r.uid))
+        .collect();
+    assert_eq!(flat, order);
+    for (id, rs) in &all {
+        assert!(rs.iter().all(|r| leaves[&r.uid] == *id));
+    }
+    // From the middle, at most two leaves: the one holding record 500's coordinate, and its right sibling.
+    let mid = Locator::get(&w, 500).unwrap().unwrap();
+    let two = t.region(&w, mid, 2).unwrap();
+    assert_eq!(two.len(), 2);
+    assert_eq!(two[0].0, leaves[&500]);
+    assert!(two[0].1.iter().any(|r| r.uid == 500));
+    assert_eq!(two[1].1[0].uid, two[0].1.last().unwrap().uid + 1);
+    db.cache.commit(1, Durability::Durable).unwrap();
+}
+
+#[test]
+fn a_rearrange_reorders_a_range_spreads_its_coordinates_and_moves_the_locator() {
+    let db = open(&scratch("rearrange"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = setup(&mut w);
+    let (mut order, bodies) = appended(&mut w, &t, 1000);
+    let region = t
+        .region(&w, Locator::get(&w, 300).unwrap().unwrap(), 3)
+        .unwrap();
+    let mut held: Vec<Record> = region
+        .iter()
+        .flat_map(|(_, rs)| rs.iter().cloned())
+        .collect();
+    let (first, last) = (held[0].coordinate, held.last().unwrap().coordinate);
+    let (lo_uid, hi_uid) = (held[0].uid, held.last().unwrap().uid);
+    held.reverse();
+    let placed = t.rearrange(&mut w, first, last, &held, 90).unwrap();
+    // The new coordinates are increasing, strictly between the records outside the range.
+    assert!(placed.windows(2).all(|p| p[0].coordinate < p[1].coordinate));
+    assert!(placed[0].coordinate > (lo_uid - 1) * STRIDE);
+    assert!(placed.last().unwrap().coordinate < (hi_uid + 1) * STRIDE);
+    assert_eq!(
+        placed.iter().map(|r| r.uid).collect::<Vec<_>>(),
+        held.iter().map(|r| r.uid).collect::<Vec<_>>()
+    );
+    let at = (lo_uid - 1) as usize;
+    order[at..hi_uid as usize].reverse();
+    verify(&t, &w, &order, &bodies);
+    // Rearranging a range again, and with fewer leaves' worth of space, still holds.
+    let all: Vec<Record> = records(&t, &w);
+    let (f, l) = (all[0].coordinate, all.last().unwrap().coordinate);
+    let mut sorted = all.clone();
+    sorted.sort_by_key(|r| r.uid);
+    t.rearrange(&mut w, f, l, &sorted, 50).unwrap();
+    order.sort_unstable();
+    verify(&t, &w, &order, &bodies);
+    db.cache.commit(1, Durability::Durable).unwrap();
+}
+
+#[test]
+fn a_rearrange_refuses_records_that_are_not_exactly_its_ranges() {
+    let db = open(&scratch("rearrange-refuse"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = setup(&mut w);
+    let (order, bodies) = appended(&mut w, &t, 50);
+    let all = records(&t, &w);
+    let (f, l) = (all[10].coordinate, all[19].coordinate);
+    // One record missing, one from outside, and one listed twice.
+    assert!(t.rearrange(&mut w, f, l, &all[10..19], 90).is_err());
+    assert!(t.rearrange(&mut w, f, l, &all[10..21], 90).is_err());
+    let mut twice = all[10..20].to_vec();
+    twice[0] = all[11].clone();
+    assert!(t.rearrange(&mut w, f, l, &twice, 90).is_err());
+    assert!(
+        t.rearrange(&mut w, f, l, &all[10..20], 5).is_err(),
+        "fill below 10%"
+    );
+    verify(&t, &w, &order, &bodies);
+    db.cache.commit(1, Durability::Durable).unwrap();
+}
+
+#[test]
+fn a_rolled_back_rearrange_leaves_the_tree_and_the_locator_as_they_were() {
+    let db = open(&scratch("rearrange-rollback"));
+    db.cache.begin_private(1).unwrap();
+    let mut w = Writer::new(&db.cache, 1);
+    let t = setup(&mut w);
+    let (order, bodies) = appended(&mut w, &t, 600);
+    db.cache.commit(1, Durability::Durable).unwrap();
+    let before = records(&t, &Writer::new(&db.cache, 9));
+    db.cache.begin_private(2).unwrap();
+    let mut w = Writer::new(&db.cache, 2);
+    let mut all = records(&t, &w);
+    let (f, l) = (all[0].coordinate, all.last().unwrap().coordinate);
+    all.reverse();
+    t.rearrange(&mut w, f, l, &all, 90).unwrap();
+    db.cache.rollback(2).unwrap();
+    let r = Writer::new(&db.cache, 9);
+    assert_eq!(records(&t, &r), before);
+    verify(&t, &r, &order, &bodies);
+}

@@ -16,14 +16,14 @@
 
 use std::ops::Bound;
 
-use crossdb_page::LeafKind;
 use crossdb_page::btree::COORDINATE_LEN;
+use crossdb_page::{BtreePage, LeafKind, PageId};
 
 use crate::error::AccessError;
 use crate::locator::Locator;
 use crate::pages::{Pages, PagesMut, QuietMut};
 use crate::scan::{Direction, Scan};
-use crate::tree::Btree;
+use crate::tree::{Btree, Contents};
 
 /// How far after the last coordinate an appended record goes (decision 144).
 pub const STRIDE: u64 = 1 << 32;
@@ -293,6 +293,122 @@ impl CoAccessTree {
         self.tree
             .update(w, &key_of(r.coordinate), &value_of(r.table, uid, body))?;
         Ok(true)
+    }
+
+    /// The run of up to `max` leaves that starts at the leaf holding `start`, left to right, each with its records
+    /// (decision 161). Reads through `p` as it is: pass a quiet view for the engine's own reads.
+    pub fn region<P: Pages>(
+        &self,
+        p: &P,
+        start: u64,
+        max: usize,
+    ) -> Result<Vec<(PageId, Vec<Record>)>, AccessError> {
+        let mut out = Vec::new();
+        let mut next = Some(self.tree.leaf_for(p, &key_of(start))?);
+        while let Some(id) = next {
+            if out.len() >= max {
+                break;
+            }
+            let c = Contents::of(self.tree.page(p, id)?);
+            let n = BtreePage::trusted(&c[..]);
+            let records = n
+                .entries()
+                .map(|(k, v)| Record::from_entry(&k, v))
+                .collect::<Result<Vec<_>, _>>()?;
+            next = n.right();
+            out.push((id, records));
+        }
+        Ok(out)
+    }
+
+    /// Re-places records (decision 159): `records` are every record with a coordinate in `[first, last]`, in their
+    /// new order. They are given new coordinates spread evenly over the free range between the records just outside
+    /// `[first, last]`, loaded into fresh leaves at `fill_percent`, and their Locator entries are set. Returns the
+    /// records with their new coordinates.
+    pub fn rearrange<W: PagesMut>(
+        &self,
+        w: &mut W,
+        first: u64,
+        last: u64,
+        records: &[Record],
+        fill_percent: u8,
+    ) -> Result<Vec<Record>, AccessError> {
+        let w = &mut QuietMut(w);
+        let below = self
+            .scan(
+                w,
+                Bound::Unbounded,
+                Bound::Excluded(first),
+                Direction::Backward,
+            )?
+            .next()
+            .transpose()?
+            .map(|r| r.coordinate);
+        let above = self
+            .scan(
+                w,
+                Bound::Excluded(last),
+                Bound::Unbounded,
+                Direction::Forward,
+            )?
+            .next()
+            .transpose()?
+            .map(|r| r.coordinate);
+        // The free coordinates: after `below` (or from 0) up to before `above` (or MAX_COORDINATE).
+        let lo = below.map_or(0, |b| b + 1);
+        let hi = above.unwrap_or(u64::MAX);
+        let usable = u128::from(hi - lo);
+        let n = records.len() as u128;
+        if n > usable {
+            return Err(AccessError::Invalid {
+                what: "a re-placed region has more records than free coordinates".into(),
+            });
+        }
+        let placed: Vec<Record> = records
+            .iter()
+            .enumerate()
+            .map(|(j, r)| Record {
+                coordinate: lo + ((2 * j as u128 + 1) * usable / (2 * n.max(1))) as u64,
+                ..r.clone()
+            })
+            .collect();
+        let entries: Vec<_> = placed
+            .iter()
+            .map(|r| {
+                (
+                    key_of(r.coordinate).to_vec(),
+                    value_of(r.table, r.uid, &r.body),
+                )
+            })
+            .collect();
+        let mut held: Vec<u64> = self
+            .scan(
+                w,
+                Bound::Included(first),
+                Bound::Included(last),
+                Direction::Forward,
+            )?
+            .map(|r| r.map(|r| r.uid))
+            .collect::<Result<_, _>>()?;
+        let mut given: Vec<u64> = records.iter().map(|r| r.uid).collect();
+        held.sort_unstable();
+        given.sort_unstable();
+        if held != given {
+            return Err(AccessError::Invalid {
+                what: "a re-placement must list exactly the records of its range".into(),
+            });
+        }
+        self.tree.replace_range(
+            w,
+            &key_of(lo),
+            above.map(key_of).as_ref().map(|k| &k[..]),
+            &entries,
+            fill_percent,
+        )?;
+        for r in &placed {
+            Locator::set(w, r.uid, r.coordinate)?;
+        }
+        Ok(placed)
     }
 
     /// Deletes record `uid` and clears its Locator entry; returns the record, or `None` when the tree has none.

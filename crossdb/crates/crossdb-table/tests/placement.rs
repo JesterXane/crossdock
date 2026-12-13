@@ -633,3 +633,128 @@ fn the_tracker_counts_leaf_pairs_and_drift_from_sampled_reads_only() {
     drop(r);
     assert_eq!(tracker.sampled(), 12);
 }
+
+/// Each record's leaf, by UID.
+fn leaves<P: Pages>(shop: &Shop, p: &P) -> std::collections::BTreeMap<u64, crossdb_page::PageId> {
+    shop.group
+        .tree()
+        .region(p, 0, usize::MAX)
+        .unwrap()
+        .into_iter()
+        .flat_map(|(id, rs)| rs.into_iter().map(move |r| (r.uid, id)))
+        .collect()
+}
+
+#[test]
+fn a_replaced_region_brings_records_read_together_into_one_leaf() {
+    use crossdb_table::{PlaceOptions, Tracker, TrackerOptions};
+    let engine = open(&scratch("replace"));
+    let shop = create(&engine);
+    fill(&engine, &shop);
+    let mut w = engine.begin_write().unwrap();
+    for l in 3..=400 {
+        shop.lines
+            .insert(&mut w, &[int(2), int(l), text("filler")])
+            .unwrap();
+    }
+    w.commit().unwrap();
+    let (o1, o3, before, labels) = {
+        let r = engine.begin_read();
+        let p = r.pages().unwrap();
+        let o1 = shop.orders.get_by_key(&p, &[int(1)]).unwrap().unwrap().uid;
+        let o3 = shop.orders.get_by_key(&p, &[int(3)]).unwrap().unwrap().uid;
+        let mut labels = layout(&shop, &p);
+        labels.sort();
+        (o1, o3, leaves(&shop, &p), labels)
+    };
+    assert_ne!(
+        before[&o1], before[&o3],
+        "orders 1 and 3 start in different leaves"
+    );
+    let tracker = Arc::new(Tracker::new(TrackerOptions {
+        sample_every: 1,
+        capacity: 64,
+        age_every: 0,
+    }));
+    engine.set_trace_sink(Some(tracker.clone()));
+    for _ in 0..10 {
+        let r = engine.begin_read();
+        let p = r.pages().unwrap();
+        shop.orders.get(&p, o1).unwrap().unwrap();
+        shop.orders.get(&p, o3).unwrap().unwrap();
+    }
+    engine.set_trace_sink(None);
+    let options = PlaceOptions {
+        seed: 7,
+        ..PlaceOptions::default()
+    };
+    let done = shop
+        .group
+        .replace_region(&engine, Some(&tracker), 0, options)
+        .unwrap();
+    assert_eq!(
+        done.leaves,
+        before
+            .values()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    );
+    assert_eq!(done.records.len(), labels.len());
+    assert_eq!(done.next, None);
+    assert!(done.pair_edges >= 1 && done.parent_edges >= labels.len() - 3);
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    shop.group.tree().tree().check(&p).unwrap();
+    let after = leaves(&shop, &p);
+    assert_eq!(after[&o1], after[&o3], "orders 1 and 3 now share a leaf");
+    // Every row is still there, found by UID, by key and through the secondary index.
+    let mut now = layout(&shop, &p);
+    now.sort();
+    assert_eq!(now, labels);
+    for o in 1..=3 {
+        assert!(shop.orders.get_by_key(&p, &[int(o)]).unwrap().is_some());
+    }
+    for l in 1..=400 {
+        let row = shop.lines.get_by_key(&p, &[int(2), int(l)]).unwrap();
+        assert!(row.is_some(), "line 2.{l}");
+    }
+    let sku = shop.lines.index(0).unwrap();
+    assert_eq!(sku.get(&p, &[text("filler")]).unwrap().len(), 398);
+    // Without a tracker only the parent links count, and a second pass keeps every row.
+    drop(r);
+    let again = shop
+        .group
+        .replace_region(&engine, None, 0, options)
+        .unwrap();
+    assert_eq!(
+        (again.records.len(), again.pair_edges),
+        (done.records.len(), 0)
+    );
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    shop.group.tree().tree().check(&p).unwrap();
+    let mut now = layout(&shop, &p);
+    now.sort();
+    assert_eq!(now, labels);
+    // A region capped at two leaves stops there and says where the next one starts.
+    drop(r);
+    let capped = PlaceOptions {
+        max_leaves: 2,
+        ..options
+    };
+    let first = shop.group.replace_region(&engine, None, 0, capped).unwrap();
+    assert_eq!(first.leaves, 2);
+    let next = first.next.expect("more leaves follow");
+    assert!(next > first.records.last().unwrap().coordinate);
+    let second = shop
+        .group
+        .replace_region(&engine, None, next, capped)
+        .unwrap();
+    assert!(second.records.iter().all(|r| r.coordinate >= next));
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    shop.group.tree().tree().check(&p).unwrap();
+    let mut now = layout(&shop, &p);
+    now.sort();
+    assert_eq!(now, labels);
+}

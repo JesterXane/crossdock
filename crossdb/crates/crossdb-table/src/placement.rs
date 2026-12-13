@@ -11,21 +11,23 @@
 //! The group keeps its members' row layouts and parent links in a shared map behind a lock (decision 152), so a
 //! member's insert can resolve the parents of other members' records during its walk.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::ops::Bound;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crossdb_access::{
-    Btree, CoAccessTree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, Record,
+    Btree, CoAccessTree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, Quiet, Record,
 };
-use crossdb_txn::WriteTxn;
+use crossdb_txn::{Engine, WriteTxn};
 use crossdb_types::key::{self, KeyColumn};
 use crossdb_types::record;
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
+use crate::bisect::{BisectOptions, bisect};
 use crate::error::TableError;
+use crate::track::Tracker;
 
 /// A table's placement parent (decision 142): the parent table's ID, and the columns of this table, in the parent's
 /// primary key order, that hold the parent's primary key.
@@ -45,6 +47,44 @@ pub(crate) struct Member {
     pub(crate) pk: Btree,
     /// The parent table's ID and this table's columns that hold its key.
     pub(crate) parent: Option<(u32, Vec<usize>)>,
+}
+
+/// The options of a re-placement (decisions 159 to 161), engine options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceOptions {
+    /// The most leaves one re-placement takes (decision 161). Default 256.
+    pub max_leaves: usize,
+    /// Swap rounds per bisection level, at most (decision 160). Default 20.
+    pub iterations: u32,
+    /// How full the fresh leaves are loaded, in percent. Default 90.
+    pub fill_percent: u8,
+    /// The seed of the bisection's shuffles (decision 37). Default 0.
+    pub seed: u64,
+}
+
+impl Default for PlaceOptions {
+    fn default() -> PlaceOptions {
+        PlaceOptions {
+            max_leaves: 256,
+            iterations: 20,
+            fill_percent: 90,
+            seed: 0,
+        }
+    }
+}
+
+/// What a re-placement did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Replaced {
+    /// The leaves the region spanned before.
+    pub leaves: usize,
+    /// The records re-placed, in their new order, with their new coordinates.
+    pub records: Vec<Record>,
+    /// The edges the bisection saw: placement-parent links, then tracked leaf-pair edges.
+    pub parent_edges: usize,
+    pub pair_edges: usize,
+    /// The coordinate after the region, where the next re-placement starts; `None` at the end of the tree.
+    pub next: Option<u64>,
 }
 
 /// A placement group: its co-access tree and its members.
@@ -223,6 +263,132 @@ impl PlacementGroup {
             .map(|&c| values.get(c).cloned().flatten())
             .collect();
         self.uid_by_key(p, members, *parent, &key)
+    }
+
+    /// Re-places one region of the group's tree (decisions 158 to 161) in one system transaction: the run of up to
+    /// `options.max_leaves` leaves that starts at the leaf holding coordinate `start`. Its records are ordered by
+    /// recursive graph bisection over two kinds of edge: each placement-parent link between two records of the
+    /// region (weight 1), and, for each leaf pair the tracker holds with count c, an edge of weight c between every
+    /// drifting record of one leaf and every drifting record of the other (a record the tracker's record summary
+    /// holds with reads that came with another leaf). A part stops splitting when its records fit one leaf. The
+    /// records then go back into fresh leaves in the new order, with new coordinates spread over the region's free
+    /// range, and their Locator entries follow. Without a tracker only the parent links count.
+    pub fn replace_region(
+        &self,
+        engine: &Engine,
+        tracker: Option<&Tracker>,
+        start: u64,
+        options: PlaceOptions,
+    ) -> Result<Replaced, TableError> {
+        let mut w = engine.begin_write()?;
+        let replaced = self.replace_region_in(&mut w, tracker, start, options)?;
+        w.commit()?;
+        Ok(replaced)
+    }
+
+    fn replace_region_in(
+        &self,
+        w: &mut WriteTxn<'_>,
+        tracker: Option<&Tracker>,
+        start: u64,
+        options: PlaceOptions,
+    ) -> Result<Replaced, TableError> {
+        let mut pages = w.pages();
+        let region = self
+            .tree
+            .region(&Quiet(&pages), start, options.max_leaves.max(1))?;
+        let records: Vec<Record> = region
+            .iter()
+            .flat_map(|(_, rs)| rs.iter().cloned())
+            .collect();
+        let (Some(first), Some(last)) = (records.first(), records.last()) else {
+            return Ok(Replaced {
+                leaves: region.len(),
+                ..Replaced::default()
+            });
+        };
+        let (first, last) = (first.coordinate, last.coordinate);
+        let index: HashMap<u64, u32> = records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.uid, i as u32))
+            .collect();
+        let mut edges: Vec<(u32, u32, u64)> = Vec::new();
+        {
+            let p = Quiet(&pages);
+            let members = self.read();
+            for (i, r) in records.iter().enumerate() {
+                if let Some(parent) = self.parent_of_record(&p, &members, r)?
+                    && let Some(&j) = index.get(&parent)
+                {
+                    edges.push((i as u32, j, 1));
+                }
+            }
+        }
+        let parent_edges = edges.len();
+        if let Some(t) = tracker {
+            let drifting: HashSet<u64> = t
+                .records()
+                .into_iter()
+                .filter(|c| c.with_other > 0)
+                .map(|c| c.uid)
+                .collect();
+            let by_leaf: HashMap<_, Vec<u32>> = region
+                .iter()
+                .map(|(id, rs)| {
+                    let d = rs
+                        .iter()
+                        .filter(|r| drifting.contains(&r.uid))
+                        .map(|r| index[&r.uid])
+                        .collect();
+                    (*id, d)
+                })
+                .collect();
+            for pair in t.pairs() {
+                let (Some(a), Some(b)) = (by_leaf.get(&pair.leaves.0), by_leaf.get(&pair.leaves.1))
+                else {
+                    continue;
+                };
+                for &x in a {
+                    for &y in b {
+                        edges.push((x, y, pair.count));
+                    }
+                }
+            }
+        }
+        let pair_edges = edges.len() - parent_edges;
+        let part_size = records.len().div_ceil(region.len().max(1));
+        let order = bisect(
+            records.len(),
+            &edges,
+            BisectOptions {
+                iterations: options.iterations,
+                part_size,
+                seed: options.seed,
+            },
+        );
+        let ordered: Vec<Record> = order.iter().map(|&i| records[i as usize].clone()).collect();
+        let placed =
+            self.tree
+                .rearrange(&mut pages, first, last, &ordered, options.fill_percent)?;
+        let next = self
+            .tree
+            .scan(
+                &Quiet(&pages),
+                Bound::Excluded(placed.last().map_or(last, |r| r.coordinate)),
+                Bound::Unbounded,
+                Direction::Forward,
+            )?
+            .next()
+            .transpose()?
+            .map(|r| r.coordinate);
+        Ok(Replaced {
+            leaves: region.len(),
+            records: placed,
+            parent_edges,
+            pair_edges,
+            next,
+        })
     }
 
     /// Where a row goes after the record with UID `anchor` (decisions 143 and 151): the coordinate of the anchor's
