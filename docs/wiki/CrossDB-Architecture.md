@@ -482,13 +482,24 @@ A row is in the index when the predicate is TRUE; FALSE and unknown leave it out
 
 A path index keys a B+tree on the values a SQL/JSON path finds in a document, one entry per value (DB 18 decision 45), so `ON orders (doc PATH '$.lines[*].sku' AS TEXT)` finds every order with a given SKU.
 
-- **The hook.** `crossdb-table` declares a `KeyValues` trait (`crossdb/crates/crossdb-table/src/def.rs`) that turns a row into the values of the index's path part, its type and its text; `crossdb-exec` implements it as `PathValues` (`crossdb/crates/crossdb-exec/src/pathkey.rs`), the same split as `RowFilter` and `IrFilter` (decision 199). An `IndexDef` holds at most one path part, a `PathKey` with its position among the column parts, its order, its null order and an optional collation for a `TEXT` part (decision 200).
+- **The hook.** `crossdb-table` declares a `KeyValues` trait (`crossdb/crates/crossdb-table/src/def.rs`) that turns a row into tuples of values for the key columns the index's path part spans, with their types and its text; `crossdb-exec` implements it as `PathValues` (one column) and `InvertedValues` (two) in `crossdb/crates/crossdb-exec/src/pathkey.rs`, the same split as `RowFilter` and `IrFilter` (decisions 199 and 208). An `IndexDef` holds at most one path part, a `PathKey` with its position among the column parts and a `PartOrder` (order, null order and an optional collation for a `TEXT` column) per key column (decision 200).
 - **The column.** The path reads a `DOCUMENT` or `JSON` column; a text value is parsed as JSON first. The path is evaluated with DB 41's SQL/JSON path engine, in the mode its text gives (lax by default).
 - **Values.** Each item is converted to the index's type with the SQL/JSON conversion rules. An item the type can't hold fails the write with its SQLSTATE, as a filter error does (`TableError::Path`, decision 201). A NULL document, a path that finds nothing and JSON `null` items give no entry (decision 202).
 - **Entries.** A row gets one entry per distinct value it holds, however often the value repeats in the document (decision 203). A non-unique index appends the row's UID to each key; a unique one is checked across rows, so two rows can't share a value but one row may repeat it (decision 204).
 - **Maintenance.** An update deletes the keys the row no longer has, rewrites those whose stored values changed and inserts the new ones, and the unique check looks at new keys only (`crossdb/crates/crossdb-table/src/table.rs`, `entries_of`, `taken` and `apply`). `add_index` and the online build use the same entries.
 
 The tests in `crossdb/crates/crossdb-exec/tests/pathkey.rs` prove this on a real data directory: distinct values, no entry, an update and a delete, conversion errors and their SQLSTATEs, unique values across rows, a path part after a column part built by `add_index`, and an online build that follows writes made during it.
+
+## Inverted indexes (DB 18)
+
+An inverted index keys a B+tree on every leaf of a document as `(path, value, UID)` (DB 18 decision 58), so one index answers equality and range lookups on any path. It is a path index whose path part spans two key columns, `path TEXT` and `value ANY`, from `InvertedValues` (`crossdb/crates/crossdb-exec/src/pathkey.rs`), and it uses the path index's maintenance ([Path indexes](#path-indexes-db-18)).
+
+- **Paths.** A SQL/JSON path with array positions collapsed (decision 205): `$`, `.name` for a member whose name is an identifier (an ASCII letter, `_` or `$`, then ASCII letters, digits, `_` or `$`), `."name"` with the name as a JSON string otherwise, and `[*]` for an array element. So both SKUs of `{"lines":[{"sku":"A"},{"sku":"B"}]}` are under `$.lines[*].sku`.
+- **Leaves.** Scalars, empty arrays and empty objects (decision 206), so every non-NULL document has an entry. A NULL document has none.
+- **Values.** `ANY` (decision 207): a string is `TEXT`, a number `DECIMAL(38, s)` (`FLOAT64` past 38 digits, as SQL/JSON converts it), `true` and `false` `BOOLEAN`, `null` a NULL, an empty array an empty `INT64 ARRAY` and an empty object an empty `ROW`. [`row-key/2`](CrossDB-Storage-Format#row-key2) sorts every `DECIMAL` in an `ANY` column by value (decision 209), so a number range on one path is one range of keys, and 10 and 10.00 are one value.
+- **Entries.** One per distinct `(path, value)` per row (decision 203). The path alone is a key prefix, so a lookup on it finds every row that has a leaf there.
+
+The tests in `crossdb/crates/crossdb-exec/tests/inverted.rs` prove this: the leaves of a document, and on a real data directory lookups by path and value, by path alone, number ranges across scales, an update and a delete.
 
 ## Access paths and EXPLAIN (DB 46)
 

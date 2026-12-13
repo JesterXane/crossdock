@@ -1319,7 +1319,8 @@ fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(rows.len())
 }
 
-/// row-key/1 (DB 23): every vector in `keys.txt` encodes to its bytes and its bytes decode back to the same key.
+/// row-key/1 and row-key/2 (DB 23 and DB 18): every key in `keys.txt` is what the encoder writes for its values,
+/// and decodes to values with the same key.
 fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let text = String::from_utf8(read(dir, "keys.txt")?)
         .map_err(|_| fail(dir, "keys.txt", 0, "file", "not UTF-8"))?;
@@ -1584,6 +1585,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "row-key",
         version: 1,
+        check: check_row_key,
+    },
+    Golden {
+        id: "row-key",
+        version: 2,
         check: check_row_key,
     },
     Golden {

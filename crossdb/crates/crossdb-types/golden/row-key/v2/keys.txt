@@ -1,0 +1,24 @@
+# row-key/2 golden vectors (DB 18, JAM-745; wiki CrossDB-Storage-Format, "row-key/2").
+# Written once by crates/crossdb-types/tests/row_key_v2_golden.rs; never edited (rule 14). Format: crossdb_types::vectors.
+
+key any-decimals
+column ASC NULLS FIRST ANY | DECIMAL(10, 2) 1.50
+column ASC NULLS FIRST ANY | DECIMAL(38, 0) 0
+column ASC NULLS FIRST ANY | DECIMAL(5, 3) -12.125
+column ASC NULLS FIRST ANY | DECIMAL(38, 38) 0.00000000000000000000000000000000000001
+bytes 010e00011681011000010e000115010e0001147efdf2f2ccff010e0001167edb0b00
+
+key any-decimal-desc
+column DESC NULLS FIRST ANY | DECIMAL(38, 1) 2.5
+bytes fef1fffee97efee5ff
+
+key any-other-types
+column ASC NULLS FIRST ANY | INT64 0
+column ASC NULLS FIRST ANY | TEXT 'a'
+column ASC NULLS FIRST ANY | BOOLEAN true
+column ASC NULLS FIRST ANY | NULL
+bytes 01050001800000000000000001140001610001010100010100
+
+key decimal-column
+column ASC NULLS FIRST DECIMAL(10, 2) | 1.50
+bytes 011681011000

@@ -1,4 +1,6 @@
-//! `row-key/1`: index keys whose bytes compare in the values' order (CrossDB-Storage-Format, "row-key/1"). The
+//! `row-key/2`: index keys whose bytes compare in the values' order (CrossDB-Storage-Format, "row-key/1" and
+//! "row-key/2"; version 2 writes an `ANY` value of type `DECIMAL` without its precision and scale, so every
+//! `DECIMAL` in an `ANY` column sorts by value; the decoder reads both versions). The
 //! approach is CockroachDB's order-preserving key encoding
 //! ([`encoding.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/util/encoding/encoding.go)): each
 //! column is self-delimiting and prefix-free, and a key is the columns back to back. Integers are big-endian here.
@@ -192,6 +194,13 @@ fn decimal_key(d: Decimal, out: &mut Vec<u8>) {
 }
 
 fn any_key(a: &AnyValue, out: &mut Vec<u8>) -> Result<(), ValueError> {
+    // row-key/2: a DECIMAL's descriptor is its type code alone, so DECIMALs of every precision and scale share one
+    // group and sort by value (DB 18 decision 209).
+    if let (Type::Decimal { .. }, Value::Decimal(d)) = (&a.ty, a.value.as_ref()) {
+        escape(&[a.ty.code()], out);
+        decimal_key(*d, out);
+        return Ok(());
+    }
     escape(&a.ty.descriptor(), out);
     value_key(&a.value, out)
 }
@@ -444,11 +453,13 @@ impl<'a> Reader<'a> {
         Ok(v)
     }
 
-    fn decimal(&mut self, scale: u8) -> Result<Decimal, DecodeError> {
+    /// A `DECIMAL`'s key bytes, at `scale`, or at the fewest decimal places that hold it when `scale` is `None` (an
+    /// `ANY` value in `row-key/2`).
+    fn decimal(&mut self, scale: Option<u8>) -> Result<Decimal, DecodeError> {
         const FIELD: &str = "DECIMAL key";
         let start = self.at;
         let negative = match self.byte(FIELD)? {
-            DECIMAL_ZERO => return Ok(Decimal::new(0, scale).expect("zero fits")),
+            DECIMAL_ZERO => return Ok(Decimal::new(0, scale.unwrap_or(0)).expect("zero fits")),
             DECIMAL_POSITIVE => false,
             DECIMAL_NEGATIVE => true,
             t => {
@@ -504,6 +515,22 @@ impl<'a> Reader<'a> {
                 "the decimal exponent is out of range",
             )
         })?;
+        let scale = match scale {
+            Some(s) => s,
+            None => {
+                let places = (digits.len() as i64 - i64::from(exponent)).max(0);
+                u8::try_from(places)
+                    .ok()
+                    .filter(|&p| p <= crate::num::decimal::MAX_PRECISION)
+                    .ok_or_else(|| {
+                        DecodeError::new(
+                            self.base + start,
+                            FIELD,
+                            "the decimal has too many decimal places",
+                        )
+                    })?
+            }
+        };
         let d = Decimal::from_normalized(negative, exponent, &digits, scale)
             .map_err(|e| DecodeError::new(self.base + start, FIELD, e.to_string()))?;
         self.at += at;
@@ -520,6 +547,30 @@ impl<'a> Reader<'a> {
     fn any(&mut self, depth: usize) -> Result<AnyValue, DecodeError> {
         let at = self.base + self.at;
         let d = self.unescape("ANY descriptor")?;
+        if d == [Type::Decimal {
+            precision: 0,
+            scale: 0,
+        }
+        .code()]
+        {
+            // row-key/2's DECIMAL group: the value at its fewest decimal places, as DECIMAL(38, places).
+            let start = self.base + self.at;
+            let v = self.decimal(None)?;
+            if !v.fits_precision(crate::num::decimal::MAX_PRECISION) {
+                return Err(DecodeError::new(
+                    start,
+                    "DECIMAL key",
+                    "the value has more digits than the precision",
+                ));
+            }
+            return Ok(AnyValue {
+                ty: Type::Decimal {
+                    precision: crate::num::decimal::MAX_PRECISION,
+                    scale: v.scale(),
+                },
+                value: Box::new(Value::Decimal(v)),
+            });
+        }
         let (ty, n) = Type::decode_descriptor(&d, at)?;
         if n != d.len() {
             return Err(DecodeError::new(
@@ -604,7 +655,7 @@ impl<'a> Reader<'a> {
             Type::UInt128 => Value::UInt128(u128::from_be_bytes(self.array("UINT128")?)),
             Type::UInt256 => Value::UInt256(U256::from_be_bytes(self.array("UINT256")?)),
             Type::Decimal { precision, scale } => {
-                let d = self.decimal(*scale)?;
+                let d = self.decimal(Some(*scale))?;
                 if !d.fits_precision(*precision) {
                     return Err(DecodeError::new(
                         start,

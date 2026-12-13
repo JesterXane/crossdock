@@ -13,8 +13,8 @@ use crossdb_exec::pathkey::PathValues;
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_sys::events::RecordingSink;
 use crossdb_table::{
-    ColumnDef, Direction, Index, IndexDef, KeyPart, KeyValues, OnlineBuild, OnlineOptions, PathKey,
-    Table, TableDef, TableError, TableStore,
+    ColumnDef, Direction, Index, IndexDef, KeyPart, KeyValues, OnlineBuild, OnlineOptions,
+    PartOrder, PathKey, Table, TableDef, TableError, TableStore,
 };
 use crossdb_txn::{Engine, EngineOptions};
 use crossdb_types::document::Document;
@@ -85,9 +85,7 @@ fn path_index(text: &str, ty: Type, unique: bool, with_customer: bool) -> IndexD
         path: Some(PathKey {
             at: usize::from(with_customer),
             values: path(text, ty),
-            descending: false,
-            nulls_last: false,
-            collation: None,
+            order: vec![PartOrder::default()],
         }),
     }
 }
@@ -353,7 +351,7 @@ fn a_path_part_is_checked_when_the_index_is_made() {
     assert!(def.check_index(&bad).is_err());
     // A collation needs a TEXT part.
     let mut bad = path_index("$.a", Type::Int64, false, false);
-    bad.path.as_mut().unwrap().collation =
+    bad.path.as_mut().unwrap().order[0].collation =
         Some(crossdb_unicode::collation::Collation::resolve("und-u-ks-level2").unwrap());
     assert!(def.check_index(&bad).is_err());
     // The column must hold documents, and the path must parse.
@@ -362,5 +360,5 @@ fn a_path_part_is_checked_when_the_index_is_made() {
     // A good one describes itself by its path text.
     let p = path("lax $.lines[*].sku", Type::Text);
     assert_eq!(p.describe(), "lax $.lines[*].sku");
-    assert_eq!(p.ty(), Type::Text);
+    assert_eq!(p.types(), vec![Type::Text]);
 }

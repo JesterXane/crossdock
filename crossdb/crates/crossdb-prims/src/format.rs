@@ -586,7 +586,8 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("crossql-corpus", 2),
         // DB 18 (JAM-745, decisions 188 and 191): epoch 1 writes version 2 of the row record, as with the WAL below.
         ("row-record", 2),
-        ("row-key", 1),
+        // DB 18 (decision 209): version 2 sorts every DECIMAL in an ANY column by value.
+        ("row-key", 2),
         ("quarantine-log", 1),
         ("otlp-file", 1),
         ("page-row", 1),

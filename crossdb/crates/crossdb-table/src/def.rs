@@ -88,34 +88,45 @@ pub trait RowFilter: Send + Sync {
     fn describe(&self) -> String;
 }
 
-/// The values a path key part takes from a row (DB 18 decisions 45 and 199): for a path index such as
-/// `(doc PATH '$.lines[*].sku' AS TEXT)`, every item the path finds, converted to the part's type. The table layer
-/// sits below the query layer, so it knows the path only through this trait; `crossdb-exec` implements it with its
-/// SQL/JSON path evaluator.
+/// The values a path key part takes from a row (DB 18 decisions 45, 199 and 208): for a path index such as
+/// `(doc PATH '$.lines[*].sku' AS TEXT)`, every item the path finds, converted to the part's type; for an inverted
+/// index (decision 58), every leaf of the document as a `(path, value)` pair. The table layer sits below the query
+/// layer, so it knows the path only through this trait; `crossdb-exec` implements it with its SQL/JSON path
+/// evaluator.
 ///
-/// Like a filter, it is deterministic. A path that finds nothing gives no values, and the row has no entry in the
-/// index (decision 202). An item that can't be converted to the part's type is an error, which fails the write
-/// (decision 201).
+/// A path key part spans one key column or more, one per entry of [`KeyValues::types`], and the trait gives a tuple
+/// of values for them. Like a filter, it is deterministic. A path that finds nothing gives no tuples, and the row has
+/// no entry in the index (decision 202). An item that can't be converted to the part's type is an error, which fails
+/// the write (decision 201).
 pub trait KeyValues: Send + Sync {
-    /// The values for `row`, each of type [`KeyValues::ty`], in any order and possibly repeated.
-    fn values(&self, row: &[Option<Value>]) -> Result<Vec<Value>, crossdb_diag::Error>;
+    /// The tuples for `row`, each with one value per entry of [`KeyValues::types`], in any order and possibly
+    /// repeated.
+    fn values(&self, row: &[Option<Value>])
+    -> Result<Vec<Vec<Option<Value>>>, crossdb_diag::Error>;
 
-    /// The type every value has.
-    fn ty(&self) -> Type;
+    /// The type of each key column the part spans, at least one.
+    fn types(&self) -> Vec<Type>;
 
     /// The path's canonical text, for messages and for comparing two definitions.
     fn describe(&self) -> String;
 }
 
-/// An index's path key part (decision 45): at most one per index (decision 200). Its values go at position `at` of
-/// the key, among the column parts of [`IndexDef::key`]; a row gets one entry per distinct value (decision 203).
+/// The order of one key column of a path key part.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PartOrder {
+    pub descending: bool,
+    pub nulls_last: bool,
+    pub collation: Option<Collation>,
+}
+
+/// An index's path key part (decision 45): at most one per index (decision 200). Its key columns go at position
+/// `at` of the key, among the column parts of [`IndexDef::key`], with one [`PartOrder`] each; a row gets one entry
+/// per distinct tuple (decision 203).
 #[derive(Clone)]
 pub struct PathKey {
     pub at: usize,
     pub values: Arc<dyn KeyValues>,
-    pub descending: bool,
-    pub nulls_last: bool,
-    pub collation: Option<Collation>,
+    pub order: Vec<PartOrder>,
 }
 
 impl fmt::Debug for PathKey {
@@ -123,10 +134,8 @@ impl fmt::Debug for PathKey {
         f.debug_struct("PathKey")
             .field("at", &self.at)
             .field("path", &self.values.describe())
-            .field("ty", &self.values.ty())
-            .field("descending", &self.descending)
-            .field("nulls_last", &self.nulls_last)
-            .field("collation", &self.collation)
+            .field("types", &self.values.types())
+            .field("order", &self.order)
             .finish()
     }
 }
@@ -135,10 +144,8 @@ impl PartialEq for PathKey {
     fn eq(&self, other: &PathKey) -> bool {
         self.at == other.at
             && self.values.describe() == other.values.describe()
-            && self.values.ty() == other.values.ty()
-            && self.descending == other.descending
-            && self.nulls_last == other.nulls_last
-            && self.collation == other.collation
+            && self.values.types() == other.values.types()
+            && self.order == other.order
     }
 }
 
@@ -243,7 +250,7 @@ impl TableDef {
         }
         self.check_key(&index.key, "the index key")?;
         if let Some(path) = &index.path {
-            let ty = path.values.ty();
+            let types = path.values.types();
             if path.at > index.key.len() {
                 return Err(TableError::definition(format!(
                     "the path key part's position {} is past the key's {} column parts",
@@ -251,15 +258,24 @@ impl TableDef {
                     index.key.len()
                 )));
             }
-            if !ty.is_keyable() {
+            if types.is_empty() || types.len() != path.order.len() {
                 return Err(TableError::definition(format!(
-                    "the path key part's type {ty} has no key"
+                    "the path key part spans {} key columns but gives an order for {}",
+                    types.len(),
+                    path.order.len()
                 )));
             }
-            if path.collation.is_some() && ty != Type::Text {
-                return Err(TableError::definition(
-                    "the path key part has a collation; only a TEXT part takes one",
-                ));
+            for (ty, order) in types.iter().zip(&path.order) {
+                if !ty.is_keyable() {
+                    return Err(TableError::definition(format!(
+                        "the path key part's type {ty} has no key"
+                    )));
+                }
+                if order.collation.is_some() && *ty != Type::Text {
+                    return Err(TableError::definition(
+                        "the path key part has a collation on a column that is not TEXT",
+                    ));
+                }
             }
         }
         let mut seen = HashSet::new();
@@ -314,15 +330,18 @@ impl TableDef {
     pub(crate) fn index_key_columns(&self, index: &IndexDef) -> Vec<KeyColumn> {
         let mut out = self.key_columns(&index.key);
         if let Some(path) = &index.path {
-            out.insert(
-                path.at,
-                KeyColumn {
-                    ty: path.values.ty(),
-                    descending: path.descending,
-                    nulls_last: path.nulls_last,
-                    collation: path.collation.clone(),
-                },
-            );
+            let parts = path
+                .values
+                .types()
+                .into_iter()
+                .zip(&path.order)
+                .map(|(ty, o)| KeyColumn {
+                    ty,
+                    descending: o.descending,
+                    nulls_last: o.nulls_last,
+                    collation: o.collation.clone(),
+                });
+            out.splice(path.at..path.at, parts);
         }
         out
     }

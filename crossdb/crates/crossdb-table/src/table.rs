@@ -188,7 +188,7 @@ impl SecondaryIndex {
     }
 
     /// The index entries of a row, sorted by key: none when a filter leaves the row out (see `covers`), one for a
-    /// column index, and one per distinct value of a path index's path (decisions 202 and 203). A path error fails
+    /// column index, and one per distinct tuple of a path index's path part (decisions 202 and 203). A path error fails
     /// the write (decision 201).
     fn entries_of(
         &self,
@@ -212,9 +212,17 @@ impl SecondaryIndex {
         let columns: Vec<Option<Value>> =
             self.def.key.iter().map(|p| row[p.column].clone()).collect();
         let mut keys = BTreeSet::new();
-        for v in found {
+        for tuple in found {
+            if tuple.len() != path.order.len() {
+                return Err(TableError::definition(format!(
+                    "path {} gave a tuple of {} values for {} key columns",
+                    path.values.describe(),
+                    tuple.len(),
+                    path.order.len()
+                )));
+            }
             let mut values = columns.clone();
-            values.insert(path.at, Some(v));
+            values.splice(path.at..path.at, tuple);
             keys.insert(key::encode(&self.key_columns, &values)?);
         }
         let value = self.value(uid, row)?;
