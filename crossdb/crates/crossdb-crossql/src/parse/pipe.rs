@@ -158,36 +158,12 @@ impl Parser<'_> {
                 self.bump();
                 PipeStep::Extend(self.select_list()?)
             }
-            Kw::Set => {
-                self.bump();
-                let mut v = Vec::new();
-                loop {
-                    let n = self.ident()?;
-                    self.expect_p(P::Eq)?;
-                    v.push((n, self.expr()?));
-                    if !self.eat_p(P::Comma) {
-                        break;
-                    }
-                }
-                PipeStep::Set(v)
-            }
+            Kw::Set => self.set_step()?,
             Kw::Drop => {
                 self.bump();
                 PipeStep::Drop(self.ident_list()?)
             }
-            Kw::Rename => {
-                self.bump();
-                let mut v = Vec::new();
-                loop {
-                    let a = self.ident()?;
-                    self.eat_kw(Kw::As);
-                    v.push((a, self.ident()?));
-                    if !self.eat_p(P::Comma) {
-                        break;
-                    }
-                }
-                PipeStep::Rename(v)
-            }
+            Kw::Rename => self.rename_step()?,
             Kw::As => {
                 self.bump();
                 PipeStep::As(self.ident()?)
@@ -196,37 +172,7 @@ impl Parser<'_> {
                 self.bump();
                 PipeStep::Where(self.expr()?)
             }
-            Kw::Aggregate => {
-                self.bump();
-                let mut items = Vec::new();
-                if !self.at_kw(Kw::Group) && !self.at_step_end() {
-                    items.push(self.aggregate_item()?);
-                    while self.eat_p(P::Comma) {
-                        items.push(self.aggregate_item()?);
-                    }
-                }
-                let (group_by, and_order) = if self.eat_kw(Kw::Group) {
-                    let and_order = if self.eat_kw(Kw::And) {
-                        self.expect_kw(Kw::Order)?;
-                        true
-                    } else {
-                        false
-                    };
-                    self.expect_kw(Kw::By)?;
-                    let mut v = vec![self.grouping_element(true)?];
-                    while self.eat_p(P::Comma) {
-                        v.push(self.grouping_element(true)?);
-                    }
-                    (v, and_order)
-                } else {
-                    (Vec::new(), false)
-                };
-                PipeStep::Aggregate {
-                    items,
-                    group_by,
-                    and_order,
-                }
-            }
+            Kw::Aggregate => self.aggregate_step()?,
             Kw::Distinct => {
                 self.bump();
                 PipeStep::Distinct
@@ -289,101 +235,10 @@ impl Parser<'_> {
                 self.bump();
                 PipeStep::With(self.common_tables()?)
             }
-            Kw::Pivot => {
-                self.bump();
-                self.expect_p(P::LParen)?;
-                let aggregates = self.expr_alias_list(true)?;
-                self.expect_kw(Kw::For)?;
-                let for_ = self.additive(false)?;
-                self.expect_kw(Kw::In)?;
-                self.expect_p(P::LParen)?;
-                let values = self.expr_alias_list(true)?;
-                self.expect_p(P::RParen)?;
-                self.expect_p(P::RParen)?;
-                PipeStep::Pivot {
-                    aggregates,
-                    for_,
-                    values,
-                    alias: self.alias()?,
-                }
-            }
-            Kw::Unpivot => {
-                self.bump();
-                let include_nulls = match self.eat_one_of(&[Kw::Include, Kw::Exclude]) {
-                    Some(w) => {
-                        self.expect_kw(Kw::Nulls)?;
-                        Some(w == Kw::Include)
-                    }
-                    None => None,
-                };
-                self.expect_p(P::LParen)?;
-                let columns = if self.at_p(P::LParen) {
-                    self.paren_ident_list()?
-                } else {
-                    vec![self.ident()?]
-                };
-                self.expect_kw(Kw::For)?;
-                let name = self.ident()?;
-                self.expect_kw(Kw::In)?;
-                self.expect_p(P::LParen)?;
-                let mut sources = Vec::new();
-                loop {
-                    let columns = if self.at_p(P::LParen) {
-                        self.paren_ident_list()?
-                    } else {
-                        vec![self.ident()?]
-                    };
-                    let label = if self.eat_kw(Kw::As) {
-                        Some(self.literal()?)
-                    } else {
-                        None
-                    };
-                    sources.push(UnpivotSource { columns, label });
-                    if !self.eat_p(P::Comma) {
-                        break;
-                    }
-                }
-                self.expect_p(P::RParen)?;
-                self.expect_p(P::RParen)?;
-                PipeStep::Unpivot {
-                    include_nulls,
-                    columns,
-                    name,
-                    sources,
-                    alias: self.alias()?,
-                }
-            }
-            Kw::MatchRecognize => {
-                self.bump();
-                self.expect_p(P::LParen)?;
-                let spec = self.row_pattern_recognition()?;
-                self.expect_p(P::RParen)?;
-                PipeStep::MatchRecognize {
-                    spec: Box::new(spec),
-                    alias: self.alias()?,
-                }
-            }
-            Kw::Optional | Kw::Match | Kw::Follow | Kw::Reach => {
-                let optional = self.eat_kw(Kw::Optional);
-                if self.at_kw(Kw::Match) {
-                    PipeStep::Match {
-                        optional,
-                        step: self.match_step()?,
-                    }
-                } else if self.eat_kw(Kw::Follow) {
-                    PipeStep::Follow {
-                        optional,
-                        hop: self.hop()?,
-                    }
-                } else if self.at_kw(Kw::Reach) {
-                    PipeStep::Reach {
-                        optional,
-                        step: Box::new(self.reach_step()?),
-                    }
-                } else {
-                    return Err(self.fail());
-                }
-            }
+            Kw::Pivot => self.pivot_step()?,
+            Kw::Unpivot => self.unpivot_step()?,
+            Kw::MatchRecognize => self.match_recognize_step()?,
+            Kw::Optional | Kw::Match | Kw::Follow | Kw::Reach => self.graph_read_step()?,
             Kw::Use => {
                 self.bump();
                 PipeStep::Use(self.name()?)
@@ -391,86 +246,9 @@ impl Parser<'_> {
             Kw::Add | Kw::Connect | Kw::Change | Kw::Disconnect | Kw::Remove => {
                 PipeStep::GraphWrite(self.graph_write_step()?)
             }
-            Kw::Outer | Kw::Unnest => {
-                let outer = self.eat_kw(Kw::Outer);
-                self.expect_kw(Kw::Unnest)?;
-                let expr = self.expr()?;
-                self.expect_kw(Kw::As)?;
-                let alias = self.ident()?;
-                let ordinality = if self.eat_kw(Kw::With) {
-                    self.expect_kw(Kw::Ordinality)?;
-                    self.expect_kw(Kw::As)?;
-                    Some(self.ident()?)
-                } else {
-                    None
-                };
-                PipeStep::Unnest {
-                    outer,
-                    expr,
-                    alias,
-                    ordinality,
-                }
-            }
-            Kw::Ancestors | Kw::Descendants => {
-                self.bump();
-                self.expect_kw(Kw::Of)?;
-                let of = self.expr()?;
-                let inclusive = self.eat_kw(Kw::Inclusive);
-                self.expect_kw(Kw::As)?;
-                let alias = self.ident()?;
-                let depth_alias = if self.eat_kw(Kw::With) {
-                    self.expect_kw(Kw::Depth)?;
-                    self.expect_kw(Kw::As)?;
-                    Some(self.ident()?)
-                } else {
-                    None
-                };
-                let max_depth = if self.eat_kw(Kw::Max) {
-                    self.expect_kw(Kw::Depth)?;
-                    Some(self.expr()?)
-                } else {
-                    None
-                };
-                PipeStep::Hierarchy {
-                    ancestors: k == Kw::Ancestors,
-                    of,
-                    inclusive,
-                    alias,
-                    depth_alias,
-                    max_depth,
-                }
-            }
-            Kw::Recursive => {
-                self.bump();
-                self.expect_kw(Kw::Union)?;
-                let Some(quantifier) = self.set_quantifier() else {
-                    return Err(self.fail());
-                };
-                let by_name = if self.eat_kw(Kw::By) {
-                    self.expect_kw(Kw::Name)?;
-                    true
-                } else {
-                    false
-                };
-                self.expect_p(P::LParen)?;
-                let body = if self.at_p(P::PipeGt) || self.at_p(P::RParen) {
-                    RecursiveBody::Steps(self.pipe_steps()?)
-                } else {
-                    RecursiveBody::Query(self.query()?)
-                };
-                self.expect_p(P::RParen)?;
-                let alias = if self.eat_kw(Kw::As) {
-                    Some(self.ident()?)
-                } else {
-                    None
-                };
-                PipeStep::RecursiveUnion {
-                    quantifier,
-                    by_name,
-                    body,
-                    alias,
-                }
-            }
+            Kw::Outer | Kw::Unnest => self.unnest_step()?,
+            Kw::Ancestors | Kw::Descendants => self.hierarchy_step(k)?,
+            Kw::Recursive => self.recursive_union_step()?,
             Kw::Assert => {
                 self.bump();
                 PipeStep::Assert(self.expr_list()?)
@@ -479,24 +257,7 @@ impl Parser<'_> {
                 self.bump();
                 PipeStep::Describe
             }
-            Kw::If => {
-                self.bump();
-                let mut branches = Vec::new();
-                let c = self.expr()?;
-                self.expect_kw(Kw::Then)?;
-                branches.push((c, self.subpipeline()?));
-                while self.eat_kw(Kw::Elseif) {
-                    let c = self.expr()?;
-                    self.expect_kw(Kw::Then)?;
-                    branches.push((c, self.subpipeline()?));
-                }
-                let else_ = if self.eat_kw(Kw::Else) {
-                    Some(self.subpipeline()?)
-                } else {
-                    None
-                };
-                PipeStep::If { branches, else_ }
-            }
+            Kw::If => self.if_step()?,
             Kw::Tee => {
                 self.bump();
                 if self.at_p(P::LParen) {
@@ -520,46 +281,309 @@ impl Parser<'_> {
             Kw::Insert | Kw::Update | Kw::Delete | Kw::Merge | Kw::Upsert => {
                 PipeStep::Change(self.change_step()?)
             }
-            Kw::Export => {
-                self.bump();
-                self.expect_kw(Kw::Data)?;
-                self.expect_kw(Kw::To)?;
-                let to = match self.peek() {
-                    Tok::String => ExportTarget::String(self.literal()?),
-                    Tok::Param => ExportTarget::Param(self.parameter()?),
-                    Tok::Punct(P::Question) => {
-                        self.bump();
-                        ExportTarget::Param(Param::Positional)
-                    }
-                    _ => {
-                        self.note(Exp::String);
-                        self.note(Exp::Param);
-                        self.note(Exp::P(P::Question));
-                        return Err(self.fail());
-                    }
-                };
-                self.expect_kw(Kw::Format)?;
-                let format = if self.at_kw(Kw::Json) {
-                    let t = self.token();
-                    self.bump();
-                    self.make_ident(t, Tok::Ident)
-                } else {
-                    self.ident()?
-                };
-                let overwrite = self.eat_kw(Kw::Overwrite);
-                let compression = if self.eat_kw(Kw::Compression) {
-                    Some(self.ident()?)
-                } else {
-                    None
-                };
-                PipeStep::ExportData {
-                    to,
-                    format,
-                    overwrite,
-                    compression,
-                }
-            }
+            Kw::Export => self.export_step()?,
             _ => return Err(self.pipe_operator_fail()),
+        })
+    }
+
+    fn set_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        let mut v = Vec::new();
+        loop {
+            let n = self.ident()?;
+            self.expect_p(P::Eq)?;
+            v.push((n, self.expr()?));
+            if !self.eat_p(P::Comma) {
+                break;
+            }
+        }
+        Ok(PipeStep::Set(v))
+    }
+
+    fn rename_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        let mut v = Vec::new();
+        loop {
+            let a = self.ident()?;
+            self.eat_kw(Kw::As);
+            v.push((a, self.ident()?));
+            if !self.eat_p(P::Comma) {
+                break;
+            }
+        }
+        Ok(PipeStep::Rename(v))
+    }
+
+    fn aggregate_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        let mut items = Vec::new();
+        if !self.at_kw(Kw::Group) && !self.at_step_end() {
+            items.push(self.aggregate_item()?);
+            while self.eat_p(P::Comma) {
+                items.push(self.aggregate_item()?);
+            }
+        }
+        let (group_by, and_order) = if self.eat_kw(Kw::Group) {
+            let and_order = if self.eat_kw(Kw::And) {
+                self.expect_kw(Kw::Order)?;
+                true
+            } else {
+                false
+            };
+            self.expect_kw(Kw::By)?;
+            let mut v = vec![self.grouping_element(true)?];
+            while self.eat_p(P::Comma) {
+                v.push(self.grouping_element(true)?);
+            }
+            (v, and_order)
+        } else {
+            (Vec::new(), false)
+        };
+        Ok(PipeStep::Aggregate {
+            items,
+            group_by,
+            and_order,
+        })
+    }
+
+    fn pivot_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        self.expect_p(P::LParen)?;
+        let aggregates = self.expr_alias_list(true)?;
+        self.expect_kw(Kw::For)?;
+        let for_ = self.additive(false)?;
+        self.expect_kw(Kw::In)?;
+        self.expect_p(P::LParen)?;
+        let values = self.expr_alias_list(true)?;
+        self.expect_p(P::RParen)?;
+        self.expect_p(P::RParen)?;
+        Ok(PipeStep::Pivot {
+            aggregates,
+            for_,
+            values,
+            alias: self.alias()?,
+        })
+    }
+
+    fn unpivot_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        let include_nulls = match self.eat_one_of(&[Kw::Include, Kw::Exclude]) {
+            Some(w) => {
+                self.expect_kw(Kw::Nulls)?;
+                Some(w == Kw::Include)
+            }
+            None => None,
+        };
+        self.expect_p(P::LParen)?;
+        let columns = if self.at_p(P::LParen) {
+            self.paren_ident_list()?
+        } else {
+            vec![self.ident()?]
+        };
+        self.expect_kw(Kw::For)?;
+        let name = self.ident()?;
+        self.expect_kw(Kw::In)?;
+        self.expect_p(P::LParen)?;
+        let mut sources = Vec::new();
+        loop {
+            let columns = if self.at_p(P::LParen) {
+                self.paren_ident_list()?
+            } else {
+                vec![self.ident()?]
+            };
+            let label = if self.eat_kw(Kw::As) {
+                Some(self.literal()?)
+            } else {
+                None
+            };
+            sources.push(UnpivotSource { columns, label });
+            if !self.eat_p(P::Comma) {
+                break;
+            }
+        }
+        self.expect_p(P::RParen)?;
+        self.expect_p(P::RParen)?;
+        Ok(PipeStep::Unpivot {
+            include_nulls,
+            columns,
+            name,
+            sources,
+            alias: self.alias()?,
+        })
+    }
+
+    fn match_recognize_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        self.expect_p(P::LParen)?;
+        let spec = self.row_pattern_recognition()?;
+        self.expect_p(P::RParen)?;
+        Ok(PipeStep::MatchRecognize {
+            spec: Box::new(spec),
+            alias: self.alias()?,
+        })
+    }
+
+    fn graph_read_step(&mut self) -> R<PipeStep> {
+        let optional = self.eat_kw(Kw::Optional);
+        Ok(if self.at_kw(Kw::Match) {
+            PipeStep::Match {
+                optional,
+                step: self.match_step()?,
+            }
+        } else if self.eat_kw(Kw::Follow) {
+            PipeStep::Follow {
+                optional,
+                hop: self.hop()?,
+            }
+        } else if self.at_kw(Kw::Reach) {
+            PipeStep::Reach {
+                optional,
+                step: Box::new(self.reach_step()?),
+            }
+        } else {
+            return Err(self.fail());
+        })
+    }
+
+    fn unnest_step(&mut self) -> R<PipeStep> {
+        let outer = self.eat_kw(Kw::Outer);
+        self.expect_kw(Kw::Unnest)?;
+        let expr = self.expr()?;
+        self.expect_kw(Kw::As)?;
+        let alias = self.ident()?;
+        let ordinality = if self.eat_kw(Kw::With) {
+            self.expect_kw(Kw::Ordinality)?;
+            self.expect_kw(Kw::As)?;
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        Ok(PipeStep::Unnest {
+            outer,
+            expr,
+            alias,
+            ordinality,
+        })
+    }
+
+    fn hierarchy_step(&mut self, k: Kw) -> R<PipeStep> {
+        self.bump();
+        self.expect_kw(Kw::Of)?;
+        let of = self.expr()?;
+        let inclusive = self.eat_kw(Kw::Inclusive);
+        self.expect_kw(Kw::As)?;
+        let alias = self.ident()?;
+        let depth_alias = if self.eat_kw(Kw::With) {
+            self.expect_kw(Kw::Depth)?;
+            self.expect_kw(Kw::As)?;
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        let max_depth = if self.eat_kw(Kw::Max) {
+            self.expect_kw(Kw::Depth)?;
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        Ok(PipeStep::Hierarchy {
+            ancestors: k == Kw::Ancestors,
+            of,
+            inclusive,
+            alias,
+            depth_alias,
+            max_depth,
+        })
+    }
+
+    fn recursive_union_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        self.expect_kw(Kw::Union)?;
+        let Some(quantifier) = self.set_quantifier() else {
+            return Err(self.fail());
+        };
+        let by_name = if self.eat_kw(Kw::By) {
+            self.expect_kw(Kw::Name)?;
+            true
+        } else {
+            false
+        };
+        self.expect_p(P::LParen)?;
+        let body = if self.at_p(P::PipeGt) || self.at_p(P::RParen) {
+            RecursiveBody::Steps(self.pipe_steps()?)
+        } else {
+            RecursiveBody::Query(self.query()?)
+        };
+        self.expect_p(P::RParen)?;
+        let alias = if self.eat_kw(Kw::As) {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        Ok(PipeStep::RecursiveUnion {
+            quantifier,
+            by_name,
+            body,
+            alias,
+        })
+    }
+
+    fn if_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        let mut branches = Vec::new();
+        let c = self.expr()?;
+        self.expect_kw(Kw::Then)?;
+        branches.push((c, self.subpipeline()?));
+        while self.eat_kw(Kw::Elseif) {
+            let c = self.expr()?;
+            self.expect_kw(Kw::Then)?;
+            branches.push((c, self.subpipeline()?));
+        }
+        let else_ = if self.eat_kw(Kw::Else) {
+            Some(self.subpipeline()?)
+        } else {
+            None
+        };
+        Ok(PipeStep::If { branches, else_ })
+    }
+
+    fn export_step(&mut self) -> R<PipeStep> {
+        self.bump();
+        self.expect_kw(Kw::Data)?;
+        self.expect_kw(Kw::To)?;
+        let to = match self.peek() {
+            Tok::String => ExportTarget::String(self.literal()?),
+            Tok::Param => ExportTarget::Param(self.parameter()?),
+            Tok::Punct(P::Question) => {
+                self.bump();
+                ExportTarget::Param(Param::Positional)
+            }
+            _ => {
+                self.note(Exp::String);
+                self.note(Exp::Param);
+                self.note(Exp::P(P::Question));
+                return Err(self.fail());
+            }
+        };
+        self.expect_kw(Kw::Format)?;
+        let format = if self.at_kw(Kw::Json) {
+            let t = self.token();
+            self.bump();
+            self.make_ident(t, Tok::Ident)
+        } else {
+            self.ident()?
+        };
+        let overwrite = self.eat_kw(Kw::Overwrite);
+        let compression = if self.eat_kw(Kw::Compression) {
+            Some(self.ident()?)
+        } else {
+            None
+        };
+        Ok(PipeStep::ExportData {
+            to,
+            format,
+            overwrite,
+            compression,
         })
     }
 
