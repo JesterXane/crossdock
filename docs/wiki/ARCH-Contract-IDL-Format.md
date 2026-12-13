@@ -173,6 +173,64 @@ Format 1 has three annotations. Any other annotation, one in the wrong place, on
 - `@cache(max_age: <duration>)` on a method: a hint that a reply may be reused for that long. The duration is a whole number of seconds (`1500ms` is `bad-annotation`), at least `1s` and at most `1d`.
 - `@command` on a method, with no arguments (added by ARCH 2, approved by the user on 2026-12-11): the method changes state. Its parameter numbered 1 must have the type `IdempotencyKey` declared by package `kernel`, not optional, so every command carries an explicit idempotency key (CLAUDE.md rule 4). Anything else is `bad-command`. ARCH 17 builds the machinery that carries the key across hops.
 
+## Format 2: streams
+
+_Draft for the user's approval (ARCH 7, JAM-674, decisions 4 and 17 to 20)._
+
+Format 2 adds **streaming methods** for ARCH 7's RPC protocol ([ARCH RPC Format](ARCH-RPC-Format)). A format-2 reader reads every format-1 file to the same model and generates the same code, so a file needs no version marker.
+
+```
+method       = doc { annotation } method_name "(" [ params ] ")" "->" result [ "!" type ] ";"
+params       = param { "," param } | stream_param
+stream_param = doc number ":" param_name ":" "stream" type_ref
+result       = type | "stream" type_ref
+```
+
+- **`-> stream T`** is a server-streaming method: one request, then zero or more items of `T`.
+- **`(1: name: stream T)`** is a client-streaming method: zero or more items of `T`, then one reply.
+- **`stream` is a contextual word.** It means a stream only directly before a type in those two places. Everywhere else it is still an identifier, so a format-1 file with a field or parameter named `stream` reads the same. No type can be called `stream`, because types are scalars or Pascal case.
+- These are `bad-stream`, a new error code:
+  - a client-streaming method with any other parameter, or whose parameter is not numbered 1;
+  - a streamed type that is not a record or a generic record with its type arguments (a scalar, list, map, enum, type parameter or optional type);
+  - a method that streams both ways. Bidirectional streaming is left for a later format.
+- `@cache` on a streaming method is `bad-annotation`.
+- A client-streaming method can't be `@command`, since parameter 1 is not an `IdempotencyKey` (`bad-command`). A server-streaming method can be.
+- **`! E` on a streaming method:** the error comes before the stream, never part-way through it. A failure part-way through is a transport status ([ARCH RPC Format](ARCH-RPC-Format#status-codes)).
+
+**Generated code for a streaming method:**
+
+| | C# interface | Rust sync trait |
+| -- | -- | -- |
+| `-> stream T` | `IAsyncEnumerable<T> NameAsync(..., CancellationToken cancellationToken = default)` | `fn name(&self, ...) -> ::std::boxed::Box<dyn ::core::iter::Iterator<Item = T>>` |
+| `-> stream T ! E` | `Task<Result<IAsyncEnumerable<T>, E>> NameAsync(...)` | `-> Result<Box<dyn Iterator<Item = T>>, E>` |
+| `(1: items: stream T)` | the parameter `IAsyncEnumerable<T> items` | the parameter `items: Box<dyn Iterator<Item = T>>` |
+
+The paths are written in full in generated code, as for every other type.
+
+**Snapshots and bumps.** The snapshot prints `stream` where the source has it. A new streaming method is a minor change. Adding or removing `stream` on an existing method is a type change, so it is major.
+
+**Golden files.** `arch/crates/arch-idl/golden/idl/v2/` holds the streaming cases, valid and invalid, with every `bad-stream` case. `golden/idl/v1/` is unchanged and still read. `arch/formats.txt` registers `contract-idl 2`.
+
+## Wire packages (ARCH 7)
+
+_Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17 and 21)._
+
+`arch-idlgen generate` also writes a **wire package** for every contract package: the cxw codec ([ARCH RPC Format](ARCH-RPC-Format)), the async server binding and the typed client. It is separate from the contract package, so the contract package's generated files stay as format 1 defines them, and a project that only needs the types doesn't take the RPC code.
+
+| File | Holds |
+| -- | -- |
+| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `contract`, with path dependencies on `contract-pim`, `arch-wire`, `crossdb-types` and the wire crate of each package `pim` uses |
+| `arch/contracts/pim-wire/src/lib.rs` | `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod wire;` and `pub use wire::*;` |
+| `arch/contracts/pim-wire/src/wire.rs` | For each record and enum, its `arch_wire::Encode` and `arch_wire::Decode` implementations and its JSON mapping. For each service, an async server trait, `ItemCatalogServer`, whose methods take an `&arch_wire::CallContext` and real streams, plus the dispatch that `arch-rpc` calls, and a typed client, `ItemCatalogClient`, over any `arch_wire::Channel`. |
+| `src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj` | A class library with `ProjectReference`s to `Crossdock.Pim.Contracts`, to `Crossdock.Rpc` and to each used package's wire project |
+| `src/Crossdock.Pim.Contracts.Wire/service.cxd` | `kind: wire`, `name: pim-wire`, `context: pim`, the `@owner` team, and `libraries:` listing `pim-contracts`, `rpc` and each used package's wire package |
+| `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` | The C# codec for every record and enum, a client class implementing `IItemCatalog` over HTTP/2, and an ASP.NET Core endpoint binding that serves any `IItemCatalog` |
+
+- **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`, `name: kernel-wire`).
+- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `contract`: the cxw primitives, the `Encode` and `Decode` traits, `CallContext` and the `Channel` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
+- **The new kind `wire`** (decision 21) uses the Kernel, contract packages, Chassis libraries and other wire packages, and holds no business logic. Services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
+- **Checking.** `arch-idlgen check` checks the wire packages as it checks the contract packages. A wire package has no snapshot of its own: its surface follows from its contract package's.
+
 ## Packages and versions
 
 - A file declares exactly one package, and its file name is `<package>.cxi`. Two files with the same package name are a `duplicate-name` error.
@@ -295,7 +353,7 @@ With no difference, the version must equal the snapshot's. With a difference, it
 
 ## Errors
 
-The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`, `bad-command`, `bad-const`. The last two were added by ARCH 2 (approved by the user on 2026-12-11).
+The checker stops at the first error in a file and reports `path:line:column: code: message`. Lines and columns start at 1, and the column counts bytes. Codes are stable across versions: `encoding`, `too-large`, `line-ending`, `syntax`, `duplicate-name`, `bad-number`, `duplicate-number`, `reserved-number`, `unknown-type`, `generic-arity`, `bad-key-type`, `recursive-type`, `use-cycle`, `bad-decimal`, `bad-annotation`, `bad-version`, `bad-generic`, `empty-enum`, `reserved-name`, `bad-result`, `bad-command`, `bad-const`, `bad-stream`. `bad-command` and `bad-const` were added by ARCH 2 (approved by the user on 2026-12-11), and `bad-stream` by format 2 (ARCH 7).
 
 When a file has more than one error after parsing, the one reported is the one with the smallest position. A number with a leading zero is reported by its context: `bad-version` in the version, `bad-number` for a field, parameter or enum number, `bad-decimal` in `decimal(p, s)`, `bad-annotation` in a duration, and `bad-const` in a constant's value.
 
