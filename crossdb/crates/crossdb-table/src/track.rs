@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crossdb_access::{Notes, TraceSink};
 use crossdb_page::PageId;
@@ -147,6 +147,8 @@ pub struct Tracker {
     options: TrackerOptions,
     begun: AtomicU64,
     state: Mutex<State>,
+    /// Where sampled reads also go, scaled by `sample_every` (DB 18 decision 164).
+    forecaster: Option<Arc<crate::forecast::Forecaster>>,
 }
 
 impl Tracker {
@@ -159,6 +161,19 @@ impl Tracker {
                 records: SpaceSaving::new(options.capacity),
                 sampled: 0,
             }),
+            forecaster: None,
+        }
+    }
+
+    /// A tracker that also hands each sampled transaction's leaf reads to `forecaster`, each counted `sample_every`
+    /// times (decision 164).
+    pub fn with_forecaster(
+        options: TrackerOptions,
+        forecaster: Arc<crate::forecast::Forecaster>,
+    ) -> Tracker {
+        Tracker {
+            forecaster: Some(forecaster),
+            ..Tracker::new(options)
         }
     }
 
@@ -257,6 +272,9 @@ impl TraceSink for Tracker {
     }
 
     fn finish(&self, notes: Notes) {
+        if let Some(f) = &self.forecaster {
+            f.add_reads(&notes, self.options.sample_every.max(1));
+        }
         self.add(&notes);
     }
 }

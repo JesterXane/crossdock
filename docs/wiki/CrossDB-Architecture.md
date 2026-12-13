@@ -791,6 +791,34 @@ Lookups by key still find every record, through UID and then Locator. Secondary 
 | Re-placement | `crates/crossdb-table/src/placement.rs` (`replace_region`, `PlaceOptions`, `Replaced`) |
 | Tests | `crates/crossdb-table/src/bisect.rs` (interleaved clusters come out together, deterministic; no edges keep the order); `crates/crossdb-access/tests/coaccess.rs` (regions, a reversed range, refusals, rollback); `crates/crossdb-table/tests/placement.rs` (two orders read together end up in one leaf, every row is still found by key and index, a capped region and the next one) |
 
+### Forecasts (DB 18)
+
+The forecaster predicts each active leaf's write and read rates, for the scheduler (decisions 38 and 162 to 167). `Forecaster` (`crates/crossdb-table/src/forecast.rs`) is installed on an engine with `Engine::set_write_sink`.
+
+**Counting writes.** While a write sink is installed, every write transaction's page view carries a `Writes` (`crates/crossdb-access/src/writes.rs`). On each insert, update and delete, the tree code notes the leaf it lands in, with the bytes added or freed there: the entry's size before prefix truncation, so an estimate. The `Quiet` views still note writes, since a write fills its leaf whoever makes it. Entries a re-placement moves are not noted. On commit, the engine hands the counts to the sink. A rolled-back transaction's counts are dropped, since its writes never happened.
+
+**Counting reads.** A tracker made with `Tracker::with_forecaster` also hands each sampled transaction's leaves to the forecaster. Each leaf counts `sample_every` times.
+
+**Periods.** A period ends every `period_commits` committed write transactions (default 1,000). No clock is involved. At the end of a period, each forecast leaf's four rates (inserts, deletes, net bytes and reads) take that period's counts, or zero, by Holt's linear trend method (Holt 1957, reprinted in the International Journal of Forecasting 20(1), 2004):
+
+- forecast `f = ℓ + b`;
+- error `e ← α|x − f| + (1 − α)e`;
+- level `ℓ' = αx + (1 − α)f`;
+- trend `b ← β(ℓ' − ℓ) + (1 − β)b`.
+
+A rate starts with its first count as the level and no trend. The defaults are α = 0.3 and β = 0.1.
+
+**Leaves.** A leaf enters at the end of the first period in which it was written or read, while fewer than `capacity` leaves are forecast (default 65,536). A leaf that finds the map full waits for room. A leaf leaves after `idle_periods` periods in a row with no activity (default 8). `memory_bytes` counts the forecasts for the memory cap.
+
+**Time to full.** A leaf's room (`leaf_room`: the reclaimable bytes, or a compressed leaf's free delta area) divided by its forecast net bytes per period. A leaf not forecast to grow never fills.
+
+| Piece | Where |
+| -- | -- |
+| Write notes, `WriteSink`, `leaf_room` | `crates/crossdb-access/src/writes.rs`, `src/pages.rs`; notes in `src/tree.rs` (`note_write` in `insert`, `update` and `delete`) |
+| Handing counts over on commit | `crates/crossdb-txn/src/engine.rs` (`set_write_sink`, `WriteTxn::commit_with`) |
+| Forecasts | `crates/crossdb-table/src/forecast.rs` (`Forecaster`, `Holt`, `LeafForecast`); reads from `src/track.rs` (`Tracker::with_forecaster`) |
+| Tests | `crates/crossdb-access/src/writes.rs` (counts per leaf); `crates/crossdb-table/src/forecast.rs` (a linear trend is followed and its error shrinks, a constant, periods by commit count, capacity, idle leaves, a shrinking leaf); `crates/crossdb-table/tests/placement.rs` (committed writes counted and rolled-back ones not, time to full, sampled reads) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

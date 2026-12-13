@@ -7,6 +7,7 @@
 pub mod bisect;
 pub mod def;
 pub mod error;
+pub mod forecast;
 pub mod placement;
 pub mod table;
 pub mod track;
@@ -14,6 +15,7 @@ pub mod track;
 pub use crossdb_access::Direction;
 pub use def::{ColumnDef, IndexDef, KeyPart, RowFilter, TableDef};
 pub use error::TableError;
+pub use forecast::{ForecastOptions, Forecaster, Holt, LeafForecast};
 pub use placement::{PlaceOptions, PlacementGroup, PlacementParent, Replaced};
 pub use table::online::{OnlineBuild, OnlineOptions};
 pub use table::{

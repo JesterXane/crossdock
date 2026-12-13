@@ -758,3 +758,89 @@ fn a_replaced_region_brings_records_read_together_into_one_leaf() {
     now.sort();
     assert_eq!(now, labels);
 }
+
+#[test]
+fn forecasts_follow_committed_writes_and_sampled_reads() {
+    use crossdb_table::{ForecastOptions, Forecaster, Tracker, TrackerOptions};
+    let engine = open(&scratch("forecast"));
+    let shop = create(&engine);
+    fill(&engine, &shop);
+    let forecaster = Arc::new(Forecaster::new(ForecastOptions {
+        period_commits: 10,
+        ..ForecastOptions::default()
+    }));
+    engine.set_write_sink(Some(forecaster.clone()));
+    let tracker = Arc::new(Tracker::with_forecaster(
+        TrackerOptions {
+            sample_every: 1,
+            capacity: 64,
+            age_every: 0,
+        },
+        forecaster.clone(),
+    ));
+    engine.set_trace_sink(Some(tracker));
+    // 30 commits of 5 lines each on order 3, the group's last family: 3 periods.
+    let mut l = 2;
+    for _ in 0..30 {
+        let mut w = engine.begin_write().unwrap();
+        for _ in 0..5 {
+            shop.lines
+                .insert(&mut w, &[int(3), int(l), text("sku")])
+                .unwrap();
+            l += 1;
+        }
+        w.commit().unwrap();
+    }
+    assert_eq!(forecaster.periods(), 3);
+    // Rolled-back writers are not commits, and their writes are not counted.
+    for _ in 0..15 {
+        let mut w = engine.begin_write().unwrap();
+        shop.lines
+            .insert(&mut w, &[int(3), int(10_000 + l), text("gone")])
+            .unwrap();
+        l += 1;
+        w.rollback().unwrap();
+    }
+    assert_eq!(forecaster.periods(), 3);
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    let last = shop.group.tree().last(&p).unwrap().unwrap();
+    let leaf = shop.group.tree().region(&p, last, 1).unwrap()[0].0;
+    let f = forecaster
+        .leaf(leaf)
+        .expect("the group's last leaf is written every period");
+    assert!(
+        f.inserts.forecast() > 0.0 && f.net_bytes.forecast() > 0.0,
+        "{f:?}"
+    );
+    let to_full = forecaster
+        .periods_to_full(&p, leaf)
+        .unwrap()
+        .expect("it grows");
+    assert!(to_full > 0.0);
+    // Sampled reads count: order 1's leaf is read, then a period ends.
+    let o1 = shop.orders.get_by_key(&p, &[int(1)]).unwrap().unwrap().uid;
+    drop(r);
+    for _ in 0..5 {
+        let r = engine.begin_read();
+        shop.orders.get(&r.pages().unwrap(), o1).unwrap().unwrap();
+    }
+    for _ in 0..10 {
+        engine.begin_write().unwrap().commit().unwrap();
+    }
+    assert_eq!(forecaster.periods(), 4);
+    let r = engine.begin_read();
+    let p = r.pages().unwrap();
+    let c1 = crossdb_access::Locator::get(&p, o1).unwrap().unwrap();
+    let leaf1 = shop.group.tree().region(&p, c1, 1).unwrap()[0].0;
+    assert!(
+        forecaster
+            .leaf(leaf1)
+            .expect("read leaves are forecast")
+            .reads
+            .forecast()
+            > 0.0
+    );
+    engine.set_write_sink(None);
+    engine.set_trace_sink(None);
+}

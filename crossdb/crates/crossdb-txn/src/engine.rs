@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use crossdb_access::{BtreeStats, Snapshot, Trace, TraceSink, UidBlocks, Writer};
+use crossdb_access::{
+    BtreeStats, Snapshot, Trace, TraceSink, UidBlocks, WriteSink, Writer, Writes,
+};
 use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
@@ -113,10 +115,16 @@ pub struct Engine {
     btree: BtreeStats,
     /// Where sampled transactions' read traces go (DB 18 decision 153); none until the table layer installs one.
     trace_sink: RwLock<Option<Arc<dyn TraceSink>>>,
+    /// Where committed write transactions' per-leaf counts go (DB 18 decision 164); none until the table layer
+    /// installs one.
+    write_sink: RwLock<Option<Arc<dyn WriteSink>>>,
 }
 
 /// A sampled transaction's read trace and the sink it goes to when the transaction ends.
 type Traced = Option<(Arc<dyn TraceSink>, Trace)>;
+
+/// A write transaction's per-leaf counts and the sink they go to when it commits.
+type Counted = Option<(Arc<dyn WriteSink>, Writes)>;
 
 impl Engine {
     /// Opens the data directory of `storage`: the log and the page store, then recovery (DB 17), then the background
@@ -173,6 +181,7 @@ impl Engine {
             uids: Mutex::new(UidBlocks::new()),
             btree: BtreeStats::new(telemetry.map(|t| &**t)),
             trace_sink: RwLock::new(None),
+            write_sink: RwLock::new(None),
         };
         engine.create_anchor()?;
         engine.drop_abandoned_builds()?;
@@ -231,6 +240,25 @@ impl Engine {
             .trace_sink
             .write()
             .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Installs (or, with `None`, removes) the sink that committed write transactions' per-leaf counts go to (DB 18
+    /// decision 164). A transaction that began before keeps the sink it began with.
+    pub fn set_write_sink(&self, sink: Option<Arc<dyn WriteSink>>) {
+        *self
+            .write_sink
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Write counts for a write transaction beginning now, when a sink is installed.
+    fn counted(&self) -> Counted {
+        let sink = self
+            .write_sink
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some((sink, Writes::new()))
     }
 
     /// A trace for a transaction beginning now, when a sink is installed and samples it.
@@ -402,6 +430,7 @@ impl Engine {
             txn,
             done: false,
             trace: self.traced(),
+            writes: self.counted(),
         })
     }
 
@@ -491,6 +520,7 @@ pub struct WriteTxn<'e> {
     txn: u64,
     done: bool,
     trace: Traced,
+    writes: Counted,
 }
 
 impl WriteTxn<'_> {
@@ -503,6 +533,7 @@ impl WriteTxn<'_> {
         Writer::new(&self.engine.cache, self.txn)
             .with_stats(&self.engine.btree)
             .with_trace(self.trace.as_ref().map(|(_, t)| t))
+            .with_writes(self.writes.as_ref().map(|(_, w)| w))
     }
 
     /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction
@@ -559,6 +590,9 @@ impl WriteTxn<'_> {
             pages: done.pages as u64,
             durability: label,
         });
+        if let Some((sink, w)) = self.writes.take() {
+            sink.committed(w.into_counts());
+        }
         e.sweep();
         Ok(done)
     }

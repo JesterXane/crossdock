@@ -10,6 +10,7 @@ use crossdb_wal::{PageChange, PageOp};
 use crate::error::AccessError;
 use crate::stats::BtreeStats;
 use crate::trace::Trace;
+use crate::writes::Writes;
 
 /// Reads pages.
 pub trait Pages {
@@ -29,6 +30,11 @@ pub trait Pages {
 
     /// The read trace this view notes on when its transaction is sampled (DB 18 decision 153); `None` notes nothing.
     fn trace(&self) -> Option<&Trace> {
+        None
+    }
+
+    /// The per-leaf write counts this view notes on (DB 18 decision 164); `None` notes nothing.
+    fn writes(&self) -> Option<&Writes> {
         None
     }
 }
@@ -118,6 +124,7 @@ pub struct Writer<'c> {
     txn: u64,
     stats: Option<&'c BtreeStats>,
     trace: Option<&'c Trace>,
+    writes: Option<&'c Writes>,
 }
 
 impl<'c> Writer<'c> {
@@ -127,6 +134,7 @@ impl<'c> Writer<'c> {
             txn,
             stats: None,
             trace: None,
+            writes: None,
         }
     }
 
@@ -141,6 +149,11 @@ impl<'c> Writer<'c> {
     /// The same view, noting its reads on `trace` when there is one (decision 153).
     pub fn with_trace(self, trace: Option<&'c Trace>) -> Writer<'c> {
         Writer { trace, ..self }
+    }
+
+    /// The same view, noting its writes per leaf on `writes` when there is one (decision 164).
+    pub fn with_writes(self, writes: Option<&'c Writes>) -> Writer<'c> {
+        Writer { writes, ..self }
     }
 
     pub fn txn(&self) -> u64 {
@@ -164,6 +177,10 @@ impl Pages for Writer<'_> {
     fn trace(&self) -> Option<&Trace> {
         self.trace
     }
+
+    fn writes(&self) -> Option<&Writes> {
+        self.writes
+    }
 }
 
 impl PagesMut for Writer<'_> {
@@ -180,7 +197,8 @@ impl PagesMut for Writer<'_> {
 }
 
 /// A view that reads as `P` does but notes nothing on its trace: for the engine's own reads (placement walks, gap
-/// searches, relabels), which are not the transaction's reads (decision 153).
+/// searches, relabels), which are not the transaction's reads (decision 153). Writes are still noted: they fill
+/// leaves whoever makes them (decision 164).
 pub struct Quiet<'a, P: ?Sized>(pub &'a P);
 
 impl<P: Pages + ?Sized> Pages for Quiet<'_, P> {
@@ -194,6 +212,10 @@ impl<P: Pages + ?Sized> Pages for Quiet<'_, P> {
 
     fn stats(&self) -> Option<&BtreeStats> {
         self.0.stats()
+    }
+
+    fn writes(&self) -> Option<&Writes> {
+        self.0.writes()
     }
 }
 
@@ -211,6 +233,10 @@ impl<W: PagesMut + ?Sized> Pages for QuietMut<'_, W> {
 
     fn stats(&self) -> Option<&BtreeStats> {
         self.0.stats()
+    }
+
+    fn writes(&self) -> Option<&Writes> {
+        self.0.writes()
     }
 }
 

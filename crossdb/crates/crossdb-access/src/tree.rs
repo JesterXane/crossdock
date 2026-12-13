@@ -25,6 +25,7 @@
 //! delete is merged with an adjacent sibling under the same parent, or entries are redistributed when both do not
 //! fit in one node.
 
+use crate::writes::Write;
 use std::ops::Bound;
 
 use crossdb_buffer::PageRef;
@@ -98,6 +99,10 @@ impl<W: PagesMut> Pages for Located<'_, W> {
     fn trace(&self) -> Option<&crate::trace::Trace> {
         self.inner.trace()
     }
+
+    fn writes(&self) -> Option<&crate::writes::Writes> {
+        self.inner.writes()
+    }
 }
 
 impl<W: PagesMut> PagesMut for Located<'_, W> {
@@ -143,6 +148,65 @@ pub(crate) fn note_leaf<P: Pages>(p: &P, leaf: PageId) {
     if let Some(t) = p.trace() {
         t.leaf(leaf);
     }
+}
+
+/// A writer that notes no writes: for entries the engine moves rather than the transaction writes.
+struct Unnoted<'a, W: ?Sized>(&'a mut W);
+
+impl<W: PagesMut + ?Sized> Pages for Unnoted<'_, W> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.0.page(id)
+    }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.0.prefetch(ids);
+    }
+
+    fn stats(&self) -> Option<&crate::stats::BtreeStats> {
+        self.0.stats()
+    }
+
+    fn trace(&self) -> Option<&crate::trace::Trace> {
+        self.0.trace()
+    }
+}
+
+impl<W: PagesMut + ?Sized> PagesMut for Unnoted<'_, W> {
+    fn committed(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.0.committed(id)
+    }
+
+    fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
+        self.0.change(change)
+    }
+}
+
+/// Notes on the view's write counts, if it has any, a write in leaf `leaf` (decision 164).
+fn note_write<P: Pages>(p: &P, leaf: PageId, write: Write) {
+    if let Some(w) = p.writes() {
+        w.note(leaf, write);
+    }
+}
+
+/// The bytes leaf `id` can still take before it must split, for the forecasts' time to full (decision 38): an
+/// uncompressed leaf's reclaimable space, or a compressed leaf's free delta area. `None` when the page is absent or
+/// not a B+tree leaf (a freed or reused page).
+pub fn leaf_room<P: Pages>(p: &P, id: PageId) -> Result<Option<usize>, AccessError> {
+    let Some(bytes) = p.page(id)? else {
+        return Ok(None);
+    };
+    if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
+        return Ok(None);
+    }
+    let n = node(&bytes);
+    if !matches!(n.kind(), NodeKind::Leaf(_)) {
+        return Ok(None);
+    }
+    Ok(Some(if compressed(&bytes) {
+        n.delta_free()
+    } else {
+        n.reclaimable()
+    }))
 }
 
 /// One entry: its whole key and its value.
@@ -622,6 +686,7 @@ impl Btree {
                 value: value.to_vec(),
             };
             if self.append_delta(w, leaf, delta)? {
+                note_write(w, leaf, Write::Insert(entry_size(key, value) as u64));
                 return Ok(());
             }
             self.expand(w, &path)?;
@@ -632,6 +697,7 @@ impl Btree {
             Ok(_) => return Err(AccessError::Duplicate { key: key.to_vec() }),
             Err(s) => s,
         };
+        note_write(w, leaf, Write::Insert(entry_size(key, value) as u64));
         if n.needs(key.len(), value.len()) <= n.reclaimable() {
             drop(bytes);
             w.apply(
@@ -680,6 +746,11 @@ impl Btree {
                 value: value.to_vec(),
             };
             if self.append_delta(w, leaf, delta)? {
+                note_write(
+                    w,
+                    leaf,
+                    Write::Update(value.len() as i64 - old.len() as i64),
+                );
                 return Ok(Some(old));
             }
             self.expand(w, &path)?;
@@ -690,6 +761,11 @@ impl Btree {
             return Ok(None);
         };
         let old = n.value(slot).to_vec();
+        note_write(
+            w,
+            leaf,
+            Write::Update(value.len() as i64 - old.len() as i64),
+        );
         let suffix = key.len() - n.prefix_len();
         let fits = n.reclaimable() + entry_len(suffix, old.len()) >= entry_len(suffix, value.len());
         let spec = spec_of(&n);
@@ -738,6 +814,7 @@ impl Btree {
             let last = n.entry_count() == 1;
             drop(c);
             if !last && self.append_delta(w, leaf, Delta::Delete { key: key.to_vec() })? {
+                note_write(w, leaf, Write::Delete(entry_size(key, &value) as u64));
                 return Ok(Some(value));
             }
             self.expand(w, &path)?;
@@ -749,6 +826,7 @@ impl Btree {
         };
         let value = n.value(slot).to_vec();
         drop(bytes);
+        note_write(w, leaf, Write::Delete(entry_size(key, &value) as u64));
         w.apply(
             leaf,
             slot,
@@ -1481,8 +1559,9 @@ impl Btree {
                 Direction::Forward,
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        // The engine moves these entries; they are not writes the forecasts should count (decision 164).
         for (k, _) in &old {
-            self.delete(w, k)?;
+            self.delete(&mut Unnoted(&mut *w), k)?;
         }
         if entries.is_empty() {
             return Ok(old);
