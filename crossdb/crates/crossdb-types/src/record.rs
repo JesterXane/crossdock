@@ -421,7 +421,7 @@ pub fn decode_stored(
     };
     let (schema, mut values) = r.record(types, 0)?;
     for (i, at, o) in pending.into_inner() {
-        if 1 + o.len as usize <= inline_limit {
+        if (o.len as usize) < inline_limit {
             return Err(DecodeError::new(
                 at,
                 "overflow",
