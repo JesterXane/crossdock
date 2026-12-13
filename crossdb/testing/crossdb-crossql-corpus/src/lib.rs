@@ -34,6 +34,7 @@ pub mod recognize;
 pub mod render;
 pub mod script;
 pub mod value;
+pub mod withdrawn;
 
 use std::path::{Path, PathBuf};
 

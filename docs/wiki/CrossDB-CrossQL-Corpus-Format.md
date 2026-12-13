@@ -131,7 +131,17 @@ Values in `row` and `param` lines use this notation. Each value has exactly one 
 
 ## Ids
 
-Case ids and setup ids are lowercase ASCII letters, digits and `-`. They are 1 to 64 characters, start with a letter, and don't end with `-`. Each id is unique across the whole corpus, cases and setups together.
+Case ids and setup ids are lowercase ASCII letters, digits and `-`. They are 1 to 64 characters, start with a letter, and don't end with `-`. Each id is unique across the whole corpus, cases and setups together, once withdrawn cases are left out (below).
+
+## Withdrawn cases
+
+Committed corpus files are frozen: a later version must read them byte for byte (rule 14). When the language changes so that a committed case no longer says what CrossQL does, the case is **withdrawn**, not edited. CrossQL's redesign in DB 46b (JAM-1057: pipe syntax only, CrossQL's own graph steps, no GQL, no SQL/JSON, no dialects) withdrew 210 of version 1's cases and setups.
+
+- The withdrawn list is in `crossdb/testing/crossdb-crossql-corpus/src/withdrawn.rs`. Each entry names the file that holds the originals, the reason, and the ids.
+- A withdrawn case is replaced by a case with **the same id** in a later file of the same family, for example `query-select-where-order` in `query-01.cqc` by the case of that id in `query-03.cqc`. A `given` or `equiv` that names the id then names the replacement.
+- Where the case's subject no longer exists, the entry names a **successor** instead: `plan-explain-analyze-not-yet` (the 0A000 refusal of `EXPLAIN ANALYZE`) has the successor `plan-explain-analyze`, since `EXPLAIN ANALYZE` is now built.
+- Every tool that reads version 1's golden directory leaves the withdrawn originals out after checking that each file still writes back to its bytes.
+- The list's own checks fail on: an entry whose original isn't in its file, a same-id original with no replacement in a later file of its family, a successor that isn't a live case, and an id listed twice. A live case may not have a `dialect` line, since CrossQL has no dialects.
 
 ## Families
 
@@ -139,21 +149,21 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 
 | Family | What its cases cover |
 | -- | -- |
-| `lexical` | Tokens: identifiers, keywords, literals, comments, parameters, and the dialects' lexical differences |
-| `query` | The SQL query core: `SELECT`, joins, grouping, set operations, subqueries, `WITH`, ordering |
+| `lexical` | Tokens: identifiers, keywords, literals, comments and parameters |
+| `query` | Queries: `FROM`, `VALUES`, joins, grouping, set operations, subqueries, `WITH`, ordering |
 | `expr` | Value expressions, predicates, `CASE`, `CAST`, functions, three-valued logic |
-| `dml` | `INSERT`, `UPDATE`, `DELETE`, `MERGE` |
+| `dml` | The pipe change steps: `INSERT INTO`, `UPDATE`, `DELETE`, `MERGE INTO`, `UPSERT INTO` |
 | `ddl` | `CREATE`, `ALTER` and `DROP` for tables, indexes and graphs |
 | `txn` | Transaction control |
 | `plan` | `EXPLAIN`, the scan policy and exempt query paths (DB 46) |
 | `pipe` | Pipe syntax: every pipe step |
-| `match` | CrossQL's `MATCH` step, `USE` and `OPTIONAL MATCH` |
-| `gql` | Plain GQL queries |
-| `pgq` | SQL/PGQ `GRAPH_TABLE` |
-| `document` | `NAVIGATE`, `HAS`, `UNNEST` and the SQL/JSON functions |
+| `match` | The `MATCH`, `FOLLOW` and `REACH` steps, `USE` and `OPTIONAL` |
+| `gql` | What GQL queries do, written in CrossQL's graph steps and graph writes, and the refusal of GQL syntax |
+| `pgq` | `GRAPH_TABLE` with CrossQL's graph steps inside |
+| `document` | Building documents, `NAVIGATE`, `HAS`, `UNNEST`, and the refusal of SQL/JSON |
 | `hierarchy` | `ANCESTORS OF`, `DESCENDANTS OF`, `IS ANCESTOR OF`, `LEVEL OF` |
 | `result` | The result model: typed values and column metadata |
-| `dialect` | `DIALECT` headers and session defaults |
+| `dialect` | The refusal of `DIALECT` headers and other languages' statements |
 | `error` | The error catalogue: one or more reject cases per code that a parser can raise |
 | `fixture` | Setups shared by other families |
 
@@ -164,12 +174,12 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 - any file that doesn't read (the error names the file, the line, the byte offset and the field);
 - a file that doesn't write back to the same bytes;
 - a file name that isn't `<family>-<nn>.cqc` with a known family, or a family with no file;
-- a duplicate id, a `given` that names no setup, an `equiv` that names no earlier case, or an `equiv` where either side isn't `expect valid`;
+- a duplicate id, a `given` that names no setup, an `equiv` that names no case or names its own case, or an `equiv` where either side isn't `expect valid`;
 - a `spec` anchor that isn't a heading on that page;
 - an error code that isn't in the catalogue, or whose SQLSTATE differs from the catalogue's;
 - a result row whose value count differs from its column count.
 
-`crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. A case whose code is of a later stage (`bind`, `run`) must be accepted by the grammar, since those errors come after parsing; its code and span are checked by DB 36 and DB 167a. T-SQL cases (`dialect tsql`) are skipped until DB 50 brings the T-SQL grammar.
+`crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. A case whose code is of a later stage (`bind`, `run`) must be accepted by the grammar, since those errors come after parsing; its code and span are checked by DB 36 and DB 167a.
 
 ## Robustness (rule 19)
 

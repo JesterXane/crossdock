@@ -62,6 +62,8 @@ pub fn family_in(name: &str, families: &[&'static str]) -> Option<&'static str> 
 }
 
 /// Reads every `.cqc` file of `dir`, in name order. Problems go to `problems`; files that don't read are left out.
+/// In version 1's golden directory, the cases and setups on the withdrawn list are checked and left out
+/// ([`crate::withdrawn`]).
 pub fn load(dir: &Path, problems: &mut Vec<String>) -> Vec<Loaded> {
     let mut names: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
@@ -96,6 +98,9 @@ pub fn load(dir: &Path, problems: &mut Vec<String>) -> Vec<Loaded> {
             }
             Err(e) => problems.push(format!("{name}: {e}")),
         }
+    }
+    if dir.ends_with(GOLDEN) {
+        crate::withdrawn::apply(&mut out, problems);
     }
     out
 }
@@ -161,6 +166,16 @@ fn structure_of(
             _ => None,
         })
         .collect();
+    // `equiv` resolves against every case of the corpus, wherever it is, with whether it expects valid: a case that
+    // names a withdrawn case's id names its replacement, which is in a later file (decision 25ap).
+    let all_cases: BTreeMap<&str, bool> = files
+        .iter()
+        .flat_map(|f| &f.file.items)
+        .filter_map(|i| match i {
+            Item::Case(c) => Some((c.id.as_str(), matches!(c.expect, Expect::Valid))),
+            _ => None,
+        })
+        .collect();
     // Every id seen so far: setups, and cases with whether they expect valid.
     let mut setups = BTreeSet::new();
     let mut cases: BTreeMap<String, bool> = BTreeMap::new();
@@ -185,9 +200,12 @@ fn structure_of(
                     }
                     let valid = matches!(c.expect, Expect::Valid);
                     if let Some(e) = &c.equiv {
-                        match cases.get(e) {
-                            None => problems
-                                .push(format!("{}: equiv {e} names no earlier case", at(c.line))),
+                        match all_cases.get(e.as_str()) {
+                            None => {
+                                problems.push(format!("{}: equiv {e} names no case", at(c.line)))
+                            }
+                            Some(_) if *e == c.id => problems
+                                .push(format!("{}: equiv names the case itself", at(c.line))),
                             Some(false) => problems
                                 .push(format!("{}: equiv {e} is not expect valid", at(c.line))),
                             Some(true) if !valid => problems.push(format!(
