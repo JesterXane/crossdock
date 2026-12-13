@@ -35,5 +35,16 @@ crossdb-diag = { path = "../crossdb-diag" }
 crossdb-crossql = { path = "../crossdb-crossql" }
 crossdb-bind = { path = "../crossdb-bind" }
 crossdb-lower = { path = "../crossdb-lower" }
+# The RowFilter hook that filtered indexes call, which `filter::IrFilter` implements (DB 18 decisions 103 and 196).
+# Transactions layer.
+crossdb-table = { path = "../crossdb-table" }
 
 [dev-dependencies]
+# Data directories for the filtered-index test (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Event sinks for the tests.
+crossdb-sys = { path = "../crossdb-sys" }
+# The engine the filtered-index test writes through (DB 28a).
+crossdb-txn = { path = "../crossdb-txn" }
+# Small log segments for the tests.
+crossdb-wal = { path = "../crossdb-wal" }

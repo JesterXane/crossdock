@@ -49,10 +49,10 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 38 engine crates (crossdb-lower, DB 37; crossdb-table and crossdb-eval, DB 18), 15 test crates (crossdb-abigen and
+    // 37 engine crates (crossdb-lower, DB 37; crossdb-table, DB 18), 15 test crates (crossdb-abigen and
     // crossdb-abi-conformance, DB 27), 5 tools and 25 demos (crossdb-mvcc-demo, DB 28; crossdb-plan-demo, DB 46;
     // crossdb-ffi-demo, DB 27; crossdb-exec-demo, DB 41; crossdb-operators-demo, DB 42).
-    assert_eq!(report.crates, 83);
+    assert_eq!(report.crates, 82);
     assert!(report.source_files >= 41);
 }
 
@@ -545,7 +545,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 83 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 82 crates"), "{out}");
 
     let s = copy();
     s.append(

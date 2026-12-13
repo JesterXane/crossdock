@@ -25,6 +25,7 @@ pub mod dml;
 pub mod error;
 pub mod eval;
 pub mod exec;
+pub mod filter;
 pub mod golden;
 pub mod grant;
 pub mod hashagg;

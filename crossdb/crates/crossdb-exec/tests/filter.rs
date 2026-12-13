@@ -1,4 +1,4 @@
-//! IR predicates as filtered-index filters (DB 18 decisions 103, 106 and 107): what a stored filter may use, and a
+//! IR predicates as filtered-index filters (DB 18 decisions 103, 106, 107 and 196 to 198): what a stored filter may use, and a
 //! filtered index on a real data directory kept by one.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crossdb_diag::Code;
-use crossdb_eval::{EvalError, IrFilter, Unsupported};
+use crossdb_diag::Diagnostic;
+use crossdb_exec::filter::{FilterError, IrFilter, Refusal};
 use crossdb_io::{Mode, Storage, StorageOptions};
 use crossdb_ir::expr::{Arg, Expr, Func};
 use crossdb_ir::{ColId, Column, ExprId, Ir, Param};
@@ -86,7 +87,7 @@ impl Stock {
         self.ir.add_expr(Expr::Call { func, ty, args }).unwrap()
     }
 
-    fn filter(self, e: ExprId) -> Result<IrFilter, EvalError> {
+    fn filter(self, e: ExprId) -> Result<IrFilter, FilterError> {
         let cols = self.columns();
         IrFilter::new(Arc::new(self.ir), e, &cols, "test filter")
     }
@@ -111,7 +112,7 @@ fn row(id: i64, sku: &str, qty: i64, per_box: Option<i64>) -> Vec<Option<Value>>
     ]
 }
 
-fn refused(r: Result<IrFilter, EvalError>) -> EvalError {
+fn refused(r: Result<IrFilter, FilterError>) -> FilterError {
     match r {
         Ok(_) => panic!("the filter was accepted"),
         Err(e) => e,
@@ -142,7 +143,10 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     // Not a predicate.
     let mut s = Stock::new(None);
     let qty = s.col(s.qty);
-    assert!(matches!(refused(s.filter(qty)), EvalError::Unbound { .. }));
+    assert!(matches!(
+        refused(s.filter(qty)),
+        FilterError::NotBoolean { .. }
+    ));
 
     // A parameter.
     let mut s = Stock::new(None);
@@ -156,7 +160,7 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let pe = s.ir.add_expr(Expr::Param(p)).unwrap();
     let qty = s.col(s.qty);
     let eq = s.call(Func::Eq, Type::Boolean, &[qty, pe]);
-    assert!(matches!(refused(s.filter(eq)), EvalError::Unbound { .. }));
+    assert!(matches!(refused(s.filter(eq)), FilterError::Unbound { .. }));
 
     // A column the table doesn't bind.
     let mut s = Stock::new(None);
@@ -172,7 +176,7 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let o = s.col(other);
     let qty = s.col(s.qty);
     let eq = s.call(Func::Eq, Type::Boolean, &[qty, o]);
-    assert!(matches!(refused(s.filter(eq)), EvalError::Unbound { .. }));
+    assert!(matches!(refused(s.filter(eq)), FilterError::Unbound { .. }));
 
     // Something non-deterministic.
     let mut s = Stock::new(None);
@@ -181,8 +185,8 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let e = refused(s.filter(is_null));
     assert!(matches!(
         e,
-        EvalError::Unsupported {
-            why: Unsupported::NotDeterministic,
+        FilterError::Refused {
+            why: Refusal::NotDeterministic,
             ..
         }
     ));
@@ -200,8 +204,8 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let eq = s.call(Func::Eq, Type::Boolean, &[sku, a]);
     assert!(matches!(
         refused(s.filter(eq)),
-        EvalError::Unsupported {
-            why: Unsupported::Rule19,
+        FilterError::Refused {
+            why: Refusal::Rule19,
             ..
         }
     ));
@@ -217,8 +221,8 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let like = s.call(Func::Like, Type::Boolean, &[sku, pat]);
     assert!(matches!(
         refused(s.filter(like)),
-        EvalError::Unsupported {
-            why: Unsupported::Rule19,
+        FilterError::Refused {
+            why: Refusal::Rule19,
             ..
         }
     ));
@@ -234,24 +238,23 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     let is_null = s.call(Func::IsNull, Type::Boolean, &[date]);
     assert!(matches!(
         refused(s.filter(is_null)),
-        EvalError::Unsupported {
-            why: Unsupported::Rule19,
+        FilterError::Refused {
+            why: Refusal::Rule19,
             ..
         }
     ));
 
-    // A function not built yet.
+    // What the evaluator doesn't run is refused with its own error.
     let mut s = Stock::new(None);
-    let p = s.col(s.per_box);
-    let path = s.call(Func::Named("path_length".into()), Type::Int64, &[p]);
-    let is_null = s.call(Func::IsNull, Type::Boolean, &[path]);
-    assert!(matches!(
-        refused(s.filter(is_null)),
-        EvalError::Unsupported {
-            why: Unsupported::NotBuilt,
-            ..
-        }
-    ));
+    let legacy =
+        s.ir.add_expr(Expr::Legacy {
+            text: "qty > 0".into(),
+            ty: Type::Boolean,
+        })
+        .unwrap();
+    let e = refused(s.filter(legacy));
+    assert!(matches!(&e, FilterError::Exec(x) if x.code == "CQ-EXEC-0003"));
+    assert_eq!(e.to_diag().code(), Code::FeatureNotSupported);
 
     // The binary collation is fine.
     let mut s = Stock::new(None);
@@ -266,10 +269,74 @@ fn a_stored_filter_refuses_what_it_cant_keep() {
     assert!(s.filter(is_null).is_ok());
 }
 
+#[test]
+fn a_filter_may_parse_json_and_its_errors_keep_their_sqlstate() {
+    // `CAST(sku AS JSON) IS NOT NULL` (decision 197): JSON parsing is allowed.
+    let mut s = Stock::new(None);
+    let sku = s.col(s.sku);
+    let json =
+        s.ir.add_expr(Expr::Cast {
+            arg: sku,
+            ty: Type::Json,
+        })
+        .unwrap();
+    let not_null = s.call(Func::IsNotNull, Type::Boolean, &[json]);
+    let f = s.filter(not_null).unwrap();
+    assert!(f.matches(&row(1, r#"{"box": 12}"#, 1, None)).unwrap());
+    // Text that isn't JSON fails the write with 22032 (decision 198), and the catalogue code rides along.
+    let e = f.matches(&row(2, "{box", 1, None)).unwrap_err();
+    assert_eq!(e.code(), Code::InvalidJsonText);
+    assert_eq!(e.sqlstate(), "22032");
+    assert!(
+        e.fields()
+            .iter()
+            .any(|x| x.key == "cq" && x.value.to_string() == "CQ-JSON-0002")
+    );
+}
+
+#[test]
+fn every_sqlstate_a_row_can_raise_has_its_own_engine_code() {
+    // The evaluator's codes that a scalar expression can raise on a row (not the operators' or the DML's).
+    let scalar = [
+        "CQ-DOC-0001",
+        "CQ-DOC-0002",
+        "CQ-DOC-0003",
+        "CQ-DOC-0004",
+        "CQ-DOC-0005",
+        "CQ-DOC-0008",
+        "CQ-HIER-0002",
+        "CQ-JSON-0001",
+        "CQ-JSON-0002",
+        "CQ-JSON-0004",
+        "CQ-RUN-0001",
+        "CQ-RUN-0002",
+        "CQ-RUN-0003",
+        "CQ-RUN-0004",
+        "CQ-RUN-0005",
+        "CQ-RUN-0006",
+        "CQ-RUN-0007",
+        "CQ-RUN-0009",
+        "CQ-RUN-0010",
+        "CQ-RUN-0011",
+        "CQ-RUN-0015",
+    ];
+    for (code, state) in crossdb_exec::error::CODES {
+        if !scalar.contains(code) {
+            continue;
+        }
+        let e = FilterError::Exec(crossdb_exec::ExecError {
+            code,
+            sqlstate: state,
+            message: String::new(),
+        });
+        assert_eq!(e.code().sqlstate(), *state, "{code}");
+    }
+}
+
 fn scratch(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "crossdb-eval-{name}-{}-{}",
+        "crossdb-exec-filter-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

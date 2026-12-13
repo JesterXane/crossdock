@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crossdb_ir::expr::{Arg, PathStep};
 use crossdb_ir::{ColId, Expr, ExprId, Func, Ir};
+use crossdb_prims::libm;
 use crossdb_types::document::Document;
 use crossdb_types::key;
 use crossdb_types::ty::Type;
@@ -1697,7 +1698,7 @@ fn named(
             float(f(0)?.sqrt())
         }
         "exp" => {
-            let r = f(0)?.exp();
+            let r = libm::exp(f(0)?);
             if r.is_infinite() && f(0)?.is_finite() {
                 return Err(ExecError::out_of_range("EXP overflowed FLOAT64"));
             }
@@ -1711,7 +1712,11 @@ fn named(
                     name.to_uppercase()
                 )));
             }
-            float(if name == "ln" { x.ln() } else { x.log10() })
+            float(if name == "ln" {
+                libm::ln(x)
+            } else {
+                libm::log10(x)
+            })
         }
         "log" => {
             let (b, x) = (f(0)?, f(1)?);
@@ -1723,7 +1728,7 @@ fn named(
             if b == 1.0 {
                 return Err(ExecError::division_by_zero("LOG with base 1"));
             }
-            float(x.ln() / b.ln())
+            float(libm::ln(x) / libm::ln(b))
         }
         "power" => {
             let (x, y) = (f(0)?, f(1)?);
@@ -1735,25 +1740,29 @@ fn named(
                     "a negative number raised to a fractional power",
                 ));
             }
-            let r = x.powf(y);
+            let r = libm::pow(x, y);
             if r.is_infinite() && x.is_finite() && y.is_finite() {
                 return Err(ExecError::out_of_range("POWER overflowed FLOAT64"));
             }
             float(r)
         }
-        "sin" => float(f(0)?.sin()),
-        "cos" => float(f(0)?.cos()),
-        "tan" => float(f(0)?.tan()),
+        "sin" => float(libm::sin(f(0)?)),
+        "cos" => float(libm::cos(f(0)?)),
+        "tan" => float(libm::tan(f(0)?)),
         "asin" | "acos" => {
             let x = f(0)?;
             domain(
                 (-1.0..=1.0).contains(&x) || x.is_nan(),
                 &format!("{} of a number outside -1 to 1", name.to_uppercase()),
             )?;
-            float(if name == "asin" { x.asin() } else { x.acos() })
+            float(if name == "asin" {
+                libm::asin(x)
+            } else {
+                libm::acos(x)
+            })
         }
-        "atan" => float(f(0)?.atan()),
-        "atan2" => float(f(0)?.atan2(f(1)?)),
+        "atan" => float(libm::atan(f(0)?)),
+        "atan2" => float(libm::atan2(f(0)?, f(1)?)),
         "char_length" | "character_length" => {
             Ok(Some(Value::Int64(text_arg(&a[0]).chars().count() as i64)))
         }

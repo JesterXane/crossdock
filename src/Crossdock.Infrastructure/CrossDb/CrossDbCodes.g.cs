@@ -24,7 +24,7 @@ public static class CrossDbCodes
     public const string DivisionByZero = "DivisionByZero";
     /// <summary>A logarithm was taken of zero or a negative number. (2201E.)</summary>
     public const string InvalidArgumentForLogarithm = "InvalidArgumentForLogarithm";
-    /// <summary>A square root of a negative number, zero to a negative power, or a negative number to a non-integer power. (2201F.)</summary>
+    /// <summary>Zero was raised to a negative power, or a negative number to a non-integer power. (2201F.)</summary>
     public const string InvalidArgumentForPowerFunction = "InvalidArgumentForPowerFunction";
     /// <summary>A number is out of range for its type, or a float operation overflowed or underflowed. (22003.)</summary>
     public const string NumericValueOutOfRange = "NumericValueOutOfRange";
@@ -38,6 +38,24 @@ public static class CrossDbCodes
     public const string InvalidRegularExpression = "InvalidRegularExpression";
     /// <summary>A LIKE pattern has an escape character with nothing valid after it. (22025.)</summary>
     public const string InvalidEscapeSequence = "InvalidEscapeSequence";
+    /// <summary>A value is too long for its type, or a string function's result is too long. (22001.)</summary>
+    public const string StringDataRightTruncation = "StringDataRightTruncation";
+    /// <summary>A JSON object would have the same key twice where unique keys are required. (22030.)</summary>
+    public const string DuplicateJsonObjectKeyValue = "DuplicateJsonObjectKeyValue";
+    /// <summary>A text is not valid JSON. (22032.)</summary>
+    public const string InvalidJsonText = "InvalidJsonText";
+    /// <summary>A SQL/JSON path subscript is out of range or not an integer. (22033.)</summary>
+    public const string InvalidSqlJsonSubscript = "InvalidSqlJsonSubscript";
+    /// <summary>A SQL/JSON path returned more than one item where one is required. (22034.)</summary>
+    public const string MoreThanOneSqlJsonItem = "MoreThanOneSqlJsonItem";
+    /// <summary>A SQL/JSON path returned no item where one is required. (22035.)</summary>
+    public const string NoSqlJsonItem = "NoSqlJsonItem";
+    /// <summary>A strict SQL/JSON path named an object member that does not exist. (2203A.)</summary>
+    public const string SqlJsonMemberNotFound = "SqlJsonMemberNotFound";
+    /// <summary>A SQL/JSON path returned an object or array where a scalar is required. (2203F.)</summary>
+    public const string SqlJsonScalarRequired = "SqlJsonScalarRequired";
+    /// <summary>A SQL/JSON item cannot be converted to the requested type. (2203G.)</summary>
+    public const string SqlJsonItemCannotBeCastToTargetType = "SqlJsonItemCannotBeCastToTargetType";
     /// <summary>A NOT NULL column was given no value. (23502.)</summary>
     public const string NotNullViolation = "NotNullViolation";
     /// <summary>A row would duplicate a key that must be unique. (23505.)</summary>
@@ -148,13 +166,22 @@ public static class CrossDbCodes
         [InvalidArgument] = new("InvalidArgument", "22023", false, "A call passed an argument outside the values it accepts."),
         [DivisionByZero] = new("DivisionByZero", "22012", false, "An expression divided by zero."),
         [InvalidArgumentForLogarithm] = new("InvalidArgumentForLogarithm", "2201E", false, "A logarithm was taken of zero or a negative number."),
-        [InvalidArgumentForPowerFunction] = new("InvalidArgumentForPowerFunction", "2201F", false, "A square root of a negative number, zero to a negative power, or a negative number to a non-integer power."),
+        [InvalidArgumentForPowerFunction] = new("InvalidArgumentForPowerFunction", "2201F", false, "Zero was raised to a negative power, or a negative number to a non-integer power."),
         [NumericValueOutOfRange] = new("NumericValueOutOfRange", "22003", false, "A number is out of range for its type, or a float operation overflowed or underflowed."),
         [InvalidTextRepresentation] = new("InvalidTextRepresentation", "22P02", false, "A text is not a valid value of the type it was converted to."),
         [InvalidDatetimeFormat] = new("InvalidDatetimeFormat", "22007", false, "A text is not a valid date or time."),
         [DatetimeFieldOverflow] = new("DatetimeFieldOverflow", "22008", false, "A date or time field is out of range."),
         [InvalidRegularExpression] = new("InvalidRegularExpression", "2201B", false, "A regular expression is not valid."),
         [InvalidEscapeSequence] = new("InvalidEscapeSequence", "22025", false, "A LIKE pattern has an escape character with nothing valid after it."),
+        [StringDataRightTruncation] = new("StringDataRightTruncation", "22001", false, "A value is too long for its type, or a string function's result is too long."),
+        [DuplicateJsonObjectKeyValue] = new("DuplicateJsonObjectKeyValue", "22030", false, "A JSON object would have the same key twice where unique keys are required."),
+        [InvalidJsonText] = new("InvalidJsonText", "22032", false, "A text is not valid JSON."),
+        [InvalidSqlJsonSubscript] = new("InvalidSqlJsonSubscript", "22033", false, "A SQL/JSON path subscript is out of range or not an integer."),
+        [MoreThanOneSqlJsonItem] = new("MoreThanOneSqlJsonItem", "22034", false, "A SQL/JSON path returned more than one item where one is required."),
+        [NoSqlJsonItem] = new("NoSqlJsonItem", "22035", false, "A SQL/JSON path returned no item where one is required."),
+        [SqlJsonMemberNotFound] = new("SqlJsonMemberNotFound", "2203A", false, "A strict SQL/JSON path named an object member that does not exist."),
+        [SqlJsonScalarRequired] = new("SqlJsonScalarRequired", "2203F", false, "A SQL/JSON path returned an object or array where a scalar is required."),
+        [SqlJsonItemCannotBeCastToTargetType] = new("SqlJsonItemCannotBeCastToTargetType", "2203G", false, "A SQL/JSON item cannot be converted to the requested type."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),

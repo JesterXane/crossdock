@@ -39,7 +39,7 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | 1 | storage | `crossdb-buffer` (built, DB 14), `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
 | 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc`, `crossdb-table` (built, DB 18: tables, secondary and filtered indexes) | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-eval` (the expression evaluator, built in part, DB 18), `crossdb-exec` (the executor built, DB 41), `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec` (the executor built, DB 41; filtered-index predicates, DB 18), `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi` (built, DB 27: embedded mode, the C ABI), `crossdb-cli` (binary) | DB 51, DB 52, DB 137 |
@@ -251,7 +251,7 @@ Per core: queue depth, tasks spawned and completed, polls, poll time, operations
 | `bitset` | Fixed-length bitset in `u64` words (the bitmask layout of `simd`); `RankSelect`, a rank9 index (Vigna, 2008) with select hints | scanning rank and select |
 | `arena` | A bump arena in growing chunks; values with destructors are dropped at reset or drop; reset keeps the chunks | Miri; drop-order and alignment tests |
 | `epoch` | Epoch-based reclamation (Fraser, 2004): pinned guards, retired objects freed two epochs later | Miri; a pinned reader blocking reclamation; concurrent readers and writers never reading freed memory |
-| `libm` (DB 18) | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`, `log10` and `pow` on `f64`, on the algorithms of Sun's fdlibm 5.3 ([netlib.org/fdlibm](https://www.netlib.org/fdlibm/)): the same argument reduction (Payne–Hanek above 2^20 π/2), approximations and coefficients. Only IEEE 754 basic operations, `sqrt` and `floor`, and never a fused multiply-add, so each result is the same bits on every platform; `f64::sin` and its kin call the platform's C library, whose results differ between platforms (JAM-745 decision 104) | every special case of C11 Annex F (F.10) bit for bit; all 2,258 round-to-nearest vectors of libc-test's `sanity`, `special` and `ucb` sets (`crossdb/data/libc-test/`) within 1 ulp of the exact value; the platform's functions on 1,000,000 seeded inputs each, within 1 ulp, where a `log10` disagreement over 1 ulp (glibc's own error) is judged against log10 computed exactly with 256-bit fixed point (`crates/crossdb-prims/tests/libm.rs`) |
+| `libm` (DB 18) | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`, `log10` and `pow` on `f64`, on the algorithms of Sun's fdlibm 5.3 ([netlib.org/fdlibm](https://www.netlib.org/fdlibm/)): the same argument reduction (Payne–Hanek above 2^20 π/2), approximations and coefficients. Only IEEE 754 basic operations, `sqrt` and `floor`, and never a fused multiply-add, so each result is the same bits on every platform; `f64::sin` and its kin call the platform's C library, whose results differ between platforms (JAM-745 decision 104). `crossdb-exec`'s `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `EXP`, `LN`, `LOG`, `LOG10` and `POWER` call it (decision 195) | every special case of C11 Annex F (F.10) bit for bit; all 2,258 round-to-nearest vectors of libc-test's `sanity`, `special` and `ucb` sets (`crossdb/data/libc-test/`) within 1 ulp of the exact value; the platform's functions on 1,000,000 seeded inputs each, within 1 ulp, where a `log10` disagreement over 1 ulp (glibc's own error) is judged against log10 computed exactly with 256-bit fixed point (`crates/crossdb-prims/tests/libm.rs`) |
 
 ### SIMD tiers and measured dispatch
 
@@ -462,31 +462,21 @@ Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` 
 - **Provenance** (decision 16): the base tables each output column may come from, kept while the column passes through; **row ids**: the tables whose row-id column is still an output.
 - **Outer columns**: the columns a subtree uses that no node in it produces. An `Apply` must list exactly its inner side's references to its outer side as `params`, and a returned node may have none.
 
-## The expression evaluator (DB 18)
+## Filtered indexes (DB 18)
 
-`crossdb-eval` (`crossdb/crates/crossdb-eval`, query layer) computes one IR expression over one row (DB 18 decisions 100 to 116). `Evaluator::new(ir)` resolves the collations the IR names; `eval(expr, bindings)` returns the value, `None` for NULL, and `eval_bool` a predicate's three-valued result (`crossdb/crates/crossdb-eval/src/eval.rs`). The columns and parameters come from a `Bindings`; `RowBindings` maps IR columns to positions in a row.
+A filtered index's predicate is a DB 37 IR expression, evaluated by DB 41's expression evaluator in `crossdb-exec` ([Execution](#execution-db-41)). DB 18 first built its own evaluator in a `crossdb-eval` crate; once DB 41 merged, that crate was removed and the filter moved into `crossdb-exec` (DB 18 decisions 121 and 196).
 
-| Area | Semantics | Code |
-| -- | -- | -- |
-| Logic and order | Three-valued logic. Arguments are evaluated left to right, and evaluation stops once the result is known: `AND`, `OR`, `CASE`, `COALESCE`, `IN` (decision 116). | `src/eval.rs`, `Evaluator::call` |
-| Comparison | Values compare as their `row-key/1` bytes, so NaN equals NaN and sorts above every number, and −0 equals +0 (decision 113). `TEXT` compares in its collation: an explicit `COLLATE` first, then a column's, else code point order. Rows compare field by field, with ISO/IEC 9075-2's NULL rules. | `src/eval.rs`, `compare`, `equal` |
-| Integers | Computed in 256 bits and checked against the result type: an overflow is CQ-RUN-0002 (22003), and a zero divisor is CQ-RUN-0001 (22012). Division truncates toward zero, and the remainder takes the dividend's sign. | `src/num.rs`, `arith` |
-| `DECIMAL` | Computed exactly on 256-bit coefficients, then rounded once to the result scale, a half away from zero (decision 114). More digits than the precision allows is 22003. | `src/num.rs`, `arith`, `rescale_i256` |
-| Floats | Computed by `crossdb-types`' IEEE 754 core, round to nearest, ties to even. As in PostgreSQL, division by zero is 22012, and a finite overflow, or a non-zero product or quotient that underflows to zero, is 22003 (decision 112). The remainder is exact (C's `fmod`). | `src/num.rs`, `float_arith`, `fmod` |
-| `CAST` | Between numbers (floats round to even, `DECIMAL`s a half away from zero), `BOOLEAN` and integers, text and every non-date type, arrays and rows element by element, and `ANY`. Bad text is CQ-RUN-0003 (22P02). | `src/cast.rs` |
-| Functions | `ABS`, `SIGN`, `CEIL`, `FLOOR`, `ROUND`, `TRUNC`, `MOD`, `GREATEST`, `LEAST`, `COALESCE`, `NULLIF`, `PI`, `SQRT`, `EXP`, `LN`, `LOG`, `LOG10`, `POWER`, the trigonometric functions, all from `grammar/functions-1.txt`. Math domain errors are 2201E (CQ-RUN-0009) and 2201F (CQ-RUN-0010), as in PostgreSQL (decision 115). The libm is `crossdb-prims`' (decision 104). `ROUND(float, n)` rounds the exact binary value, so 2.675 rounds to 2.67. | `src/math.rs`, `src/num.rs`, `round` |
-
-The text, date and time, regular-expression, JSON and graph functions, and the aggregates and windows, return `FeatureNotSupported` (0A000) until they are built. Every error becomes a DB 11 error through `EvalError::to_diag`, with the catalogue code as its `cq` field (decision 111).
-
-**Filtered indexes.** `IrFilter::new(ir, predicate, columns, text)` wraps a predicate as the `RowFilter` that `crossdb-table` calls on every write (decision 103). It refuses, when it is made:
+`IrFilter::new(ir, predicate, columns, text)` (`crossdb/crates/crossdb-exec/src/filter.rs`) compiles the predicate once, with each IR column mapped to its position in the table's rows, and wraps it as the `RowFilter` that `crossdb-table` calls on every insert, update and delete (decision 103). It refuses, when it is made:
 
 - a predicate that is not `BOOLEAN`;
 - parameters, and columns the table doesn't bind;
-- anything non-deterministic;
-- anything not built yet;
-- rule 19 code, which does not ship until DB 18a (decision 107): a comparison in a non-binary collation, `LIKE`, `SIMILAR` and `LIKE_REGEX`, dates and times, JSON parsing, and the text functions.
+- anything non-deterministic (`CURRENT_*`, `LOCAL*`);
+- rule 19 code, which does not ship until DB 18a (decision 107): a comparison or `COLLATE` in a non-binary collation, `LIKE`, `SIMILAR` and `LIKE_REGEX`, dates and times (their casts, comparisons, arithmetic, `EXTRACT`, `OVERLAPS`, `AT TIME ZONE`), `SUBSTRING`, `TRIM`, `OVERLAY`, and the Unicode text functions of `grammar/functions-1.txt`;
+- whatever the evaluator can't compile, with the evaluator's own error.
 
-A row is in the index when the predicate is TRUE. An evaluation error fails the write with its code (decision 106). The test `a_filtered_index_is_kept_by_an_ir_predicate` (`crossdb/crates/crossdb-eval/tests/filter.rs`) proves this on a real data directory.
+The SQL/JSON functions, JSON parsing and document paths are allowed (decision 197). The elementary functions (`SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `EXP`, `LN`, `LOG`, `LOG10`, `POWER`) are `crossdb-prims`' libm, built on fdlibm's algorithms, so a filter gives the same bits on every platform (decisions 104 and 195); Rust's own `f64` methods document their precision as non-deterministic ([`f64`](https://doc.rust-lang.org/std/primitive.f64.html), "Unspecified precision").
+
+A row is in the index when the predicate is TRUE; FALSE and unknown leave it out, as `WHERE` does. An evaluation error fails the write with its SQLSTATE (decision 106): `FilterError` maps the evaluator's error to the engine code with the same SQLSTATE in [CrossDB-Error-Codes](CrossDB-Error-Codes), with the CrossQL catalogue code as its `cq` field. DB 18 added the codes the SQL/JSON and string-length errors needed (decision 198). A syntax-class SQLSTATE (a SQL/JSON path text that doesn't parse, found when the filter is compiled) is reported as `CrossQlError`. The tests in `crossdb/crates/crossdb-exec/tests/filter.rs` prove this, `a_filtered_index_is_kept_by_an_ir_predicate` on a real data directory.
 
 ## Access paths and EXPLAIN (DB 46)
 

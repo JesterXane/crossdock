@@ -75,7 +75,7 @@ pub struct TableDef {
 
 /// A filtered index's predicate (DB 18 decisions 27 and 103): it decides, for a row's values in column order,
 /// whether the row has an entry in the index. The table layer sits below the query layer, so it knows the filter
-/// only through this trait; `crossdb-eval` implements it for a CrossQL predicate in the IR (decision 101).
+/// only through this trait; `crossdb-exec`'s `filter::IrFilter` implements it for a CrossQL predicate in the IR (decisions 103 and 196).
 ///
 /// A filter is deterministic: the same row always gives the same answer, on every machine, or an index would differ
 /// from a rebuild of it. An error fails the write that asked (decision 106).
