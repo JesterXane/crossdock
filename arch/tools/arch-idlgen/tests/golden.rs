@@ -1,5 +1,5 @@
 //! Rule 14: the generated code of every valid golden file of format 1 (`arch/crates/arch-idl/golden/idl/v1/`) and
-//! format 2 (`v2/`, streams, ARCH 7). For each
+//! format 2 (`v2/`, streams, ARCH 7) and format 3 (`v3/`, `@batch`, ARCH 8). For each
 //! `<name>.cxi` with a `.model` file, the generator's six files must equal `<name>.csproj`, `<name>.service.cxd`,
 //! `<name>.cs`, `<name>.Cargo.toml`, `<name>.lib.rs` and `<name>.rs`. The C# and Rust of `sample` and `sample_base`
 //! are compiled by `tests/Crossdock.ContractIdl.Tests` and `arch/testing/arch-idl-compile`.
@@ -37,6 +37,11 @@ fn every_valid_golden_file_generates_its_golden_code() {
 #[test]
 fn every_valid_format_2_golden_file_generates_its_golden_code() {
     check_generated(&version_dir(2), 3);
+}
+
+#[test]
+fn every_valid_format_3_golden_file_generates_its_golden_code() {
+    check_generated(&version_dir(3), 2);
 }
 
 fn check_generated(dir: &Path, at_least: usize) {

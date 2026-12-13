@@ -1,0 +1,7 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+service S {
+  @batch(max: 10)
+  m(1: a: list<text>) -> int64;
+}

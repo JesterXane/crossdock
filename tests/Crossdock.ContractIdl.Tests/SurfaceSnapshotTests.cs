@@ -99,6 +99,7 @@ public partial class SurfaceSnapshotTests
     {
         string[] allowed =
         [
+            "Crossdock.Kernel.BatchApiAttribute",
             "Crossdock.Kernel.CacheHintAttribute",
             "Crossdock.Kernel.CommandAttribute",
             "Crossdock.Kernel.ContractFieldAttribute",

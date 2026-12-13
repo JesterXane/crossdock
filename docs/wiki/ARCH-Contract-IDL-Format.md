@@ -1,6 +1,6 @@
 # ARCH Contract IDL Format
 
-_Last updated: 2026-12-11, during JAM-669 (ARCH 2). Format 1 was approved by the user on 2026-12-10 and amended in place by ARCH 2 on 2026-12-11 (constants, `@command`, the Kernel and the snapshots; see [Versioning](#versioning))._
+_Last updated: 2026-12-13, during JAM-675 (ARCH 8). Format 1 was approved by the user on 2026-12-10 and amended in place by ARCH 2 on 2026-12-11 (constants, `@command`, the Kernel and the snapshots; see [Versioning](#versioning)). Format 2 (streams) is ARCH 7's, and format 3 (`@batch`) and the location-transparent callers are ARCH 8's._
 
 A **contract IDL** file, `<package>.cxi`, declares one contract package: the records, enums and services that a bounded context publishes, or the shared types of the Kernel. It is the only source of a contract. `arch-idlgen` (`arch/tools/arch-idlgen`) reads every `.cxi` file under `contracts/` and writes the C# that the .NET modules compile against and the Rust that `arch/` uses. A person runs the generator and commits its output. CI fails if a committed file differs from a fresh run.
 
@@ -211,6 +211,17 @@ The paths are written in full in generated code, as for every other type. The he
 
 **Golden files.** `arch/crates/arch-idl/golden/idl/v2/` holds the streaming cases, valid and invalid, with every `bad-stream` case. `golden/idl/v1/` is unchanged and still read. `arch/formats.txt` registers `contract-idl 2`.
 
+## Format 3: batch methods
+
+_Approved by the user in ARCH 8 (JAM-675, decisions 10, 17, 18 and 23) and built there._
+
+Format 3 adds the annotation **`@batch`** for ARCH 8's chatty-interface checks: it marks a method that takes many inputs in one call, so a loop is not needed to call it. A format-3 reader reads every format-1 and format-2 file to the same model and generates the same code, so a file needs no version marker. Formats 1 and 2 refuse `@batch` as `bad-annotation`.
+
+- **`@batch`**, on a method, with no arguments. The method must be unary (no `stream` on either side) and have at least one parameter whose type is `list<T>` or `map<K, V>` (optional or not). Anything else, and `@batch` given twice, is `bad-annotation`. `@batch` may be combined with `@cache` and `@command`.
+- **Bumps.** Adding or removing `@batch` is a minor change, like `@cache`. The snapshot prints `@batch` where the source has it, so a snapshot of a package that uses it is a format-3 file.
+- **Generated code.** C#: `[BatchApi]` on the interface method. `BatchApiAttribute` is hand-written in the Kernel, beside `CacheHintAttribute` and `CommandAttribute` (decision 23, with its reason in `contracts/kernel.changes`). Rust: `pub const <SERVICE>_<METHOD>_IS_BATCH: bool = true;` and a doc line on the trait method that names it, as for `@command`; the wire package's client, `Local` and caller methods carry the doc line `Batch API (\`@batch\`): exempt from the chatty-interface check.`, which `arch-chatty` reads ([Location transparency](#location-transparency-arch-8)). The header of a file generated from a source that uses `@batch` names format 3; every other source's headers are unchanged.
+- **Golden files.** `arch/crates/arch-idl/golden/idl/v3/` holds the `@batch` cases, valid and invalid. `golden/idl/v1/` and `golden/idl/v2/` are unchanged and still read. `arch/formats.txt` registers `contract-idl 3`.
+
 ## Wire packages (ARCH 7)
 
 _Approved by the user in ARCH 7 (JAM-674, decisions 5, 7, 9, 17, 21, 23, 47 to 52 and 55) and built there._
@@ -316,6 +327,32 @@ What differs from the Rust side:
 - **Unlistened streams.** A caller that never enumerates a server stream should dispose its enumerator; otherwise the call stays open until its deadline.
 - **`-> T? ! E`** can't be generated: `Result<T, TError>` constrains `T` to `notnull`. The contract generator has this limit for every method of that form, not only on the wire.
 
+### Location transparency (ARCH 8)
+
+_Approved by the user in ARCH 8 (JAM-675, decisions 1, 2, 6, 11, 13, 16, 20 to 22) and built there._
+
+Calling code uses the contract and never knows whether the callee runs in the same process, in another process over HTTP/2, or (C# calling Rust) as a native library loaded into the .NET process. The wire package adds, for each service:
+
+| | C# | Rust |
+| -- | -- | -- |
+| In-process adapter | `CatalogLocal(ICatalog implementation, RpcLocalOptions options)`: implements `ICatalog` | `CatalogLocal<S: CatalogServer>`: the client's method signatures |
+| One caller type | `ICatalog` itself: the client, `CatalogLocal` and the native client all implement it | `CatalogCaller<C: Channel, S: CatalogServer>`, an enum of `Remote(CatalogClient<C>)` and `Local(CatalogLocal<S>)` with the client's method signatures (decision 22) |
+| Registration | `services.AddCatalog(RpcBindings bindings)`: registers `ICatalog` as the binding says | `Bindings::catalog(&self, ...)`: gives the `CatalogCaller` the binding says |
+
+**The in-process adapter** (decision 2) calls the implementation directly, but runs what a remote call runs around it:
+- the minimum budget and an expired deadline fail the call with `DEADLINE_EXCEEDED` before the implementation runs ([Deadlines](ARCH-RPC-Format#deadlines-and-cancellation));
+- the callee runs in the caller's call context: the deadline, cancellation and metadata, with the actor and correlation ID set in a new DI scope in C# (decision 13);
+- a command's `idempotency-key` is checked against parameter 1, as the server does.
+
+**Strict mode** (`StrictMode` in C#, `strict` in Rust; off by default, on in test hosts, decision 21) also writes the request and the reply through the cxw codec and reads them back, so a value that would not survive the wire fails in-process too, and counts calls per method within one call context (one inbound call: a handler's `CallContext` or `RpcScope`, or a scope a test opens; a nested handler on the callee side has its own count; decision 25): a method that is not `@batch`, called a second time in the same context, fails with `FAILED_PRECONDITION` and the message `chatty call: <path> called twice in one call context` (decision 9).
+
+**Bindings** (decision 11): a table from service name (the `.cxi` package and service, for example `pim.ItemCatalog`) to one binding:
+- `local`: the in-process adapter over the implementation registered in the same host;
+- `remote <address>`: the generated client over HTTP/2 to that address (the loopback in monolith mode);
+- `native <library path>` (C# only, decision 1): the generated client over a native channel to a Rust service loaded from that library ([ARCH RPC FFI Format](ARCH-RPC-FFI-Format)).
+
+A service with no binding is a startup error. ARCH 9 will fill the table from the topology manifest, and ARCH 11 will replace fixed addresses with discovery.
+
 
 ## Packages and versions
 
@@ -356,7 +393,7 @@ Names are converted for each language:
 
 - A record becomes `public sealed record Name(...)`, with positional parameters in field-number order. Each parameter is marked `[property: ContractField(n)]`.
 - A service becomes `public interface IName`. Each method is `Task<Result<T, E>> NameAsync(..., CancellationToken cancellationToken = default)`, or `Task<T>` without `! E`.
-- `@cache(max_age: …)` becomes `[CacheHint(maxAgeSeconds: …)]` on the method, and `@command` becomes `[Command]`.
+- `@cache(max_age: …)` becomes `[CacheHint(maxAgeSeconds: …)]` on the method, `@command` becomes `[Command]`, and `@batch` (format 3) becomes `[BatchApi]`.
 - Every generated record, enum, interface and constants class carries .NET's [`[GeneratedCode("arch-idlgen", "1")]`](https://learn.microsoft.com/en-us/dotnet/api/system.codedom.compiler.generatedcodeattribute), so a test can tell generated types from hand-written ones by reflection (approved by the user on 2026-12-11).
 - `Result<T, TError>`, `ContractFieldAttribute`, `CacheHintAttribute` and `CommandAttribute` are hand-written in the Kernel project, namespace `Crossdock.Kernel` (ARCH 2, approved by the user on 2026-12-11).
 - A project may hold hand-written `.cs` files beside its generated file, for C# that the IDL cannot express. They are part of the package's public surface and of its C# snapshot ([Snapshots and version bumps](#snapshots-and-version-bumps)).
@@ -407,7 +444,7 @@ The Kernel is the package `kernel` (`contracts/kernel.cxi`): the small set of ty
 
 A package's **public surface** is its checked model plus the public C# of its hand-written files. Each package keeps a committed snapshot of it, and CI fails when the surface changes without the right version bump (ARCH 2, approved by the user on 2026-12-11).
 
-**The IDL snapshot**, `contracts/<package>.api`, is the package as it was last released, printed as canonical `.cxi`. It is itself a format-1 file that `arch-idl` reads:
+**The IDL snapshot**, `contracts/<package>.api`, is the package as it was last released, printed as canonical `.cxi`. It is itself a `.cxi` file that `arch-idl` reads, of the lowest format that holds it (1, or 2 with streams, or 3 with `@batch`):
 
 - the header comment `// Snapshot of contracts/<package>.cxi, written by arch-idlgen snapshot. Do not edit.`, then the package's doc comment, `@owner`, `package` line and `use` lines in source order;
 - then the package constants, then the records, enums and services, each group in source order and each item preceded by its doc comment; in a service, its constants before its methods; fields, values, parameters and reserved numbers in source order; one constant or declaration per block, with a blank line between blocks;
@@ -418,7 +455,7 @@ A package's **public surface** is its checked model plus the public C# of its ha
 | Bump | Changes |
 | -- | -- |
 | **major** | removing a record, enum, service, method, constant, field, parameter or enum value; renumbering; changing a type; renaming anything (the generated names are the C# and Rust API); adding a required (non-optional) field or parameter; adding or removing `@command`; changing a constant's value; removing a reserved number, which would let it be reused |
-| **minor** | adding a record, enum, service, method, constant, optional field or parameter, or enum value; adding, changing or removing `@cache` |
+| **minor** | adding a record, enum, service, method, constant, optional field or parameter, or enum value; adding, changing or removing `@cache`; adding or removing `@batch` (format 3) |
 | **patch** | doc comments; adding a reserved number (approved by the user on 2026-12-11) |
 
 With no difference, the version must equal the snapshot's. With a difference, it must be exactly the next version of the needed size: from `1.2.3`, `2.0.0` (major), `1.3.0` (minor) or `1.2.4` (patch). `@owner` and `use` lines are not part of the surface. A package with no snapshot fails `check` until `arch-idlgen snapshot` writes one. Each failure names the package, the bump it needs and the first change that needs it.

@@ -73,6 +73,9 @@ pub fn canonical(model: &Model, file: &File) -> String {
                     if m.is_command() {
                         let _ = writeln!(o, "    command");
                     }
+                    if m.is_batch() {
+                        let _ = writeln!(o, "    batch");
+                    }
                     for p in &m.params {
                         field(&mut o, model, file, &[], 2, "param", p);
                     }
