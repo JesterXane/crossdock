@@ -10,6 +10,7 @@ pub mod collation;
 pub mod locale;
 pub mod norm;
 pub mod props;
+pub mod regex;
 pub mod uca;
 
 /// The Unicode version these tables were generated from.

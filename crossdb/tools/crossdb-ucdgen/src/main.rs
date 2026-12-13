@@ -13,6 +13,7 @@ mod cldr;
 mod emit;
 mod locale;
 mod norm;
+mod regex;
 mod rules;
 mod uca;
 mod ucd;

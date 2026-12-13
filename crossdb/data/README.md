@@ -19,7 +19,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 
 ## Unicode 18.0.0
 
-Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names.
+Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names, and `ucd/PropertyAliases.txt`, `ucd/PropertyValueAliases.txt`, `ucd/ScriptExtensions.txt` and `ucd/extracted/DerivedBinaryProperties.txt`, fetched 2026-12-13 by DB 18 (JAM-745) for the ECMA-262 regular expressions' property escapes.
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
@@ -35,7 +35,10 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/ucd/DerivedNormalizationProps.txt` | 1396877 | `98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd` |
 | `unicode/18.0.0/ucd/NormalizationTest.txt` | 2863708 | `25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3` |
 | `unicode/18.0.0/ucd/PropList.txt` | 149040 | `f438f532e8737bb8a2702126cdf9c4af5e357c58c7acf9d9eb2fc7c1a1d955d6` |
+| `unicode/18.0.0/ucd/PropertyAliases.txt` | 9900 | `83b8df695f9da543dba02b0be2b8bd72f0b52836ad264be113c6d285021ef025` |
+| `unicode/18.0.0/ucd/PropertyValueAliases.txt` | 83536 | `06c4c8eaf7b0bf34abe73b113da1215bd784ac254d4c223600b90267caa4bbbd` |
 | `unicode/18.0.0/ucd/ReadMe.txt` | 729 | `b0ea442f29dee90584aacd3665a6e1ce87ffc917a4d31f34e1916d2d6f7f9205` |
+| `unicode/18.0.0/ucd/ScriptExtensions.txt` | 21145 | `5c9d34a922f687726f2a8bcf57d49f905987e51f1b21b58c95a00fbe255cec23` |
 | `unicode/18.0.0/ucd/Scripts.txt` | 196089 | `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a` |
 | `unicode/18.0.0/ucd/SpecialCasing.txt` | 17422 | `8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2` |
 | `unicode/18.0.0/ucd/UnicodeData.txt` | 2243593 | `0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950` |
@@ -46,6 +49,7 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/ucd/auxiliary/WordBreakProperty.txt` | 116210 | `8dbfa17063e11084201f33c3e76d485d3b9166930c71db8e39ed1c9234171aec` |
 | `unicode/18.0.0/ucd/auxiliary/WordBreakTest.txt` | 322136 | `3dd70c071781276067c680d87303f60434adce7b067bd063194af374edad86a5` |
 | `unicode/18.0.0/ucd/emoji/emoji-data.txt` | 108719 | `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1` |
+| `unicode/18.0.0/ucd/extracted/DerivedBinaryProperties.txt` | 18081 | `f4336d325727d94c31f06b660488f5213a5b6f6cf8bb55b090f87bac704805a5` |
 
 ## CLDR 49
 
