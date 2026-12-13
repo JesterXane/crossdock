@@ -1,0 +1,16 @@
+[package]
+name = "arch-wire"
+description = "The cxw encoding, its JSON mapping and the length-prefixed framing of ARCH's RPC protocol (ARCH 7, JAM-674; wiki ARCH-RPC-Format)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+arch-json = { path = "../arch-json" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+
+[package.metadata.policy]
+# Beside arch-json, which the JSON mapping uses (JAM-674 decision 23).
+layer = "foundation"

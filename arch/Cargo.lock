@@ -216,6 +216,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "crossdb-types",
+]
+
+[[package]]
 name = "contract-kernel"
 version = "0.1.0"
 dependencies = [

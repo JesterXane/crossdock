@@ -32,6 +32,17 @@ pub enum Value {
 pub struct Number(String);
 
 impl Number {
+    /// The number whose text is `text`, if `text` is exactly one number of RFC 8259 §6's grammar (no whitespace).
+    pub fn parse(text: &str) -> Option<Number> {
+        if text.bytes().any(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        match parse(text.as_bytes(), &Limits::default()) {
+            Ok(Value::Number(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     /// The number's text, as it appeared in the input or as it was made.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -593,6 +604,22 @@ mod tests {
         assert_eq!(p("false").unwrap(), Value::Bool(false));
         assert_eq!(p("\"a\"").unwrap(), Value::str("a"));
         assert_eq!(p("0").unwrap().as_u64(), Some(0));
+    }
+
+    #[test]
+    fn a_number_is_made_only_from_number_text() {
+        assert_eq!(
+            Number::parse("-1.5")
+                .map(|n| n.as_str().to_owned())
+                .as_deref(),
+            Some("-1.5")
+        );
+        assert_eq!(Number::parse("100").map(|n| n.as_u64()), Some(Some(100)));
+        for bad in [
+            "", " 1", "1 ", "01", "1.", ".5", "+1", "NaN", "\"1\"", "[1]",
+        ] {
+            assert_eq!(Number::parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

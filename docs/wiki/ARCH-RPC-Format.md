@@ -182,6 +182,8 @@ Skipped fields are not kept. A record that is decoded and written again loses th
 
 - **`list<T>` of a `VARINT`, `I32` or `I64` type** is packed: one `LEN` field holding the values one after another, as Protocol Buffers packs repeated scalars.
 - **`list<T>` of a `LEN` type** (text, binary, uuid, wide decimals, records, lists, maps) is one field per item, in list order. A reader accepts the items even when other fields come between them.
+- **A list item that is a list or map** (`list<list<T>>`, `list<map<K, V>>`) is one `LEN` field holding an implicit record whose field 1 is the inner list or map, under these rules (decision 27). So an empty inner list is an empty record.
+- **A map value** follows the record field rules as field 2 of its entry: a list value is packed or repeated in field 2, an optional value (`map<K, V?>`) is absent when field 2 is absent, and an empty list or map value is no field 2.
 - **An empty list** is written as no field at all. A reader reads a missing list field as empty. So a required list never fails as "missing".
 - **`list<T?>`:** each item is one `LEN` field holding an implicit record: field 1 is the item, absent when the item is absent. Packing is not used.
 - **`map<K, V>`** is one `LEN` entry per key, holding an implicit record with the key as field 1 and the value as field 2, as Protocol Buffers' map entries. A writer sorts the entries by key: numbers by value, `boolean` false first, `text` by its UTF-8 bytes, `uuid` by its 16 bytes and `date` by day. A reader refuses a repeated key. An empty map is no field.
@@ -210,13 +212,13 @@ The reply of a unary or client-streaming call is an implicit record:
 | `-> T?` | field 1: the value, absent when the result is absent |
 | `-> T ! E` | exactly one of field 1 (the value) or field 2 (the error, a record or an enum) |
 
-A server-streaming method with `! E` sends its error as the call's only message, the implicit record with field 2, before any item. Its items follow only when it doesn't fail. A reader refuses a reply with both fields, or neither for `! E`.
+A server-streaming method with `! E` sends its error as the call's only message, the implicit record with field 2, before any item. Its items follow only when it doesn't fail. A reader refuses a reply with both fields. With neither field, a `! E` reply whose result is a list or map is a success with the empty list or map, since an empty list or map is no field (decision 30); any other `! E` reply with neither is refused.
 
 ### Limits
 
 A reader refuses, with status 3 (`INVALID_ARGUMENT`) on the server or 13 (`INTERNAL`) on the client:
 
-- records nested more than 64 deep, counting lists, maps and implicit records;
+- records nested more than 64 deep, counting lists, maps and implicit records. The message is depth 1; each record, implicit record and map entry inside it is one deeper; a packed list adds no depth (decision 29). In JSON, each object that is a record is one deeper;
 - a `LEN` longer than the bytes left in its record;
 - a list or map with more than 1,048,576 items.
 
@@ -239,7 +241,7 @@ Every refusal has a stable code, the same in Rust and C#. The golden `bad-` file
 | `bad-uuid` | a `uuid` that is not exactly 16 bytes |
 | `bad-decimal` | a wide decimal (p > 18) that is empty or not in minimal two's complement |
 | `repeated-key` | a map with a repeated key |
-| `bad-reply` | a reply record with both field 1 and field 2, or neither for `! E` |
+| `bad-reply` | a reply record with both field 1 and field 2, or neither for `! E` when the result is not a list or map |
 | `too-deep` | records nested more than 64 deep |
 | `too-many-items` | a list or map with more than 1,048,576 items |
 
