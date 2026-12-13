@@ -56,9 +56,13 @@ pub mod code {
     pub const PROJECT_FILE: &str = "project-file";
     /// A generated wiki page that is not up to date (`pages --check`).
     pub const STALE_PAGE: &str = "stale-page";
+    /// A problem catalog (`problems.cxp`, ARCH 5) that is not next to a `Cargo.toml`, whose module is not its
+    /// service's name, or whose module another catalog or the chassis already uses. A catalog that does not parse
+    /// is reported with the format's code (wiki ARCH-Problem-Catalog-Format, Errors).
+    pub const PROBLEM_CATALOG: &str = "problem-catalog";
 
     /// Every code of `arch-fitness`'s own, in the order above.
-    pub const ALL: [&str; 13] = [
+    pub const ALL: [&str; 14] = [
         MISSING_DESCRIPTOR,
         ORPHAN_DESCRIPTOR,
         DUPLICATE_NAME,
@@ -72,6 +76,7 @@ pub mod code {
         TIER,
         PROJECT_FILE,
         STALE_PAGE,
+        PROBLEM_CATALOG,
     ];
 }
 

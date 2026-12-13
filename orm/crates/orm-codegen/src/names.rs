@@ -49,24 +49,37 @@ pub fn upper(name: &str) -> String {
 /// The names generated in one Rust namespace, each with what made it, so a second claim is a located error.
 pub struct Names {
     scope: String,
+    code: &'static str,
     seen: HashMap<String, String>,
 }
 
 impl Names {
+    /// The names of one Rust namespace; a collision is a `rust-name` error.
     pub fn new(scope: impl Into<String>) -> Names {
         Names {
             scope: scope.into(),
+            code: crate::RUST_NAME,
             seen: HashMap::new(),
         }
     }
 
-    /// Claims `name` for `what`, or fails with `rust-name` at `pos`.
+    /// The names of one C# declaration space; a collision is a `csharp-name` error.
+    pub fn csharp(scope: impl Into<String>) -> Names {
+        Names {
+            scope: scope.into(),
+            code: crate::CSHARP_NAME,
+            seen: HashMap::new(),
+        }
+    }
+
+    /// Claims `name` for `what`, or fails with this namespace's code at `pos`.
     pub fn claim(&mut self, name: &str, what: &str, pos: Pos) -> Result<(), Error> {
         if let Some(first) = self.seen.get(name) {
-            return Err(Error::rust_name(
+            return Err(Error {
+                code: self.code,
                 pos,
-                format!("{what} and {first} both become `{name}` in {}", self.scope),
-            ));
+                message: format!("{what} and {first} both become `{name}` in {}", self.scope),
+            });
         }
         self.seen.insert(name.to_string(), what.to_string());
         Ok(())

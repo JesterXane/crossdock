@@ -14,11 +14,43 @@ namespace Crossdock.ContractIdl.Tests;
 /// </summary>
 public partial class SurfaceSnapshotTests
 {
-    public static TheoryData<string, string> Packages => new()
+    /// <summary>
+    /// Every contract package, read from <c>contracts/*.cxi</c> (ARCH 5, JAM-672), so a new package cannot go
+    /// unpinned: its assembly must be referenced by this project, or loading it fails the test.
+    /// </summary>
+    public static TheoryData<string, string> Packages
     {
-        { "kernel", "Crossdock.Kernel" },
-        { "pim", "Crossdock.Pim.Contracts" },
-    };
+        get
+        {
+            var data = new TheoryData<string, string>();
+            foreach (var file in Directory.GetFiles(Path.Combine(Repo.Root, "contracts"), "*.cxi").Order(StringComparer.Ordinal))
+            {
+                var package = Path.GetFileNameWithoutExtension(file);
+                data.Add(package, AssemblyName(package));
+            }
+
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// A package's C# assembly, as arch-idlgen names it (wiki ARCH-Contract-IDL-Format, "Generated code"):
+    /// <c>Crossdock.Kernel</c> for the Kernel, otherwise <c>Crossdock.&lt;Package&gt;.Contracts</c> with each
+    /// snake-case part capitalized.
+    /// </summary>
+    public static string AssemblyName(string package) =>
+        package == "kernel"
+            ? "Crossdock.Kernel"
+            : "Crossdock." + string.Concat(package.Split('_').Select(p => char.ToUpperInvariant(p[0]) + p[1..])) + ".Contracts";
+
+    [Fact]
+    public void Packages_are_read_from_the_contracts_folder()
+    {
+        var packages = Packages.Select(row => (string)row[0]).ToList();
+        Assert.Contains("kernel", packages);
+        Assert.Contains("pim", packages);
+        Assert.Equal("Crossdock.SampleBase.Contracts", AssemblyName("sample_base"));
+    }
 
     [Theory]
     [MemberData(nameof(Packages))]

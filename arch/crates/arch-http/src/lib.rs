@@ -151,7 +151,8 @@ impl Response {
     }
 }
 
-/// The reason phrase for a status code (RFC 9110 §15), or "" for codes without one here. HTTP/2 has no reason
+/// The reason phrase for a status code (RFC 9110 §15; 428, 429 and 511 from RFC 6585, 425 from RFC 8470, 451 from
+/// RFC 7725), or "" for codes without one here. HTTP/2 has no reason
 /// phrase; HTTP/1.1 clients ignore it (RFC 9112 §4).
 pub fn reason(status: u16) -> &'static str {
     match status {
@@ -165,21 +166,37 @@ pub fn reason(status: u16) -> &'static str {
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
+        402 => "Payment Required",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
         408 => "Request Timeout",
         409 => "Conflict",
+        410 => "Gone",
         411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Content Too Large",
         414 => "URI Too Long",
         415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
+        421 => "Misdirected Request",
         422 => "Unprocessable Content",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        502 => "Bad Gateway",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         505 => "HTTP Version Not Supported",
+        511 => "Network Authentication Required",
         _ => "",
     }
 }

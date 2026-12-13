@@ -158,6 +158,31 @@ jobs:
           for n in 1 2 3 4; do
             cargo run -q -p arch-contracts-demo --locked -- --scene "$n"
           done
+
+      # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of
+      # this checkout, so the steps after this one still build the repo as committed. The worktree runs the same gates
+      # as the steps above on the scaffolded service, then `drift` must find nothing. Nothing generated is committed.
+      # x86_64 Linux only: the scaffolder runs `dotnet test` to write the C# surface snapshot.
+      - name: Scaffolded service passes every gate (ARCH 5)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          DOTNET_NOLOGO: "1"
+          CARGO_TARGET_DIR: ${{ github.workspace }}/arch/target
+        run: |
+          w="$RUNNER_TEMP/scaffold"
+          git -C .. worktree add --detach "$w" HEAD
+          cd "$w/arch"
+          cargo run -q -p arch-scaffold -- new foo --root ..
+          "$RUNNER_TEMP/policy/crossdb-policy" check --root . --github arch/
+          "$RUNNER_TEMP/policy/crossdb-policy" formats --root . --github arch/
+          cargo build --workspace --all-targets --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo fmt --all --check
+          cargo test --workspace --locked
+          cargo run -q -p arch-fitness --locked -- check --root .. --github
+          cargo run -q -p arch-fitness --locked -- pages --root .. --check --github
+          cargo run -q -p arch-idlgen --locked -- check --root .. --github
+          cargo run -q -p arch-scaffold --locked -- drift foo --root ..
       # ARCH 59 (JAM-727 decision 90): what the runner's kernel offers for io.weight (decision 88: iocost enabled in
       # io.cost.qos, or BFQ as the scheduler). Printed only; never fails.
       - name: Kernel io.weight support (Linux)

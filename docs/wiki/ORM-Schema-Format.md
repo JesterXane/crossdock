@@ -342,7 +342,7 @@ The path `by_brand` needs no index of its own: `ix_item_fk_brand_id`'s leading c
 
 ## Query checking
 
-ORM 4 (JAM-961; crate `orm/crates/orm-query`, layer `query`) checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, so the ORM never has a second CrossQL parser. It reads a file `orm-compile` accepted, and gives each declared query a typed **signature**. The code generators build typed methods from the signatures: ORM 5 for Rust ([ORM Rust Output](ORM-Rust-Output)), ORM 6 (planned) for C#. A test runs these checks over every module schema file on each `cargo test` in `orm.yml`, so a wrong query fails **Build and test** (decision 13). Like the parser and the compiler, the checker stops at the first error, in file order.
+ORM 4 (JAM-961; crate `orm/crates/orm-query`, layer `query`) checks every CrossQL text in a schema file with CrossDB's own parser, binder and planner, so the ORM never has a second CrossQL parser. It reads a file `orm-compile` accepted, and gives each declared query a typed **signature**. The code generators build typed methods from the signatures: ORM 5 for Rust ([ORM Rust Output](ORM-Rust-Output)), ORM 6 for C# ([ORM C# Output](ORM-CSharp-Output)). A test runs these checks over every module schema file on each `cargo test` in `orm.yml`, so a wrong query fails **Build and test** (decision 13). Like the parser and the compiler, the checker stops at the first error, in file order.
 
 ### Steps
 

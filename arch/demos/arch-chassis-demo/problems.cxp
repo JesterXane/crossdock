@@ -1,0 +1,10 @@
+# Problem types of the ARCH 4 demo service (problem catalog format 1): wiki ARCH-Problem-Catalog-Format. Read by
+# build.rs (the constants in src/main.rs) and by `arch-fitness pages` (the Problem Types page).
+format: 1
+module: demo
+
+types:
+  - code: demo-item-missing
+    status: 404
+    title: The item does not exist
+    description: No item has this id. The demo service has every id except `missing`.

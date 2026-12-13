@@ -1,0 +1,25 @@
+format 1
+
+/// Nullable columns of every kind whose view getter returns a span, for the IsNull properties (JAM-963 decision 30).
+schema nulls
+
+/// One nullable column of each such kind.
+table holder {
+  id       int64  key
+  label    text?
+    reason "only some holders have a label"
+  payload  binary?
+    reason "only some holders have a payload"
+  body     json?
+    reason "an inbound body kept verbatim as received, when there is one"
+  doc      document?
+    reason "an inbound document kept verbatim as received, when there is one"
+  place    hierarchy?
+    reason "only placed holders have a place"
+}
+
+/// A holder by id.
+query holder_by_id(id int64) returns holder = `SELECT * FROM holder WHERE id = $id`
+
+/// Sets a holder's payload, or clears it with NULL.
+query set_payload(id int64, payload binary?) = `UPDATE holder SET payload = $payload WHERE id = $id`
