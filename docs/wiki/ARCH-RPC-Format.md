@@ -220,6 +220,43 @@ A reader refuses, with status 3 (`INVALID_ARGUMENT`) on the server or 13 (`INTER
 - a `LEN` longer than the bytes left in its record;
 - a list or map with more than 1,048,576 items.
 
+### Reader errors
+
+Every refusal has a stable code, the same in Rust and C#. The golden `bad-` files hold it ([Golden files](#golden-files)). A reader reports the first refusal it meets, reading from the start of the message.
+
+| Code | The reader refuses |
+| -- | -- |
+| `truncated` | input that ends inside a tag, a varint, a fixed-width value or a `LEN`, a `LEN` longer than the bytes left in its record, or a packed list whose bytes are not a whole number of values |
+| `bad-varint` | a varint that is not in its shortest form, is longer than 10 bytes, or is more than 64 bits |
+| `bad-wire-type` | wire types 3, 4, 6 and 7 |
+| `bad-tag` | field number 0, or a field number above 536,870,911 (2^29 − 1, Protocol Buffers' largest) |
+| `wrong-wire-type` | a field the record has, with a wire type other than its type's |
+| `missing-field` | a record without one of its required fields that is not a list or a map |
+| `repeated-field` | a record that repeats a field that is not a list or a map |
+| `out-of-range` | a value outside its type's range: a boolean other than 0 or 1, an integer outside its type, a date, time or instant outside its range, a decimal of 10^p or more in absolute value, and enum value 0 |
+| `unknown-enum` | an enum number the reader doesn't know, outside an optional field |
+| `bad-utf8` | `text` that is not UTF-8 |
+| `bad-uuid` | a `uuid` that is not exactly 16 bytes |
+| `bad-decimal` | a wide decimal (p > 18) that is empty or not in minimal two's complement |
+| `repeated-key` | a map with a repeated key |
+| `bad-reply` | a reply record with both field 1 and field 2, or neither for `! E` |
+| `too-deep` | records nested more than 64 deep |
+| `too-many-items` | a list or map with more than 1,048,576 items |
+
+The JSON debug mode's reader has its own codes:
+
+| Code | The reader refuses |
+| -- | -- |
+| `bad-json` | text that `arch-json` refuses: not RFC 8259 JSON, a repeated member name, or nesting deeper than 128 |
+| `unknown-member` | a member the record doesn't have |
+| `missing-field` | a record without one of its required fields. A required list or map must be present too, as `[]` or `{}`. |
+| `wrong-type` | a value of the wrong JSON type, for example a string where a boolean goes, or `null` for a required field |
+| `out-of-range` | a value outside its type's range, as in cxw, or a number with a fraction or exponent where an integer goes |
+| `unknown-enum` | an enum name the reader doesn't know |
+| `bad-format` | a string that is not in its type's form: a decimal, base64, uuid, date, time, instant or duration |
+| `too-deep` | records nested more than 64 deep |
+| `too-many-items` | an array or object with more than 1,048,576 items |
+
 ## JSON debug mode
 
 The JSON debug mode uses the same `:path` with `content-type: application/json`. It is for people; services call each other in cxw.
@@ -255,7 +292,7 @@ The mapping follows Protocol Buffers' JSON mapping ([ProtoJSON](https://protobuf
 | `boolean` | `true` or `false` |
 | `int8` … `int32`, `uint8` … `uint32` | A number with no fraction or exponent |
 | `int64`, `uint64` | A string of decimal digits (with `-` for a negative `int64`), as ProtoJSON writes 64-bit integers, so no precision is lost in a reader that uses binary64. Readers accept a number too. |
-| `float32`, `float64` | A number; `"NaN"`, `"Infinity"` and `"-Infinity"` as strings. Written in the shortest form that reads back to the same value. |
+| `float32`, `float64` | A number; `"NaN"`, `"Infinity"` and `"-Infinity"` as strings. Written in the shortest decimal that reads back to the same value, with no exponent, as in the [value notation](#value-notation); readers accept any JSON number. Every NaN is written as `"NaN"` and read as the quiet NaN with no payload. |
 | `decimal(p, s)` | A string in plain notation, written with exactly s fraction digits (`"1.50"`); readers accept at most s. |
 | `text` | A string |
 | `binary` | A string in standard base64 with padding ([RFC 4648 §4](https://www.rfc-editor.org/rfc/rfc4648#section-4)) |
@@ -273,14 +310,39 @@ A reader refuses an unknown member, a repeated member, a missing required field,
 
 ## Golden files
 
-`arch/crates/arch-wire/golden/rpc/v1/`, with their `DIGESTS`. Each case uses the contract `sample.cxi` (in the same directory: every type, list, map, optional, enum, generic and nested record of the IDL) and the PIM and Kernel contracts.
+`arch/crates/arch-wire/golden/rpc/v1/`, with their `DIGESTS`. The cases use the contract `sample.cxi`, in the same directory: every type, list, map, optional, enum, generic and nested record of the IDL, and a service with each method form. `sample-next.cxi` is a newer minor version of it, the "newer writer" of the skip cases.
 
 | Files | Content |
 | -- | -- |
-| `<name>.value`, `<name>.cxw`, `<name>.json` | A value in a canonical text notation, its cxw bytes and its JSON. A writer must produce both byte for byte, and a reader must read both back to the value. |
-| `<name>.cxw` and `<name>.skip` | A newer writer's record with fields an older reader doesn't know; `.skip` is the value the older reader must see. |
-| `bad-<name>.cxw` or `bad-<name>.json`, and `bad-<name>.error` | A refused input and the error a reader must report. Every refusal on this page has one. |
-| `<name>.frames` and `<name>.status` | A sequence of length-prefixed messages and the status a reader must report (good streams, a cut-off message, a compressed flag, an oversized length). |
+| `<name>.value`, `<name>.cxw`, `<name>.json` | A value in the notation below, its cxw bytes and its JSON. A writer must produce both byte for byte, and a reader must read both back to the value. A value that JSON can't hold (a NaN payload) has no `.json`. |
+| `<name>.cxw` and `<name>.skip` | A record written by `sample-next.cxi`, with fields `sample.cxi` doesn't know. `.skip` is the value, in the notation below, that a `sample.cxi` reader must see. |
+| `bad-<name>.cxw` or `bad-<name>.json`, `bad-<name>.type`, and `bad-<name>.error` | A refused input; the type it is read as, in the notation's head form (`sample.Item`, or a request or reply form); and the code a reader must report ([Reader errors](#reader-errors)), on one line. Every code has at least one case. |
+| `<name>.frames` and `<name>.status` | A message body: a sequence of length-prefixed messages, read with the default 4 MiB limit and ending where the file ends, as at `END_STREAM`. `.status` is the status a reader must report, as `<code> <NAME>` (`13 INTERNAL`); for 0, then the number of messages (`0 OK 3`). The cases cover good streams, an empty body, a cut-off prefix, a cut-off message, the compressed flag, a flag of 2 and a length over the limit. |
+
+Every text file is UTF-8 with LF line endings and ends with one LF.
+
+### Value notation
+
+A `.value` or `.skip` file holds one record, request or reply on one line, in an IDL-style notation (decision 24). Its form is canonical: a writer prints exactly this, so each value has one text.
+
+| Value | Notation |
+| -- | -- |
+| A record at the top | `sample.Item { id: uuid "…", sku: "A-1" }`: the package, `.`, the record's name and any type arguments as the IDL writes them (`kernel.Page<Item>`) |
+| A nested record | `Money { amount: 1.50, currency: "EUR" }`: the record's name as the containing file refers to it |
+| Fields | `name: value`, in ascending field number, separated by `, `. A present field is always written, an empty list as `[]` and an empty map as `{}`. An absent optional field is left out. A record with no fields present is `Name {}`. |
+| A request | `sample.Catalog.get(sku: "A-1", limit: 10)`: the package, service and method, then the parameters in the same field form |
+| A reply | `sample.Catalog.get -> value`, `-> absent` for an absent optional result, or `-> ! value` for the error |
+| `boolean` | `true`, `false` |
+| Integers | Decimal digits, with `-` for a negative value |
+| `float32`, `float64` | The shortest decimal that reads back to the same value, with no exponent (`1.5`, `-0`, `100`); `nan`, `inf` and `-inf` for the quiet NaN with no payload (`0x7FC00000`, `0x7FF8000000000000`) and the infinities. Any other NaN is its bits: `f32 0x7fc00001`, `f64 0xfff8000000000000`, in lowercase hex. |
+| `decimal(p, s)` | Plain notation with exactly s fraction digits: `1.50`, `-0.05`, `7` |
+| `text` | `"…"`, with `\"`, `\\`, `\n`, `\r` and `\t` escaped, any other character below U+0020 or U+007F as `\u{hex}` (lowercase, no leading zeros), and everything else as is |
+| `binary` | `bytes "00ff"`: lowercase hex, two digits per byte |
+| `uuid` | `uuid "0192f8a0-7b1c-7cc3-9a4e-2f1d3c5b6a70"`: lowercase hyphenated |
+| `date`, `time`, `instant`, `duration` | `date "2026-12-13"`, `time "10:00:00.5"`, `instant "2026-12-13T10:00:00Z"`, `duration "1.5s"`: the same text as the JSON mapping |
+| enum | The value's name: `stock` |
+| `list<T>` | `[a, b]`; `absent` for an absent item of `list<T?>` |
+| `map<K, V>` | `{k: v, k: v}`, in the writer's key order ([Lists and maps](#lists-and-maps)), each key in its scalar notation |
 
 ## Fuzzing
 

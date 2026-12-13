@@ -213,13 +213,13 @@ The paths are written in full in generated code, as for every other type. The he
 
 ## Wire packages (ARCH 7)
 
-_Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17 and 21)._
+_Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17, 21 and 23)._
 
 `arch-idlgen generate` also writes a **wire package** for every contract package: the cxw codec ([ARCH RPC Format](ARCH-RPC-Format)), the async server binding and the typed client. It is separate from the contract package, so the contract package's generated files stay as format 1 defines them, and a project that only needs the types doesn't take the RPC code.
 
 | File | Holds |
 | -- | -- |
-| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `contract`, with path dependencies on `contract-pim`, `arch-wire`, `crossdb-types` and the wire crate of each package `pim` uses |
+| `arch/contracts/pim-wire/Cargo.toml` | Crate `contract-pim-wire`, layer `foundation` (decision 23), with path dependencies on `contract-pim`, `arch-wire`, `arch-json`, `crossdb-types` and the wire crate of each package `pim` uses |
 | `arch/contracts/pim-wire/src/lib.rs` | `#![forbid(unsafe_code)]`, `#[rustfmt::skip] mod wire;` and `pub use wire::*;` |
 | `arch/contracts/pim-wire/src/wire.rs` | For each record and enum, its `arch_wire::Encode` and `arch_wire::Decode` implementations and its JSON mapping. For each service, an async server trait, `ItemCatalogServer`, whose methods take an `&arch_wire::CallContext` and real streams, plus the dispatch that `arch-rpc` calls, and a typed client, `ItemCatalogClient`, over any `arch_wire::Channel`. |
 | `src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj` | A class library with `ProjectReference`s to `Crossdock.Pim.Contracts`, to `Crossdock.Rpc` and to each used package's wire project |
@@ -227,7 +227,7 @@ _Draft for the user's approval (ARCH 7, JAM-674, decisions 5, 7, 9, 17 and 21)._
 | `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` | The C# codec for every record and enum, a client class implementing `IItemCatalog` over HTTP/2, and an ASP.NET Core endpoint binding that serves any `IItemCatalog` |
 
 - **The Kernel** gets `contract-kernel-wire` (`arch/contracts/kernel-wire/`) and `Crossdock.Kernel.Wire` (`src/Crossdock.Kernel.Wire/`, `name: kernel-wire`).
-- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `contract`: the cxw primitives, the `Encode` and `Decode` traits, `CallContext` and the `Channel` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
+- **Hand-written code.** The shared code is hand-written: `arch/crates/arch-wire` (layer `foundation`, beside `arch-json`, which its JSON mapping uses (decision 23): the cxw primitives, the `Encode` and `Decode` traits, `CallContext` and the `Channel` trait) and `src/Crossdock.Rpc` (`kind: library`: the same for C#, on .NET's `HttpClient` and ASP.NET Core).
 - **The new kind `wire`** (decision 21) uses the Kernel, contract packages, Chassis libraries and other wire packages, and holds no business logic. Services and hosts may use it. See [ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format).
 - **Checking.** `arch-idlgen check` checks the wire packages as it checks the contract packages. A wire package has no snapshot of its own: its surface follows from its contract package's.
 
