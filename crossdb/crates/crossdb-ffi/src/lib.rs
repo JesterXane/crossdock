@@ -21,6 +21,7 @@ pub mod handles;
 pub mod metrics;
 pub mod queue;
 pub mod statement;
+pub mod store;
 pub mod value;
 
 /// `(major << 16) | minor`: what `crossdb_abi_version` returns.

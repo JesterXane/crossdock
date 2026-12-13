@@ -20,6 +20,10 @@ crate-type = ["cdylib", "rlib"]
 # The built-in commands `panic`, `panic shared` and `sleep` (wiki CrossDB-C-ABI, "Built-in commands"). Not a product
 # feature: CI's tests and the demo turn it on; a release build leaves it off.
 test-hooks = []
+# Databases open with DB 42's in-memory tables, lost on close, so CrossQL queries and data changes run before DB 18's
+# durable table storage exists (JAM-1057 decision 14). Not a product feature: the tests, crossdb-logic and the demos
+# turn it on; a release build leaves it off and refuses them.
+mem-rows = []
 
 [dependencies]
 # The binder, the in-memory catalog, CrossQL's parser and its spans (DB 35, DB 36, DB 46). Query and catalog layers.
@@ -29,6 +33,10 @@ crossdb-crossql = { path = "../crossdb-crossql" }
 # Lowering and planning, for EXPLAIN and the scan policy (DB 37, DB 46). Query layer.
 crossdb-lower = { path = "../crossdb-lower" }
 crossdb-opt = { path = "../crossdb-opt" }
+# The executor, its table traits and the IR it runs (DB 41, DB 42, DB 37), for queries, data changes and EXPLAIN
+# ANALYZE (JAM-1057). Query layer.
+crossdb-exec = { path = "../crossdb-exec" }
+crossdb-ir = { path = "../crossdb-ir" }
 # Errors, codes, telemetry and trace context (DB 11). Platform layer.
 crossdb-diag = { path = "../crossdb-diag" }
 # Storage (DB 13, DB 17a's lock), the OS signal for the wait handle and aligned buffers. Platform layer.
