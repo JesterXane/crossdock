@@ -22,3 +22,4 @@ gql-02.cqc len=283 xxh64=2fed099f2d55801c
 match-02.cqc len=2301 xxh64=4fd46bc3d4505e22
 lexical-02.cqc len=920 xxh64=536afb7b32a45e73
 plan-01.cqc len=1735 xxh64=229b1583782112cb
+plan-02.cqc len=490 xxh64=88f778c1506b5149

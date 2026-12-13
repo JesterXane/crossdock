@@ -1026,7 +1026,7 @@ pub struct Statement {
 /// `EXPLAIN [ANALYZE]` before a statement (DB 46 decision 18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Explain {
-    /// Always false until DB 46b: the binder refuses `EXPLAIN ANALYZE` (`CQ-PLAN-0003`).
+    /// `EXPLAIN ANALYZE`: the statement runs and the plan's rows carry `actual_rows` (DB 46b).
     pub analyze: bool,
     /// The span of `EXPLAIN [ANALYZE]`.
     pub span: Span,

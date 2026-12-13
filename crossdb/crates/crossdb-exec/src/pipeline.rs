@@ -198,6 +198,8 @@ pub enum Step {
     Append(Vec<(Type, Option<Value>)>),
     /// Casts columns to other types (a set operation's inputs to its result types): (position, target type).
     Cast(Vec<(usize, Type)>),
+    /// `EXPLAIN ANALYZE`: counts the rows plan node `.1` produced (DB 46b); the batch passes unchanged.
+    Count(Arc<crate::progress::NodeCounts>, usize),
 }
 
 impl Step {
@@ -271,6 +273,10 @@ impl Step {
                     batch.columns[*c] = v;
                 }
                 batch.elements = Arc::new(els);
+                Ok(batch)
+            }
+            Step::Count(counts, node) => {
+                counts.add(*node, batch.len() as u64);
                 Ok(batch)
             }
         }
@@ -371,6 +377,12 @@ pub async fn run(
     } else {
         shared.progress.start(name, morsels as u64, flow.card)
     };
+    // A node whose output this pipeline carries has run, even if it produces no rows (DB 46b decision 7).
+    for s in &flow.steps {
+        if let Step::Count(counts, node) = s {
+            counts.started(*node);
+        }
+    }
     let dispenser = Dispenser::new(morsels);
     let ordered = flow.ordered;
     let source = flow.source;

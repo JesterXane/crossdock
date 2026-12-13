@@ -96,6 +96,20 @@ fn joined(w: &NamedExprWriter, es: &[ExprId]) -> Option<String> {
 }
 
 impl Plan {
+    /// `EXPLAIN ANALYZE`'s rows (DB 46b): [`Plan::rows`] with `actual_rows` from `actual`, which gives the rows a
+    /// plan node produced over all its runs, or `None` when it never ran (decisions 4 and 7).
+    pub fn analyzed_rows(
+        &self,
+        ir: &Ir,
+        actual: &dyn Fn(crate::plan::PlanId) -> Option<u64>,
+    ) -> Vec<PlanRow> {
+        let mut rows = self.rows(ir);
+        for (row, id) in rows.iter_mut().zip(self.preorder()) {
+            row.actual_rows = actual(id).map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        }
+        rows
+    }
+
     /// The plan's rows, in pre-order from the roots (decision 30).
     pub fn rows(&self, ir: &Ir) -> Vec<PlanRow> {
         let w = NamedExprWriter::new(ir);

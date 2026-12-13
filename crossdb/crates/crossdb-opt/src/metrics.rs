@@ -6,11 +6,13 @@
 //! | `crossql.plan.duration` | exponential histogram, scale 3 | `ns` | `kind` |
 //! | `crossql.plan.refused` | counter | `{statement}` | `table` |
 //! | `crossql.plan.exempt` | counter | `{read}` | `table`, `path` |
-//! | `crossql.plan.explain` | counter | `{statement}` | |
+//! | `crossql.plan.explain` | counter | `{statement}` | `analyze` |
 //!
 //! `kind` is the statement's kind: `query`, `change`, `ddl`, `transaction` or `session`. A statement refused under
 //! `SCAN POLICY FORBID` counts once, under the table its error names. Each exempt full scan of a statement that runs
-//! counts once. A series appears once it has a value.
+//! counts once. `analyze` is `true` for `EXPLAIN ANALYZE` and `false` for `EXPLAIN` (DB 46b decision 8); an
+//! `EXPLAIN ANALYZE` the scan policy refuses counts as refused, not as an EXPLAIN. A series appears once it has a
+//! value.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -67,7 +69,8 @@ fn kind_index(k: &Kind) -> usize {
 struct Counts {
     refused: BTreeMap<String, u64>,
     exempt: BTreeMap<(String, String), u64>,
-    explain: u64,
+    /// EXPLAINs planned: `[EXPLAIN, EXPLAIN ANALYZE]`.
+    explain: [u64; 2],
 }
 
 struct Shared {
@@ -106,12 +109,14 @@ impl Shared {
                 value: MetricValue::Counter(*n),
             });
         }
-        if c.explain > 0 {
-            out.push(MetricPoint {
-                descriptor: EXPLAIN,
-                attributes: Vec::new(),
-                value: MetricValue::Counter(c.explain),
-            });
+        for (i, analyze) in ["false", "true"].into_iter().enumerate() {
+            if c.explain[i] > 0 {
+                out.push(MetricPoint {
+                    descriptor: EXPLAIN,
+                    attributes: vec![Field::new("analyze", analyze)],
+                    value: MetricValue::Counter(c.explain[i]),
+                });
+            }
         }
     }
 }
@@ -153,8 +158,11 @@ pub fn plan_observed(
         .record(shard, nanos);
     let mut c = s.counts.lock().unwrap_or_else(|p| p.into_inner());
     match &r {
-        Ok(Planned::Explain(_)) => c.explain += 1,
+        Ok(Planned::Explain(_)) => c.explain[0] += 1,
         Ok(Planned::Run(p)) => {
+            if st.explain.as_ref().is_some_and(|e| e.analyze) {
+                c.explain[1] += 1;
+            }
             for a in p.accesses() {
                 if a.check == ScanCheck::Exempt
                     && let Some((path, _)) = &a.exemption

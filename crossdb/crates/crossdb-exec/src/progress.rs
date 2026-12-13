@@ -221,3 +221,41 @@ impl QueryStats {
         t
     }
 }
+
+/// `EXPLAIN ANALYZE`'s per-node counters (DB 46b decisions 4 and 7): for each plan node, whether any pipeline that
+/// carries its output started, and the rows that node produced, summed over every run (an inner side runs once per
+/// outer row). Indexed by the plan node's id.
+#[derive(Debug)]
+pub struct NodeCounts {
+    nodes: Vec<(std::sync::atomic::AtomicBool, AtomicU64)>,
+}
+
+impl NodeCounts {
+    /// Counters for a plan of `nodes` nodes.
+    pub fn new(nodes: usize) -> Arc<NodeCounts> {
+        Arc::new(NodeCounts {
+            nodes: (0..nodes)
+                .map(|_| (std::sync::atomic::AtomicBool::new(false), AtomicU64::new(0)))
+                .collect(),
+        })
+    }
+
+    /// The rows node `i` produced, or `None` when it never ran.
+    pub fn rows(&self, i: usize) -> Option<u64> {
+        let (ran, rows) = self.nodes.get(i)?;
+        ran.load(Ordering::Relaxed)
+            .then(|| rows.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn started(&self, i: usize) {
+        if let Some((ran, _)) = self.nodes.get(i) {
+            ran.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn add(&self, i: usize, n: u64) {
+        if let Some((_, rows)) = self.nodes.get(i) {
+            rows.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+}

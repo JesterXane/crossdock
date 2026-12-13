@@ -183,6 +183,7 @@ fn options() -> Options {
         progress: Progress::new(),
         stats: QueryStats::new(),
         forbid_scans: false,
+        analyze: None,
     }
 }
 

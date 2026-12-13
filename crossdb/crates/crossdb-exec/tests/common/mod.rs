@@ -65,6 +65,7 @@ pub fn options(memory: u64) -> Options {
         progress: Progress::new(),
         stats: QueryStats::new(),
         forbid_scans: false,
+        analyze: None,
     }
 }
 
@@ -238,5 +239,64 @@ pub fn try_ir_change(db: &Arc<Db>, text: &str) -> Result<(u64, Vec<Row>), ExecEr
         let ir = crossdb_ir::text::read(&text).map_err(|e| ExecError::internal(e.to_string()))?;
         let r = db.run_ir(&ir, 4)?;
         Ok((r.affected.unwrap_or(0), r.rows.values()?))
+    })
+}
+
+/// `EXPLAIN ANALYZE` of `sql` (DB 46b) on 4 workers: each plan row's `operator` (with its `access`) and
+/// `actual_rows`. `forbid` sets `SCAN POLICY FORBID`.
+pub fn try_analyze(
+    db: &Arc<Db>,
+    sql: &str,
+    forbid: bool,
+) -> Result<Vec<(String, Option<i64>)>, ExecError> {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    big_stack(move || {
+        let ir = db.lower(&sql)?;
+        let plan =
+            crossdb_opt::plan(&ir, &db.cat).map_err(|e| ExecError::internal(e.to_string()))?;
+        let mut opts = options(db.memory);
+        opts.forbid_scans = forbid;
+        let rows = block_on(crossdb_exec::exec::explain_analyze(
+            &ir,
+            &plan,
+            db.tables.as_ref(),
+            Env::default(),
+            &ThreadWorkers(4),
+            opts,
+        ))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let op = match r.access {
+                    Some(a) => format!("{} {a}", r.operator),
+                    None => r.operator,
+                };
+                (op, r.actual_rows)
+            })
+            .collect())
+    })
+}
+
+pub fn analyze(db: &Arc<Db>, sql: &str) -> Vec<(String, Option<i64>)> {
+    try_analyze(db, sql, false).unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// `EXPLAIN ANALYZE` of `sql` (DB 46b) on 4 workers, as the plan's rows.
+pub fn analyze_rows(db: &Arc<Db>, sql: &str) -> Vec<crossdb_opt::PlanRow> {
+    let db = Arc::clone(db);
+    let sql = sql.to_owned();
+    big_stack(move || {
+        let ir = db.lower(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let plan = crossdb_opt::plan(&ir, &db.cat).unwrap();
+        block_on(crossdb_exec::exec::explain_analyze(
+            &ir,
+            &plan,
+            db.tables.as_ref(),
+            Env::default(),
+            &ThreadWorkers(4),
+            options(db.memory),
+        ))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
     })
 }

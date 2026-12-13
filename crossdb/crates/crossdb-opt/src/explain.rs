@@ -15,12 +15,14 @@ use crate::rows::PlanRow;
 pub enum Planned {
     /// `EXPLAIN statement`: the plan's rows, whatever the scan policy (decision 28).
     Explain(Vec<PlanRow>),
-    /// Any other statement: the plan to run.
+    /// Any other statement, and `EXPLAIN ANALYZE statement` (DB 46b): the plan to run. For `EXPLAIN ANALYZE` the
+    /// caller runs it counting each node's rows, and returns `Plan::analyzed_rows` instead of its result.
     Run(Plan),
 }
 
 /// Plans `st`, lowered to `ir`. Under [`ScanPolicy::Forbid`], a statement whose plan has a refused full scan is
-/// `CQ-PLAN-0001`; `EXPLAIN` never is.
+/// `CQ-PLAN-0001`; `EXPLAIN` never is, but `EXPLAIN ANALYZE` runs the statement and is refused exactly when the
+/// statement alone would be (DB 46b decision 3).
 pub fn plan_statement(
     st: &Statement,
     ir: &Ir,
@@ -28,7 +30,7 @@ pub fn plan_statement(
     policy: ScanPolicy,
 ) -> Result<Planned, PlanError> {
     let p = plan(ir, catalog)?;
-    if st.explain.is_some() {
+    if st.explain.as_ref().is_some_and(|e| !e.analyze) {
         return Ok(Planned::Explain(p.rows(ir)));
     }
     if policy == ScanPolicy::Forbid

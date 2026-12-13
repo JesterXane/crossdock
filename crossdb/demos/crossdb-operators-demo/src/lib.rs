@@ -367,6 +367,7 @@ impl Db {
             progress: Progress::new(),
             stats: Arc::clone(stats),
             forbid_scans: false,
+            analyze: None,
         }
     }
 

@@ -55,6 +55,8 @@ pub struct Options {
     pub stats: Arc<QueryStats>,
     /// `SCAN POLICY FORBID`: a plan with a refused full scan doesn't run (`CQ-PLAN-0001`).
     pub forbid_scans: bool,
+    /// `EXPLAIN ANALYZE`: counters for the rows each plan node produces (DB 46b), sized by the plan's node count.
+    pub analyze: Option<Arc<crate::progress::NodeCounts>>,
 }
 
 /// One statement's result.
@@ -85,6 +87,8 @@ struct Exec<'a> {
     tables: &'a dyn Tables,
     /// The rows the last data change touched, for its result.
     affected: Mutex<Option<u64>>,
+    /// `EXPLAIN ANALYZE`'s per-node counters.
+    counts: Option<Arc<crate::progress::NodeCounts>>,
 }
 
 /// Runs every root of `plan`, in order.
@@ -120,6 +124,7 @@ pub async fn execute(
         plan,
         tables,
         affected: Mutex::new(None),
+        counts: opts.analyze,
     };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
@@ -148,6 +153,24 @@ pub async fn execute(
         });
     }
     Ok(out)
+}
+
+/// `EXPLAIN ANALYZE` (DB 46b): runs every root of `plan` as [`execute`] does, discards the rows they return, and
+/// gives the plan's rows with `actual_rows` filled: the rows each node produced, summed over its runs, or NULL for a
+/// node that never ran (decisions 4 and 7). A data change is applied (decision 2), and a plan with a refused full scan
+/// is refused when `opts.forbid_scans` is set, as the statement alone would be (decision 3).
+pub async fn explain_analyze(
+    ir: &Ir,
+    plan: &Plan,
+    tables: &dyn Tables,
+    env: Env,
+    workers: &dyn Workers,
+    mut opts: Options,
+) -> Result<Vec<crossdb_opt::PlanRow>> {
+    let counts = crate::progress::NodeCounts::new(plan.node_count());
+    opts.analyze = Some(Arc::clone(&counts));
+    execute(ir, plan, tables, env, workers, opts).await?;
+    Ok(plan.analyzed_rows(ir, &|id| counts.rows(id.index())))
 }
 
 /// The row id at position `p` of an input row.
@@ -263,7 +286,18 @@ impl<'a> Exec<'a> {
         Ok((Arc::new(rows), layout, ordered))
     }
 
+    /// Lowers plan node `id` to a flow; under `EXPLAIN ANALYZE` the flow counts the rows the node produces.
     fn node<'b>(&'b self, id: PlanId, cx: &'b Cx<'b>) -> Fut<'b> {
+        Box::pin(async move {
+            let mut flow = self.node_flow(id, cx).await?;
+            if let Some(c) = &self.counts {
+                flow.steps.push(Step::Count(Arc::clone(c), id.index()));
+            }
+            Ok(flow)
+        })
+    }
+
+    fn node_flow<'b>(&'b self, id: PlanId, cx: &'b Cx<'b>) -> Fut<'b> {
         Box::pin(async move {
             cx.shared.cancel.check()?;
             let pn = self.plan.node(id);

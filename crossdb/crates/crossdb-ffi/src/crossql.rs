@@ -93,6 +93,12 @@ pub fn execute(
     let st = one_statement(&p.text)?;
     let bound = bind_statement(&p.text, &st, catalog, session, &[])
         .map_err(|e| bind_failure(&p.text, e))?;
+    if bound.explain.as_ref().is_some_and(|e| e.analyze) {
+        planned(&p.text, &bound, catalog, session)?;
+        return Err(Failure::unsupported(
+            "running EXPLAIN ANALYZE through the C ABI arrives with the rest of statement execution (JAM-1057)",
+        ));
+    }
     if bound.explain.is_some() {
         return match planned(&p.text, &bound, catalog, session)? {
             Planned::Explain(rows) => Ok(Outcome::Plan(rows)),
@@ -137,12 +143,12 @@ pub fn explain(
     let mut s = session.clone();
     let mut bound =
         bind_statement(text, &st, catalog, &mut s, &[]).map_err(|e| bind_failure(text, e))?;
-    if bound.explain.is_none() {
-        bound.explain = Some(crossdb_bind::bound::Explain {
-            analyze: false,
-            span: bound.span,
-        });
-    }
+    // `crossdb_explain` never runs the statement, so `EXPLAIN ANALYZE` text gives its plain plan here.
+    let span = bound.explain.as_ref().map_or(bound.span, |e| e.span);
+    bound.explain = Some(crossdb_bind::bound::Explain {
+        analyze: false,
+        span,
+    });
     match planned(text, &bound, catalog, &s)? {
         Planned::Explain(rows) => Ok(rows),
         Planned::Run(_) => unreachable!("an EXPLAIN plans to its rows"),

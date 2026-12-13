@@ -413,16 +413,9 @@ pub fn bind_statement(
                     "EXPLAIN can't explain another EXPLAIN: remove one",
                 ));
             }
-            if *analyze {
-                return Err(b.err(
-                    Code::Plan0003,
-                    *span,
-                    "EXPLAIN ANALYZE isn't available yet (DB 46b): use EXPLAIN",
-                ));
-            }
             (
                 Some(Explain {
-                    analyze: false,
+                    analyze: *analyze,
                     span: *span,
                 }),
                 &**body,

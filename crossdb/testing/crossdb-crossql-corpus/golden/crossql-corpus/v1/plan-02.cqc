@@ -1,0 +1,17 @@
+crossql-corpus 1
+# EXPLAIN ANALYZE runs the statement and fills actual_rows (DB 46b, JAM-1057). Replaces plan-01.cqc's
+# plan-explain-analyze-not-yet.
+
+case plan-explain-analyze
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN ANALYZE SELECT status FROM orders WHERE id = 10231
+====
+
+case plan-explain-analyze-change
+spec CrossDB-CrossQL-Reference#explain
+given orders-basic
+expect valid
+EXPLAIN ANALYZE UPDATE orders SET status = 'open' WHERE id = 10231
+====

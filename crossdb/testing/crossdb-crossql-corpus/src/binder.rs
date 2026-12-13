@@ -27,8 +27,8 @@ use crate::value::{Ident, Value};
 /// A frozen case whose expectation the binder overrides.
 pub(crate) struct Override {
     pub case: &'static str,
-    /// The bind error code and span the binder reports instead.
-    code: &'static str,
+    /// The bind error code and span the binder reports instead; `None` when the case binds now.
+    code: Option<&'static str>,
     span: &'static str,
     #[allow(dead_code)]
     reason: &'static str,
@@ -37,17 +37,24 @@ pub(crate) struct Override {
 pub(crate) const OVERRIDES: &[Override] = &[
     Override {
         case: "expr-aggregates-with-modifiers",
-        code: "CQ-QRY-0001",
+        code: Some("CQ-QRY-0001"),
         span: "5:20-5:25",
         reason: "the window function reads total and id, which aren't grouped in a query with aggregates; ISO SQL \
                  rejects it. The corrected case is expr-02.cqc's expr-aggregates-with-window",
     },
     Override {
         case: "ddl-create-table-elements",
-        code: "CQ-COLL-0003",
+        code: Some("CQ-COLL-0003"),
         span: "3:21-3:37",
         reason: "crossdb-unicode ships no en collation (user decision 32). The corrected case is ddl-03.cqc's \
                  ddl-create-table-elements-root",
+    },
+    Override {
+        case: "plan-explain-analyze-not-yet",
+        code: None,
+        span: "",
+        reason: "DB 46b (JAM-1057) runs EXPLAIN ANALYZE, so CQ-PLAN-0003 is no longer raised. The corrected case is \
+                 plan-02.cqc's plan-explain-analyze",
     },
 ];
 
@@ -187,7 +194,12 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
         Dialect::Tsql => return None,
     };
     if let Some(o) = OVERRIDES.iter().find(|o| o.case == c.id) {
-        return Some(bind(c, setups, d, Some((o.code, o.span.to_string()))));
+        return Some(bind(
+            c,
+            setups,
+            d,
+            o.code.map(|code| (code, o.span.to_string())),
+        ));
     }
     let bind_error = match &c.expect {
         Expect::Valid => None,

@@ -1,6 +1,9 @@
 //! crossdb-plan golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's setup and statement
 //! give exactly its rows, version 1's files (DB 46) as well as version 2's (DB 42). `CROSSDB_WRITE_GOLDEN=1` writes
 //! the files of [`CASES`] and [`CASES_V2`] that are missing, for review; it never rewrites a file that exists.
+//!
+//! An `EXPLAIN ANALYZE` file (DB 46b) needs its statement run, which crossdb-exec's `analyze_golden` test does; here
+//! its rows must equal plain `EXPLAIN`'s apart from `actual_rows`.
 
 #![forbid(unsafe_code)]
 
@@ -170,7 +173,21 @@ fn every_golden_file_gives_its_rows() {
             let (setup, statement, rows) = split(version, &name, &text);
             let read = read_rows(&rows).unwrap_or_else(|e| panic!("{name}: {e}"));
             check_version(&read, version).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(common::explain(&setup, &statement), rows, "{name}");
+            match statement.strip_prefix("EXPLAIN ANALYZE ") {
+                Some(body) => {
+                    let mut plain = read.clone();
+                    for r in &mut plain {
+                        r.actual_rows = None;
+                    }
+                    let explained = common::explain(&setup, &format!("EXPLAIN {body}"));
+                    assert_eq!(
+                        crossdb_opt::write_rows(&plain),
+                        explained,
+                        "{name}: the rows apart from actual_rows"
+                    );
+                }
+                None => assert_eq!(common::explain(&setup, &statement), rows, "{name}"),
+            }
         }
         assert!(n >= cases.len(), "v{version}: {n} golden files");
     }

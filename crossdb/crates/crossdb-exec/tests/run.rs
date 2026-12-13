@@ -203,6 +203,7 @@ fn opts(memory: u64) -> (Options, SpillDir, Arc<QueryMemory>, Arc<QueryStats>) {
         progress: Progress::new(),
         stats: Arc::clone(&stats),
         forbid_scans: false,
+        analyze: None,
     };
     (o, spill, memory, stats)
 }

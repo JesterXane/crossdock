@@ -292,6 +292,7 @@ impl Demo {
             progress: Progress::new(),
             stats: Arc::clone(&stats),
             forbid_scans: false,
+            analyze: None,
         };
         (o, spill, memory, stats)
     }
