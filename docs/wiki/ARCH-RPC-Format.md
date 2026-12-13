@@ -93,7 +93,11 @@ The status codes are gRPC's ([statuscodes.md](https://github.com/grpc/grpc/blob/
 | 13 | `INTERNAL` | A framing violation, or the handler panicked. |
 | 14 | `UNAVAILABLE` | The server is shutting down, or refused the stream (`REFUSED_STREAM`). |
 
-A client reports any other received code by number and name. A client that gets a reply message it can't decode reports status 13 (`INTERNAL`) locally. When the client sees RST_STREAM instead of trailers, it maps the code as gRPC's table does: `CANCEL` to `CANCELLED`, `REFUSED_STREAM` to `UNAVAILABLE`, and every other code to `INTERNAL`.
+A client reports any other received code by number and name. A client that gets a reply message it can't decode reports status 13 (`INTERNAL`) locally. A client also reports a status for a call that did not end with `grpc-status`:
+
+- **RST_STREAM instead of trailers:** mapped as gRPC's table does ([PROTOCOL-HTTP2.md](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md), "Errors"): `CANCEL` to `CANCELLED`, `REFUSED_STREAM` to `UNAVAILABLE`, and every other code to `INTERNAL`.
+- **A response that is not a gRPC response** (an HTTP status other than 200): mapped as gRPC's [http-grpc-status-mapping.md](https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md) does: 400 to `INTERNAL`, 401 to `UNAUTHENTICATED`, 403 to `PERMISSION_DENIED`, 404 to `UNIMPLEMENTED`, 429, 502, 503 and 504 to `UNAVAILABLE`, and any other status to `UNKNOWN`. A 200 response whose content type is not `application/grpc+cxw` is `UNKNOWN`.
+- **Content that ends without `grpc-status`** in its trailers is `INTERNAL`; **a connection that closes first** is `UNAVAILABLE`.
 
 ### Deadlines and cancellation
 
@@ -271,7 +275,7 @@ The JSON debug mode uses the same `:path` with `content-type: application/json`.
   - `type` is `https://github.com/JesterXane/crossdock/wiki/Problem-Types#rpc-contract-error`;
   - `title` is "Contract error";
   - the extension member `error` holds E's JSON.
-- **A transport failure** is also problem details. The type is `…/Problem-Types#rpc-<status name>`, in lowercase with hyphens, for example `#rpc-deadline-exceeded`. The HTTP status for each:
+- **A transport failure** is also problem details. The type is `…/Problem-Types#rpc-<status name>`, in lowercase with hyphens, for example `#rpc-deadline-exceeded`, and the `detail` is the status message. Every status 1 to 16 has its type. A code outside 1 to 16 has no name: its type is `#rpc-unknown`, as a gRPC client reads an unknown code as `UNKNOWN`, and its detail starts with `status <code>: `. The HTTP status for each (the statuses ARCH 7 sends first, then the rest from the HTTP mapping in Google's [`google/rpc/code.proto`](https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto)):
 
   | gRPC status | HTTP status |
   | -- | -- |
@@ -282,8 +286,15 @@ The JSON debug mode uses the same `:path` with `content-type: application/json`.
   | `INTERNAL` | 500 |
   | `UNAVAILABLE` | 503 |
   | `DEADLINE_EXCEEDED` | 504 |
+  | `FAILED_PRECONDITION`, `OUT_OF_RANGE` | 400 |
+  | `UNAUTHENTICATED` | 401 |
+  | `PERMISSION_DENIED` | 403 |
+  | `NOT_FOUND` | 404 |
+  | `ALREADY_EXISTS`, `ABORTED` | 409 |
+  | `UNKNOWN`, `DATA_LOSS`, and a code with no name | 500 |
 
-  The chassis lists these problem types on [Problem Types](Problem-Types).
+  The first seven differ from `code.proto` where `code.proto` maps `CANCELLED` to 499, `UNIMPLEMENTED` to 501 and `RESOURCE_EXHAUSTED` to 429; they are kept as approved (JAM-674). The chassis lists these problem types on [Problem Types](Problem-Types).
+- **The HTTP-level refusals** ([HTTP-level refusals](#http-level-refusals)) are problem details with the chassis's types: `chassis-method-not-allowed` (405, with `Allow: POST`), `chassis-unsupported-media-type` (415) and `chassis-version-not-supported` (505).
 
 ### JSON mapping
 

@@ -1,6 +1,6 @@
 # ARCH Chassis HTTP Format
 
-_Last updated: 2026-12-12, during JAM-671 (ARCH 4). Format 1 (`chassis-http/1`) was drafted from the user's ARCH 4 design decisions 5, 12, 14, 15, 17, 19, 20 and 23, and approved by the user on 2026-12-12, as drafted (decision 25). Its writer is `arch/crates/arch-chassis`; its reader, for clients and tests, is `arch_chassis::wire`._
+_Last updated: 2026-12-13, during JAM-674 (ARCH 7): RPC methods, trailers, resets and the RPC content limit, all within format 1. Format 1 (`chassis-http/1`) was drafted from the user's ARCH 4 design decisions 5, 12, 14, 15, 17, 19, 20 and 23, and approved by the user on 2026-12-12, as drafted (decision 25). Its writer is `arch/crates/arch-chassis`; its reader, for clients and tests, is `arch_chassis::wire`._
 
 Every Rust service built on the ARCH service chassis (`arch-chassis`) answers the same HTTP endpoints with the same response bodies: liveness, readiness, its service descriptor, and errors as problem details. This page specifies what those endpoints and bodies are, which HTTP versions a chassis service speaks, the limits it enforces and how it stops. Module endpoints (a service's own routes) are not part of this format; only their error bodies are.
 
@@ -23,6 +23,8 @@ The paths under `/health/` and `/service/` belong to the chassis. A module that 
 | `GET /service/descriptor` | 200 | `text/plain; charset=utf-8` | The service's `service.cxd`, byte for byte as built into the binary (decision 15) |
 
 Any other method on these paths gets 405 with an `Allow` header field ([RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.6)) and a problem details body.
+
+**RPC methods** (JAM-674, ARCH 7). A module may also serve RPC services (`Setup::rpc`). Their calls are answered on the same port, before the module's routes are matched: every request whose `content-type` is `application/grpc` with any subtype, and every request to the path of a method served. Their protocol is [ARCH-RPC-Format](ARCH-RPC-Format). A method path served twice, or one that a module's route also matches, refuses to start.
 
 ## Bodies
 
@@ -100,6 +102,8 @@ Request and response content is streamed in both directions (decision 18). A han
 
 - **HTTP/1.1.** Request content is read from the connection only as the handler asks for it. A request with `Expect: 100-continue` gets `HTTP/1.1 100 Continue` when the handler first asks ([RFC 9110 §10.1.1](https://www.rfc-editor.org/rfc/rfc9110#section-10.1.1)). Response content of known length is sent with `Content-Length`; streamed response content uses the chunked transfer coding ([RFC 9112 §7.1](https://www.rfc-editor.org/rfc/rfc9112#section-7.1)), or, for an HTTP/1.0 request, ends when the connection closes. Unread request content is read and discarded after the response, up to the body limit; beyond it, the connection closes.
 - **HTTP/2.** Each stream's receive window is reopened with WINDOW_UPDATE only as the handler consumes content, so a slow handler slows its sender ([RFC 9113 §5.2](https://www.rfc-editor.org/rfc/rfc9113#section-5.2)). Response DATA frames are sent within the peer's stream and connection windows.
+- **Trailers** (JAM-674). Response content can end with trailer fields, sent on HTTP/2 as a final HEADERS frame with END_STREAM ([RFC 9113 §8.1](https://www.rfc-editor.org/rfc/rfc9113#section-8.1)); RPC calls use them for `grpc-status`. Pseudo-header fields and the fields RFC 9110 §6.5.1 lists as not allowed in trailers are not sent. On HTTP/1.1 they are dropped. Request trailers are read and discarded.
+- **A reset ends the handler** (JAM-674). On HTTP/2, when the client resets a stream (RST_STREAM) or the connection fails before the response has ended, the handler's future is dropped at once and nothing more is sent on the stream.
 
 ## Header fields
 
@@ -114,7 +118,7 @@ Decision 17. Each is a setting with this default.
 | HTTP/1.1 header section (request line included) | 16 KiB | 431 |
 | HTTP/1.1 request target | 8 KiB | 414 |
 | HTTP/1.1 header fields | 100 | 431 |
-| Request content (both versions) | 1 MiB | 413 before the handler runs if the length is declared; otherwise the handler's read fails with `chassis-payload-too-large` |
+| Request content (both versions) | 1 MiB, except RPC calls, which have no total limit: each RPC message is limited to 4 MiB instead ([ARCH-RPC-Format](ARCH-RPC-Format), "Framing") | 413 before the handler runs if the length is declared; otherwise the handler's read fails with `chassis-payload-too-large` |
 | HTTP/1.1 header read | 10 s from the first byte of a request | 408, then close |
 | Idle connection | 60 s without a request in progress | HTTP/1.1: close. HTTP/2: GOAWAY with NO_ERROR, then close |
 | HTTP/2 `SETTINGS_MAX_CONCURRENT_STREAMS` | 100 | RST_STREAM with REFUSED_STREAM ([RFC 9113 §5.1.2](https://www.rfc-editor.org/rfc/rfc9113#section-5.1.2)) |
