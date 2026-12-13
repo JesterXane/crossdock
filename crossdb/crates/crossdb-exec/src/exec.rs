@@ -191,6 +191,7 @@ impl<'a> Exec<'a> {
             | PlanOp::IndexNestedLoopJoin { ir, .. }
             | PlanOp::MergeJoin { ir, .. }
             | PlanOp::SortedAggregate { ir }
+            | PlanOp::ChainJoin { ir, .. }
             | PlanOp::ElementScan { ir, .. } => *ir,
         }
     }
@@ -285,6 +286,63 @@ impl<'a> Exec<'a> {
                     };
                     let flow = self.node(pn.inputs[0], cx).await?;
                     self.sorted_aggregate(*n, group, aggs, flow, cx).await
+                }
+                PlanOp::ChainJoin {
+                    ir: n,
+                    conjs,
+                    lookup,
+                } => {
+                    if *lookup {
+                        self.inl_join_on(
+                            *n,
+                            JoinKind::Inner,
+                            conjs,
+                            pn.inputs[0],
+                            pn.inputs[1],
+                            1,
+                            cx,
+                        )
+                        .await
+                    } else {
+                        let size = |p: PlanId| {
+                            self.ir
+                                .node(self.ir_node(p))
+                                .props
+                                .card
+                                .max
+                                .unwrap_or(u64::MAX)
+                        };
+                        let build_left = size(pn.inputs[0]) < size(pn.inputs[1]);
+                        let left = self.node(pn.inputs[0], cx).await?;
+                        let right = self.node(pn.inputs[1], cx).await?;
+                        let outer: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
+                        let lout: Vec<ColId> = left
+                            .layout
+                            .iter()
+                            .copied()
+                            .filter(|c| !outer.contains(c))
+                            .collect();
+                        let rout: Vec<ColId> = right
+                            .layout
+                            .iter()
+                            .copied()
+                            .filter(|c| !outer.contains(c))
+                            .collect();
+                        let mut f = self
+                            .hash_join_on(
+                                JoinKind::Inner,
+                                conjs.clone(),
+                                (&lout, &rout),
+                                build_left,
+                                left,
+                                right,
+                                cx,
+                            )
+                            .await?;
+                        // A chain join's estimate is the whole chain's; its rows are known once joined.
+                        f.card = (0, None);
+                        Ok(f)
+                    }
                 }
                 PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
                 PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
@@ -1132,8 +1190,42 @@ impl<'a> Exec<'a> {
         let ir = self.ir;
         let node = ir.node(n);
         let (ln, rn) = (node.inputs[0], node.inputs[1]);
-        let lout = self.outputs(ln);
-        let rout = self.outputs(rn);
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(ir, e, &mut conjs);
+        }
+        // Decision 14: the smaller side by DB 37's cardinality is the build side.
+        let size = |x: NodeId| ir.node(x).props.card.max.unwrap_or(u64::MAX);
+        let build_left = size(ln) < size(rn);
+        let mut f = self
+            .hash_join_on(
+                kind,
+                conjs,
+                (self.outputs(ln), self.outputs(rn)),
+                build_left,
+                left,
+                right,
+                cx,
+            )
+            .await?;
+        f.card = self.card(n);
+        Ok(f)
+    }
+
+    /// A hash join of `left` and `right` on `conjs`: the equalities between the sides (`lout` and `rout`, plus
+    /// outer columns) are its keys, the rest its residual.
+    #[allow(clippy::too_many_arguments)]
+    async fn hash_join_on(
+        &self,
+        kind: JoinKind,
+        conjs: Vec<ExprId>,
+        (lout, rout): (&[ColId], &[ColId]),
+        build_left: bool,
+        left: Flow,
+        right: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let ir = self.ir;
         let outer: Vec<ColId> = cx.outer.iter().map(|(c, _, _)| *c).collect();
         let side = |e: ExprId, mine: &[ColId]| {
             let cs = ir.expr_cols(e);
@@ -1147,10 +1239,6 @@ impl<'a> Exec<'a> {
             }
             any
         };
-        let mut conjs = Vec::new();
-        if let Some(e) = on {
-            conjuncts(ir, e, &mut conjs);
-        }
         let (mut lk, mut rk, mut colls, mut residual) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut combined = left.layout.clone();
@@ -1183,9 +1271,6 @@ impl<'a> Exec<'a> {
             }
             residual.push(self.compile(c, &combined)?);
         }
-        // Decision 14: the smaller side by DB 37's cardinality is the build side.
-        let size = |x: NodeId| ir.node(x).props.card.max.unwrap_or(u64::MAX);
-        let build_left = size(ln) < size(rn);
         let mut layout = left.layout.clone();
         if !matches!(kind, JoinKind::Semi | JoinKind::Anti) {
             layout.extend(right.layout.iter().copied());
@@ -1201,9 +1286,7 @@ impl<'a> Exec<'a> {
             right_types: right.types.clone(),
         };
         let rows = hash_join(spec, left, right, &cx.shared, cx.workers).await?;
-        let mut f = Flow::rows(Arc::new(rows), layout, false);
-        f.card = self.card(n);
-        Ok(f)
+        Ok(Flow::rows(Arc::new(rows), layout, false))
     }
 
     /// Runs `inner` for an outer row: the outer row's columns join the context.
@@ -1249,7 +1332,27 @@ impl<'a> Exec<'a> {
                 "an index nested-loop join over another operator",
             ));
         };
-        let kind = *kind;
+        let mut conjs = Vec::new();
+        if let Some(e) = on {
+            conjuncts(self.ir, *e, &mut conjs);
+        }
+        self.inl_join_on(n, *kind, &conjs, left_id, right_id, inner, cx)
+            .await
+    }
+
+    /// An index nested-loop join of `left_id` and `right_id` on `conjs`: the `inner` input (0 or 1) runs once per
+    /// row of the other, with that row's columns known.
+    #[allow(clippy::too_many_arguments)]
+    async fn inl_join_on(
+        &self,
+        n: NodeId,
+        kind: JoinKind,
+        conjs: &[ExprId],
+        left_id: PlanId,
+        right_id: PlanId,
+        inner: usize,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
         let (outer_id, inner_id) = if inner == 1 {
             (left_id, right_id)
         } else {
@@ -1282,12 +1385,8 @@ impl<'a> Exec<'a> {
         let mut combined = llayout.clone();
         combined.extend(rlayout.iter().copied());
         let mut conds = Vec::new();
-        if let Some(e) = on {
-            let mut cs = Vec::new();
-            conjuncts(self.ir, *e, &mut cs);
-            for c in cs {
-                conds.push(self.compile(c, &combined)?);
-            }
+        for &c in conjs {
+            conds.push(self.compile(c, &combined)?);
         }
         let semi_anti = matches!(kind, JoinKind::Semi | JoinKind::Anti);
         let mut out_types = ltypes.clone();

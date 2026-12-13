@@ -74,7 +74,8 @@ fn the_mark_apply_is_three_valued() {
     with_db("mark", |db| {
         let o = db.run(MARK).unwrap();
         assert_eq!(o.rows.len() as i64, ITEMS);
-        // Items 11 and 12 are never ordered: IN is false, NOT IN unknown (a line has a NULL item), EXISTS false.
+        // Items 11 and 12 are never ordered: IN (over items that aren't NULL) is false, NOT IN unknown (a big line
+        // has a NULL item), EXISTS false.
         for r in &o.rows[10..] {
             assert_eq!(r[1..], ["false", "NULL", "false"], "{r:?}");
         }
@@ -102,7 +103,11 @@ fn the_changes_and_their_errors_behave() {
                 (Ok(_), None) => {}
                 (Err(e), Some(state)) => {
                     assert_eq!(e.sqlstate.as_deref(), Some(*state), "{what}");
-                    assert_eq!(db.tables(), before, "{what}: a failed statement changes nothing");
+                    assert_eq!(
+                        db.tables(),
+                        before,
+                        "{what}: a failed statement changes nothing"
+                    );
                 }
                 (r, f) => panic!("{what}: {r:?}, expected failure {f:?}"),
             }
@@ -128,9 +133,14 @@ fn returning_reads_the_rows_as_written() {
         assert_eq!(o.rows.len(), 1);
         assert!(o.rows[0].contains(&"200".to_owned()) && o.rows[0].contains(&"220".to_owned()));
         assert_eq!(o.written.get("update"), Some(&1));
-        let d = db.run("DELETE FROM stock_days WHERE d <= 2 RETURNING *").unwrap();
+        let d = db
+            .run("DELETE FROM stock_days WHERE d <= 2 RETURNING *")
+            .unwrap();
         assert_eq!(d.rows.len(), 2);
-        assert!(db.run("INSERT INTO price_feed VALUES ('x', 1) RETURNING *").is_err());
+        assert!(
+            db.run("INSERT INTO price_feed VALUES ('x', 1) RETURNING *")
+                .is_err()
+        );
     });
 }
 
@@ -139,8 +149,14 @@ fn the_repl_keeps_its_tables_between_statements() {
     with_db("repl", |db| {
         let db = std::mem::replace(db, Db::empty(std::env::temp_dir(), 1));
         let mut r = Repl::new(db);
-        assert!(r.statement("CREATE TABLE t (id INT64 PRIMARY KEY, v INT64)").contains("ok"));
-        assert!(r.statement("INSERT INTO t VALUES (1, 10), (2, 20)").contains("2 rows changed"));
+        assert!(
+            r.statement("CREATE TABLE t (id INT64 PRIMARY KEY, v INT64)")
+                .contains("ok")
+        );
+        assert!(
+            r.statement("INSERT INTO t VALUES (1, 10), (2, 20)")
+                .contains("2 rows changed")
+        );
         let out = r.statement("SELECT SUM(v) FROM t");
         assert!(out.contains("30"), "{out}");
         assert!(out.contains("plan:"), "{out}");

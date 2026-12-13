@@ -140,6 +140,15 @@ impl Plan {
                         row.operator = "MergeJoin".into();
                         row.predicate = node_pred(*x);
                     }
+                    PlanOp::ChainJoin { conjs, lookup, .. } => {
+                        row.operator = if *lookup {
+                            "IndexNestedLoopJoin"
+                        } else {
+                            "Join"
+                        }
+                        .into();
+                        row.predicate = joined(&w, conjs);
+                    }
                     PlanOp::SortedAggregate { .. } => {
                         row.operator = "SortedAggregate".into();
                     }

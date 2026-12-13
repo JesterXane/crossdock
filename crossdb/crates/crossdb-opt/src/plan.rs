@@ -110,6 +110,16 @@ pub enum PlanOp {
         /// Each pair's direction and NULL placement: (descending, NULLs first).
         dirs: Vec<(bool, bool)>,
     },
+    /// One join of a flattened chain of inner and cross joins, in the order DB 42 decision 26 chose: the join of its
+    /// two inputs on `conjs` (the chain's `ON` conjuncts and the conjuncts from above whose columns both inputs
+    /// together first provide). Equalities between the inputs are hash-join keys. With `lookup`, the right input is
+    /// read once per left row, through an index seek on the left row's values. Its rows are the left input's
+    /// columns, then the right's; `ir` is the chain's top `Join`. Its row is a `Join` or `IndexNestedLoopJoin` row.
+    ChainJoin {
+        ir: NodeId,
+        conjs: Vec<ExprId>,
+        lookup: bool,
+    },
     /// An IR `Aggregate` whose input arrives ordered on its grouping columns (version 2, DB 42 decision 1).
     SortedAggregate { ir: NodeId },
     /// One read of one element table by a `Match` (decision 26). It has no inputs.

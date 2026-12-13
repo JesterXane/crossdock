@@ -37,7 +37,7 @@ use crossdb_exec::exec::{Options, execute};
 use crossdb_exec::grant::QueryMemory;
 use crossdb_exec::progress::{OpStats, Progress, QueryStats};
 use crossdb_exec::sched::{ThreadWorkers, block_on};
-use crossdb_exec::source::{MemTable, MemTables};
+use crossdb_exec::source::{MemTable, MemTables, TableSource};
 use crossdb_exec::spill::SpillDir;
 use crossdb_ir::op::QName;
 use crossdb_types::value::Value;
@@ -86,9 +86,9 @@ pub const GROUPING: &[(&str, &str)] = &[
     ),
     (
         "CUBE: every combination, counted",
-        "SELECT GROUPING(o.region, i.category) AS g, COUNT(*) AS sets FROM (SELECT o.region, i.category, \
+        "SELECT g, COUNT(*) AS sets FROM (SELECT GROUPING(o.region, i.category) AS g, \
          SUM(o.qty) AS units FROM order_lines o JOIN items i ON i.id = o.item \
-         GROUP BY CUBE (o.region, i.category)) x GROUP BY GROUPING(o.region, i.category) ORDER BY g",
+         GROUP BY CUBE (o.region, i.category)) x GROUP BY g ORDER BY g",
     ),
     (
         "GROUPING SETS with the empty set ()",
@@ -97,7 +97,7 @@ pub const GROUPING: &[(&str, &str)] = &[
 ];
 
 /// Scene 3: order lines with no item (a NULL `item`) make `NOT IN` unknown for every item that was never ordered.
-pub const MARK: &str = "SELECT sku, id IN (SELECT item FROM order_lines WHERE region = 'north') AS north, \
+pub const MARK: &str = "SELECT sku, id IN (SELECT item FROM order_lines WHERE region = 'north' AND item IS NOT NULL) AS north, \
      id NOT IN (SELECT item FROM order_lines WHERE qty > 9) AS never_big, \
      EXISTS (SELECT 1 FROM order_lines o WHERE o.item = items.id AND o.qty = 10) AS has_ten \
      FROM items ORDER BY id";
@@ -239,17 +239,17 @@ fn split_returning(sql: &str) -> (&str, bool) {
 /// Adds `returning(...)` over the target's scanned columns to the data change of an IR text: the row as written
 /// (IR Text Format, DB 42 decision 20).
 fn add_returning(text: &str) -> Option<String> {
-    let mut target = None;
-    let mut cols = None;
-    for line in text.lines() {
-        for op in ["= Update table(", "= Delete table(", "= Merge table("] {
-            if let Some(i) = line.find(op) {
-                let rest = &line[i + op.len()..];
-                target = rest.split(')').next().map(str::to_owned);
-            }
+    fn change(line: &str) -> Option<&str> {
+        let (_, rest) = line.split_once(" = ")?;
+        let mut words = rest.split_whitespace();
+        if !matches!(words.next(), Some("Update" | "Delete" | "Merge")) {
+            return None;
         }
+        let t = rest.split(" table(").nth(1)?;
+        t.split(')').next()
     }
-    let target = target?;
+    let target = text.lines().find_map(change)?.to_owned();
+    let mut cols = None;
     for line in text.lines() {
         if line.contains(&format!("= Scan table({target}) cols(")) {
             let rest = line.split(" cols(").nth(1)?;
@@ -261,10 +261,7 @@ fn add_returning(text: &str) -> Option<String> {
     let mut out = String::new();
     for line in text.lines() {
         out.push_str(line);
-        if line.contains("= Update table(")
-            || line.contains("= Delete table(")
-            || line.contains("= Merge table(")
-        {
+        if change(line).is_some() {
             let _ = write!(out, " returning({cols})");
         }
         out.push('\n');
@@ -301,10 +298,12 @@ impl Db {
                 )
             })
             .collect();
-        db.run(&format!("INSERT INTO items VALUES {}", items.join(", ")).replace(
-            "INSERT INTO items VALUES",
-            "INSERT INTO items (id, sku, category, price) VALUES",
-        ))?;
+        db.run(
+            &format!("INSERT INTO items VALUES {}", items.join(", ")).replace(
+                "INSERT INTO items VALUES",
+                "INSERT INTO items (id, sku, category, price) VALUES",
+            ),
+        )?;
         for chunk in (1..=LINES).collect::<Vec<_>>().chunks(500) {
             let rows: Vec<String> = chunk
                 .iter()
@@ -322,12 +321,18 @@ impl Db {
                     )
                 })
                 .collect();
-            db.run(&format!("INSERT INTO order_lines VALUES {}", rows.join(", ")))?;
+            db.run(&format!(
+                "INSERT INTO order_lines VALUES {}",
+                rows.join(", ")
+            ))?;
         }
         let days: Vec<String> = (1..=DAYS)
             .map(|d| format!("({d}, {})", 50 + (d * 37) % 41 - (d % 7) * 3))
             .collect();
-        db.run(&format!("INSERT INTO stock_days VALUES {}", days.join(", ")))?;
+        db.run(&format!(
+            "INSERT INTO stock_days VALUES {}",
+            days.join(", ")
+        ))?;
         db.run("INSERT INTO price_feed VALUES ('SKU-001', 10), ('SKU-002', 20), ('SKU-NEXT', 30)")?;
         Ok(db)
     }
@@ -339,7 +344,11 @@ impl Db {
             .names()
             .into_iter()
             .map(|q| {
-                let n = self.tables.get(&q).map(|t| t.row_count()).unwrap_or(0);
+                let n = self
+                    .tables
+                    .get(&q)
+                    .map(|t| t.row_count() as u64)
+                    .unwrap_or(0);
                 (q.0.join("."), n)
             })
             .collect();
@@ -348,17 +357,16 @@ impl Db {
     }
 
     fn options(&self, stats: &Arc<QueryStats>) -> Options {
-        let dir = self.spill_root.join(format!(
-            "q{}",
-            self.next.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = self
+            .spill_root
+            .join(format!("q{}", self.next.fetch_add(1, Ordering::Relaxed)));
         Options {
             memory: QueryMemory::fixed(MEMORY),
             spill: SpillDir::new(dir, 1),
-            cancel: CancelToken::new(),
+            cancel: CancelToken::new(None),
             progress: Progress::new(),
             stats: Arc::clone(stats),
-            deadline: None,
+            forbid_scans: false,
         }
     }
 
@@ -411,7 +419,13 @@ impl Db {
                 let mut ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
                     .map_err(|e| internal(e.to_string()))?;
                 if returning {
-                    let t = crossdb_ir::text::write(&ir, Default::default());
+                    let t = crossdb_ir::text::write(
+                        &ir,
+                        crossdb_ir::text::WriteOptions {
+                            names: true,
+                            props: false,
+                        },
+                    );
                     let with = add_returning(&t).ok_or_else(|| {
                         internal("RETURNING * is for UPDATE, DELETE and MERGE".into())
                     })?;
@@ -445,10 +459,7 @@ impl Db {
                 let rows = last.rows.values().map_err(|e| internal(e.to_string()))?;
                 Ok(Outcome {
                     names: last.columns.iter().map(|c| c.name.clone()).collect(),
-                    rows: rows
-                        .iter()
-                        .map(|r| r.iter().map(cell).collect())
-                        .collect(),
+                    rows: rows.iter().map(|r| r.iter().map(cell).collect()).collect(),
                     affected: last.affected,
                     plan: ops,
                     ops: stats.ops(),
@@ -503,7 +514,9 @@ fn qname(n: &crossdb_catalog::Name) -> QName {
 
 /// Whether the plan uses `op`.
 pub fn uses(o: &Outcome, op: &str) -> bool {
-    o.plan.iter().any(|p| p == op || p.starts_with(&format!("{op} ")))
+    o.plan
+        .iter()
+        .any(|p| p == op || p.starts_with(&format!("{op} ")))
 }
 
 /// The rows sorted, to compare results whose order the query doesn't fix.
@@ -518,8 +531,11 @@ pub fn metric_lines(o: &Outcome) -> Vec<String> {
     let mut out = Vec::new();
     for (op, s) in &o.ops {
         let mut parts = Vec::new();
-        if s.rows > 0 || s.rows_out > 0 {
-            parts.push(format!("{} rows in, {} out", s.rows, s.rows_out));
+        if s.rows > 0 {
+            parts.push(format!("{} rows in", s.rows));
+        }
+        if s.rows_out > 0 {
+            parts.push(format!("{} rows out", s.rows_out));
         }
         if s.hash_entries > 0 {
             parts.push(format!("{} hash entries", s.hash_entries));
@@ -548,7 +564,13 @@ pub fn metric_lines(o: &Outcome) -> Vec<String> {
         }
     }
     for (change, n) in &o.written {
-        out.push(format!("written: {n} rows {change}d"));
+        let done = match *change {
+            "insert" => "inserted",
+            "update" => "updated",
+            "delete" => "deleted",
+            other => other,
+        };
+        out.push(format!("written: {n} rows {done}"));
     }
     out
 }
@@ -634,35 +656,36 @@ pub fn oracles(cases: u64) -> Vec<OracleRun> {
             skipped: None,
         });
     }
-    let mut diff = |name: &str, other: Option<Result<Box<dyn crossdb_logic::engine::Engine>, String>>| {
-        match other {
-            None => out.push(OracleRun {
-                name: name.into(),
-                cases: 0,
-                result: None,
-                skipped: Some("not configured".into()),
-            }),
-            Some(Err(e)) => out.push(OracleRun {
-                name: name.into(),
-                cases: 0,
-                result: None,
-                skipped: Some(e),
-            }),
-            Some(Ok(engine)) => {
-                let other = RefCell::new(engine);
-                let db = RefCell::new(CrossDb::new());
-                let r = oracle::check(&format!("demo.{name}"), config(), &NoopSink, |c| {
-                    oracle::differential(&mut **other.borrow_mut(), &mut *db.borrow_mut(), c)
-                });
-                out.push(OracleRun {
+    let mut diff =
+        |name: &str, other: Option<Result<Box<dyn crossdb_logic::engine::Engine>, String>>| {
+            match other {
+                None => out.push(OracleRun {
                     name: name.into(),
-                    cases,
-                    result: Some(r),
-                    skipped: None,
-                });
+                    cases: 0,
+                    result: None,
+                    skipped: Some("not configured".into()),
+                }),
+                Some(Err(e)) => out.push(OracleRun {
+                    name: name.into(),
+                    cases: 0,
+                    result: None,
+                    skipped: Some(e),
+                }),
+                Some(Ok(engine)) => {
+                    let other = RefCell::new(engine);
+                    let db = RefCell::new(CrossDb::new());
+                    let r = oracle::check(&format!("demo.{name}"), config(), &NoopSink, |c| {
+                        oracle::differential(&mut **other.borrow_mut(), &mut *db.borrow_mut(), c)
+                    });
+                    out.push(OracleRun {
+                        name: name.into(),
+                        cases,
+                        result: Some(r),
+                        skipped: None,
+                    });
+                }
             }
-        }
-    };
+        };
     diff(
         "differential vs SQLite",
         crossdb_logic::sqlite::Sqlite::from_env().map(|r| {
@@ -681,7 +704,8 @@ pub fn oracles(cases: u64) -> Vec<OracleRun> {
 }
 
 /// The REPL's help.
-pub const HELP: &str = "Type CrossQL statements ending in ';' (UPDATE, DELETE and MERGE take a trailing RETURNING *).
+pub const HELP: &str =
+    "Type CrossQL statements ending in ';' (UPDATE, DELETE and MERGE take a trailing RETURNING *).
 \\tables      the tables and their rows
 \\plan        show or hide each statement's plan (shown at first)
 \\metrics     show or hide each statement's per-operator counters (shown at first)
@@ -769,10 +793,10 @@ mod tests {
             ("DELETE FROM t WHERE a = 1", true)
         );
         assert_eq!(split_returning("SELECT 1"), ("SELECT 1", false));
-        let text = "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete table(t) rowid(#3)\n";
+        let text = "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete %1 table(t) rowid(#3)\n";
         assert_eq!(
             add_returning(text).unwrap(),
-            "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete table(t) rowid(#3) returning(#1, #2)\n"
+            "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete %1 table(t) rowid(#3) returning(#1, #2)\n"
         );
         assert_eq!(add_returning("%1 = Values cols(#1)\n"), None);
     }

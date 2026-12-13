@@ -121,7 +121,9 @@ fn scene_grouping(db: &mut Db) -> bool {
 
 fn scene_mark(db: &mut Db) -> bool {
     heading("3. The mark Apply: IN, NOT IN and EXISTS as values, with SQL's three-valued logic");
-    println!("   {DIM}order lines with no item (NULL) make NOT IN unknown for items without a big order{RESET}");
+    println!(
+        "   {DIM}order lines with no item (NULL) make NOT IN unknown for items without a big order{RESET}"
+    );
     let Some(o) = show(db, MARK, 12) else {
         return false;
     };
@@ -168,7 +170,10 @@ fn scene_changes(db: &mut Db) -> bool {
                     indent(&table(&o.names, &o.rows, 6));
                 }
                 println!("   {} rows changed", o.affected.unwrap_or(0));
-                for l in metric_lines(&o).into_iter().filter(|l| l.starts_with("written")) {
+                for l in metric_lines(&o)
+                    .into_iter()
+                    .filter(|l| l.starts_with("written"))
+                {
                     println!("   {DIM}{l}{RESET}");
                 }
             }
@@ -272,10 +277,7 @@ fn run(args: Vec<String>) -> ExitCode {
             _ => return usage(),
         }
     }
-    let root = std::env::temp_dir().join(format!(
-        "crossdb-operators-demo-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("crossdb-operators-demo-{}", std::process::id()));
     let mut db = match Db::new(&root, 4) {
         Ok(d) => d,
         Err(e) => {

@@ -212,6 +212,52 @@ fn catalog_name(q: &QName) -> Name {
     Name::new(q.0.iter().map(|p| Ident::quoted(p.clone())).collect())
 }
 
+/// The inputs of a chain of inner and cross joins under `n`, in written order, and their `ON` conjuncts.
+fn flatten_joins(ir: &Ir, n: NodeId, leaves: &mut Vec<NodeId>, conjs: &mut Vec<ExprId>) {
+    let node = ir.node(n);
+    match &node.op {
+        Op::Join {
+            kind: JoinKind::Inner | JoinKind::Cross,
+            on,
+        } => {
+            if let Some(e) = on {
+                conjuncts(ir, *e, conjs);
+            }
+            flatten_joins(ir, node.inputs[0], leaves, conjs);
+            flatten_joins(ir, node.inputs[1], leaves, conjs);
+        }
+        _ => leaves.push(n),
+    }
+}
+
+/// Whether `c` is an equality with one side over `a` (and known values) and the other over `b`, each side reading
+/// at least one column of its own input: a hash-join key between them.
+fn equality_between(
+    ir: &Ir,
+    c: ExprId,
+    a: &ColSet,
+    b: &ColSet,
+    a_own: &ColSet,
+    b_own: &ColSet,
+) -> bool {
+    let Expr::Call {
+        func: Func::Eq,
+        args,
+        ..
+    } = ir.expr(c)
+    else {
+        return false;
+    };
+    let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+    let [x, y] = vals.as_slice() else {
+        return false;
+    };
+    let (cx, cy) = (ir.expr_cols(*x), ir.expr_cols(*y));
+    let side =
+        |s: &ColSet, set: &ColSet, own: &ColSet| s.is_subset(set) && !s.intersect(own).is_empty();
+    (side(&cx, a, a_own) && side(&cy, b, b_own)) || (side(&cy, a, a_own) && side(&cx, b, b_own))
+}
+
 fn outputs(ir: &Ir, n: NodeId) -> ColSet {
     ColSet::from_cols(ir.node(n).props.outputs.iter().copied())
 }
@@ -627,6 +673,11 @@ impl Builder<'_> {
         ctx: Ctx,
     ) -> Result<PlanId, PlanError> {
         let ir = self.ir;
+        if matches!(kind, JoinKind::Inner | JoinKind::Cross)
+            && let Some(id) = self.chain(n, kind, &ctx)?
+        {
+            return Ok(id);
+        }
         let (l, r) = (ir.node(n).inputs[0], ir.node(n).inputs[1]);
         let mut on_conjs = Vec::new();
         if let Some(e) = on {
@@ -722,6 +773,116 @@ impl Builder<'_> {
             return self.push_ordered(PlanOp::MergeJoin { ir: n, keys, dirs }, vec![li, ri], order);
         }
         self.push(PlanOp::Logical(n), vec![li, ri])
+    }
+
+    /// DB 42 decision 26: a chain of inner and cross joins with three or more inputs, or a cross join whose inputs
+    /// a conjunct from above links, planned as a whole. The chain is flattened; the first input is one read through
+    /// an index (or failing that one a conjunct restricts, or failing that the first); then each next input is one an
+    /// equality links to those already joined (one it can look up through an index first), and only when none is
+    /// linked the next in written order (a cross product). Each join applies the conjuncts its two inputs first
+    /// provide the columns of, so every `ON` conjunct is applied; the `Filter` above still applies its own. `None`
+    /// leaves the join to the two-input rules.
+    fn chain(&mut self, n: NodeId, kind: JoinKind, ctx: &Ctx) -> Result<Option<PlanId>, PlanError> {
+        let ir = self.ir;
+        let mut leaves = Vec::new();
+        let mut all = Vec::new();
+        flatten_joins(ir, n, &mut leaves, &mut all);
+        for c in &ctx.conjs {
+            if !all.contains(c) {
+                all.push(*c);
+            }
+        }
+        let cols: Vec<ColSet> = leaves.iter().map(|l| outputs(ir, *l)).collect();
+        let known = ctx.known.clone();
+        let links = |a: &ColSet, b: &ColSet| {
+            all.iter()
+                .any(|c| equality_between(ir, *c, &a.union(&known), &b.union(&known), a, b))
+        };
+        if leaves.len() < 3 && !(kind == JoinKind::Cross && links(&cols[0], &cols[1])) {
+            return Ok(None);
+        }
+        let leaf_ctx = |i: usize| {
+            let mut c = ctx.barrier();
+            c.conjs = all.clone();
+            c.into(ir, leaves[i])
+        };
+        let mut start = None;
+        for (i, &leaf) in leaves.iter().enumerate() {
+            if let Some(ch) = self.path_scan(leaf, &leaf_ctx(i))?
+                && ch.access.method != Method::FullScan
+            {
+                start = Some(i);
+                break;
+            }
+        }
+        let start = start.unwrap_or_else(|| {
+            (0..leaves.len())
+                .find(|&i| {
+                    all.iter().any(|c| {
+                        let cs = ir.expr_cols(*c);
+                        cs.is_subset(&cols[i].union(&known)) && !cs.intersect(&cols[i]).is_empty()
+                    })
+                })
+                .unwrap_or(0)
+        });
+        let mut done = vec![false; leaves.len()];
+        done[start] = true;
+        let mut joined = cols[start].clone();
+        let mut applied = vec![false; all.len()];
+        let mut cur = self.walk(leaves[start], leaf_ctx(start))?;
+        for _ in 1..leaves.len() {
+            let lookup_ctx = |i: usize, joined: &ColSet| {
+                let mut c = ctx.barrier();
+                c.conjs = all.clone();
+                c.known = c.known.union(joined);
+                c.lookup = joined.clone();
+                c.into(ir, leaves[i])
+            };
+            let mut pick: Option<(usize, bool)> = None;
+            for i in 0..leaves.len() {
+                if done[i] || !links(&joined, &cols[i]) {
+                    continue;
+                }
+                if self.is_lookup(leaves[i], &lookup_ctx(i, &joined))? {
+                    pick = Some((i, true));
+                    break;
+                }
+                if pick.is_none() {
+                    pick = Some((i, false));
+                }
+            }
+            let (i, lookup) = match pick {
+                Some(p) => p,
+                None => match (0..leaves.len()).find(|&i| !done[i]) {
+                    Some(i) => (i, false),
+                    None => break,
+                },
+            };
+            let visible = joined.union(&cols[i]).union(&known);
+            let mut here = Vec::new();
+            for (k, c) in all.iter().enumerate() {
+                if !applied[k] && ir.expr_cols(*c).is_subset(&visible) {
+                    applied[k] = true;
+                    here.push(*c);
+                }
+            }
+            let ri = if lookup {
+                self.walk(leaves[i], lookup_ctx(i, &joined))?
+            } else {
+                self.walk(leaves[i], leaf_ctx(i))?
+            };
+            cur = self.push(
+                PlanOp::ChainJoin {
+                    ir: n,
+                    conjs: here,
+                    lookup,
+                },
+                vec![cur, ri],
+            )?;
+            joined = joined.union(&cols[i]);
+            done[i] = true;
+        }
+        Ok(Some(cur))
     }
 
     fn graph_match(&mut self, n: NodeId, ctx: Ctx) -> Result<PlanId, PlanError> {
