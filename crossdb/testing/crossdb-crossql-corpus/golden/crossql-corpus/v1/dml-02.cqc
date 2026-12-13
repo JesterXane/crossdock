@@ -1,0 +1,115 @@
+crossql-corpus 1
+# Revised data-change cases (DB 46b, JAM-1057, decisions 25p to 25s): changes are pipe steps. Each replaces the case
+# of the same id in dml-01, which is on the withdrawn list.
+
+case dml-insert-values
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+VALUES (10300, 'open'), (10301, 'late') |> INSERT INTO orders (id, status)
+----
+affected 2
+====
+
+case dml-insert-query
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+FROM orders |> WHERE status = 'late' |> SELECT id + 1000, status |> INSERT INTO orders
+----
+affected 2
+====
+
+case dml-insert-with-query
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+WITH n (k) AS (VALUES (1)) FROM n |> SELECT 20000 + k, 'open' |> INSERT INTO orders (id, status)
+----
+affected 1
+====
+
+case dml-insert-default-values
+spec CrossDB-CrossQL-Reference#data-change
+expect valid
+CREATE TABLE audit (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+VALUES (DEFAULT, DEFAULT) |> INSERT INTO audit
+====
+
+case dml-update
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+FROM orders AS o |> WHERE o.status = 'late' |> UPDATE SET status = 'shipped'
+----
+affected 2
+====
+
+case dml-delete
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+FROM orders |> WHERE id = 10260 |> DELETE
+----
+affected 1
+====
+
+case dml-merge
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+VALUES (10231, 'shipped'), (10400, 'open')
+|> RENAME column1 AS id, column2 AS status
+|> AS s
+|> MERGE INTO orders AS t ON t.id = s.id
+WHEN MATCHED AND s.status <> t.status THEN UPDATE SET status = s.status
+WHEN NOT MATCHED THEN INSERT (id, status) VALUES (s.id, s.status)
+----
+affected 2
+====
+
+case dml-insert-arity
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect error 42601 CQ-DML-0001 1:8-1:25
+VALUES (1, 'a', 'extra') |> INSERT INTO orders (id, status)
+====
+
+case dml-not-null
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect error 23502 CQ-DML-0002 1:16-1:20
+VALUES (10500, NULL) |> INSERT INTO orders
+====
+
+case dml-duplicate-key
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect error 23505 CQ-DML-0003 1:8-1:23
+VALUES (10231, 'open') |> INSERT INTO orders
+====
+
+case dml-foreign-key
+spec CrossDB-CrossQL-Reference#data-change
+given supply-tables
+expect error 23503 CQ-DML-0004 1:8-1:27
+VALUES (9, 'C-00', 'W-01') |> INSERT INTO ships_to
+====
+
+case dml-check-constraint
+spec CrossDB-CrossQL-Reference#data-change
+expect error 23514 CQ-DML-0005 2:8-2:17
+CREATE TABLE stock (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL CHECK (qty >= 0));
+VALUES ('a', -1) |> INSERT INTO stock
+====
+
+case dml-merge-one-target-twice
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect error 21000 CQ-DML-0006 1:1-3:8
+VALUES (10231, 'a'), (10231, 'b')
+|> RENAME column1 AS id, column2 AS status
+|> AS s
+|> MERGE INTO orders AS t ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET status = s.status
+====
