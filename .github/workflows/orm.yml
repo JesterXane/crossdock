@@ -8,7 +8,10 @@
 #      std-only gate covers it too;
 #   3. builds with --locked, lints with clippy and checks formatting, all with warnings as errors;
 #   4. runs the tests, including orm-gates, which proves a crate dependency and an unjustified unsafe block are
-#      refused.
+#      refused;
+#   5. runs the .NET tests that need Rust (trait Toolchain=Rust): tests/Crossdock.Orm.Generated.Tests generates C#
+#      through the MSBuild target in Directory.Build.targets and runs it, and tests/Crossdock.Orm.Demo.Tests runs ORM 6's
+#      demo, on every OS here (JAM-963 decisions 4, 19 and 27).
 # Actions are pinned to commit SHAs; the version is in the trailing comment.
 
 name: ORM
@@ -96,3 +99,17 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: .NET tests that need Rust (the generated C# and the MSBuild target)
+        working-directory: .
+        env:
+          DOTNET_NOLOGO: "1"
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+        run: |
+          dotnet test tests/Crossdock.Orm.Generated.Tests --filter "Toolchain=Rust" --logger GitHubActions
+          dotnet test tests/Crossdock.Orm.Demo.Tests --filter "Toolchain=Rust" --logger GitHubActions

@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreatePropertyGraph name(supply) nodes('sales.customer KEY (id) LABEL "Customer"', 'wms.warehouse KEY (id) LABEL "Warehouse"') edges('sales.ships_to KEY (id) SOURCE KEY (customer_id) REFERENCES sales.customer (id) DESTINATION KEY (warehouse_id) REFERENCES wms.warehouse (id) LABEL "SHIPS_TO"')
+  {card: 0..0}
+return %1

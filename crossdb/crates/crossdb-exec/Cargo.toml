@@ -9,3 +9,31 @@ publish.workspace = true
 
 [package.metadata.crossdb]
 layer = "query"
+
+[dependencies]
+# Values, types, row-key/1 and row-record/1 (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }
+# The logical IR the plans point at (DB 37). Query layer.
+crossdb-ir = { path = "../crossdb-ir" }
+# DB 46's physical plan, which the executor lowers (decisions 22 and 23). Query layer.
+crossdb-opt = { path = "../crossdb-opt" }
+# Tables and indexes (DB 35). Catalog layer.
+crossdb-catalog = { path = "../crossdb-catalog" }
+# Collations for TEXT keys and comparisons (DB 24). Platform layer.
+crossdb-unicode = { path = "../crossdb-unicode" }
+# crc32c and DB 10's file prefix for the spill format (DB 4, DB 10). Platform layer.
+crossdb-prims = { path = "../crossdb-prims" }
+# DB 3's thread-per-core runtime: one worker task per core through submit_to (decision 6). Platform layer.
+crossdb-rt = { path = "../crossdb-rt" }
+# The buffer pool's budget, which memory grants reserve from (DB 14; decision 8). Storage layer.
+crossdb-buffer = { path = "../crossdb-buffer" }
+# DB 11's metrics registry, for the crossql.exec.* metrics (decision 10). Platform layer.
+crossdb-diag = { path = "../crossdb-diag" }
+
+# DEFAULT, GENERATED and CHECK texts are compiled once per statement through DB 36's parser and binder and DB 37's
+# lowering (DB 42 decision 18). Query layer.
+crossdb-crossql = { path = "../crossdb-crossql" }
+crossdb-bind = { path = "../crossdb-bind" }
+crossdb-lower = { path = "../crossdb-lower" }
+
+[dev-dependencies]

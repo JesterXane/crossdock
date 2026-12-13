@@ -15,5 +15,5 @@ crossdb-crypto = { path = "../../../crossdb/crates/crossdb-crypto" }
 # sync_dir, so a blob's rename is durable (wiki "Store layout").
 crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
 # A service descriptor's run: section is the build's spec (decisions 34 and 41).
-arch-chassis = { path = "../arch-chassis" }
+arch-catalog-model = { path = "../arch-catalog-model" }
 arch-descriptor = { path = "../arch-descriptor" }

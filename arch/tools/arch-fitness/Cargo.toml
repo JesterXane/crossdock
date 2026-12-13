@@ -1,6 +1,6 @@
 [package]
 name = "arch-fitness"
-description = "The architecture fitness functions and the generated Context Map and Services wiki pages (ARCH 1, JAM-668)."
+description = "The architecture fitness functions and the generated Context Map, Services and Problem Types wiki pages (ARCH 1, JAM-668; ARCH 4, JAM-671)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,9 @@ publish.workspace = true
 layer = "checks"
 
 [dependencies]
+arch-catalog-model = { path = "../../crates/arch-catalog-model" }
 arch-chassis = { path = "../../crates/arch-chassis" }
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
+arch-problems = { path = "../../crates/arch-problems" }
 crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

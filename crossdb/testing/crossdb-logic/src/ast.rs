@@ -11,6 +11,8 @@ use crate::value::{Ty, Value};
 pub enum Dialect {
     Sqlite,
     Postgres,
+    /// CrossDB's own CrossQL 1 (DB 42): ISO types and `CAST`s, no `::`.
+    CrossQl,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -240,6 +242,10 @@ impl Printer {
             (Dialect::Postgres, Ty::Int) => "BIGINT",
             (Dialect::Postgres, Ty::Real) => "DOUBLE PRECISION",
             (Dialect::Postgres, Ty::Text) => "TEXT COLLATE \"C\"",
+            (Dialect::CrossQl, Ty::Int) => "INT64",
+            (Dialect::CrossQl, Ty::Real) => "FLOAT64",
+            // The default collation orders by code point, which is UTF-8 byte order, as the C collation does.
+            (Dialect::CrossQl, Ty::Text) => "TEXT",
         }
     }
 
@@ -268,6 +274,16 @@ impl Printer {
     /// inside `INSERT` the column decides, so `ty` is `None`.
     pub fn value(&self, v: &Value, ty: Option<Ty>) -> String {
         let pg = self.dialect == Dialect::Postgres;
+        if self.dialect == Dialect::CrossQl {
+            return match (v, ty) {
+                (Value::Null, Some(t)) => format!("CAST(NULL AS {})", self.type_name(t)),
+                (Value::Null, None) => "NULL".into(),
+                (Value::Int(i), _) if *i < 0 => format!("({i})"),
+                (Value::Int(i), _) => format!("{i}"),
+                (Value::Real(r), _) => format!("CAST({r:?} AS FLOAT64)"),
+                (Value::Text(s), _) => format!("'{}'", s.replace('\'', "''")),
+            };
+        }
         match v {
             Value::Null => match (pg, ty) {
                 (true, Some(Ty::Int)) => "NULL::bigint".into(),

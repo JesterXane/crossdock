@@ -235,8 +235,8 @@ impl Lowerer<'_> {
         )
     }
 
-    /// `MATCH_RECOGNIZE`: its keys are columns; its measures, pattern and conditions stay CrossQL text (decision
-    /// 45).
+    /// `MATCH_RECOGNIZE`: its keys are columns; its measures and conditions are expressions with the row-pattern
+    /// functions, and its pattern is structured (DB 41 decision 51).
     pub(crate) fn match_recognize(
         &mut self,
         rel: &bound::Rel,
@@ -270,12 +270,32 @@ impl Lowerer<'_> {
             partition.clone()
         };
         let first_measure = cols.len();
+        let first_define = d.partition + d.order.len();
+        let first_measure_expr = first_define + d.define.len();
+        self.in_pattern = true;
+        type Lowered = (Vec<(String, ExprId)>, Vec<ExprId>);
+        let lowered = (|| -> Result<Lowered> {
+            let mut define = Vec::new();
+            for (k, (name, _)) in d.define.iter().enumerate() {
+                let e = self.expr(rel.exprs[first_define + k], &mut input)?;
+                define.push((name.clone(), e));
+            }
+            let mut ms = Vec::new();
+            for k in 0..d.measures.len() {
+                ms.push(self.expr(rel.exprs[first_measure_expr + k], &mut input)?);
+            }
+            Ok((define, ms))
+        })();
+        self.in_pattern = false;
+        let (define, measure_exprs) = lowered?;
         let mut measures = Vec::new();
-        for (k, text) in d.measures.iter().enumerate() {
+        for (k, e) in measure_exprs.into_iter().enumerate() {
             let col = self.new_col(&rel.columns[first_measure + k], span)?;
-            measures.push((col, text.clone()));
+            measures.push((col, e));
             cols.push(col);
         }
+        let pattern = crossdb_ir::op::RowPattern::parse(&d.pattern, true)
+            .map_err(|m| internal(span, format!("the bound pattern doesn't parse: {m}")))?;
         let n = self.node(
             Op::MatchRecognize {
                 partition,
@@ -290,9 +310,9 @@ impl Lowerer<'_> {
                         PatternMode::Initial
                     }
                 }),
-                pattern: d.pattern.clone(),
+                pattern,
                 subsets: d.subsets.clone(),
-                define: d.define.clone(),
+                define,
             },
             vec![input],
             span,

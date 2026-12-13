@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = Truncate tables(pim.incoming, pim.tag)
+  {card: 0..0}
+return %1

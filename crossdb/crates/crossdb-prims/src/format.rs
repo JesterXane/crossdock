@@ -558,6 +558,7 @@ pub const FORMATS: &[&str] = &[
     "crossdb-plan",
     "c-abi",
     "lz4-block",
+    "exec-spill",
     "page-doc",
     "doc-binary",
 ];
@@ -597,16 +598,19 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("wal-segment", 3),
         ("wal-control", 2),
         ("spill", 1),
-        ("crossdb-ir-text", 1),
+        // DB 41 (JAM-768, decision 55): before the first release, epoch 1 writes the IR text's version 2.
+        ("crossdb-ir-text", 2),
         // DB 18 (JAM-745, decision 95): epoch 1 writes version 2 of the version record, as with the WAL above.
         ("version-record", 2),
         ("page-btree", 1),
         ("page-alloc", 1),
         ("page-locator", 1),
         ("page-anchor", 1),
-        ("crossdb-plan", 1),
+        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2.
+        ("crossdb-plan", 2),
         ("c-abi", 1),
         ("lz4-block", 1),
+        ("exec-spill", 1),
         ("page-doc", 1),
         ("doc-binary", 1),
     ],

@@ -120,3 +120,63 @@ fn match_recognize_keeps_its_clauses_text() {
         ]
     );
 }
+
+fn bind_err(query: &str) -> crossdb_bind::error::BindError {
+    let src = format!("{SETUP}{query}");
+    let mut cat = MemoryCatalog::new();
+    let mut session = Session::default();
+    match bind_script(
+        &src,
+        Dialect::CrossQl1,
+        &mut cat,
+        &mut session,
+        &[],
+        &AllowAll,
+    ) {
+        Ok(_) => panic!("{query} bound"),
+        Err(crossdb_bind::script::ScriptError::Bind(e)) => e,
+        Err(e) => panic!("{query}: {e:?}"),
+    }
+}
+
+#[test]
+fn window_frames_follow_postgresql_rules() {
+    for (q, needle) in [
+        (
+            "SELECT SUM(qty) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW) FROM sales",
+            "UNBOUNDED FOLLOWING",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING) FROM sales",
+            "UNBOUNDED PRECEDING",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW) FROM sales",
+            "end comes before its start",
+        ),
+        (
+            "SELECT SUM(qty) OVER (GROUPS 1 PRECEDING) FROM sales",
+            "GROUPS frame needs ORDER BY",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ORDER BY qty, id RANGE 1 PRECEDING) FROM sales",
+            "exactly one ORDER BY key",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ORDER BY site RANGE 1 PRECEDING) FROM sales",
+            "numeric or date and time",
+        ),
+        (
+            "SELECT SUM(qty) OVER (ORDER BY qty ROWS qty PRECEDING) FROM sales",
+            "can't refer to columns",
+        ),
+    ] {
+        let e = bind_err(q);
+        assert_eq!(e.code.as_str(), "CQ-QRY-0008", "{q}: {e:?}");
+        assert!(e.message.contains(needle), "{q}: {}", e.message);
+    }
+    // A frame written with one bound ends at the current row.
+    bind(
+        "SELECT SUM(qty) OVER (ORDER BY qty RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM sales",
+    );
+}

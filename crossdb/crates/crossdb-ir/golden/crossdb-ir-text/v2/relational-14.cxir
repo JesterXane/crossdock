@@ -1,0 +1,15 @@
+crossdb-ir-text 2
+col #1 "product_id" UUID not-null base pim.stock.product_id
+col #2 "site" TEXT not-null collate "und" base pim.stock.site
+col #3 "qty" INT64 not-null base pim.stock.qty
+col #4 "falls" INT64 not-null
+col #5 "bottom" INT64 null
+col #6 "start_qty" INT64 null
+col #7 "label" TEXT null
+col #8 "matchno" INT64 not-null
+col #9 "total" INT128 null
+%1 = Scan table(pim.stock) cols(#1, #2, #3) keys((#1, #2))
+  {keys: (#1, #2); card: 0..inf; nonnull: #1, #2, #3; prov: #1 pim.stock, #2 pim.stock, #3 pim.stock}
+%2 = MatchRecognize %1 partition(#1) order(#2 asc nulls-last) measures(#4 := pattern_agg<INT64>(count, var('d')), #5 := last<INT64>(pattern_col<INT64>('d', #3)), #6 := first<INT64>(pattern_col<INT64>('a', #3)), #7 := classifier<TEXT>(), #8 := match_number<INT64>(), #9 := pattern_agg<INT128>(sum, var('e'), #3)) rows(one) skip('TO LAST d') pattern(^ a {- d+? -} PERMUTE(f, g*) (b | c){2,5} $) subsets(e := (d, f)) define(d := lt(pattern_col<INT64>('d', #3), prev<INT64>(pattern_col<INT64>('d', #3))), f := eq(#3, prev<INT64>(#3, lit(INT64, 2))), g := gt(#3, next<INT64>(#3)), b := le(#3, lit(INT64, 5)))
+  {card: 0..inf; nonnull: #1, #4, #8; prov: #1 pim.stock}
+return %2

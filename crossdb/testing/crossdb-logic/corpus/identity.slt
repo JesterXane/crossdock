@@ -1,0 +1,65 @@
+# DB 42's own corpus: identity and generated columns (decision 19), CrossQL only.
+
+onlyif crossdb
+statement ok
+CREATE TABLE p (id INT64 GENERATED ALWAYS AS IDENTITY PRIMARY KEY, price INT64 NOT NULL DEFAULT 10, doubled INT64 GENERATED ALWAYS AS (price * 2))
+
+onlyif crossdb
+statement ok
+INSERT INTO p (price) VALUES (1), (2)
+
+onlyif crossdb
+statement ok
+INSERT INTO p (price) SELECT price + 10 FROM p
+
+onlyif crossdb
+query III rowsort
+SELECT id, price, doubled FROM p
+----
+1
+1
+2
+2
+2
+4
+3
+11
+22
+4
+12
+24
+
+# GENERATED ALWAYS refuses a value (428C9); a generated column can't be assigned.
+onlyif crossdb
+statement error
+INSERT INTO p (id, price) VALUES (9, 1)
+
+onlyif crossdb
+statement error
+UPDATE p SET doubled = 0
+
+onlyif crossdb
+statement ok
+UPDATE p SET price = 100 WHERE id = 1
+
+onlyif crossdb
+query II
+SELECT price, doubled FROM p WHERE id = 1
+----
+100
+200
+
+# A deleted identity value is not reused.
+onlyif crossdb
+statement ok
+DELETE FROM p WHERE id = 4
+
+onlyif crossdb
+statement ok
+INSERT INTO p DEFAULT VALUES
+
+onlyif crossdb
+query I
+SELECT max(id) FROM p
+----
+5

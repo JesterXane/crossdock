@@ -945,7 +945,8 @@ impl Binder<'_> {
             None => None,
         };
         // ORDER BY: an output position, an output name, or an expression over the FROM items.
-        let mut sort: Vec<(Key, bool)> = Vec::new();
+        // Each key, and the select item it names (by position or name), if any.
+        let mut sort: Vec<(Key, Option<usize>)> = Vec::new();
         for spec in order_by {
             let span = self.ast.span(spec.expr);
             let e = if let ast::Expr::Literal(l) = &self.ast[spec.expr]
@@ -953,7 +954,7 @@ impl Binder<'_> {
             {
                 let n = items.len();
                 match self.text(span).parse::<usize>() {
-                    Ok(i) if (1..=n).contains(&i) => (items[i - 1].0, true),
+                    Ok(i) if (1..=n).contains(&i) => (items[i - 1].0, Some(i - 1)),
                     _ => {
                         return Err(self.err(
                             Code::Qry0005,
@@ -966,13 +967,13 @@ impl Binder<'_> {
                     }
                 }
             } else if let ast::Expr::Name(n) = &self.ast[spec.expr]
-                && let Some((e, _)) = items
+                && let Some(i) = items
                     .iter()
-                    .find(|(_, x)| x.as_ref().is_some_and(|x| x.matches(&ident(n))))
+                    .position(|(_, x)| x.as_ref().is_some_and(|x| x.matches(&ident(n))))
             {
-                (*e, true)
+                (items[i].0, Some(i))
             } else {
-                (self.expr(spec.expr, Cx::projection())?, false)
+                (self.expr(spec.expr, Cx::projection())?, None)
             };
             self.sortable_at(e.0, span)?;
             sort.push(((e.0, spec.ascending.unwrap_or(true), spec.nulls_first), e.1));
@@ -982,20 +983,43 @@ impl Binder<'_> {
         let (mut items, mut sort, having) = (items, sort, having);
         if grouped {
             let aggs = std::mem::take(&mut self.aggregates);
+            self.check_grouping(&keys, &aggs)?;
             let agg = self.aggregate(rel, &keys, &aggs, sets, span);
             for it in &mut items {
                 it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
             }
+            // A key that names a select item reads the item as regrouped (over the aggregate's output); any other
+            // key is regrouped itself.
             for k in &mut sort {
-                if !k.1 {
-                    k.0.0 = self.regroup(k.0.0, &keys, &aggs, agg, Code::Qry0001)?;
-                }
+                k.0.0 = match k.1 {
+                    Some(i) => items[i].0,
+                    None => self.regroup(k.0.0, &keys, &aggs, agg, Code::Qry0001)?,
+                };
             }
             rel = agg;
             if let Some(h) = having {
                 let h = self.regroup(h, &keys, &aggs, agg, Code::Qry0001)?;
                 rel = self.filter(rel, h);
             }
+        }
+        // With DISTINCT, an ORDER BY that names select items sorts the distinct rows: DISTINCT keeps no order.
+        if distinct && !sort.is_empty() && sort.iter().all(|k| k.1.is_some()) {
+            let cols = self.item_columns(&items);
+            let project = self.rel(
+                RelOp::Project { distinct },
+                vec![rel],
+                items.into_iter().map(|i| i.0).collect(),
+                cols,
+                span,
+            );
+            let keys = sort
+                .into_iter()
+                .map(|((_, asc, nulls), i)| {
+                    let e = self.output_ref(project, i.expect("checked above"), span);
+                    (e, asc, nulls)
+                })
+                .collect();
+            return Ok(self.sort(project, keys));
         }
         if !sort.is_empty() {
             rel = self.sort(rel, sort.into_iter().map(|k| k.0).collect());
@@ -1079,6 +1103,7 @@ impl Binder<'_> {
                 ast::Expr::Row(l) if in_sets => vec![list(self, l, keys)?],
                 _ => vec![vec![self.key(*e, keys)?]],
             },
+            GroupingElement::Empty => vec![Vec::new()],
             GroupingElement::Rollup(l) => {
                 let ks = list(self, l, keys)?;
                 (0..=ks.len()).rev().map(|n| ks[..n].to_vec()).collect()
@@ -1220,6 +1245,7 @@ impl Binder<'_> {
                 });
             }
             ExprKind::Column { .. }
+            | ExprKind::PatternColumn { .. }
             | ExprKind::Literal(_)
             | ExprKind::Param(_)
             | ExprKind::Current => return Ok(e),

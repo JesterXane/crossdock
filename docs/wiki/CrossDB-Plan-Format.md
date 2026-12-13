@@ -1,16 +1,16 @@
 # CrossDB Plan Format
 
-_Last updated: 2026-12-11, during JAM-773 (DB 46)._
+_Last updated: 2026-12-12, during JAM-769 (DB 42)._
 
-`crossdb-plan/1` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
+`crossdb-plan/2` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
 
-Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. The format is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`. Committed golden files are frozen, and every later version must read them.
+Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. Version 1 is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`; version 2 (DB 42, JAM-769, decision 16) as `crossdb-plan 2`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v2/`. Before CrossDB's first release, epoch 1 writes version 2 (see [Version 2](#version-2)). Committed golden files are frozen, and every later version must read them.
 
 - A column is never removed, renamed, retyped or reordered.
 - The meaning of an existing value never changes.
-- New columns, and new values in the `operator`, `access` and `scan_check` domains, need version 2.
+- New columns, and new values in the `operator`, `access` and `scan_check` domains, need a new version. Version 2 added two `operator` values and one `access` value.
 
-`estimate_rows` and `actual_rows` already exist and are always null in version 1. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
+`estimate_rows` and `actual_rows` already exist and are always null in versions 1 and 2. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
 
 How the planner picks each access is on [CrossDB CrossQL Reference, "Plans and EXPLAIN"](CrossDB-CrossQL-Reference#plans-and-explain).
 
@@ -44,14 +44,14 @@ CREATE INDEX item_sku ON item (sku);
 | 2 | `parent` | `INT32` | at a root | The number of the node this node is an input of. |
 | 3 | `operator` | `TEXT` | never | What the node does (see [Operators](#operators)). |
 | 4 | `object` | `TEXT` | when the operator names no object | The table, graph, index or schema the operator names (see [Names](#names)). |
-| 5 | `access` | `TEXT` | except on `Scan` and `ElementScan` | `full-scan`, `index-seek` or `index-range` (see [Access](#access)). |
-| 6 | `index` | `TEXT` | unless `access` is `index-seek` or `index-range` | The index or key read: its name, or for an unnamed key `PRIMARY KEY` or `UNIQUE (a, b)` with the key's columns in key order (DB 46, decision 25). |
-| 7 | `seek_columns` | `TEXT` | when `index` is null | The index columns the access uses, in index order, as column names joined by `, `. For `index-range`, the last column is the one with the range. |
-| 8 | `predicate` | `TEXT` | when the node has none | On `Scan` and `ElementScan`: the conjuncts the index seek or range applies, joined by `and(…)` when there are several. On `Filter`: its `pred`. On `Join` and `IndexNestedLoopJoin`: its `on` (DB 46 decision 29). Written as an IR expression (see [Predicates](#predicates)). |
+| 5 | `access` | `TEXT` | except on `Scan` and `ElementScan` | `full-scan`, `index-seek`, `index-range` or (since version 2) `index-scan` (see [Access](#access)). |
+| 6 | `index` | `TEXT` | unless `access` is `index-seek`, `index-range` or `index-scan` | The index or key read: its name, or for an unnamed key `PRIMARY KEY` or `UNIQUE (a, b)` with the key's columns in key order (DB 46, decision 25). |
+| 7 | `seek_columns` | `TEXT` | when `index` is null | The index columns the access uses, in index order, as column names joined by `, `. For `index-range`, the last column is the one with the range. For `index-scan`, every column of the index: the key order the rows are read in. |
+| 8 | `predicate` | `TEXT` | when the node has none | On `Scan` and `ElementScan`: the conjuncts the index seek or range applies, joined by `and(…)` when there are several; null for `full-scan` and `index-scan`. On `Filter`: its `pred`. On `Join`, `IndexNestedLoopJoin` and `MergeJoin`: its `on` (DB 46 decision 29). Written as an IR expression (see [Predicates](#predicates)). |
 | 9 | `scan_check` | `TEXT` | except on `Scan` and `ElementScan` | What `SCAN POLICY FORBID` does with this access, whatever the session's policy is: `indexed`, `not-checked`, `exempt` or `refused` (see [Scan check](#scan-check)). |
 | 10 | `exemption` | `TEXT` | unless `scan_check` is `exempt` | The exempt query path that allows the full scan, and its reason: `by_name: the reason text`. |
-| 11 | `estimate_rows` | `INT64` | always, in version 1 | Reserved for DB 46a: the planner's estimate of the rows the node returns. |
-| 12 | `actual_rows` | `INT64` | always, in version 1 | Reserved for DB 46b: the rows the node returned when `EXPLAIN ANALYZE` ran the statement. |
+| 11 | `estimate_rows` | `INT64` | always, in versions 1 and 2 | Reserved for DB 46a: the planner's estimate of the rows the node returns. |
+| 12 | `actual_rows` | `INT64` | always, in versions 1 and 2 | Reserved for DB 46b: the rows the node returned when `EXPLAIN ANALYZE` ran the statement. |
 
 ## Rows and their order
 
@@ -60,17 +60,23 @@ The rows are a **tree**: `node` and `parent` link each row to the node it feeds,
 - Rows are numbered in **depth-first pre-order** from the statement's root: the root is node 1 with a null `parent`, and each node's inputs follow it in input order, each with its whole subtree before the next input. Reading the rows top to bottom, indenting each row one level below its parent, draws the tree.
 - A statement with several result relations (`TEE`, `FORK`) has several roots. They are numbered one after the other, in result order, and each has a null `parent`.
 - A node the IR shares (a `WITH` query referenced twice, DB 37 decision 4) appears once **under each parent** (DB 46 decision 32), each copy with its own number. Each copy is planned with the predicates that reach it there, so two copies can read the same table differently. A plan of more than 1,000,000 nodes is refused with `CQ-PLAN-0002`, so nested sharing can't make a plan grow without bound.
+- A `MergeJoin`'s inputs, like a `Join`'s, are listed in IR input order: left, then right.
 - An `IndexNestedLoopJoin`'s inputs are listed in IR input order. The input whose `Scan` or `ElementScan` seeks on the other input's columns is the inner side, the one looked up for each row of the other.
+- A chain of three or more inner and cross joins, or a cross join whose inputs a `WHERE` equality links, is planned as a whole (DB 42 decision 26), so its rows follow the planner's order, not the IR's. The chain becomes one join row fewer than it has inputs, as in the IR, but each `Join` or `IndexNestedLoopJoin` row joins the joins so far (its first input) to the next input the planner chose (its second): one an equality links to those already joined, one it can look up through an index first; only when none is linked, the next in written order (a cross product). The first input is one read through an index, or failing that one a conjunct restricts, or failing that the first. Each row's `predicate` holds the conjuncts applied at that join: the chain's `ON` conjuncts and the `WHERE` conjuncts whose columns its two inputs first provide. The `Filter` above the chain stays and still applies its own.
 - An `ElementScan` row's parent is its `Match` (see [Operators](#operators)). A `Match`'s `ElementScan` rows come after its input subtree, in the order the planner reads the elements.
 
 ## Operators
 
-Every node of the statement's logical IR is one row, named as on [CrossDB IR Text Format, "Operator catalogue"](CrossDB-IR-Text-Format#operator-catalogue): `Scan`, `Filter`, `Project`, `Join`, `Aggregate`, `Match`, `Insert`, `CreateTable`, `Session` and the rest. Two names are physical, added by the planner (DB 46 decision 26):
+Every node of the statement's logical IR is one row, named as on [CrossDB IR Text Format, "Operator catalogue"](CrossDB-IR-Text-Format#operator-catalogue): `Scan`, `Filter`, `Project`, `Join`, `Aggregate`, `Match`, `Insert`, `CreateTable`, `Session` and the rest. Four names are physical, added by the planner (DB 46 decision 26; DB 42 decision 16):
 
-| Operator | Replaces or adds | Meaning |
-| -- | -- | -- |
-| `IndexNestedLoopJoin` | replaces a `Join` row | For each row of the outer input, the inner input's table is read through an index seek on the join's columns. |
-| `ElementScan` | added under a `Match` | One read of one element table of the graph: a node or edge table. A pattern element whose label matches several element tables has one row per table; an edge searched in both directions has one row per endpoint. |
+| Operator | Since | Replaces or adds | Meaning |
+| -- | -- | -- | -- |
+| `IndexNestedLoopJoin` | 1 | replaces a `Join` row | For each row of the outer input, the inner input's table is read through an index seek on the join's columns. |
+| `ElementScan` | 1 | added under a `Match` | One read of one element table of the graph: a node or edge table. A pattern element whose label matches several element tables has one row per table; an edge searched in both directions has one row per endpoint. |
+| `MergeJoin` | 2 | replaces a `Join` row | Both inputs arrive ordered on the join's equality columns, in the same direction, NULL placement and collation, and the join reads them side by side. The rest of the condition is tested on each pair. |
+| `SortedAggregate` | 2 | replaces an `Aggregate` row | The input arrives ordered on the grouping columns (in some order of them), so each group's rows are next to each other and the aggregation keeps one group at a time. |
+
+A `Join` or `Aggregate` row that stays as it is runs as a hash join or hash aggregation.
 
 A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or `SET SESSION`, still has rows: one per IR node, with `access` null (DB 46 decision 31).
 
@@ -91,6 +97,7 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
 | `full-scan` | Every row of the table is read. |
 | `index-seek` | The rows are found through an index or key: each column in `seek_columns` is equal to a value known before the read. |
 | `index-range` | As `index-seek` for every column but the last; the last column is bounded by `lt`, `le`, `gt`, `ge` or `between`. |
+| `index-scan` | Since version 2. Every row of the table is read, through an index or key, in its key order (DB 42 decision 17). The planner reads a table this way, instead of a `full-scan`, only so a `MergeJoin` or `SortedAggregate` above gets its rows in order. It is still a read of the whole table. |
 
 ## Scan check
 
@@ -99,9 +106,11 @@ What `SCAN POLICY FORBID` does with the access. The value doesn't depend on the 
 | Value | When |
 | -- | -- |
 | `indexed` | The access is `index-seek` or `index-range`. |
-| `not-checked` | A `full-scan` of a table FORBID doesn't cover: a temporary table (DB 46 decision 14). |
-| `exempt` | A `full-scan` of a permanent table that an exempt query path allows; `exemption` names the path. |
-| `refused` | A `full-scan` of a permanent table with no exemption. Under FORBID, running the statement fails with `CQ-PLAN-0001`. `EXPLAIN` still returns the plan. |
+| `not-checked` | A `full-scan` or `index-scan` of a table FORBID doesn't cover: a temporary table (DB 46 decision 14). |
+| `exempt` | A `full-scan` or `index-scan` of a permanent table that an exempt query path allows; `exemption` names the path. |
+| `refused` | A `full-scan` or `index-scan` of a permanent table with no exemption. Under FORBID, running the statement fails with `CQ-PLAN-0001`. `EXPLAIN` still returns the plan. |
+
+An `index-scan` reads the whole table, so FORBID treats it as it treats a `full-scan`: reading a table in key order doesn't make reading all of it allowed.
 
 ## Predicates
 
@@ -127,7 +136,7 @@ The golden files, the demo and the tests write the rows in PostgreSQL's **COPY t
 Each file is the plan of one statement over one schema (DB 46 decision 21). The extension is `.cxplan`, and the files sit directly in the golden directory.
 
 ```
-crossdb-plan 1
+crossdb-plan 2
 -- setup
 <a CrossQL script: the CREATE statements the statement needs>
 -- statement
@@ -136,17 +145,23 @@ crossdb-plan 1
 <the rows in text form, header first>
 ```
 
-- The first line is exactly `crossdb-plan 1`.
+- The first line is exactly `crossdb-plan 2` for a file in `v2/`, and `crossdb-plan 1` for a file in `v1/`.
 - The marker lines are exactly `-- setup`, `-- statement` and `-- rows`, in that order, each once.
 - The setup is bound into an empty catalog, statement by statement. The statement is bound, lowered and planned, and the rows it gives must equal the `-- rows` section byte for byte.
+- A version 1 file's rows hold only version 1's values: no `MergeJoin`, `SortedAggregate` or `index-scan`.
 - The bytes follow the text form's rules.
 
 ## Robustness (rule 19)
 
-The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain. `crossdb-golden` reads every golden file's rows and checks that they write back to the same bytes. Its fuzz target lands in DB 46c (JAM-1058), deferred until the MVP ships; until then `crossdb/formats.txt` names it `pending:JAM-1058`.
+The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain. `crossdb-golden` reads every golden file's rows and checks that they write back to the same bytes. Its fuzz target lands in DB 46c (JAM-1058), deferred until the MVP ships; until then `crossdb/formats.txt` names it `pending:JAM-1058` for both versions.
 
 ## Version history
 
 | Version | Since | Change |
 | -- | -- | -- |
 | 1 | DB 46 (JAM-773) | First version. |
+| 2 | DB 42 (JAM-769) | The `operator` values `MergeJoin` and `SortedAggregate`, and the `access` value `index-scan` (decisions 16 and 17). The columns, their types and every version 1 value are unchanged. Version 1 files are still read. |
+
+## Version 2
+
+Version 2 adds three values and changes nothing else, so a version 1 reader fails on a version 2 plan only where one of the three appears. Epoch 1 writes version 2 (DB 42 decision 16): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes, as for the WAL's version 2 (DB 17 decision 19). The version 1 golden files stay in `v1/` and are still read: their headers and markers are checked, their rows read and write back to the same bytes, and crossdb-opt's golden test still plans each statement and compares its rows, which version 2 gives unchanged.

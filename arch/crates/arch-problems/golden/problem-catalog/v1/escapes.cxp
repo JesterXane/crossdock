@@ -1,0 +1,7 @@
+format: 1
+module: esc
+types:
+  - code: esc-quoted
+    status: 400
+    title: "A \"quoted\" title with a \\ backslash"
+    description: "A description with # inside quotes and a	tab"

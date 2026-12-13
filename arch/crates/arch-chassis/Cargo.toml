@@ -1,6 +1,6 @@
 [package]
 name = "arch-chassis"
-description = "The service catalog model: ServiceDescriptor and its parts (ARCH 1, JAM-668)."
+description = "The service chassis: one module host for Rust services, with HTTP, health, problem details, the clock and the descriptor check (ARCH 4, JAM-671)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,12 @@ license-file.workspace = true
 publish.workspace = true
 
 [package.metadata.policy]
-layer = "model"
+layer = "runtime"
 
 [dependencies]
-decl-lex = { path = "../decl-lex" }
+arch-catalog-model = { path = "../arch-catalog-model" }
+arch-descriptor = { path = "../arch-descriptor" }
+arch-http = { path = "../arch-http" }
+arch-json = { path = "../arch-json" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }

@@ -5,9 +5,13 @@ use crossdb_bind::bound::{
     SubqueryKind,
 };
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{JoinKind, OutItem, RecCycle, RecSearch, SetKind, SetMap, WinCall};
+use crossdb_ir::op::{
+    Frame, FrameBound, FrameExclude, FrameUnits, JoinKind, OutItem, RecCycle, RecSearch, SetKind,
+    SetMap, WinCall,
+};
 use crossdb_ir::{ColId, ColSet, Column, Expr, ExprId, Func, NodeId, Op};
 use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
 
 use crate::{Lowerer, Result, internal, qname};
 
@@ -59,7 +63,19 @@ impl Lowerer<'_> {
                 let mut input = self.rel(rel.inputs[0])?;
                 let (n, cols) = self.project(&rel.exprs, rel, &mut input)?;
                 if *distinct {
-                    let d = self.node(Op::Distinct { on: None }, vec![n], span)?;
+                    // DISTINCT doesn't keep its input's order; an ORDER BY below it (on selected columns, as ISO
+                    // requires with DISTINCT) is applied again above it.
+                    let order: Vec<crossdb_ir::op::SortKey> = self
+                        .ir
+                        .node(n)
+                        .props
+                        .order
+                        .iter()
+                        .take_while(|k| cols.contains(&k.col))
+                        .cloned()
+                        .collect();
+                    let mut d = self.node(Op::Distinct { on: None }, vec![n], span)?;
+                    self.keep_order(order, &mut d, span)?;
                     return Ok((d, cols));
                 }
                 Ok((n, cols))
@@ -481,6 +497,13 @@ impl Lowerer<'_> {
                 let x = operand.ok_or_else(|| internal(span, "IN with no operand"))?;
                 let lhs = self.expr(x, &mut inner)?;
                 let rhs = self.add(Expr::Col(c0), sub)?;
+                // The binder unified the operand with the subquery's column; cast the column to that type.
+                let want = self.ir.expr_type(lhs);
+                let rhs = if self.ir.column(c0).ty == want {
+                    rhs
+                } else {
+                    self.add(Expr::Cast { arg: rhs, ty: want }, sub)?
+                };
                 let pred = self.add(
                     Expr::Call {
                         func: Func::Eq,
@@ -616,6 +639,40 @@ impl Lowerer<'_> {
         }
         let keys: Vec<&bound::SortKey> = w.order_by.iter().collect();
         let order = self.sort_keys(&keys, input)?;
+        let frame = match &w.frame {
+            None => None,
+            Some(f) => {
+                let mut bound = |b: &bound::FrameBound| -> Result<FrameBound> {
+                    Ok(match b {
+                        bound::FrameBound::UnboundedPreceding => FrameBound::UnboundedPreceding,
+                        bound::FrameBound::Preceding(e) => {
+                            FrameBound::Preceding(self.expr(*e, input)?)
+                        }
+                        bound::FrameBound::CurrentRow => FrameBound::CurrentRow,
+                        bound::FrameBound::Following(e) => {
+                            FrameBound::Following(self.expr(*e, input)?)
+                        }
+                        bound::FrameBound::UnboundedFollowing => FrameBound::UnboundedFollowing,
+                    })
+                };
+                let start = bound(&f.start)?;
+                let end = bound(&f.end)?;
+                Some(Frame {
+                    units: match f.units {
+                        bound::FrameUnits::Rows => FrameUnits::Rows,
+                        bound::FrameUnits::Range => FrameUnits::Range,
+                        bound::FrameUnits::Groups => FrameUnits::Groups,
+                    },
+                    start,
+                    end,
+                    exclude: f.exclude.map(|x| match x {
+                        bound::FrameExclude::CurrentRow => FrameExclude::CurrentRow,
+                        bound::FrameExclude::Group => FrameExclude::Group,
+                        bound::FrameExclude::Ties => FrameExclude::Ties,
+                    }),
+                })
+            }
+        };
         let col = self.temp_col(self.ty(e), x.nullable, x.span)?;
         let call = WinCall {
             col,
@@ -623,7 +680,7 @@ impl Lowerer<'_> {
             args: a,
             partition,
             order,
-            frame: w.frame.clone(),
+            frame,
         };
         *input = self.node(Op::Window { funcs: vec![call] }, vec![*input], x.span)?;
         Ok(col)
@@ -650,7 +707,17 @@ impl Lowerer<'_> {
             .outer
             .intersect(&ColSet::from_cols(self.outputs(left)))
             .is_empty();
-        if lateral || reads_left {
+        // A subquery in `ON` needs each pair of rows, which a `Join` condition can't run: an inner or left join
+        // becomes an `Apply` of the right side filtered by `ON`, and a right join the same with the sides swapped.
+        let on_subquery = rel.exprs.first().is_some_and(|e| self.has_subquery(*e));
+        if on_subquery && kind == BJoin::Right {
+            if let Some(on) = rel.exprs.first() {
+                self.filter(*on, &mut left)?;
+            }
+            self.apply(ApplyKind::Left, None, None, left, &mut right, span)?;
+            return Ok((right, cols));
+        }
+        if lateral || reads_left || (on_subquery && kind != BJoin::Full) {
             if let Some(on) = rel.exprs.first() {
                 self.filter(*on, &mut right)?;
             }
@@ -678,6 +745,20 @@ impl Lowerer<'_> {
         Ok((n, cols))
     }
 
+    /// Whether a bound expression holds a subquery.
+    fn has_subquery(&self, e: BExpr) -> bool {
+        match &self.bexpr(e).kind {
+            ExprKind::Subquery { .. } => true,
+            ExprKind::Op { args, .. } => args.iter().any(|a| self.has_subquery(*a)),
+            ExprKind::Call { args, filter, .. } => {
+                args.iter().any(|a| self.has_subquery(*a))
+                    || filter.is_some_and(|f| self.has_subquery(f))
+            }
+            ExprKind::Cast { expr, .. } | ExprKind::Collate(expr) => self.has_subquery(*expr),
+            _ => false,
+        }
+    }
+
     fn aggregate(
         &mut self,
         rel: &bound::Rel,
@@ -692,28 +773,112 @@ impl Lowerer<'_> {
         }
         let mut aggs = Vec::new();
         let mut cols = group.clone();
+        // `GROUPING(…)` calls: each one's column, bound call and argument key positions (DB 42 decision 14).
+        let mut groupings: Vec<(ColId, BExpr, Vec<usize>)> = Vec::new();
         for (i, e) in rel.exprs[keys..].iter().enumerate() {
             let col = self.new_col(&rel.columns[keys + i], span)?;
-            aggs.push(self.agg_call(*e, col, &mut input)?);
+            if let Some(args) = self.grouping_args(*e, &rel.exprs[..keys]) {
+                groupings.push((col, *e, args));
+            } else {
+                aggs.push(self.agg_call(*e, col, &mut input)?);
+            }
             cols.push(col);
         }
         let plain = sets.len() == 1 && sets[0].len() == keys;
+        let grouping = if !plain && !groupings.is_empty() {
+            Some(self.temp_col(Type::Int64, false, span)?)
+        } else {
+            None
+        };
+        let set_lists: Vec<Vec<usize>> = sets.to_vec();
         let sets = (!plain).then(|| {
             sets.iter()
                 .map(|s| s.iter().map(|i| group[*i]).collect())
                 .collect()
         });
-        let n = self.node(
+        let agg_cols: Vec<ColId> = aggs.iter().map(|a| a.col).collect();
+        let mut n = self.node(
             Op::Aggregate {
-                group,
+                group: group.clone(),
                 sets,
-                grouping: None,
+                grouping,
                 aggs,
             },
             vec![input],
             span,
         )?;
+        if !groupings.is_empty() {
+            // Each GROUPING value is a constant per grouping set, so a CASE over the grouping column's bitmask
+            // (bit `keys - 1 - i` set when the set leaves key `i` out) gives it.
+            let mut out: Vec<OutItem> = group
+                .iter()
+                .chain(&agg_cols)
+                .map(|c| OutItem {
+                    col: *c,
+                    expr: None,
+                })
+                .collect();
+            for (col, at, args) in &groupings {
+                let value = |set: &[usize]| -> i32 {
+                    let m = args.len();
+                    let mut v = 0i32;
+                    for (j, k) in args.iter().enumerate() {
+                        if !set.contains(k) {
+                            v |= 1 << (m - 1 - j);
+                        }
+                    }
+                    v
+                };
+                let x = match grouping {
+                    None => self.lit(Type::Int32, Some(Value::Int32(value(&set_lists[0]))), *at)?,
+                    Some(g) => {
+                        let gref = self.add(Expr::Col(g), *at)?;
+                        let mut cargs = Vec::new();
+                        for set in &set_lists {
+                            let mut mask = 0i64;
+                            for k in 0..keys {
+                                if !set.contains(&k) {
+                                    mask |= 1i64 << (keys - 1 - k);
+                                }
+                            }
+                            let m = self.lit(Type::Int64, Some(Value::Int64(mask)), *at)?;
+                            let c = self.call(
+                                Func::Eq,
+                                Type::Boolean,
+                                vec![Arg::Expr(gref), Arg::Expr(m)],
+                                *at,
+                            )?;
+                            let v = self.lit(Type::Int32, Some(Value::Int32(value(set))), *at)?;
+                            cargs.push(Arg::Expr(c));
+                            cargs.push(Arg::Expr(v));
+                        }
+                        self.call(Func::Case, Type::Int32, cargs, *at)?
+                    }
+                };
+                out.push(OutItem {
+                    col: *col,
+                    expr: Some(x),
+                });
+            }
+            n = self.node(Op::Project { out }, vec![n], span)?;
+        }
         Ok((n, cols))
+    }
+
+    /// When `e` is a `GROUPING(…)` call, the positions in `keys` of its arguments (the binder replaced each with
+    /// the key it names).
+    fn grouping_args(&self, e: BExpr, keys: &[BExpr]) -> Option<Vec<usize>> {
+        let bound::ExprKind::Call { function, args, .. } = &self.bexpr(e).kind else {
+            return None;
+        };
+        if !std::ptr::eq(*function, &crossdb_bind::functions::GROUPING) {
+            return None;
+        }
+        Some(
+            args.iter()
+                .map(|a| keys.iter().position(|k| k == a).unwrap_or(0))
+                .collect(),
+        )
     }
 
     fn sort(&mut self, rel: &bound::Rel) -> Result<(NodeId, Vec<ColId>)> {

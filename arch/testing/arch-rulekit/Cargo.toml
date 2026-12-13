@@ -1,0 +1,19 @@
+[package]
+name = "arch-rulekit"
+description = "The rule test kit (ARCH 5, JAM-672): each Rust service's cargo tests for rule 5 (normalization), rule 6 (no database code), query plans under SCAN POLICY FORBID, and rule 1 (boundaries), run against its own schema and descriptor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[dependencies]
+arch-catalog-model = { path = "../../crates/arch-catalog-model" }
+arch-descriptor = { path = "../../crates/arch-descriptor" }
+arch-fitness = { path = "../../tools/arch-fitness" }
+orm-compile = { path = "../../../orm/crates/orm-compile" }
+orm-query = { path = "../../../orm/crates/orm-query" }
+orm-plan-paths = { path = "../../../orm/testing/orm-plan-paths" }

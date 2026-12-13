@@ -18,6 +18,7 @@ crossdb-bench-format = { path = "../crossdb-bench-format" }
 crossdb-compress = { path = "../../crates/crossdb-compress" }
 crossdb-buffer = { path = "../../crates/crossdb-buffer" }
 crossdb-diag-store = { path = "../../crates/crossdb-diag-store" }
+crossdb-exec = { path = "../../crates/crossdb-exec" }
 crossdb-io = { path = "../../crates/crossdb-io" }
 crossdb-ir = { path = "../../crates/crossdb-ir" }
 crossdb-mvcc = { path = "../../crates/crossdb-mvcc" }

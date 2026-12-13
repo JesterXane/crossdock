@@ -1,6 +1,6 @@
 # ORM Code Guide
 
-Crossdock's own object-relational mapper (epic JAM-956) replaces EF Core. It has a Rust core in the `orm/` Cargo workspace and a planned C# wrapper, `src/Crossdock.Orm` (ORM 9). This guide teaches its code, one chapter per ORM ticket. Planned parts are marked planned; see [Architecture](Architecture#languages) and [Tech Stack Review](Tech-Stack-Review#the-orm-epic).
+Crossdock's own object-relational mapper (epic JAM-956) replaces EF Core. It has a Rust core in the `orm/` Cargo workspace and a C# side, `src/Crossdock.Orm`: since ORM 6 the runtime that generated C# uses; the executor on CrossDB is planned (ORM 9). This guide teaches its code, one chapter per ORM ticket. Planned parts are marked planned; see [Architecture](Architecture#languages) and [Tech Stack Review](Tech-Stack-Review#the-orm-epic).
 
 ## ORM 1: the workspace, its CI job and its gates (JAM-958)
 
@@ -476,3 +476,102 @@ ORM 5 adds two crates. `orm-runtime`, at the new lowest layer `runtime`, is what
 2. In a copy of `queries.cxs`, add a column `set_name text` to `item` and generate it. *Answer: `rust-name`: the getter of column `set_name` and the setter of column `name` both become `set_name`.*
 3. In `orm-runtime/tests/batch.rs`, change `a_valid_text_column_passes_inline_and_out_of_line` so the out-of-line view's prefix is `b"a sx"`. What does `check` say? *Answer: "a view outside its buffers": the prefix must match the buffer's first four bytes.*
 4. In `testing/orm-codegen-compile/tests/behavior.rs`, add `item.set_name("Bolt".into())` right after loading, and assert `item.changed().count()`. *Answer: 0: setting a column to the value it already has records nothing.*
+
+## ORM 6: C# code generation and the MSBuild target (JAM-963)
+
+ORM 6 makes the same schema files produce C#. `orm-codegen` gains a second emitter, `csharp.rs`, beside the Rust one. A new crate, `orm/tools/orm-codegen-cli` (layer `cli`, the new top layer), runs it from the command line. A new C# library, `src/Crossdock.Orm`, is the runtime generated C# uses. The root `Directory.Build.targets` runs the compiler before `CoreCompile` for every `OrmSchema` item, so `dotnet build` on `Crossdock.Pim` or `Crossdock.Messaging` generates their C#. The spec is [ORM C# Output](ORM-CSharp-Output).
+
+### Code map and flow
+
+| File | What it is |
+| -- | -- |
+| `Directory.Build.targets` | The MSBuild target. `_OrmPrepare` (line 26) hashes the compiler's inputs and each schema file and decides, per file, whether to run; `_OrmToolchain` (line 75) checks `cargo --version`; `_OrmReport` (line 94) is the inline task that logs a failed run and stops the build; `_OrmRun` (line 128) runs the compiler once per file (target batching) and writes the stamp; `OrmGenerate` (line 153) runs the steps in order before `CoreCompile` and adds each `.g.cs` to `Compile`. |
+| `orm/tools/orm-codegen-cli/src/main.rs` | `parse` (line 24) reads `csharp <schema.cxs> --out <dir> --namespace <ns>`; `run` (line 57) generates and writes `<stem>.g.cs` through a `.partial` file and a rename; `main` (line 90) maps the outcome to exit codes 0, 1 (refused) and 2 (usage or I/O). |
+| `orm/crates/orm-codegen/src/lib.rs` | `generate_csharp_source` (line 144) and `generate_csharp_file` (line 151), the C# entry points; `Refusal::msbuild` (line 103) prints any refusal in MSBuild's canonical format; `CSHARP_NAME` (line 34), the generator's own error code. |
+| `orm/crates/orm-codegen/src/csharp.rs` | The emitter. `generate` (line 519) checks the namespace, claims every generated name (`check_view_names` line 347, `check_entity_names` line 398), then writes per table `entity` (line 688), `column_enum` (line 881), `view` (line 900) and `handles` (line 1065), per view query a `view`, and one `<Schema>Queries` class of `query` methods (line 1135). `cs` (line 202) is the type mapping; `pascal` (line 108) and `camel` (line 121) make names. |
+| `src/Crossdock.Orm/Batch.cs` | `OrmBatch` (line 9), a batch in DB 27's C ABI layout; `BatchReader` (line 112), the ref struct every getter reads through; `BatchShape.Check` (line 297), which validates a batch against a row type once; `Rows<TRow>` (line 395) and `Batch<TRow>` (line 468), the two levels of iteration. |
+| `src/Crossdock.Orm/Entities.cs` | `EntityState`, `Original<T>` (line 16), `Same.Equal` (line 42, exact equality) and `Track.Change` (line 112), which every setter calls. |
+| `src/Crossdock.Orm/Exec.cs` | `IOrmExecutor` (line 8), `OrmParam` (line 29), and `Query` (line 239): `RowsAsync`, `EntitiesAsync` and `ChangeAsync`, which generated methods call. |
+| `src/Crossdock.Orm/Values.cs`, `Kinds.cs`, `Handles.cs` | The value types with no .NET equivalent (`Decimal128`, `Int256`, `Hierarchy`, …), `OrmKind` and `ColumnKind`, and the typed handles `Table<T>`, `Column<T, TValue>`, `ForeignKey<T, TTo>`. |
+| `src/Crossdock.Orm/Mem.cs` | `MemBatchBuilder` (line 11) lays out a batch exactly as DB 27 does; `MemExecutor` (line 262) answers registered run texts and records each call. |
+| `orm/crates/orm-codegen/snapshots/*.cs`, `tests/snapshots.rs`, `tests/csharp_refusals.rs` | The six C# snapshots, compared byte for byte, and the `csharp-name` refusals. |
+| `tests/Crossdock.Orm.Tests` | The runtime's tests; it also compiles the six `.cs` snapshots and runs them (`SnapshotCodeTests.cs`). |
+| `tests/Crossdock.Orm.Generated.Tests` | Code generated through the target itself: `GeneratedTests.cs` (the target's output equals the snapshot, the stamp, nulls) and `TargetTests.cs` (a throwaway project built again and again: generate, skip, regenerate, refuse, missing cargo or toolchain, cargo failure). |
+| `demos/Crossdock.Orm.Demo` | The demo: `BuildScenes.cs` (build, skip, error) on `BuildFixture.cs`'s throwaway project, and `RunScene.cs` on the code its own build generated. |
+
+**Where to start reading:** `OrmGenerate` and `_OrmRun` in `Directory.Build.targets`, then `generate` in `csharp.rs` next to `snapshots/queries.cs`, then `BatchShape.Check` and `Track.Change`.
+
+**The flow of one build.** `dotnet build src/Modules/Crossdock.Pim`:
+
+1. MSBuild imports `Directory.Build.targets` after the project file. `OrmGenerate` runs before `CoreCompile` because the project has `<OrmSchema Include="pim.cxs"/>`.
+2. `_OrmPrepare` hashes the compiler's sources into `obj/…/orm/compiler.inputs` and hashes that file; hashes `pim.cxs`; and compares `schema-hash namespace compiler-hash` with `obj/…/orm/pim.cxs.stamp`. A match marks the file as skipped.
+3. If not skipped, `_OrmToolchain` runs `cargo --version` in `orm/` (rustup reads `orm/rust-toolchain.toml` there), and `_OrmRun` deletes the stamp and runs `cargo run -q --release --locked … -p orm-codegen-cli -- csharp pim.cxs --out obj/…/orm --namespace Crossdock.Pim.Orm`.
+4. The CLI parses and checks the file with ORM 2 to ORM 4 (`orm_query::check_source`), emits C# with `csharp::generate`, and writes `pim.g.cs`. On a refusal it prints `pim.cxs(30,17): error ORM-…: …` and exits 1.
+5. On exit 0, `_OrmRun` writes the stamp. On any other exit, `_OrmReport` logs the captured lines (canonical ones become located errors) and fails, so the build stops before compiling stale code.
+6. `OrmGenerate` adds `pim.g.cs` to `Compile`, and Roslyn compiles it with the module's own code.
+
+**The flow of one query at run time.** `await PimQueries.ItemsByBrandAsync(exec, brand)`:
+
+1. The generated method rents an `OrmParam[]` from `ArrayPool`, sets `_p[0] = OrmParam.Uuid(brand)`, and calls `Query.EntitiesAsync<ItemView, Item>`.
+2. `Query.RowsAsync` awaits `exec.QueryAsync(text, params)`, returns the array to the pool, and wraps the result in `Rows<ItemView>`, which calls `BatchShape.Check(batch, ItemView.Columns)` on every batch.
+3. `EntitiesAsync` walks each batch's rows; `ItemView.Create(reader, row)` is a ref struct over the batch's memory, and `Item.FromView` copies each column into the entity and sets `Loaded`.
+4. Later, `item.Name = "Hex bolt"` calls `Track.Change`, which sets the column's bit and keeps `"Bolt"` in the boxed originals until the name is set back.
+
+### Designs and why
+
+- **One schema compiler, two emitters** (decisions 6 and 22). The C# comes from the same checked model as the Rust, so both languages refuse the same files with the same errors. The rejected option, a C# source generator, would mean a second parser and checker in C#, and Roslyn source generators can't call the Rust core.
+- **`cargo run` from MSBuild, skipped by content hashes** (decisions 6 and 7). Cargo builds the compiler on first use and whenever its sources change; the stamp makes an unchanged build skip cargo entirely. Times aren't used, so a fresh checkout, a touch or a branch switch back doesn't regenerate. The rejected option, MSBuild's `Inputs`/`Outputs` timestamps, can't notice a namespace change and reruns after every checkout.
+- **Errors in MSBuild's canonical format, and a stop** (decisions 8 and 37). The IDE links each error to the schema file's line and column. The inline task exists because `Exec` can either let the build go on (compiling the stale `.g.cs`) or add a generic MSB3073 error; logging the lines itself and failing gives one located error and a stop.
+- **Views over DB 27's batch, checked once** (decisions 2, 14 and 26). A view is a `ref struct` over native memory: a TEXT getter returns the UTF-8 bytes in place, and a `…String()` method allocates only when asked. `BatchShape.Check` validates the layout once per batch, so getters are plain reads. C# can't prove at compile time that a view is never read after its batch is released, so each read checks the batch's released flag and throws `ObjectDisposedException` instead of reading freed memory.
+- **Entities as in Rust** (decision 13). A `ulong` dirty bitset per 64 columns, originals boxed on the first change, a revert clears the bit by exact equality. So ORM 8 won't write an `UPDATE` that changes nothing.
+- **`global::` everywhere, refuse instead of rename** (decisions 32, 30 and the `csharp-name` code). Generated code never depends on what `using` lines or type names a project has, and a name the C# can't hold is an error at the schema line, so the developer picks the new name.
+- **The targets in `Directory.Build.targets` itself** (decision 36). `arch-fitness` reads project files with a reader that fails closed on `Import`, so the targets are written inline, and with no CDATA, which the same reader refuses.
+
+### Stack concepts
+
+- **`Directory.Build.targets`.** MSBuild imports the nearest one above a project after the project's own content ([Customize your build by folder](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)).
+- **Target ordering and batching.** `BeforeTargets="CoreCompile"` hooks a target in front of the compiler; `Outputs="%(_OrmJob.Identity)"` runs `_OrmRun` once per item ([Target build order](https://learn.microsoft.com/en-us/visualstudio/msbuild/target-build-order), [MSBuild batching](https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-batching)). A target's `Condition` is evaluated before its `DependsOnTargets` run, which is why `OrmGenerate` lists every step.
+- **`GetFileHash`**, MSBuild's built-in SHA-256 task ([GetFileHash task](https://learn.microsoft.com/en-us/visualstudio/msbuild/getfilehash-task)).
+- **Inline tasks.** `RoslynCodeTaskFactory` compiles a task written in C# inside the project file ([MSBuild inline tasks with RoslynCodeTaskFactory](https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-roslyn-codetaskfactory)); `TaskLoggingHelper.LogMessageFromText` parses a canonical diagnostic line ([API reference](https://learn.microsoft.com/en-us/dotnet/api/microsoft.build.utilities.tasklogginghelper.logmessagefromtext)).
+- **`ref struct` and `allows ref struct`.** A ref struct lives only on the stack, so it can hold a span over native memory ([ref structure types](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/ref-struct)); C# 13's `allows ref struct` lets a generic method take one as a type argument, which is how `Rows<TRow>` works over views.
+- **Static abstract interface members.** `IRowKind<TSelf>.Create` and `Columns` are static members a generic method calls through its type parameter ([Static abstract members in interfaces](https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/tutorials/static-virtual-interface-members)).
+- **`ArrayPool<T>`** lends arrays to avoid an allocation per call ([ArrayPool<T>](https://learn.microsoft.com/en-us/dotnet/api/system.buffers.arraypool-1)).
+
+### Change it yourself
+
+- **Add a method to every entity.** Add its name to `check_entity_names` in `csharp.rs` (so a column of that name is refused) and write it in `entity`. Run `ORM_SNAPSHOT_WRITE=1 cargo test -p orm-codegen` in `orm/` and review the `.cs` diffs; then `dotnet test tests/Crossdock.Orm.Tests tests/Crossdock.Orm.Generated.Tests`, which compile the snapshots and the target's output.
+- **Change a type mapping.** Edit `cs` in `csharp.rs` and, if the read changes, the matching `BatchReader` getter in `Batch.cs`, `OrmParam` in `Exec.cs` and `MemBatch` in `Mem.cs`. The `types` snapshot shows every kind, and `SnapshotCodeTests` round-trips them.
+- **Change what the target hashes.** Edit the `_OrmToolInput` items in `_OrmPrepare`. Any change to the stamp's contents makes every project regenerate once. `TargetTests` covers skip and regenerate.
+- **Use generated code in a project.** Add `<OrmSchema Include="x.cxs" />` and a reference to `Crossdock.Orm` (plus `- orm` in the project's `service.cxd` libraries), then build; the types are in `<RootNamespace>.Orm`, or the item's `Namespace` metadata.
+
+### Explain it
+
+**In 2 minutes.** Our modules describe their tables and queries in schema files. When you run `dotnet build`, a build step hands each schema file to our Rust compiler, which checks it against the database's own parser and planner and writes C#: a class per table with change tracking, a zero-copy view per row, and a typed method per query. If the file hasn't changed, the step is skipped by comparing content hashes. If a query is wrong, the build fails with one error that points at the line and column in the schema file, and stops before compiling anything stale. At run time the generated code reads the database's columnar batches in place, checking each batch's layout once.
+
+**In 10 minutes,** add: why one compiler serves both Rust and C#; how the stamp works and why hashes beat timestamps; the MSBuild details (BeforeTargets, batching, the inline task and why `Exec` alone couldn't stop the build cleanly); how ref struct views avoid copies and what replaces Rust's borrow checker (a released flag per read); the entity's dirty bits and revert rule; and why names are refused instead of renamed. Then show the demo's error and run scenes.
+
+### Q&A drill
+
+- *Why not a Roslyn source generator?* It would need the schema checker in C#; the checker is the Rust core with CrossDB's binder and planner. Running the real compiler from MSBuild means one source of truth.
+- *What does a clean build cost, and an unchanged one?* In this container: the first build of Pim took 43 s, most of it compiling the compiler in release mode; a rebuild with nothing changed skipped the compiler and took 2.6 s for the whole build (measured during JAM-963, not a benchmark).
+- *What stops a view from being read after its batch is freed?* Nothing at compile time; each getter checks the batch's released flag and throws `ObjectDisposedException` (decision 26), tested in `BatchTests`.
+- *Why does a refused build leave no stamp?* `_OrmRun` deletes the stamp before running and writes it only on exit 0, so the next build always reruns the compiler on a file that was refused (`TargetTests.It_generates_skips_regenerates_and_fails_located`).
+- *Why did the CI build need a separate `cargo --version`?* The parallel build has several projects run cargo in `orm/` at once; on a fresh machine each one made rustup install the pinned toolchain's components, and the downloads collided. The CI step installs them once first.
+
+### Glossary
+
+- **`OrmSchema` item:** a project's schema file, which turns the target on for that project.
+- **Stamp:** `obj/…/orm/<file>.stamp`, holding the schema hash, the namespace and the compiler hash the `.g.cs` was made from.
+- **Compiler hash:** the SHA-256 of `compiler.inputs`, the list of hashes of every source the compiler is built from.
+- **Canonical format:** MSBuild's `file(line,col): error CODE: message` diagnostic line.
+- **`ORM-toolchain`:** the error for a missing cargo or toolchain, or a cargo failure before the compiler ran.
+- **`csharp-name`:** the generator's error for a name the generated C# can't hold.
+- **View:** a generated `ref struct` over one row of a batch; it owns nothing.
+- **Batch:** a result chunk in DB 27's C ABI layout: a header, then per column a validity bitmask and fixed slots, offsets or element tables.
+
+### Exercises
+
+1. Run `dotnet run --project demos/Crossdock.Orm.Demo -- error`. Which line and column does the error name, and why that column? *Answer: the line of the appended query, and the column of `skew` inside the query text: ORM 4 maps CrossDB's position back into the schema file.*
+2. Build `src/Modules/Crossdock.Pim` twice, then change only a `///` comment in `pim.cxs` and build again. Does `obj/Debug/net10.0/orm/pim.g.cs` change? *Answer: yes: doc comments become `<summary>` lines, so the schema hash and the output change.*
+3. Add `<OrmSchema Include="pim.cxs" Namespace="Pim.Data" />` in place of the item in `Crossdock.Pim.csproj` and build. What happens, and why does it regenerate? *Answer: it builds, and the compiler runs again because the namespace is part of the stamp; `pim.g.cs` now starts with `namespace Pim.Data;`. Nothing in Pim uses the generated types yet (ORM 12 ports it), so nothing else breaks. Revert it.*
+4. In `tests/Crossdock.Orm.Tests/ValueTests.cs`, assert that `OrmParam.Date(new DateOnly(2026, 1, 2)).ToString()` equals `"Date 2026-01-02"` under `de-DE`. Why does it pass? *Answer: `OrmParam.ToString` formats with the invariant culture and dates in ISO 8601's "O" form (`Parameters_print_the_same_in_every_culture`).*

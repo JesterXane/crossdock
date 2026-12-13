@@ -111,6 +111,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orm-codegen-cli"
+version = "0.1.0"
+dependencies = [
+ "orm-codegen",
+]
+
+[[package]]
 name = "orm-codegen-compile"
 version = "0.1.0"
 dependencies = [

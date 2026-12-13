@@ -128,6 +128,7 @@ impl<R: Borrow<Ir>> Evaluator<R> {
             Expr::Navigate { .. } | Expr::Has { .. } | Expr::Current => {
                 Err(EvalError::not_built("document paths"))
             }
+            Expr::Legacy { .. } => Err(EvalError::not_built("legacy MATCH_RECOGNIZE text")),
         }
     }
 

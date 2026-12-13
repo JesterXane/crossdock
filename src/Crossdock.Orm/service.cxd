@@ -1,0 +1,8 @@
+# Service descriptor (format 1): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+format: 1
+kind: library
+name: orm
+owner: crossdock-core
+
+libraries:
+  - crossdb-native

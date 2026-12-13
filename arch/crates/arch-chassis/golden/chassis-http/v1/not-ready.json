@@ -1,0 +1,1 @@
+{"status":"not-ready","checks":[{"name":"startup","ready":true},{"name":"warm-up","ready":false,"detail":"cache is loading"},{"name":"broker","ready":false}]}

@@ -142,6 +142,9 @@ pub fn check_filter<R: Borrow<Ir>>(
         Expr::Navigate { .. } | Expr::Has { .. } | Expr::Current => {
             return Err(refuse("document paths", Unsupported::NotBuilt));
         }
+        Expr::Legacy { .. } => {
+            return Err(refuse("legacy MATCH_RECOGNIZE text", Unsupported::NotBuilt));
+        }
         Expr::Call { func, ty, args } => {
             let vals = values(args);
             check_func(ev, func, ty, &vals)?;

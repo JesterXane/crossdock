@@ -427,3 +427,38 @@ fn bad_options_are_refused() {
         ));
     }
 }
+
+#[test]
+fn query_memory_reservations_share_the_budget_with_pages() {
+    // DB 41 decision 8: a reservation evicts unpinned frames as a load does, and fails only when pinned pages leave
+    // no room.
+    let db = open("reserve", 4);
+    for i in 0..4 {
+        write_current(&db, i, 10 + i, &format!("page {i}"));
+    }
+    assert_eq!(db.pool.stats().bytes_used, 4 * PAGE);
+    db.pool.reserve(2 * PAGE).unwrap();
+    let s = db.pool.stats();
+    assert_eq!(
+        (s.reserved_bytes, s.bytes_used),
+        (2 * PAGE, 2 * PAGE),
+        "{s:?}"
+    );
+    assert!(s.evictions >= 2, "{s:?}");
+    // Pinned pages leave no room for more.
+    let a = db.pool.get(Key::committed(id(2), 0)).unwrap().unwrap();
+    let b = db.pool.get(Key::committed(id(3), 0)).unwrap().unwrap();
+    let err = db.pool.reserve(PAGE).unwrap_err();
+    assert!(matches!(err, BufferError::OutOfMemory { .. }), "{err:?}");
+    assert_eq!(db.pool.stats().reserved_bytes, 2 * PAGE);
+    drop((a, b));
+    // Released bytes are room for pages again; releasing too much stops at zero.
+    db.pool.release(2 * PAGE);
+    db.pool.release(PAGE);
+    let s = db.pool.stats();
+    assert_eq!(s.reserved_bytes, 0, "{s:?}");
+    for i in 0..4 {
+        let p = db.pool.get(Key::committed(id(i), 0)).unwrap().unwrap();
+        assert_eq!(text(&p, i), format!("page {i}"));
+    }
+}

@@ -19,3 +19,12 @@ crossdb-md5 = { path = "../crossdb-md5" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 # The `logic.mismatch` event and its sinks.
 crossdb-sys = { path = "../../crates/crossdb-sys" }
+# CrossDB as an engine under test (DB 42 decision 3): parser, binder, lowering, planner, executor and the catalog.
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+crossdb-opt = { path = "../../crates/crossdb-opt" }
+crossdb-exec = { path = "../../crates/crossdb-exec" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-types = { path = "../../crates/crossdb-types" }

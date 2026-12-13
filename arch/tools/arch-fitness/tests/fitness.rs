@@ -667,6 +667,111 @@ fn rust_packages_need_descriptors_only_in_deployable_layers() {
     );
 }
 
+/// A Rust service whose path dependency is a generated contract crate, arch/contracts/<package> (ARCH 5, JAM-672).
+fn rust_service_with_contracts(s: &Scratch, libs: &[&str]) {
+    s.write(
+        "arch/Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"contracts/*\", \"services/*\"]\n\n[workspace.metadata.policy]\nlayers = [\"contract\", \"service\"]\n\n[workspace.metadata.arch]\ndeployable-layers = [\"service\"]\n",
+    );
+    s.write("arch/Cargo.lock", "version = 4\n");
+    s.write(
+        "arch/contracts/foo/Cargo.toml",
+        "[package]\nname = \"contract-foo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[package.metadata.policy]\nlayer = \"contract\"\n",
+    );
+    s.write("arch/contracts/foo/src/lib.rs", "#![forbid(unsafe_code)]\n");
+    s.write(
+        "arch/services/foo/Cargo.toml",
+        "[package]\nname = \"foo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[package.metadata.policy]\nlayer = \"service\"\n\n[dependencies]\ncontract-foo = { path = \"../../contracts/foo\" }\n",
+    );
+    s.write("arch/services/foo/src/lib.rs", "#![forbid(unsafe_code)]\n");
+    s.write(
+        "arch/services/foo/service.cxd",
+        &service("foo", "Foo", 3, libs, ""),
+    );
+    s.write(
+        "src/Crossdock.Foo.Contracts/Crossdock.Foo.Contracts.csproj",
+        &csproj(&[]),
+    );
+    s.write(
+        "src/Crossdock.Foo.Contracts/service.cxd",
+        &format!("{HDR}kind: contracts\nname: foo-contracts\ncontext: foo\n"),
+    );
+}
+
+#[test]
+fn a_rust_contract_crate_counts_as_its_contract_package() {
+    let s = clean_repo();
+    rust_service_with_contracts(&s, &["foo-contracts"]);
+    assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+
+    // Without the declaration, the path dependency is an undeclared reference to the package.
+    let s = clean_repo();
+    rust_service_with_contracts(&s, &[]);
+    let f = only(&s, code::UNDECLARED);
+    assert_eq!(f.file, "arch/services/foo/Cargo.toml");
+    assert!(f.message.contains("foo-contracts"), "{}", f.message);
+}
+
+#[test]
+fn problem_catalogs_are_checked_and_listed_on_the_problem_types_page() {
+    let cxp = |module: &str| {
+        format!(
+            "format: 1\nmodule: {module}\ntypes:\n  - code: {module}-gone\n    status: 410\n    title: Gone\n    description: It is gone.\n"
+        )
+    };
+    let s = clean_repo();
+    rust_service_with_contracts(&s, &["foo-contracts"]);
+    s.write("arch/services/foo/problems.cxp", &cxp("foo"));
+    assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+    let (repo, _) = arch_fitness::check(&s.path(""));
+    let page = arch_fitness::pages::render(&repo)
+        .into_iter()
+        .find(|(p, _)| *p == arch_fitness::pages::PROBLEM_TYPES)
+        .unwrap()
+        .1;
+    let chassis = page.find("## Module `chassis`").unwrap();
+    let foo = page.find("## Module `foo`").expect("the catalog's module");
+    assert!(
+        chassis < foo && page.contains("### foo-gone\n\n**410 Gone.** Gone"),
+        "{page}"
+    );
+
+    // The module must be the service's name.
+    s.write("arch/services/foo/problems.cxp", &cxp("bar"));
+    let f = only(&s, code::PROBLEM_CATALOG);
+    assert!(f.message.contains("named foo"), "{}", f.message);
+    assert_eq!(f.pos.unwrap().line, 2);
+
+    // Not next to a Cargo.toml, and a module already used (by the chassis here).
+    s.write("arch/services/foo/problems.cxp", &cxp("foo"));
+    s.write("arch/stray/problems.cxp", &cxp("chassis"));
+    let f = findings(&s);
+    let msgs: Vec<&str> = f
+        .iter()
+        .filter(|f| f.code == code::PROBLEM_CATALOG)
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(msgs.len(), 2, "{f:#?}");
+    assert!(
+        msgs.iter().any(|m| m.contains("not next to a Cargo.toml")),
+        "{msgs:#?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("already used by the chassis")),
+        "{msgs:#?}"
+    );
+
+    // A catalog that does not parse reports the format's code.
+    s.write("arch/stray/problems.cxp", "format: 2\n");
+    let f = findings(&s);
+    assert!(
+        f.iter()
+            .any(|f| f.code == "format-version" && f.file == "arch/stray/problems.cxp"),
+        "{f:#?}"
+    );
+}
+
 #[test]
 fn deployable_layers_fail_closed() {
     let s = clean_repo();

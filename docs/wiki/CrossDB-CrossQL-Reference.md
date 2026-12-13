@@ -368,7 +368,7 @@ DB 46 (JAM-773) built CrossDB's first physical planning step, the **access-path 
 
 ### EXPLAIN
 
-`EXPLAIN statement` binds, lowers and plans the statement without running it, and returns its plan as a relation in the [`crossdb-plan/1`](CrossDB-Plan-Format) format: one row per plan node, with the operator, the table, the access, the index, the seek columns, the predicate and what the scan policy does with it. The form follows PostgreSQL's `EXPLAIN [ANALYZE] statement` ([PostgreSQL, EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)); PostgreSQL's parenthesized option list is not in CrossQL 1 (DB 46 decision 2).
+`EXPLAIN statement` binds, lowers and plans the statement without running it, and returns its plan as a relation in the [`crossdb-plan/2`](CrossDB-Plan-Format) format: one row per plan node, with the operator, the table, the access, the index, the seek columns, the predicate and what the scan policy does with it. The form follows PostgreSQL's `EXPLAIN [ANALYZE] statement` ([PostgreSQL, EXPLAIN](https://www.postgresql.org/docs/current/sql-explain.html)); PostgreSQL's parenthesized option list is not in CrossQL 1 (DB 46 decision 2).
 
 - Any statement can be explained, including schema, transaction and session statements, which give one row per IR node and read no table (DB 46 decision 31).
 - `EXPLAIN` never refuses a plan because of the scan policy: a full scan FORBID would refuse shows `scan_check` `refused` (DB 46 decision 28).
@@ -401,6 +401,23 @@ where `c` is a column of this read of `t`, and `v` is a **value known before the
 **Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
 
 **Joins.** For a `Join`, the planner considers the right input as the inner side, then, for an inner or cross join, the left input. A side can be the inner side when its read would be a lookup on the other input's columns. Of the sides that can, the planner takes the first whose outer input isn't a full scan, or else the first. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
+
+**Join chains** (DB 42, JAM-769, decision 26). A chain of three or more inner and cross joins (nested inner and cross `Join` nodes), or a cross join whose two inputs a conjunct from above links by an equality, is planned as a whole instead. The chain is flattened into its inputs, and its `on` conjuncts and the conjuncts that reach it are pooled. The planner starts with an input whose read isn't a `full-scan`, or failing that one a conjunct restricts, or failing that the first. It then adds one input at a time: among the inputs an equality links to those already joined (`eq(a, b)` with `a` over the joined inputs and `b` over the next, each side naming at least one of its own columns), the first it can read as a lookup, or else the first; when no input is linked, the next in written order, a cross product. Each join applies the pooled conjuncts whose columns the two inputs first provide; its equalities between the two inputs are its hash-join keys, and with a lookup the input is read through an index seek per row of the joins so far. The `Filter` above the chain still applies every conjunct. The planner estimates no costs: cost-based join order is deferred to the final phase (rule 20). Other joins are planned two at a time, as above.
+
+**Scan filters** (DB 42, JAM-769, decision 25). Every conjunct that reaches a `Scan` and names only its columns and known columns, whether usable or not (an `in`, an `or`, a function of a column), is also applied as the table is read, so fewer rows reach the joins above. The `Filter` above still applies it, so the result is the same; an error the conjunct raises can be raised earlier than the `Filter` would raise it, on a row that a join above would have discarded, as a planner that pushes conditions down may do. Scan filters are not shown in the plan's rows.
+
+**Order** (DB 42, JAM-769, decisions 1 and 17). The planner records the order each node delivers its rows in, as a list of columns, each with a direction and a NULL placement, compared under the column's collation:
+
+- an `index-seek`, `index-range` or `index-scan` delivers its index's columns, ascending with NULLs first, up to the first index column the `Scan` doesn't output; a `full-scan` delivers no order;
+- a `Sort` delivers its keys; a `Filter` delivers its input's order; a `Project` delivers its input's order up to the first column it doesn't pass through unchanged;
+- a `MergeJoin` of kind inner, left, semi or anti delivers its left input's order; a `SortedAggregate` delivers its input's order up to the first column that isn't a grouping column;
+- every other node delivers no order.
+
+**Merge joins.** A `Join` that gets no lookup becomes a `MergeJoin` when every conjunct of its `on` of the form `eq(a, b)`, with `a` a column of one input and `b` a column of the other, of the same type and collation, can be lined up with the start of both inputs' orders: for some order of these pairs, the left input's order starts with their left columns and the right input's order with their right columns, in the same direction and NULL placement pair by pair. There must be at least one pair; the other conjuncts are tested on each pair of rows. Before planning the inputs, the planner looks at each input whose path down to its `Scan` passes only `Filter` and `Project` nodes: where that `Scan` would be a `full-scan`, it may be read as an `index-scan` of one of its candidates instead, and an index seek or range keeps its own order. The planner takes the first pairing, trying the left input's options and then the right's in candidate order, under which both inputs are ordered on the pairs, and reads those tables that way. A cross join and a join with no such pairing stay a `Join`, run as a hash join.
+
+**Sorted aggregation.** An `Aggregate` with grouping columns and no grouping sets becomes a `SortedAggregate` when its input's order starts with all its grouping columns, in any order of them. Before planning the input, the planner gives it the first candidate order of the same kind as for a merge join under which this holds, reading a `full-scan` as an `index-scan` where that makes it hold. Any other `Aggregate` stays one, run as a hash aggregation.
+
+An `index-scan` still reads the whole table, so `SCAN POLICY FORBID` refuses it as it refuses a `full-scan` (see [Scan policy](#scan-policy)).
 
 **Graphs.** A `Match` reads its pattern's elements in order, and each element's element tables are planned like tables (DB 46 decision 15). A label expression selects the element tables whose labels satisfy it; an element with no label reads every node table or every edge table.
 
@@ -583,6 +600,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0004` | `23503` | run | relational | a foreign key would reference no row |
 | `CQ-DML-0005` | `23514` | run | relational | a CHECK constraint would be false |
 | `CQ-DML-0006` | `21000` | run | relational | MERGE matched one target row with more than one source row |
+| `CQ-DML-0007` | `428C9` | run | relational | an identity column GENERATED ALWAYS or a generated column was given a value |
+| `CQ-DML-0008` | `21000` | run | relational | one statement would change the same row more than once |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -590,6 +609,12 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DOC-0005` | `2203G` | run | document | the item can't be converted to the path's type |
 | `CQ-DOC-0006` | `42804` | bind | document | NAVIGATE needs a DOCUMENT or JSON operand |
 | `CQ-DOC-0007` | `42601` | bind | document | `@` is only valid inside a NAVIGATE filter |
+| `CQ-DOC-0008` | `22035` | run | document | ERROR ON EMPTY: the SQL/JSON path found no item |
+| `CQ-EXEC-0001` | `57014` | run | - | the query was cancelled, or its deadline passed |
+| `CQ-EXEC-0002` | `53200` | run | - | the query needs more memory than its grant, and the operator can't spill |
+| `CQ-EXEC-0003` | `0A000` | run | - | the plan has an operator or feature the executor doesn't run yet |
+| `CQ-EXEC-0004` | `58030` | run | - | a spill file couldn't be written or read back |
+| `CQ-EXEC-0005` | `0A000` | run | - | the regular expression uses a back-reference, which the linear-time engine refuses |
 | `CQ-GRAPH-0001` | `42704` | bind | graph | no graph has this name |
 | `CQ-GRAPH-0002` | `42704` | bind | graph | MATCH has no graph: give MATCH ON, USE, or a session graph |
 | `CQ-GRAPH-0003` | `0A000` | bind | graph | GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables |
@@ -602,6 +627,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
 | `CQ-JSON-0002` | `22032` | run | document | the text isn't valid JSON |
+| `CQ-JSON-0003` | `42601` | run | document | the SQL/JSON path text isn't valid |
+| `CQ-JSON-0004` | `2203G` | run | document | a strict SQL/JSON path found an item of the wrong type, or its item method can't apply |
 | `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
 | `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
 | `CQ-LEX-0003` | `42601` | lex | - | no token starts with this character |
@@ -633,6 +660,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-QRY-0005` | `42P10` | bind | relational | ORDER BY position is out of range |
 | `CQ-QRY-0006` | `42803` | bind | relational | an aggregate function is used where aggregates aren't allowed |
 | `CQ-QRY-0007` | `42P10` | bind | relational | the column list names more columns than the query has |
+| `CQ-QRY-0008` | `42P20` | bind | relational | the window frame is invalid |
+| `CQ-QRY-0009` | `42803` | bind | relational | GROUPING takes at most 31 arguments, each a grouping key of its query |
 | `CQ-RUN-0001` | `22012` | run | - | division by zero |
 | `CQ-RUN-0002` | `22003` | run | - | the number is out of range for its type |
 | `CQ-RUN-0003` | `22P02` | run | - | the text isn't a valid value of the target type |
@@ -641,8 +670,18 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0006` | `2201B` | run | - | the regular expression isn't valid |
 | `CQ-RUN-0007` | `22025` | run | - | the LIKE pattern has an escape character with nothing valid after it |
 | `CQ-RUN-0008` | `21000` | run | relational | a scalar subquery returned more than one row |
-| `CQ-RUN-0009` | `2201E` | run | - | a logarithm of zero or a negative number |
-| `CQ-RUN-0010` | `2201F` | run | - | a square root of a negative number, zero to a negative power, or a negative number to a non-integer power |
+| `CQ-RUN-0009` | `2201E` | run | - | the logarithm of zero or a negative number |
+| `CQ-RUN-0010` | `2201F` | run | - | zero to a negative power, or a negative number to a fractional power |
+| `CQ-RUN-0011` | `22023` | run | - | an argument outside the function's domain |
+| `CQ-RUN-0012` | `22014` | run | relational | NTILE's argument must be greater than zero |
+| `CQ-RUN-0013` | `22016` | run | relational | NTH_VALUE's argument must be greater than zero |
+| `CQ-RUN-0014` | `22003` | run | - | a percentile fraction must be between 0 and 1 |
+| `CQ-RUN-0015` | `22001` | run | - | the value is too long for its type |
+| `CQ-RUN-0016` | `2201W` | run | relational | LIMIT or OFFSET is negative |
+| `CQ-RUN-0017` | `2202H` | run | relational | the TABLESAMPLE percentage must be between 0 and 100 |
+| `CQ-RUN-0018` | `22013` | run | relational | a window frame's PRECEDING or FOLLOWING offset is negative |
+| `CQ-RUN-0019` | `22004` | run | relational | a window frame's PRECEDING or FOLLOWING offset is NULL |
+| `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
@@ -991,6 +1030,7 @@ GroupByClause ::= 'GROUP' 'BY' SetQuantifier? GroupingElement (',' GroupingEleme
 GroupingElement ::= 'ROLLUP' '(' Expr (',' Expr)* ')'
                   | 'CUBE' '(' Expr (',' Expr)* ')'
                   | 'GROUPING' 'SETS' '(' GroupingElement (',' GroupingElement)* ')'
+                  | '(' ')'
                   | Expr
 HavingClause ::= 'HAVING' Expr
 WindowClause ::= 'WINDOW' WindowDefinition (',' WindowDefinition)*
@@ -1462,6 +1502,7 @@ Primary ::= Literal
           | ('DATE' | 'TIME' | 'TIMESTAMP' | 'DATETIME' | 'DURATION') StringLiteral?
           | 'INTERVAL' StringLiteral IntervalQualifier
           | 'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')
+          | 'GROUPING' '(' Expr (',' Expr)* ')'
           | 'VALUE' '{' GqlProcedureBody '}'
           | 'DEFAULT'
           | JsonFunction
@@ -1607,6 +1648,7 @@ Each exception lets one rule look at more than one token to choose a branch. Eve
 | `GqlPartCommon` | 2 | RETURN NO BINDINGS vs a returned column named no |
 | `DropStatement` | 2 | DROP GRAPH TYPE x vs a graph named type |
 | `BaseType` | 2 | TIME WITH TIME ZONE vs a WITH that follows the type, such as WITH ORDINALITY |
+| `GroupingElement` | 2 | ( ) (the empty grouping set) vs ( and an expression; GROUPING SETS vs GROUPING ( (the GROUPING function as a key) |
 
 <!-- crossql:end exceptions -->
 

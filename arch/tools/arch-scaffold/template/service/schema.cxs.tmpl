@@ -1,0 +1,16 @@
+// %%header%%
+format 1
+
+/// The store of the service %%name%% (%%context%%). Checked by the rule test kit (tests/rules.rs).
+schema %%name%%
+
+/// An item of the service %%name%%.
+table items {
+  id    text  key
+  name  text
+
+  path by_name (name)
+}
+
+/// The item with an id, as the API's get_item returns it.
+query item_by_id(id text) = `SELECT name FROM items WHERE id = $id`

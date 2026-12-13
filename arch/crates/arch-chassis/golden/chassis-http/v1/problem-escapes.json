@@ -1,0 +1,1 @@
+{"type":"https://github.com/JesterXane/crossdock/wiki/Problem-Types#chassis-bad-request","title":"The request is malformed","status":400,"detail":"quote \" backslash \\ newline \n tab \t nul \u0000 unit \u001f é 𝄞","code":"chassis-bad-request"}

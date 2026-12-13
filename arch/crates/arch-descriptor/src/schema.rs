@@ -1,7 +1,7 @@
 //! The schema of formats 1 and 3 (wiki: ARCH-Service-Descriptor-Format, "Schema, format 1" and "Schema, format 3"),
 //! over `decl-lex`'s tree. Format 3 is format 1 plus the `run:` section; there is no format 2.
 
-use arch_chassis::{
+use arch_catalog_model::{
     Consumed, Fallback, Kind, Mode, Pattern, PortProtocol, Protocol, Published, Ref, Role, Run,
     Runtime, Service, ServiceDescriptor, Slo, Store, StoreKind, SyncCall, Versioned,
 };
@@ -218,7 +218,7 @@ pub fn descriptor(root: &Node<'_>) -> R<ServiceDescriptor> {
             ok.then(|| s.parse::<u32>().ok()).flatten()
         })
     })?;
-    if !arch_chassis::FORMAT_VERSIONS.contains(&format) {
+    if !arch_catalog_model::FORMAT_VERSIONS.contains(&format) {
         return Err(Error::new(
             code::FORMAT_VERSION,
             text(first)?.pos,

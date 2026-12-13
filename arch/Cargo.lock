@@ -6,7 +6,7 @@ version = 4
 name = "arch-artifact"
 version = "0.1.0"
 dependencies = [
- "arch-chassis",
+ "arch-catalog-model",
  "arch-descriptor",
  "crossdb-crypto",
  "crossdb-sys",
@@ -21,10 +21,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "arch-chassis"
+name = "arch-catalog-model"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-chassis"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-descriptor",
+ "arch-http",
+ "arch-json",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "arch-chassis-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-json",
+ "arch-problems",
+ "crossdb-rt",
 ]
 
 [[package]]
@@ -40,7 +63,7 @@ dependencies = [
 name = "arch-descriptor"
 version = "0.1.0"
 dependencies = [
- "arch-chassis",
+ "arch-catalog-model",
  "decl-lex",
 ]
 
@@ -48,9 +71,11 @@ dependencies = [
 name = "arch-fitness"
 version = "0.1.0"
 dependencies = [
+ "arch-catalog-model",
  "arch-chassis",
  "arch-descriptor",
  "arch-msbuild",
+ "arch-problems",
  "crossdb-policy",
 ]
 
@@ -68,6 +93,13 @@ version = "0.1.0"
 dependencies = [
  "arch-descriptor",
  "arch-msbuild",
+]
+
+[[package]]
+name = "arch-http"
+version = "0.1.0"
+dependencies = [
+ "crossdb-rt",
 ]
 
 [[package]]
@@ -110,10 +142,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-json"
+version = "0.1.0"
+
+[[package]]
 name = "arch-msbuild"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-problems"
+version = "0.1.0"
+dependencies = [
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-rulekit"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-descriptor",
+ "arch-fitness",
+ "orm-compile",
+ "orm-plan-paths",
+ "orm-query",
 ]
 
 [[package]]
@@ -140,6 +195,27 @@ name = "arch-run-probe"
 version = "0.1.0"
 
 [[package]]
+name = "arch-scaffold"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-descriptor",
+ "arch-fitness",
+ "arch-idlgen",
+ "arch-problems",
+ "crossdb-policy",
+]
+
+[[package]]
+name = "arch-scaffold-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-rulekit",
+ "arch-scaffold",
+ "crossdb-policy",
+]
+
+[[package]]
 name = "contract-kernel"
 version = "0.1.0"
 dependencies = [
@@ -162,6 +238,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-bind"
+version = "0.1.0"
+dependencies = [
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-catalog"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+ "crossdb-unicode",
+]
+
+[[package]]
+name = "crossdb-crossql"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-prims",
+ "crossdb-unicode",
+]
+
+[[package]]
 name = "crossdb-crypto"
 version = "0.1.0"
 dependencies = [
@@ -173,6 +277,35 @@ name = "crossdb-diag"
 version = "0.1.0"
 
 [[package]]
+name = "crossdb-ir"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "crossdb-lower"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-diag",
+ "crossdb-ir",
+ "crossdb-types",
+]
+
+[[package]]
+name = "crossdb-opt"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-diag",
+ "crossdb-ir",
+]
+
+[[package]]
 name = "crossdb-policy"
 version = "0.1.0"
 
@@ -181,6 +314,15 @@ name = "crossdb-prims"
 version = "0.1.0"
 dependencies = [
  "crossdb-diag",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-rt"
+version = "0.1.0"
+dependencies = [
+ "crossdb-diag",
+ "crossdb-prims",
  "crossdb-sys",
 ]
 
@@ -211,3 +353,51 @@ dependencies = [
 [[package]]
 name = "decl-lex"
 version = "0.1.0"
+
+[[package]]
+name = "orm-compile"
+version = "0.1.0"
+dependencies = [
+ "orm-schema",
+]
+
+[[package]]
+name = "orm-plan-paths"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-lower",
+ "crossdb-opt",
+ "orm-compile",
+]
+
+[[package]]
+name = "orm-query"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-types",
+ "orm-compile",
+ "orm-runtime",
+ "orm-schema",
+]
+
+[[package]]
+name = "orm-runtime"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "orm-schema"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]

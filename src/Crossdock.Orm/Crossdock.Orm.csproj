@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The ORM's C# runtime (ORM 6, JAM-963; wiki ORM-CSharp-Output): what generated C# uses. Views read DB 27's C ABI
+       result batches in place, through the declarations in Crossdock.CrossDb.Native (decision 25). ORM 9 (JAM-966)
+       grows it into sessions over the ORM's C ABI. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crossdock.CrossDb.Native\Crossdock.CrossDb.Native.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Orm.Tests" />
+  </ItemGroup>
+
+</Project>

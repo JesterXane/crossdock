@@ -1,6 +1,6 @@
-//! crossdb-plan/1 golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's setup and
-//! statement give exactly its rows. `CROSSDB_WRITE_GOLDEN=1` writes the files of [`CASES`] that are missing, for
-//! review; it never rewrites a file that exists.
+//! crossdb-plan golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's setup and statement
+//! give exactly its rows, version 1's files (DB 46) as well as version 2's (DB 42). `CROSSDB_WRITE_GOLDEN=1` writes
+//! the files of [`CASES`] and [`CASES_V2`] that are missing, for review; it never rewrites a file that exists.
 
 #![forbid(unsafe_code)]
 
@@ -8,7 +8,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use crossdb_opt::read_rows;
+use crossdb_opt::{check_version, read_rows};
 
 const SHOP: &str = "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
 CREATE INDEX item_name_price ON item (name, price);
@@ -87,18 +87,38 @@ const CASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden/crossdb-plan/v1")
+/// Version 2's cases (DB 42, JAM-769): the merge join, the sorted aggregation and the index scan.
+const CASES_V2: &[(&str, &str, &str)] = &[
+    (
+        "merge-join-index-scans",
+        SHOP,
+        "EXPLAIN SELECT i.name, s.qty FROM item i FULL JOIN stock s ON s.item_id = i.id",
+    ),
+    (
+        "merge-join-sorted-inputs",
+        SHOP,
+        "EXPLAIN SELECT x.sku, y.qty FROM (SELECT sku, price FROM item ORDER BY price) x \
+         JOIN (SELECT qty, site FROM stock ORDER BY qty) y ON y.qty = x.price",
+    ),
+    (
+        "sorted-aggregate",
+        SHOP,
+        "EXPLAIN SELECT item_id, sum(qty) FROM stock GROUP BY item_id",
+    ),
+];
+
+fn dir(version: u32) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("golden/crossdb-plan/v{version}"))
 }
 
-fn file(setup: &str, statement: &str, rows: &str) -> String {
-    format!("crossdb-plan 1\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}")
+fn file(version: u32, setup: &str, statement: &str, rows: &str) -> String {
+    format!("crossdb-plan {version}\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}")
 }
 
 /// Splits a golden file into (setup, statement, rows), checking its header and markers.
-fn split(name: &str, text: &str) -> (String, String, String) {
+fn split(version: u32, name: &str, text: &str) -> (String, String, String) {
     let rest = text
-        .strip_prefix("crossdb-plan 1\n-- setup\n")
+        .strip_prefix(&format!("crossdb-plan {version}\n-- setup\n"))
         .unwrap_or_else(|| panic!("{name}: wrong header"));
     let (setup, rest) = rest
         .split_once("\n-- statement\n")
@@ -119,34 +139,51 @@ fn split(name: &str, text: &str) -> (String, String, String) {
 #[test]
 fn every_case_has_a_golden_file() {
     let write = std::env::var_os("CROSSDB_WRITE_GOLDEN").is_some();
-    for (stem, setup, statement) in CASES {
-        let path = dir().join(format!("{stem}.cxplan"));
-        if !path.exists() && write {
-            let rows = common::explain(setup, statement);
-            std::fs::write(&path, file(setup, statement, &rows)).unwrap();
+    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+        for (stem, setup, statement) in cases {
+            let path = dir(version).join(format!("{stem}.cxplan"));
+            if !path.exists() && write {
+                let rows = common::explain(setup, statement);
+                std::fs::write(&path, file(version, setup, statement, &rows)).unwrap();
+            }
+            assert!(
+                path.exists(),
+                "{} is missing: run with CROSSDB_WRITE_GOLDEN=1",
+                path.display()
+            );
         }
-        assert!(
-            path.exists(),
-            "{} is missing: run with CROSSDB_WRITE_GOLDEN=1",
-            path.display()
-        );
     }
 }
 
 #[test]
 fn every_golden_file_gives_its_rows() {
-    let mut n = 0;
-    for e in std::fs::read_dir(dir()).unwrap() {
-        let path = e.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".cxplan") {
-            continue;
+    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+        let mut n = 0;
+        for e in std::fs::read_dir(dir(version)).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".cxplan") {
+                continue;
+            }
+            n += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (setup, statement, rows) = split(version, &name, &text);
+            let read = read_rows(&rows).unwrap_or_else(|e| panic!("{name}: {e}"));
+            check_version(&read, version).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(common::explain(&setup, &statement), rows, "{name}");
         }
-        n += 1;
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (setup, statement, rows) = split(&name, &text);
-        read_rows(&rows).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(common::explain(&setup, &statement), rows, "{name}");
+        assert!(n >= cases.len(), "v{version}: {n} golden files");
     }
-    assert!(n >= CASES.len(), "{n} golden files");
+}
+
+/// Version 2's values are refused in a version 1 file.
+#[test]
+fn version_1_refuses_version_2_values() {
+    let rows = read_rows(&common::explain(SHOP, CASES_V2[0].2)).unwrap();
+    assert!(check_version(&rows, 2).is_ok());
+    let e = check_version(&rows, 1).unwrap_err();
+    assert!(e.contains("MergeJoin"), "{e}");
+    let rows = read_rows(&common::explain(SHOP, CASES_V2[2].2)).unwrap();
+    let e = check_version(&rows, 1).unwrap_err();
+    assert!(e.contains("SortedAggregate"), "{e}");
 }

@@ -639,6 +639,11 @@ impl Parser<'_> {
             self.expect_p(P::RParen)?;
             return Ok(GroupingElement::Sets(v));
         }
+        if self.peek() == Tok::Punct(P::LParen) && self.nth(1) == Tok::Punct(P::RParen) {
+            self.expect_p(P::LParen)?;
+            self.expect_p(P::RParen)?;
+            return Ok(GroupingElement::Empty);
+        }
         Ok(GroupingElement::Expr(self.expr()?))
     }
 
