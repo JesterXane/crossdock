@@ -27,7 +27,6 @@ ddl-04.cqc len=1377 xxh64=295d325707d65558
 dialect-02.cqc len=1584 xxh64=8be0e1a8b54ecfc2
 dml-02.cqc len=3068 xxh64=ebab4a1fb1f9ca41
 document-02.cqc len=7324 xxh64=47ceedeed3f45d85
-error-02.cqc len=1128 xxh64=f7cbbf8a3e852332
 expr-03.cqc len=7232 xxh64=d85784e6c21bf32b
 fixture-02.cqc len=1503 xxh64=e7716b010c285375
 gql-03.cqc len=4687 xxh64=72956bf7e8f28188
@@ -40,3 +39,4 @@ plan-03.cqc len=1136 xxh64=efb74f1d9d45ee56
 query-03.cqc len=7392 xxh64=a98c1745af5a7712
 result-02.cqc len=1789 xxh64=94452635d492b610
 txn-02.cqc len=978 xxh64=c4ca89b4ae9358bb
+error-02.cqc len=1128 xxh64=eb8588e0d15d3d54

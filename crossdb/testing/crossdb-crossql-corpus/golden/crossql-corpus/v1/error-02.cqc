@@ -5,7 +5,7 @@ crossql-corpus 1
 
 case error-syn-unexpected-token
 spec CrossDB-CrossQL-Reference#error-catalogue
-expect error 42601 CQ-SYN-0001 1:17-1:26
+expect error 42601 CQ-SYN-0001 1:17-1:19
 FROM t |> WHERE |> SELECT 1
 ====
 
