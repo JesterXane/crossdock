@@ -10,6 +10,7 @@
 //! and "row-key/1". Errors are typed ([`error`]); DB 23b (JAM-1024) wires them into DB 11's telemetry.
 #![forbid(unsafe_code)]
 
+pub mod docbin;
 pub mod document;
 pub mod error;
 pub mod hierarchy;
