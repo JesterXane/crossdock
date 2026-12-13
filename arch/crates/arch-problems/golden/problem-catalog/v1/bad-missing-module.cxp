@@ -1,0 +1,6 @@
+format: 1
+types:
+  - code: foo-x
+    status: 400
+    title: t
+    description: d

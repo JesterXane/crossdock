@@ -15,4 +15,5 @@ arch-catalog-model = { path = "../../crates/arch-catalog-model" }
 arch-chassis = { path = "../../crates/arch-chassis" }
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
+arch-problems = { path = "../../crates/arch-problems" }
 crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

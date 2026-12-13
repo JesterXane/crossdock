@@ -1,7 +1,7 @@
 //! The generated wiki pages: Context Map (`docs/wiki/Context-Map.md`) and Services (`docs/wiki/Services.md`), in the
 //! layouts approved for ARCH 1 (JAM-668 decisions 20 to 22), and Problem Types (`docs/wiki/Problem-Types.md`), from
-//! the chassis's problem tables (ARCH 4, JAM-671 decision 14). The output depends only on the descriptors and the
-//! tables, so two runs write the same bytes.
+//! the chassis's problem table (ARCH 4, JAM-671 decision 14) and the services' problem catalogs (ARCH 5, JAM-672).
+//! The output depends only on the descriptors, the table and the catalogs, so two runs write the same bytes.
 //!
 //! The Context Map's diagram is a Mermaid flowchart in a fenced code block, which GitHub renders in wikis
 //! (<https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams>).
@@ -49,11 +49,34 @@ pub fn render(repo: &Repo) -> Vec<(&'static str, String)> {
     vec![
         (CONTEXT_MAP, context_map(&all)),
         (SERVICES, services(&all, &repo.projects)),
-        (
-            PROBLEM_TYPES,
-            arch_chassis::problem::problem_types_page(&[&arch_chassis::problem::CHASSIS]),
-        ),
+        (PROBLEM_TYPES, problem_types(repo)),
     ]
+}
+
+/// The Problem Types page: the chassis first, then each problem catalog in module order (wiki
+/// ARCH-Problem-Catalog-Format, "Checks after parsing").
+fn problem_types(repo: &Repo) -> String {
+    use arch_chassis::problem::{CHASSIS, PageModule, PageType};
+    let mut catalogs: Vec<&arch_problems::Catalog> =
+        repo.catalogs.iter().map(|c| &c.catalog).collect();
+    catalogs.sort_by(|a, b| a.module.cmp(&b.module));
+    let mut modules = vec![PageModule::from(&CHASSIS)];
+    for c in catalogs {
+        modules.push(PageModule {
+            module: &c.module,
+            types: c
+                .types
+                .iter()
+                .map(|t| PageType {
+                    code: &t.code,
+                    status: t.status,
+                    title: &t.title,
+                    description: &t.description,
+                })
+                .collect(),
+        });
+    }
+    arch_chassis::problem::problem_types_page(&modules)
 }
 
 fn order(d: &ServiceDescriptor) -> u8 {

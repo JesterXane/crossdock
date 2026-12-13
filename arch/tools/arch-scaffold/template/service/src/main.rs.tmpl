@@ -1,0 +1,15 @@
+// %%header%%
+//! Runs the service %%name%% until SIGTERM, SIGINT or Ctrl+C (wiki ARCH-Chassis-HTTP-Format, "Shutdown").
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match arch_chassis::run(%%name%%::Service::new(%%name%%::Items::sample())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("%%name%%: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

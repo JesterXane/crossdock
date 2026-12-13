@@ -74,7 +74,58 @@ pub fn run(repo: &Repo) -> Vec<Finding> {
     cycles(&names, &mut out);
     library_cycles(&names, &mut out);
     tiers(repo, &names, &mut out);
+    catalogs(repo, &mut out);
     out
+}
+
+/// Problem catalogs (ARCH 5; wiki ARCH-Problem-Catalog-Format, "Checks after parsing"): each is next to a
+/// `Cargo.toml`, its module is the name of the service described next to it, and modules are unique, `chassis`
+/// included.
+fn catalogs(repo: &Repo, out: &mut Vec<Finding>) {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    seen.insert(
+        arch_chassis::problem::CHASSIS.module,
+        "the chassis (arch-chassis)",
+    );
+    for c in &repo.catalogs {
+        let module = c.catalog.module.as_str();
+        let at = Some(c.catalog.module_pos);
+        if !c.beside_cargo {
+            out.push(Finding::new(
+                &c.file,
+                None,
+                code::PROBLEM_CATALOG,
+                format!(
+                    "{} is not next to a Cargo.toml; a problem catalog belongs to a Rust crate",
+                    c.file
+                ),
+            ));
+        }
+        if let Some(d) = descriptor_of(repo, &c.dir)
+            && d.desc.name.name != module
+        {
+            out.push(Finding::new(
+                &c.file,
+                at,
+                code::PROBLEM_CATALOG,
+                format!(
+                    "the module is {module}, but the service described next to it ({}) is named {}",
+                    d.file, d.desc.name.name
+                ),
+            ));
+        }
+        match seen.get(module) {
+            Some(first) => out.push(Finding::new(
+                &c.file,
+                at,
+                code::PROBLEM_CATALOG,
+                format!("the module {module} is already used by {first}"),
+            )),
+            None => {
+                seen.insert(module, &c.file);
+            }
+        }
+    }
 }
 
 /// Every project has exactly one descriptor next to it, and every descriptor exactly one project.

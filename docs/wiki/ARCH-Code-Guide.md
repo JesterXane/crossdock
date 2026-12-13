@@ -418,3 +418,67 @@ One request, from the socket to the handler:
 
 1. Run `target/debug/arch-chassis-demo serve`, then `target/debug/arch-chassis-demo request DELETE /items/1`. *405 with `Allow: GET, HEAD`, from `not_allowed` in `lib.rs`.*
 2. In `crates/arch-chassis/tests/data/catalog.cxd`, rename the store `catalog` to `catalogue`, then run `cargo test -p arch-chassis --test chassis`. *Every test that starts the service fails with both store messages: the code's store is undeclared and the descriptor's is unused.*
+
+## ARCH 5: the golden-path service template and the rule test kit
+
+ARCH 5 (JAM-672) is an MVP ticket (CLAUDE.md rule 22), so this chapter is short: a code map, the main designs and how to change them. How to run the tools is on [Setup and Run](Setup-and-Run#arch). The new format is on [ARCH Problem Catalog Format](ARCH-Problem-Catalog-Format), and the two deployment modes rule 9 names are on [Deployment Modes](Deployment-Modes).
+
+### Code map and flow
+
+Three crates and one change to `arch-fitness`:
+
+- `tools/arch-scaffold`: the template and the two commands. Start at `src/lib.rs`.
+  - The template is the list `TEMPLATE` (`lib.rs:48`): ten files under `template/service/`, embedded with `include_str!`, each with the path it is written to.
+  - `render` (`lib.rs:211`) fills the `%%key%%` placeholders from `Params` (`lib.rs:63`) and formats each `.rs` file with `rustfmt` (`lib.rs:226`).
+  - `new` (`lib.rs:372`) does one scaffold, in this order:
+    1. it checks the name (`check_name`, `lib.rs:86`) and that nothing it would write exists (`taken`, `lib.rs:297`);
+    2. it saves the seven shared files it edits (`EDITED`, `lib.rs:268`);
+    3. it writes the files and joins the workspace, the solution and the contract tests (`join_*`, `lib.rs:530`–`578`);
+    4. it runs `arch-idlgen` generate and snapshot in process, then `cargo update --workspace --offline`, then `arch-fitness pages`, then `dotnet test` for the C# surface snapshot.
+
+    On any error it deletes what it created and restores what it edited.
+  - `drift` (`lib.rs:728`) reads the parameters back from the service's `service.cxd` (`params_of`, `lib.rs:695`), renders the current template with them, and compares file by file. The comparison uses `src/diff.rs`, Myers' O(ND) shortest edit script (E. W. Myers, "An O(ND) Difference Algorithm and Its Variations", *Algorithmica* 1, 1986) printed as unified hunks with 3 lines of context.
+- `testing/arch-rulekit`: the rule test kit. `schemas` (`lib.rs:43`) finds one `<store>.cxs` per relational store in the service's descriptor. Four checks run on those files:
+  - `check_normalization` (`lib.rs:98`) runs the ORM's compiler, `orm-compile`, for rules 5 and 6.
+  - `check_no_database_code` (`lib.rs:126`) runs the ORM's query checker, `orm-query`, which binds every CHECK, query and policy text with CrossDB's binder. It runs on a thread with a 16 MiB stack, because CrossDB's parser needs a deep stack.
+  - `check_query_plans` (`lib.rs:159`) plans each declared query and path under `SCAN POLICY FORBID` (`orm-plan-paths`).
+  - `check_boundary` (`lib.rs:190`) runs `arch-fitness` on the whole repository and keeps the findings under the service's folder.
+
+  The panicking wrappers (`lib.rs:218`–`234`) are what a service's `tests/rules.rs` calls.
+- `crates/arch-problems`: the problem catalog format. `parse` (`lib.rs:81`) reads a `problems.cxp` with `decl-lex`, `generate` (`lib.rs:359`) writes one `ProblemType` constant per code plus a `PROBLEMS` table, and `build` (`lib.rs:387`) is what a service's `build.rs` calls. The output goes to `OUT_DIR/problems.rs`, which the service `include!`s.
+- `tools/arch-fitness`:
+  - `discover.rs:201` parses every catalog, and `checks.rs:84` checks them.
+  - `pages.rs:58` adds them to the Problem Types page.
+  - `discover.rs:164` maps a path dependency on `arch/contracts/<package>` to the descriptor package `<package>-contracts`, so a Rust service's contract crate counts as its contract package under rule 1.
+
+### Designs and why
+
+- **The parameters live in the descriptor.** `drift` needs nothing besides the service itself: the name, context, owner, tier and port are read from `service.cxd`, and each generated file's first line names the template version it came from (decision 7). So there is no separate state file to keep in step.
+- **Generated, then owned.** A scaffolded service is ordinary code that its owners edit freely. Drift reports the differences; it never rewrites a file.
+- **All or nothing.** The scaffolder edits seven shared files (the workspace, the lock file, the solution, the contract tests' project and three wiki pages). A failure halfway would leave the repository broken, so every edit is undone on error. The test `a_failure_part_way_undoes_every_change` checks this.
+- **One contract, two languages.** The scaffolder writes `contracts/<name>.cxi` and runs `arch-idlgen`, so the service gets a Rust contract crate and a C# contract package from one source (decision 4). C# modules reach the service only through that package (rule 1).
+- **The kit checks the real files.** The rule tests run the same compiler, checker and planner that the ORM and CrossDB use. A schema that passes the kit passes those tools (decision 5).
+- **Problem types are a format, not code.** `problems.cxp` is declarative and versioned (`problem-catalog/1`, rule 14). `build.rs` generates the constants from it, and `arch-fitness` lists every catalog on the Problem Types page, so the `type` URI of a service's problem resolves to a real anchor (decisions 14 to 16).
+- **CI proves the golden path on every run.** Nothing generated is committed. The ARCH job scaffolds `foo` on a clean worktree and runs every ARCH check on it, including the whole workspace's tests, so a change that breaks the template, or that breaks a test once a service exists, fails CI (decision 9).
+
+### Change it yourself
+
+- **Change the template:**
+  1. Edit a file in `tools/arch-scaffold/template/service/` and bump `VERSION` in `src/lib.rs`.
+  2. Run `ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-scaffold` and review the diff under `snapshots/foo/`.
+  3. Run `cargo test -p arch-scaffold-demo`.
+  4. Existing services see the change through `arch-scaffold drift`.
+- **Add a template file:** add it under `template/service/` and append a `TemplateFile` to `TEMPLATE`, giving its output path. Then rewrite the snapshot. The test `the_rendered_template_matches_its_snapshot` fails until you do.
+- **Add a rule to the kit:**
+  1. Add a `check_<rule>` function returning `Result<usize, String>`, plus its panicking wrapper, in `testing/arch-rulekit/src/lib.rs`.
+  2. Add a test in `tests/kit.rs` with one passing case and one break.
+  3. Call the wrapper from `template/service/tests/rules.rs.tmpl`, then bump the template version.
+
+  DB 56 (rule 7), OBS 3 (rule 8) and ARCH 10 (mode equivalence) have notes on Linear to do this.
+- **Add a problem type to a service:** add a `type` block to its `problems.cxp` with a code that starts with the module name. `cargo build` regenerates the constant. Then run `cargo run -p arch-fitness -- pages --root ..` and commit the page.
+
+### Exercises (with answers)
+
+1. Run `cargo run -q -p arch-scaffold -- new Foo --root ..`. *Exit code 2: the name must start with a lowercase letter and hold only lowercase letters and digits. `check_name` refuses it before anything is written.*
+2. Run `cargo run -q -p arch-scaffold-demo -- --scene 3`, then open `<temp>/arch-scaffold-demo/repo/arch/services/foo/foo.cxs` and add `fd name -> id` to table `items`. Run `CARGO_TARGET_DIR=../../target cargo test -p foo --test rules` there. *The normalization, no-database-code and query-plan tests fail. `fd name -> id` makes `name` determine every column, but `name` is not declared as a key, so the compiler reports `foo.cxs:13:3: error[undeclared-key] (rule 5)` and says to declare it with `unique`. The other two checks cannot run on a file rule 5 refuses, and they say so.*
+3. In the same copy, delete `services/foo/tests/contract.rs` and run `cargo run -q -p arch-scaffold -- drift foo --root ..`. *Exit code 1, with `missing  arch/services/foo/tests/contract.rs` and `1 of 10 template files differ; 0 extra files.`*

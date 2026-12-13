@@ -56,7 +56,7 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 
 ## arch/
 
-`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < runtime < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb"]`, which allows path dependencies into `crossdb/` and runs the std-only gate over it too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists none, and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
+`arch/` is the ARCH Cargo workspace, laid out like `crossdb/` (same pinned toolchain, warnings as errors, `crates/`, `testing/`, `tools/`, `demos/`). Its root `Cargo.toml` sets `crossdb-policy`'s per-workspace settings in `[workspace.metadata.policy]`: its own `layers` (contract < foundation < model < catalog < runtime < service < checks < node; each crate declares `[package.metadata.policy] layer`), `fuzz-targets`, and `path-workspaces = ["../crossdb", "../orm"]`, which allows path dependencies into `crossdb/` and `orm/` and runs the std-only gate over them too. `[workspace.metadata.arch] deployable-layers` lists the layers whose packages need a `service.cxd`; `arch/` lists `service` (ARCH 5), and `crossdb/` lists `interfaces` (JAM-727), so `crossdb-server`, `-wire`, `-ffi` and `-cli` have descriptors and `arch-fitness` checks them.
 
 - `crates/decl-lex` (foundation): the shared lexer of the declaration formats.
 - `crates/arch-catalog-model` (model): the `ServiceDescriptor` model (named `arch-chassis` until ARCH 4).
@@ -67,16 +67,20 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `crates/arch-artifact` (catalog): the signed artifact format (wiki ARCH-Artifact-Format), the content-addressed store, and the `arch-artifact` binary (`keygen`, `build`, `show`, `verify`).
 - `crates/arch-msbuild` (catalog): reads `.csproj` project references through an XML subset reader that fails closed.
 - `tools/arch-run` (node): the process runner (ARCH 59) and its local API (format 1, wiki ARCH-Run-API-Format), with golden files. Node infrastructure started by systemd, so it has no `service.cxd`.
-- `tools/arch-fitness` (checks): the fitness functions (rule 1 and the catalog checks) and the generated Context Map, Services and Problem Types pages.
+- `tools/arch-fitness` (checks): the fitness functions (rule 1, the catalog checks and, since ARCH 5, the problem catalog checks; a path dependency on `arch/contracts/<pkg>` counts as the contract package `<pkg>-contracts`) and the generated Context Map, Services and Problem Types pages.
+- `crates/arch-problems` (catalog): the problem catalog format (`problems.cxp`, `problem-catalog/1`, wiki ARCH-Problem-Catalog-Format; ARCH 5, JAM-672): parser, checks and the Rust generator, with golden files. A service's `build.rs` calls `arch_problems::build()`, which writes `OUT_DIR/problems.rs`.
+- `tools/arch-scaffold` (checks): the golden-path service template (ARCH 5). `arch-scaffold new <name> [--context] [--owner] [--tier] [--port] --root ..` writes `arch/services/<name>` and `contracts/<name>.cxi`, generates the contract package, joins the workspace and `Crossdock.slnx`, writes the snapshots and regenerates the wiki pages; a failed run rolls back. `arch-scaffold drift <name> --root ..` diffs a service against the current template (exit 1 on drift). The template is in `template/service/`; its rendered snapshot for `foo` is in `snapshots/` (`ARCH_SNAPSHOT_WRITE=1 cargo test -p arch-scaffold` rewrites it).
+- `testing/arch-rulekit` (test): the rule test kit every scaffolded service runs from `tests/rules.rs`: rule 5 (normalization), rule 6 (no database code) and query plans through `orm-compile`, `orm-query` and `orm-plan-paths`, and rule 1 (boundaries) through `arch-fitness`.
+- `services/*` (service): the Rust services made by `arch-scaffold`. Each has a `service.cxd`, a `problems.cxp`, one `<store>.cxs` per relational store and its rule and contract tests. None is committed yet; CI scaffolds `foo` on a worktree and runs every gate on it.
 - `testing/arch-fuzz` (test): fuzz targets, driven by `cargo test` and nightly by `.github/workflows/arch-nightly.yml`.
 - `crates/arch-idl` (catalog): the contract IDL (`.cxi`, format 1, wiki ARCH-Contract-IDL-Format): parser, checks, the snapshot printer and the version-bump grader (`api`), with golden files.
 - `tools/arch-idlgen` (checks): generates each `contracts/<package>.cxi` into its C# project and Rust crate; `snapshot` writes `contracts/<package>.api`; `check` fails on stale generated files, a missing snapshot, a wrong version bump or a Kernel version without a `kernel.changes` block.
 - `contracts/*` (contract): the Rust crates generated from `../contracts/*.cxi` (`contract-kernel`, `contract-pim`). Never edit them by hand.
 - `testing/arch-idl-compile`, `arch-idl-compile-base`, `arch-idl-compile-kernel` (test): compile the golden generated Rust.
 - `testing/arch-bench` (test): benchmarks, run on GitHub only.
-- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo`, `arch-run-demo`, `arch-chassis-demo` (demo): the visual demos of ARCH 1, ARCH 7a, ARCH 2, ARCH 59 and ARCH 4.
+- `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo`, `arch-run-demo`, `arch-chassis-demo`, `arch-scaffold-demo` (demo): the visual demos of ARCH 1, ARCH 7a, ARCH 2, ARCH 59, ARCH 4 and ARCH 5.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET, and scaffolds `foo` on a clean worktree and runs these checks and `arch-scaffold drift foo` there):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch

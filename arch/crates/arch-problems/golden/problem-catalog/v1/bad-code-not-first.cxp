@@ -1,0 +1,7 @@
+format: 1
+module: foo
+types:
+  - status: 400
+    code: foo-x
+    title: t
+    description: d
