@@ -2,19 +2,21 @@
 # fitness functions, in Rust with the standard library only (JAM-940).
 #
 # Rule 12: every dependency is a `path` dependency on a member of this workspace or of a sibling workspace listed in
-# `path-workspaces` below. `crossdb-policy check --root arch` (run in CI before any cargo command) fails on anything
-# else.
+# `path-workspaces` below (crossdb/, and orm/ since ARCH 5 for the rule test kit). `crossdb-policy check --root arch`
+# (run in CI before any cargo command) fails on anything else.
 #
 # Every member declares its layer in `[package.metadata.policy] layer`. A crate may depend on crates in its own
-# layer or a lower one: contract < foundation < model < catalog < runtime < checks < node. `contract` holds the crates arch-idlgen
-# generates from contracts/*.cxi (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format), so they can use only each other
-# and crossdb-types. `runtime` (ARCH 4, JAM-671) holds the service chassis that services run on. `node` (JAM-727) holds what runs on every node (arch-run); the gate is one order, so node sits
-# above checks rather than beside it. `test` crates may depend on any layer, `tool` crates
-# on tools only, `demo` crates on anything.
+# layer or a lower one: contract < foundation < model < catalog < runtime < service < checks < node. `contract` holds
+# the crates arch-idlgen generates from contracts/*.cxi (ARCH 7a, JAM-1031; wiki ARCH-Contract-IDL-Format), so they
+# can use only each other and crossdb-types. `runtime` (ARCH 4, JAM-671) holds the service chassis that services run
+# on. `service` (ARCH 5, JAM-672) holds the services themselves, in services/<name>. `node` (JAM-727) holds what runs
+# on every node (arch-run); the gate is one order, so node sits above checks rather than beside it. `test` crates may
+# depend on any layer, `tool` crates on tools only, `demo` crates on anything.
 
 [workspace]
 resolver = "3"
-# ARCH 2 adds "contracts/*" with the first generated package: Cargo rejects a member glob that matches nothing.
+# ARCH 2 added "contracts/*" with the first generated package, and `arch-scaffold new` (ARCH 5) adds "services/*"
+# with the first service: Cargo rejects a member glob that matches nothing.
 members = ["contracts/*", "crates/*", "testing/*", "tools/*", "demos/*"]
 
 [workspace.package]
@@ -25,13 +27,13 @@ license-file = "../LICENSE"
 publish = false
 
 [workspace.metadata.policy]
-layers = ["contract", "foundation", "model", "catalog", "runtime", "checks", "node"]
+layers = ["contract", "foundation", "model", "catalog", "runtime", "service", "checks", "node"]
 fuzz-targets = "testing/arch-fuzz/src/targets"
-path-workspaces = ["../crossdb"]
+path-workspaces = ["../crossdb", "../orm"]
 
 # Which layers hold deployable services or libraries of the running system: each of their packages needs a
-# service.cxd (arch-fitness; wiki ARCH-Service-Descriptor-Format). arch/ lists none: its crates are build and check
-# tooling, and the runner (layer node) is node infrastructure started by systemd, outside the service graph (JAM-727
-# decision 50).
+# service.cxd (arch-fitness; wiki ARCH-Service-Descriptor-Format). arch/ lists `service` (ARCH 5, JAM-672): the
+# services `arch-scaffold new` creates in services/<name>. Its other crates are build and check tooling, and the runner
+# (layer node) is node infrastructure started by systemd, outside the service graph (JAM-727 decision 50).
 [workspace.metadata.arch]
-deployable-layers = []
+deployable-layers = ["service"]

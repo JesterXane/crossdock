@@ -1,0 +1,7 @@
+format: 1
+module: uni
+types:
+  - code: uni-caf
+    status: 422
+    title: Le café est fermé
+    description: Emoji 😀 and € signs are written as escapes.

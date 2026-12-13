@@ -96,15 +96,17 @@ fn idlgen_quiet(command: &str, root: &Scratch) -> i32 {
     arch_idlgen::cli::run(&args, &mut std::io::sink(), &mut std::io::sink())
 }
 
-/// A scratch repository root holding a copy of `contracts/`: the `.cxi` sources, `kernel.changes` and the snapshots.
+/// A scratch repository root holding the Kernel's and PIM's files from `contracts/`: their `.cxi` sources,
+/// `kernel.changes` and their snapshots. Other packages (such as a service `arch-scaffold` created) are left out, so
+/// the demo shows the same two packages in any checkout.
 fn contracts_copy(label: &str) -> Scratch {
     let c = Scratch::empty(label).expect("scratch folder");
     for e in fs::read_dir(repo().join("contracts"))
         .expect("contracts/")
         .flatten()
     {
-        if e.path().is_file() {
-            let name = e.file_name().to_string_lossy().into_owned();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.path().is_file() && (name.starts_with("kernel.") || name.starts_with("pim.")) {
             c.write(
                 &format!("contracts/{name}"),
                 &fs::read_to_string(e.path()).expect("read"),
@@ -387,7 +389,7 @@ fn fitness(c: &Scratch) -> i32 {
 }
 
 /// A temporary copy of what arch-fitness reads: every `.csproj` and `service.cxd` under `src/`, and
-/// `Directory.Build.props`.
+/// `Directory.Build.props`, without the C# contract packages of Rust services.
 fn fitness_copy() -> Scratch {
     let c = Scratch::empty("contracts-demo-fitness").expect("scratch folder");
     let root = repo();
@@ -410,7 +412,42 @@ fn fitness_copy() -> Scratch {
         }
     }
     copy_file(&c, "Directory.Build.props");
+    drop_rust_service_packages(&c);
     c
+}
+
+/// Removes from the copy `c` each C# contract package (`kind: contracts`) whose context has no descriptor under
+/// `src/`: the package of a Rust service in `arch/services/` (ARCH 5), whose own descriptor this C#-only copy does not
+/// hold. Descriptors are `key: value` lines (wiki ARCH-Service-Descriptor-Format), so a line scan finds the keys.
+fn drop_rust_service_packages(c: &Scratch) {
+    let mut descriptors = Vec::new();
+    let mut stack = vec![c.path("src")];
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(&dir).expect("src").flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if e.file_name() == "service.cxd" {
+                descriptors.push((p.clone(), fs::read_to_string(&p).expect("read")));
+            }
+        }
+    }
+    let value = |text: &str, key: &str| -> Option<String> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(|v| v.trim().to_string())
+    };
+    let names: Vec<String> = descriptors
+        .iter()
+        .filter_map(|(_, t)| value(t, "name:"))
+        .collect();
+    for (path, text) in &descriptors {
+        let orphan = value(text, "kind:").as_deref() == Some("contracts")
+            && value(text, "context:").is_some_and(|ctx| !names.contains(&ctx));
+        if orphan {
+            fs::remove_dir_all(path.parent().expect("project folder")).expect("remove");
+        }
+    }
 }
 
 #[cfg(test)]
