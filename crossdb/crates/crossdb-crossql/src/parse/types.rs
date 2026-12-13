@@ -44,31 +44,22 @@ const TYPE_START: &[Kw] = &[
     Kw::Varchar,
     Kw::Clob,
     Kw::Text,
-    Kw::String,
     Kw::Binary,
     Kw::Varbinary,
     Kw::Blob,
-    Kw::Bytes,
     Kw::Date,
     Kw::Time,
     Kw::Timestamp,
-    Kw::Zoned,
-    Kw::Local,
-    Kw::Datetime,
     Kw::Interval,
-    Kw::Duration,
     Kw::Uuid,
     Kw::Json,
     Kw::Document,
     Kw::Hierarchy,
     Kw::Node,
-    Kw::Vertex,
     Kw::Edge,
-    Kw::Relationship,
     Kw::Path,
     Kw::Row,
     Kw::Record,
-    Kw::List,
     Kw::Any,
 ];
 
@@ -105,15 +96,12 @@ const SIMPLE: &[Kw] = &[
     Kw::Text,
     Kw::Blob,
     Kw::Date,
-    Kw::Datetime,
     Kw::Uuid,
     Kw::Json,
     Kw::Document,
     Kw::Hierarchy,
     Kw::Node,
-    Kw::Vertex,
     Kw::Edge,
-    Kw::Relationship,
     Kw::Path,
     Kw::Record,
     Kw::Any,
@@ -126,8 +114,6 @@ pub(crate) const DATETIME_FIELDS: &[Kw] = &[
     Kw::Hour,
     Kw::Minute,
     Kw::Second,
-    Kw::TimezoneHour,
-    Kw::TimezoneMinute,
 ];
 
 /// Whether `t` starts a type.
@@ -237,10 +223,6 @@ impl Parser<'_> {
                 self.expect_p(P::RParen)?;
                 Self::named(vec![k], vec![n])
             }
-            Kw::String | Kw::Bytes => {
-                let a = self.paren_number()?;
-                Self::named(vec![k], a.into_iter().collect())
-            }
             Kw::Time | Kw::Timestamp => {
                 let a = self.paren_number()?;
                 // ll2: WITH TIME ZONE vs a WITH that follows the type.
@@ -262,24 +244,12 @@ impl Parser<'_> {
                     time_zone: tz,
                 }
             }
-            Kw::Zoned | Kw::Local => {
-                let w = self.expect_one_of(&[Kw::Datetime, Kw::Time])?;
-                Self::named(vec![k, w], Vec::new())
-            }
             Kw::Interval => {
                 if matches!(self.peek(), Tok::Kw(f) if DATETIME_FIELDS.contains(&f)) {
                     BaseType::Interval(Some(self.interval_qualifier()?))
                 } else {
                     BaseType::Interval(None)
                 }
-            }
-            Kw::Duration => {
-                self.expect_p(P::LParen)?;
-                let a = self.datetime_field()?;
-                self.expect_kw(Kw::To)?;
-                let b = self.datetime_field()?;
-                self.expect_p(P::RParen)?;
-                BaseType::Duration(a, b)
             }
             Kw::Row => {
                 self.expect_p(P::LParen)?;
@@ -294,12 +264,6 @@ impl Parser<'_> {
                 }
                 self.expect_p(P::RParen)?;
                 BaseType::Row(fields)
-            }
-            Kw::List => {
-                self.expect_p(P::Lt)?;
-                let t = self.ty()?;
-                self.expect_p(P::Gt)?;
-                BaseType::List(t)
             }
             _ => unreachable!("every TYPE_START word has a branch"),
         })

@@ -8,11 +8,9 @@ use crate::span::Span;
 /// Punctuation: every non-word terminal of the syntactic grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum P {
-    Bang,
     BangEq,
     Dollar,
     Percent,
-    Amp,
     LParen,
     RParen,
     Star,
@@ -40,12 +38,11 @@ pub enum P {
     PipeGt,
     PipePipe,
     RBrace,
-    Tilde,
 }
 
 impl P {
     /// Every punctuation token, longest first, the order the lexer tries them in.
-    pub const ALL: [P; 33] = [
+    pub const ALL: [P; 30] = [
         P::BangEq,
         P::ColonColon,
         P::LtEq,
@@ -53,10 +50,8 @@ impl P {
         P::GtEq,
         P::PipeGt,
         P::PipePipe,
-        P::Bang,
         P::Dollar,
         P::Percent,
-        P::Amp,
         P::LParen,
         P::RParen,
         P::Star,
@@ -78,16 +73,13 @@ impl P {
         P::LBrace,
         P::Pipe,
         P::RBrace,
-        P::Tilde,
     ];
 
     pub fn text(self) -> &'static str {
         match self {
-            P::Bang => "!",
             P::BangEq => "!=",
             P::Dollar => "$",
             P::Percent => "%",
-            P::Amp => "&",
             P::LParen => "(",
             P::RParen => ")",
             P::Star => "*",
@@ -115,7 +107,6 @@ impl P {
             P::PipeGt => "|>",
             P::PipePipe => "||",
             P::RBrace => "}",
-            P::Tilde => "~",
         }
     }
 }
@@ -138,23 +129,21 @@ pub enum Tok {
     Kw(Kw),
     /// `IDENTIFIER`: a regular identifier that is not a keyword.
     Ident,
-    /// `DELIMITED_IDENTIFIER` (or GQL's): `"..."`, and `` `...` `` under `DIALECT GQL`.
+    /// `DELIMITED_IDENTIFIER`: `"..."`.
     Delimited,
     /// `UNICODE_DELIMITED_IDENTIFIER`: `U&"..."`.
     UnicodeDelimited,
-    /// `CHARACTER_STRING` (or GQL's): `'...'`.
+    /// `CHARACTER_STRING`: `'...'`.
     String,
-    /// `NATIONAL_STRING`: `N'...'`.
-    NationalString,
     /// `UNICODE_STRING`: `U&'...'`.
     UnicodeString,
     /// `BINARY_STRING`: `X'...'`.
     BinaryString,
-    /// `EXACT_NUMBER` (or GQL's).
+    /// `EXACT_NUMBER`.
     Exact,
-    /// `APPROXIMATE_NUMBER` (or GQL's).
+    /// `APPROXIMATE_NUMBER`.
     Approx,
-    /// `PARAMETER` (or GQL's): `$name`, `$1`, and `$$name` under `DIALECT GQL`.
+    /// `PARAMETER`: `$name` or `$1`.
     Param,
     Punct(P),
     /// Text no token rule matches; the lexer goes on after it.
@@ -169,9 +158,7 @@ impl Tok {
         match self {
             Tok::Kw(k) => k.text().to_string(),
             Tok::Ident | Tok::Delimited | Tok::UnicodeDelimited => "a name".into(),
-            Tok::String | Tok::NationalString | Tok::UnicodeString | Tok::BinaryString => {
-                "a string".into()
-            }
+            Tok::String | Tok::UnicodeString | Tok::BinaryString => "a string".into(),
             Tok::Exact | Tok::Approx => "a number".into(),
             Tok::Param => "a parameter".into(),
             Tok::Punct(p) => p.text().to_string(),
@@ -188,8 +175,6 @@ pub struct Token {
     pub span: Span,
     /// No whitespace or comment between this token and the one before it.
     pub touches: bool,
-    /// Lexed with the GQL rules (`DIALECT GQL`).
-    pub gql: bool,
 }
 
 impl fmt::Display for Tok {

@@ -68,10 +68,12 @@ mod tests {
 
     #[test]
     fn reserved_words_follow_the_grammar() {
-        assert!(Kw::Select.is_reserved());
-        assert!(Kw::Where.is_reserved());
+        assert!(Kw::From.is_reserved());
+        assert!(Kw::Match.is_reserved());
+        assert!(!Kw::Select.is_reserved());
+        assert!(!Kw::Where.is_reserved());
         assert!(!Kw::Type.is_reserved());
         assert!(!Kw::Level.is_reserved());
-        assert_eq!(Kw::all().filter(|k| k.is_reserved()).count(), 235);
+        assert_eq!(Kw::all().filter(|k| k.is_reserved()).count(), 137);
     }
 }

@@ -4,7 +4,7 @@
 //! CAST's operand uses the same rules except that a NAVIGATE path takes no `AS type` there (CAST's own `AS`
 //! follows): the `cast` flag selects the grammar's `Cast*` copies of the rules.
 
-use super::types::{DATETIME_FIELDS, starts_type};
+use super::types::starts_type;
 use super::{Exp, Parser, R};
 use crate::ast::*;
 use crate::keywords::Kw;
@@ -147,11 +147,6 @@ impl Parser<'_> {
                 e = self.negatable(e, false, start, cast)?;
                 continue;
             }
-            if self.eat_p(P::Colon) {
-                let labels = self.label_expression()?;
-                e = self.node(Expr::LabelTest { expr: e, labels }, start);
-                continue;
-            }
             if self.eat_kw(Kw::Overlaps) {
                 let r = self.additive(cast)?;
                 e = self.binary(BinaryOp::Overlaps, e, r);
@@ -237,58 +232,47 @@ impl Parser<'_> {
         Ok(self.node(e, start))
     }
 
-    /// `IsTest` (or `CastIsTest`).
+    /// `IsTest` (or `CastIsTest`), with ll2 on SOURCE, DESTINATION, ANCESTOR and DESCENDANT: followed by OF, the
+    /// test; otherwise a label of that name.
     fn is_test(&mut self, cast: bool) -> R<IsTest> {
-        let words = [
+        if let Tok::Kw(w @ (Kw::Source | Kw::Destination | Kw::Ancestor | Kw::Descendant)) = self.peek()
+            && self.nth(1) == Tok::Kw(Kw::Of)
+        {
+            self.bump();
+            self.bump();
+            return Ok(IsTest::Of(w, self.additive(cast)?));
+        }
+        if self.at_p(P::LParen) {
+            let start = self.bump().start;
+            let inner = self.label_expression()?;
+            self.expect_p(P::RParen)?;
+            let span = self.since(start);
+            return Ok(IsTest::Labeled(
+                self.ast.push(LabelExpr::Parenthesized(inner), span),
+            ));
+        }
+        if self.at_name() {
+            let name = self.ident()?;
+            let span = name.span;
+            return Ok(IsTest::Labeled(self.ast.push(LabelExpr::Name(name), span)));
+        }
+        let k = self.expect_one_of(&[
             Kw::Null,
             Kw::True,
             Kw::False,
             Kw::Unknown,
-            Kw::Json,
-            Kw::Labeled,
-            Kw::Directed,
             Kw::Typed,
             Kw::Distinct,
-            Kw::Source,
-            Kw::Destination,
-            Kw::Ancestor,
-            Kw::Descendant,
-        ];
-        let k = self.expect_one_of(&words)?;
+        ])?;
         Ok(match k {
             Kw::Null => IsTest::Null,
             Kw::True => IsTest::True,
             Kw::False => IsTest::False,
             Kw::Unknown => IsTest::Unknown,
-            Kw::Json => {
-                // ll3: IS JSON VALUE, unless VALUE starts a GQL binding `VALUE name =`.
-                let kind = if self.peek() == Tok::Kw(Kw::Value)
-                    && Self::is_name(self.nth(1))
-                    && self.nth(2) == Tok::Punct(P::Eq)
-                {
-                    None
-                } else {
-                    self.eat_one_of(&[Kw::Value, Kw::Array, Kw::Object, Kw::Scalar])
-                };
-                let unique = if let Some(w) = self.eat_one_of(&[Kw::With, Kw::Without]) {
-                    self.expect_kw(Kw::Unique)?;
-                    self.eat_kw(Kw::Keys);
-                    Some(w == Kw::With)
-                } else {
-                    None
-                };
-                IsTest::Json { kind, unique }
-            }
-            Kw::Labeled => IsTest::Labeled(self.label_expression()?),
-            Kw::Directed => IsTest::Directed,
             Kw::Typed => IsTest::Typed(self.ty()?),
-            Kw::Distinct => {
+            _ => {
                 self.expect_kw(Kw::From)?;
                 IsTest::DistinctFrom(self.additive(cast)?)
-            }
-            w => {
-                self.expect_kw(Kw::Of)?;
-                IsTest::Of(w, self.additive(cast)?)
             }
         })
     }
@@ -438,7 +422,7 @@ impl Parser<'_> {
         Ok(DocumentSubscript { indexes, filter })
     }
 
-    /// `Postfix ::= Primary PostfixOperator* ('COLLATE' Name)?`.
+    /// `Postfix ::= Primary PostfixOperator* ('::' Type)* ('COLLATE' Name)?`.
     fn postfix(&mut self) -> R<Id<Expr>> {
         let start = self.span().start;
         let mut e = self.primary()?;
@@ -477,6 +461,17 @@ impl Parser<'_> {
             } else {
                 break;
             }
+        }
+        while self.eat_p(P::ColonColon) {
+            let ty = self.ty()?;
+            e = self.node(
+                Expr::Cast {
+                    expr: e,
+                    ty,
+                    colons: true,
+                },
+                start,
+            );
         }
         if self.eat_kw(Kw::Collate) {
             let collation = self.name()?;
@@ -521,14 +516,9 @@ impl Parser<'_> {
             respect_nulls: None,
         };
         loop {
-            // ll3: FILTER ( WHERE is an aggregate filter; FILTER ( and a condition is GQL's FILTER statement.
-            if self.peek() == Tok::Kw(Kw::Filter)
-                && self.nth(1) == Tok::Punct(P::LParen)
-                && self.nth(2) == Tok::Kw(Kw::Where)
-            {
-                self.bump();
-                self.bump();
-                self.bump();
+            if self.eat_kw(Kw::Filter) {
+                self.expect_p(P::LParen)?;
+                self.expect_kw(Kw::Where)?;
                 call.filter = Some(self.expr()?);
                 self.expect_p(P::RParen)?;
             } else if self.eat_kw(Kw::Within) {
@@ -537,18 +527,14 @@ impl Parser<'_> {
                 call.within_group = self.order_by()?;
                 self.expect_p(P::RParen)?;
             } else if self.eat_kw(Kw::Over) {
-                call.over = Some(if self.eat_p(P::LParen) {
-                    let spec = self.window_spec()?;
-                    self.expect_p(P::RParen)?;
-                    Over::Spec(Box::new(spec))
-                } else {
-                    Over::Named(self.ident()?)
-                });
+                self.expect_p(P::LParen)?;
+                let spec = self.window_spec()?;
+                self.expect_p(P::RParen)?;
+                call.over = Some(Box::new(spec));
             } else if let Some(w) = self.eat_one_of(&[Kw::Respect, Kw::Ignore]) {
                 self.expect_kw(Kw::Nulls)?;
                 call.respect_nulls = Some(w == Kw::Respect);
             } else {
-                self.note(Exp::Kw(Kw::Filter));
                 break;
             }
         }
@@ -577,7 +563,7 @@ impl Parser<'_> {
         Ok(v)
     }
 
-    /// `'{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'` (also GQL's `PropertyMap`).
+    /// `'{' (Identifier ':' Expr (',' Identifier ':' Expr)*)? '}'`.
     pub(crate) fn field_map(&mut self) -> R<Vec<(Ident, Id<Expr>)>> {
         self.expect_p(P::LBrace)?;
         let mut v = Vec::new();
@@ -601,7 +587,6 @@ impl Parser<'_> {
         let t = self.peek();
         let e = match t {
             Tok::String
-            | Tok::NationalString
             | Tok::UnicodeString
             | Tok::BinaryString
             | Tok::Exact
@@ -620,25 +605,12 @@ impl Parser<'_> {
             }
             Tok::Punct(P::LParen) => {
                 self.bump();
-                let e = self.parenthesized_expr(start)?;
+                let e = self.parenthesized_expr()?;
                 self.expect_p(P::RParen)?;
                 e
             }
-            Tok::Punct(P::LBracket) => Expr::List {
-                keyword: false,
-                items: self.bracket_list()?,
-            },
-            Tok::Punct(P::LBrace) => Expr::Record {
-                keyword: false,
-                fields: self.field_map()?,
-            },
-            Tok::Kw(Kw::List) => {
-                self.bump();
-                Expr::List {
-                    keyword: true,
-                    items: self.bracket_list()?,
-                }
-            }
+            Tok::Punct(P::LBracket) => Expr::List(self.bracket_list()?),
+            Tok::Punct(P::LBrace) => Expr::Record(self.field_map()?),
             Tok::Kw(Kw::Array) => {
                 self.bump();
                 if self.eat_p(P::LParen) {
@@ -650,20 +622,6 @@ impl Parser<'_> {
                         return Err(self.fail());
                     }
                     Expr::Array(self.bracket_list()?)
-                }
-            }
-            Tok::Kw(Kw::Path) => {
-                self.bump();
-                self.expect_p(P::LBracket)?;
-                let v = self.expr_list()?;
-                self.expect_p(P::RBracket)?;
-                Expr::Path(v)
-            }
-            Tok::Kw(Kw::Record) => {
-                self.bump();
-                Expr::Record {
-                    keyword: true,
-                    fields: self.field_map()?,
                 }
             }
             Tok::Kw(Kw::Row) => {
@@ -681,52 +639,18 @@ impl Parser<'_> {
                 self.expect_kw(Kw::As)?;
                 let ty = self.ty()?;
                 self.expect_p(P::RParen)?;
-                Expr::Cast { expr, ty }
-            }
-            Tok::Kw(Kw::Extract) => {
-                self.bump();
-                self.expect_p(P::LParen)?;
-                let field = self.expect_one_of(DATETIME_FIELDS)?;
-                self.expect_kw(Kw::From)?;
-                let from = self.expr()?;
-                self.expect_p(P::RParen)?;
-                Expr::Extract { field, from }
-            }
-            Tok::Kw(Kw::Substring) => {
-                self.bump();
-                self.expect_p(P::LParen)?;
-                let expr = self.expr()?;
-                self.expect_kw(Kw::From)?;
-                let from = self.expr()?;
-                let for_ = if self.eat_kw(Kw::For) {
-                    Some(self.expr()?)
-                } else {
-                    None
-                };
-                self.expect_p(P::RParen)?;
-                Expr::Substring { expr, from, for_ }
-            }
-            Tok::Kw(Kw::Trim) => self.trim()?,
-            Tok::Kw(Kw::Overlay) => {
-                self.bump();
-                self.expect_p(P::LParen)?;
-                let expr = self.expr()?;
-                self.expect_kw(Kw::Placing)?;
-                let placing = self.expr()?;
-                self.expect_kw(Kw::From)?;
-                let from = self.expr()?;
-                let for_ = if self.eat_kw(Kw::For) {
-                    Some(self.expr()?)
-                } else {
-                    None
-                };
-                self.expect_p(P::RParen)?;
-                Expr::Overlay {
+                Expr::Cast {
                     expr,
-                    placing,
-                    from,
-                    for_,
+                    ty,
+                    colons: false,
                 }
+            }
+            Tok::Kw(Kw::Document) => {
+                self.bump();
+                self.expect_p(P::LParen)?;
+                let e = self.expr()?;
+                self.expect_p(P::RParen)?;
+                Expr::Document(e)
             }
             Tok::Kw(
                 k @ (Kw::CurrentDate
@@ -738,7 +662,7 @@ impl Parser<'_> {
                 self.bump();
                 Expr::CurrentDatetime(k)
             }
-            Tok::Kw(k @ (Kw::Date | Kw::Time | Kw::Timestamp | Kw::Datetime | Kw::Duration)) => {
+            Tok::Kw(k @ (Kw::Date | Kw::Time | Kw::Timestamp)) => {
                 self.bump();
                 let value = if self.peek() == Tok::String {
                     Some(self.string_literal()?)
@@ -762,18 +686,10 @@ impl Parser<'_> {
                 self.expect_p(P::RParen)?;
                 Expr::Grouping(args)
             }
-            Tok::Kw(Kw::Value) => {
-                self.bump();
-                self.expect_p(P::LBrace)?;
-                let body = self.gql_procedure_body()?;
-                self.expect_p(P::RBrace)?;
-                Expr::ValueBlock(Box::new(body))
-            }
             Tok::Kw(Kw::Default) => {
                 self.bump();
                 Expr::Default
             }
-            Tok::Kw(k) if super::json::is_json_function(k) => Expr::Json(self.json_function()?),
             t if Self::is_name(t) => {
                 let tok = self.token();
                 self.bump();
@@ -798,18 +714,12 @@ impl Parser<'_> {
         Ok(self.node(e, start))
     }
 
-    /// `ParenthesizedExpr ::= WithClause? SimpleQuery QueryRest | Expr (',' Expr)* QueryRest`, after the `(`.
-    fn parenthesized_expr(&mut self, start: u32) -> R<Expr> {
-        if self.starts_simple_query_or_with() {
+    /// `ParenthesizedExpr ::= Query | Expr (',' Expr)*`, after the `(`.
+    fn parenthesized_expr(&mut self) -> R<Expr> {
+        if self.starts_query() {
             return Ok(Expr::Subquery(self.query()?));
         }
-        let items = self.expr_list()?;
-        let left_span = self.since(start + 1);
-        if !self.starts_query_rest() {
-            return Ok(Expr::Parenthesized(items));
-        }
-        let left = self.ast.push(SetExpr::Exprs(items), left_span);
-        Ok(Expr::Subquery(self.query_rest(None, left, start + 1)?))
+        Ok(Expr::Parenthesized(self.expr_list()?))
     }
 
     fn case(&mut self) -> R<Expr> {
@@ -843,70 +753,13 @@ impl Parser<'_> {
         })
     }
 
-    fn trim(&mut self) -> R<Expr> {
-        self.bump();
-        self.expect_p(P::LParen)?;
-        let e = if let Some(side) = self.eat_one_of(&[Kw::Leading, Kw::Trailing, Kw::Both]) {
-            let chars = if self.at_kw(Kw::From) {
-                None
-            } else {
-                Some(self.expr()?)
-            };
-            self.expect_kw(Kw::From)?;
-            let from = self.expr()?;
-            Expr::Trim {
-                side: Some(side),
-                chars,
-                from,
-            }
-        } else {
-            let first = self.expr()?;
-            if self.eat_kw(Kw::From) {
-                let from = self.expr()?;
-                Expr::Trim {
-                    side: None,
-                    chars: Some(first),
-                    from,
-                }
-            } else {
-                Expr::Trim {
-                    side: None,
-                    chars: None,
-                    from: first,
-                }
-            }
-        };
-        self.expect_p(P::RParen)?;
-        Ok(e)
-    }
-
-    /// `'EXISTS' ('(' (Query | MatchStatement+) ')' | '{' (GraphPattern | GqlProcedureBody) '}')`.
+    /// `'EXISTS' '(' Query ')'`.
     fn exists(&mut self) -> R<Expr> {
         self.bump();
-        if self.eat_p(P::LParen) {
-            let body = if self.at_kw(Kw::Match) {
-                let mut v = Vec::new();
-                while self.at_kw(Kw::Match) {
-                    v.push(self.match_statement()?);
-                }
-                ExistsBody::Matches(v)
-            } else {
-                ExistsBody::Query(self.query()?)
-            };
-            self.expect_p(P::RParen)?;
-            return Ok(Expr::Exists(body));
-        }
-        if !self.at_p(P::LBrace) {
-            return Err(self.fail());
-        }
-        self.bump();
-        let body = if self.starts_gql_procedure_body() {
-            ExistsBody::Gql(Box::new(self.gql_procedure_body()?))
-        } else {
-            ExistsBody::Pattern(self.graph_pattern()?)
-        };
-        self.expect_p(P::RBrace)?;
-        Ok(Expr::Exists(body))
+        self.expect_p(P::LParen)?;
+        let q = self.query()?;
+        self.expect_p(P::RParen)?;
+        Ok(Expr::Exists(q))
     }
 
     /// An empty span at the current token, for nodes with no tokens of their own.

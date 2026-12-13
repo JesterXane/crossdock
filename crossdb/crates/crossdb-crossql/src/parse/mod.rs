@@ -3,16 +3,14 @@
 //! CrossDB-CrossQL-Reference, "LL(1) exceptions").
 //!
 //! Errors: the first error of a statement is reported with its catalogue code and exact span. The parser then
-//! resynchronises at a pipe step (`|>`), a clause keyword of a `SELECT`, or the next statement (`;`), and reports
+//! resynchronises at a pipe step (`|>`) or the next statement (`;`), and reports
 //! later independent errors too, up to [`MAX_ERRORS`]. Every error lists what the grammar expected at that point:
 //! the parser notes each token or class it tests for at the current position ([`Exp`]), and the notes are cleared
 //! when a token is consumed, so on failure they are the predict set of the decision that failed.
 
 mod ddl;
 mod expr;
-mod gql;
 mod graph;
-mod json;
 mod pipe;
 mod query;
 mod types;
@@ -20,7 +18,7 @@ mod types;
 use crate::ast::*;
 use crate::error::{Code, Diagnostic, either};
 use crate::keywords::Kw;
-use crate::lex::{Dialect, lex_script};
+use crate::lex::lex_script;
 use crate::literal;
 use crate::span::Span;
 use crate::suggest;
@@ -31,8 +29,8 @@ pub const MAX_ERRORS: usize = 20;
 
 /// The deepest nesting a statement may have (user decisions 14 and 15). Each nesting construct is one level: a
 /// parenthesis, subquery, bracketed list, function call or CASE (each is an expression inside another), a sign or
-/// NOT before an operand, a parenthesized table or query, a type, a pipe subpipeline, a GQL block, a path, label or
-/// row-pattern group, a GROUPING SETS group and a JSON_TABLE NESTED column list. Deeper statements are rejected with
+/// NOT before an operand, a query, a type, a pipe subpipeline, a REACH hop list, a label or row-pattern group and a
+/// GROUPING SETS group. Deeper statements are rejected with
 /// CQ-SYN-0007, so recursion is bounded: the parser needs at most 4 MiB of stack, which callers must provide
 /// (`tests/depth.rs` checks every construct at this depth on a 4 MiB thread).
 pub const MAX_DEPTH: u32 = 256;
@@ -42,8 +40,6 @@ pub const MAX_DEPTH: u32 = 256;
 pub struct ParsedStatement {
     /// From its first token to its last (without the `;`).
     pub span: Span,
-    /// The dialect it was read in: its header's, or the session's.
-    pub dialect: Dialect,
     pub ast: Ast,
     pub root: Id<Statement>,
 }
@@ -67,9 +63,9 @@ impl Script {
     }
 }
 
-/// Parses `text` as a script whose session dialect is `session`.
-pub fn parse(text: &str, session: Dialect) -> Script {
-    let toks = lex_script(text, session);
+/// Parses `text` as a script.
+pub fn parse(text: &str) -> Script {
+    let toks = lex_script(text);
     let mut lex_errors = Vec::new();
     for t in &toks {
         if let Tok::Error(kind) = t.kind {
@@ -77,7 +73,7 @@ pub fn parse(text: &str, session: Dialect) -> Script {
         }
     }
     let mut p = Parser::new(text, &toks, None);
-    let statements = p.script(session);
+    let statements = p.script();
     let mut parse_errors = p.diags;
     let max = MAX_ERRORS.saturating_sub(lex_errors.len());
     parse_errors.truncate(max);
@@ -196,22 +192,6 @@ pub(crate) struct Parser<'s> {
     /// The statement is too deep: no recovery inside it.
     too_deep: bool,
 }
-
-/// Tokens that start a clause of a SELECT query or what may follow it: where clause-level recovery resumes.
-const CLAUSE_SYNC: &[Kw] = &[
-    Kw::From,
-    Kw::Where,
-    Kw::Group,
-    Kw::Having,
-    Kw::Window,
-    Kw::Order,
-    Kw::Limit,
-    Kw::Offset,
-    Kw::Fetch,
-    Kw::Union,
-    Kw::Except,
-    Kw::Intersect,
-];
 
 impl<'s> Parser<'s> {
     fn new(src: &'s str, toks: &'s [Token], as_name: Option<usize>) -> Parser<'s> {
@@ -428,7 +408,7 @@ impl<'s> Parser<'s> {
     pub(crate) fn make_ident(&mut self, t: Token, kind: Tok) -> Ident {
         let text = t.span.text(self.src);
         let (value, quoted) = match kind {
-            Tok::Delimited | Tok::UnicodeDelimited => match literal::identifier(text, t.gql) {
+            Tok::Delimited | Tok::UnicodeDelimited => match literal::identifier(text) {
                 Ok(v) => (v, true),
                 Err(_) => {
                     self.ast.note_bad_escape(t.span);
@@ -475,80 +455,16 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `CatalogName ::= Name | '/' Identifier ('/' Identifier)*`.
-    pub(crate) fn catalog_name(&mut self) -> R<CatalogRef> {
-        if self.at_p(P::Slash) {
-            let start = self.bump().start;
-            let mut parts = vec![self.ident()?];
-            while self.eat_p(P::Slash) {
-                parts.push(self.ident()?);
-            }
-            return Ok(CatalogRef::Path {
-                span: self.since(start),
-                parts,
-            });
-        }
-        Ok(CatalogRef::Name(self.name()?))
-    }
-
-    /// `GraphReference`.
-    pub(crate) fn graph_reference(&mut self) -> R<CatalogRef> {
-        for k in [
-            Kw::CurrentGraph,
-            Kw::CurrentPropertyGraph,
-            Kw::HomeGraph,
-            Kw::HomePropertyGraph,
-        ] {
-            if self.at_kw(k) {
-                let span = self.bump();
-                return Ok(CatalogRef::Special { span, word: k });
-            }
-        }
-        self.catalog_name()
-    }
-
-    /// `SchemaPath ::= '/' (Identifier ('/' Identifier)*)?`.
-    pub(crate) fn schema_path(&mut self) -> R<Vec<Ident>> {
-        self.expect_p(P::Slash)?;
-        let mut parts = Vec::new();
-        if self.at_name() {
-            parts.push(self.ident()?);
-            while self.eat_p(P::Slash) {
-                parts.push(self.ident()?);
-            }
-        }
-        Ok(parts)
-    }
-
-    /// `SchemaReference ::= SchemaPath | 'HOME_SCHEMA' | 'CURRENT_SCHEMA'`.
-    pub(crate) fn schema_reference(&mut self) -> R<CatalogRef> {
-        for k in [Kw::HomeSchema, Kw::CurrentSchema] {
-            if self.at_kw(k) {
-                let span = self.bump();
-                return Ok(CatalogRef::Special { span, word: k });
-            }
-        }
-        let start = self.span().start;
-        let parts = self.schema_path()?;
-        Ok(CatalogRef::Path {
-            span: self.since(start),
-            parts,
-        })
-    }
-
-    /// `StringLiteral ::= CHARACTER_STRING+`.
+    /// `StringLiteral ::= CHARACTER_STRING`.
     pub(crate) fn string_literal(&mut self) -> R<Literal> {
         if self.peek() != Tok::String {
             self.note(Exp::String);
             return Err(self.fail());
         }
-        let mut parts = Vec::new();
-        while self.peek() == Tok::String {
-            parts.push(self.bump());
-        }
+        let span = self.bump();
         Ok(Literal {
             kind: LiteralKind::String,
-            parts,
+            span,
         })
     }
 
@@ -558,14 +474,8 @@ impl<'s> Parser<'s> {
             self.note(Exp::Param);
             return Err(self.fail());
         }
-        let t = self.token();
         let text = self.bump().text(self.src);
-        let p = param_of(text);
-        let rest = text.trim_start_matches('$');
-        if rest.starts_with(['"', '`']) && literal::identifier(rest, true).is_err() {
-            self.ast.note_bad_escape(t.span);
-        }
-        Ok(p)
+        Ok(param_of(text))
     }
 
     /// `EXACT_NUMBER`.
@@ -580,8 +490,7 @@ impl<'s> Parser<'s> {
     /// `Literal`, if the current token starts one.
     pub(crate) fn literal_opt(&mut self) -> R<Option<Literal>> {
         let kind = match self.peek() {
-            Tok::String => return self.string_literal().map(Some),
-            Tok::NationalString => LiteralKind::National,
+            Tok::String => LiteralKind::String,
             Tok::UnicodeString => LiteralKind::Unicode,
             Tok::BinaryString => LiteralKind::Binary,
             Tok::Exact => LiteralKind::Exact,
@@ -599,11 +508,8 @@ impl<'s> Parser<'s> {
                 return Ok(None);
             }
         };
-        let s = self.bump();
-        Ok(Some(Literal {
-            kind,
-            parts: vec![s],
-        }))
+        let span = self.bump();
+        Ok(Some(Literal { kind, span }))
     }
 
     pub(crate) fn literal(&mut self) -> R<Literal> {
@@ -787,22 +693,12 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Recovery inside a SELECT query: skip to the next clause and go on.
-    pub(crate) fn recover_clause(&mut self) -> R<()> {
-        if !self.can_recover() {
-            return Err(Fail);
-        }
-        self.skip_to(CLAUSE_SYNC, &[P::PipeGt]);
-        Ok(())
-    }
-
     // -----------------------------------------------------------------------------------------------------------
     // Scripts and statements
 
     /// `Script ::= Statement? (';' Statement?)*`.
-    fn script(&mut self, session: Dialect) -> Vec<ParsedStatement> {
+    fn script(&mut self) -> Vec<ParsedStatement> {
         let mut out = Vec::new();
-        let mut session = session;
         loop {
             while self.peek() == Tok::Punct(P::Semi) {
                 self.bump();
@@ -816,7 +712,7 @@ impl<'s> Parser<'s> {
             self.depth = 0;
             self.too_deep = false;
             let start = self.span().start;
-            let result = self.statement(session);
+            let result = self.statement();
             // After an error, recovery may stop at a closing bracket the statement opened before the error: the
             // resync below skips it, so it is not a second error.
             let at_open_close = self.diags.len() > errors_before
@@ -829,21 +725,17 @@ impl<'s> Parser<'s> {
             }
             let failed = self.diags.len() > errors_before || result.is_err();
             if failed {
-                self.resolve_candidates(start_tok, errors_before, session);
+                self.resolve_candidates(start_tok, errors_before);
             }
-            if let Ok((root, dialect, next)) = result
+            if let Ok(root) = result
                 && !failed
             {
                 let span = self.since(start);
                 out.push(ParsedStatement {
                     span,
-                    dialect,
                     ast: std::mem::take(&mut self.ast),
                     root,
                 });
-                if let Some(d) = next {
-                    session = d;
-                }
             }
             self.too_deep = false;
             if !self.can_recover() {
@@ -892,7 +784,7 @@ impl<'s> Parser<'s> {
 
     /// Settles SYN-0004 for this statement's reserved-word candidates: re-parse the statement with the word read as
     /// a name, and report 0004 if the token after it is then accepted and is not the end of the statement.
-    fn resolve_candidates(&mut self, start_tok: usize, errors_before: usize, session: Dialect) {
+    fn resolve_candidates(&mut self, start_tok: usize, errors_before: usize) {
         let cands: Vec<ReservedCandidate> = self
             .candidates
             .drain(..)
@@ -907,7 +799,7 @@ impl<'s> Parser<'s> {
             }
             let mut q = Parser::new(self.src, self.toks, Some(c.token));
             q.pos = start_tok;
-            let _ = q.statement(session);
+            let _ = q.statement();
             if !q.at_statement_end() && q.diags.is_empty() {
                 q.note(Exp::EndOfStatement);
                 q.fail();
@@ -948,84 +840,29 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `Statement ::= ('DIALECT' DialectName)? StatementBody`. Returns the root, the statement's dialect, and the
-    /// session dialect from the next statement on when it is `SET SESSION DIALECT`.
-    fn statement(&mut self, session: Dialect) -> R<(Id<Statement>, Dialect, Option<Dialect>)> {
+    /// `Statement`.
+    fn statement(&mut self) -> R<Id<Statement>> {
         let start = self.span().start;
-        let mut dialect = session;
-        let header = if self.at_kw(Kw::Dialect) {
-            let s = self.bump().start;
-            let (d, version) = self.dialect_name()?;
-            dialect = d;
-            Some(DialectHeader {
-                span: self.since(s),
-                dialect: d,
-                version,
-            })
-        } else {
-            None
-        };
-        let mut next = None;
-        let body = self.statement_body(&mut next)?;
-        let root = self.ast.push(Statement { header, body }, self.since(start));
-        Ok((root, dialect, next))
+        let st = self.statement_body()?;
+        Ok(self.ast.push(st, self.since(start)))
     }
 
-    /// `DialectName ::= 'CROSSQL' EXACT_NUMBER | 'GQL' | 'TSQL'`.
-    fn dialect_name(&mut self) -> R<(Dialect, Option<Span>)> {
-        if self.eat_kw(Kw::Crossql) {
-            let v = self.exact_number()?;
-            return Ok((Dialect::CrossQl1, Some(v)));
-        }
-        if self.eat_kw(Kw::Gql) {
-            return Ok((Dialect::Gql, None));
-        }
-        self.expect_kw(Kw::Tsql)?;
-        Ok((Dialect::Tsql, None))
-    }
-
-    fn statement_body(&mut self, next: &mut Option<Dialect>) -> R<StatementBody> {
-        let t = self.peek();
+    fn statement_body(&mut self) -> R<Statement> {
         if self.starts_query() {
-            return Ok(StatementBody::Query(self.query()?));
+            return Ok(Statement::Query(self.query()?));
         }
-        if self.starts_gql_top() {
-            return Ok(StatementBody::Gql(self.gql_top()?));
-        }
-        match t {
-            Tok::Kw(Kw::Insert) => {
-                let start = self.bump().start;
-                if self.eat_kw(Kw::Into) {
-                    return self.sql_insert_rest();
-                }
-                let part = self.insert_graph_body(start)?;
-                Ok(StatementBody::Gql(self.gql_after_first(start, part)?))
+        match self.peek() {
+            Tok::Kw(Kw::Add) => {
+                self.bump();
+                self.expect_kw(Kw::Node)?;
+                let node = self.add_node_rest()?;
+                let pipes = self.pipe_steps()?;
+                Ok(Statement::AddNode { node, pipes })
             }
-            Tok::Kw(Kw::Set) => {
-                let start = self.bump().start;
-                if self.eat_kw(Kw::Session) {
-                    return self.session_settings(next);
-                }
-                if self.eat_kw(Kw::Transaction) {
-                    return Ok(StatementBody::SetTransaction(self.transaction_modes()?));
-                }
-                let part = self.set_graph_items(start)?;
-                Ok(StatementBody::Gql(self.gql_after_first(start, part)?))
-            }
-            Tok::Kw(Kw::Delete) => {
-                let start = self.bump().start;
-                if self.eat_kw(Kw::From) {
-                    return self.sql_delete_rest();
-                }
-                let part = self.delete_items_part(start, None)?;
-                Ok(StatementBody::Gql(self.gql_after_first(start, part)?))
-            }
-            Tok::Kw(Kw::Update) => self.update(),
-            Tok::Kw(Kw::Merge) => self.merge(),
             Tok::Kw(Kw::Truncate) => {
                 self.bump();
                 self.eat_kw(Kw::Table);
-                Ok(StatementBody::Truncate(self.name()?))
+                Ok(Statement::Truncate(self.name()?))
             }
             Tok::Kw(Kw::Create) => self.create(),
             Tok::Kw(Kw::Alter) => self.alter(),
@@ -1035,49 +872,35 @@ impl<'s> Parser<'s> {
             Tok::Kw(Kw::Rollback) => self.rollback(),
             Tok::Kw(Kw::Savepoint) => {
                 self.bump();
-                Ok(StatementBody::Savepoint(self.ident()?))
+                Ok(Statement::Savepoint(self.ident()?))
             }
             Tok::Kw(Kw::Release) => {
                 self.bump();
                 self.eat_kw(Kw::Savepoint);
-                Ok(StatementBody::Release(self.ident()?))
+                Ok(Statement::Release(self.ident()?))
             }
-            Tok::Kw(Kw::Session) => self.session_statement(),
+            Tok::Kw(Kw::Set) => {
+                self.bump();
+                if self.eat_kw(Kw::Session) {
+                    return self.session_settings();
+                }
+                self.expect_kw(Kw::Transaction)?;
+                Ok(Statement::SetTransaction(self.transaction_modes()?))
+            }
             Tok::Kw(Kw::Explain) => {
                 let start = self.bump().start;
                 let analyze = self.eat_kw(Kw::Analyze);
                 let span = self.since(start);
-                let body = Box::new(self.statement_body(next)?);
-                Ok(StatementBody::Explain {
+                let body = self.statement()?;
+                Ok(Statement::Explain {
                     analyze,
                     span,
                     body,
                 })
             }
             _ => {
-                for k in [
-                    Kw::Insert,
-                    Kw::Set,
-                    Kw::Delete,
-                    Kw::Update,
-                    Kw::Merge,
-                    Kw::Truncate,
-                    Kw::Create,
-                    Kw::Alter,
-                    Kw::Drop,
-                    Kw::Start,
-                    Kw::Commit,
-                    Kw::Rollback,
-                    Kw::Savepoint,
-                    Kw::Release,
-                    Kw::Session,
-                    Kw::Explain,
-                ] {
-                    self.note(Exp::Kw(k));
-                }
-                // A statement start nothing matched: name the class rather than all 40 words.
-                self.expected
-                    .retain(|e| !matches!(e, Exp::Kw(_) | Exp::P(_)));
+                // A statement start nothing matched: name the class rather than every word.
+                self.expected.clear();
                 self.note(Exp::Statement);
                 Err(self.fail())
             }
@@ -1090,6 +913,7 @@ const OPERATORS: &[Exp] = &[
     Exp::P(P::Dot),
     Exp::P(P::LBracket),
     Exp::Kw(Kw::At),
+    Exp::P(P::ColonColon),
     Exp::Kw(Kw::Collate),
     Exp::Kw(Kw::Navigate),
     Exp::P(P::Star),
@@ -1113,7 +937,6 @@ const OPERATORS: &[Exp] = &[
     Exp::Kw(Kw::Similar),
     Exp::Kw(Kw::LikeRegex),
     Exp::Kw(Kw::Has),
-    Exp::P(P::Colon),
     Exp::Kw(Kw::Overlaps),
 ];
 
@@ -1136,35 +959,15 @@ const SET_OPERATORS: &[Exp] = &[
     Exp::Kw(Kw::Except),
 ];
 
-const GQL_PARTS: &[Exp] = &[
-    Exp::Kw(Kw::Use),
-    Exp::Kw(Kw::Match),
-    Exp::Kw(Kw::Optional),
-    Exp::Kw(Kw::Let),
-    Exp::Kw(Kw::For),
-    Exp::Kw(Kw::Filter),
-    Exp::Kw(Kw::Return),
-    Exp::Kw(Kw::Finish),
-    Exp::Kw(Kw::Remove),
-    Exp::Kw(Kw::Detach),
-    Exp::Kw(Kw::Nodetach),
-    Exp::Kw(Kw::Call),
-    Exp::P(P::LBrace),
-    Exp::Kw(Kw::Insert),
-    Exp::Kw(Kw::Set),
-    Exp::Kw(Kw::Delete),
-];
-
-/// The expected set as a message names it: long runs of operators, joins, set operators and GQL statements become
+/// The expected set as a message names it: long runs of operators, joins and set operators become
 /// one class each, at the place of their first member, and `;` goes when end of statement is listed.
 fn summarize(expected: &[Exp]) -> Vec<String> {
     let has = |set: &[Exp], min: usize| set.iter().filter(|e| expected.contains(e)).count() >= min;
     let logical_in_class = expected.contains(&Exp::Kw(Kw::Or));
-    let classes: [(&[Exp], usize, &str); 4] = [
+    let classes: [(&[Exp], usize, &str); 3] = [
         (OPERATORS, 4, "an operator"),
         (JOINS, 3, "a join"),
         (SET_OPERATORS, 2, "a set operator"),
-        (GQL_PARTS, 8, "a GQL statement"),
     ];
     let mut out: Vec<String> = Vec::new();
     for e in expected {
@@ -1188,21 +991,7 @@ fn summarize(expected: &[Exp]) -> Vec<String> {
     out
 }
 
-/// A parameter from its token text (`$name`, `$1`, `$$name`).
+/// A parameter from its token text (`$name` or `$1`).
 pub fn param_of(text: &str) -> Param {
-    let rest = &text[1..];
-    let (substituted, rest) = match rest.strip_prefix('$') {
-        Some(r) => (true, r),
-        None => (false, rest),
-    };
-    // A quoted marker is GQL's; one whose escapes can't be decoded keeps its text (the parser notes it).
-    let name = if rest.starts_with('"') || rest.starts_with('`') {
-        literal::identifier(rest, true).unwrap_or_else(|_| rest.to_string())
-    } else {
-        rest.to_string()
-    };
-    Param::Named {
-        name: name.into_boxed_str(),
-        substituted,
-    }
+    Param::Named(text[1..].into())
 }

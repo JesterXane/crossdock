@@ -51,27 +51,18 @@ impl Parser<'_> {
         )
     }
 
-    fn aggregate_items(&mut self) -> R<Vec<AggregateItem>> {
-        let mut v = Vec::new();
-        loop {
-            let expr = self.expr()?;
-            let alias = self.alias_name()?;
-            let ascending = match self.eat_one_of(&[Kw::Asc, Kw::Desc]) {
-                Some(Kw::Asc) => Some(true),
-                Some(_) => Some(false),
-                None => None,
-            };
-            let nulls_first = self.nulls_order()?;
-            v.push(AggregateItem {
-                expr,
-                alias,
-                ascending,
-                nulls_first,
-            });
-            if !self.eat_p(P::Comma) {
-                return Ok(v);
-            }
-        }
+    /// `AggregateItem ::= Expr ('AS'? Identifier)? ('ASC' | 'DESC')? ('NULLS' ('FIRST' | 'LAST'))?`.
+    pub(crate) fn aggregate_item(&mut self) -> R<AggregateItem> {
+        let expr = self.expr()?;
+        let alias = self.alias_name()?;
+        let ascending = self.direction();
+        let nulls_first = self.nulls_order()?;
+        Ok(AggregateItem {
+            expr,
+            alias,
+            ascending,
+            nulls_first,
+        })
     }
 
     /// `PipeSetOperation`.
@@ -81,11 +72,17 @@ impl Parser<'_> {
             Kw::Intersect => SetOp::Intersect,
             _ => SetOp::Except,
         };
-        let quantifier = match self.set_quantifier() {
-            Some(q) => q,
-            None => return Err(self.fail()),
+        let quantifier = self.set_quantifier();
+        let by_name = if self.eat_kw(Kw::By) {
+            self.expect_kw(Kw::Name)?;
+            if self.eat_kw(Kw::On) {
+                Some(self.paren_ident_list()?)
+            } else {
+                Some(Vec::new())
+            }
+        } else {
+            None
         };
-        let corresponding = self.corresponding()?;
         let mut queries = Vec::new();
         loop {
             self.expect_p(P::LParen)?;
@@ -99,14 +96,15 @@ impl Parser<'_> {
             op,
             outer,
             quantifier,
-            corresponding,
+            by_name,
             queries,
         })
     }
 
+    /// `'JOIN' JoinSource JoinSpecification?` (no specification after CROSS or NATURAL).
     fn pipe_join(&mut self, kind: JoinKind, natural: bool, outer: bool) -> R<PipeStep> {
         self.expect_kw(Kw::Join)?;
-        let table = self.table_primary()?;
+        let table = self.join_source()?;
         let spec = if kind == JoinKind::Cross || natural {
             None
         } else {
@@ -200,11 +198,13 @@ impl Parser<'_> {
             }
             Kw::Aggregate => {
                 self.bump();
-                let items = if self.at_kw(Kw::Group) || self.at_step_end() {
-                    Vec::new()
-                } else {
-                    self.aggregate_items()?
-                };
+                let mut items = Vec::new();
+                if !self.at_kw(Kw::Group) && !self.at_step_end() {
+                    items.push(self.aggregate_item()?);
+                    while self.eat_p(P::Comma) {
+                        items.push(self.aggregate_item()?);
+                    }
+                }
                 let (group_by, and_order) = if self.eat_kw(Kw::Group) {
                     let and_order = if self.eat_kw(Kw::And) {
                         self.expect_kw(Kw::Order)?;
@@ -213,7 +213,11 @@ impl Parser<'_> {
                         false
                     };
                     self.expect_kw(Kw::By)?;
-                    (self.aggregate_items()?, and_order)
+                    let mut v = vec![self.grouping_element(true)?];
+                    while self.eat_p(P::Comma) {
+                        v.push(self.grouping_element(true)?);
+                    }
+                    (v, and_order)
                 } else {
                     (Vec::new(), false)
                 };
@@ -238,7 +242,13 @@ impl Parser<'_> {
             }
             Kw::Natural => {
                 self.bump();
-                let (kind, outer) = self.join_type()?.unwrap_or((JoinKind::Inner, false));
+                let kind = match self.eat_one_of(&[Kw::Inner, Kw::Left, Kw::Right, Kw::Full]) {
+                    Some(Kw::Left) => JoinKind::Left,
+                    Some(Kw::Right) => JoinKind::Right,
+                    Some(Kw::Full) => JoinKind::Full,
+                    _ => JoinKind::Inner,
+                };
+                let outer = kind != JoinKind::Inner && self.eat_kw(Kw::Outer);
                 self.pipe_join(kind, true, outer)?
             }
             Kw::Right => {
@@ -353,23 +363,33 @@ impl Parser<'_> {
                     alias: self.alias()?,
                 }
             }
-            Kw::Optional | Kw::Match => {
+            Kw::Optional | Kw::Match | Kw::Follow | Kw::Reach => {
                 let optional = self.eat_kw(Kw::Optional);
-                self.expect_kw(Kw::Match)?;
-                let graph = if self.eat_kw(Kw::On) {
-                    Some(self.graph_reference()?)
+                if self.at_kw(Kw::Match) {
+                    PipeStep::Match {
+                        optional,
+                        step: self.match_step()?,
+                    }
+                } else if self.eat_kw(Kw::Follow) {
+                    PipeStep::Follow {
+                        optional,
+                        hop: self.hop()?,
+                    }
+                } else if self.at_kw(Kw::Reach) {
+                    PipeStep::Reach {
+                        optional,
+                        step: Box::new(self.reach_step()?),
+                    }
                 } else {
-                    None
-                };
-                PipeStep::Match {
-                    optional,
-                    graph,
-                    pattern: self.graph_pattern()?,
+                    return Err(self.fail());
                 }
             }
             Kw::Use => {
                 self.bump();
-                PipeStep::Use(self.graph_reference()?)
+                PipeStep::Use(self.name()?)
+            }
+            Kw::Add | Kw::Connect | Kw::Change | Kw::Disconnect | Kw::Remove => {
+                PipeStep::GraphWrite(self.graph_write_step()?)
             }
             Kw::Outer | Kw::Unnest => {
                 let outer = self.eat_kw(Kw::Outer);
@@ -497,23 +517,15 @@ impl Parser<'_> {
                 let start = self.bump().start;
                 PipeStep::CreateTable(self.create_table_rest(start, true)?)
             }
-            Kw::Insert => {
-                self.bump();
-                self.expect_kw(Kw::Into)?;
-                let table = self.name()?;
-                let columns = if self.at_p(P::LParen) {
-                    self.paren_ident_list()?
-                } else {
-                    Vec::new()
-                };
-                PipeStep::InsertInto { table, columns }
+            Kw::Insert | Kw::Update | Kw::Delete | Kw::Merge | Kw::Upsert => {
+                PipeStep::Change(self.change_step()?)
             }
             Kw::Export => {
                 self.bump();
                 self.expect_kw(Kw::Data)?;
                 self.expect_kw(Kw::To)?;
                 let to = match self.peek() {
-                    Tok::String => ExportTarget::String(self.string_literal()?),
+                    Tok::String => ExportTarget::String(self.literal()?),
                     Tok::Param => ExportTarget::Param(self.parameter()?),
                     Tok::Punct(P::Question) => {
                         self.bump();

@@ -1,284 +1,41 @@
-//! Graph patterns (grammar: "Graph patterns"), shared by GQL's MATCH, CrossQL's MATCH step and SQL/PGQ's
-//! GRAPH_TABLE. Arrows are single-character tokens that must touch (`^` in the grammar); a space inside an arrow is
-//! CQ-SYN-0003.
+//! Graph steps and GRAPH_TABLE (grammar: "Graphs"). MATCH binds start nodes, FOLLOW takes one hop, REACH searches
+//! paths of many hops, and the graph writes become changes to the tables the graph maps. Labels and directions are
+//! words, not arrows.
 
 use super::{Exp, Parser, R};
 use crate::ast::*;
 use crate::keywords::Kw;
 use crate::token::{P, Tok};
 
-const PATH_MODES: &[Kw] = &[Kw::Walk, Kw::Trail, Kw::Simple, Kw::Acyclic];
-
 impl Parser<'_> {
-    /// `GraphPattern`.
-    pub(crate) fn graph_pattern(&mut self) -> R<Id<GraphPattern>> {
-        let start = self.span().start;
-        let match_mode = if self.eat_kw(Kw::Repeatable) {
-            let w = self.expect_one_of(&[Kw::Element, Kw::Elements])?;
-            if w == Kw::Element {
-                self.eat_kw(Kw::Bindings);
-            }
-            Some((Kw::Repeatable, w))
-        } else if self.eat_kw(Kw::Different) {
-            let w =
-                self.expect_one_of(&[Kw::Edge, Kw::Edges, Kw::Relationship, Kw::Relationships])?;
-            if matches!(w, Kw::Edge | Kw::Relationship) {
-                self.eat_kw(Kw::Bindings);
-            }
-            Some((Kw::Different, w))
+    /// `MatchStep ::= 'MATCH' ('ON' Name)? 'NODE' Identifier NodeFilter`.
+    pub(crate) fn match_step(&mut self) -> R<MatchStep> {
+        let start = self.expect_kw(Kw::Match)?.start;
+        let graph = if self.eat_kw(Kw::On) {
+            Some(self.name()?)
         } else {
             None
         };
-        let mut paths = vec![self.path_pattern()?];
-        while self.eat_p(P::Comma) {
-            paths.push(self.path_pattern()?);
-        }
-        let keep = if self.eat_kw(Kw::Keep) {
-            Some(match self.path_prefix_opt()? {
-                Some(p) => p,
-                None => return Err(self.fail()),
-            })
+        self.expect_kw(Kw::Node)?;
+        let node = self.ident()?;
+        let filter = self.node_filter()?;
+        Ok(MatchStep {
+            span: self.since(start),
+            graph,
+            node,
+            filter,
+        })
+    }
+
+    /// `NodeFilter ::= ('IS' LabelExpression)? ('WHERE' Expr)?`.
+    fn node_filter(&mut self) -> R<NodeFilter> {
+        let labels = if self.eat_kw(Kw::Is) {
+            Some(self.label_expression()?)
         } else {
             None
         };
-        let where_ = if self.eat_kw(Kw::Where) {
-            Some(self.expr()?)
-        } else {
-            None
-        };
-        Ok(self.ast.push(
-            GraphPattern {
-                match_mode,
-                paths,
-                keep,
-                where_,
-            },
-            self.since(start),
-        ))
-    }
-
-    /// `PathPattern ::= (Identifier '=')? PathPrefix? PathPatternExpression`.
-    fn path_pattern(&mut self) -> R<Id<PathPattern>> {
-        let start = self.span().start;
-        let variable = if self.at_name() {
-            let v = self.ident()?;
-            self.expect_p(P::Eq)?;
-            Some(v)
-        } else {
-            None
-        };
-        let prefix = self.path_prefix_opt()?;
-        let expr = self.path_expression()?;
-        Ok(self.ast.push(
-            PathPattern {
-                variable,
-                prefix,
-                expr,
-            },
-            self.since(start),
-        ))
-    }
-
-    fn path_count(&mut self) -> Option<crate::span::Span> {
-        if matches!(self.peek(), Tok::Exact | Tok::Param) {
-            return Some(self.bump());
-        }
-        self.note(Exp::Number);
-        self.note(Exp::Param);
-        None
-    }
-
-    fn path_or_paths(&mut self) {
-        self.eat_one_of(&[Kw::Path, Kw::Paths]);
-    }
-
-    /// `PathPrefix?`.
-    fn path_prefix_opt(&mut self) -> R<Option<PathPrefix>> {
-        let start = self.span().start;
-        let mut p = PathPrefix {
-            span: self.span(),
-            search: None,
-            shortest: false,
-            count: None,
-            mode: None,
-            groups: false,
-        };
-        if let Some(m) = self.eat_one_of(PATH_MODES) {
-            p.mode = Some(m);
-            self.path_or_paths();
-        } else if self.eat_kw(Kw::All) {
-            p.search = Some(Kw::All);
-            p.shortest = self.eat_kw(Kw::Shortest);
-            p.mode = self.eat_one_of(PATH_MODES);
-            self.path_or_paths();
-        } else if self.eat_kw(Kw::Any) {
-            p.search = Some(Kw::Any);
-            p.shortest = self.eat_kw(Kw::Shortest);
-            if !p.shortest {
-                p.count = self.path_count();
-            }
-            p.mode = self.eat_one_of(PATH_MODES);
-            self.path_or_paths();
-        } else if self.eat_kw(Kw::Shortest) {
-            p.search = Some(Kw::Shortest);
-            p.count = self.path_count();
-            p.mode = self.eat_one_of(PATH_MODES);
-            self.path_or_paths();
-            p.groups = self.eat_one_of(&[Kw::Group, Kw::Groups]).is_some();
-        } else {
-            return Ok(None);
-        }
-        p.span = self.since(start);
-        Ok(Some(p))
-    }
-
-    fn starts_path_primary(&mut self) -> bool {
-        let mut any = false;
-        for p in [P::LParen, P::Minus, P::Lt, P::Tilde] {
-            any |= self.at_p(p);
-        }
-        any
-    }
-
-    /// `PathPatternExpression ::= PathTerm ('|' (^'+' ^'|')? PathTerm)*`.
-    fn path_expression(&mut self) -> R<Id<PathExpr>> {
-        self.nest(|p| p.path_expression_inner())
-    }
-
-    fn path_expression_inner(&mut self) -> R<Id<PathExpr>> {
-        let start = self.span().start;
-        let first = self.path_term()?;
-        let mut terms = vec![first];
-        let mut multiset = Vec::new();
-        while self.eat_p(P::Pipe) {
-            let m = self.eat_touch(P::Plus)?;
-            if m {
-                self.expect_touch(P::Pipe)?;
-            }
-            multiset.push(m);
-            terms.push(self.path_term()?);
-        }
-        if terms.len() == 1 {
-            return Ok(first);
-        }
-        Ok(self
-            .ast
-            .push(PathExpr::Union { terms, multiset }, self.since(start)))
-    }
-
-    /// `PathTerm ::= PathFactor+`.
-    fn path_term(&mut self) -> R<Id<PathExpr>> {
-        let start = self.span().start;
-        let mut v = vec![self.path_factor()?];
-        while self.starts_path_primary() {
-            v.push(self.path_factor()?);
-        }
-        if v.len() == 1 {
-            return Ok(v[0]);
-        }
-        Ok(self.ast.push(PathExpr::Concat(v), self.since(start)))
-    }
-
-    /// `PathFactor ::= PathPrimary GraphQuantifier?`.
-    fn path_factor(&mut self) -> R<Id<PathExpr>> {
-        let start = self.span().start;
-        let inner = self.path_primary()?;
-        match self.graph_quantifier_opt()? {
-            Some(quantifier) => Ok(self.ast.push(
-                PathExpr::Quantified { inner, quantifier },
-                self.since(start),
-            )),
-            None => Ok(inner),
-        }
-    }
-
-    /// `GraphQuantifier?` (ll2 on `{`: a number or `,` after it is a quantifier).
-    pub(crate) fn graph_quantifier_opt(&mut self) -> R<Option<GraphQuantifier>> {
-        Ok(Some(match self.peek() {
-            Tok::Punct(P::Star) => {
-                self.bump();
-                GraphQuantifier::Star
-            }
-            Tok::Punct(P::Plus) => {
-                self.bump();
-                GraphQuantifier::Plus
-            }
-            Tok::Punct(P::Question) => {
-                self.bump();
-                GraphQuantifier::Question
-            }
-            Tok::Punct(P::LBrace) if matches!(self.nth(1), Tok::Exact | Tok::Punct(P::Comma)) => {
-                self.bump();
-                let (min, comma, max) = self.bounds()?;
-                self.expect_p(P::RBrace)?;
-                GraphQuantifier::Bounds { min, comma, max }
-            }
-            _ => {
-                for p in [P::Star, P::Plus, P::Question, P::LBrace] {
-                    self.note(Exp::P(p));
-                }
-                return Ok(None);
-            }
-        }))
-    }
-
-    /// `PathPrimary ::= '(' ParenthesizedPathContent ')' | EdgePattern`.
-    fn path_primary(&mut self) -> R<Id<PathExpr>> {
-        let start = self.span().start;
-        if self.eat_p(P::LParen) {
-            let e = self.parenthesized_path_content()?;
-            self.expect_p(P::RParen)?;
-            return Ok(self.ast.push(e, self.since(start)));
-        }
-        let e = self.edge_pattern()?;
-        Ok(self.ast.push(e, self.since(start)))
-    }
-
-    fn path_mode_opt(&mut self) -> Option<(Kw, Option<Kw>)> {
-        let m = self.eat_one_of(PATH_MODES)?;
-        let p = self.eat_one_of(&[Kw::Path, Kw::Paths]);
-        Some((m, p))
-    }
-
-    /// `ParenthesizedPathContent`.
-    fn parenthesized_path_content(&mut self) -> R<PathExpr> {
-        if self.at_name() {
-            let v = self.ident()?;
-            if self.eat_p(P::Eq) {
-                // SubpathBody
-                let mode = self.path_mode_opt();
-                let expr = self.path_expression()?;
-                let where_ = self.where_opt()?;
-                return Ok(PathExpr::Parenthesized {
-                    variable: Some(v),
-                    mode,
-                    expr,
-                    where_,
-                });
-            }
-            return Ok(PathExpr::Node(self.node_filler(Some(v))?));
-        }
-        if let Some(mode) = self.path_mode_opt() {
-            let expr = self.path_expression()?;
-            let where_ = self.where_opt()?;
-            return Ok(PathExpr::Parenthesized {
-                variable: None,
-                mode: Some(mode),
-                expr,
-                where_,
-            });
-        }
-        if self.starts_path_primary() {
-            let expr = self.path_expression()?;
-            let where_ = self.where_opt()?;
-            return Ok(PathExpr::Parenthesized {
-                variable: None,
-                mode: None,
-                expr,
-                where_,
-            });
-        }
-        Ok(PathExpr::Node(self.node_filler(None)?))
+        let where_ = self.where_opt()?;
+        Ok(NodeFilter { labels, where_ })
     }
 
     fn where_opt(&mut self) -> R<Option<Id<Expr>>> {
@@ -289,362 +46,362 @@ impl Parser<'_> {
         }
     }
 
-    /// `NodeFillerAfterVariable ::= ((':' | 'IS') LabelExpression)? ('WHERE' Expr | PropertyMap)?`.
-    fn node_filler(&mut self, variable: Option<Ident>) -> R<ElementFiller> {
-        let labels = if self.eat_p(P::Colon) || self.eat_kw(Kw::Is) {
+    fn as_opt(&mut self) -> R<Option<Ident>> {
+        if self.eat_kw(Kw::As) {
+            Ok(Some(self.ident()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `Direction ::= 'OUT' | 'IN' | 'EITHER'`.
+    fn direction_word(&mut self) -> R<Direction> {
+        Ok(match self.expect_one_of(&[Kw::Out, Kw::In, Kw::Either])? {
+            Kw::Out => Direction::Out,
+            Kw::In => Direction::In,
+            _ => Direction::Either,
+        })
+    }
+
+    /// `Hop ::= Direction LabelExpression ('AS' Identifier)? ('WHERE' Expr)? 'TO' Identifier NodeFilter`.
+    pub(crate) fn hop(&mut self) -> R<Hop> {
+        let start = self.span().start;
+        let direction = self.direction_word()?;
+        let labels = self.label_expression()?;
+        let edge = self.as_opt()?;
+        let edge_where = self.where_opt()?;
+        self.expect_kw(Kw::To)?;
+        let to = self.ident()?;
+        let to_filter = self.node_filter()?;
+        Ok(Hop {
+            span: self.since(start),
+            direction,
+            labels,
+            edge,
+            edge_where,
+            to,
+            to_filter,
+        })
+    }
+
+    /// `ReachStep ::= 'REACH' PathSelection? PathRepetition? RepeatUnit Bounds EachFilter* 'TO' Identifier
+    /// ('IS' LabelExpression)? ('AS' Identifier)? ('WHERE' Expr)?`.
+    pub(crate) fn reach_step(&mut self) -> R<ReachStep> {
+        let start = self.expect_kw(Kw::Reach)?.start;
+        let selection = self.path_selection_opt()?;
+        let repetition = self.path_repetition_opt()?;
+        let unit = if self.eat_p(P::LParen) {
+            let mut hops = Vec::new();
+            self.expect_kw(Kw::Follow)?;
+            hops.push(self.nest(|p| p.hop())?);
+            while self.eat_p(P::PipeGt) {
+                self.expect_kw(Kw::Follow)?;
+                hops.push(self.nest(|p| p.hop())?);
+            }
+            self.expect_p(P::RParen)?;
+            RepeatUnit::Hops(hops)
+        } else {
+            let direction = self.direction_word()?;
+            let labels = self.label_expression()?;
+            RepeatUnit::Edge { direction, labels }
+        };
+        let bounds = self.reach_bounds()?;
+        let mut each = Vec::new();
+        while self.eat_kw(Kw::Each) {
+            let edge = self.expect_one_of(&[Kw::Edge, Kw::Node])? == Kw::Edge;
+            let var = self.ident()?;
+            self.expect_kw(Kw::Where)?;
+            let where_ = self.expr()?;
+            each.push(EachFilter { edge, var, where_ });
+        }
+        self.expect_kw(Kw::To)?;
+        let to = self.ident()?;
+        let to_labels = if self.eat_kw(Kw::Is) {
             Some(self.label_expression()?)
         } else {
             None
         };
-        let mut f = ElementFiller {
-            variable,
-            labels,
-            where_: None,
-            properties: None,
-        };
-        if self.eat_kw(Kw::Where) {
-            f.where_ = Some(self.expr()?);
-        } else if self.at_p(P::LBrace) {
-            f.properties = Some(self.field_map()?);
-        }
-        Ok(f)
+        let path = self.as_opt()?;
+        let where_ = self.where_opt()?;
+        Ok(ReachStep {
+            span: self.since(start),
+            selection,
+            repetition,
+            unit,
+            bounds,
+            each,
+            to,
+            to_labels,
+            path,
+            where_,
+        })
     }
 
-    /// `ElementFiller ::= Identifier? NodeFillerAfterVariable`.
-    fn element_filler(&mut self) -> R<ElementFiller> {
-        let v = if self.at_name() {
-            Some(self.ident()?)
+    /// `Count ::= EXACT_NUMBER | PARAMETER`.
+    fn count(&mut self) -> R<Count> {
+        if self.peek() == Tok::Param {
+            let span = self.span();
+            return Ok(Count::Param(span, self.parameter()?));
+        }
+        Ok(Count::Number(self.exact_number()?))
+    }
+
+    fn at_count(&mut self) -> bool {
+        if matches!(self.peek(), Tok::Exact | Tok::Param) {
+            return true;
+        }
+        self.note(Exp::Number);
+        self.note(Exp::Param);
+        false
+    }
+
+    /// `Bounds ::= Count ('TO' Count | 'OR' 'MORE')? 'TIMES'`.
+    fn reach_bounds(&mut self) -> R<Bounds> {
+        let start = self.span().start;
+        let min = self.count()?;
+        let max = if self.eat_kw(Kw::To) {
+            BoundMax::To(self.count()?)
+        } else if self.eat_kw(Kw::Or) {
+            self.expect_kw(Kw::More)?;
+            BoundMax::OrMore
         } else {
-            None
+            BoundMax::Same
         };
-        self.node_filler(v)
+        self.expect_kw(Kw::Times)?;
+        Ok(Bounds {
+            span: self.since(start),
+            min,
+            max,
+        })
     }
 
-    /// `[` filler `]` after an arrow's first piece, closing with `close` (touching).
-    fn bracket_filler(&mut self, close: P) -> R<ElementFiller> {
-        let f = self.element_filler()?;
-        self.expect_p(P::RBracket)?;
-        self.expect_touch(close)?;
-        Ok(f)
-    }
-
-    /// `/` simplified contents `/`, closing with `close` (touching).
-    fn slash_contents(&mut self, close: P) -> R<Id<Simplified>> {
-        let c = self.simplified_contents()?;
-        self.expect_p(P::Slash)?;
-        self.expect_touch(close)?;
-        Ok(c)
-    }
-
-    /// `EdgePattern`.
-    fn edge_pattern(&mut self) -> R<PathExpr> {
-        if self.eat_p(P::Minus) {
-            if self.eat_touch(P::LBracket)? {
-                let f = self.bracket_filler(P::Minus)?;
-                let right = self.eat_touch(P::Gt)?;
-                return Ok(PathExpr::Edge {
-                    direction: if right {
-                        EdgeDirection::Right
-                    } else {
-                        EdgeDirection::Any
-                    },
-                    filler: Some(f),
-                });
+    /// `PathSelection?`.
+    fn path_selection_opt(&mut self) -> R<Option<PathSelection>> {
+        if self.eat_kw(Kw::All) {
+            if self.eat_kw(Kw::Paths) {
+                return Ok(Some(PathSelection::AllPaths));
             }
-            if self.eat_touch(P::Slash)? {
-                let c = self.slash_contents(P::Minus)?;
-                let right = self.eat_touch(P::Gt)?;
-                return Ok(PathExpr::SimplifiedEdge {
-                    direction: if right {
-                        EdgeDirection::Right
-                    } else {
-                        EdgeDirection::Any
-                    },
-                    contents: c,
-                });
-            }
-            let right = self.eat_touch(P::Gt)?;
-            return Ok(PathExpr::Edge {
-                direction: if right {
-                    EdgeDirection::Right
+            self.expect_kw(Kw::Shortest)?;
+            self.expect_kw(Kw::Paths)?;
+            return Ok(Some(PathSelection::AllShortestPaths));
+        }
+        let any = if self.eat_kw(Kw::Any) {
+            true
+        } else if self.eat_kw(Kw::Shortest) {
+            false
+        } else {
+            return Ok(None);
+        };
+        if self.eat_kw(Kw::Path) {
+            return Ok(Some(if any {
+                PathSelection::AnyPath
+            } else {
+                PathSelection::ShortestPath
+            }));
+        }
+        if !self.at_count() {
+            return Err(self.fail());
+        }
+        let n = self.count()?;
+        self.expect_kw(Kw::Paths)?;
+        Ok(Some(if any {
+            PathSelection::AnyPaths(n)
+        } else {
+            PathSelection::ShortestPaths(n)
+        }))
+    }
+
+    /// `PathRepetition?`.
+    fn path_repetition_opt(&mut self) -> R<Option<PathRepetition>> {
+        if self.eat_kw(Kw::No) {
+            self.expect_kw(Kw::Repeated)?;
+            return Ok(Some(
+                if self.expect_one_of(&[Kw::Nodes, Kw::Edges])? == Kw::Nodes {
+                    PathRepetition::NoRepeatedNodes
                 } else {
-                    EdgeDirection::Any
+                    PathRepetition::NoRepeatedEdges
                 },
-                filler: None,
-            });
+            ));
         }
-        if self.eat_p(P::Lt) {
-            if self.eat_touch(P::Minus)? {
-                if self.eat_touch(P::LBracket)? {
-                    let f = self.bracket_filler(P::Minus)?;
-                    let right = self.eat_touch(P::Gt)?;
-                    return Ok(PathExpr::Edge {
-                        direction: if right {
-                            EdgeDirection::LeftOrRight
-                        } else {
-                            EdgeDirection::Left
-                        },
-                        filler: Some(f),
-                    });
-                }
-                if self.eat_touch(P::Slash)? {
-                    let c = self.slash_contents(P::Minus)?;
-                    let right = self.eat_touch(P::Gt)?;
-                    return Ok(PathExpr::SimplifiedEdge {
-                        direction: if right {
-                            EdgeDirection::LeftOrRight
-                        } else {
-                            EdgeDirection::Left
-                        },
-                        contents: c,
-                    });
-                }
-                let right = self.eat_touch(P::Gt)?;
-                return Ok(PathExpr::Edge {
-                    direction: if right {
-                        EdgeDirection::LeftOrRight
-                    } else {
-                        EdgeDirection::Left
-                    },
-                    filler: None,
-                });
-            }
-            self.expect_touch(P::Tilde)?;
-            if self.eat_touch(P::LBracket)? {
-                let f = self.bracket_filler(P::Tilde)?;
-                return Ok(PathExpr::Edge {
-                    direction: EdgeDirection::LeftOrUndirected,
-                    filler: Some(f),
-                });
-            }
-            if self.eat_touch(P::Slash)? {
-                let c = self.slash_contents(P::Tilde)?;
-                return Ok(PathExpr::SimplifiedEdge {
-                    direction: EdgeDirection::LeftOrUndirected,
-                    contents: c,
-                });
-            }
-            return Ok(PathExpr::Edge {
-                direction: EdgeDirection::LeftOrUndirected,
-                filler: None,
-            });
+        if self.eat_kw(Kw::Repeats) {
+            self.expect_kw(Kw::Allowed)?;
+            return Ok(Some(PathRepetition::RepeatsAllowed));
         }
-        if self.eat_p(P::Tilde) {
-            if self.eat_touch(P::LBracket)? {
-                let f = self.bracket_filler(P::Tilde)?;
-                let right = self.eat_touch(P::Gt)?;
-                return Ok(PathExpr::Edge {
-                    direction: if right {
-                        EdgeDirection::UndirectedOrRight
-                    } else {
-                        EdgeDirection::Undirected
-                    },
-                    filler: Some(f),
-                });
-            }
-            if self.eat_touch(P::Slash)? {
-                let c = self.slash_contents(P::Tilde)?;
-                let right = self.eat_touch(P::Gt)?;
-                return Ok(PathExpr::SimplifiedEdge {
-                    direction: if right {
-                        EdgeDirection::UndirectedOrRight
-                    } else {
-                        EdgeDirection::Undirected
-                    },
-                    contents: c,
-                });
-            }
-            let right = self.eat_touch(P::Gt)?;
-            return Ok(PathExpr::Edge {
-                direction: if right {
-                    EdgeDirection::UndirectedOrRight
-                } else {
-                    EdgeDirection::Undirected
-                },
-                filler: None,
-            });
-        }
-        self.starts_path_primary();
-        Err(self.fail())
+        Ok(None)
     }
 
-    /// `LabelExpression ::= LabelTerm ('|' LabelTerm)*`.
+    /// `LabelExpression ::= LabelTerm ('OR' LabelTerm)*`.
     pub(crate) fn label_expression(&mut self) -> R<Id<LabelExpr>> {
         let start = self.span().start;
-        let mut v = vec![self.label_term()?];
-        while self.eat_p(P::Pipe) {
-            v.push(self.label_term()?);
+        let first = self.label_term()?;
+        if !self.at_kw(Kw::Or) {
+            return Ok(first);
         }
-        if v.len() == 1 {
-            return Ok(v[0]);
+        let mut v = vec![first];
+        while self.eat_kw(Kw::Or) {
+            v.push(self.label_term()?);
         }
         Ok(self.ast.push(LabelExpr::Or(v), self.since(start)))
     }
 
+    /// `LabelTerm ::= LabelFactor ('AND' LabelFactor)*`.
     fn label_term(&mut self) -> R<Id<LabelExpr>> {
         let start = self.span().start;
-        let mut v = vec![self.label_factor()?];
-        while self.eat_p(P::Amp) {
-            v.push(self.label_factor()?);
+        let first = self.label_factor()?;
+        if !self.at_kw(Kw::And) {
+            return Ok(first);
         }
-        if v.len() == 1 {
-            return Ok(v[0]);
+        let mut v = vec![first];
+        while self.eat_kw(Kw::And) {
+            v.push(self.label_factor()?);
         }
         Ok(self.ast.push(LabelExpr::And(v), self.since(start)))
     }
 
+    /// `LabelFactor ::= 'NOT' LabelFactor | Identifier | 'ANY' 'LABEL' | '(' LabelExpression ')'`.
     fn label_factor(&mut self) -> R<Id<LabelExpr>> {
         self.nest(|p| p.label_factor_inner())
     }
 
     fn label_factor_inner(&mut self) -> R<Id<LabelExpr>> {
         let start = self.span().start;
-        let e = if self.eat_p(P::Bang) {
+        let l = if self.eat_kw(Kw::Not) {
             LabelExpr::Not(self.label_factor()?)
-        } else if self.eat_p(P::Percent) {
-            LabelExpr::Wildcard
+        } else if self.eat_kw(Kw::Any) {
+            self.expect_kw(Kw::Label)?;
+            LabelExpr::Any
         } else if self.eat_p(P::LParen) {
-            let e = self.label_expression()?;
+            let inner = self.label_expression()?;
             self.expect_p(P::RParen)?;
-            return Ok(e);
+            LabelExpr::Parenthesized(inner)
         } else {
             LabelExpr::Name(self.ident()?)
         };
-        Ok(self.ast.push(e, self.since(start)))
+        Ok(self.ast.push(l, self.since(start)))
     }
 
-    /// `SimplifiedContents ::= SimplifiedTerm ('|' (^'+' ^'|')? SimplifiedTerm)*`.
-    fn simplified_contents(&mut self) -> R<Id<Simplified>> {
-        self.nest(|p| p.simplified_contents_inner())
-    }
-
-    fn simplified_contents_inner(&mut self) -> R<Id<Simplified>> {
-        let start = self.span().start;
-        let first = self.simplified_term()?;
-        let mut terms = vec![first];
-        let mut multiset = Vec::new();
-        while self.eat_p(P::Pipe) {
-            let m = self.eat_touch(P::Plus)?;
-            if m {
-                self.expect_touch(P::Pipe)?;
+    /// `GraphWriteStep`, at its first word.
+    pub(crate) fn graph_write_step(&mut self) -> R<GraphWrite> {
+        match self.expect_one_of(&[
+            Kw::Add,
+            Kw::Connect,
+            Kw::Change,
+            Kw::Disconnect,
+            Kw::Remove,
+        ])? {
+            Kw::Add => {
+                self.expect_kw(Kw::Node)?;
+                Ok(GraphWrite::AddNode(self.add_node_rest()?))
             }
-            multiset.push(m);
-            terms.push(self.simplified_term()?);
-        }
-        if terms.len() == 1 {
-            return Ok(first);
-        }
-        Ok(self
-            .ast
-            .push(Simplified::Union { terms, multiset }, self.since(start)))
-    }
-
-    fn starts_tertiary(&mut self) -> bool {
-        if Self::is_name(self.peek()) {
-            return true;
-        }
-        self.note(Exp::Name);
-        let mut any = false;
-        for p in [P::Lt, P::Tilde, P::Minus, P::Bang, P::LParen] {
-            any |= self.at_p(p);
-        }
-        any
-    }
-
-    fn simplified_term(&mut self) -> R<Id<Simplified>> {
-        let start = self.span().start;
-        let mut v = vec![self.simplified_conjunction()?];
-        while self.starts_tertiary() {
-            v.push(self.simplified_conjunction()?);
-        }
-        if v.len() == 1 {
-            return Ok(v[0]);
-        }
-        Ok(self.ast.push(Simplified::Concat(v), self.since(start)))
-    }
-
-    fn simplified_quantified(&mut self) -> R<Id<Simplified>> {
-        let start = self.span().start;
-        let t = self.simplified_tertiary()?;
-        match self.graph_quantifier_opt()? {
-            Some(quantifier) => Ok(self.ast.push(
-                Simplified::Quantified {
-                    inner: t,
-                    quantifier,
-                },
-                self.since(start),
-            )),
-            None => Ok(t),
-        }
-    }
-
-    fn simplified_conjunction(&mut self) -> R<Id<Simplified>> {
-        let start = self.span().start;
-        let mut v = vec![self.simplified_quantified()?];
-        while self.eat_p(P::Amp) {
-            v.push(self.simplified_quantified()?);
-        }
-        if v.len() == 1 {
-            return Ok(v[0]);
-        }
-        Ok(self.ast.push(Simplified::Conjunction(v), self.since(start)))
-    }
-
-    /// `SimplifiedTertiary ::= ('<' ^'~'? | '~' | '-')? '!'? (Identifier | '(' SimplifiedContents ')') '>'?`.
-    fn simplified_tertiary(&mut self) -> R<Id<Simplified>> {
-        let start = self.span().start;
-        let prefix = if self.eat_p(P::Lt) {
-            if self.eat_touch(P::Tilde)? {
-                Some(EdgeDirection::LeftOrUndirected)
-            } else {
-                Some(EdgeDirection::Left)
+            Kw::Connect => {
+                let from = self.ident()?;
+                self.expect_kw(Kw::To)?;
+                let to = self.ident()?;
+                self.expect_kw(Kw::By)?;
+                let label = self.ident()?;
+                let table = self.in_table_opt()?;
+                let properties = self.write_properties_opt()?;
+                let alias = self.as_opt()?;
+                Ok(GraphWrite::Connect {
+                    from,
+                    to,
+                    label,
+                    table,
+                    properties,
+                    alias,
+                })
             }
-        } else if self.eat_p(P::Tilde) {
-            Some(EdgeDirection::Undirected)
-        } else if self.eat_p(P::Minus) {
-            Some(EdgeDirection::Any)
+            Kw::Change => {
+                let var = self.ident()?;
+                self.expect_kw(Kw::Set)?;
+                let set = self.assignments()?;
+                Ok(GraphWrite::Change { var, set })
+            }
+            Kw::Disconnect => Ok(GraphWrite::Disconnect(self.ident()?)),
+            _ => {
+                self.expect_kw(Kw::Node)?;
+                Ok(GraphWrite::RemoveNode(self.ident()?))
+            }
+        }
+    }
+
+    /// `AddNodeRest ::= ('ON' Name)? Identifier 'IS' Identifier ('IN' 'TABLE' Name)? WriteProperties?`.
+    pub(crate) fn add_node_rest(&mut self) -> R<AddNode> {
+        let graph = if self.eat_kw(Kw::On) {
+            Some(self.name()?)
         } else {
             None
         };
-        let negated = self.eat_p(P::Bang);
-        let (label, group) = if self.eat_p(P::LParen) {
-            let g = self.simplified_contents()?;
-            self.expect_p(P::RParen)?;
-            (None, Some(g))
-        } else {
-            (Some(self.ident()?), None)
-        };
-        let right = self.eat_p(P::Gt);
-        Ok(self.ast.push(
-            Simplified::Tertiary {
-                prefix,
-                negated,
-                label,
-                group,
-                right,
-            },
-            self.since(start),
-        ))
+        let var = self.ident()?;
+        self.expect_kw(Kw::Is)?;
+        let label = self.ident()?;
+        let table = self.in_table_opt()?;
+        let properties = self.write_properties_opt()?;
+        Ok(AddNode {
+            graph,
+            var,
+            label,
+            table,
+            properties,
+        })
     }
 
-    /// `GraphTable`.
+    /// `('IN' 'TABLE' Name)?`.
+    fn in_table_opt(&mut self) -> R<Option<Name>> {
+        if self.eat_kw(Kw::In) {
+            self.expect_kw(Kw::Table)?;
+            Ok(Some(self.name()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// `WriteProperties?`: `'WITH' '(' Assignment (',' Assignment)* ')'`.
+    fn write_properties_opt(&mut self) -> R<Option<Vec<(Ident, Id<Expr>)>>> {
+        if !self.eat_kw(Kw::With) {
+            return Ok(None);
+        }
+        self.expect_p(P::LParen)?;
+        let v = self.assignments()?;
+        self.expect_p(P::RParen)?;
+        Ok(Some(v))
+    }
+
+    /// `Assignment (',' Assignment)*`, with `Assignment ::= Identifier '=' Expr`.
+    fn assignments(&mut self) -> R<Vec<(Ident, Id<Expr>)>> {
+        let mut v = Vec::new();
+        loop {
+            let n = self.ident()?;
+            self.expect_p(P::Eq)?;
+            v.push((n, self.expr()?));
+            if !self.eat_p(P::Comma) {
+                return Ok(v);
+            }
+        }
+    }
+
+    /// `GraphTable ::= 'GRAPH_TABLE' '(' Name 'MATCH' 'NODE' Identifier NodeFilter PipeStep* 'COLUMNS' '(' ... ')' ')'`.
     pub(crate) fn graph_table(&mut self) -> R<Id<GraphTable>> {
         let start = self.expect_kw(Kw::GraphTable)?.start;
         self.expect_p(P::LParen)?;
-        let graph = self.graph_reference()?;
-        self.expect_kw(Kw::Match)?;
-        let pattern = self.graph_pattern()?;
+        let graph = self.name()?;
+        let mstart = self.expect_kw(Kw::Match)?.start;
+        self.expect_kw(Kw::Node)?;
+        let node = self.ident()?;
+        let filter = self.node_filter()?;
+        let start_step = MatchStep {
+            span: self.since(mstart),
+            graph: None,
+            node,
+            filter,
+        };
+        let pipes = self.nest(|p| p.pipe_steps())?;
         self.expect_kw(Kw::Columns)?;
         self.expect_p(P::LParen)?;
         let mut columns = Vec::new();
         loop {
             let e = self.expr()?;
-            let a = if self.eat_kw(Kw::As) {
-                Some(self.ident()?)
-            } else {
-                None
-            };
-            columns.push((e, a));
+            columns.push((e, self.as_opt()?));
             if !self.eat_p(P::Comma) {
                 break;
             }
@@ -654,7 +411,8 @@ impl Parser<'_> {
         Ok(self.ast.push(
             GraphTable {
                 graph,
-                pattern,
+                start: start_step,
+                pipes,
                 columns,
             },
             self.since(start),

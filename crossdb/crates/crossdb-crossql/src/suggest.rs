@@ -9,41 +9,33 @@ use crate::token::{P, Tok, Token};
 
 /// The keywords a statement may start with, for a typo where a statement was expected.
 const STATEMENT_START: &[Kw] = &[
-    Kw::Select,
     Kw::From,
     Kw::With,
     Kw::Values,
-    Kw::Table,
-    Kw::Insert,
-    Kw::Update,
-    Kw::Delete,
-    Kw::Merge,
+    Kw::Match,
+    Kw::Add,
     Kw::Truncate,
     Kw::Create,
     Kw::Alter,
     Kw::Drop,
-    Kw::Match,
-    Kw::Optional,
-    Kw::Return,
     Kw::Start,
     Kw::Commit,
     Kw::Rollback,
     Kw::Savepoint,
     Kw::Release,
     Kw::Set,
-    Kw::Session,
+    Kw::Explain,
 ];
 
-/// The clauses of a SELECT query, in the order they must be written.
-const CLAUSE_ORDER: &[(Kw, &str)] = &[
-    (Kw::Where, "WHERE"),
-    (Kw::Group, "GROUP BY"),
-    (Kw::Having, "HAVING"),
-    (Kw::Window, "WINDOW"),
-    (Kw::Order, "ORDER BY"),
-    (Kw::Limit, "LIMIT"),
-    (Kw::Offset, "OFFSET"),
-    (Kw::Fetch, "FETCH"),
+/// Words that start a pipe step when written after `|>`, and the step to write for each (decision 25ax).
+const STEP_WORDS: &[(&str, &str)] = &[
+    ("WHERE", "|> WHERE ..."),
+    ("SELECT", "|> SELECT ..."),
+    ("GROUP", "|> AGGREGATE ... GROUP BY ..."),
+    ("HAVING", "|> WHERE after |> AGGREGATE"),
+    ("ORDER", "|> ORDER BY ..."),
+    ("LIMIT", "|> LIMIT n"),
+    ("JOIN", "|> JOIN t ON ..."),
 ];
 
 /// Optimal string alignment distance (Damerau-Levenshtein with adjacent transpositions, each substring edited
@@ -219,9 +211,9 @@ pub(crate) fn hint(src: &str, toks: &[Token], d: &Diagnostic) -> Option<String> 
     };
     lexical(&at)
         .or_else(|| arrows(&at))
+        .or_else(|| graph_habits(&at))
         .or_else(|| pipes(&at))
         .or_else(|| commas(&at))
-        .or_else(|| clause_order(&at))
         .or_else(|| alias_typo(&at))
         .or_else(|| expressions(&at))
         .or_else(|| dialect_habits(&at))
@@ -255,6 +247,7 @@ fn lexical(at: &At) -> Option<String> {
         }
         Code::Lex0003 => match text.chars().next()? {
             '`' => Some("quote identifiers with double quotes: \"name\"".into()),
+            '&' => Some("&& is not an operator: use AND".into()),
             '\u{2018}' | '\u{2019}' => Some(
                 "curly quotes often come from a word processor; use straight quotes: 'text'".into(),
             ),
@@ -276,22 +269,37 @@ fn lexical(at: &At) -> Option<String> {
             if found == Tok::Punct(P::Eq) && at.prev_is(Tok::Punct(P::Eq)) && at.toks[at.i].touches {
                 return Some("comparison is a single =: a = 1".into());
             }
-            if found == Tok::Punct(P::Amp)
-                && (at.prev_is(Tok::Punct(P::Amp))
-                    || at.toks.get(at.i + 1).is_some_and(|t| t.kind == Tok::Punct(P::Amp)))
-            {
-                return Some("&& is not an operator: use AND".into());
-            }
             None
         }
     }
 }
 
 fn arrows(at: &At) -> Option<String> {
-    (at.d.code == Code::Syn0003).then(|| {
-        "the pieces of an arrow are written together, with no spaces: -[e]->, <-[e]-, ~[e]~, ->"
-            .into()
-    })
+    (at.d.code == Code::Syn0003)
+        .then(|| "the characters of -> and ->> are written together, with no spaces".into())
+}
+
+/// Graph patterns written with arrows or parentheses, as in GQL or Cypher: CrossQL's graph steps use words.
+fn graph_habits(at: &At) -> Option<String> {
+    let found = at.found();
+    if at.prev_is(Tok::Kw(Kw::Match)) && found == Tok::Punct(P::LParen) {
+        return Some("a graph read names its start node: MATCH NODE n IS Label".into());
+    }
+    if at.statement_has(Kw::Match)
+        && matches!(found, Tok::Punct(P::Minus | P::Lt | P::LBracket))
+        && at.before(1).is_some_and(|p| is_word(at.kind(p)))
+    {
+        return Some("graph steps use words, not arrows: |> FOLLOW OUT label TO m".into());
+    }
+    None
+}
+
+/// The step a word would start after `|>`, if it is one of [`STEP_WORDS`].
+fn step_for(word: &str) -> Option<&'static str> {
+    STEP_WORDS
+        .iter()
+        .find(|(w, _)| w.eq_ignore_ascii_case(word))
+        .map(|(_, s)| *s)
 }
 
 fn pipes(at: &At) -> Option<String> {
@@ -308,24 +316,33 @@ fn pipes(at: &At) -> Option<String> {
         if found == Tok::Kw(Kw::Group) {
             return Some("grouping is |> AGGREGATE ... GROUP BY ...".into());
         }
-        if found == Tok::Kw(Kw::Having) {
+        if at.text(at.i).eq_ignore_ascii_case("HAVING") {
             return Some("filter groups with |> WHERE after |> AGGREGATE".into());
         }
+        return None;
     }
-    let starts_from = at.kind(at.first) == Tok::Kw(Kw::From);
-    if starts_from
-        && matches!(
-            found,
-            Tok::Kw(Kw::Where | Kw::Group | Kw::Having | Kw::Select)
-        )
-        && !at.statement_has(Kw::Select)
+    // A step word with no |> before it: `FROM t WHERE x`. WHERE may have been read as an alias, so the error can
+    // fall on the word after it.
+    if !matches!(at.kind(at.first), Tok::Kw(Kw::From | Kw::Values | Kw::Match)) {
+        return None;
+    }
+    let mut word = at.i;
+    let mut step = step_for(at.text(at.i)).filter(|_| is_word(found));
+    if step.is_none()
+        && let Some(p) = at.before(1)
+        && is_word(at.kind(p))
+        && at.before(2).is_some_and(|pp| at.kind(pp) != Tok::Punct(P::PipeGt))
     {
-        let w = at.text(at.i).to_ascii_uppercase();
-        return Some(format!(
-            "after FROM, each step starts with |>: FROM t |> {w} ..."
-        ));
+        step = step_for(at.text(p));
+        word = p;
     }
-    None
+    let step = step?;
+    if at.before(1).is_some_and(|p| p != word && at.kind(p) == Tok::Punct(P::PipeGt)) {
+        return None;
+    }
+    Some(format!(
+        "after the source, each step starts with |>: write {step}"
+    ))
 }
 
 fn commas(at: &At) -> Option<String> {
@@ -342,31 +359,7 @@ fn commas(at: &At) -> Option<String> {
     Some(format!("remove the trailing comma before {what}"))
 }
 
-fn clause_order(at: &At) -> Option<String> {
-    let Tok::Kw(found) = at.found() else {
-        return None;
-    };
-    let rank = |k: Kw| CLAUSE_ORDER.iter().position(|(c, _)| *c == k);
-    let r = rank(found)?;
-    // The latest clause already written that must come after the found one.
-    let later = at
-        .top_level_before()
-        .into_iter()
-        .filter_map(|j| match at.kind(j) {
-            Tok::Kw(k) => rank(k).filter(|&rk| rk > r),
-            _ => None,
-        })
-        .max()?;
-    let (f, l) = (CLAUSE_ORDER[r].1, CLAUSE_ORDER[later].1);
-    if found == Kw::Where && CLAUSE_ORDER[later].0 == Kw::Group {
-        return Some("move WHERE before GROUP BY, or filter groups with HAVING".into());
-    }
-    Some(format!(
-        "put {f} before {l}: clauses go WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, LIMIT"
-    ))
-}
-
-/// `SELECT a FORM t`: the misspelt keyword was read as an alias, and the error falls on the next word.
+/// `FROM t |> SELECT a FORM t`: the misspelt keyword was read as an alias, and the error falls on the next word.
 fn alias_typo(at: &At) -> Option<String> {
     let p = at.before(1)?;
     if at.kind(p) != Tok::Ident || !is_word(at.found()) {
@@ -377,14 +370,10 @@ fn alias_typo(at: &At) -> Option<String> {
         word,
         [
             Kw::From,
-            Kw::Where,
-            Kw::Group,
-            Kw::Having,
-            Kw::Order,
-            Kw::Limit,
             Kw::Join,
             Kw::On,
             Kw::Union,
+            Kw::Using,
         ],
     )?;
     Some(format!(
@@ -441,7 +430,7 @@ fn expressions(at: &At) -> Option<String> {
         return Some("write PRIMARY KEY".into());
     }
     if at.expects("SET") && at.statement_has(Kw::Update) {
-        return Some("write UPDATE table SET column = value".into());
+        return Some("write |> UPDATE SET column = value".into());
     }
     if at.expects("ON") && at.statement_has(Kw::Join) {
         return Some("give the join a condition: JOIN t ON a.x = t.x, or USING (x); for none write CROSS JOIN".into());
@@ -453,7 +442,7 @@ fn expressions(at: &At) -> Option<String> {
         let c = at.text(p);
         return Some(format!("give every column a type: {c} INT"));
     }
-    if at.expects("AS") && at.statement_has(Kw::Navigate) && found == Tok::Kw(Kw::Returning) {
+    if at.statement_has(Kw::Navigate) && at.text(at.i).eq_ignore_ascii_case("RETURNING") {
         return Some("a typed path is written NAVIGATE path AS type".into());
     }
     if at.prev_is(Tok::Kw(Kw::Navigate)) && found == Tok::Punct(P::Dollar) {
@@ -485,13 +474,12 @@ fn expressions(at: &At) -> Option<String> {
     None
 }
 
+/// Habits from SQL dialects, with the CrossQL form (decision 25ax).
 fn dialect_habits(at: &At) -> Option<String> {
     let found = at.found();
     if let Some(p) = at.before(1) {
         if at.text(p).eq_ignore_ascii_case("TOP") && found == Tok::Exact {
-            return Some(
-                "TOP is T-SQL: write LIMIT n or FETCH FIRST n ROWS ONLY; TOP works under DIALECT TSQL".into(),
-            );
+            return Some("TOP is T-SQL: write |> LIMIT n".into());
         }
         if at.kind(p) == Tok::Kw(Kw::Distinct) && found == Tok::Kw(Kw::On) {
             return Some(
@@ -512,19 +500,36 @@ fn dialect_habits(at: &At) -> Option<String> {
                 .filter(|t| t.kind == Tok::Exact)
                 .map_or("count", |t| t.span.text(at.src));
             return Some(format!(
-                "write LIMIT {count} OFFSET {offset} (LIMIT offset, count is MySQL)"
+                "write |> LIMIT {count} OFFSET {offset} (LIMIT offset, count is MySQL)"
             ));
         }
+        if at.kind(p) == Tok::Kw(Kw::With) && at.text(at.i).eq_ignore_ascii_case("RECURSIVE") {
+            return Some(
+                "a recursive query is a step: FROM base |> RECURSIVE UNION ALL (|> ...)".into(),
+            );
+        }
+        if found == Tok::Punct(P::LBracket)
+            && matches!(at.kind(p), Tok::Kw(Kw::From | Kw::Join | Kw::Into | Kw::Table))
+        {
+            return Some(
+                "quote names with double quotes, \"name\"; [name] is T-SQL".into(),
+            );
+        }
     }
-    if at.kind(at.first) == Tok::Kw(Kw::Delete)
-        && at.first + 1 < at.toks.len()
-        && at.kind(at.first + 1) != Tok::Kw(Kw::From)
-    {
-        return Some(
-            "to delete rows write DELETE FROM table (DELETE without FROM deletes graph elements, as in GQL)".into(),
-        );
+    if at.i != at.first || !at.expects("a statement") {
+        return None;
     }
-    None
+    let first = at.text(at.first).to_ascii_uppercase();
+    let hint = match first.as_str() {
+        "SELECT" => "a query starts with its source: FROM t |> SELECT a",
+        "INSERT" => "rows are inserted by a step: VALUES (...) |> INSERT INTO t, or FROM s |> INSERT INTO t",
+        "UPDATE" => "rows are changed by a step: FROM t |> WHERE ... |> UPDATE SET c = v",
+        "DELETE" => "rows are deleted by a step: FROM t |> WHERE ... |> DELETE",
+        "MERGE" => "a merge is a step: FROM s |> MERGE INTO t ON ... WHEN ...",
+        "UPSERT" => "an upsert is a step: VALUES (...) |> UPSERT INTO t",
+        _ => return None,
+    };
+    Some(hint.into())
 }
 
 fn statements(at: &At) -> Option<String> {
@@ -540,16 +545,6 @@ fn statements(at: &At) -> Option<String> {
     {
         let w = at.text(p);
         return Some(format!("the input ends after {w}; complete the statement"));
-    }
-    if found == Tok::Kw(Kw::From) && at.prev_is(Tok::Kw(Kw::Select)) {
-        return Some(
-            "list the columns to return, or use *; a query may also start with FROM t".into(),
-        );
-    }
-    if at.found() == Tok::Punct(P::LBracket) {
-        return Some(
-            "quote names with double quotes, \"name\"; [name] is T-SQL, available under DIALECT TSQL".into(),
-        );
     }
     None
 }

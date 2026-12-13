@@ -9,55 +9,67 @@ impl Parser<'_> {
     // -----------------------------------------------------------------------------------------------------------
     // Data change
 
-    /// `SqlInsertRest`, after `INSERT INTO`.
-    pub(crate) fn sql_insert_rest(&mut self) -> R<StatementBody> {
-        let table = self.name()?;
-        let alias = if self.eat_kw(Kw::As) {
-            Some(self.ident()?)
-        } else {
-            None
-        };
-        let mut columns = Vec::new();
-        let source = if self.at_p(P::LParen) {
-            let start = self.bump().start;
-            if self.at_p(P::LParen) || self.starts_simple_query_or_with() {
-                // `( query ) QueryRest`: the parenthesis encloses a query, not a column list.
-                let q = self.query()?;
-                self.expect_p(P::RParen)?;
-                let left = self.ast.push(SetExpr::Nested(q), self.since(start));
-                InsertSource::Query(self.query_rest(None, left, start)?)
-            } else {
-                columns = self.ident_list()?;
-                self.expect_p(P::RParen)?;
-                self.insert_source()?
+    /// `ChangeStep`, at its first word.
+    pub(crate) fn change_step(&mut self) -> R<ChangeStep> {
+        match self.peek() {
+            Tok::Kw(Kw::Insert) => {
+                self.bump();
+                self.expect_kw(Kw::Into)?;
+                let table = self.name()?;
+                let columns = if self.at_p(P::LParen) {
+                    self.paren_ident_list()?
+                } else {
+                    Vec::new()
+                };
+                Ok(ChangeStep::Insert { table, columns })
             }
-        } else {
-            self.insert_source()?
-        };
-        Ok(StatementBody::Insert(Insert::Sql {
-            table,
-            alias,
-            columns,
-            source,
-        }))
-    }
-
-    /// `InsertSource ::= 'DEFAULT' 'VALUES' | WithClause? SimpleQuery QueryRest`.
-    fn insert_source(&mut self) -> R<InsertSource> {
-        if self.eat_kw(Kw::Default) {
-            self.expect_kw(Kw::Values)?;
-            return Ok(InsertSource::DefaultValues);
+            Tok::Kw(Kw::Update) => {
+                self.bump();
+                self.expect_kw(Kw::Set)?;
+                Ok(ChangeStep::Update(self.set_clauses()?))
+            }
+            Tok::Kw(Kw::Delete) => {
+                self.bump();
+                Ok(ChangeStep::Delete)
+            }
+            Tok::Kw(Kw::Merge) => {
+                self.bump();
+                self.expect_kw(Kw::Into)?;
+                let target = self.name()?;
+                let alias = if self.at_kw(Kw::On) {
+                    None
+                } else {
+                    self.alias()?
+                };
+                self.expect_kw(Kw::On)?;
+                let on = self.expr()?;
+                let mut whens = vec![self.merge_when()?];
+                while self.at_kw(Kw::When) {
+                    whens.push(self.merge_when()?);
+                }
+                Ok(ChangeStep::Merge {
+                    target,
+                    alias,
+                    on,
+                    whens,
+                })
+            }
+            _ => {
+                self.expect_kw(Kw::Upsert)?;
+                self.expect_kw(Kw::Into)?;
+                let table = self.name()?;
+                let key = if self.eat_kw(Kw::On) {
+                    self.expect_kw(Kw::Key)?;
+                    Some(self.paren_ident_list()?)
+                } else {
+                    None
+                };
+                Ok(ChangeStep::Upsert { table, key })
+            }
         }
-        let start = self.span().start;
-        let with = if self.at_kw(Kw::With) {
-            Some(self.with_clause()?)
-        } else {
-            None
-        };
-        let left = self.simple_query()?;
-        Ok(InsertSource::Query(self.query_rest(with, left, start)?))
     }
 
+    /// `SetClause (',' SetClause)*`.
     fn set_clauses(&mut self) -> R<Vec<SetClause>> {
         let mut v = Vec::new();
         loop {
@@ -84,65 +96,6 @@ impl Parser<'_> {
                 return Ok(v);
             }
         }
-    }
-
-    fn where_clause_opt(&mut self) -> R<Option<Id<Expr>>> {
-        if self.eat_kw(Kw::Where) {
-            Ok(Some(self.expr()?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// `UpdateStatement`.
-    pub(crate) fn update(&mut self) -> R<StatementBody> {
-        self.expect_kw(Kw::Update)?;
-        let table = self.name()?;
-        let alias = self.alias()?;
-        self.expect_kw(Kw::Set)?;
-        let set = self.set_clauses()?;
-        let where_ = self.where_clause_opt()?;
-        Ok(StatementBody::Update(Update {
-            table,
-            alias,
-            set,
-            where_,
-        }))
-    }
-
-    /// `SqlDeleteRest`, after `DELETE FROM`.
-    pub(crate) fn sql_delete_rest(&mut self) -> R<StatementBody> {
-        let table = self.name()?;
-        let alias = self.alias()?;
-        let where_ = self.where_clause_opt()?;
-        Ok(StatementBody::Delete(Delete {
-            table,
-            alias,
-            where_,
-        }))
-    }
-
-    /// `MergeStatement`.
-    pub(crate) fn merge(&mut self) -> R<StatementBody> {
-        self.expect_kw(Kw::Merge)?;
-        self.expect_kw(Kw::Into)?;
-        let target = self.name()?;
-        let alias = self.alias()?;
-        self.expect_kw(Kw::Using)?;
-        let source = self.table_primary()?;
-        self.expect_kw(Kw::On)?;
-        let on = self.expr()?;
-        let mut whens = vec![self.merge_when()?];
-        while self.at_kw(Kw::When) {
-            whens.push(self.merge_when()?);
-        }
-        Ok(StatementBody::Merge(Merge {
-            target,
-            alias,
-            source,
-            on,
-            whens,
-        }))
     }
 
     fn merge_when(&mut self) -> R<MergeWhen> {
@@ -208,110 +161,58 @@ impl Parser<'_> {
     }
 
     /// `CreateStatement`.
-    pub(crate) fn create(&mut self) -> R<StatementBody> {
+    pub(crate) fn create(&mut self) -> R<Statement> {
         let start = self.expect_kw(Kw::Create)?.start;
-        let t = self.peek();
-        match t {
+        match self.peek() {
             Tok::Kw(Kw::Or) => {
                 self.bump();
                 self.expect_kw(Kw::Replace)?;
-                if self.at_kw(Kw::Temporary) || self.at_kw(Kw::Temp) || self.at_kw(Kw::Table) {
-                    return Ok(StatementBody::CreateTable(
-                        self.create_table_body(start, true, false)?,
-                    ));
-                }
-                let property = self.eat_kw(Kw::Property);
-                self.expect_kw(Kw::Graph)?;
-                if self.eat_kw(Kw::Type) {
-                    let name = self.catalog_name()?;
-                    let source = self.graph_type_source()?;
-                    return Ok(StatementBody::CreateGraphType(CreateGraphType {
-                        or_replace: true,
-                        property,
-                        if_not_exists: false,
-                        name,
-                        source,
-                    }));
-                }
-                let name = self.new_graph_name()?;
-                let spec = self.gql_graph_spec()?;
-                Ok(StatementBody::CreateGqlGraph(CreateGqlGraph {
-                    or_replace: true,
-                    property,
-                    if_not_exists: false,
-                    name,
-                    spec,
-                }))
+                Ok(Statement::CreateTable(
+                    self.create_table_body(start, true, false)?,
+                ))
             }
-            Tok::Kw(Kw::Temporary | Kw::Temp | Kw::Table) => Ok(StatementBody::CreateTable(
+            Tok::Kw(Kw::Temporary | Kw::Temp | Kw::Table) => Ok(Statement::CreateTable(
                 self.create_table_body(start, false, false)?,
             )),
             Tok::Kw(Kw::Unique) => {
                 self.bump();
                 self.expect_kw(Kw::Index)?;
-                Ok(StatementBody::CreateIndex(self.index_rest(true)?))
+                Ok(Statement::CreateIndex(self.index_rest(true)?))
             }
             Tok::Kw(Kw::Index) => {
                 self.bump();
-                Ok(StatementBody::CreateIndex(self.index_rest(false)?))
+                Ok(Statement::CreateIndex(self.index_rest(false)?))
             }
-            Tok::Kw(Kw::Property | Kw::Graph) => {
-                let property = self.eat_kw(Kw::Property);
+            Tok::Kw(Kw::Property) => {
+                self.bump();
                 self.expect_kw(Kw::Graph)?;
-                if self.eat_kw(Kw::Type) {
-                    let if_not_exists = self.if_not_exists_opt()?;
-                    let name = self.catalog_name()?;
-                    let source = self.graph_type_source()?;
-                    return Ok(StatementBody::CreateGraphType(CreateGraphType {
-                        or_replace: false,
-                        property,
-                        if_not_exists,
-                        name,
-                        source,
-                    }));
-                }
                 let if_not_exists = self.if_not_exists_opt()?;
-                let name = if if_not_exists {
-                    self.catalog_name()?
-                } else {
-                    self.new_graph_name()?
-                };
-                if property && (self.at_kw(Kw::Vertex) || self.at_kw(Kw::Node)) {
-                    let (vertices, edges) = self.property_graph_tables()?;
-                    return Ok(StatementBody::CreatePropertyGraph(CreatePropertyGraph {
-                        if_not_exists,
-                        name,
-                        vertices,
-                        edges,
-                    }));
-                }
-                let spec = self.gql_graph_spec()?;
-                Ok(StatementBody::CreateGqlGraph(CreateGqlGraph {
-                    or_replace: false,
-                    property,
+                let name = self.name()?;
+                let (nodes, edges) = self.property_graph_tables()?;
+                Ok(Statement::CreatePropertyGraph(CreatePropertyGraph {
                     if_not_exists,
                     name,
-                    spec,
+                    nodes,
+                    edges,
                 }))
             }
             Tok::Kw(Kw::Schema) => {
                 self.bump();
                 let if_not_exists = self.if_not_exists_opt()?;
-                let path = self.schema_path()?;
-                Ok(StatementBody::CreateSchema {
+                let name = self.name()?;
+                Ok(Statement::CreateSchema {
                     if_not_exists,
-                    path,
+                    name,
                 })
             }
             _ => {
                 for k in [
-                    Kw::Table,
                     Kw::Temporary,
                     Kw::Temp,
+                    Kw::Table,
                     Kw::Unique,
                     Kw::Index,
                     Kw::Property,
-                    Kw::Graph,
                     Kw::Or,
                     Kw::Schema,
                 ] {
@@ -529,16 +430,9 @@ impl Parser<'_> {
         }))
     }
 
-    /// One `CHARACTER_STRING` (not the adjacent strings of `StringLiteral`).
+    /// One `CHARACTER_STRING`.
     fn character_string(&mut self) -> R<Literal> {
-        if self.peek() != Tok::String {
-            self.note(Exp::String);
-            return Err(self.fail());
-        }
-        Ok(Literal {
-            kind: LiteralKind::String,
-            parts: vec![self.bump()],
-        })
+        self.string_literal()
     }
 
     fn paren_expr(&mut self) -> R<Id<Expr>> {
@@ -759,46 +653,29 @@ impl Parser<'_> {
     }
 
     // -----------------------------------------------------------------------------------------------------------
-    // SQL/PGQ property graphs
-
-    /// `NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*`.
-    fn new_graph_name(&mut self) -> R<CatalogRef> {
-        if self.at_p(P::Slash) {
-            return self.catalog_name();
-        }
-        let first = self.ident_except(&[Kw::Type])?;
-        let start = first.span.start;
-        let mut parts = vec![first];
-        while self.eat_p(P::Dot) {
-            parts.push(self.ident()?);
-        }
-        Ok(CatalogRef::Name(Name {
-            span: self.since(start),
-            parts,
-        }))
-    }
+    // Property graphs
 
     /// `PropertyGraphTables`.
-    fn property_graph_tables(&mut self) -> R<(Vec<VertexTable>, Vec<EdgeTable>)> {
-        self.expect_one_of(&[Kw::Vertex, Kw::Node])?;
-        let vertices = self.vertex_tables()?;
-        let edges = if self.eat_one_of(&[Kw::Edge, Kw::Relationship]).is_some() {
+    fn property_graph_tables(&mut self) -> R<(Vec<NodeTable>, Vec<EdgeTable>)> {
+        self.expect_kw(Kw::Node)?;
+        let nodes = self.node_tables()?;
+        let edges = if self.eat_kw(Kw::Edge) {
             self.edge_tables()?
         } else {
             Vec::new()
         };
-        Ok((vertices, edges))
+        Ok((nodes, edges))
     }
 
-    /// `'TABLES' '(' VertexTable (',' VertexTable)* ')'`.
-    fn vertex_tables(&mut self) -> R<Vec<VertexTable>> {
+    /// `'TABLES' '(' NodeTable (',' NodeTable)* ')'`.
+    fn node_tables(&mut self) -> R<Vec<NodeTable>> {
         self.expect_kw(Kw::Tables)?;
         self.expect_p(P::LParen)?;
         let mut v = Vec::new();
         loop {
             let (table, alias, key) = self.element_table_head()?;
             let labels = self.element_labels()?;
-            v.push(VertexTable {
+            v.push(NodeTable {
                 table,
                 alias,
                 key,
@@ -951,13 +828,13 @@ impl Parser<'_> {
     }
 
     /// `AlterStatement`.
-    pub(crate) fn alter(&mut self) -> R<StatementBody> {
+    pub(crate) fn alter(&mut self) -> R<Statement> {
         self.expect_kw(Kw::Alter)?;
         if self.eat_kw(Kw::Property) {
             self.expect_kw(Kw::Graph)?;
             let name = self.name()?;
             let action = self.alter_graph_action()?;
-            return Ok(StatementBody::AlterPropertyGraph { name, action });
+            return Ok(Statement::AlterPropertyGraph { name, action });
         }
         self.expect_kw(Kw::Table)?;
         let name = self.name()?;
@@ -965,7 +842,7 @@ impl Parser<'_> {
         while self.eat_p(P::Comma) {
             actions.push(self.alter_table_action()?);
         }
-        Ok(StatementBody::AlterTable { name, actions })
+        Ok(Statement::AlterTable { name, actions })
     }
 
     /// `AlterTableAction`.
@@ -1050,13 +927,13 @@ impl Parser<'_> {
     /// `AlterGraphAction`.
     fn alter_graph_action(&mut self) -> R<AlterGraphAction> {
         if self.expect_one_of(&[Kw::Add, Kw::Drop])? == Kw::Add {
-            let k = self.expect_one_of(&[Kw::Vertex, Kw::Node, Kw::Edge, Kw::Relationship])?;
-            if matches!(k, Kw::Vertex | Kw::Node) {
-                return Ok(AlterGraphAction::AddVertexTables(self.vertex_tables()?));
+            let k = self.expect_one_of(&[Kw::Node, Kw::Edge])?;
+            if k == Kw::Node {
+                return Ok(AlterGraphAction::AddNodeTables(self.node_tables()?));
             }
             return Ok(AlterGraphAction::AddEdgeTables(self.edge_tables()?));
         }
-        let k = self.expect_one_of(&[Kw::Vertex, Kw::Node, Kw::Edge, Kw::Relationship])?;
+        let k = self.expect_one_of(&[Kw::Node, Kw::Edge])?;
         self.expect_kw(Kw::Tables)?;
         self.expect_p(P::LParen)?;
         let mut tables = vec![self.name()?];
@@ -1065,34 +942,16 @@ impl Parser<'_> {
         }
         self.expect_p(P::RParen)?;
         Ok(AlterGraphAction::DropTables {
-            edges: matches!(k, Kw::Edge | Kw::Relationship),
+            edges: k == Kw::Edge,
             tables,
             behavior: self.drop_behavior(),
         })
     }
 
-    /// `TYPE` after GRAPH in DROP (ll2): followed by a name, `IF` or `/`, it is the keyword.
-    fn eat_type_word(&mut self) -> bool {
-        if self.peek() == Tok::Kw(Kw::Type)
-            && (Self::is_name(self.nth(1))
-                || matches!(self.nth(1), Tok::Kw(Kw::If) | Tok::Punct(P::Slash)))
-        {
-            self.bump();
-            return true;
-        }
-        false
-    }
-
     /// `DropStatement`.
-    pub(crate) fn drop(&mut self) -> R<StatementBody> {
+    pub(crate) fn drop(&mut self) -> R<Statement> {
         self.expect_kw(Kw::Drop)?;
-        let d = match self.expect_one_of(&[
-            Kw::Table,
-            Kw::Index,
-            Kw::Property,
-            Kw::Graph,
-            Kw::Schema,
-        ])? {
+        let d = match self.expect_one_of(&[Kw::Table, Kw::Index, Kw::Property, Kw::Schema])? {
             Kw::Table => {
                 let if_exists = self.if_exists()?;
                 let name = self.name()?;
@@ -1109,349 +968,125 @@ impl Parser<'_> {
                     name: self.name()?,
                 }
             }
-            k @ (Kw::Property | Kw::Graph) => {
-                let property = k == Kw::Property;
-                if property {
-                    self.expect_kw(Kw::Graph)?;
-                }
-                if self.eat_type_word() {
-                    let if_exists = self.if_exists()?;
-                    Drop::GraphType {
-                        property,
-                        if_exists,
-                        name: self.catalog_name()?,
-                    }
-                } else {
-                    let if_exists = self.if_exists()?;
-                    let name = self.catalog_name()?;
-                    if property {
-                        Drop::PropertyGraph {
-                            if_exists,
-                            name,
-                            behavior: self.drop_behavior(),
-                        }
-                    } else {
-                        Drop::Graph { if_exists, name }
-                    }
+            Kw::Property => {
+                self.expect_kw(Kw::Graph)?;
+                let if_exists = self.if_exists()?;
+                let name = self.name()?;
+                Drop::PropertyGraph {
+                    if_exists,
+                    name,
+                    behavior: self.drop_behavior(),
                 }
             }
             _ => {
                 let if_exists = self.if_exists()?;
                 Drop::Schema {
                     if_exists,
-                    path: self.schema_path()?,
+                    name: self.name()?,
                 }
             }
         };
-        Ok(StatementBody::Drop(d))
+        Ok(Statement::Drop(d))
     }
+}
 
+impl Parser<'_> {
     // -----------------------------------------------------------------------------------------------------------
-    // GQL graphs and graph types
+    // Transactions and sessions
 
-    /// `GraphSource?`: `AS COPY OF GraphReference`.
-    fn graph_source_opt(&mut self) -> R<Option<CatalogRef>> {
-        if self.eat_kw(Kw::As) {
-            self.expect_kw(Kw::Copy)?;
-            self.expect_kw(Kw::Of)?;
-            return Ok(Some(self.graph_reference()?));
-        }
-        Ok(None)
-    }
-
-    /// `GraphTypeShape?`: `None` when no shape starts here.
-    fn graph_type_shape_opt(&mut self) -> R<Option<GraphTypeRef>> {
-        if self.eat_kw(Kw::Any) {
-            if self.eat_kw(Kw::Property) {
-                self.expect_kw(Kw::Graph)?;
-            } else {
-                self.eat_kw(Kw::Graph);
-            }
-            return Ok(Some(GraphTypeRef::Any));
-        }
-        if self.eat_kw(Kw::Property) {
-            self.expect_kw(Kw::Graph)?;
-            return Ok(Some(GraphTypeRef::Nested(self.nested_graph_type()?)));
-        }
-        if self.eat_kw(Kw::Graph) {
-            return Ok(Some(GraphTypeRef::Nested(self.nested_graph_type()?)));
-        }
-        if self.at_p(P::LBrace) {
-            return Ok(Some(GraphTypeRef::Nested(self.nested_graph_type()?)));
-        }
-        Ok(None)
-    }
-
-    /// `GqlGraphSpecification`.
-    fn gql_graph_spec(&mut self) -> R<GqlGraphSpec> {
-        if self.eat_kw(Kw::Like) {
-            let like = Some(self.graph_reference()?);
-            return Ok(GqlGraphSpec {
-                like,
-                typed: false,
-                ty: None,
-                copy_of: self.graph_source_opt()?,
-            });
-        }
-        let typed = self.eat_kw(Kw::Typed) || self.eat_p(P::ColonColon);
-        let ty = match self.graph_type_shape_opt()? {
-            Some(s) => s,
-            None if typed => GraphTypeRef::Named(self.catalog_name()?),
-            None => GraphTypeRef::Named(CatalogRef::Name(self.name()?)),
-        };
-        Ok(GqlGraphSpec {
-            like: None,
-            typed,
-            ty: Some(ty),
-            copy_of: self.graph_source_opt()?,
-        })
-    }
-
-    /// `GraphTypeSource ::= 'AS'? ('COPY' 'OF' CatalogName | NestedGraphType) | 'LIKE' GraphReference`.
-    fn graph_type_source(&mut self) -> R<GraphTypeSource> {
-        if self.eat_kw(Kw::Like) {
-            return Ok(GraphTypeSource::Like(self.graph_reference()?));
-        }
-        self.eat_kw(Kw::As);
-        if self.eat_kw(Kw::Copy) {
-            self.expect_kw(Kw::Of)?;
-            return Ok(GraphTypeSource::CopyOf(self.catalog_name()?));
-        }
-        Ok(GraphTypeSource::Nested(self.nested_graph_type()?))
-    }
-
-    /// `NestedGraphType ::= '{' ElementType (',' ElementType)* '}'`.
-    fn nested_graph_type(&mut self) -> R<Vec<Id<GraphTypeElement>>> {
-        self.expect_p(P::LBrace)?;
-        let mut v = vec![self.element_type()?];
+    /// `TransactionModes`.
+    pub(crate) fn transaction_modes(&mut self) -> R<Vec<TransactionMode>> {
+        let mut v = vec![self.transaction_mode()?];
         while self.eat_p(P::Comma) {
-            v.push(self.element_type()?);
+            v.push(self.transaction_mode()?);
         }
-        self.expect_p(P::RBrace)?;
         Ok(v)
     }
 
-    /// `ElementType`.
-    fn element_type(&mut self) -> R<Id<GraphTypeElement>> {
-        let start = self.span().start;
-        if self.at_p(P::LParen) {
-            let left = self.node_type_reference()?;
-            if let Some((direction, labels, right)) = self.edge_type_arc_opt()? {
-                let e = GraphTypeElement::Edge {
-                    direction: Some(direction),
-                    name: None,
-                    labels,
-                    endpoints: Some((left, right)),
-                    connecting: None,
-                };
-                return Ok(self.ast.push(e, self.since(start)));
-            }
-            return Ok(left);
-        }
-        if self.eat_one_of(&[Kw::Node, Kw::Vertex]).is_some() {
-            self.eat_kw(Kw::Type);
-            let e = self.node_type_rest()?;
-            return Ok(self.ast.push(e, self.since(start)));
-        }
-        let directed = match self.eat_one_of(&[Kw::Directed, Kw::Undirected]) {
-            Some(Kw::Directed) => Some(EdgeDirection::Right),
-            Some(_) => Some(EdgeDirection::Undirected),
-            None => None,
-        };
-        if self.eat_one_of(&[Kw::Edge, Kw::Relationship]).is_none() {
-            if directed.is_none() {
-                for k in [Kw::Node, Kw::Vertex, Kw::Directed, Kw::Undirected] {
-                    self.note(Exp::Kw(k));
+    fn transaction_mode(&mut self) -> R<TransactionMode> {
+        if self.eat_kw(Kw::Isolation) {
+            self.expect_kw(Kw::Level)?;
+            let k = self.expect_one_of(&[Kw::Read, Kw::Repeatable, Kw::Serializable])?;
+            return Ok(TransactionMode::Isolation(match k {
+                Kw::Read => self.expect_one_of(&[Kw::Uncommitted, Kw::Committed])?,
+                Kw::Repeatable => {
+                    self.expect_kw(Kw::Read)?;
+                    Kw::Repeatable
                 }
-                self.note(Exp::P(P::LParen));
-            }
-            return Err(self.fail());
+                k => k,
+            }));
         }
-        self.eat_kw(Kw::Type);
-        let e = self.edge_type_rest(directed)?;
-        Ok(self.ast.push(e, self.since(start)))
-    }
-
-    fn starts_type_labels(&mut self) -> bool {
-        let mut any = false;
-        for k in [Kw::Label, Kw::Labels, Kw::Is] {
-            any |= self.at_kw(k);
-        }
-        any | self.at_p(P::Colon)
-    }
-
-    /// `NodeTypeReference ::= '(' Identifier? TypeLabelsAndProperties ')'`, as a node element with its alias.
-    fn node_type_reference(&mut self) -> R<Id<GraphTypeElement>> {
-        let start = self.expect_p(P::LParen)?.start;
-        let alias = if !self.starts_type_labels() && self.at_name() {
-            Some(self.ident()?)
+        self.expect_kw(Kw::Read)?;
+        Ok(if self.expect_one_of(&[Kw::Only, Kw::Write])? == Kw::Only {
+            TransactionMode::ReadOnly
         } else {
-            None
-        };
-        let labels = self.type_labels_and_properties()?;
-        self.expect_p(P::RParen)?;
-        Ok(self.ast.push(
-            GraphTypeElement::Node {
-                name: None,
-                labels,
-                alias,
-            },
-            self.since(start),
-        ))
-    }
-
-    /// `NodeTypeRest`.
-    fn node_type_rest(&mut self) -> R<GraphTypeElement> {
-        let name = if !self.starts_type_labels() && self.at_name() {
-            Some(self.ident_except(&[Kw::Type])?)
-        } else {
-            None
-        };
-        if name.is_some() && self.at_p(P::LParen) {
-            let r = self.node_type_reference()?;
-            let GraphTypeElement::Node { labels, alias, .. } = self.ast[r].clone() else {
-                unreachable!("node_type_reference builds a node")
-            };
-            return Ok(GraphTypeElement::Node {
-                name,
-                labels,
-                alias,
-            });
-        }
-        let labels = self.type_labels_and_properties()?;
-        let alias = if self.eat_kw(Kw::As) {
-            Some(self.ident()?)
-        } else {
-            None
-        };
-        Ok(GraphTypeElement::Node {
-            name,
-            labels,
-            alias,
+            TransactionMode::ReadWrite
         })
     }
 
-    /// `EdgeTypeArc?`: the direction, the edge's labels and properties, and the right node.
-    #[allow(clippy::type_complexity)]
-    fn edge_type_arc_opt(
-        &mut self,
-    ) -> R<Option<(EdgeDirection, LabelsAndProperties, Id<GraphTypeElement>)>> {
-        let (direction, labels) = if self.eat_p(P::Minus) {
-            self.expect_touch(P::LBracket)?;
-            let l = self.type_labels_and_properties()?;
-            self.expect_p(P::RBracket)?;
-            self.expect_touch(P::Minus)?;
-            self.expect_touch(P::Gt)?;
-            (EdgeDirection::Right, l)
-        } else if self.eat_p(P::Lt) {
-            self.expect_touch(P::Minus)?;
-            self.expect_touch(P::LBracket)?;
-            let l = self.type_labels_and_properties()?;
-            self.expect_p(P::RBracket)?;
-            self.expect_touch(P::Minus)?;
-            (EdgeDirection::Left, l)
-        } else if self.eat_p(P::Tilde) {
-            self.expect_touch(P::LBracket)?;
-            let l = self.type_labels_and_properties()?;
-            self.expect_p(P::RBracket)?;
-            self.expect_touch(P::Tilde)?;
-            (EdgeDirection::Undirected, l)
-        } else {
-            for p in [P::Minus, P::Lt, P::Tilde] {
-                self.note(Exp::P(p));
-            }
-            return Ok(None);
-        };
-        let right = self.node_type_reference()?;
-        Ok(Some((direction, labels, right)))
-    }
-
-    /// `EdgeTypeRest`.
-    fn edge_type_rest(&mut self, directed: Option<EdgeDirection>) -> R<GraphTypeElement> {
-        let name = if !self.starts_type_labels() && !self.at_p(P::LBrace) && self.at_name() {
-            Some(self.ident_except(&[Kw::Type])?)
-        } else {
-            None
-        };
-        if name.is_some() && self.at_p(P::LParen) {
-            let left = self.node_type_reference()?;
-            let Some((direction, labels, right)) = self.edge_type_arc_opt()? else {
-                return Err(self.fail());
-            };
-            return Ok(GraphTypeElement::Edge {
-                direction: Some(direction),
-                name,
-                labels,
-                endpoints: Some((left, right)),
-                connecting: None,
-            });
-        }
-        let labels = self.type_labels_and_properties()?;
-        self.expect_kw(Kw::Connecting)?;
-        self.expect_p(P::LParen)?;
-        let a = self.ident()?;
-        let connector = if self.eat_p(P::Minus) {
-            self.expect_touch(P::Gt)?;
-            EdgeDirection::Right
-        } else if self.eat_kw(Kw::To) {
-            EdgeDirection::Right
-        } else if self.eat_p(P::Lt) {
-            self.expect_touch(P::Minus)?;
-            EdgeDirection::Left
-        } else if self.eat_p(P::Tilde) {
-            EdgeDirection::Undirected
-        } else {
-            for p in [P::Minus, P::Lt, P::Tilde] {
-                self.note(Exp::P(p));
-            }
-            return Err(self.fail());
-        };
-        let b = self.ident()?;
-        self.expect_p(P::RParen)?;
-        Ok(GraphTypeElement::Edge {
-            direction: directed,
-            name,
-            labels,
-            endpoints: None,
-            connecting: Some((a, connector, b)),
-        })
-    }
-
-    /// `TypeLabelsAndProperties ::= LabelSetPhrase? PropertyTypes?`.
-    fn type_labels_and_properties(&mut self) -> R<LabelsAndProperties> {
-        let labels = if self.eat_kw(Kw::Label) {
-            vec![self.ident()?]
-        } else if self.eat_kw(Kw::Labels) || self.eat_p(P::Colon) || self.eat_kw(Kw::Is) {
-            self.label_set()?
+    /// `StartTransaction ::= 'START' 'TRANSACTION' TransactionModes?`.
+    pub(crate) fn start_transaction(&mut self) -> R<Statement> {
+        self.expect_kw(Kw::Start)?;
+        self.expect_kw(Kw::Transaction)?;
+        let modes = if self.at_kw(Kw::Isolation) || self.at_kw(Kw::Read) {
+            self.transaction_modes()?
         } else {
             Vec::new()
         };
-        let properties = if self.eat_p(P::LBrace) {
-            let mut v = Vec::new();
-            if !self.at_p(P::RBrace) {
-                loop {
-                    let name = self.ident()?;
-                    if !self.eat_kw(Kw::Typed) {
-                        self.eat_p(P::ColonColon);
-                    }
-                    let ty = self.ty()?;
-                    let not_null = if self.eat_kw(Kw::Not) {
-                        self.expect_kw(Kw::Null)?;
-                        true
-                    } else {
-                        false
-                    };
-                    v.push(PropertyType { name, ty, not_null });
-                    if !self.eat_p(P::Comma) {
-                        break;
-                    }
-                }
+        Ok(Statement::StartTransaction(modes))
+    }
+
+    /// `('AND' 'NO'? 'CHAIN')?`: `Some(true)` for AND CHAIN.
+    fn chain(&mut self) -> R<Option<bool>> {
+        if self.eat_kw(Kw::And) {
+            let no = self.eat_kw(Kw::No);
+            self.expect_kw(Kw::Chain)?;
+            return Ok(Some(!no));
+        }
+        Ok(None)
+    }
+
+    /// `CommitStatement ::= 'COMMIT' 'WORK'? ('AND' 'NO'? 'CHAIN')?`.
+    pub(crate) fn commit(&mut self) -> R<Statement> {
+        self.expect_kw(Kw::Commit)?;
+        self.eat_kw(Kw::Work);
+        Ok(Statement::Commit {
+            chain: self.chain()?,
+        })
+    }
+
+    /// `RollbackStatement ::= 'ROLLBACK' 'WORK'? ('AND' 'NO'? 'CHAIN' | 'TO' 'SAVEPOINT' Identifier)?`.
+    pub(crate) fn rollback(&mut self) -> R<Statement> {
+        self.expect_kw(Kw::Rollback)?;
+        self.eat_kw(Kw::Work);
+        if self.eat_kw(Kw::To) {
+            self.expect_kw(Kw::Savepoint)?;
+            return Ok(Statement::Rollback {
+                chain: None,
+                to_savepoint: Some(self.ident()?),
+            });
+        }
+        Ok(Statement::Rollback {
+            chain: self.chain()?,
+            to_savepoint: None,
+        })
+    }
+
+    /// `SessionSettings`, after `SET SESSION`.
+    pub(crate) fn session_settings(&mut self) -> R<Statement> {
+        if self.eat_kw(Kw::Scan) {
+            self.expect_kw(Kw::Policy)?;
+            if self.eat_kw(Kw::Forbid) {
+                return Ok(Statement::SetSessionScanPolicy { forbid: true });
             }
-            self.expect_p(P::RBrace)?;
-            Some(v)
-        } else {
-            None
-        };
-        Ok(LabelsAndProperties { labels, properties })
+            self.expect_kw(Kw::Allow)?;
+            return Ok(Statement::SetSessionScanPolicy { forbid: false });
+        }
+        self.expect_kw(Kw::Characteristics)?;
+        self.expect_kw(Kw::As)?;
+        self.expect_kw(Kw::Transaction)?;
+        Ok(Statement::SetSessionCharacteristics(
+            self.transaction_modes()?,
+        ))
     }
 }
