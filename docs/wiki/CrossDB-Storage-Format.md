@@ -462,6 +462,38 @@ A shorter positive or a longer negative code has the smaller tag, so `ord-int` b
 
 An `ANY` value is its type's descriptor and the value. A `RECORD` value is its fields, sorted by name, each name with an `ANY`. Their record and key bytes follow.
 
+## doc-binary/1
+
+**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+
+How a `DOCUMENT` is stored (decisions 43 and 188). It has the same nodes and tags as [Document values](#document-values), which stays the value and key form. Each array and object adds an offset table, so a member is found by binary search on its name and an element by its index, without decoding the nodes before it. The idea follows PostgreSQL's binary `jsonb` storage ([JSON Types](https://www.postgresql.org/docs/current/datatype-json.html)); the byte layout is CrossDB's own. Owner: `crossdb-types`. Integers are little-endian `u32`; the image has no alignment.
+
+An image is a version byte, 1, then the root node.
+
+| Tag | Node | Body |
+| -- | -- | -- |
+| `0x00`, `0x01`, `0x02`, `0x04` | null, false, true, number zero | none |
+| `0x03` | number | as in [Document values](#document-values): the sign byte, the `leb128/1` digit count, the `zigzag/1`-then-`leb128/1` exponent and the ASCII digits |
+| `0x05` | string | `u32` byte length L, then L UTF-8 bytes |
+| `0x06` | array | `u32` element count n, `u32` body length B, n `u32` element offsets, then the n element nodes in order |
+| `0x07` | object | `u32` member count n, `u32` body length B, n 12-byte member entries, then per member in entry order its name (`u32` byte length, UTF-8 bytes) and its value node |
+
+**Offsets.** Every offset counts from the container's tag byte. The body length B counts the bytes after the B field to the container's end, so a reader skips a whole container in one step. A member entry is the name head (`u32`), the name's offset and the value's offset. The name head is the name's first 4 bytes read as a big-endian integer, padded with zero bytes, so comparing heads as integers orders names by their first 4 bytes; equal heads fall back to comparing the whole names.
+
+**Finding a value.** Element i is at the array's offset i. A member is found by binary search over the entries, on the head and then the name.
+
+**Canonical form.** Each document has exactly one image. Elements and members follow their table back to back, in order, so each offset equals the previous node's end. Member names are sorted by bytes and unique. A decoder rejects, naming the offset:
+- a version other than 1 or an unknown tag;
+- a number that is not canonical;
+- invalid UTF-8;
+- an offset or B that does not match the layout;
+- a head that does not match its name;
+- unsorted or repeated names;
+- a length past the input or bytes after the root;
+- nesting deeper than DB 23's limit.
+
+Converting to [Document values](#document-values) and back gives the same bytes, so two equal documents have equal images. An image is under 2^32 bytes.
+
 ## row-record/1
 
 How a row is stored: a version-1 **FixedVar** record, after SQL Server's row layout (fixed-length columns at fixed offsets, then an offset array for the variable-length columns; [Pages and extents architecture guide](https://learn.microsoft.com/en-us/sql/relational-databases/pages-and-extents-architecture-guide), "Rows"). Owner: `crossdb-types`. The table's schema (DB 22) gives each column's type, so a record does not repeat the types. Integers are little-endian except where stated.
@@ -512,6 +544,21 @@ The record's length is therefore fixed by its schema and its last offset. A deco
 | `ANY` | `u32` descriptor length d, the descriptor, zeros to a multiple of 8, then the value's bytes as above (fixed or variable) |
 
 An **element block** holds m elements of one type: `u32` m, 4 reserved zero bytes, a null bitmap of ⌈m/8⌉ bytes padded to 8, then for a fixed-width element type m slots of its width (each aligned as in the fixed part, NULL slots zero, padded to 8), or for a variable-width type m `u64` end offsets followed by the bytes, padded to 8. It is a row record's body with m columns of one type, so the same decoder checks it.
+
+## row-record/2
+
+**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+
+`row-record/2` is [`row-record/1`](#row-record1) with record version 2, and with new bytes for `DOCUMENT` and `JSON` columns only (decision 188). Every other type, the header, the null bitmap, the fixed part, the offset array and the padding are as in version 1, and a nested `ROW` value is a version 2 record. Version 1 records stay readable; new records are version 2.
+
+A non-NULL `DOCUMENT` or `JSON` column's bytes start with a form byte:
+
+| Form | Bytes after the form byte |
+| -- | -- |
+| 1, inline | for `DOCUMENT`, a [`doc-binary/1`](#doc-binary1) image; for `JSON`, the UTF-8 text as received (rule 5 keeps it verbatim) |
+| 2, overflow | the raw page ID of the first [`DOC` page](#doc-pages-page-doc1) (`u64`), the stored bytes' length (`u64`), and their `crc32c/1` (`u32`): 20 bytes |
+
+A value is stored inline when its form-1 bytes take at most a quarter of the table's node size, and in overflow otherwise (decision 44). The stored bytes of an overflowed value are the bytes form 1 would have held after the form byte. A decoder rejects any other form byte, an overflow body that is not exactly 20 bytes, a page ID that is not of the table's node class, and a length that would fit inline. Reading the chain checks the length and the CRC against the pages' chunks.
 
 ## row-key/1
 
@@ -859,6 +906,24 @@ Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). The a
 
 **The object directory.** Approved by the user on 2026-12-12 (DB 18, JAM-745, decisions 77, 79, 80 and 81). Every tree the engine keeps (a table's primary tree, a secondary index, a co-access tree) is an **object** with an object ID. The object directory is a B+tree of [leaf kind 4](#leaf-kinds) whose root is the anchor's field 2; it maps each object ID to the object's root page and kind. It holds only these physical facts: which table an index belongs to is in the catalog. Object IDs are handed out from the anchor's field 3, starting at 1, and stay below `2^32`, so a table's object ID is the `u32` table ID that a co-access entry names; handing out `2^32` fails.
 
+### DOC pages (`page-doc/1`)
+
+**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet.
+
+A document or `JSON` value too large to store inline is stored as a chain of `DOC` pages (page type 5), in the size class of its table's nodes (decisions 44 and 189). Each page holds the next chunk of the value's stored bytes.
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..80 | next | `u64`: the raw page ID of the next page in the chain; 0 on the last page |
+| 80..88 | first | `u64`: the raw page ID of the chain's first page; the page's own ID on the first page |
+| 88..92 | sequence | `u32`: the page's position in the chain, from 0 |
+| 92..96 | chunk length | `u32`: the stored bytes on this page, from 1 to `page_len − 96` |
+| 96.. | chunk | the bytes, then zeros to the page's end |
+
+Every page except the last is full (chunk length `page_len − 96`). A chain is written once: an update writes a new chain and frees the old one in the same transaction, through the [allocator](#alloc-pages-page-alloc1).
+
+**Checks.** A `DOC` page passes the common header's checks, then: its size class is 12 to 16; next is 0 or a page ID of the same class; first is a page ID of the same class, equal to the page's own ID when the sequence is 0; the chunk length is within its range; the bytes after the chunk are zero.
+
 ### Data files (`data-file/1`)
 
 `crossdb.data.<n>` holds the pages of size class `n`, where `<n>` is written in decimal (`crossdb.data.16` for 64 KiB pages).
@@ -1145,6 +1210,17 @@ Approved by the user on 2026-12-12 (DB 18, JAM-745, decision 76; rule 14). Valid
 | -- | -- | -- | -- | -- | -- |
 | 1 | format | none | none | make page `12:1` an `ANCHOR` page with fields 0 and 3 set to 1 and the rest zero; slot must be 0 | none: no CLR is logged (as for `ROW`) |
 | 2 | set field | the field's old value, `u64` | its new value, `u64` | set field `slot` (0 to 3), which must hold the old value | set it back to the old value |
+
+### DOC operations (DB 18)
+
+**Draft, awaiting the user's approval** (DB 18, JAM-745, decisions 43, 44, 188 and 189; rule 14). Nothing reads or writes it yet. Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment.
+
+| Operation | Name | Old bytes | New bytes | Redo | Undo |
+| -- | -- | -- | -- | -- | -- |
+| 1 | format | none | a body: next, first, sequence, chunk length and chunk | make the page a `DOC` page with that body; slot must be 0 | none: no CLR is logged (as for `ROW`) |
+| 2 | rewrite | the old body | the new body | make bytes `72..page_len` the new body; the page must hold the old body | make them the old body |
+
+As for `BTREE` pages, a page reused after it was freed is never formatted again: a rewrite from its old body makes it the new page.
 
 ### Checkpoint records (DB 17)
 
