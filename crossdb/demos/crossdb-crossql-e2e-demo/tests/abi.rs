@@ -1,5 +1,7 @@
 //! CrossQL statements end to end through the C ABI (JAM-1057).
 
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 
 use crossdb_crossql_e2e_demo::{Conn, Db, query};

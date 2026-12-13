@@ -2,6 +2,8 @@
 //! `extern "C"` exports (prepare, bind, execute, fetch), as a C or C# caller's would. `main.rs` runs the scenes and
 //! the interactive REPL.
 
+#![forbid(unsafe_code)]
+
 pub use crossdb_ffi_demo::{Batch, Conn, Db, Failure, Param, table};
 
 /// `CROSSDB_LANG_CROSSQL`.
