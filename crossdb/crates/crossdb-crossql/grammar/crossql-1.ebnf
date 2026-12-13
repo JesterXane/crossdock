@@ -446,6 +446,7 @@ Primary ::= Literal
           | 'ROW' '(' Expr (',' Expr)* ')'
           | 'CASE' Expr? ('WHEN' Expr 'THEN' Expr)+ ('ELSE' Expr)? 'END'
           | 'CAST' '(' CastOperand 'AS' Type ')'
+          | 'DOCUMENT' '(' Expr ')'
           | 'CURRENT_DATE' | 'CURRENT_TIME' | 'CURRENT_TIMESTAMP' | 'LOCALTIME' | 'LOCALTIMESTAMP'
           | ('DATE' | 'TIME' | 'TIMESTAMP') StringLiteral?
           | 'INTERVAL' StringLiteral IntervalQualifier
