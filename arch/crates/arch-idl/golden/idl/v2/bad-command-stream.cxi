@@ -1,0 +1,13 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+use kernel.{IdempotencyKey};
+
+record R {
+  1: a: text;
+}
+
+service S {
+  @command
+  m(1: key: stream IdempotencyKey) -> R;
+}

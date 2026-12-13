@@ -1,4 +1,4 @@
-//! Rule 14: the format-1 golden files in `golden/idl/v1/`. Every `<name>.cxi` has exactly one of `<name>.model` (the
+//! Rule 14: the format-1 golden files in `golden/idl/v1/` and the format-2 ones (streams, ARCH 7) in `golden/idl/v2/`. Every `<name>.cxi` has exactly one of `<name>.model` (the
 //! canonical model of its package, which every later reader must produce) or `<name>.error` (the error code and
 //! position every later reader must report). A golden file's `use` is read from `<package>.cxi` beside it. The
 //! generated code of each valid file is checked by `arch-idlgen`'s golden test. Committed golden files are frozen by
@@ -13,7 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/idl/v1")
+    version_dir(1)
+}
+
+fn version_dir(v: u32) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("golden/idl/v{v}"))
 }
 
 /// Expected files are compared with LF line endings, whatever the checkout did to them.
@@ -23,8 +27,8 @@ fn read_text(path: &Path) -> String {
         .replace("\r\n", "\n")
 }
 
-fn cases() -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir())
+fn cases(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
         .expect("golden directory")
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter_map(|n| n.strip_suffix(".cxi").map(str::to_string))
@@ -33,16 +37,17 @@ fn cases() -> Vec<String> {
     names
 }
 
-#[test]
-fn version_1_golden_files_read_to_their_model_or_error() {
+/// Reads every case of one golden directory against its expected file. Returns the counts of valid and invalid
+/// cases and the error codes seen.
+fn run(dir: &Path) -> (usize, usize, BTreeSet<&'static str>) {
     let write = std::env::var_os("ARCH_GOLDEN_WRITE").is_some();
-    let names = cases();
+    let names = cases(dir);
     let mut codes_seen = BTreeSet::new();
     let (mut ok, mut failed) = (0, 0);
     for name in &names {
-        let model_path = dir().join(format!("{name}.model"));
-        let error_path = dir().join(format!("{name}.error"));
-        let result = arch_idl::read_case(&dir(), name);
+        let model_path = dir.join(format!("{name}.model"));
+        let error_path = dir.join(format!("{name}.error"));
+        let result = arch_idl::read_case(dir, name);
         match (model_path.exists(), error_path.exists()) {
             (true, true) => panic!("{name} has both a .model and an .error file"),
             (has_model, false) if result.is_ok() => {
@@ -85,13 +90,37 @@ fn version_1_golden_files_read_to_their_model_or_error() {
             ),
         }
     }
+    (ok, failed, codes_seen)
+}
+
+#[test]
+fn version_1_golden_files_read_to_their_model_or_error() {
+    let (ok, failed, codes_seen) = run(&dir());
     assert!(
         ok >= 6 && failed >= 40,
         "{ok} valid and {failed} invalid files"
     );
-    // Every error code of the format is pinned by at least one golden file.
-    let all: BTreeSet<&str> = arch_idl::code::ALL.into_iter().collect();
+    // Every error code of format 1 is pinned by at least one format-1 golden file.
+    let all: BTreeSet<&str> = arch_idl::code::ALL
+        .into_iter()
+        .filter(|c| *c != arch_idl::code::BAD_STREAM)
+        .collect();
     assert_eq!(codes_seen, all);
+}
+
+/// Format 2 (ARCH 7, streams): its cases, and every `bad-stream` rule, pinned in `golden/idl/v2/`. Format-1 files
+/// are still read by the test above.
+#[test]
+fn version_2_golden_files_read_to_their_model_or_error() {
+    let (ok, failed, codes_seen) = run(&version_dir(2));
+    assert!(
+        ok >= 2 && failed >= 8,
+        "{ok} valid and {failed} invalid files"
+    );
+    assert!(
+        codes_seen.contains(arch_idl::code::BAD_STREAM),
+        "{codes_seen:?}"
+    );
 }
 
 #[test]

@@ -87,6 +87,19 @@ impl File {
         format!("{}.{}.{}", a.text, b.text, c.text)
     }
 
+    /// The lowest format that reads this file: 2 if a method streams, else 1. Generated headers name it, so a
+    /// format-1 file's generated code is unchanged.
+    pub fn format(&self) -> u32 {
+        let streams = self.decls.iter().any(|d| match &d.kind {
+            DeclKind::Service(s) => s
+                .methods
+                .iter()
+                .any(|m| m.result_stream || m.client_streams()),
+            _ => false,
+        });
+        if streams { 2 } else { 1 }
+    }
+
     /// The declaration called `name` in this file.
     pub fn decl(&self, name: &str) -> Option<&Decl> {
         self.decls.iter().find(|d| d.name.text == name)
@@ -131,6 +144,8 @@ pub struct Field {
     pub number: NumLit,
     pub name: Ident,
     pub ty: Type,
+    /// Format 2: a client-streaming parameter, `n: name: stream T`. Always false for a record field.
+    pub stream: bool,
 }
 
 impl Field {
@@ -216,11 +231,18 @@ pub struct Method {
     pub name: Ident,
     pub params: Vec<Field>,
     pub result: Type,
+    /// Format 2: a server-streaming result, `-> stream T`.
+    pub result_stream: bool,
     /// The type after `!`.
     pub error: Option<Type>,
 }
 
 impl Method {
+    /// Whether the method's single parameter is a stream (format 2, client streaming).
+    pub fn client_streams(&self) -> bool {
+        self.params.iter().any(|p| p.stream)
+    }
+
     /// Whether the method has `@command`.
     pub fn is_command(&self) -> bool {
         self.annotations.iter().any(|a| a.name.text == "command")

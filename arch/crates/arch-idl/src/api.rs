@@ -220,6 +220,15 @@ fn decl(o: &mut String, d: &Decl) {
     }
 }
 
+/// A parameter's type, with format 2's `stream` when it has one.
+fn param_src(p: &Field) -> String {
+    if p.stream {
+        format!("stream {}", type_src(&p.ty))
+    } else {
+        type_src(&p.ty)
+    }
+}
+
 fn method(o: &mut String, m: &Method) {
     docs(o, "  ", &m.doc);
     for a in &m.annotations {
@@ -231,7 +240,11 @@ fn method(o: &mut String, m: &Method) {
         .as_ref()
         .map(|e| format!(" ! {}", type_src(e)))
         .unwrap_or_default();
-    let result = type_src(&m.result);
+    let result = if m.result_stream {
+        format!("stream {}", type_src(&m.result))
+    } else {
+        type_src(&m.result)
+    };
     if documented {
         let _ = writeln!(o, "  {}(", m.name.text);
         for (i, p) in m.params.iter().enumerate() {
@@ -242,7 +255,7 @@ fn method(o: &mut String, m: &Method) {
                 "    {}: {}: {}{end}",
                 p.number.text,
                 p.name.text,
-                type_src(&p.ty)
+                param_src(p)
             );
         }
         let _ = writeln!(o, "  ) -> {result}{error};");
@@ -250,7 +263,7 @@ fn method(o: &mut String, m: &Method) {
         let params: Vec<String> = m
             .params
             .iter()
-            .map(|p| format!("{}: {}: {}", p.number.text, p.name.text, type_src(&p.ty)))
+            .map(|p| format!("{}: {}: {}", p.number.text, p.name.text, param_src(p)))
             .collect();
         let _ = writeln!(
             o,
@@ -440,6 +453,11 @@ pub fn grade(old: &File, new: &File) -> Grade {
                             format!("the `@cache` hint of {what} changed")
                         });
                     }
+                    if m.result_stream != n.result_stream {
+                        g.note(Bump::Major, || {
+                            format!("{what} started or stopped streaming its result")
+                        });
+                    }
                     if qualified(old, &[], &m.result) != qualified(new, &[], &n.result) {
                         g.note(Bump::Major, || format!("the result type of {what} changed"));
                     }
@@ -500,7 +518,7 @@ fn fields(
                 )
             });
         }
-        if qualified(old, op, &f.ty) != qualified(new, np, &h.ty) {
+        if f.stream != h.stream || qualified(old, op, &f.ty) != qualified(new, np, &h.ty) {
             g.note(Bump::Major, || {
                 format!("the type of {tag} `{}` of {owner} changed", f.name.text)
             });

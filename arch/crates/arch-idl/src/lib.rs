@@ -30,8 +30,8 @@ pub use parse::{KEYWORDS, MAX_IDENT, is_pascal, is_snake};
 /// The largest `.cxi` file, in bytes.
 pub const MAX_LEN: usize = 1024 * 1024;
 
-/// The format version this crate reads.
-pub const FORMAT: u32 = 1;
+/// The newest format version this crate reads (format 2 adds streams; it reads every format-1 file).
+pub const FORMAT: u32 = 2;
 
 /// The file extension.
 pub const EXTENSION: &str = "cxi";
@@ -75,9 +75,12 @@ pub mod code {
     pub const BAD_COMMAND: &str = "bad-command";
     /// A constant whose type is not allowed, or whose value is of the wrong kind or out of range (ARCH 2).
     pub const BAD_CONST: &str = "bad-const";
+    /// Format 2 (ARCH 7): a stream parameter that is not the only one or not numbered 1, a method that streams
+    /// both ways, or a streamed type that is not a record.
+    pub const BAD_STREAM: &str = "bad-stream";
 
     /// Every code, in the order of the wiki page's Errors section.
-    pub const ALL: [&str; 22] = [
+    pub const ALL: [&str; 23] = [
         ENCODING,
         TOO_LARGE,
         LINE_ENDING,
@@ -100,6 +103,7 @@ pub mod code {
         BAD_RESULT,
         BAD_COMMAND,
         BAD_CONST,
+        BAD_STREAM,
     ];
 }
 

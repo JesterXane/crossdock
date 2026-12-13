@@ -205,7 +205,7 @@ result       = type | "stream" type_ref
 | `-> stream T ! E` | `Task<Result<IAsyncEnumerable<T>, E>> NameAsync(...)` | `-> Result<Box<dyn Iterator<Item = T>>, E>` |
 | `(1: items: stream T)` | the parameter `IAsyncEnumerable<T> items` | the parameter `items: Box<dyn Iterator<Item = T>>` |
 
-The paths are written in full in generated code, as for every other type.
+The paths are written in full in generated code, as for every other type. The header of a file generated from a source with a streaming method names format 2; every other source's headers still name format 1, so its generated files are unchanged.
 
 **Snapshots and bumps.** The snapshot prints `stream` where the source has it. A new streaming method is a minor change. Adding or removing `stream` on an existing method is a type change, so it is major.
 
@@ -299,7 +299,7 @@ A package name with an underscore is joined in Pascal case for C# (`sample_base`
 
 **Layers.** The contract crates are in a new lowest policy layer, `contract`, below `foundation`, so a contract crate may depend only on other contract crates and on `crossdb-types`, never on ARCH's tooling. `arch-idl` is in `catalog` and `arch-idlgen` in `checks`. Approved by the user on 2026-12-10.
 
-**Every generated file** starts with a header naming the generator, the format version and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
+**Every generated file** starts with a header naming the generator, the format version (the lowest one that reads the source: 2 if it has a streaming method, otherwise 1) and the source file, and saying not to edit it. `arch-idlgen check` regenerates in memory and fails if any committed file differs, is missing, or is a generated file whose source no longer exists.
 
 ## The Kernel
 

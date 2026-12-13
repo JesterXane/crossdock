@@ -1,0 +1,53 @@
+/// Every streaming form of format 2.
+@owner(team: "crossdock-core")
+package streams 1.0.0;
+
+use kernel.{IdempotencyKey, Page};
+
+/// One reading of a sensor.
+record Reading {
+  1: sensor: text;
+  2: value: float64;
+  /// A field may still be called `stream`.
+  3: stream: text?;
+}
+
+/// What a client-streaming upload returns.
+record Summary {
+  1: count: int64;
+}
+
+enum StreamErrorCode {
+  1: unknown_sensor;
+}
+
+record StreamError {
+  1: code: StreamErrorCode;
+}
+
+service Telemetry {
+  /// Server streaming.
+  watch(1: sensor: text) -> stream Reading;
+
+  /// Server streaming that can fail before the stream.
+  watch_checked(1: sensor: text, 2: stream: boolean?) -> stream Reading ! StreamError;
+
+  /// Server streaming of a generic record.
+  pages(1: size: int32) -> stream Page<Reading>;
+
+  /// Client streaming.
+  upload(
+    /// Every reading, in order.
+    1: readings: stream Reading
+  ) -> Summary;
+
+  /// Client streaming that can fail.
+  upload_checked(1: readings: stream Reading) -> Summary ! StreamErrorCode;
+
+  /// A server-streaming command.
+  @command
+  replay(1: key: IdempotencyKey, 2: sensor: text) -> stream Reading;
+
+  /// A unary method beside them.
+  latest(1: sensor: text) -> Reading?;
+}

@@ -1,0 +1,44 @@
+package streams 1.0.0
+owner crossdock-core
+  doc "Every streaming form of format 2."
+use kernel IdempotencyKey
+use kernel Page
+record Reading
+  doc "One reading of a sensor."
+  field 1 sensor text
+  field 2 value float64
+  field 3 stream text?
+    doc "A field may still be called `stream`."
+record Summary
+  doc "What a client-streaming upload returns."
+  field 1 count int64
+enum StreamErrorCode
+  value 1 unknown_sensor
+record StreamError
+  field 1 code StreamErrorCode
+service Telemetry
+  method watch -> stream Reading
+    doc "Server streaming."
+    param 1 sensor text
+  method watch_checked -> stream Reading ! StreamError
+    doc "Server streaming that can fail before the stream."
+    param 1 sensor text
+    param 2 stream boolean?
+  method pages -> stream kernel.Page<Reading>
+    doc "Server streaming of a generic record."
+    param 1 size int32
+  method upload -> Summary
+    doc "Client streaming."
+    param 1 readings stream Reading
+      doc "Every reading, in order."
+  method upload_checked -> Summary ! StreamErrorCode
+    doc "Client streaming that can fail."
+    param 1 readings stream Reading
+  method replay -> stream Reading
+    doc "A server-streaming command."
+    command
+    param 1 key kernel.IdempotencyKey
+    param 2 sensor text
+  method latest -> Reading?
+    doc "A unary method beside them."
+    param 1 sensor text
