@@ -16,6 +16,13 @@ public sealed record RpcServerOptions
     /// <c>RESOURCE_EXHAUSTED</c>. 4 MiB by default.
     /// </summary>
     public int MaxMessageBytes { get; init; } = WireCodec.DefaultMaxMessageBytes;
+
+    /// <summary>
+    /// Strict mode (ARCH 8, decisions 9 and 21): each handler runs in a scope with a fresh call counter, so a method
+    /// that is not <c>@batch</c>, called twice by one handler, fails with <c>FAILED_PRECONDITION</c> before it is sent.
+    /// Off by default; test hosts turn it on.
+    /// </summary>
+    public bool StrictMode { get; init; }
 }
 
 /// <summary>
@@ -122,14 +129,7 @@ public static class RpcEndpoints
             deadline = RpcDeadline.After(t);
         }
 
-        string? Get(string name) => req.Headers.TryGetValue(name, out var v) ? v.ToString() : null;
-        var metadata = new RpcMetadata
-        {
-            TraceParent = Get("traceparent") is { } tp ? TraceParent.Parse(tp) : null,
-            Identity = Get("crossdock-identity") is { } id ? RpcMetadata.ParseIdentity(Encoding.Latin1.GetBytes(id)) : null,
-            IdempotencyKey = Get("idempotency-key") is { } k ? RpcMetadata.ParseIdempotencyKey(k) : null,
-            Priority = Get("priority") is { } p ? RpcPriority.Parse(p) : RpcPriority.Default,
-        };
+        var metadata = RpcMetadata.Read(name => req.Headers.TryGetValue(name, out var v) ? v.ToString() : null);
         return (deadline, metadata);
     }
 
@@ -138,7 +138,7 @@ public static class RpcEndpoints
     /// Returns null when the client went away. Any exception other than <see cref="RpcException"/> is <c>INTERNAL</c>.
     /// </summary>
     private static async Task<(T? Value, RpcException? Failure, bool Aborted)> GuardedAsync<T>(
-        HttpContext ctx, RpcDeadline? deadline, RpcMetadata metadata, Func<CancellationToken, Task<T>> work)
+        HttpContext ctx, RpcDeadline? deadline, RpcMetadata metadata, bool strict, Func<CancellationToken, Task<T>> work)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         if (deadline is { } d)
@@ -147,9 +147,15 @@ public static class RpcEndpoints
         }
 
         Task<T> task;
-        using (RpcScope.Begin(deadline, metadata))
+        using (RpcScope.Open(deadline, metadata, strict ? new RpcCallCounter() : null))
         {
-            task = Task.Run(() => work(cts.Token), CancellationToken.None);
+            task = Task.Run(
+                () =>
+                {
+                    RpcActorLinks.Incoming(metadata, ctx.RequestServices);
+                    return work(cts.Token);
+                },
+                CancellationToken.None);
         }
 
         try
@@ -209,7 +215,7 @@ public static class RpcEndpoints
 
         var service = ctx.RequestServices.GetRequiredService<TService>();
         var call = new ServerCall(ctx, options.MaxMessageBytes);
-        var (_, failure, aborted) = await GuardedAsync<bool>(ctx, deadline, metadata, async token =>
+        var (_, failure, aborted) = await GuardedAsync<bool>(ctx, deadline, metadata, options.StrictMode, async token =>
         {
             await dispatch.CallAsync(service, index, call, token).ConfigureAwait(false);
             return true;
@@ -402,7 +408,7 @@ public static class RpcEndpoints
         }
 
         var service = ctx.RequestServices.GetRequiredService<TService>();
-        var (outcome, failure, aborted) = await GuardedAsync(ctx, deadline, metadata, token => dispatch.CallJsonAsync(service, index, body, token)).ConfigureAwait(false);
+        var (outcome, failure, aborted) = await GuardedAsync(ctx, deadline, metadata, options.StrictMode, token => dispatch.CallJsonAsync(service, index, body, token)).ConfigureAwait(false);
         if (aborted)
         {
             return;

@@ -1329,6 +1329,91 @@ public sealed class CatalogClient(global::Crossdock.Rpc.IRpcChannel channel) : g
     }
 }
 
+/// <summary>The in-process adapter of service <c>Catalog</c> (ARCH 8): calls the implementation directly, and runs what a remote call runs around it: the cancellation and minimum budget checks, strict mode's call count and cxw round trip, the metadata a remote server would read and the deadline.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class CatalogLocal : global::Crossdock.Sample.Contracts.ICatalog
+{
+    private readonly global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Sample.Contracts.ICatalog> _target;
+
+    private readonly global::Crossdock.Rpc.RpcLocalOptions _options;
+
+    private readonly CatalogClient _streams;
+
+    /// <summary>An adapter that calls <paramref name="implementation"/>.</summary>
+    public CatalogLocal(global::Crossdock.Sample.Contracts.ICatalog implementation, global::Crossdock.Rpc.RpcLocalOptions options)
+        : this(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Sample.Contracts.ICatalog>.Of(implementation), options)
+    {
+    }
+
+    /// <summary>An adapter that calls the implementation <paramref name="target"/> gives for each call.</summary>
+    public CatalogLocal(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Sample.Contracts.ICatalog> target, global::Crossdock.Rpc.RpcLocalOptions options)
+    {
+        _target = target;
+        _options = options;
+        _streams = new CatalogClient(new global::Crossdock.Rpc.RpcLocalChannel<global::Crossdock.Sample.Contracts.ICatalog>(target, CatalogDispatch.Instance, options));
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>> GetAsync(global::System.Guid id, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogGetRequest(id);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/get"), global::Crossdock.Sample.Contracts.Wire.CatalogGetRequestCodec.Instance, q, CatalogReplies.GetReply, static async (s, rq, ct) =>
+            {
+                var r = await s.GetAsync(rq.Id, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Success(r.Value);
+    }
+
+    public global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Money?> FindAsync(string name, int? limit, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogFindRequest(name, limit);
+        return global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/find"), global::Crossdock.Sample.Contracts.Wire.CatalogFindRequestCodec.Instance, q, CatalogReplies.FindReply, static (s, rq, ct) => s.FindAsync(rq.Name, rq.Limit, ct), cancellationToken);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::System.Collections.Generic.IReadOnlyList<string>, global::Crossdock.Sample.Contracts.Kind>> NamesAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogNamesRequest();
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/names"), global::Crossdock.Sample.Contracts.Wire.CatalogNamesRequestCodec.Instance, q, CatalogReplies.NamesReply, static async (s, rq, ct) =>
+            {
+                var r = await s.NamesAsync(ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::System.Collections.Generic.IReadOnlyList<string>, global::Crossdock.Sample.Contracts.Kind>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::System.Collections.Generic.IReadOnlyList<string>, global::Crossdock.Sample.Contracts.Kind>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::System.Collections.Generic.IReadOnlyList<string>, global::Crossdock.Sample.Contracts.Kind>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::System.Collections.Generic.IReadOnlyList<string>, global::Crossdock.Sample.Contracts.Kind>.Success(r.Value);
+    }
+
+    public global::System.Threading.Tasks.Task<long> CountAsync(global::System.Collections.Generic.IReadOnlyList<string> tags, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogCountRequest(tags);
+        return global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/count"), global::Crossdock.Sample.Contracts.Wire.CatalogCountRequestCodec.Instance, q, CatalogReplies.CountReply, static (s, rq, ct) => s.CountAsync(rq.Tags, ct), cancellationToken);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>> PutAsync(global::Crossdock.Kernel.IdempotencyKey key, global::Crossdock.Kernel.Money money, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogPutRequest(key, money);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/put", q.Key?.Value), global::Crossdock.Sample.Contracts.Wire.CatalogPutRequestCodec.Instance, q, CatalogReplies.PutReply, static async (s, rq, ct) =>
+            {
+                var r = await s.PutAsync(rq.Key, rq.Money, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Money, global::Crossdock.Sample.Contracts.CatalogError>.Success(r.Value);
+    }
+
+    public global::System.Collections.Generic.IAsyncEnumerable<global::Crossdock.Kernel.Money> WatchAsync(string name, global::System.Threading.CancellationToken cancellationToken = default) =>
+        _streams.WatchAsync(name, cancellationToken);
+
+    public global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::System.Collections.Generic.IAsyncEnumerable<global::Crossdock.Kernel.Money>, global::Crossdock.Sample.Contracts.CatalogError>> FollowAsync(string name, global::System.Threading.CancellationToken cancellationToken = default) =>
+        _streams.FollowAsync(name, cancellationToken);
+
+    public global::System.Threading.Tasks.Task<long> UploadAsync(global::System.Collections.Generic.IAsyncEnumerable<global::Crossdock.Kernel.Money> items, global::System.Threading.CancellationToken cancellationToken = default) =>
+        _streams.UploadAsync(items, cancellationToken);
+
+    public global::System.Threading.Tasks.Task<global::Crossdock.Sample.Contracts.Empty> PingAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Sample.Contracts.Wire.CatalogPingRequest();
+        return global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/sample.Catalog/ping"), global::Crossdock.Sample.Contracts.Wire.CatalogPingRequestCodec.Instance, q, CatalogReplies.PingReply, static (s, rq, ct) => s.PingAsync(ct), cancellationToken);
+    }
+}
+
 /// <summary>The dispatch of service <c>Catalog</c>: what the server binding routes its calls to.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
 public sealed class CatalogDispatch : global::Crossdock.Rpc.IRpcDispatch<global::Crossdock.Sample.Contracts.ICatalog>
@@ -1476,4 +1561,21 @@ public static class CatalogEndpoints
     /// <summary>Adds <c>POST /sample.Catalog/&lt;method&gt;</c> for each method. Each call resolves <see cref="global::Crossdock.Sample.Contracts.ICatalog"/> from the request's services.</summary>
     public static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder MapCatalog(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, global::Crossdock.Rpc.RpcServerOptions? options = null) =>
         global::Crossdock.Rpc.RpcEndpoints.Map(endpoints, CatalogDispatch.Instance, options);
+}
+
+/// <summary>Registers service <c>Catalog</c> as the host's binding table says (ARCH 8, decision 11).</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public static class CatalogRegistration
+{
+    /// <summary>The service's name in the binding table.</summary>
+    public const string ServiceName = "sample.Catalog";
+
+    /// <summary>Registers <see cref="global::Crossdock.Sample.Contracts.ICatalog"/>, scoped: the in-process adapter for a local binding, the generated client for a remote or native one. A service with no binding throws <see cref="global::Crossdock.Rpc.RpcBindingException"/> here, at startup.</summary>
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddCatalog(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, global::Crossdock.Rpc.RpcBindings bindings) =>
+        global::Crossdock.Rpc.RpcRegistration.Add<global::Crossdock.Sample.Contracts.ICatalog>(services, bindings, ServiceName, static (target, options) => new CatalogLocal(target, options), static channel => new CatalogClient(channel));
+
+    /// <summary>Registers <typeparamref name="TImplementation"/> as the implementation a local binding calls, one per call scope.</summary>
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddCatalogImplementation<TImplementation>(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+        where TImplementation : class, global::Crossdock.Sample.Contracts.ICatalog =>
+        global::Crossdock.Rpc.RpcRegistration.AddImplementation<global::Crossdock.Sample.Contracts.ICatalog, TImplementation>(services);
 }

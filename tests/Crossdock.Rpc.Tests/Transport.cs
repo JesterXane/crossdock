@@ -31,6 +31,12 @@ internal sealed class Seen
     /// <summary>The metadata <c>ping</c> saw.</summary>
     public RpcMetadata? Metadata { get; set; }
 
+    /// <summary>Whether <c>ping</c> ran with strict mode's call counter on.</summary>
+    public bool Strict { get; set; }
+
+    /// <summary>What the actor link set on incoming calls' scopes (ARCH 8, decision 31).</summary>
+    public List<RpcActor> Applied { get; } = [];
+
     public void Cancel() => Interlocked.Increment(ref _cancelled);
 }
 
@@ -128,6 +134,7 @@ internal sealed class Shop(Seen seen) : ICatalog
     public Task<Empty> PingAsync(CancellationToken cancellationToken = default)
     {
         seen.Metadata = RpcScope.Current.Metadata;
+        seen.Strict = RpcScope.Current.IsStrict;
         return Task.FromResult(new Empty());
     }
 }
@@ -154,7 +161,8 @@ internal sealed class CatalogServer : IAsyncDisposable
 
     public Seen Seen { get; }
 
-    public static async Task<CatalogServer> StartAsync(int maxMessageBytes = WireCodec.DefaultMaxMessageBytes)
+    public static async Task<CatalogServer> StartAsync(
+        int maxMessageBytes = WireCodec.DefaultMaxMessageBytes, bool strict = false, IRpcActorLink? link = null)
     {
         var (h2, h1) = (FreePort(), FreePort());
         var builder = WebApplication.CreateSlimBuilder();
@@ -167,8 +175,13 @@ internal sealed class CatalogServer : IAsyncDisposable
         var seen = new Seen();
         builder.Services.AddSingleton(seen);
         builder.Services.AddSingleton<ICatalog, Shop>();
+        if (link is not null)
+        {
+            builder.Services.AddSingleton(link);
+        }
+
         var app = builder.Build();
-        app.MapCatalog(new RpcServerOptions { MaxMessageBytes = maxMessageBytes });
+        app.MapCatalog(new RpcServerOptions { MaxMessageBytes = maxMessageBytes, StrictMode = strict });
         await app.StartAsync();
         return new CatalogServer(app, h2, h1, seen);
     }

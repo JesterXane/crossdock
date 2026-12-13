@@ -9,6 +9,12 @@ public sealed record RpcChannelOptions
 {
     /// <summary>The largest message sent or received; a larger one is <c>RESOURCE_EXHAUSTED</c>. 4 MiB by default.</summary>
     public int MaxMessageBytes { get; init; } = WireCodec.DefaultMaxMessageBytes;
+
+    /// <summary>
+    /// The minimum remaining budget (revision 1.1, ARCH 8 decisions 6 and 20): a call with less time left fails with
+    /// <c>DEADLINE_EXCEEDED</c> before it is sent. Zero by default.
+    /// </summary>
+    public TimeSpan MinBudget { get; init; } = TimeSpan.Zero;
 }
 
 /// <summary>
@@ -64,45 +70,33 @@ public sealed class RpcChannel : IRpcChannel, IDisposable
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
         };
         req.Headers.TryAddWithoutValidation("te", "trailers");
-        TimeSpan? left = null;
-        if (scope.Deadline is { } d)
+        TimeSpan? left;
+        try
         {
-            left = d.Remaining;
-            if (left <= TimeSpan.Zero)
-            {
-                req.Dispose();
-                throw new RpcException(RpcStatus.DeadlineExceeded, "the deadline passed before the call started");
-            }
+            left = RpcBudget.Check(scope.Deadline, _options.MinBudget);
+        }
+        catch
+        {
+            req.Dispose();
+            throw;
+        }
 
-            req.Headers.TryAddWithoutValidation("grpc-timeout", Frame.FormatTimeout(left.Value));
+        if (left is { } l)
+        {
+            req.Headers.TryAddWithoutValidation("grpc-timeout", Frame.FormatTimeout(l));
         }
 
         var m = scope.Metadata;
-        if (m.TraceParent is { } t)
+        if (m.Identity is { } id && id.Any(b => b is < 0x21 or > 0x7e))
         {
-            req.Headers.TryAddWithoutValidation("traceparent", t.Text);
+            req.Dispose();
+            throw new RpcException(
+                RpcStatus.InvalidArgument, "this client sends crossdock-identity only as visible ASCII");
         }
 
-        if (m.Identity is { } id)
+        foreach (var (name, value) in m.HeaderFields(start.IdempotencyKey))
         {
-            if (id.Any(b => b is < 0x21 or > 0x7e))
-            {
-                req.Dispose();
-                throw new RpcException(
-                    RpcStatus.InvalidArgument, "this client sends crossdock-identity only as visible ASCII");
-            }
-
-            req.Headers.TryAddWithoutValidation("crossdock-identity", System.Text.Encoding.ASCII.GetString(id));
-        }
-
-        if (start.IdempotencyKey is { } key)
-        {
-            req.Headers.TryAddWithoutValidation("idempotency-key", RpcMetadata.IdempotencyKeyText(key));
-        }
-
-        if (m.Priority.Text is { } p)
-        {
-            req.Headers.TryAddWithoutValidation("priority", p);
+            req.Headers.TryAddWithoutValidation(name, value);
         }
 
         var content = new DuplexContent();

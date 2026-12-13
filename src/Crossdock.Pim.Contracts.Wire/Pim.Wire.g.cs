@@ -1220,7 +1220,7 @@ public sealed class ItemCatalogClient(global::Crossdock.Rpc.IRpcChannel channel)
     public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>> GetManyBySkuAsync(global::System.Collections.Generic.IReadOnlyList<string> skus, global::System.Threading.CancellationToken cancellationToken = default)
     {
         var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetManyBySkuRequest(skus);
-        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/get_many_by_sku"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetManyBySkuRequestCodec.Instance, q, ItemCatalogReplies.GetManyBySkuReply, cancellationToken).ConfigureAwait(false);
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/get_many_by_sku", Batch: true), global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetManyBySkuRequestCodec.Instance, q, ItemCatalogReplies.GetManyBySkuReply, cancellationToken).ConfigureAwait(false);
         return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Success(r.Value);
     }
 
@@ -1242,6 +1242,94 @@ public sealed class ItemCatalogClient(global::Crossdock.Rpc.IRpcChannel channel)
     {
         var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertBySkuRequest(sku, quantity, from, to);
         var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/convert_by_sku"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertBySkuRequestCodec.Instance, q, ItemCatalogReplies.ConvertBySkuReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Success(r.Value);
+    }
+}
+
+/// <summary>The in-process adapter of service <c>ItemCatalog</c> (ARCH 8): calls the implementation directly, and runs what a remote call runs around it: the cancellation and minimum budget checks, strict mode's call count and cxw round trip, the metadata a remote server would read and the deadline.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class ItemCatalogLocal : global::Crossdock.Pim.Contracts.IItemCatalog
+{
+    private readonly global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Pim.Contracts.IItemCatalog> _target;
+
+    private readonly global::Crossdock.Rpc.RpcLocalOptions _options;
+
+    /// <summary>An adapter that calls <paramref name="implementation"/>.</summary>
+    public ItemCatalogLocal(global::Crossdock.Pim.Contracts.IItemCatalog implementation, global::Crossdock.Rpc.RpcLocalOptions options)
+        : this(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Pim.Contracts.IItemCatalog>.Of(implementation), options)
+    {
+    }
+
+    /// <summary>An adapter that calls the implementation <paramref name="target"/> gives for each call.</summary>
+    public ItemCatalogLocal(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Pim.Contracts.IItemCatalog> target, global::Crossdock.Rpc.RpcLocalOptions options)
+    {
+        _target = target;
+        _options = options;
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>> GetByIdAsync(global::Crossdock.Pim.Contracts.ItemId id, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetByIdRequest(id);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/get_by_id"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetByIdRequestCodec.Instance, q, ItemCatalogReplies.GetByIdReply, static async (s, rq, ct) =>
+            {
+                var r = await s.GetByIdAsync(rq.Id, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>> GetBySkuAsync(string sku, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetBySkuRequest(sku);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/get_by_sku"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetBySkuRequestCodec.Instance, q, ItemCatalogReplies.GetBySkuReply, static async (s, rq, ct) =>
+            {
+                var r = await s.GetBySkuAsync(rq.Sku, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>> GetManyBySkuAsync(global::System.Collections.Generic.IReadOnlyList<string> skus, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetManyBySkuRequest(skus);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/get_many_by_sku", Batch: true), global::Crossdock.Pim.Contracts.Wire.ItemCatalogGetManyBySkuRequestCodec.Instance, q, ItemCatalogReplies.GetManyBySkuReply, static async (s, rq, ct) =>
+            {
+                var r = await s.GetManyBySkuAsync(rq.Skus, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ItemBatch, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>> ListItemsAsync(string? cursor, int limit, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogListItemsRequest(cursor, limit);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/list_items"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogListItemsRequestCodec.Instance, q, ItemCatalogReplies.ListItemsReply, static async (s, rq, ct) =>
+            {
+                var r = await s.ListItemsAsync(rq.Cursor, rq.Limit, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Kernel.Page<global::Crossdock.Pim.Contracts.Item>, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.CatalogErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>> ConvertAsync(global::Crossdock.Pim.Contracts.ItemId itemId, decimal quantity, string from, string to, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertRequest(itemId, quantity, from, to);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/convert"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertRequestCodec.Instance, q, ItemCatalogReplies.ConvertReply, static async (s, rq, ct) =>
+            {
+                var r = await s.ConvertAsync(rq.ItemId, rq.Quantity, rq.From, rq.To, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>> ConvertBySkuAsync(string sku, decimal quantity, string from, string to, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertBySkuRequest(sku, quantity, from, to);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/pim.ItemCatalog/convert_by_sku"), global::Crossdock.Pim.Contracts.Wire.ItemCatalogConvertBySkuRequestCodec.Instance, q, ItemCatalogReplies.ConvertBySkuReply, static async (s, rq, ct) =>
+            {
+                var r = await s.ConvertBySkuAsync(rq.Sku, rq.Quantity, rq.From, rq.To, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
         return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Pim.Contracts.ConversionResult, global::Crossdock.Kernel.Error<global::Crossdock.Pim.Contracts.ConversionErrorCode>>.Success(r.Value);
     }
 }
@@ -1368,4 +1456,21 @@ public static class ItemCatalogEndpoints
     /// <summary>Adds <c>POST /pim.ItemCatalog/&lt;method&gt;</c> for each method. Each call resolves <see cref="global::Crossdock.Pim.Contracts.IItemCatalog"/> from the request's services.</summary>
     public static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder MapItemCatalog(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, global::Crossdock.Rpc.RpcServerOptions? options = null) =>
         global::Crossdock.Rpc.RpcEndpoints.Map(endpoints, ItemCatalogDispatch.Instance, options);
+}
+
+/// <summary>Registers service <c>ItemCatalog</c> as the host's binding table says (ARCH 8, decision 11).</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public static class ItemCatalogRegistration
+{
+    /// <summary>The service's name in the binding table.</summary>
+    public const string ServiceName = "pim.ItemCatalog";
+
+    /// <summary>Registers <see cref="global::Crossdock.Pim.Contracts.IItemCatalog"/>, scoped: the in-process adapter for a local binding, the generated client for a remote or native one. A service with no binding throws <see cref="global::Crossdock.Rpc.RpcBindingException"/> here, at startup.</summary>
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddItemCatalog(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, global::Crossdock.Rpc.RpcBindings bindings) =>
+        global::Crossdock.Rpc.RpcRegistration.Add<global::Crossdock.Pim.Contracts.IItemCatalog>(services, bindings, ServiceName, static (target, options) => new ItemCatalogLocal(target, options), static channel => new ItemCatalogClient(channel));
+
+    /// <summary>Registers <typeparamref name="TImplementation"/> as the implementation a local binding calls, one per call scope.</summary>
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddItemCatalogImplementation<TImplementation>(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+        where TImplementation : class, global::Crossdock.Pim.Contracts.IItemCatalog =>
+        global::Crossdock.Rpc.RpcRegistration.AddImplementation<global::Crossdock.Pim.Contracts.IItemCatalog, TImplementation>(services);
 }
