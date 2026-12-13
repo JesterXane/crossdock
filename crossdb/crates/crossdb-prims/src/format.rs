@@ -558,6 +558,8 @@ pub const FORMATS: &[&str] = &[
     "crossdb-plan",
     "c-abi",
     "lz4-block",
+    "page-doc",
+    "doc-binary",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -581,7 +583,8 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("lock-holder", 1),
         // DB 27 (JAM-754): before the first release, epoch 1 writes the corpus's version 2, as DB 17 did for the WAL.
         ("crossql-corpus", 2),
-        ("row-record", 1),
+        // DB 18 (JAM-745, decisions 188 and 191): epoch 1 writes version 2 of the row record, as with the WAL below.
+        ("row-record", 2),
         ("row-key", 1),
         ("quarantine-log", 1),
         ("otlp-file", 1),
@@ -604,6 +607,8 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("crossdb-plan", 1),
         ("c-abi", 1),
         ("lz4-block", 1),
+        ("page-doc", 1),
+        ("doc-binary", 1),
     ],
 }];
 

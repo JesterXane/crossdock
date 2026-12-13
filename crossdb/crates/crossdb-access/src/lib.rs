@@ -14,6 +14,7 @@
 //! - [`locator`]: the Locator, each record's UID to its coordinate (decisions 31 to 34 and 75).
 //! - [`uid`]: record UIDs, handed out from blocks of 4,096 (decision 31).
 //! - [`directory`]: the object directory, each object ID to its tree (decisions 77 and 79 to 81).
+//! - [`doc`]: chains of `DOC` pages holding values too large to store inline (decisions 44, 188, 189 and 193).
 #![forbid(unsafe_code)]
 
 pub mod alloc;
@@ -22,6 +23,7 @@ pub mod bulk;
 pub mod coaccess;
 pub mod diff;
 pub mod directory;
+pub mod doc;
 mod error;
 pub mod locator;
 pub mod pages;

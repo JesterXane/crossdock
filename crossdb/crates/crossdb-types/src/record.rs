@@ -54,44 +54,63 @@ fn inline_bytes(v: &Value) -> Vec<u8> {
     }
 }
 
-/// Encodes a row as a `row-record/2` record (decision 188). A top-level `DOCUMENT` or `JSON` column whose form-1
-/// bytes (form byte included) take more than `inline_limit` bytes is handed to `store`, which writes its stored
-/// bytes to a `DOC` page chain and returns the first page's raw ID; the record keeps the pointer (form 2).
+/// Encodes a row as a `row-record/2` record (decisions 188 and 194). Every value is inline when the record then takes
+/// at most `max_len` bytes. Otherwise top-level `DOCUMENT` and `JSON` values move to overflow one at a time, each time
+/// the one with the most form-1 bytes still inline (the first on a tie), until the record fits or no inline value is
+/// longer than an overflow body. `store` writes an overflowed value's stored bytes to a `DOC` page chain and returns
+/// the first page's raw ID; the record keeps the pointer (form 2). The result may still be longer than `max_len`;
+/// the caller refuses it.
 pub fn encode_stored(
     types: &[Type],
     values: &[Option<Value>],
     schema_version: u32,
-    inline_limit: usize,
+    max_len: usize,
     store: &mut dyn FnMut(&[u8]) -> Result<u64, ValueError>,
 ) -> Result<Vec<u8>, ValueError> {
     let n = check_row(types, values)?;
     let mut raw: Vec<Option<Vec<u8>>> = vec![None; types.len()];
-    for (i, (t, v)) in types.iter().zip(values).enumerate() {
-        let Some(v) = v.as_ref().filter(|_| is_doc(t)) else {
-            continue;
-        };
-        let bytes = inline_bytes(v);
-        if 1 + bytes.len() > inline_limit {
-            let first = store(&bytes)?;
-            let mut out = Vec::with_capacity(1 + OVERFLOW_LEN);
-            out.push(FORM_OVERFLOW);
-            out.extend_from_slice(&first.to_le_bytes());
-            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-            out.extend_from_slice(&crc32c(&bytes).to_le_bytes());
-            raw[i] = Some(out);
+    // Each top-level DOCUMENT or JSON value's form-1 bytes after the form byte, while it is inline.
+    let mut inline: Vec<Option<Vec<u8>>> = types
+        .iter()
+        .zip(values)
+        .map(|(t, v)| v.as_ref().filter(|_| is_doc(t)).map(inline_bytes))
+        .collect();
+    loop {
+        let mut out = Vec::new();
+        write_record(
+            types,
+            values,
+            schema_version,
+            n,
+            VERSION_2,
+            Some(&raw),
+            &mut out,
+        );
+        if out.len() <= max_len {
+            return Ok(out);
         }
+        // The largest inline value that is longer than an overflow body; the first on a tie.
+        let mut pick: Option<usize> = None;
+        for (i, b) in inline.iter().enumerate() {
+            if let Some(b) = b
+                && b.len() > OVERFLOW_LEN
+                && pick.is_none_or(|p| b.len() > inline[p].as_ref().map_or(0, Vec::len))
+            {
+                pick = Some(i);
+            }
+        }
+        let Some(i) = pick else {
+            return Ok(out);
+        };
+        let bytes = inline[i].take().expect("picked an inline value");
+        let first = store(&bytes)?;
+        let mut o = Vec::with_capacity(1 + OVERFLOW_LEN);
+        o.push(FORM_OVERFLOW);
+        o.extend_from_slice(&first.to_le_bytes());
+        o.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        o.extend_from_slice(&crc32c(&bytes).to_le_bytes());
+        raw[i] = Some(o);
     }
-    let mut out = Vec::new();
-    write_record(
-        types,
-        values,
-        schema_version,
-        n,
-        VERSION_2,
-        Some(&raw),
-        &mut out,
-    );
-    Ok(out)
 }
 
 /// Checks a row's values against its types; returns the column count.
@@ -404,12 +423,11 @@ pub fn decode(types: &[Type], input: &[u8]) -> Result<(u32, Vec<Option<Value>>),
 }
 
 /// Decodes a record of `types`, version 1 or 2, reading each overflow value through `fetch`, which returns the
-/// stored bytes of the chain an [`Overflowed`] names. Rejects an overflow value whose form-1 bytes would take at
-/// most `inline_limit` bytes (it should have been inline) and a fetched chain whose length or CRC differs.
+/// stored bytes of the chain an [`Overflowed`] names. Rejects an overflow value of at most 20 stored bytes (inline it
+/// would take no more than its pointer; decision 194) and a fetched chain whose length or CRC differs.
 pub fn decode_stored(
     types: &[Type],
     input: &[u8],
-    inline_limit: usize,
     fetch: &mut dyn FnMut(Overflowed) -> Result<Vec<u8>, DecodeError>,
 ) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
     let pending = std::cell::RefCell::new(Vec::new());
@@ -421,7 +439,7 @@ pub fn decode_stored(
     };
     let (schema, mut values) = r.record(types, 0)?;
     for (i, at, o) in pending.into_inner() {
-        if (o.len as usize) < inline_limit {
+        if o.len <= OVERFLOW_LEN as u64 {
             return Err(DecodeError::new(
                 at,
                 "overflow",
@@ -944,7 +962,7 @@ mod tests {
         assert_eq!(decode(&types, &bytes).unwrap(), (3, values.clone()));
         let mut none = |_: Overflowed| -> Result<Vec<u8>, DecodeError> { panic!("inline") };
         assert_eq!(
-            decode_stored(&types, &bytes, 4096, &mut none).unwrap(),
+            decode_stored(&types, &bytes, &mut none).unwrap(),
             (3, values.clone())
         );
         // The JSON column keeps its text as received.
@@ -972,14 +990,58 @@ mod tests {
         assert!(bytes.len() < 128);
         // Without the pages, an overflow value can't be read.
         assert!(decode(&types, &bytes).is_err());
-        let got = decode_stored(&types, &bytes, 64, &mut |o| chains.fetch(o)).unwrap();
+        let got = decode_stored(&types, &bytes, &mut |o| chains.fetch(o)).unwrap();
         assert_eq!(got, (1, values));
-        // A pointer to a value that would fit inline is rejected.
-        assert!(decode_stored(&types, &bytes, 1 << 20, &mut |o| chains.fetch(o)).is_err());
+        // A pointer to a value of at most 20 stored bytes is rejected (decision 194).
+        let mut ptr = vec![FORM_OVERFLOW];
+        ptr.extend_from_slice(&100u64.to_le_bytes());
+        let at = bytes.windows(9).position(|w| w == ptr).unwrap();
+        let mut short = bytes.clone();
+        short[at + 9..at + 17].copy_from_slice(&20u64.to_le_bytes());
+        assert!(decode_stored(&types, &short, &mut |o| chains.fetch(o)).is_err());
         // A chain whose bytes changed fails the CRC.
         let first = *chains.0.keys().next().unwrap();
         chains.0.get_mut(&first).unwrap()[5] ^= 1;
-        assert!(decode_stored(&types, &bytes, 64, &mut |o| chains.fetch(o)).is_err());
+        assert!(decode_stored(&types, &bytes, &mut |o| chains.fetch(o)).is_err());
+    }
+
+    #[test]
+    fn the_largest_values_overflow_first_until_the_record_fits() {
+        // Two JSON columns of 300 and 200 bytes, and a DOCUMENT of 200: all inline fits 1,024 bytes.
+        let types = vec![Type::Json, Type::Document, Type::Json];
+        let text = |n: usize| format!("\"{}\"", "x".repeat(n - 2));
+        let values = vec![
+            Some(Value::Json(text(200))),
+            Some(Value::Document(Document::String("d".repeat(194)))),
+            Some(Value::Json(text(300))),
+        ];
+        let mut chains = Chains::default();
+        let all = encode_stored(&types, &values, 0, 1024, &mut |b| chains.store(b)).unwrap();
+        assert!(chains.0.is_empty());
+        // Just under that: only the 300-byte column moves.
+        let mut chains = Chains::default();
+        let one =
+            encode_stored(&types, &values, 0, all.len() - 1, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 1);
+        assert_eq!(chains.0[&100].len(), 300);
+        assert!(one.len() < all.len());
+        // Smaller still: the two 200-byte values tie (the document is 200 form-1 bytes too), and the first column
+        // moves next.
+        let mut chains = Chains::default();
+        encode_stored(&types, &values, 0, one.len() - 1, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 2);
+        assert_eq!(chains.0[&101], text(200).into_bytes());
+        // Nothing fits in 10 bytes: every value moves, and the record is returned for the caller to refuse.
+        let mut chains = Chains::default();
+        let rest = encode_stored(&types, &values, 0, 10, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 3);
+        assert!(rest.len() > 10);
+        let got = decode_stored(&types, &rest, &mut |o| chains.fetch(o)).unwrap();
+        assert_eq!(got.1, values);
+        // A value of at most 20 bytes never moves.
+        let small = vec![Some(Value::Json(text(20))), None, None];
+        let mut never = |_: &[u8]| -> Result<u64, ValueError> { panic!("inline") };
+        encode_stored(&types, &small, 0, 1, &mut never).unwrap();
     }
 
     #[test]

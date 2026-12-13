@@ -11,6 +11,7 @@ pub mod forecast;
 pub mod journal;
 pub mod placement;
 pub mod schedule;
+pub mod stored;
 pub mod table;
 pub mod track;
 

@@ -21,7 +21,6 @@ use crossdb_access::{
 };
 use crossdb_txn::{Engine, WriteTxn};
 use crossdb_types::key::{self, KeyColumn};
-use crossdb_types::record;
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
@@ -47,6 +46,8 @@ pub(crate) struct Member {
     pub(crate) pk: Btree,
     /// The parent table's ID and this table's columns that hold its key.
     pub(crate) parent: Option<(u32, Vec<usize>)>,
+    /// The table's node size class: its `DOC` chains' class and its inline limit (decisions 188 and 189).
+    pub(crate) node_class: u8,
 }
 
 /// The options of a re-placement (decisions 159 to 161), engine options.
@@ -259,7 +260,7 @@ impl PlacementGroup {
         let Some((parent, columns)) = &m.parent else {
             return Ok(None);
         };
-        let (_, values) = record::decode(&m.types, &r.body)?;
+        let values = crate::stored::decode(&m.types, &r.body, m.node_class, p, None)?;
         let key: Vec<Option<Value>> = columns
             .iter()
             .map(|&c| values.get(c).cloned().flatten())

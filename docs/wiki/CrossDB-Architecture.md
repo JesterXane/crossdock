@@ -901,6 +901,18 @@ Under the cap, the tracker's capacity doubles back towards its option (`Tracker:
 | Fallback counting | `crates/crossdb-access/src/tree.rs` (`split`); `crates/crossdb-table/src/forecast.rs` (`attach`, `fallbacks_per_million`) |
 | Tests | `crates/crossdb-table/tests/cap.rs` (usage, the cut back and re-placement waiting, growing back, change-buffer bytes, fallback events on and off) |
 
+### Stored documents (DB 18)
+
+`DOCUMENT` and `JSON` columns are stored in `row-record/2` records (wiki CrossDB-Storage-Format, "row-record/2"; decisions 188, 191 and 194). A value that does not fit in its row is written once to a chain of `DOC` pages (`page-doc/1`) in the table's node size class (decisions 44, 189 and 192).
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Records | `crates/crossdb-types/src/record.rs:63` (`encode_stored`), `:428` (`decode_stored`) | The encoder keeps every value inline when the record fits the longest record it is given. Otherwise it moves the largest top-level `DOCUMENT` or `JSON` value to overflow, one at a time, until the record fits (decision 194). The decoder reads each overflowed value through a callback, which checks its length and `crc32c/1`. |
+| Chains | `crates/crossdb-access/src/doc.rs:15` (`write`), `:121` (`read`), `:132` (`free`) | Allocates and formats one page per chunk; every page is newly allocated and formatted (decision 193). Reading follows `next` and checks every link: page type, class, first page, sequence, full chunks and total length. Freeing clears each page's `ALLOC` bit. Every step is logged in the caller's transaction, so it commits and rolls back with it. |
+| Tables | `crates/crossdb-table/src/stored.rs:16` (`max_record`), `:39` (`encode`), `:69` (`decode`), `:117` (`free`) | Gives the encoder the longest record the table's tree can hold after the entry's key and fixed bytes (for a placed table, the co-access entry's 8-byte coordinate and 16 fixed bytes). Reads chains on every get and scan, and refuses a chain outside the table's node class. |
+
+An insert probes with no writer (the record names page 0) for its unique and size checks, then writes the chains. An update reads the old row's chains as it decodes it, checks the new row, then writes the new chains and frees the old ones. A delete frees the row's chains. A rolled-back write leaves no chain allocated and the old chain in place (`crates/crossdb-table/tests/documents.rs`). Recovery redoes `DOC` format and rewrite records and undoes a rewrite (`crates/crossdb-recovery/src/apply.rs`).
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

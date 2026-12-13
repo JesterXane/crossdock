@@ -1049,6 +1049,45 @@ fn check_page_anchor(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-doc/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "DOC pages").
+fn check_page_doc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{doc_examples, summarize_doc};
+    let examples = doc_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::DocPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_doc(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// doc-binary/1 (DB 18): every image in `docs.txt` decodes to its document and encodes back to its bytes.
+fn check_doc_binary(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "docs.txt")?)
+        .map_err(|_| fail(dir, "docs.txt", 0, "file", "not UTF-8"))?;
+    crossdb_types::vectors::check_doc_binary_file(&text)
+        .map_err(|e| fail(dir, "docs.txt", e.line as u64, "vector", e.problem))
+}
+
+/// row-record/2 (DB 18): every record in `rows.txt` decodes, with its overflow chains, to its row, and encodes back
+/// to its bytes and chains.
+fn check_row_record_v2(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "rows.txt")?)
+        .map_err(|_| fail(dir, "rows.txt", 0, "file", "not UTF-8"))?;
+    crossdb_types::vectors::check_row_record_v2_file(&text)
+        .map_err(|e| fail(dir, "rows.txt", e.line as u64, "vector", e.problem))
+}
+
 /// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
 fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let (name, expected) = crossdb_page::golden::data_file_example();
@@ -1563,6 +1602,21 @@ pub const GOLDEN: &[Golden] = &[
         id: "lz4-block",
         version: 1,
         check: check_lz4_block,
+    },
+    Golden {
+        id: "page-doc",
+        version: 1,
+        check: check_page_doc,
+    },
+    Golden {
+        id: "doc-binary",
+        version: 1,
+        check: check_doc_binary,
+    },
+    Golden {
+        id: "row-record",
+        version: 2,
+        check: check_row_record_v2,
     },
 ];
 

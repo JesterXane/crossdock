@@ -16,7 +16,7 @@ use crossdb_types::record::{self, Overflowed};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
-/// (name, schema version, inline limit, columns as `<type> | <element text>`).
+/// (name, schema version, longest record, columns as `<type> | <element text>`).
 const ROWS: &[(&str, u32, usize, &[&str])] = &[
     (
         "inline-document-and-json",
@@ -37,7 +37,7 @@ const ROWS: &[(&str, u32, usize, &[&str])] = &[
     (
         "overflow",
         2,
-        32,
+        48,
         &[
             "INT32 | 1",
             "DOCUMENT | {\"lines\": [\"0123456789\", \"0123456789\", \"0123456789\"]}",
@@ -100,7 +100,7 @@ fn text() -> String {
         for c in *cols {
             let _ = writeln!(out, "column {c}");
         }
-        let _ = writeln!(out, "schema-version {schema}\ninline-limit {limit}");
+        let _ = writeln!(out, "schema-version {schema}\nmax-length {limit}");
         for (id, b) in &chains {
             let _ = writeln!(out, "chain {id} {}", hex(b));
         }
@@ -138,7 +138,6 @@ fn row_record_v2_golden_file() {
     // Decode each record from the file alone.
     let mut seen = 0;
     let mut cols: Vec<String> = Vec::new();
-    let mut limit = 0usize;
     let mut schema = 0u32;
     let mut chains: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
     for line in committed.lines() {
@@ -149,15 +148,14 @@ fn row_record_v2_golden_file() {
             cols.push(c.to_string());
         } else if let Some(v) = line.strip_prefix("schema-version ") {
             schema = v.parse().unwrap();
-        } else if let Some(v) = line.strip_prefix("inline-limit ") {
-            limit = v.parse().unwrap();
+        } else if line.starts_with("max-length ") {
         } else if let Some(c) = line.strip_prefix("chain ") {
             let (id, b) = c.split_once(' ').unwrap();
             chains.insert(id.parse().unwrap(), unhex(b));
         } else if let Some(b) = line.strip_prefix("bytes ") {
             let refs: Vec<&str> = cols.iter().map(String::as_str).collect();
             let (types, values) = case(&refs);
-            let got = record::decode_stored(&types, &unhex(b), limit, &mut |o: Overflowed| {
+            let got = record::decode_stored(&types, &unhex(b), &mut |o: Overflowed| {
                 chains
                     .get(&o.first)
                     .cloned()

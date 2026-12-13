@@ -25,13 +25,14 @@ use crossdb_access::{
 };
 use crossdb_txn::WriteTxn;
 use crossdb_types::key;
-use crossdb_types::record;
+use crossdb_types::record::{self, Overflowed};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
 use crate::def::{IndexDef, KeyPart, TableDef};
 use crate::error::TableError;
 use crate::placement::{Member, PlacementGroup, PlacementParent};
+use crate::stored;
 
 pub mod online;
 
@@ -375,6 +376,7 @@ impl Table {
                 key_columns: def.key_columns(&def.primary_key),
                 pk: pk.tree,
                 parent: link,
+                node_class: def.node_class,
             },
         );
         let tree = group.tree().tree();
@@ -498,29 +500,50 @@ impl Table {
         Ok(())
     }
 
-    /// The primary tree's entry of a row: its key and value.
-    fn entry(&self, uid: u64, row: &[Option<Value>]) -> Result<(Vec<u8>, Vec<u8>), TableError> {
+    /// The primary tree's entry of a row: its key and value, a `row-record/2` record (decision 188). With a writer,
+    /// values too large to store inline are written to new `DOC` chains; without one, the entry is a probe.
+    fn entry<W: PagesMut>(
+        &self,
+        uid: u64,
+        row: &[Option<Value>],
+        w: Option<&mut W>,
+    ) -> Result<(Vec<u8>, Vec<u8>), TableError> {
         let k = key_of(&self.key_columns, &self.def.primary_key, row)?;
         let mut v = uid.to_le_bytes().to_vec();
-        v.extend(record::encode(&self.types, row, self.def.schema_version)?);
+        let max = stored::max_record(&self.tree, &k, 8);
+        v.extend(stored::encode(
+            &self.types,
+            row,
+            self.def.schema_version,
+            self.def.node_class,
+            max,
+            w,
+        )?);
         Ok((k, v))
     }
 
-    fn decode(&self, value: &[u8]) -> Result<Row, TableError> {
+    /// The row a primary tree value holds, reading its `DOC` chains through `p`; each chain is added to `chains`
+    /// when given.
+    fn decode<P: Pages>(
+        &self,
+        p: &P,
+        value: &[u8],
+        chains: Option<&mut Vec<Overflowed>>,
+    ) -> Result<Row, TableError> {
         let uid = uid_at(value)?;
-        let (_, values) = record::decode(&self.types, &value[8..])?;
-        if values.len() != self.types.len() {
-            return Err(TableError::row(
-                "a stored row has the wrong number of values",
-            ));
-        }
+        let values = stored::decode(&self.types, &value[8..], self.def.node_class, p, chains)?;
         Ok(Row { uid, values })
     }
 
     /// Every entry a row has: the primary tree's, then each index's (`None` where a filtered index leaves the
-    /// row out).
-    fn entries(&self, uid: u64, row: &[Option<Value>]) -> Result<Entries, TableError> {
-        let (k, v) = self.entry(uid, row)?;
+    /// row out). With a writer, the primary entry's large values are written to new `DOC` chains.
+    fn entries<W: PagesMut>(
+        &self,
+        uid: u64,
+        row: &[Option<Value>],
+        w: Option<&mut W>,
+    ) -> Result<Entries, TableError> {
+        let (k, v) = self.entry(uid, row, w)?;
         check_size(&self.tree, &k, &v)?;
         let mut indexes = Vec::with_capacity(self.indexes.len());
         for (n, i) in self.indexes.iter().enumerate() {
@@ -556,9 +579,23 @@ impl Table {
         }
     }
 
-    /// A placed row's body in the group's tree: its `row-record/1` encoding.
-    fn body(&self, row: &[Option<Value>]) -> Result<Vec<u8>, TableError> {
-        Ok(record::encode(&self.types, row, self.def.schema_version)?)
+    /// A placed row's body in the group's tree: its `row-record/2` encoding (decision 188). With a writer, values too
+    /// large to store inline are written to new `DOC` chains; without one, the body is a probe.
+    fn body<W: PagesMut>(
+        &self,
+        row: &[Option<Value>],
+        w: Option<&mut W>,
+    ) -> Result<Vec<u8>, TableError> {
+        // A co-access entry: an 8-byte coordinate key, then the table ID, the UID and the body.
+        let max = stored::max_record(&self.tree, &[0; 8], 16);
+        stored::encode(
+            &self.types,
+            row,
+            self.def.schema_version,
+            self.def.node_class,
+            max,
+            w,
+        )
     }
 
     /// Each secondary index's entry of a row (`None` where a filtered index leaves it out), sizes checked.
@@ -591,8 +628,8 @@ impl Table {
         near: Option<u64>,
     ) -> Result<u64, TableError> {
         self.check_row(row)?;
-        let body = self.body(row)?;
-        self.check_placed_size(&body)?;
+        let probe_body = self.body::<crossdb_access::Writer<'_>>(row, None)?;
+        self.check_placed_size(&probe_body)?;
         let (pk_key, _) = pl.pk.entry(0, row)?;
         let probe = self.index_entries(0, row)?;
         let anchor = {
@@ -623,6 +660,7 @@ impl Table {
         let indexes = self.index_entries(uid, row)?;
         let mut pages = w.pages();
         let mut p = QuietMut(&mut pages);
+        let body = self.body(row, Some(&mut p))?;
         pl.group
             .tree()
             .insert_after(&mut p, anchor, self.id as u32, uid, &body)?;
@@ -649,13 +687,15 @@ impl Table {
             .filter(|r| u64::from(r.table) == self.id))
     }
 
-    fn row_of(&self, r: &Record) -> Result<Row, TableError> {
-        let (_, values) = record::decode(&self.types, &r.body)?;
-        if values.len() != self.types.len() {
-            return Err(TableError::row(
-                "a stored row has the wrong number of values",
-            ));
-        }
+    /// The row a placed record holds, reading its `DOC` chains through `p`; each chain is added to `chains` when
+    /// given.
+    fn row_of<P: Pages>(
+        &self,
+        p: &P,
+        r: &Record,
+        chains: Option<&mut Vec<Overflowed>>,
+    ) -> Result<Row, TableError> {
+        let values = stored::decode(&self.types, &r.body, self.def.node_class, p, chains)?;
         Ok(Row { uid: r.uid, values })
     }
 
@@ -666,7 +706,7 @@ impl Table {
         uid: u64,
     ) -> Result<Option<Row>, TableError> {
         self.record(pl, p, uid)?
-            .map(|r| self.row_of(&r))
+            .map(|r| self.row_of(p, &r, None))
             .transpose()
     }
 
@@ -678,14 +718,15 @@ impl Table {
         row: &[Option<Value>],
     ) -> Result<bool, TableError> {
         self.check_row(row)?;
-        let body = self.body(row)?;
-        self.check_placed_size(&body)?;
+        let probe_body = self.body::<crossdb_access::Writer<'_>>(row, None)?;
+        self.check_placed_size(&probe_body)?;
         let mut pages = w.pages();
         let mut p = QuietMut(&mut pages);
         let Some(r) = self.record(pl, &p, uid)? else {
             return Ok(false);
         };
-        let old = self.row_of(&r)?;
+        let mut chains = Vec::new();
+        let old = self.row_of(&p, &r, Some(&mut chains))?;
         let (pk_before, pk_after) = (pl.pk.entry(uid, &old.values)?, pl.pk.entry(uid, row)?);
         let before = self.index_entries(uid, &old.values)?;
         let after = self.index_entries(uid, row)?;
@@ -701,6 +742,10 @@ impl Table {
                 return Err(TableError::Unique { index: Some(n) });
             }
         }
+        // The new value's chains are written and the old ones freed only once every check has passed (decision
+        // 44: a chain is written once).
+        let body = self.body(row, Some(&mut p))?;
+        stored::free(&mut p, &chains)?;
         pl.group.tree().update(&mut p, uid, &body)?;
         put(&pl.pk.tree, &mut p, &pk_before, &pk_after)?;
         for (n, i) in self.indexes.iter().enumerate() {
@@ -729,12 +774,14 @@ impl Table {
         let Some(r) = self.record(pl, &p, uid)? else {
             return Ok(false);
         };
-        let old = self.row_of(&r)?;
+        let mut chains = Vec::new();
+        let old = self.row_of(&p, &r, Some(&mut chains))?;
         let (pk_key, _) = pl.pk.entry(uid, &old.values)?;
         let mut keys = Vec::with_capacity(self.indexes.len());
         for (n, i) in self.indexes.iter().enumerate() {
             keys.push(i.entry_if(n, uid, &old.values)?.map(|(k, _)| k));
         }
+        stored::free(&mut p, &chains)?;
         // Clears the Locator entry too.
         pl.group.tree().delete(&mut p, uid)?;
         pl.pk.tree.delete(&mut p, &pk_key)?;
@@ -748,9 +795,14 @@ impl Table {
 
     /// The row an entry of the rows tree holds, as an online build's difference gives it: `None` for a record of
     /// another table in a placed table's group.
-    pub(crate) fn decode_entry(&self, key: &[u8], value: &[u8]) -> Result<Option<Row>, TableError> {
+    pub(crate) fn decode_entry<P: Pages>(
+        &self,
+        p: &P,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<Option<Row>, TableError> {
         match &self.placement {
-            None => self.decode(value).map(Some),
+            None => self.decode(p, value, None).map(Some),
             Some(_) => {
                 if value.len() < 16 {
                     return Err(TableError::row(
@@ -769,7 +821,7 @@ impl Table {
                     uid: uid_at(&value[8..])?,
                     body: value[16..].to_vec(),
                 };
-                self.row_of(&r).map(Some)
+                self.row_of(p, &r, None).map(Some)
             }
         }
     }
@@ -801,7 +853,7 @@ impl TableStore for Table {
         }
         self.check_row(row)?;
         // Encode with a placeholder UID first so a refused row takes no UID.
-        let probe = self.entries(0, row)?;
+        let probe = self.entries::<crossdb_access::Writer<'_>>(0, row, None)?;
         {
             let pages = w.pages();
             let p = Quiet(&pages);
@@ -818,9 +870,9 @@ impl TableStore for Table {
             }
         }
         let uid = w.new_uid()?;
-        let entries = self.entries(uid, row)?;
         let mut pages = w.pages();
         let mut p = QuietMut(&mut pages);
+        let entries = self.entries(uid, row, Some(&mut p))?;
         self.tree
             .insert(&mut p, &entries.primary.0, &entries.primary.1)?;
         for (i, e) in self.indexes.iter().zip(&entries.indexes) {
@@ -846,9 +898,12 @@ impl TableStore for Table {
         let Some((_, old_value)) = self.tree.get_by_uid(&p, uid)? else {
             return Ok(false);
         };
-        let old = self.decode(&old_value)?;
-        let before = self.entries(uid, &old.values)?;
-        let after = self.entries(uid, row)?;
+        let mut chains = Vec::new();
+        let old = self.decode(&p, &old_value, Some(&mut chains))?;
+        let mut before = self.entries::<crossdb_access::Writer<'_>>(uid, &old.values, None)?;
+        // The stored value, not a probe's re-encoding: its chain pointers name real pages.
+        before.primary.1 = old_value;
+        let mut after = self.entries::<crossdb_access::Writer<'_>>(uid, row, None)?;
         if after.primary.0 != before.primary.0 && self.tree.get(&p, &after.primary.0)?.is_some() {
             return Err(TableError::Unique { index: None });
         }
@@ -861,6 +916,10 @@ impl TableStore for Table {
                 return Err(TableError::Unique { index: Some(n) });
             }
         }
+        // The new value's chains are written and the old ones freed only once every check has passed (decision
+        // 44: a chain is written once).
+        after.primary = self.entry(uid, row, Some(&mut p))?;
+        stored::free(&mut p, &chains)?;
         put(&self.tree, &mut p, &before.primary, &after.primary)?;
         for (n, i) in self.indexes.iter().enumerate() {
             match (&before.indexes[n], &after.indexes[n]) {
@@ -886,12 +945,14 @@ impl TableStore for Table {
         let Some((key, value)) = self.tree.get_by_uid(&p, uid)? else {
             return Ok(false);
         };
-        let old = self.decode(&value)?;
+        let mut chains = Vec::new();
+        let old = self.decode(&p, &value, Some(&mut chains))?;
         // Evaluate every filter before the first change, so a filter error changes nothing.
         let mut keys = Vec::with_capacity(self.indexes.len());
         for (n, i) in self.indexes.iter().enumerate() {
             keys.push(i.entry_if(n, uid, &old.values)?.map(|(k, _)| k));
         }
+        stored::free(&mut p, &chains)?;
         self.tree.delete(&mut p, &key)?;
         for (i, k) in self.indexes.iter().zip(&keys) {
             if let Some(k) = k {
@@ -907,7 +968,7 @@ impl TableStore for Table {
             return self.get_placed(pl, p, uid);
         }
         match self.tree.get_by_uid(p, uid)? {
-            Some((_, v)) => Ok(Some(self.decode(&v)?)),
+            Some((_, v)) => Ok(Some(self.decode(p, &v, None)?)),
             None => Ok(None),
         }
     }
@@ -932,7 +993,7 @@ impl TableStore for Table {
             };
         }
         match self.tree.get(p, &k)? {
-            Some(v) => Ok(Some(self.decode(&v)?)),
+            Some(v) => Ok(Some(self.decode(p, &v, None)?)),
             None => Ok(None),
         }
     }
@@ -970,7 +1031,7 @@ impl<P: Pages> Iterator for RowScan<'_, P> {
         Some(
             item.map_err(TableError::from)
                 .and_then(|(_, v)| match &self.table.placement {
-                    None => self.table.decode(&v),
+                    None => self.table.decode(self.pages, &v, None),
                     Some(pl) => {
                         let uid = uid_at(&v)?;
                         self.table.get_placed(pl, self.pages, uid)?.ok_or_else(|| {

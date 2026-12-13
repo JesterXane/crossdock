@@ -550,7 +550,7 @@ An **element block** holds m elements of one type: `u32` m, 4 reserved zero byte
 
 ## row-record/2
 
-Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 and 191; rule 14).
+Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189, 191 and 194; rule 14).
 
 `row-record/2` is [`row-record/1`](#row-record1) with record version 2, and with new bytes for `DOCUMENT` and `JSON` columns only (decision 188). Every other type, the header, the null bitmap, the fixed part, the offset array and the padding are as in version 1, and a nested `ROW` value is a version 2 record. Version 1 records stay readable; new records are version 2.
 
@@ -561,7 +561,9 @@ A non-NULL `DOCUMENT` or `JSON` column's bytes start with a form byte:
 | 1, inline | for `DOCUMENT`, a [`doc-binary/1`](#doc-binary1) image; for `JSON`, the UTF-8 text as received (rule 5 keeps it verbatim) |
 | 2, overflow | the raw page ID of the first [`DOC` page](#doc-pages-page-doc1) (`u64`), the stored bytes' length (`u64`), and their `crc32c/1` (`u32`): 20 bytes |
 
-A value is stored inline when its form-1 bytes take at most a quarter of the table's node size, and in overflow otherwise (decision 44). The stored bytes of an overflowed value are the bytes form 1 would have held after the form byte. A decoder rejects any other form byte, an overflow body that is not exactly 20 bytes, a page ID that is not of the table's node class, and a length that would fit inline. Reading the chain checks the length and the CRC against the pages' chunks.
+**Which values overflow** (decision 194, approved by the user on 2026-12-13, replacing decision 188's quarter-of-a-node limit). The writer knows the longest record it can store: what is left of the tree's [largest entry](#btree-pages-page-btree1) after the entry's key and fixed bytes. Every value is stored inline when the record then fits. Otherwise the writer moves values to overflow one at a time, each time the top-level `DOCUMENT` or `JSON` column with the most form-1 bytes still inline (on a tie, the first such column), until the record fits or no inline value is longer than an overflow body (21 bytes with its form byte). A record that still does not fit is refused, as in version 1. A value nested in a `ROW` value is always inline. The stored bytes of an overflowed value are the bytes form 1 would have held after the form byte (decision 44).
+
+A decoder rejects any other form byte, an overflow body that is not exactly 20 bytes, a page ID that is not of the table's node class, and an overflowed value of at most 20 stored bytes (inline it would take no more than its pointer). Reading the chain checks the length and the CRC against the pages' chunks.
 
 ## row-key/1
 
@@ -1144,7 +1146,7 @@ Approved by the user on 2026-12-11 (DB 18, JAM-745, decisions 66 and 67; rule 14
 | 6 | append delta | none | a [delta](#compressed-leaves) | append the delta to the compressed leaf's delta area and raise its delta count by 1; the page must be a compressed leaf with room for it, and slot must be 0 | operation 7 with the same delta |
 | 7 | remove delta | a delta | none | remove the compressed leaf's last delta, which must equal the record's delta, and lower its delta count by 1; slot must be 0 | operation 6 with the same delta |
 
-Operations 2 to 4 apply only to an uncompressed node, and operations 6 and 7 only to a compressed leaf (decision 135; operation 7 is how a rollback undoes operation 6, logged in its CLR). Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order (for a compressed leaf, the same image length and the same entries after its deltas are applied). The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A page that exists and is reused after it was freed is never formatted again, because a format has no undo; a rewrite from its old body makes it the new node.
+Operations 2 to 4 apply only to an uncompressed node, and operations 6 and 7 only to a compressed leaf (decision 135; operation 7 is how a rollback undoes operation 6, logged in its CLR). Before a rewrite is applied, the page must hold the same node as the record's old body (for an undo, its new body): the same level, kind, codec, flags, siblings, first child, fences and entries in the same order (for a compressed leaf, the same image length and the same entries after its deltas are applied). The bytes may differ: undoing in-page inserts and deletes one by one gives back a node's entries, but not always its byte layout, because an insert may have compacted the page. A newly allocated page is formatted whatever it held before (decision 193, following decision 78): the allocator never hands a transaction a page it freed itself, so the format, which has no undo, loses nothing a rollback needs.
 
 A split, a merge, a fence or sibling change and compaction are each one rewrite per page changed. One caused by a user's write is logged in that writer's transaction and commits or rolls back with it; structure work done between user transactions (bulk load, the online build, scheduler jobs) runs in a system transaction of its own (decision 68, amending decision 23). A rewrite's slot is 0, and both its lengths are `page_len − 72`, where `page_len` follows from the page ID.
 
@@ -1225,7 +1227,7 @@ Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 a
 
 The change's slot is 0 for both operations. Each body is checked as a `DOC` page's fields for the change's page: the page's class is 12 to 16, the body's length is 24 plus its chunk length, and the fields pass the [DOC page checks](#doc-pages-page-doc1).
 
-As for `BTREE` pages, a page reused after it was freed is never formatted again: a rewrite from its old body makes it the new page.
+As for `BTREE` pages, a newly allocated page is formatted whatever it held before (decision 193, following decision 78): the allocator never hands a transaction a page it freed itself, so the format loses nothing a rollback needs. A rewrite changes a `DOC` page the transaction already holds.
 
 ### Checkpoint records (DB 17)
 

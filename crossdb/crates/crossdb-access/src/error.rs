@@ -51,7 +51,7 @@ impl fmt::Display for AccessError {
                 write!(f, "no {what} is left to hand out: they stop below {limit}")
             }
             AccessError::Invalid { what } => write!(f, "{what}"),
-            AccessError::Corrupt { page, what } => write!(f, "B+tree page {page}: {what}"),
+            AccessError::Corrupt { page, what } => write!(f, "page {page}: {what}"),
         }
     }
 }

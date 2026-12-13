@@ -264,7 +264,7 @@ impl<'e> OnlineBuild<'e> {
         let entries = |rows: &[Pair]| -> Result<BTreeSet<Pair>, TableError> {
             let mut out = BTreeSet::new();
             for (k, v) in rows {
-                let Some(row) = self.table.decode_entry(k, v)? else {
+                let Some(row) = self.table.decode_entry(&*p, k, v)? else {
                     continue;
                 };
                 if let Some(e) = self.index.entry_if(self.position, row.uid, &row.values)? {
