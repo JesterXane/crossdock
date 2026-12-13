@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use crossdb_access::{BtreeStats, Snapshot, UidBlocks, Writer};
+use crossdb_access::{BtreeStats, Snapshot, Trace, TraceSink, UidBlocks, Writer};
 use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
@@ -111,7 +111,12 @@ pub struct Engine {
     uids: Mutex<UidBlocks>,
     /// The B+tree counters every page view counts on (DB 18 decision 128).
     btree: BtreeStats,
+    /// Where sampled transactions' read traces go (DB 18 decision 153); none until the table layer installs one.
+    trace_sink: RwLock<Option<Arc<dyn TraceSink>>>,
 }
+
+/// A sampled transaction's read trace and the sink it goes to when the transaction ends.
+type Traced = Option<(Arc<dyn TraceSink>, Trace)>;
 
 impl Engine {
     /// Opens the data directory of `storage`: the log and the page store, then recovery (DB 17), then the background
@@ -167,6 +172,7 @@ impl Engine {
             recovery,
             uids: Mutex::new(UidBlocks::new()),
             btree: BtreeStats::new(telemetry.map(|t| &**t)),
+            trace_sink: RwLock::new(None),
         };
         engine.create_anchor()?;
         engine.drop_abandoned_builds()?;
@@ -216,6 +222,25 @@ impl Engine {
     /// The B+tree counters (DB 18 decisions 127 to 129).
     pub fn btree_stats(&self) -> &BtreeStats {
         &self.btree
+    }
+
+    /// Installs (or, with `None`, removes) the sink that sampled transactions' read traces go to (DB 18 decision
+    /// 153). Transactions that began before keep the sink they began with.
+    pub fn set_trace_sink(&self, sink: Option<Arc<dyn TraceSink>>) {
+        *self
+            .trace_sink
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// A trace for a transaction beginning now, when a sink is installed and samples it.
+    fn traced(&self) -> Traced {
+        let sink = self
+            .trace_sink
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        sink.sample().then(|| (sink, Trace::new()))
     }
 
     /// What recovery found and did when the engine opened.
@@ -302,12 +327,14 @@ impl Engine {
         if let Some(s) = &self.stats {
             s.readers.add(1);
         }
+        drop(r);
         ReadTxn {
             engine: self,
             id,
             seq,
             began,
             expired,
+            trace: self.traced(),
         }
     }
 
@@ -374,6 +401,7 @@ impl Engine {
             engine: self,
             txn,
             done: false,
+            trace: self.traced(),
         })
     }
 
@@ -408,6 +436,7 @@ pub struct ReadTxn<'e> {
     seq: u64,
     began: Instant,
     expired: Arc<AtomicBool>,
+    trace: Traced,
 }
 
 impl ReadTxn<'_> {
@@ -420,7 +449,9 @@ impl ReadTxn<'_> {
     /// and the poisoned error once the instance is poisoned.
     pub fn pages(&self) -> Result<Snapshot<'_>, TxnError> {
         self.check()?;
-        Ok(Snapshot::new(&self.engine.cache, self.seq).with_stats(&self.engine.btree))
+        Ok(Snapshot::new(&self.engine.cache, self.seq)
+            .with_stats(&self.engine.btree)
+            .with_trace(self.trace.as_ref().map(|(_, t)| t)))
     }
 
     /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then. Once the instance
@@ -442,6 +473,14 @@ impl ReadTxn<'_> {
 impl Drop for ReadTxn<'_> {
     fn drop(&mut self) {
         self.engine.end_reader(self.id, None);
+        finish(&mut self.trace);
+    }
+}
+
+/// Hands a sampled transaction's trace to its sink.
+fn finish(trace: &mut Traced) {
+    if let Some((sink, t)) = trace.take() {
+        sink.finish(t.into_notes());
     }
 }
 
@@ -451,6 +490,7 @@ pub struct WriteTxn<'e> {
     engine: &'e Engine,
     txn: u64,
     done: bool,
+    trace: Traced,
 }
 
 impl WriteTxn<'_> {
@@ -460,7 +500,9 @@ impl WriteTxn<'_> {
 
     /// The pages as this transaction sees them, and its changes, for the access methods (DB 18).
     pub fn pages(&mut self) -> Writer<'_> {
-        Writer::new(&self.engine.cache, self.txn).with_stats(&self.engine.btree)
+        Writer::new(&self.engine.cache, self.txn)
+            .with_stats(&self.engine.btree)
+            .with_trace(self.trace.as_ref().map(|(_, t)| t))
     }
 
     /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction
@@ -565,5 +607,6 @@ impl Drop for WriteTxn<'_> {
             let _ = self.undo();
         }
         self.engine.queue.release();
+        finish(&mut self.trace);
     }
 }

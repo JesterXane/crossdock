@@ -21,7 +21,7 @@ use crossdb_page::btree::COORDINATE_LEN;
 
 use crate::error::AccessError;
 use crate::locator::Locator;
-use crate::pages::{Pages, PagesMut};
+use crate::pages::{Pages, PagesMut, QuietMut};
 use crate::scan::{Direction, Scan};
 use crate::tree::Btree;
 
@@ -118,10 +118,15 @@ impl CoAccessTree {
     /// The record at `coordinate`.
     pub fn at<P: Pages>(&self, p: &P, coordinate: u64) -> Result<Option<Record>, AccessError> {
         let key = key_of(coordinate);
-        self.tree
+        let r = self
+            .tree
             .get(p, &key)?
             .map(|v| Record::from_entry(&key, &v))
-            .transpose()
+            .transpose()?;
+        if let (Some(r), Some(t)) = (&r, p.trace()) {
+            t.record(r.uid);
+        }
+        Ok(r)
     }
 
     /// The record whose UID is `uid`, found through its Locator entry: `None` when the Locator has none, or the
@@ -143,7 +148,7 @@ impl CoAccessTree {
     ) -> Result<Records<'p, P>, AccessError> {
         let (lk, hk) = (low.map(key_of), high.map(key_of));
         let inner = self.tree.scan(p, as_ref(&lk), as_ref(&hk), dir)?;
-        Ok(Records { inner })
+        Ok(Records { pages: p, inner })
     }
 
     /// The last coordinate in the tree.
@@ -166,6 +171,8 @@ impl CoAccessTree {
         uid: u64,
         body: &[u8],
     ) -> Result<Placed, AccessError> {
+        // The engine's own reads here are not the transaction's (decision 153).
+        let w = &mut QuietMut(w);
         let value = value_of(table, uid, body);
         let after = match after {
             Some(c) => {
@@ -279,6 +286,7 @@ impl CoAccessTree {
         uid: u64,
         body: &[u8],
     ) -> Result<bool, AccessError> {
+        let w = &mut QuietMut(w);
         let Some(r) = self.get(w, uid)? else {
             return Ok(false);
         };
@@ -289,6 +297,7 @@ impl CoAccessTree {
 
     /// Deletes record `uid` and clears its Locator entry; returns the record, or `None` when the tree has none.
     pub fn delete<W: PagesMut>(&self, w: &mut W, uid: u64) -> Result<Option<Record>, AccessError> {
+        let w = &mut QuietMut(w);
         let Some(r) = self.get(w, uid)? else {
             return Ok(None);
         };
@@ -308,6 +317,7 @@ fn as_ref(b: &Bound<[u8; COORDINATE_LEN]>) -> Bound<&[u8]> {
 
 /// The records of a co-access scan.
 pub struct Records<'p, P: Pages> {
+    pages: &'p P,
     inner: Scan<'p, P>,
 }
 
@@ -315,10 +325,13 @@ impl<P: Pages> Iterator for Records<'_, P> {
     type Item = Result<Record, AccessError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        Some(
-            self.inner
-                .next()?
-                .and_then(|(k, v)| Record::from_entry(&k, &v)),
-        )
+        let r = self
+            .inner
+            .next()?
+            .and_then(|(k, v)| Record::from_entry(&k, &v));
+        if let (Ok(r), Some(t)) = (&r, self.pages.trace()) {
+            t.record(r.uid);
+        }
+        Some(r)
     }
 }

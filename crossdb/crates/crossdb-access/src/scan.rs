@@ -12,7 +12,7 @@ use crossdb_page::{BtreePage, PageId};
 
 use crate::error::AccessError;
 use crate::pages::Pages;
-use crate::tree::{Btree, Contents, Entry, child_at};
+use crate::tree::{Btree, Contents, Entry, child_at, note_leaf};
 
 /// Which way a scan goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +130,7 @@ impl Btree {
             parent: None,
             returned: 0,
         };
+        note_leaf(pages, leaf);
         scan.look_ahead(leaf, &bytes)?;
         scan.at = Some((bytes, slot));
         Ok(scan)
@@ -153,6 +154,7 @@ impl<P: Pages> Scan<'_, P> {
             return Ok(None);
         };
         let bytes = Contents::of(self.tree.page(self.pages, id)?);
+        note_leaf(self.pages, id);
         self.look_ahead(id, &bytes)?;
         let slot = match self.dir {
             Direction::Forward => 0,

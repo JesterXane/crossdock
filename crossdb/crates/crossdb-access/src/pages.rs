@@ -9,6 +9,7 @@ use crossdb_wal::{PageChange, PageOp};
 
 use crate::error::AccessError;
 use crate::stats::BtreeStats;
+use crate::trace::Trace;
 
 /// Reads pages.
 pub trait Pages {
@@ -23,6 +24,11 @@ pub trait Pages {
 
     /// The B+tree counters this view counts on (DB 18 decision 128); `None` counts nothing.
     fn stats(&self) -> Option<&BtreeStats> {
+        None
+    }
+
+    /// The read trace this view notes on when its transaction is sampled (DB 18 decision 153); `None` notes nothing.
+    fn trace(&self) -> Option<&Trace> {
         None
     }
 }
@@ -56,6 +62,7 @@ pub struct Snapshot<'c> {
     cache: &'c PageCache,
     seq: u64,
     stats: Option<&'c BtreeStats>,
+    trace: Option<&'c Trace>,
 }
 
 impl<'c> Snapshot<'c> {
@@ -64,6 +71,7 @@ impl<'c> Snapshot<'c> {
             cache,
             seq,
             stats: None,
+            trace: None,
         }
     }
 
@@ -73,6 +81,11 @@ impl<'c> Snapshot<'c> {
             stats: Some(stats),
             ..self
         }
+    }
+
+    /// The same view, noting its reads on `trace` when there is one (decision 153).
+    pub fn with_trace(self, trace: Option<&'c Trace>) -> Snapshot<'c> {
+        Snapshot { trace, ..self }
     }
 
     pub fn seq(&self) -> u64 {
@@ -92,6 +105,10 @@ impl Pages for Snapshot<'_> {
     fn stats(&self) -> Option<&BtreeStats> {
         self.stats
     }
+
+    fn trace(&self) -> Option<&Trace> {
+        self.trace
+    }
 }
 
 /// The pages as transaction `txn` sees them, and its changes. When `txn` is the cache's writer
@@ -100,6 +117,7 @@ pub struct Writer<'c> {
     cache: &'c PageCache,
     txn: u64,
     stats: Option<&'c BtreeStats>,
+    trace: Option<&'c Trace>,
 }
 
 impl<'c> Writer<'c> {
@@ -108,6 +126,7 @@ impl<'c> Writer<'c> {
             cache,
             txn,
             stats: None,
+            trace: None,
         }
     }
 
@@ -117,6 +136,11 @@ impl<'c> Writer<'c> {
             stats: Some(stats),
             ..self
         }
+    }
+
+    /// The same view, noting its reads on `trace` when there is one (decision 153).
+    pub fn with_trace(self, trace: Option<&'c Trace>) -> Writer<'c> {
+        Writer { trace, ..self }
     }
 
     pub fn txn(&self) -> u64 {
@@ -136,6 +160,10 @@ impl Pages for Writer<'_> {
     fn stats(&self) -> Option<&BtreeStats> {
         self.stats
     }
+
+    fn trace(&self) -> Option<&Trace> {
+        self.trace
+    }
 }
 
 impl PagesMut for Writer<'_> {
@@ -148,5 +176,50 @@ impl PagesMut for Writer<'_> {
 
     fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
         Ok(self.cache.change(self.txn, change)?.lsn)
+    }
+}
+
+/// A view that reads as `P` does but notes nothing on its trace: for the engine's own reads (placement walks, gap
+/// searches, relabels), which are not the transaction's reads (decision 153).
+pub struct Quiet<'a, P: ?Sized>(pub &'a P);
+
+impl<P: Pages + ?Sized> Pages for Quiet<'_, P> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.0.page(id)
+    }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.0.prefetch(ids);
+    }
+
+    fn stats(&self) -> Option<&BtreeStats> {
+        self.0.stats()
+    }
+}
+
+/// [`Quiet`] for a writer.
+pub struct QuietMut<'a, W: ?Sized>(pub &'a mut W);
+
+impl<W: PagesMut + ?Sized> Pages for QuietMut<'_, W> {
+    fn page(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.0.page(id)
+    }
+
+    fn prefetch(&self, ids: &[PageId]) {
+        self.0.prefetch(ids);
+    }
+
+    fn stats(&self) -> Option<&BtreeStats> {
+        self.0.stats()
+    }
+}
+
+impl<W: PagesMut + ?Sized> PagesMut for QuietMut<'_, W> {
+    fn committed(&self, id: PageId) -> Result<Option<PageRef>, AccessError> {
+        self.0.committed(id)
+    }
+
+    fn change(&mut self, change: PageChange) -> Result<u64, AccessError> {
+        self.0.change(change)
     }
 }

@@ -94,6 +94,10 @@ impl<W: PagesMut> Pages for Located<'_, W> {
     fn stats(&self) -> Option<&crate::stats::BtreeStats> {
         self.inner.stats()
     }
+
+    fn trace(&self) -> Option<&crate::trace::Trace> {
+        self.inner.trace()
+    }
 }
 
 impl<W: PagesMut> PagesMut for Located<'_, W> {
@@ -131,6 +135,13 @@ impl<W: PagesMut> PagesMut for Located<'_, W> {
             None => {}
         }
         Ok(lsn)
+    }
+}
+
+/// Notes on the view's read trace, if it has one, that a read reached leaf `leaf` (decision 153).
+pub(crate) fn note_leaf<P: Pages>(p: &P, leaf: PageId) {
+    if let Some(t) = p.trace() {
+        t.leaf(leaf);
     }
 }
 
@@ -501,6 +512,7 @@ impl Btree {
     pub fn get<P: Pages>(&self, p: &P, key: &[u8]) -> Result<Option<Vec<u8>>, AccessError> {
         self.count(p, crate::stats::Op::Lookup);
         let leaf = self.leaf_for(p, key)?;
+        note_leaf(p, leaf);
         let c = Contents::of(self.read(p, leaf)?);
         let n = node(&c);
         Ok(n.search(key).ok().map(|s| n.value(s).to_vec()))
@@ -547,6 +559,7 @@ impl Btree {
         if self.leaf_for(p, &key)? != leaf {
             return Ok(None);
         }
+        note_leaf(p, leaf);
         Ok(Some((key, value)))
     }
 

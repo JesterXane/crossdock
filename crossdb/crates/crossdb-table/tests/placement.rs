@@ -578,3 +578,58 @@ fn an_online_index_build_on_a_placed_table_matches_an_offline_one() {
     assert_eq!(got.len(), 7);
     assert_eq!(got.iter().filter(|inc| inc[0] == int(1)).count(), 3);
 }
+
+#[test]
+fn the_tracker_counts_leaf_pairs_and_drift_from_sampled_reads_only() {
+    use crossdb_table::{Tracker, TrackerOptions};
+    let engine = open(&scratch("tracker"));
+    let shop = create(&engine);
+    fill(&engine, &shop);
+    // Spread order 3's family away from order 1's: many lines on order 2 between them.
+    let mut w = engine.begin_write().unwrap();
+    for l in 3..=400 {
+        shop.lines
+            .insert(&mut w, &[int(2), int(l), text("filler")])
+            .unwrap();
+    }
+    w.commit().unwrap();
+    let tracker = Arc::new(Tracker::new(TrackerOptions {
+        sample_every: 1,
+        capacity: 64,
+        age_every: 0,
+    }));
+    engine.set_trace_sink(Some(tracker.clone()));
+    // A write transaction's own reads (uniqueness checks, the placement walk) are not noted.
+    let mut w = engine.begin_write().unwrap();
+    shop.lines
+        .insert(&mut w, &[int(1), int(5), text("sku-5")])
+        .unwrap();
+    w.commit().unwrap();
+    assert_eq!(tracker.sampled(), 1);
+    assert!(tracker.pairs().is_empty() && tracker.records().is_empty());
+    // Each read reads order 1, then order 3: two leaves far apart.
+    let (o1, o3) = {
+        let r = engine.begin_read();
+        let p = r.pages().unwrap();
+        (
+            shop.orders.get_by_key(&p, &[int(1)]).unwrap().unwrap().uid,
+            shop.orders.get_by_key(&p, &[int(3)]).unwrap().unwrap().uid,
+        )
+    };
+    for _ in 0..10 {
+        let r = engine.begin_read();
+        let p = r.pages().unwrap();
+        shop.orders.get(&p, o1).unwrap().unwrap();
+        shop.orders.get(&p, o3).unwrap().unwrap();
+    }
+    assert_eq!(tracker.sampled(), 12);
+    let top = tracker.pairs()[0];
+    assert!(top.count >= 10, "{top:?}");
+    assert_eq!(tracker.drift(o1), 1.0);
+    assert_eq!(tracker.drift(o3), 1.0);
+    engine.set_trace_sink(None);
+    let r = engine.begin_read();
+    shop.orders.get(&r.pages().unwrap(), o1).unwrap();
+    drop(r);
+    assert_eq!(tracker.sampled(), 12);
+}

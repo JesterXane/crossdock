@@ -8,6 +8,7 @@ pub mod def;
 pub mod error;
 pub mod placement;
 pub mod table;
+pub mod track;
 
 pub use crossdb_access::Direction;
 pub use def::{ColumnDef, IndexDef, KeyPart, RowFilter, TableDef};
@@ -17,3 +18,4 @@ pub use table::online::{OnlineBuild, OnlineOptions};
 pub use table::{
     Index, IndexEntry, IndexScan, KeyBound, Row, RowScan, SecondaryIndex, Table, TableStore,
 };
+pub use track::{PairCount, RecordCount, Tracker, TrackerOptions};

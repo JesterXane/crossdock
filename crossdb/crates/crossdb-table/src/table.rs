@@ -5,7 +5,7 @@
 //! index maps its key's bytes to the UID, then the `INCLUDE` columns' `row-record/1` body when it has any; a
 //! non-unique index appends the UID, 8 bytes big-endian, to each key so every key is distinct (decision 28).
 //!
-//! **Writes** run inside the writer's transaction. Each one checks the row, the primary key and every unique index
+//! **Writes** run inside the writer's transaction; their own reads are not noted on a read trace (decision 153). Each one checks the row, the primary key and every unique index
 //! first, and every entry's size, then changes the primary tree and each index (decision 88), so a refused write
 //! changes nothing. NULLs in a unique index count as values: two NULL keys collide (decision 89). An update may
 //! change the primary key: the row moves and keeps its UID (decision 90).
@@ -20,7 +20,8 @@ use std::ops::Bound;
 
 use crossdb_access::tree::entry_size;
 use crossdb_access::{
-    Btree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, PagesMut, Record, Scan,
+    Btree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, PagesMut, Quiet, QuietMut,
+    Record, Scan,
 };
 use crossdb_txn::WriteTxn;
 use crossdb_types::key;
@@ -266,7 +267,8 @@ impl Table {
         for i in &indexes {
             def.check_index(i)?;
         }
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let (id, object) = ObjectDirectory::create(&mut p, ObjectKind::Primary, def.node_class)?;
         let mut made = Vec::with_capacity(indexes.len());
         for i in indexes {
@@ -314,7 +316,8 @@ impl Table {
             Some(pp) => Some((group.check_parent(&def.types(), pp)?, pp.columns.clone())),
             None => None,
         };
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let pk_def = pk_index(&def);
         let (id, o) = ObjectDirectory::create(&mut p, ObjectKind::Secondary, pk_def.node_class)?;
         let pk = SecondaryIndex::new(&def, id, pk_def, o.tree());
@@ -410,7 +413,8 @@ impl Table {
     /// `UniqueViolation` when a unique index would repeat a key. Returns the index's position.
     pub fn add_index(&mut self, w: &mut WriteTxn<'_>, def: IndexDef) -> Result<usize, TableError> {
         self.def.check_index(&def)?;
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let (iid, o) = ObjectDirectory::create(&mut p, ObjectKind::Secondary, def.node_class)?;
         let index = SecondaryIndex::new(&self.def, iid, def, o.tree());
         let position = self.indexes.len();
@@ -592,7 +596,8 @@ impl Table {
         let (pk_key, _) = pl.pk.entry(0, row)?;
         let probe = self.index_entries(0, row)?;
         let anchor = {
-            let p = w.pages();
+            let pages = w.pages();
+            let p = Quiet(&pages);
             if pl.pk.tree.get(&p, &pk_key)?.is_some() {
                 return Err(TableError::Unique { index: None });
             }
@@ -616,7 +621,8 @@ impl Table {
         let uid = w.new_uid()?;
         let (pk_key, pk_value) = pl.pk.entry(uid, row)?;
         let indexes = self.index_entries(uid, row)?;
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         pl.group
             .tree()
             .insert_after(&mut p, anchor, self.id as u32, uid, &body)?;
@@ -674,7 +680,8 @@ impl Table {
         self.check_row(row)?;
         let body = self.body(row)?;
         self.check_placed_size(&body)?;
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let Some(r) = self.record(pl, &p, uid)? else {
             return Ok(false);
         };
@@ -717,7 +724,8 @@ impl Table {
         w: &mut WriteTxn<'_>,
         uid: u64,
     ) -> Result<bool, TableError> {
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let Some(r) = self.record(pl, &p, uid)? else {
             return Ok(false);
         };
@@ -795,7 +803,8 @@ impl TableStore for Table {
         // Encode with a placeholder UID first so a refused row takes no UID.
         let probe = self.entries(0, row)?;
         {
-            let p = w.pages();
+            let pages = w.pages();
+            let p = Quiet(&pages);
             if self.tree.get(&p, &probe.primary.0)?.is_some() {
                 return Err(TableError::Unique { index: None });
             }
@@ -810,7 +819,8 @@ impl TableStore for Table {
         }
         let uid = w.new_uid()?;
         let entries = self.entries(uid, row)?;
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         self.tree
             .insert(&mut p, &entries.primary.0, &entries.primary.1)?;
         for (i, e) in self.indexes.iter().zip(&entries.indexes) {
@@ -831,7 +841,8 @@ impl TableStore for Table {
             return self.update_placed(pl, w, uid, row);
         }
         self.check_row(row)?;
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let Some((_, old_value)) = self.tree.get_by_uid(&p, uid)? else {
             return Ok(false);
         };
@@ -870,7 +881,8 @@ impl TableStore for Table {
         if let Some(pl) = &self.placement {
             return self.delete_placed(pl, w, uid);
         }
-        let mut p = w.pages();
+        let mut pages = w.pages();
+        let mut p = QuietMut(&mut pages);
         let Some((key, value)) = self.tree.get_by_uid(&p, uid)? else {
             return Ok(false);
         };

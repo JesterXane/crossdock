@@ -10,6 +10,7 @@
 //! - [`bulk`]: sorted bulk load, bottom-up.
 //! - [`coaccess`]: co-access trees, sorted by coordinate, with placement and relabeling (decisions 141 to 149).
 //! - [`anchor`]: the anchor page `12:1`, created with the database, and object IDs (decisions 76 and 81).
+//! - [`trace`]: read traces of sampled transactions, for the co-access tracker (decisions 36 and 153 to 157).
 //! - [`locator`]: the Locator, each record's UID to its coordinate (decisions 31 to 34 and 75).
 //! - [`uid`]: record UIDs, handed out from blocks of 4,096 (decision 31).
 //! - [`directory`]: the object directory, each object ID to its tree (decisions 77 and 79 to 81).
@@ -26,6 +27,7 @@ pub mod locator;
 pub mod pages;
 pub mod scan;
 pub mod stats;
+pub mod trace;
 pub mod tree;
 pub mod uid;
 
@@ -35,8 +37,9 @@ pub use diff::TreeDiff;
 pub use directory::{Object, ObjectDirectory, ObjectKind};
 pub use error::AccessError;
 pub use locator::Locator;
-pub use pages::{Pages, PagesMut, Snapshot, Writer};
+pub use pages::{Pages, PagesMut, Quiet, QuietMut, Snapshot, Writer};
 pub use scan::{Direction, Scan, ScanOptions};
 pub use stats::{BtreeStats, IndexStats, Op, TreeOps, index_stats};
+pub use trace::{Notes, Trace, TraceSink};
 pub use tree::{Btree, Compression, Entry, Shape, max_entry};
 pub use uid::UidBlocks;

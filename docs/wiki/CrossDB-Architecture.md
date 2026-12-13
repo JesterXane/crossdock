@@ -739,6 +739,31 @@ The CrossQL syntax is planned: `CREATE PLACEMENT GROUP` and `WITH (PLACEMENT = g
 | Placed tables | `crates/crossdb-table/src/table.rs` (`create_placed`, `open_placed`, `insert_near`, the `*_placed` methods) |
 | Tests | `crates/crossdb-access/tests/coaccess.rs` (strides and midpoints, the end of the space, repeated inserts that relabel, records keeping their leaves, splits on overflow, refused rekeys, a random reference order, rollback, crash recovery); `crates/crossdb-table/tests/placement.rs` (three-level layout, reads by UID and key, hints and appends, updates and deletes, rollback, many children, restart, refused parents, an online index build) |
 
+### The co-access tracker (DB 18)
+
+The tracker learns which leaves are read together (decisions 36 and 153 to 157).
+
+**Sampling and traces.** `Tracker` (`crates/crossdb-table/src/track.rs`) is installed on an engine with `Engine::set_trace_sink`. It samples 1 in `sample_every` transactions (default 64). A sampled read or write transaction's page view carries a `Trace` (`crates/crossdb-access/src/trace.rs`), which notes:
+
+- each B+tree leaf the transaction's reads reach: a lookup's leaf, and each leaf a scan steps into;
+- each record UID it reads from a co-access tree.
+
+The engine's own reads are not the transaction's. Table writes, gap searches, relabels and placement walks read through a `Quiet` view, which notes nothing. When the transaction ends, committed, rolled back or dropped, its trace goes to the tracker.
+
+**Summaries.** The tracker keeps two Space-Saving summaries (Metwally, Agrawal and El Abbadi, ICDT 2005), each of `capacity` counters (default 4,096):
+
+- **Leaf pairs:** consecutive distinct leaves in a trace form a pair. A pair is unordered, kept smaller page ID first.
+- **Records:** each record's reads, and how many of them came in a transaction that also read another leaf. A record's drift is the second count divided by the first. A record outside the summary has no drift.
+
+A key the summary does not hold replaces the counter with the smallest count, ties broken by the smallest key, so the summaries are deterministic. Every `age_every` sampled transactions (default 10,000) every count is halved: no clock is involved. The summaries live in memory only, and a restart starts them afresh.
+
+| Piece | Where |
+| -- | -- |
+| Traces, `TraceSink`, the `Quiet` views | `crates/crossdb-access/src/trace.rs`, `src/pages.rs`; leaf notes in `src/tree.rs` (`note_leaf`) and `src/scan.rs`; record notes in `src/coaccess.rs` |
+| Sampling and handing traces over | `crates/crossdb-txn/src/engine.rs` (`set_trace_sink`, `ReadTxn`, `WriteTxn`) |
+| Summaries | `crates/crossdb-table/src/track.rs` (`Tracker`, `SpaceSaving`) |
+| Tests | `crates/crossdb-table/src/track.rs` (error bounds, unordered pairs, drift, sampling, aging); `crates/crossdb-table/tests/placement.rs` (sampled reads counted, a writer's own reads not, removing the sink) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.
