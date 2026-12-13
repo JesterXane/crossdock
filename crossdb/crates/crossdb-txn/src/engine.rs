@@ -536,6 +536,12 @@ impl WriteTxn<'_> {
             .with_writes(self.writes.as_ref().map(|(_, w)| w))
     }
 
+    /// Stops this transaction's writes from reaching the write sink, and its commit from counting toward the
+    /// forecasts' periods: for the scheduler's own jobs (DB 18 decision 162), whose commits are not the workload.
+    pub fn uncounted(&mut self) {
+        self.writes = None;
+    }
+
     /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction
     /// when needed.
     pub fn new_uid(&mut self) -> Result<u64, TxnError> {

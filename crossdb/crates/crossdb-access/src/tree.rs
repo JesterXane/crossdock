@@ -181,10 +181,11 @@ impl<W: PagesMut + ?Sized> PagesMut for Unnoted<'_, W> {
     }
 }
 
-/// Notes on the view's write counts, if it has any, a write in leaf `leaf` (decision 164).
-fn note_write<P: Pages>(p: &P, leaf: PageId, write: Write) {
+/// Notes on the view's write counts, if it has any, a write in leaf `leaf` of the tree with root `tree` (decision
+/// 164).
+fn note_write<P: Pages>(p: &P, tree: PageId, leaf: PageId, write: Write) {
     if let Some(w) = p.writes() {
-        w.note(leaf, write);
+        w.note(tree, leaf, write);
     }
 }
 
@@ -206,6 +207,53 @@ pub fn leaf_room<P: Pages>(p: &P, id: PageId) -> Result<Option<usize>, AccessErr
         n.delta_free()
     } else {
         n.reclaimable()
+    }))
+}
+
+/// What the scheduler needs to know about a leaf (decisions 171 to 173).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeafInfo {
+    pub id: PageId,
+    pub kind: LeafKind,
+    pub compressed: bool,
+    pub entries: u32,
+    /// [`leaf_room`]'s bytes.
+    pub room: usize,
+    /// The mean bytes an entry takes, slot included, in the leaf's uncompressed form; 0 for an empty leaf.
+    pub mean_entry: usize,
+    /// The leaf's first key; `None` for an empty leaf.
+    pub first_key: Option<Vec<u8>>,
+    /// The next leaf to the right.
+    pub right: Option<PageId>,
+}
+
+/// Leaf `id`'s [`LeafInfo`]; `None` when the page is absent or not a B+tree leaf.
+pub fn leaf_info<P: Pages>(p: &P, id: PageId) -> Result<Option<LeafInfo>, AccessError> {
+    let Some(room) = leaf_room(p, id)? else {
+        return Ok(None);
+    };
+    let bytes = p.page(id)?.expect("leaf_room found it");
+    let is_compressed = compressed(&bytes);
+    let c = Contents::of(bytes);
+    let n = node(&c);
+    let NodeKind::Leaf(kind) = n.kind() else {
+        return Ok(None);
+    };
+    let entries = n.entry_count();
+    let mean_entry = if entries == 0 {
+        0
+    } else {
+        (n.used() + entries as usize * SLOT_LEN) / entries as usize
+    };
+    Ok(Some(LeafInfo {
+        id,
+        kind,
+        compressed: is_compressed,
+        entries,
+        room,
+        mean_entry,
+        first_key: (entries > 0).then(|| n.key(0)),
+        right: n.right(),
     }))
 }
 
@@ -518,6 +566,11 @@ impl Btree {
         self.root.class()
     }
 
+    /// The bytes of a node's entries, slots included, that fill a node to `fill_percent`.
+    pub fn fill_limit(&self, fill_percent: u8) -> usize {
+        (self.root.size() - SLOTS_AT) * usize::from(fill_percent.min(100)) / 100
+    }
+
     /// The largest entry this tree takes ([`max_entry`]).
     pub fn max_entry(&self) -> usize {
         max_entry(self.class())
@@ -686,7 +739,12 @@ impl Btree {
                 value: value.to_vec(),
             };
             if self.append_delta(w, leaf, delta)? {
-                note_write(w, leaf, Write::Insert(entry_size(key, value) as u64));
+                note_write(
+                    w,
+                    self.root,
+                    leaf,
+                    Write::Insert(entry_size(key, value) as u64),
+                );
                 return Ok(());
             }
             self.expand(w, &path)?;
@@ -697,7 +755,12 @@ impl Btree {
             Ok(_) => return Err(AccessError::Duplicate { key: key.to_vec() }),
             Err(s) => s,
         };
-        note_write(w, leaf, Write::Insert(entry_size(key, value) as u64));
+        note_write(
+            w,
+            self.root,
+            leaf,
+            Write::Insert(entry_size(key, value) as u64),
+        );
         if n.needs(key.len(), value.len()) <= n.reclaimable() {
             drop(bytes);
             w.apply(
@@ -748,6 +811,7 @@ impl Btree {
             if self.append_delta(w, leaf, delta)? {
                 note_write(
                     w,
+                    self.root,
                     leaf,
                     Write::Update(value.len() as i64 - old.len() as i64),
                 );
@@ -763,6 +827,7 @@ impl Btree {
         let old = n.value(slot).to_vec();
         note_write(
             w,
+            self.root,
             leaf,
             Write::Update(value.len() as i64 - old.len() as i64),
         );
@@ -814,7 +879,12 @@ impl Btree {
             let last = n.entry_count() == 1;
             drop(c);
             if !last && self.append_delta(w, leaf, Delta::Delete { key: key.to_vec() })? {
-                note_write(w, leaf, Write::Delete(entry_size(key, &value) as u64));
+                note_write(
+                    w,
+                    self.root,
+                    leaf,
+                    Write::Delete(entry_size(key, &value) as u64),
+                );
                 return Ok(Some(value));
             }
             self.expand(w, &path)?;
@@ -826,7 +896,12 @@ impl Btree {
         };
         let value = n.value(slot).to_vec();
         drop(bytes);
-        note_write(w, leaf, Write::Delete(entry_size(key, &value) as u64));
+        note_write(
+            w,
+            self.root,
+            leaf,
+            Write::Delete(entry_size(key, &value) as u64),
+        );
         w.apply(
             leaf,
             slot,
@@ -1192,14 +1267,16 @@ impl Btree {
     /// Turns compressed leaf `path.last()` back into uncompressed leaves (decision 136): as few as its entries need,
     /// sharing the entries evenly by bytes. The first keeps the page and the others are new pages whose separators go
     /// into the parent; a root leaf keeps its page as an inner node over new leaves.
-    fn expand<W: PagesMut>(&self, w: &mut W, path: &[Step]) -> Result<(), AccessError> {
+    fn expand<W: PagesMut>(&self, w: &mut W, path: &[Step]) -> Result<usize, AccessError> {
         let depth = path.len() - 1;
         let id = path[depth].id;
         let c = Contents::of(self.read(w, id)?);
         let (spec, entries) = (spec_of(&node(&c)), entries_of(&node(&c)));
         drop(c);
         let chunks = plain_chunks(id, &spec, entries);
-        self.replace_leaf(w, path, spec, chunks)
+        let n = chunks.len();
+        self.replace_leaf(w, path, spec, chunks)?;
+        Ok(n)
     }
 
     /// Makes leaf `path.last()`, whose header is `spec`, into one uncompressed leaf per chunk (each non-empty and
@@ -1520,19 +1597,141 @@ impl Btree {
         })
     }
 
+    // Scheduler jobs (decisions 168 and 172).
+
+    /// Up to `max` leaves from the one holding `key` (the first leaf for `None`), left to right, for the cold-leaf
+    /// sweep (decision 173), and the first key of the leaf after them: where the next step resumes, `None` at the
+    /// tree's end.
+    pub fn leaves_from<P: Pages>(
+        &self,
+        p: &P,
+        key: Option<&[u8]>,
+        max: usize,
+    ) -> Result<(Vec<LeafInfo>, Option<Vec<u8>>), AccessError> {
+        let mut next = Some(match key {
+            Some(k) => self.leaf_for(p, k)?,
+            None => self.edge_leaf(p, false)?,
+        });
+        let mut out = Vec::new();
+        while let Some(id) = next {
+            let info = leaf_info(p, id)?.ok_or_else(|| {
+                AccessError::corrupt(id, "a leaf's right link names a page that is not a leaf")
+            })?;
+            if out.len() >= max.max(1) {
+                // The resume key: this leaf's first key, or, for an empty leaf, the next non-empty one's.
+                if let Some(k) = info.first_key {
+                    return Ok((out, Some(k)));
+                }
+                next = info.right;
+                continue;
+            }
+            next = info.right;
+            out.push(info);
+        }
+        Ok((out, None))
+    }
+
+    /// The path to leaf `leaf` of this tree, found by its first key; `None` when the page is no longer a non-empty
+    /// leaf of this tree (freed, merged away or reused since it was forecast).
+    fn path_to_leaf<P: Pages>(
+        &self,
+        p: &P,
+        leaf: PageId,
+    ) -> Result<Option<Vec<Step>>, AccessError> {
+        let Some(bytes) = p.page(leaf)? else {
+            return Ok(None);
+        };
+        if bytes[8..10] != (crossdb_page::PageType::Btree as u16).to_le_bytes() {
+            return Ok(None);
+        }
+        let c = Contents::of(bytes);
+        let n = node(&c);
+        if n.kind() != NodeKind::Leaf(self.kind) || n.entry_count() == 0 {
+            return Ok(None);
+        }
+        let first = n.key(0);
+        drop(c);
+        let path = self.descend(p, &first)?;
+        Ok((path.last().map(|s| s.id) == Some(leaf)).then_some(path))
+    }
+
+    /// Splits uncompressed leaf `leaf` at its byte midpoint ahead of the inserts forecast to fill it (decision 172),
+    /// as an insert's split would. `false` (and no change) when the leaf is no longer this tree's, is compressed, or
+    /// holds fewer than two entries.
+    pub fn presplit<W: PagesMut>(&self, w: &mut W, leaf: PageId) -> Result<bool, AccessError> {
+        let w = &mut Located::new(w, self.kind);
+        let Some(path) = self.path_to_leaf(w, leaf)? else {
+            return Ok(false);
+        };
+        let bytes = self.read(w, leaf)?;
+        if compressed(&bytes) {
+            return Ok(false);
+        }
+        let n = node(&bytes);
+        if n.entry_count() < 2 {
+            return Ok(false);
+        }
+        let (spec, entries) = (spec_of(&n), entries_of(&n));
+        drop(bytes);
+        self.split(w, &path, path.len() - 1, spec, entries)?;
+        Ok(true)
+    }
+
+    /// Merges compressed leaf `leaf`'s change buffer (decision 42): its entries with the deltas applied are compressed
+    /// again into the same page, with 1/8 of it kept free for new deltas, or, when they no longer fit one compressed
+    /// leaf, the leaf is expanded and the leaves that makes are compressed again as a run. `false` (and no change)
+    /// when the leaf is no longer this tree's or is not compressed.
+    pub fn merge_deltas<W: PagesMut>(&self, w: &mut W, leaf: PageId) -> Result<bool, AccessError> {
+        let w = &mut Located::new(w, self.kind);
+        let Some(path) = self.path_to_leaf(w, leaf)? else {
+            return Ok(false);
+        };
+        let bytes = self.read(w, leaf)?;
+        if !compressed(&bytes) {
+            return Ok(false);
+        }
+        let old = node(&bytes).body().to_vec();
+        let c = Contents::of(bytes);
+        let (spec, entries) = (spec_of(&node(&c)), entries_of(&node(&c)));
+        drop(c);
+        match crossdb_page::btree::build_compressed(leaf, 0, &spec, &entries, leaf.size() / 8) {
+            Some(page) => {
+                w.apply(
+                    leaf,
+                    0,
+                    BtreeOp::Rewrite {
+                        old,
+                        new: page.body().to_vec(),
+                    },
+                )?;
+            }
+            None => {
+                let first = entries
+                    .first()
+                    .map(|e| e.0.clone())
+                    .expect("a leaf of this tree is not empty");
+                let n = self.expand(w, &path)?;
+                self.compress_leaves(w, &first, n)?;
+            }
+        }
+        Ok(true)
+    }
+
     // Re-placement (decision 159).
 
     /// Replaces the entries in `[lo, hi)` (`hi` of `None` is the end of the key space) with `entries`, which are in
     /// strictly increasing key order inside the range: the old entries are deleted, then the new ones are loaded into
-    /// fresh leaves at the leaf that now holds the range, packed in order to `fill_percent` of a node (10 to 100)
-    /// together with that leaf's own entries, with their separators inserted into the parent (decision 159). Returns
-    /// the old entries.
+    /// fresh leaves at the leaf that now holds the range, packed in order to `fill_percent` of a node (10 to 100),
+    /// with their separators inserted into the parent (decision 159). A new leaf starts at the range's first entry,
+    /// after its last, and at each index in `breaks` (the bisection's parts), so the leaf's own entries outside the
+    /// range keep leaves of their own and each part starts a leaf. Returns the old entries.
     pub fn replace_range<W: PagesMut>(
         &self,
         w: &mut W,
         lo: &[u8],
         hi: Option<&[u8]>,
         entries: &[Entry],
+        breaks: &[usize],
         fill_percent: u8,
     ) -> Result<Vec<Entry>, AccessError> {
         if !(10..=100).contains(&fill_percent) {
@@ -1545,6 +1744,11 @@ impl Btree {
             return Err(AccessError::Invalid {
                 what: "replacement entries must be strictly increasing and inside their range"
                     .into(),
+            });
+        }
+        if breaks.iter().any(|&b| b > entries.len()) {
+            return Err(AccessError::Invalid {
+                what: "a replacement's leaf break is past its entries".into(),
             });
         }
         for (k, v) in entries {
@@ -1584,12 +1788,18 @@ impl Btree {
         let mut all = here[..split].to_vec();
         all.extend(entries.iter().cloned());
         all.extend(here[split..].iter().cloned());
-        let limit = (id.size() - SLOTS_AT) * usize::from(fill_percent) / 100;
+        // A new leaf starts where the range starts and ends, and at each break.
+        let mut starts: std::collections::BTreeSet<usize> =
+            breaks.iter().map(|b| split + b).collect();
+        starts.insert(split);
+        starts.insert(split + entries.len());
+        let limit = self.fill_limit(fill_percent);
         let mut chunks: Vec<Vec<Entry>> = vec![Vec::new()];
         let mut used = 0;
-        for e in all {
+        for (i, e) in all.into_iter().enumerate() {
             let size = entry_size(&e.0, &e.1);
-            if used + size > limit && !chunks.last().expect("not empty").is_empty() {
+            let forced = starts.contains(&i);
+            if (forced || used + size > limit) && !chunks.last().expect("not empty").is_empty() {
                 chunks.push(Vec::new());
                 used = 0;
             }

@@ -776,11 +776,15 @@ A re-placement moves records that are read together into the same leaves (decisi
    Without a tracker only the parent links count.
 3. **Order.** Recursive graph bisection (`crates/crossdb-table/src/bisect.rs`), after Dhulipala et al., "Compressing Graphs and Indexes with Recursive Graph Bisection" (KDD 2016), orders the vertices:
    - Each set is shuffled with a seeded xorshift64* sequence and split in half. The paper also starts from a random split: a symmetric start makes every gain equal.
+   - Each vertex is a query over its neighbours, as in the paper, and also over itself, weighted as its strongest edge. Without that, the cost only brings together vertices that have neighbours in common, and two records joined by one heavy edge could stay apart.
    - For up to `iterations` rounds (default 20), each half's vertices are ranked by the paper's move gain, with the cost `Σ d log₂(n / (d + 1))` per query and half.
-   - Pairs are swapped while the two gains sum above zero. A swap is skipped when, counted after the swaps before it, it would not lower the cost. Two vertices with the same neighbours would otherwise only trade places. A round with no swap ends the level.
-   - A part stops splitting when it holds at most one leaf's share of the records, or when no edge joins its vertices. Such a part keeps its input order.
+   - Pairs are swapped while the two gains sum above zero.
+     - A vertex is never paired with its own neighbour: the two would trade places and keep their edge cut. It is paired with the next vertex of the other half that is not its neighbour, among the next 16.
+     - A swap is skipped when, counted after the swaps before it, it would not lower the cost. Two vertices with the same neighbours would otherwise only trade places.
+     - A round with no swap ends the level.
+   - A part stops splitting when it holds at most the records one leaf takes at `fill_percent`, by their mean size. A set that no edge joins is cut into such parts in its input order.
    - The result depends only on the input and the seed.
-4. **Rewrite.** `CoAccessTree::rearrange` (`crates/crossdb-access/src/coaccess.rs`) checks that the new order lists exactly the records in the region's coordinate range. It then gives them new coordinates, spread evenly over the free range between the records just outside the region: the j-th of n gets `lo + (2j + 1)·(hi − lo) / 2n`. `Btree::replace_range` (`crates/crossdb-access/src/tree.rs`) deletes the old entries and packs the new ones, with the leaf's entries on either side of the range, into fresh leaves at `fill_percent` (default 90). Each record's Locator entry moves to its new coordinate.
+4. **Rewrite.** `CoAccessTree::rearrange` (`crates/crossdb-access/src/coaccess.rs`) checks that the new order lists exactly the records in the region's coordinate range. It then gives them new coordinates, spread evenly over the free range between the records just outside the region: the j-th of n gets `lo + (2j + 1)·(hi − lo) / 2n`. `Btree::replace_range` (`crates/crossdb-access/src/tree.rs`) deletes the old entries and packs the new ones into fresh leaves at `fill_percent` (default 90). A new leaf starts at each part, so the records of one part share a leaf. A new leaf also starts where the range starts and ends, so the boundary leaf's own entries outside the range keep leaves of their own. Each record's Locator entry moves to its new coordinate.
 
 Lookups by key still find every record, through UID and then Locator. Secondary indexes hold UIDs, not coordinates, so they do not change. `Replaced::next` is the coordinate where the next region starts.
 
@@ -789,7 +793,7 @@ Lookups by key still find every record, through UID and then Locator. Secondary 
 | Bisection | `crates/crossdb-table/src/bisect.rs` (`bisect`, `BisectOptions`) |
 | Region, rewrite | `crates/crossdb-access/src/coaccess.rs` (`region`, `rearrange`); `src/tree.rs` (`replace_range`, `replace_leaf`, `fit_chunks`) |
 | Re-placement | `crates/crossdb-table/src/placement.rs` (`replace_region`, `PlaceOptions`, `Replaced`) |
-| Tests | `crates/crossdb-table/src/bisect.rs` (interleaved clusters come out together, deterministic; no edges keep the order); `crates/crossdb-access/tests/coaccess.rs` (regions, a reversed range, refusals, rollback); `crates/crossdb-table/tests/placement.rs` (two orders read together end up in one leaf, every row is still found by key and index, a capped region and the next one) |
+| Tests | `crates/crossdb-table/src/bisect.rs` (interleaved clusters come out together, deterministic; a heavy pair shares a part beside a large star; no edges keep the order); `crates/crossdb-access/tests/coaccess.rs` (regions, a reversed range, each break starts a leaf, refusals, rollback); `crates/crossdb-table/tests/placement.rs` (two orders read together end up in one leaf, every row is still found by key and index, a capped region and the next one) |
 
 ### Forecasts (DB 18)
 
@@ -818,6 +822,32 @@ A rate starts with its first count as the level and no trend. The defaults are �
 | Handing counts over on commit | `crates/crossdb-txn/src/engine.rs` (`set_write_sink`, `WriteTxn::commit_with`) |
 | Forecasts | `crates/crossdb-table/src/forecast.rs` (`Forecaster`, `Holt`, `LeafForecast`); reads from `src/track.rs` (`Tracker::with_forecaster`) |
 | Tests | `crates/crossdb-access/src/writes.rs` (counts per leaf); `crates/crossdb-table/src/forecast.rs` (a linear trend is followed and its error shrinks, a constant, periods by commit count, capacity, idle leaves, a shrinking leaf); `crates/crossdb-table/tests/placement.rs` (committed writes counted and rolled-back ones not, time to full, sampled reads) |
+
+### The scheduler (DB 18)
+
+The scheduler turns the forecasts and the tracker into physical changes (decisions 39 and 168 to 175). `Scheduler` (`crates/crossdb-table/src/schedule.rs`) plans due jobs and runs each step in a system transaction of its own. `Scheduler::start` runs it on a thread named `crossdb-scheduler`.
+
+**Jobs.**
+
+- **Pre-split.** An uncompressed leaf whose `(room − net-bytes error) / forecast net bytes` is under `presplit_periods` (default 2) is split at its byte midpoint, as an insert would split it (`Btree::presplit`).
+- **Change-buffer merge.** A compressed leaf whose free delta bytes divided by `(forecast inserts + deletes) × mean entry bytes` is under `merge_periods` (default 2) is merged (`Btree::merge_deltas`). Its entries, with the deltas applied, are compressed again into the same page with 1/8 kept free. When they no longer fit one leaf, it is expanded and the leaves that makes are compressed again as a run.
+- **Cold-leaf sweep.** Each step looks at `sweep_leaves` leaves (default 64) of one tree, from where the last step stopped (`Btree::leaves_from`). It compresses the first run of at least two uncompressed, non-empty leaves that the forecasts do not hold, up to `compress_run` leaves (default 8). The sweep moves on tree by tree, in object-directory order.
+- **Re-placement.** The record with the highest tracker drift of at least `drift` (default 0.5), seen at least `drift_reads` times (default 8), starts a region of a placement group added with `add_group`. At most one runs per wake. The tracker then forgets the region's records and leaves (`Tracker::forget`).
+
+**Order.** Each job's urgency is in periods, and the lowest runs first. The sweep and re-placement have a fixed low priority. Ties go to the kind (pre-split, merge, re-place, sweep), then the page.
+
+**Wakeups.** The thread waits on the forecaster (`Forecaster::wait_period`). It wakes at each period's end, or after `idle_timer` (default 10 seconds) with none.
+
+**Budget.** A token bucket (`TokenBucket`) holds seconds of work. It refills at `cpu_share` (default 0.10) of the monotonic time passed, up to `burst` (default 100 ms). Each step's monotonic elapsed time is charged against it. Rust's standard library has no per-thread CPU-time clock, so a step's elapsed time stands in for its CPU time. That is an upper bound when the step does not wait.
+
+**The writer.** A step begins an ordinary write transaction, so it waits its turn in the writer queue, and a user writer waits behind at most the one step running. A step's transaction is `WriteTxn::uncounted`: its writes and commit do not reach the forecaster, so the scheduler's own work ends no period. A step that fails, for example on a busy writer, is skipped and counted in `failures`.
+
+| Piece | Where |
+| -- | -- |
+| Leaf jobs | `crates/crossdb-access/src/tree.rs` (`presplit`, `merge_deltas`, `leaves_from`, `leaf_info`, `fill_limit`) |
+| Plan, steps, bucket, thread | `crates/crossdb-table/src/schedule.rs` |
+| Uncounted transactions, period waits | `crates/crossdb-txn/src/engine.rs` (`WriteTxn::uncounted`); `crates/crossdb-table/src/forecast.rs` (`wait_period`, `wake`) |
+| Tests | `crates/crossdb-table/src/schedule.rs` (the bucket's refill, debt and cap); `crates/crossdb-table/tests/schedule.rs` (a pre-split, a merge, the sweep skipping forecast leaves, an empty bucket, a re-placement and its forgetting, the thread's idle wakeup and stop) |
 
 ## Embedded mode: the C ABI (DB 27)
 

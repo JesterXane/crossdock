@@ -244,6 +244,18 @@ impl Tracker {
         32 * (s.pairs.counters.len() + s.records.counters.len()) as u64
     }
 
+    /// Forgets records `uids` and every pair with a leaf in `leaves`: after a re-placement moved them, their counts
+    /// describe a layout that is gone (decision 175).
+    pub fn forget(&self, uids: &[u64], leaves: &[PageId]) {
+        let mut s = self.state();
+        let uids: std::collections::BTreeSet<u64> = uids.iter().copied().collect();
+        let leaves: std::collections::BTreeSet<PageId> = leaves.iter().copied().collect();
+        s.records.counters.retain(|uid, _| !uids.contains(uid));
+        s.pairs
+            .counters
+            .retain(|(a, b), _| !leaves.contains(a) && !leaves.contains(b));
+    }
+
     /// Adds one sampled transaction's notes.
     pub fn add(&self, notes: &Notes) {
         let mut s = self.state();

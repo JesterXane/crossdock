@@ -489,7 +489,7 @@ fn a_rearrange_reorders_a_range_spreads_its_coordinates_and_moves_the_locator() 
     let (first, last) = (held[0].coordinate, held.last().unwrap().coordinate);
     let (lo_uid, hi_uid) = (held[0].uid, held.last().unwrap().uid);
     held.reverse();
-    let placed = t.rearrange(&mut w, first, last, &held, 90).unwrap();
+    let placed = t.rearrange(&mut w, first, last, &held, &[], 90).unwrap();
     // The new coordinates are increasing, strictly between the records outside the range.
     assert!(placed.windows(2).all(|p| p[0].coordinate < p[1].coordinate));
     assert!(placed[0].coordinate > (lo_uid - 1) * STRIDE);
@@ -506,7 +506,7 @@ fn a_rearrange_reorders_a_range_spreads_its_coordinates_and_moves_the_locator() 
     let (f, l) = (all[0].coordinate, all.last().unwrap().coordinate);
     let mut sorted = all.clone();
     sorted.sort_by_key(|r| r.uid);
-    t.rearrange(&mut w, f, l, &sorted, 50).unwrap();
+    t.rearrange(&mut w, f, l, &sorted, &[], 50).unwrap();
     order.sort_unstable();
     verify(&t, &w, &order, &bodies);
     db.cache.commit(1, Durability::Durable).unwrap();
@@ -521,13 +521,13 @@ fn a_rearrange_refuses_records_that_are_not_exactly_its_ranges() {
     let all = records(&t, &w);
     let (f, l) = (all[10].coordinate, all[19].coordinate);
     // One record missing, one from outside, and one listed twice.
-    assert!(t.rearrange(&mut w, f, l, &all[10..19], 90).is_err());
-    assert!(t.rearrange(&mut w, f, l, &all[10..21], 90).is_err());
+    assert!(t.rearrange(&mut w, f, l, &all[10..19], &[], 90).is_err());
+    assert!(t.rearrange(&mut w, f, l, &all[10..21], &[], 90).is_err());
     let mut twice = all[10..20].to_vec();
     twice[0] = all[11].clone();
-    assert!(t.rearrange(&mut w, f, l, &twice, 90).is_err());
+    assert!(t.rearrange(&mut w, f, l, &twice, &[], 90).is_err());
     assert!(
-        t.rearrange(&mut w, f, l, &all[10..20], 5).is_err(),
+        t.rearrange(&mut w, f, l, &all[10..20], &[], 5).is_err(),
         "fill below 10%"
     );
     verify(&t, &w, &order, &bodies);
@@ -548,9 +548,36 @@ fn a_rolled_back_rearrange_leaves_the_tree_and_the_locator_as_they_were() {
     let mut all = records(&t, &w);
     let (f, l) = (all[0].coordinate, all.last().unwrap().coordinate);
     all.reverse();
-    t.rearrange(&mut w, f, l, &all, 90).unwrap();
+    t.rearrange(&mut w, f, l, &all, &[], 90).unwrap();
     db.cache.rollback(2).unwrap();
     let r = Writer::new(&db.cache, 9);
     assert_eq!(records(&t, &r), before);
     verify(&t, &r, &order, &bodies);
+}
+
+#[test]
+fn each_break_of_a_rearrange_starts_a_new_leaf() {
+    let db = open(&scratch("rearrange-breaks"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = setup(&mut w);
+    let (order, bodies) = appended(&mut w, &t, 300);
+    let all = records(&t, &w);
+    let (f, l) = (all[0].coordinate, all.last().unwrap().coordinate);
+    // Parts of 7 records: each must start a leaf, whatever the byte packing would have done.
+    let breaks: Vec<usize> = (0..all.len()).step_by(7).collect();
+    t.rearrange(&mut w, f, l, &all, &breaks, 100).unwrap();
+    verify(&t, &w, &order, &bodies);
+    let leaves = leaf_of(&t.tree(), &w);
+    for &b in &breaks[1..] {
+        let (prev, here) = (order[b - 1], order[b]);
+        assert_ne!(
+            leaves[&prev], leaves[&here],
+            "a part starts at record {here}"
+        );
+    }
+    assert!(
+        t.rearrange(&mut w, f, l, &all, &[all.len() + 1], 90)
+            .is_err()
+    );
+    db.cache.commit(1, Durability::Durable).unwrap();
 }

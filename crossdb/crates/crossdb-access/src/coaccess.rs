@@ -321,9 +321,15 @@ impl CoAccessTree {
         Ok(out)
     }
 
+    /// The bytes record `r` takes in a leaf of this tree, slot included, before prefix truncation.
+    pub fn entry_bytes(&self, r: &Record) -> usize {
+        crate::tree::entry_size(&key_of(r.coordinate), &value_of(r.table, r.uid, &r.body))
+    }
+
     /// Re-places records (decision 159): `records` are every record with a coordinate in `[first, last]`, in their
     /// new order. They are given new coordinates spread evenly over the free range between the records just outside
-    /// `[first, last]`, loaded into fresh leaves at `fill_percent`, and their Locator entries are set. Returns the
+    /// `[first, last]`, loaded into fresh leaves at `fill_percent`, a new leaf starting at each index in `breaks`, and
+    /// their Locator entries are set. Returns the
     /// records with their new coordinates.
     pub fn rearrange<W: PagesMut>(
         &self,
@@ -331,6 +337,7 @@ impl CoAccessTree {
         first: u64,
         last: u64,
         records: &[Record],
+        breaks: &[usize],
         fill_percent: u8,
     ) -> Result<Vec<Record>, AccessError> {
         let w = &mut QuietMut(w);
@@ -403,6 +410,7 @@ impl CoAccessTree {
             &key_of(lo),
             above.map(key_of).as_ref().map(|k| &k[..]),
             &entries,
+            breaks,
             fill_percent,
         )?;
         for r in &placed {

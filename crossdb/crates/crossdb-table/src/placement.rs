@@ -25,7 +25,7 @@ use crossdb_types::record;
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
-use crate::bisect::{BisectOptions, bisect};
+use crate::bisect::{BisectOptions, bisect_parts};
 use crate::error::TableError;
 use crate::track::Tracker;
 
@@ -270,7 +270,8 @@ impl PlacementGroup {
     /// recursive graph bisection over two kinds of edge: each placement-parent link between two records of the
     /// region (weight 1), and, for each leaf pair the tracker holds with count c, an edge of weight c between every
     /// drifting record of one leaf and every drifting record of the other (a record the tracker's record summary
-    /// holds with reads that came with another leaf). A part stops splitting when its records fit one leaf. The
+    /// holds with reads that came with another leaf). A part stops splitting when its records fit one leaf at the
+    /// fill factor, and each part starts a new leaf. The
     /// records then go back into fresh leaves in the new order, with new coordinates spread over the region's free
     /// range, and their Locator entries follow. Without a tracker only the parent links count.
     pub fn replace_region(
@@ -286,7 +287,7 @@ impl PlacementGroup {
         Ok(replaced)
     }
 
-    fn replace_region_in(
+    pub(crate) fn replace_region_in(
         &self,
         w: &mut WriteTxn<'_>,
         tracker: Option<&Tracker>,
@@ -357,8 +358,11 @@ impl PlacementGroup {
             }
         }
         let pair_edges = edges.len() - parent_edges;
-        let part_size = records.len().div_ceil(region.len().max(1));
-        let order = bisect(
+        // A part is the records one leaf holds at the fill factor, by their mean size (decision 160).
+        let bytes: usize = records.iter().map(|r| self.tree.entry_bytes(r)).sum();
+        let limit = self.tree.tree().fill_limit(options.fill_percent);
+        let part_size = (limit * records.len() / bytes.max(1)).max(1);
+        let (order, starts) = bisect_parts(
             records.len(),
             &edges,
             BisectOptions {
@@ -368,9 +372,14 @@ impl PlacementGroup {
             },
         );
         let ordered: Vec<Record> = order.iter().map(|&i| records[i as usize].clone()).collect();
-        let placed =
-            self.tree
-                .rearrange(&mut pages, first, last, &ordered, options.fill_percent)?;
+        let placed = self.tree.rearrange(
+            &mut pages,
+            first,
+            last,
+            &ordered,
+            &starts,
+            options.fill_percent,
+        )?;
         let next = self
             .tree
             .scan(

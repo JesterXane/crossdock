@@ -9,6 +9,7 @@ pub mod def;
 pub mod error;
 pub mod forecast;
 pub mod placement;
+pub mod schedule;
 pub mod table;
 pub mod track;
 
@@ -17,6 +18,7 @@ pub use def::{ColumnDef, IndexDef, KeyPart, RowFilter, TableDef};
 pub use error::TableError;
 pub use forecast::{ForecastOptions, Forecaster, Holt, LeafForecast};
 pub use placement::{PlaceOptions, PlacementGroup, PlacementParent, Replaced};
+pub use schedule::{Done, Job, JobKind, Running, ScheduleOptions, Scheduler, Target, TokenBucket};
 pub use table::online::{OnlineBuild, OnlineOptions};
 pub use table::{
     Index, IndexEntry, IndexScan, KeyBound, Row, RowScan, SecondaryIndex, Table, TableStore,

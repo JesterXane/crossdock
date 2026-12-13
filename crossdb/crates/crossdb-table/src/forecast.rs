@@ -27,7 +27,8 @@
 //! forecast net bytes per period; a leaf whose net bytes are not forecast to grow never fills (decision 38).
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use crossdb_access::{AccessError, LeafWrites, Notes, Pages, WriteSink, leaf_room};
 use crossdb_page::PageId;
@@ -104,6 +105,8 @@ pub struct LeafForecast {
     pub reads: Holt,
     /// Periods in a row with no activity.
     pub idle: u32,
+    /// The root of the tree the leaf was last written in; `None` for a leaf only read so far.
+    pub tree: Option<PageId>,
 }
 
 impl LeafForecast {
@@ -118,6 +121,7 @@ impl LeafForecast {
 /// One period's counts for a leaf.
 #[derive(Debug, Clone, Copy, Default)]
 struct Counts {
+    tree: Option<PageId>,
     inserts: u64,
     deletes: u64,
     net_bytes: i64,
@@ -129,6 +133,8 @@ struct State {
     current: BTreeMap<PageId, Counts>,
     commits: u64,
     periods: u64,
+    /// Bumped by [`Forecaster::wake`].
+    woken: u64,
 }
 
 /// The forecaster. Install it on an engine with `Engine::set_write_sink`, and give it the tracker's reads with
@@ -136,17 +142,21 @@ struct State {
 pub struct Forecaster {
     options: ForecastOptions,
     state: Mutex<State>,
+    /// Signalled at each period's end, for the scheduler's wakeups (decision 169).
+    period_end: Condvar,
 }
 
 impl Forecaster {
     pub fn new(options: ForecastOptions) -> Forecaster {
         Forecaster {
             options,
+            period_end: Condvar::new(),
             state: Mutex::new(State {
                 leaves: BTreeMap::new(),
                 current: BTreeMap::new(),
                 commits: 0,
                 periods: 0,
+                woken: 0,
             }),
         }
     }
@@ -162,6 +172,25 @@ impl Forecaster {
     /// How many periods have ended.
     pub fn periods(&self) -> u64 {
         self.state().periods
+    }
+
+    /// Waits until more than `seen` periods have ended, [`Forecaster::wake`] is called, or `timeout` passes, and returns the periods ended (decision
+    /// 169).
+    pub fn wait_period(&self, seen: u64, timeout: Duration) -> u64 {
+        let s = self.state();
+        let woken = s.woken;
+        let (s, _) = self
+            .period_end
+            .wait_timeout_while(s, timeout, |s| s.periods <= seen && s.woken == woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        s.periods
+    }
+
+    /// Wakes every waiter in [`Forecaster::wait_period`], as a period end does: for stopping the scheduler.
+    pub fn wake(&self) {
+        let mut s = self.state();
+        s.woken += 1;
+        self.period_end.notify_all();
     }
 
     /// Leaf `leaf`'s forecasts; `None` when it is not forecast.
@@ -214,6 +243,7 @@ impl Forecaster {
         let mut s = self.state();
         for (&leaf, w) in counts {
             let c = s.current.entry(leaf).or_default();
+            c.tree = w.tree.or(c.tree);
             c.inserts = c.inserts.saturating_add(w.inserts);
             c.deletes = c.deletes.saturating_add(w.deletes);
             c.net_bytes = c.net_bytes.saturating_add(w.net_bytes);
@@ -233,6 +263,7 @@ impl Forecaster {
             let c = current.get(leaf).copied().unwrap_or_default();
             let active = c.inserts + c.deletes + c.reads > 0 || c.net_bytes != 0;
             f.idle = if active { 0 } else { f.idle + 1 };
+            f.tree = c.tree.or(f.tree);
             f.inserts.update(c.inserts as f64, alpha, beta);
             f.deletes.update(c.deletes as f64, alpha, beta);
             f.net_bytes.update(c.net_bytes as f64, alpha, beta);
@@ -244,7 +275,10 @@ impl Forecaster {
                 break;
             }
             if let std::collections::btree_map::Entry::Vacant(v) = s.leaves.entry(leaf) {
-                let mut f = LeafForecast::default();
+                let mut f = LeafForecast {
+                    tree: c.tree,
+                    ..LeafForecast::default()
+                };
                 f.inserts.update(c.inserts as f64, alpha, beta);
                 f.deletes.update(c.deletes as f64, alpha, beta);
                 f.net_bytes.update(c.net_bytes as f64, alpha, beta);
@@ -253,6 +287,7 @@ impl Forecaster {
             }
         }
         s.periods += 1;
+        self.period_end.notify_all();
     }
 }
 
@@ -268,6 +303,7 @@ mod tests {
 
     fn writes(inserts: u64, net: i64) -> LeafWrites {
         LeafWrites {
+            tree: None,
             inserts,
             updates: 0,
             deletes: 0,

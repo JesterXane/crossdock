@@ -14,6 +14,8 @@ use crossdb_page::PageId;
 /// One leaf's writes in a transaction.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LeafWrites {
+    /// The root page of the tree the leaf belongs to: the tree's identity (the root never moves).
+    pub tree: Option<PageId>,
     pub inserts: u64,
     pub updates: u64,
     pub deletes: u64,
@@ -43,10 +45,11 @@ impl Writes {
         Writes::default()
     }
 
-    /// Notes `write` in leaf `leaf`.
-    pub fn note(&self, leaf: PageId, write: Write) {
+    /// Notes `write` in leaf `leaf` of the tree with root `tree`.
+    pub fn note(&self, tree: PageId, leaf: PageId, write: Write) {
         let mut m = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let c = m.entry(leaf).or_default();
+        c.tree = Some(tree);
         match write {
             Write::Insert(b) => {
                 c.inserts += 1;
@@ -94,14 +97,16 @@ mod tests {
     fn notes_add_up_per_leaf() {
         let w = Writes::new();
         let (a, b) = (PageId::new(12, 5).unwrap(), PageId::new(12, 9).unwrap());
-        w.note(a, Write::Insert(40));
-        w.note(a, Write::Insert(24));
-        w.note(a, Write::Update(-8));
-        w.note(b, Write::Delete(32));
+        let t = PageId::new(12, 1).unwrap();
+        w.note(t, a, Write::Insert(40));
+        w.note(t, a, Write::Insert(24));
+        w.note(t, a, Write::Update(-8));
+        w.note(t, b, Write::Delete(32));
         let c = w.into_counts();
         assert_eq!(
             c[&a],
             LeafWrites {
+                tree: Some(t),
                 inserts: 2,
                 updates: 1,
                 deletes: 0,
@@ -111,6 +116,7 @@ mod tests {
         assert_eq!(
             c[&b],
             LeafWrites {
+                tree: Some(t),
                 inserts: 0,
                 updates: 0,
                 deletes: 1,
