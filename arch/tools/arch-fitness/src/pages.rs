@@ -53,14 +53,14 @@ pub fn render(repo: &Repo) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The Problem Types page: the chassis first, then each problem catalog in module order (wiki
+/// The Problem Types page: the chassis first, then its RPC types (JAM-674), then each problem catalog in module order (wiki
 /// ARCH-Problem-Catalog-Format, "Checks after parsing").
 fn problem_types(repo: &Repo) -> String {
-    use arch_chassis::problem::{CHASSIS, PageModule, PageType};
+    use arch_chassis::problem::{CHASSIS, PageModule, PageType, RPC};
     let mut catalogs: Vec<&arch_problems::Catalog> =
         repo.catalogs.iter().map(|c| &c.catalog).collect();
     catalogs.sort_by(|a, b| a.module.cmp(&b.module));
-    let mut modules = vec![PageModule::from(&CHASSIS)];
+    let mut modules = vec![PageModule::from(&CHASSIS), PageModule::from(&RPC)];
     for c in catalogs {
         modules.push(PageModule {
             module: &c.module,

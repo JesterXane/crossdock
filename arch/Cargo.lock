@@ -35,8 +35,14 @@ dependencies = [
  "arch-descriptor",
  "arch-http",
  "arch-json",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
  "crossdb-rt",
  "crossdb-sys",
+ "crossdb-types",
 ]
 
 [[package]]

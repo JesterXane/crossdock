@@ -90,12 +90,16 @@ pub fn run(repo: &Repo) -> Vec<Finding> {
 
 /// Problem catalogs (ARCH 5; wiki ARCH-Problem-Catalog-Format, "Checks after parsing"): each is next to a
 /// `Cargo.toml`, its module is the name of the service described next to it, and modules are unique, `chassis`
-/// included.
+/// and `rpc` included.
 fn catalogs(repo: &Repo, out: &mut Vec<Finding>) {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     seen.insert(
         arch_chassis::problem::CHASSIS.module,
         "the chassis (arch-chassis)",
+    );
+    seen.insert(
+        arch_chassis::problem::RPC.module,
+        "the chassis's RPC problem types (arch-chassis)",
     );
     for c in &repo.catalogs {
         let module = c.catalog.module.as_str();

@@ -61,17 +61,28 @@ pub enum RpcProblem {
 pub type ProblemRenderer = std::rc::Rc<dyn Fn(RpcProblem) -> arch_http::Response>;
 
 /// The problem type code of a gRPC status in the JSON debug mode: `rpc-` and the status name in lowercase with
-/// hyphens, for example `rpc-deadline-exceeded`; `rpc-status-<code>` for a code with no name.
+/// hyphens, for example `rpc-deadline-exceeded`. A code outside 1 to 16 has no name and is `rpc-unknown`, as a gRPC
+/// client reads an unknown code as `UNKNOWN`.
 pub fn problem_code(status: Status) -> String {
-    format!("rpc-{}", status.slug())
+    match status.name() {
+        Some(_) if status != Status::OK => format!("rpc-{}", status.slug()),
+        _ => "rpc-unknown".to_string(),
+    }
 }
 
-/// The HTTP status of a failed call in the JSON debug mode (wiki ARCH-RPC-Format, "JSON debug mode"). Codes the
-/// table does not list are 500.
+/// The HTTP status of a failed call in the JSON debug mode (wiki ARCH-RPC-Format, "JSON debug mode"; decision 45):
+/// the spec's table for the statuses it lists, and the HTTP mapping of `google/rpc/code.proto` for the others. A code
+/// with no name is 500, as `UNKNOWN` is.
 pub fn http_status(status: Status) -> u16 {
     match status {
-        Status::INVALID_ARGUMENT | Status::CANCELLED => 400,
-        Status::UNIMPLEMENTED => 404,
+        Status::INVALID_ARGUMENT
+        | Status::CANCELLED
+        | Status::FAILED_PRECONDITION
+        | Status::OUT_OF_RANGE => 400,
+        Status::UNAUTHENTICATED => 401,
+        Status::PERMISSION_DENIED => 403,
+        Status::UNIMPLEMENTED | Status::NOT_FOUND => 404,
+        Status::ALREADY_EXISTS | Status::ABORTED => 409,
         Status::RESOURCE_EXHAUSTED => 413,
         Status::UNAVAILABLE => 503,
         Status::DEADLINE_EXCEEDED => 504,
@@ -163,7 +174,11 @@ mod tests {
     #[test]
     fn status_mappings() {
         assert_eq!(http_status(Status::DEADLINE_EXCEEDED), 504);
-        assert_eq!(http_status(Status::NOT_FOUND), 500);
+        assert_eq!(http_status(Status::NOT_FOUND), 404);
+        assert_eq!(http_status(Status::ABORTED), 409);
+        assert_eq!(http_status(Status::DATA_LOSS), 500);
+        assert_eq!(http_status(Status(99)), 500);
+        assert_eq!(problem_code(Status(99)), "rpc-unknown");
         assert_eq!(reset_status(8), Status::CANCELLED);
         assert_eq!(reset_status(7), Status::UNAVAILABLE);
         assert_eq!(reset_status(2), Status::INTERNAL);
