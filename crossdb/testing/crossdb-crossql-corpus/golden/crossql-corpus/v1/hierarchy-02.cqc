@@ -1,0 +1,25 @@
+crossql-corpus 1
+# The hierarchy cases that used a SELECT-FROM block, in pipe syntax (DB 46b, JAM-1057, decision 24). Each case
+# replaces the hierarchy-01 case with its id, which is on the withdrawn list.
+
+case hierarchy-predicates-and-level
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+FROM category AS a
+|> CROSS JOIN category AS b
+|> WHERE a.pos IS DESCENDANT OF b.pos
+     AND b.pos IS ANCESTOR OF a.pos
+     AND LEVEL OF a.pos = LEVEL OF b.pos + 1
+     AND b.name = 'Fasteners'
+|> SELECT a.name
+====
+
+case hierarchy-level-as-a-name
+spec CrossDB-CrossQL-Reference#hierarchies
+given categories
+expect valid
+FROM category
+|> SELECT LEVEL OF pos AS level
+|> WHERE level < 2
+====

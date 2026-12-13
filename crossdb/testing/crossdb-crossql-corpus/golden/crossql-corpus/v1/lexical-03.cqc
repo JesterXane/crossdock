@@ -1,0 +1,221 @@
+crossql-corpus 1
+# The lexical cases in CrossQL's pipe syntax (DB 46b, JAM-1057, decisions 24 and 25). A query with no table starts
+# with VALUES. Adjacent string literals and N'...' strings are gone. Each case with an id from lexical-01 or
+# lexical-02 replaces that case, which is on the withdrawn list.
+
+case lexical-keywords-ignore-case
+spec CrossDB-CrossQL-Reference#reserved-words
+given orders-basic
+expect valid
+from Orders |> where STATUS = 'late' |> select ID
+====
+
+case lexical-unquoted-names-ignore-case
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+given orders-basic
+expect valid
+FROM ORDERS
+|> SELECT Id
+|> SELECT id
+====
+
+case lexical-quoted-names-are-exact
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+given orders-basic
+expect error 42703 CQ-PIPE-0002 1:23-1:27
+FROM orders |> SELECT "ID"
+====
+
+case lexical-reserved-word-as-name
+spec CrossDB-CrossQL-Reference#reserved-words
+expect error 42601 CQ-SYN-0004 1:14-1:18
+VALUES (1 AS with)
+====
+
+case lexical-quoted-reserved-word
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+VALUES (1 AS "from")
+|> SELECT "from"
+====
+
+case lexical-non-reserved-words-as-names
+spec CrossDB-CrossQL-Reference#reserved-words
+expect valid
+VALUES (1 AS level, 2 AS type, 3 AS first, 4 AS last, 5 AS current, 6 AS next, 7 AS column, 8 AS unique, 9 AS no,
+        10 AS select, 11 AS where, 12 AS insert)
+|> SELECT level, type, first, last, current, next, column, unique, no, select, where, insert
+====
+
+case lexical-unicode-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect valid
+VALUES (1 AS größe, 2 AS 数量)
+====
+
+case lexical-unicode-delimited-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect valid
+VALUES (1 AS U&"d\0061t\+000061" UESCAPE '\')
+====
+
+case lexical-backslash-is-ordinary
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect valid
+VALUES (CAST('C:\temp' AS TEXT) AS p)
+----
+order exact
+column p TEXT
+row 'C:\temp'
+====
+
+case lexical-doubled-quote
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (CAST('O''Brien' AS TEXT) AS n)
+----
+order exact
+column n TEXT
+row 'O''Brien'
+====
+
+case lexical-strings-joined-across-lines
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0001 2:3-2:7
+VALUES (CAST('ab'
+  'cd' AS TEXT) AS s)
+====
+
+case lexical-strings-on-one-line
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0001 1:19-1:23
+VALUES (CAST('ab' 'cd' AS TEXT) AS s)
+====
+
+case lexical-national-unicode-binary-strings
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (U&'\00e9t\00e9' AS b, X'00FF' AS c)
+====
+
+case lexical-national-string-refused
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0001 1:10-1:15
+VALUES (N'abc' AS a)
+====
+
+case lexical-numbers
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (12 AS a, 12.5 AS b, .5 AS c, 1.5E3 AS d, 2e-2 AS e)
+====
+
+case lexical-typed-literals
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (DATE '2026-12-09' AS d, TIMESTAMP '2026-12-09 10:30:00' AS ts, INTERVAL '3' DAY AS i)
+====
+
+case lexical-comments
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect valid
+VALUES ( -- a line comment
+  /* a block /* nested */ comment */ 1 AS x)
+====
+
+case lexical-unterminated-string
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-LEX-0001 1:9-1:13
+VALUES ('abc
+====
+
+case lexical-unterminated-delimited-identifier
+spec CrossDB-CrossQL-Reference#identifiers-and-case
+expect error 42601 CQ-LEX-0002 1:14-1:18
+VALUES (1 AS "abc
+====
+
+case lexical-no-token-starts-here
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect error 42601 CQ-LEX-0003 1:11-1:12
+VALUES (1 # 2)
+====
+
+case lexical-parameters-named
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param $status 'late'
+expect valid
+FROM orders |> WHERE status = $status |> SELECT id
+====
+
+case lexical-parameters-numbered
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param $1 'late'
+param $2 10240
+expect valid
+FROM orders |> WHERE status = $1 AND id > $2 |> SELECT id
+====
+
+case lexical-parameters-positional
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+param ?1 'late'
+expect valid
+FROM orders |> WHERE status = ? |> SELECT id
+====
+
+case lexical-parameters-mixed
+spec CrossDB-CrossQL-Reference#parameters
+given orders-basic
+expect error 42601 CQ-PARAM-0001 1:33-1:34
+FROM orders |> WHERE id = $1 OR ? = status |> SELECT id
+====
+
+case lexical-less-than-minus
+spec CrossDB-CrossQL-Reference#lexical-structure
+expect valid
+VALUES (0 AS a)
+|> SELECT a<-1 AS b
+----
+order exact
+column b BOOLEAN
+row FALSE
+====
+
+case lexical-unicode-escapes
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (U&'d\0061t\+000061' AS s, U&'d!0061' UESCAPE '!' AS t)
+====
+
+case lexical-unicode-escape-surrogate
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:9-1:20
+VALUES (U&'a\D800b' AS s)
+====
+
+case lexical-unicode-escape-character
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:9-1:26
+VALUES (U&'a' UESCAPE '+' AS s)
+====
+
+case lexical-unicode-name-escape
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0009 1:14-1:23
+VALUES (1 AS U&"\zzzz")
+====
+
+case lexical-binary-string
+spec CrossDB-CrossQL-Reference#literals
+expect valid
+VALUES (X'0F a1' AS b)
+====
+
+case lexical-binary-odd-digits
+spec CrossDB-CrossQL-Reference#literals
+expect error 42601 CQ-SYN-0010 1:9-1:15
+VALUES (X'ABC' AS b)
+====
