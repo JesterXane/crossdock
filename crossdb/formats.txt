@@ -42,6 +42,7 @@ page-btree 1 crossdb-page CrossDB-Storage-Format#btree-pages-page-btree1 crates/
 page-alloc 1 crossdb-page CrossDB-Storage-Format#alloc-pages-page-alloc1 crates/crossdb-page/golden/page-alloc/v1 crates/crossdb-page/src/header.rs,crates/crossdb-page/src/alloc.rs pending:JAM-1053
 page-locator 1 crossdb-page CrossDB-Storage-Format#locator-pages-page-locator1 crates/crossdb-page/golden/page-locator/v1 crates/crossdb-page/src/header.rs,crates/crossdb-page/src/locator.rs pending:JAM-1053
 page-anchor 1 crossdb-page CrossDB-Storage-Format#anchor-pages-page-anchor1 crates/crossdb-page/golden/page-anchor/v1 crates/crossdb-page/src/header.rs,crates/crossdb-page/src/anchor.rs pending:JAM-1053
+page-doc 1 crossdb-page CrossDB-Storage-Format#doc-pages-page-doc1 crates/crossdb-page/golden/page-doc/v1 crates/crossdb-page/src/header.rs,crates/crossdb-page/src/doc.rs pending:JAM-1053
 data-file 1 crossdb-page CrossDB-Storage-Format#data-files-data-file1 crates/crossdb-page/golden/data-file/v1 crates/crossdb-page/src/data_file.rs pending:JAM-1022
 doublewrite 1 crossdb-page CrossDB-Storage-Format#the-doublewrite-file-doublewrite1 crates/crossdb-page/golden/doublewrite/v1 crates/crossdb-page/src/doublewrite.rs pending:JAM-1022
 uca-sortkey 1 crossdb-unicode CrossDB-Sort-Key-Format crates/crossdb-unicode/golden/uca-sortkey/v1 crates/crossdb-unicode/src/collation/key.rs,tools/crossdb-ucdgen/src/uca.rs pending:JAM-948

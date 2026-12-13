@@ -6,6 +6,7 @@ use crate::alloc::{AllocPage, bits_per_page};
 use crate::anchor::{AnchorField, AnchorPage};
 use crate::btree::{BtreePage, Delta, LeafKind, NodeKind, NodeSpec, build_compressed};
 use crate::data_file;
+use crate::doc::{DocFields, DocPage, encode_body};
 use crate::doublewrite::{self, RING_AT};
 use crate::header::PageId;
 use crate::locator::{HOLE, K, LocatorPage, empty_entry};
@@ -540,6 +541,84 @@ pub fn anchor_examples() -> Vec<(&'static str, AnchorSummary)> {
     ]
 }
 
+/// A `DOC` page: its ID, LSN, fields and chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocSummary {
+    pub id: PageId,
+    pub lsn: u64,
+    pub fields: DocFields,
+    pub chunk: Vec<u8>,
+}
+
+/// Builds the `DOC` page a summary describes.
+pub fn build_doc(s: &DocSummary) -> Vec<u8> {
+    let body = encode_body(&s.fields, &s.chunk);
+    let mut p = DocPage::init(vec![0u8; s.id.size()], s.id, s.lsn, &body);
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `DOC` page.
+pub fn summarize_doc<B: AsRef<[u8]>>(p: &DocPage<B>) -> DocSummary {
+    DocSummary {
+        id: p.id(),
+        lsn: p.header().lsn,
+        fields: p.fields(),
+        chunk: p.chunk().to_vec(),
+    }
+}
+
+/// The `page-doc/1` examples, by file name: a two-page chain in a 4 KiB class (its full first page and its last
+/// page) and a one-page chain in a 16 KiB class.
+pub fn doc_examples() -> Vec<(&'static str, DocSummary)> {
+    let pattern = |n: usize, seed: u8| -> Vec<u8> {
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    };
+    vec![
+        (
+            "chain-first.page",
+            DocSummary {
+                id: id(12, 40),
+                lsn: 0x0001_0000_0000_2000,
+                fields: DocFields {
+                    next: Some(id(12, 41)),
+                    first: id(12, 40),
+                    sequence: 0,
+                },
+                chunk: pattern(4000, 7),
+            },
+        ),
+        (
+            "chain-last.page",
+            DocSummary {
+                id: id(12, 41),
+                lsn: 0x0001_0000_0000_2000,
+                fields: DocFields {
+                    next: None,
+                    first: id(12, 40),
+                    sequence: 1,
+                },
+                chunk: pattern(1234, 9),
+            },
+        ),
+        (
+            "single.page",
+            DocSummary {
+                id: id(14, 3),
+                lsn: 0x0001_0000_0000_3100,
+                fields: DocFields {
+                    next: None,
+                    first: id(14, 3),
+                    sequence: 0,
+                },
+                chunk: b"{\"sku\": \"A-100\", \"tags\": [\"red\", \"large\"]}".to_vec(),
+            },
+        ),
+    ]
+}
+
 /// What a data file holds: its class and its pages, in index order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataFileSummary {
@@ -697,6 +776,11 @@ mod tests {
             let bytes = build_anchor(&s);
             let p = AnchorPage::open(&bytes[..], crate::anchor::anchor_id(), 0).unwrap();
             assert_eq!(summarize_anchor(&p), s, "{name}");
+        }
+        for (name, s) in doc_examples() {
+            let bytes = build_doc(&s);
+            let p = DocPage::open(&bytes[..], s.id, 0).unwrap();
+            assert_eq!(summarize_doc(&p), s, "{name}");
         }
         let (_, d) = data_file_example();
         assert_eq!(summarize_data_file(&build_data_file(&d), 16).unwrap(), d);

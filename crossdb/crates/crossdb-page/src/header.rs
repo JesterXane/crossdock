@@ -117,6 +117,7 @@ impl PageType {
     pub fn readable(id: u16) -> Option<PageType> {
         match id {
             1 => Some(PageType::Row),
+            5 => Some(PageType::Doc),
             7 => Some(PageType::Btree),
             8 => Some(PageType::Locator),
             10 => Some(PageType::Alloc),

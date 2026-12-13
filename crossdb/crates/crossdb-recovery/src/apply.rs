@@ -1,12 +1,13 @@
-//! Applying a logged `ROW`, `BTREE`, `ALLOC`, `LOCATOR` or `ANCHOR` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
+//! Applying a logged `ROW`, `BTREE`, `ALLOC`, `LOCATOR`, `ANCHOR` or `DOC` change to a page, and its inverse (wiki: CrossDB-Storage-Format, "Records"): redo applies
 //! a change or a CLR's change; undo applies a change's inverse and logs it as a CLR.
 
 use crossdb_page::anchor::{AnchorField, anchor_id};
+use crossdb_page::doc::DocPage;
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
 use crossdb_page::{
     AllocPage, AnchorPage, BtreePage, LocatorPage, NodeError, PageId, PageType, PutError,
 };
-use crossdb_wal::{AllocOp, AnchorOp, BtreeOp, LocatorOp, PageChange, PageOp, RowOp};
+use crossdb_wal::{AllocOp, AnchorOp, BtreeOp, DocOp, LocatorOp, PageChange, PageOp, RowOp};
 
 /// `tuple` (header included) with its has-older-versions flag clear. The flag is an in-memory hint of DB 28's version
 /// store (decision 8): it is never logged, and a page read from its data file has it cleared, so logged images and
@@ -37,6 +38,7 @@ pub(crate) fn apply(id: PageId, bytes: &mut Vec<u8>, change: &PageChange) -> Res
         PageOp::Alloc(op) => apply_alloc(id, bytes, change.slot, *op),
         PageOp::Locator(op) => apply_locator(id, bytes, change.slot, *op),
         PageOp::Anchor(op) => apply_anchor(id, bytes, change.slot, *op),
+        PageOp::Doc(op) => apply_doc(id, bytes, op),
     }
 }
 
@@ -217,6 +219,28 @@ fn apply_anchor(id: PageId, bytes: &mut Vec<u8>, slot: u32, op: AnchorOp) -> Res
     .map_err(|e| e.to_string())
 }
 
+/// Applies a `DOC` operation (wiki: "DOC operations (DB 18)"): a rewrite first checks the page holds the logged old
+/// body. The decoder has checked both bodies against the page's ID.
+fn apply_doc(id: PageId, bytes: &mut Vec<u8>, op: &DocOp) -> Result<(), String> {
+    match op {
+        DocOp::Format { body } => {
+            let mut fresh = vec![0u8; id.size()];
+            DocPage::init(&mut fresh[..], id, 0, body);
+            *bytes = fresh;
+            Ok(())
+        }
+        DocOp::Rewrite { old, new } => {
+            if bytes.is_empty() {
+                return Err("the page does not exist and this is not its format record".into());
+            }
+            if stored_type(bytes) != PageType::Doc as u16 {
+                return Err(format!("page {id} is not a DOC page"));
+            }
+            DocPage::trusted(&mut bytes[..]).rewrite(old, new)
+        }
+    }
+}
+
 /// The change that undoes `change`, or `None` for a format record: undoing a format changes nothing and logs no CLR
 /// (the formatted page is left empty and unreferenced). For a `LOCATOR` change, `locator_empty` is the empty entry
 /// of the page's level ([`locator_empty`]): a record does not name the level, so a set from empty and its undo, a
@@ -284,6 +308,14 @@ pub(crate) fn inverse(change: &PageChange, locator_empty: Option<u64>) -> Option
             AnchorOp::Format => return None,
             AnchorOp::Set { old, new } => AnchorOp::Set { old: new, new: old }.into(),
         },
+        PageOp::Doc(op) => match op {
+            DocOp::Format { .. } => return None,
+            DocOp::Rewrite { old, new } => DocOp::Rewrite {
+                old: new.clone(),
+                new: old.clone(),
+            }
+            .into(),
+        },
     };
     Some(PageChange {
         page: change.page,
@@ -310,4 +342,50 @@ pub(crate) fn page_lsn(bytes: &[u8]) -> u64 {
 
 pub(crate) fn set_lsn(bytes: &mut [u8], lsn: u64) {
     crossdb_page::header::set_lsn(bytes, lsn);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossdb_page::doc::{DocFields, encode_body};
+
+    #[test]
+    fn doc_changes_redo_and_undo() {
+        let id = PageId::new(12, 7).unwrap();
+        let fields = DocFields {
+            next: None,
+            first: id,
+            sequence: 0,
+        };
+        let (a, b) = (
+            encode_body(&fields, b"abc"),
+            encode_body(&fields, b"longer"),
+        );
+        let change = |op: DocOp| PageChange {
+            page: id,
+            slot: 0,
+            op: op.into(),
+        };
+        let format = change(DocOp::Format { body: a.clone() });
+        let mut bytes = Vec::new();
+        // A rewrite of a page that does not exist is refused.
+        let rewrite = change(DocOp::Rewrite {
+            old: a.clone(),
+            new: b.clone(),
+        });
+        assert!(apply(id, &mut bytes, &rewrite).is_err());
+        apply(id, &mut bytes, &format).unwrap();
+        assert_eq!(DocPage::trusted(&bytes[..]).chunk(), b"abc");
+        apply(id, &mut bytes, &rewrite).unwrap();
+        assert_eq!(DocPage::trusted(&bytes[..]).chunk(), b"longer");
+        // Redoing it again finds the wrong old body.
+        assert!(apply(id, &mut bytes, &rewrite).is_err());
+        let undo = inverse(&rewrite, None).unwrap();
+        apply(id, &mut bytes, &undo).unwrap();
+        let mut sealed = bytes.clone();
+        crossdb_page::header::seal(&mut sealed);
+        let p = DocPage::open(&sealed[..], id, 0).unwrap();
+        assert_eq!(p.chunk(), b"abc");
+        assert_eq!(inverse(&format, None), None);
+    }
 }

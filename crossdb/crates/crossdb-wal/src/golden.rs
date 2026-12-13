@@ -21,7 +21,7 @@ use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
     AllocOp, AnchorOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage,
-    Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp,
+    DocOp, Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp,
     SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
     encode_control_version, encode_record, encode_segment_header, padded, record_len, seal_batch,
     segment_name,
@@ -474,7 +474,7 @@ fn segments_example_in(version: u16) -> SegmentsExample {
 ///
 /// 1. formats `ALLOC` page 0 of the class, sets bits 1 and 2, and clears bit 2 again; formats the `ANCHOR` page and
 ///    sets its UID high-water mark and Locator root; formats a Locator root and an array page (64 KiB), sets an
-///    entry and clears it again;
+///    entry and clears it again; formats `DOC` page 20 as a one-page chain and rewrites it to a longer chunk;
 /// 2. formats the node as a leaf of a secondary index between fences `b` and `y`, with a right sibling;
 /// 3. inserts `c` and then `m` at slots 0 and 1;
 /// 4. replaces `c`'s value with one carrying `INCLUDE` bytes;
@@ -561,6 +561,33 @@ fn btree_batch(l: &mut Layout) {
         ),
     ] {
         l.add(6, RecordBody::Change(PageChange { page, slot, op }));
+    }
+    // A one-page document chain, formatted and then rewritten to a longer chunk.
+    let doc = PageId::new(12, 20).expect("a valid example ID");
+    let fields = crossdb_page::doc::DocFields {
+        next: None,
+        first: doc,
+        sequence: 0,
+    };
+    let short = crossdb_page::doc::encode_body(&fields, b"{\"a\": 1}");
+    let long = crossdb_page::doc::encode_body(&fields, b"{\"a\": 1, \"b\": [true, null]}");
+    for op in [
+        DocOp::Format {
+            body: short.clone(),
+        },
+        DocOp::Rewrite {
+            old: short,
+            new: long,
+        },
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: doc,
+                slot: 0,
+                op: op.into(),
+            }),
+        );
     }
     add(l, 0, BtreeOp::Format { spec: spec(b"y") });
     add(

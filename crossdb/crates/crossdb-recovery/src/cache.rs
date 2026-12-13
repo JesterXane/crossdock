@@ -818,6 +818,7 @@ impl PageCache {
                     | crossdb_wal::PageOp::Alloc(crossdb_wal::AllocOp::Format)
                     | crossdb_wal::PageOp::Locator(crossdb_wal::LocatorOp::Format { .. })
                     | crossdb_wal::PageOp::Anchor(crossdb_wal::AnchorOp::Format)
+                    | crossdb_wal::PageOp::Doc(crossdb_wal::DocOp::Format { .. })
             )
         {
             return Err(RecoveryError::LogGap {
