@@ -171,6 +171,7 @@ A version number that will never exist is declared on a **skip line** instead (u
 | `crossql-corpus/2` | crossdb-crossql-corpus | [CrossDB CrossQL Corpus Format, "Version 2"](CrossDB-CrossQL-Corpus-Format#version-2) | `testing/crossdb-crossql-corpus/golden/crossql-corpus/v2/` | `pending:JAM-1011` (DB 27: the target lands in DB 27m, JAM-1011) |
 | `c-abi/1` | crossdb-ffi | [CrossDB C ABI](CrossDB-C-ABI#golden-files-and-the-format-gate) | `crates/crossdb-ffi/golden/c-abi/v1/` | `pending:JAM-1011` (DB 27: the target lands in DB 27m, JAM-1011) |
 | `doc-binary/1` | crossdb-types | [doc-binary/1](#doc-binary1) | `crates/crossdb-types/golden/doc-binary/v1/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
+| `row-record/2` | crossdb-types | [row-record/2](#row-record2) | `crates/crossdb-types/golden/row-record/v2/` | `pending:JAM-1053` (DB 18 decision 2: the machinery lands in DB 18a) |
 
 The golden directories of `fastlanes-pack/1`, `fastlanes-transpose/1`, `seq-pack/1`, `runtime-trace/1` and `probe-journal/1` were moved into this layout by DB 10, with their bytes unchanged. `zigzag/1`'s golden file is new in DB 10.
 

@@ -59,3 +59,4 @@ crossdb-plan 1 crossdb-opt CrossDB-Plan-Format crates/crossdb-opt/golden/crossdb
 crossql-corpus 2 crossdb-crossql-corpus CrossDB-CrossQL-Corpus-Format#version-2 testing/crossdb-crossql-corpus/golden/crossql-corpus/v2 testing/crossdb-crossql-corpus/src/corpus.rs,testing/crossdb-crossql-corpus/src/value.rs pending:JAM-1011
 c-abi 1 crossdb-ffi CrossDB-C-ABI#golden-files-and-the-format-gate crates/crossdb-ffi/golden/c-abi/v1 crates/crossdb-ffi/abi/crossdb.abi pending:JAM-1011
 doc-binary 1 crossdb-types CrossDB-Storage-Format#doc-binary1 crates/crossdb-types/golden/doc-binary/v1 crates/crossdb-types/src/docbin.rs pending:JAM-1053
+row-record 2 crossdb-types CrossDB-Storage-Format#row-record2 crates/crossdb-types/golden/row-record/v2 crates/crossdb-types/src/record.rs,crates/crossdb-types/src/docbin.rs pending:JAM-1053
