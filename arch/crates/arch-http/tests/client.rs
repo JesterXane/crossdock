@@ -8,7 +8,8 @@ use arch_http::h2::{Client, ClientError, code};
 use arch_http::local::{Either, race};
 use arch_http::server::serve;
 use arch_http::{
-    Body, BodyError, Handler, Headers, Limits, Request, Response, ServerConfig, Shutdown, Version,
+    Body, BodyError, BodyLimit, Handler, Headers, Limits, Request, Response, ServerConfig,
+    Shutdown, Version,
 };
 use crossdb_rt::{Runtime, SimConfig, SimRuntime};
 use std::cell::Cell;
@@ -124,6 +125,20 @@ where
     F: FnOnce(R, SocketAddr, Shutdown) -> Fut,
     Fut: Future,
 {
+    with_server_limited(rt, limits, None, f).await
+}
+
+async fn with_server_limited<R, F, Fut>(
+    rt: R,
+    limits: Limits,
+    body_limit: Option<BodyLimit>,
+    f: F,
+) -> (Fut::Output, Rc<Dropped>)
+where
+    R: Runtime,
+    F: FnOnce(R, SocketAddr, Shutdown) -> Fut,
+    Fut: Future,
+{
     let listener = rt.listen("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = rt.listener_addr(&listener).unwrap();
     let shutdown = Shutdown::new();
@@ -134,6 +149,7 @@ where
     );
     cfg.limits = limits;
     cfg.drain = Duration::from_secs(1);
+    cfg.body_limit = body_limit;
     let server = {
         let rt = rt.clone();
         let s = shutdown.clone();
@@ -406,6 +422,46 @@ fn invalid_request_fields_are_refused_before_sending() {
             assert!(matches!(c.send(req).await, Err(ClientError::BadRequest(_))));
             assert_eq!(c.open_streams(), 0);
         })
+        .await
+    });
+}
+
+#[test]
+fn each_request_can_have_its_own_content_limit() {
+    sim(|rt| async move {
+        // `/echo` with `x-unlimited` has no total limit; every other request keeps 1000 bytes.
+        let hook: BodyLimit = Rc::new(|method: &str, path: &str, headers: &Headers| {
+            if method == "POST" && path == "/echo" && headers.get("x-unlimited").is_some() {
+                None
+            } else {
+                Some(1000)
+            }
+        });
+        with_server_limited(
+            rt,
+            Limits::default(),
+            Some(hook),
+            |rt, addr, _| async move {
+                let c = Client::connect(&rt, addr, Limits::default()).await.unwrap();
+                let big = vec![7u8; 5000];
+                let mut req = request("POST", "/echo", Body::from(big.clone()));
+                req.headers.append("x-unlimited", b"1".to_vec());
+                let mut r = c.send(req).await.unwrap();
+                assert_eq!(read_all(&mut r.body).await.unwrap(), big);
+                // Over the limit with a declared length: 413 before the handler runs.
+                let r = c
+                    .send(request("POST", "/echo", Body::from(big.clone())))
+                    .await
+                    .unwrap();
+                assert_eq!(r.status, 413);
+                // HTTP/1.1 follows the same hook.
+                let mut h1 = H1Client::connect(&rt, addr).await.unwrap();
+                let mut post = ClientRequest::get("/echo", "test");
+                post.method = "POST".into();
+                post.body = arch_http::client::ClientBody::Bytes(big);
+                assert_eq!(h1.send(&post).await.unwrap().status, 413);
+            },
+        )
         .await
     });
 }

@@ -33,6 +33,8 @@ struct Stream {
     recv_window: i64,
     received: u64,
     content_length: Option<u64>,
+    /// The request's content limit (`ServerConfig::body_limit_for`).
+    limit: u64,
     send_window: i64,
     reset: bool,
 }
@@ -671,7 +673,6 @@ impl<R: Runtime> Ctx<R> {
         }
         let data = unpad(h.flags, p).ok_or(code::PROTOCOL_ERROR)?;
         let pad = p.len() - data.len();
-        let limit = self.cfg.limits.body_bytes;
         let s = match st.streams.get_mut(&h.stream) {
             Some(s) if !s.recv_done => s,
             Some(_) => {
@@ -691,6 +692,7 @@ impl<R: Runtime> Ctx<R> {
             return Err(code::FLOW_CONTROL_ERROR);
         }
         s.received += data.len() as u64;
+        let limit = s.limit;
         let mut malformed = s.content_length.is_some_and(|cl| s.received > cl);
         let mut keep = 0;
         if !malformed {
@@ -773,26 +775,28 @@ impl<R: Runtime> Ctx<R> {
         } else {
             match validate(decoded.fields) {
                 Err(()) => Err(Ok(())),
-                Ok(p) => match content_length(&p.headers) {
-                    Err(()) => Err(Ok(())),
-                    Ok(Some(n)) if n > limits.body_bytes => {
-                        Err(Err(ProtocolError::PayloadTooLarge {
-                            limit: limits.body_bytes,
-                        }))
+                Ok(p) => {
+                    let path = p.path.split_once('?').map_or(p.path.as_str(), |(a, _)| a);
+                    let limit = self.cfg.body_limit_for(&p.method, path, &p.headers);
+                    match content_length(&p.headers) {
+                        Err(()) => Err(Ok(())),
+                        Ok(Some(n)) if n > limit => {
+                            Err(Err(ProtocolError::PayloadTooLarge { limit }))
+                        }
+                        Ok(Some(n)) if end_stream && n != 0 => Err(Ok(())),
+                        Ok(cl) => Ok((p, cl, limit)),
                     }
-                    Ok(Some(n)) if end_stream && n != 0 => Err(Ok(())),
-                    Ok(cl) => Ok((p, cl)),
-                },
+                }
             }
         };
-        let (req, cl) = match req {
+        let (req, cl, limit) = match req {
             // Malformed: a stream error (§8.1.1).
             Err(Ok(())) => {
                 st.control(|b| rst_stream(b, id, code::PROTOCOL_ERROR));
                 return Ok(());
             }
-            Err(Err(e)) => (Err(e), None),
-            Ok((p, cl)) => (Ok(p), cl),
+            Err(Err(e)) => (Err(e), None, limits.body_bytes),
+            Ok((p, cl, limit)) => (Ok(p), cl, limit),
         };
         st.streams.insert(
             id,
@@ -803,6 +807,7 @@ impl<R: Runtime> Ctx<R> {
                 recv_window: local_initial,
                 received: 0,
                 content_length: cl,
+                limit,
                 send_window: peer_initial,
                 reset: false,
             },

@@ -22,5 +22,8 @@ contract-kernel-wire = { package = "arch-wire-compile-kernel-wire", path = "../a
 contract-sample = { package = "arch-wire-compile-sample", path = "../arch-wire-compile-sample" }
 
 [dev-dependencies]
+arch-http = { path = "../../crates/arch-http" }
+arch-rpc = { path = "../../crates/arch-rpc" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
 arch-idl = { path = "../../crates/arch-idl" }
 arch-wire-ref = { path = "../arch-wire-ref" }

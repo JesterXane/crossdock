@@ -160,6 +160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-rpc"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-json",
+ "arch-wire",
+ "crossdb-rt",
+]
+
+[[package]]
 name = "arch-rulekit"
 version = "0.1.0"
 dependencies = [
@@ -227,13 +237,16 @@ dependencies = [
 name = "arch-wire-compile"
 version = "0.1.0"
 dependencies = [
+ "arch-http",
  "arch-idl",
  "arch-json",
+ "arch-rpc",
  "arch-wire",
  "arch-wire-compile-kernel",
  "arch-wire-compile-kernel-wire",
  "arch-wire-compile-sample",
  "arch-wire-ref",
+ "crossdb-rt",
  "crossdb-types",
 ]
 
