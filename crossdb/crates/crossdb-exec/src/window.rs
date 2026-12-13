@@ -12,6 +12,10 @@
 //!   value plus or minus the offset; `EXCLUDE` then removes the current row, its peer group or its other peers.
 //!   Without a frame clause the frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`.
 //!
+//! An aggregate over frames that don't start at the partition's first row reads each frame from a segment tree
+//! over the partition (DB 42 decision 2) when its states merge exactly, and adds the frame's rows one by one
+//! otherwise.
+//!
 //! A `RANGE` bound that overflows its type is unbounded in that direction, and a NULL order value only has its
 //! peers in an offset frame, as in PostgreSQL. A partition is held in memory under the operator's grant; one that
 //! doesn't fit is `CQ-EXEC-0002`.
@@ -150,6 +154,7 @@ pub async fn window(
     let mut part: Vec<Vec<Option<Value>>> = Vec::new();
     let mut held = 0u64;
     let mut part_key: Option<Vec<u8>> = None;
+    let mut trees = 0u64;
     for i in 0..sorted.parts.len() {
         for b in sorted.part(i)? {
             shared.cancel.check()?;
@@ -161,7 +166,13 @@ pub async fn window(
                     .collect();
                 let key = eq_key(&pvals, &colls, true)?.unwrap_or_default();
                 if part_key.as_ref().is_some_and(|k| *k != key) {
-                    finish_partition(&spec, std::mem::take(&mut part), &shared.env, &mut out)?;
+                    finish_partition(
+                        &spec,
+                        std::mem::take(&mut part),
+                        &shared.env,
+                        &mut out,
+                        &mut trees,
+                    )?;
                     grant.free(held);
                     held = 0;
                 }
@@ -178,10 +189,13 @@ pub async fn window(
         }
     }
     if !part.is_empty() {
-        finish_partition(&spec, part, &shared.env, &mut out)?;
+        finish_partition(&spec, part, &shared.env, &mut out, &mut trees)?;
     }
     grant.free(held);
-    out.into_rows()
+    let rows = out.into_rows()?;
+    shared.stats.add(OP, |s| s.segment_trees += trees);
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }
 
 /// The peer groups of a partition: each row's group, and each group's first row and end.
@@ -278,6 +292,7 @@ fn finish_partition(
     rows: Vec<Vec<Option<Value>>>,
     env: &Env,
     out: &mut RowSpool,
+    trees: &mut u64,
 ) -> Result<()> {
     let n = rows.len();
     if n == 0 {
@@ -295,7 +310,7 @@ fn finish_partition(
             }
             args.push(a);
         }
-        results.push(compute(spec, f, &rows, &args, &peers, env)?);
+        results.push(compute(spec, f, &rows, &args, &peers, env, trees)?);
     }
     for (i, mut r) in rows.into_iter().enumerate() {
         for res in &results {
@@ -326,6 +341,7 @@ fn compute(
     args: &[Vec<Option<Value>>],
     peers: &Peers,
     env: &Env,
+    trees: &mut u64,
 ) -> Result<Vec<Option<Value>>> {
     let n = rows.len();
     let ngroups = peers.starts.len();
@@ -440,7 +456,7 @@ fn compute(
                     }
                     out
                 }
-                _ => aggregate(f, args, &frames, n, ngroups)?,
+                _ => aggregate(f, args, &frames, n, ngroups, trees)?,
             }
         }
     })
@@ -640,15 +656,113 @@ impl<'a> Frames<'a> {
     }
 }
 
+/// A segment tree over one partition's rows for one aggregate (DB 42 decision 2): each leaf is one row's state,
+/// each inner node the merge of its two children, so any frame's state is the merge of O(log n) nodes, left to
+/// right. Built only for aggregates whose merge is exact ([`AggDef::merges_exactly`]), so it gives the same
+/// results as adding the frame's rows one by one.
+struct SegTree<'d> {
+    def: &'d AggDef,
+    size: usize,
+    /// Node 1 is the root, node `k`'s children are `2k` and `2k + 1`, and the leaves start at `size`. `None` is the
+    /// state of no rows.
+    nodes: Vec<Option<State>>,
+}
+
+impl<'d> SegTree<'d> {
+    fn new(def: &'d AggDef, args: &[Vec<Option<Value>>]) -> Result<SegTree<'d>> {
+        let size = args.len().next_power_of_two().max(1);
+        let mut t = SegTree {
+            def,
+            size,
+            nodes: vec![None; 2 * size],
+        };
+        for (i, a) in args.iter().enumerate() {
+            let mut st = def.init()?;
+            def.update(&mut st, a.clone(), Vec::new())?;
+            t.nodes[size + i] = Some(st);
+        }
+        for k in (1..size).rev() {
+            t.nodes[k] = t.combine(t.nodes[2 * k].clone(), &t.nodes[2 * k + 1])?;
+        }
+        Ok(t)
+    }
+
+    /// `a` followed by `b`.
+    fn combine(&self, a: Option<State>, b: &Option<State>) -> Result<Option<State>> {
+        Ok(match (a, b) {
+            (a, None) => a,
+            (None, b) => b.clone(),
+            (Some(mut a), Some(b)) => {
+                self.def.merge(&mut a, b.clone())?;
+                Some(a)
+            }
+        })
+    }
+
+    /// Adds the state of rows `a..b` to `acc`.
+    fn add(&self, acc: Option<State>, a: usize, b: usize) -> Result<Option<State>> {
+        let mut left = acc;
+        let mut right = Vec::new();
+        let (mut l, mut r) = (a + self.size, b + self.size);
+        while l < r {
+            if l & 1 == 1 {
+                left = self.combine(left, &self.nodes[l])?;
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                right.push(r);
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        for k in right.into_iter().rev() {
+            left = self.combine(left, &self.nodes[k])?;
+        }
+        Ok(left)
+    }
+
+    /// The aggregate over the row ranges, in order.
+    fn value(&self, ranges: &[(usize, usize)]) -> Result<Option<Value>> {
+        let mut acc = None;
+        for (a, b) in ranges {
+            acc = self.add(acc, *a, *b)?;
+        }
+        let st = match acc {
+            Some(st) => st,
+            None => self.def.init()?,
+        };
+        self.def.finish(st)
+    }
+}
+
+/// The aggregate over the row ranges, adding the rows one by one: the oracle the segment tree is tested against,
+/// and the way for aggregates the tree doesn't serve.
+fn recompute(
+    def: &AggDef,
+    args: &[Vec<Option<Value>>],
+    ranges: &[(usize, usize)],
+) -> Result<Option<Value>> {
+    let mut st = def.init()?;
+    for (a, b) in ranges {
+        for row in &args[*a..*b] {
+            def.update(&mut st, row.clone(), Vec::new())?;
+        }
+    }
+    def.finish(st)
+}
+
 /// An aggregate over each row's frame. A frame that starts at the partition's first row and excludes nothing
-/// grows as the rows go, so its state is carried from row to row; other frames are aggregated row by row, reusing
-/// the last result when the frame doesn't change.
+/// grows as the rows go, so its state is carried from row to row. Other frames are read from a segment tree when
+/// the aggregate merges exactly, and aggregated row by row otherwise; either way the last result is reused when
+/// the frame doesn't change.
 fn aggregate(
     f: &WinFunc,
     args: &[Vec<Option<Value>>],
     frames: &Frames<'_>,
     n: usize,
     _ngroups: usize,
+    trees: &mut u64,
 ) -> Result<Vec<Option<Value>>> {
     let def = f.agg.as_ref().ok_or_else(|| {
         ExecError::not_supported(format!("the window function {} is not supported", f.func))
@@ -684,6 +798,12 @@ fn aggregate(
     }
     type Last = (Vec<(usize, usize)>, Option<Value>);
     let mut last: Option<Last> = None;
+    let tree = if def.merges_exactly() {
+        *trees += 1;
+        Some(SegTree::new(def, args)?)
+    } else {
+        None
+    };
     for i in 0..n {
         let ranges = frames.of(i)?;
         if let Some((lr, v)) = &last
@@ -692,15 +812,96 @@ fn aggregate(
             out.push(v.clone());
             continue;
         }
-        let mut st = def.init()?;
-        for (a, b) in &ranges {
-            for row in &args[*a..*b] {
-                def.update(&mut st, row.clone(), Vec::new())?;
-            }
-        }
-        let v = def.finish(st)?;
+        let v = match &tree {
+            Some(t) => t.value(&ranges)?,
+            None => recompute(def, args, &ranges)?,
+        };
         last = Some((ranges, v.clone()));
         out.push(v);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(func: &str, ty: Type, arg: Type) -> AggDef {
+        AggDef {
+            func: func.into(),
+            ty,
+            arg_tys: vec![arg],
+            words: Vec::new(),
+            distinct: false,
+            ordered: false,
+            coll: None,
+        }
+    }
+
+    /// A small deterministic generator (xorshift), so the test needs no crate.
+    struct Gen(u64);
+
+    impl Gen {
+        fn next(&mut self, m: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % m
+        }
+    }
+
+    /// The segment tree gives what adding the rows one by one gives, for every exact aggregate, over random
+    /// frames of one to three ranges (frames with EXCLUDE have up to three), with NULL inputs.
+    #[test]
+    fn segment_trees_match_recomputation() {
+        let defs = [
+            def("count", Type::Int64, Type::Int32),
+            def("sum", Type::Int64, Type::Int32),
+            def(
+                "avg",
+                Type::Decimal {
+                    precision: 38,
+                    scale: 6,
+                },
+                Type::Int32,
+            ),
+            def("min", Type::Int32, Type::Int32),
+            def("max", Type::Int32, Type::Int32),
+            def("any_value", Type::Int32, Type::Int32),
+        ];
+        let mut g = Gen(0x9e37_79b9_7f4a_7c15);
+        for n in [0usize, 1, 2, 3, 7, 8, 9, 100, 257] {
+            let args: Vec<Vec<Option<Value>>> = (0..n)
+                .map(|_| match g.next(5) {
+                    0 => vec![None],
+                    _ => vec![Some(Value::Int32(g.next(1000) as i32 - 500))],
+                })
+                .collect();
+            for d in &defs {
+                assert!(d.merges_exactly(), "{}", d.func);
+                let t = SegTree::new(d, &args).unwrap();
+                for _ in 0..200 {
+                    let mut cuts: Vec<usize> = (0..1 + 2 * g.next(3) as usize)
+                        .map(|_| g.next(n as u64 + 1) as usize)
+                        .collect();
+                    cuts.push(g.next(n as u64 + 1) as usize);
+                    cuts.sort();
+                    let ranges: Vec<(usize, usize)> = cuts
+                        .chunks(2)
+                        .filter(|c| c.len() == 2)
+                        .map(|c| (c[0], c[1]))
+                        .collect();
+                    assert_eq!(
+                        t.value(&ranges).unwrap(),
+                        recompute(d, &args, &ranges).unwrap(),
+                        "{} over {ranges:?} of {n}",
+                        d.func
+                    );
+                }
+            }
+        }
+        assert!(!def("sum", Type::Float64, Type::Float64).merges_exactly());
+        assert!(!def("var_pop", Type::Float64, Type::Int32).merges_exactly());
+        assert!(!def("array_agg", Type::Int32, Type::Int32).merges_exactly());
+    }
 }

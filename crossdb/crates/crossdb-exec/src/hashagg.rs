@@ -243,24 +243,82 @@ impl AggLocal {
     }
 }
 
+/// Each aggregate's evaluated inputs over one batch: argument vectors, their elements and the filter's selection.
+pub(crate) type Evaluated = Vec<Option<(Vec<Vector>, crate::vector::Elements, Option<Vec<u32>>)>>;
+
+/// Evaluates each aggregate's arguments and filter over `batch`.
+pub(crate) fn eval_inputs(
+    aggs: &[Option<AggInput>],
+    batch: &Batch,
+    env: &Env,
+) -> Result<Evaluated> {
+    let mut inputs = Vec::with_capacity(aggs.len());
+    for a in aggs {
+        inputs.push(match a {
+            None => None,
+            Some(a) => {
+                let (args, aels) = eval_all(&a.args, batch, env)?;
+                let sel = match &a.filter {
+                    Some(f) => Some(f.filter(batch, env)?),
+                    None => None,
+                };
+                Some((args, aels, sel))
+            }
+        });
+    }
+    Ok(inputs)
+}
+
+/// Adds row `r` of `batch` to one group's `states`; returns how many bytes the states grew.
+pub(crate) fn add_row(
+    aggs: &[Option<AggInput>],
+    defs: &[AggDef],
+    inputs: &Evaluated,
+    batch: &Batch,
+    r: usize,
+    states: &mut [State],
+) -> Result<u64> {
+    let mut grow = 0u64;
+    for (ai, inp) in inputs.iter().enumerate() {
+        let Some((args, aels, sel)) = inp else {
+            continue;
+        };
+        if let Some(sel) = sel
+            && sel.binary_search(&(r as u32)).is_err()
+        {
+            continue;
+        }
+        let Some(a) = aggs[ai].as_ref() else {
+            continue;
+        };
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        for v in args {
+            argv.push(v.get(r, aels)?);
+        }
+        let mut key = Vec::new();
+        if !a.order.is_empty() {
+            let mut ov = Vec::with_capacity(a.order.len());
+            for (c, _) in &a.order {
+                ov.push(batch.value(*c, r)?);
+            }
+            let cols: Vec<SortCol> = a.order.iter().map(|(_, c)| c.clone()).collect();
+            key = sort_key(&ov, &cols)?;
+            if a.within_group {
+                argv.push(ov[0].clone());
+            }
+        }
+        let st = &mut states[ai];
+        let before = AggDef::state_bytes(st);
+        defs[ai].update(st, argv, key)?;
+        grow += AggDef::state_bytes(st).saturating_sub(before) as u64;
+    }
+    Ok(grow)
+}
+
 impl LocalSink for AggLocal {
     fn push(&mut self, batch: Batch) -> Result<bool> {
         let env = Arc::clone(&self.env);
-        // Per aggregate: argument vectors, filter, order vectors.
-        let mut inputs = Vec::with_capacity(self.aggs.len());
-        for a in self.aggs.iter() {
-            inputs.push(match a {
-                None => None,
-                Some(a) => {
-                    let (args, aels) = eval_all(&a.args, &batch, &env)?;
-                    let sel = match &a.filter {
-                        Some(f) => Some(f.filter(&batch, &env)?),
-                        None => None,
-                    };
-                    Some((args, aels, sel))
-                }
-            });
-        }
+        let inputs = eval_inputs(&self.aggs, &batch, &env)?;
         let spec = Arc::clone(&self.spec);
         let defs = &spec.defs;
         for r in batch.live() {
@@ -294,40 +352,14 @@ impl LocalSink for AggLocal {
                     part.groups.len() - 1
                 }
             };
-            let mut grow = 0u64;
-            for (ai, inp) in inputs.iter().enumerate() {
-                let Some((args, aels, sel)) = inp else {
-                    continue;
-                };
-                if let Some(sel) = sel
-                    && sel.binary_search(&(r as u32)).is_err()
-                {
-                    continue;
-                }
-                let Some(a) = self.aggs[ai].as_ref() else {
-                    continue;
-                };
-                let mut argv = Vec::with_capacity(args.len() + 1);
-                for v in args {
-                    argv.push(v.get(r, aels)?);
-                }
-                let mut key = Vec::new();
-                if !a.order.is_empty() {
-                    let mut ov = Vec::with_capacity(a.order.len());
-                    for (c, _) in &a.order {
-                        ov.push(batch.value(*c, r)?);
-                    }
-                    let cols: Vec<SortCol> = a.order.iter().map(|(_, c)| c.clone()).collect();
-                    key = sort_key(&ov, &cols)?;
-                    if a.within_group {
-                        argv.push(ov[0].clone());
-                    }
-                }
-                let st = &mut self.parts[p].groups[idx].1.states[ai];
-                let before = AggDef::state_bytes(st);
-                defs[ai].update(st, argv, key)?;
-                grow += AggDef::state_bytes(st).saturating_sub(before) as u64;
-            }
+            let grow = add_row(
+                &self.aggs,
+                defs,
+                &inputs,
+                &batch,
+                r,
+                &mut self.parts[p].groups[idx].1.states,
+            )?;
             if grow > 0 {
                 self.parts[p].bytes += grow;
                 // A collecting state grew: make room by spilling, which may write this group out too.
@@ -535,6 +567,7 @@ pub async fn hash_aggregate(
         gs.push(g);
         total += n;
     }
+    shared.stats.add(OP, |s| s.hash_entries += total);
     if total == 0 && spec.global {
         let mut out = RowSpool::new(spec.out_types(), shared, OP);
         let mut row = Vec::with_capacity(spec.defs.len());
@@ -546,5 +579,7 @@ pub async fn hash_aggregate(
         parts.extend(p);
         gs.push(g);
     }
-    Ok(Rows::new(spec.out_types(), parts, gs))
+    let rows = Rows::new(spec.out_types(), parts, gs);
+    shared.stats.produced(OP, &rows);
+    Ok(rows)
 }

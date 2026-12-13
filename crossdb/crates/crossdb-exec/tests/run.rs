@@ -822,7 +822,8 @@ fn refused_scans_and_unsupported_operators() {
             let (o, _, _, _) = opts(PLENTY);
             let e = db
                 .run_with(
-                    "SELECT part, COUNT(*) FROM orders GROUP BY ROLLUP (part)",
+                    "FROM orders |> MATCH_RECOGNIZE (ORDER BY id MEASURES COUNT(*) AS n ONE ROW PER MATCH \
+                     SEEK PATTERN (a b) DEFINE b AS b.qty > PREV(b.qty))",
                     &ThreadWorkers(1),
                     o,
                 )
@@ -1118,6 +1119,98 @@ fn the_match_recognize_sort_spills() {
         "sort",
         false,
     );
+}
+
+#[test]
+fn operator_metrics_count_rows_out_hash_tables_runs_trees_and_writes() {
+    use crossdb_diag::error::Field;
+    use crossdb_diag::metrics::{MetricValue, MetricsRegistry};
+    let db = db();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let registry = MetricsRegistry::new(1, 0);
+            let m = ExecMetrics::new(&registry);
+            let run = |sql: &str| {
+                let (o, _, _, _) = opts(PLENTY);
+                db.run_metered(sql, &ThreadWorkers(4), o, db.tables.as_ref(), Some(&m))
+            };
+            // A hash join (orders.note has no index), a merge join, a sort, a framed window and a hash aggregate.
+            run("SELECT o.id, p.name FROM orders o JOIN parts p ON p.name = o.note").unwrap();
+            run("SELECT s.id, t.id FROM (SELECT id FROM parts ORDER BY id) s \
+                 JOIN (SELECT id, part FROM orders ORDER BY part) t ON s.id = t.part")
+            .unwrap();
+            run("SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM orders")
+                .unwrap();
+            run("SELECT kind, COUNT(*) FROM parts GROUP BY kind").unwrap();
+            // Writes, and a statement that fails on the primary key.
+            run("INSERT INTO empty VALUES (1, 10), (2, 20), (3, 30)").unwrap();
+            run("UPDATE empty SET v = v + 1 WHERE id >= 2").unwrap();
+            run("DELETE FROM empty WHERE id = 1").unwrap();
+            assert_eq!(
+                run("INSERT INTO empty VALUES (2, 0)").unwrap_err().sqlstate,
+                "23505"
+            );
+            let snap = registry.snapshot(1).points;
+            let find = |name: &str, attrs: &[Field]| {
+                snap.iter()
+                    .find(|p| p.descriptor.name == name && p.attributes.as_slice() == attrs)
+                    .map(|p| p.value.clone())
+            };
+            let op = |o: &str| [Field::new("operator", o)];
+            let positive = |name: &str, o: &str| {
+                assert!(
+                    matches!(find(name, &op(o)), Some(MetricValue::Counter(n)) if n > 0),
+                    "{name} {o}: {:?}",
+                    find(name, &op(o))
+                );
+            };
+            positive("crossql.exec.hash.entries", "hash join");
+            positive("crossql.exec.build.time", "hash join");
+            positive("crossql.exec.probe.time", "hash join");
+            positive("crossql.exec.sort.runs", "sort");
+            positive("crossql.exec.hash.entries", "hash aggregate");
+            // Parts 1, 2 and 3 have orders (4 of them); no order note names a part.
+            assert_eq!(
+                find("crossql.exec.rows.out", &op("hash join")),
+                None,
+                "no note names a part, so the hash join produced nothing"
+            );
+            assert_eq!(
+                find("crossql.exec.merge.runs", &op("merge join")),
+                Some(MetricValue::Counter(3))
+            );
+            assert_eq!(
+                find("crossql.exec.rows.out", &op("merge join")),
+                Some(MetricValue::Counter(4))
+            );
+            assert_eq!(
+                find("crossql.exec.segment_trees", &op("window")),
+                Some(MetricValue::Counter(1))
+            );
+            assert_eq!(
+                find("crossql.exec.rows.out", &op("window")),
+                Some(MetricValue::Counter(6))
+            );
+            assert_eq!(
+                find("crossql.exec.rows.out", &op("hash aggregate")),
+                Some(MetricValue::Counter(3))
+            );
+            for (change, n) in [("insert", 3), ("update", 2), ("delete", 1)] {
+                assert_eq!(
+                    find("crossql.exec.written", &[Field::new("change", change)]),
+                    Some(MetricValue::Counter(n)),
+                    "{change}"
+                );
+            }
+            assert_eq!(
+                find("crossql.exec.violations", &[Field::new("sqlstate", "23505")]),
+                Some(MetricValue::Counter(1))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

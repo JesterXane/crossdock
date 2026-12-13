@@ -1,6 +1,6 @@
 //! The physical plan arena (DB 46 decision 17): a tree of plan nodes, each pointing at the IR node it implements.
 //! The IR and its text format stay unchanged; DB 41 lowers from this tree, and [`crate::rows`] prints it as
-//! `crossdb-plan/1` rows (wiki CrossDB-Plan-Format).
+//! `crossdb-plan/2` rows (wiki CrossDB-Plan-Format).
 //!
 //! The plan is a tree, not the IR's DAG: an IR node shared by two parents (a `WITH` query referenced twice) is
 //! planned once per parent, each copy with the predicates that reach it there (decision 32).
@@ -23,6 +23,8 @@ pub enum Method {
     FullScan,
     IndexSeek,
     IndexRange,
+    /// Every row, through an index in its key order (version 2, DB 42 decision 17).
+    IndexScan,
 }
 
 impl Method {
@@ -32,6 +34,7 @@ impl Method {
             Method::FullScan => "full-scan",
             Method::IndexSeek => "index-seek",
             Method::IndexRange => "index-range",
+            Method::IndexScan => "index-scan",
         }
     }
 }
@@ -65,12 +68,20 @@ pub struct Access {
     pub method: Method,
     /// The index or key read: its name, or `PRIMARY KEY` / `UNIQUE (a, b)` for an unnamed key (decision 25).
     pub index: Option<String>,
-    /// The table positions of the index columns used, in index order; for a range, the last one has the range.
+    /// The table positions of the index columns used, in index order; for a range, the last one has the range; for
+    /// an index scan, every column of the index.
     pub seek_columns: Vec<usize>,
     /// Their names, in the same order.
     pub seek_names: Vec<String>,
+    /// Every column of the index read, in index order: the key order its rows come in (DB 42 decision 17). Empty
+    /// for a full scan.
+    pub index_columns: Vec<usize>,
     /// The conjuncts the seek or range applies (decision 29).
     pub predicate: Vec<ExprId>,
+    /// The other conjuncts that reach the read and read only its columns and values known before it: the executor
+    /// applies them to each row as it reads it (DB 42 decision 25). The `Filter` above still applies them, so this
+    /// changes how many rows reach the operators between, never the result. Not in the plan rows.
+    pub filter: Vec<ExprId>,
     pub check: ScanCheck,
     /// For [`ScanCheck::Exempt`]: the exempt path's name and its reason.
     pub exemption: Option<(String, String)>,
@@ -91,6 +102,26 @@ pub enum PlanOp {
         /// The inner input's position among the node's inputs (0 or 1).
         inner: usize,
     },
+    /// An IR `Join` whose inputs both arrive ordered on its equality columns (version 2, DB 42 decision 1).
+    MergeJoin {
+        ir: NodeId,
+        /// The equality pairs, in the order both inputs are sorted by: (left column, right column).
+        keys: Vec<(ColId, ColId)>,
+        /// Each pair's direction and NULL placement: (descending, NULLs first).
+        dirs: Vec<(bool, bool)>,
+    },
+    /// One join of a flattened chain of inner and cross joins, in the order DB 42 decision 26 chose: the join of its
+    /// two inputs on `conjs` (the chain's `ON` conjuncts and the conjuncts from above whose columns both inputs
+    /// together first provide). Equalities between the inputs are hash-join keys. With `lookup`, the right input is
+    /// read once per left row, through an index seek on the left row's values. Its rows are the left input's
+    /// columns, then the right's; `ir` is the chain's top `Join`. Its row is a `Join` or `IndexNestedLoopJoin` row.
+    ChainJoin {
+        ir: NodeId,
+        conjs: Vec<ExprId>,
+        lookup: bool,
+    },
+    /// An IR `Aggregate` whose input arrives ordered on its grouping columns (version 2, DB 42 decision 1).
+    SortedAggregate { ir: NodeId },
     /// One read of one element table by a `Match` (decision 26). It has no inputs.
     ElementScan {
         /// The `Match` node.
@@ -123,6 +154,8 @@ impl PlanNode {
 pub struct Plan {
     pub(crate) nodes: Vec<PlanNode>,
     pub(crate) roots: Vec<PlanId>,
+    /// The order each node delivers its rows in (DB 42 decision 17), by [`PlanId`].
+    pub(crate) orders: Vec<crate::build::Order>,
 }
 
 impl Plan {
@@ -135,6 +168,11 @@ impl Plan {
             .iter()
             .enumerate()
             .map(|(i, n)| (PlanId(i as u32), n))
+    }
+
+    /// The order the node `id` delivers its rows in; empty when it promises none.
+    pub fn order(&self, id: PlanId) -> &[crate::build::OrdCol] {
+        self.orders.get(id.index()).map_or(&[], |o| o.as_slice())
     }
 
     pub fn node_count(&self) -> usize {

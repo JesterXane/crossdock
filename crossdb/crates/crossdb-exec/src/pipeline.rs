@@ -287,6 +287,9 @@ pub struct Flow {
     pub types: Vec<Type>,
     /// The rows are in an order that must be kept: the flow runs on one worker.
     pub ordered: bool,
+    /// The order the rows are known to be in (DB 42 decision 17), which a merge join or sorted aggregation above
+    /// relies on instead of sorting; empty when none is known. Only meaningful when `ordered` is set.
+    pub sorted: crossdb_opt::Order,
     /// DB 37's cardinality of the rows, for progress.
     pub card: (u64, Option<u64>),
 }
@@ -307,6 +310,7 @@ impl Flow {
             layout,
             types,
             ordered,
+            sorted: crossdb_opt::Order::new(),
             card: (n, Some(n)),
         }
     }
@@ -320,6 +324,22 @@ impl Flow {
             .push(Step::Project(cols.iter().map(|c| Item::Col(*c)).collect()));
         self.layout = cols.iter().map(|c| self.layout[*c]).collect();
         self.types = cols.iter().map(|c| self.types[*c].clone()).collect();
+        self.keep_sorted();
+    }
+
+    /// Cuts `sorted` at the first column the layout no longer holds.
+    pub fn keep_sorted(&mut self) {
+        let keep = self
+            .sorted
+            .iter()
+            .take_while(|o| self.layout.contains(&o.col))
+            .count();
+        self.sorted.truncate(keep);
+    }
+
+    /// Whether the rows are known to be in an order that starts with `want`.
+    pub fn sorted_on(&self, want: &[crossdb_opt::OrdCol]) -> bool {
+        self.ordered && self.sorted.len() >= want.len() && self.sorted[..want.len()] == *want
     }
 }
 

@@ -554,6 +554,7 @@ impl Binder<'_> {
                     Found::None => Err(self.unknown_column(&n, span)),
                 }
             }
+            E::Grouping(args) => self.grouping_call(args, span, cx),
             E::Member { base, field } => self.member(*base, field, span, cx),
             E::MemberStar(_) => {
                 Err(self.type_error(span, "`.*` is only valid in a SELECT list".into()))
@@ -732,6 +733,10 @@ impl Binder<'_> {
                         self.op(Op::InList, es, Ty::Known(Type::Boolean), span)
                     }
                 };
+                if *not && matches!(self.tree.expr(e).kind, ExprKind::Subquery { .. }) {
+                    // `x NOT IN (query)` is `NOT (x IN (query))` (ISO); a subquery has no negated flag of its own.
+                    return Ok(self.op(Op::Not, vec![e], Ty::Known(Type::Boolean), span));
+                }
                 self.negate(e, *not);
                 Ok(e)
             }
@@ -2006,6 +2011,78 @@ impl Binder<'_> {
             self.aggregates.push(e);
         }
         Ok(e)
+    }
+
+    /// `GROUPING(e, …)`: an aggregate of the grouping it is in (DB 42 decision 14). Its arguments must be that
+    /// grouping's keys; [`Binder::check_grouping`] checks them once the keys are known.
+    fn grouping_call(&mut self, args: &[ast::Id<ast::Expr>], span: Span, cx: Cx) -> Result<ExprId> {
+        if !cx.aggregates || cx.in_aggregate {
+            return Err(self.err(
+                Code::Qry0006,
+                span,
+                "GROUPING is only allowed where aggregates are: the SELECT list, HAVING and ORDER BY",
+            ));
+        }
+        if args.len() > 31 {
+            return Err(self.err(
+                Code::Qry0009,
+                span,
+                format!("GROUPING takes at most 31 arguments, not {}", args.len()),
+            ));
+        }
+        let mut bound = Vec::with_capacity(args.len());
+        for a in args {
+            bound.push(self.expr(*a, Cx::plain())?);
+        }
+        let e = self.mk(
+            ExprKind::Call {
+                function: &crate::functions::GROUPING,
+                args: bound,
+                distinct: false,
+                filter: None,
+                order_by: Vec::new(),
+                within: None,
+                over: None,
+            },
+            Ty::Known(Type::Int32),
+            false,
+            span,
+        );
+        self.aggregates.push(e);
+        Ok(e)
+    }
+
+    /// Checks that each `GROUPING` call among `aggs` reads only grouping keys of `keys`, and replaces each argument
+    /// with the key it names, so lowering finds the key's position.
+    pub fn check_grouping(&mut self, keys: &[ExprId], aggs: &[ExprId]) -> Result<()> {
+        for a in aggs {
+            let ExprKind::Call { function, args, .. } = &self.tree.expr(*a).kind else {
+                continue;
+            };
+            if !std::ptr::eq(*function, &crate::functions::GROUPING) {
+                continue;
+            }
+            let mut mapped = Vec::with_capacity(args.len());
+            for x in args.clone() {
+                match keys.iter().find(|k| self.same(**k, x)) {
+                    Some(k) => mapped.push(*k),
+                    None => {
+                        return Err(self.err(
+                            Code::Qry0009,
+                            self.span_of(x),
+                            format!(
+                                "GROUPING's argument {} isn't a grouping key of its query",
+                                self.text(self.span_of(x))
+                            ),
+                        ));
+                    }
+                }
+            }
+            if let ExprKind::Call { args, .. } = &mut self.tree.expr_mut(*a).kind {
+                *args = mapped;
+            }
+        }
+        Ok(())
     }
 
     fn json_output(

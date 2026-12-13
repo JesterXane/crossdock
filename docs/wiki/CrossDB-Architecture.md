@@ -500,7 +500,29 @@ DB 41 (JAM-768) builds the executor in `crossdb-exec`, a `query`-layer crate. It
 | Cancellation, progress, metrics (rule 8) | `src/cancel.rs`, `src/progress.rs`, `src/metrics.rs` | The token and deadlines; per-pipeline progress and per-operator statistics; `execute_observed`'s `crossql.exec.*` metrics in a DB 11 registry (duration, rows, batches, morsels, spill bytes and files, grant peak, cancels, errors) | `tests/run.rs` |
 | Demo | `crossdb/demos/crossdb-exec-demo` | Four scenes (every operator on all cores, the spills, live progress, cancellation) and a REPL with `\memory`, `\workers` and `\timeout` | its own tests |
 
-Not built yet (each `CQ-EXEC-0003`): graph `MATCH` reads, `GROUPING SETS`, `ROLLUP` and `CUBE`, `DISTINCT ON`, mark joins, `INITIAL` and `SEEK` in `MATCH_RECOGNIZE`, and `WITH TIES` without `ORDER BY`. Merge joins and `MERGE` come with DB 42. Also deferred: NUMA placement, TPC-H and core scaling (a Machinery ticket); the spill files' crash harness and fuzz target (JAM-1069), until the MVP ships. Performance work is deferred to the final phase (rule 20).
+Not built yet (each `CQ-EXEC-0003`): graph `MATCH` reads and `INITIAL` and `SEEK` in `MATCH_RECOGNIZE`. DB 42 (below) built the rest of the operators. Also deferred: NUMA placement, TPC-H and core scaling (a Machinery ticket); the spill files' crash harness and fuzz target (JAM-1069), until the MVP ships. Performance work is deferred to the final phase (rule 20).
+
+## Core operators (DB 42)
+
+DB 42 (JAM-769) completes the executor's operators, adds data changes, and runs CrossDB under the logic oracles and the sqllogictest scripts.
+
+- **Merge join and sorted aggregation** (decisions 1 and 17). The planner tracks the order each node delivers (wiki CrossDB-CrossQL-Reference, "Access paths") and picks a `MergeJoin` or `SortedAggregate` when the inputs are already ordered, reading a table as an `index-scan` where that gives the order. The merge join compares keys as `row-key/1` sort-key bytes and runs every join kind.
+- **Grouping sets, `DISTINCT ON`, `WITH TIES` and mark joins** (decisions 4, 14 and 15). `GROUPING SETS`, `ROLLUP` and `CUBE` run one aggregation per set, with `GROUPING()` read from a bitmask column; a mark `Apply` gives `IN`, `NOT IN` and `EXISTS` as three-valued `BOOLEAN` values.
+- **Segment trees** (decision 1). A window aggregate over a sliding frame whose function merges exactly (`AggDef::merges_exactly` in `src/agg.rs`: `COUNT`, `MIN`, `MAX`, `ANY_VALUE`, `BOOL_AND`, `EVERY`, `BOOL_OR`, and `SUM` and `AVG` of exact numbers) is read from a segment tree, `O(log n)` per row; the others add each frame's rows one by one.
+- **Data changes** (decisions 8, 9 and 18 to 20). `INSERT`, `UPDATE`, `DELETE` and `MERGE` write through the `TableSink` trait. `TableRules` (`src/dml.rs`) completes each new row with identity values, defaults and generated columns and checks `NOT NULL` and `CHECK`; the executor hands the sink all of a statement's changes to a table at once, and the sink checks primary, unique and foreign keys against the table as the changes would leave it, before writing anything. A failing statement changes nothing. `returning(…)` in the IR returns the rows as written.
+- **Join planning** (decisions 25 and 26). Conjuncts that name only one table's columns are applied as that table is read, and chains of inner and cross joins are ordered greedily on their equalities (wiki CrossDB-CrossQL-Reference, "Access paths").
+- **Metrics** (decision 24). Each operator also reports rows out, hash-table entries, build and probe time, sort and merge runs and segment trees; each statement reports rows written by change and constraint violations by SQLSTATE.
+- **Testing** (decisions 3, 5, 6 and 23). `crossdb-logic` runs CrossDB as an engine (`src/crossdb.rs`) under TLP, NoREC and PQS and differentially against SQLite and PostgreSQL. It also runs the 17 applicable SQLite sqllogictest scripts, with every known mismatch listed and explained in `tests/slt.rs`, and its own corpus of seven scripts (`corpus/`) on all three engines.
+
+| Piece | Where | What it does | Tested by |
+| -- | -- | -- | -- |
+| Order and physical joins | `crossdb/crates/crossdb-opt/src/build.rs` | Delivered orders, merge-join pairings, sorted aggregation, scan filters, join chains | crossdb-opt's tests and golden plans |
+| Merge join, sorted aggregation | `crossdb/crates/crossdb-exec/src/mergejoin.rs`, `src/sortagg.rs` | The two streaming operators | `tests/run.rs` |
+| Grouping sets, mark Apply, `DISTINCT ON` | `src/exec.rs` | Run in the plan's lowering | `tests/run.rs` |
+| Segment trees | `src/window.rs` | Sliding frames read from a tree | `tests/run.rs` |
+| Data changes | `src/dml.rs`, `src/source.rs` (`TableSink`), `src/exec.rs` | Row completion, checks, keys, `MERGE`, `RETURNING` | `tests/run.rs` |
+| CrossDB under test | `crossdb/testing/crossdb-logic/src/crossdb.rs`, `tests/` | The oracles, the differential runs, the SQLite scripts and the corpus | its own tests |
+| Demo | `crossdb/demos/crossdb-operators-demo` | Six scenes and a REPL | its own tests |
 
 ## Errors, diagnostics and telemetry (DB 11)
 

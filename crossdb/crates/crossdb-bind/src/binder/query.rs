@@ -983,6 +983,7 @@ impl Binder<'_> {
         let (mut items, mut sort, having) = (items, sort, having);
         if grouped {
             let aggs = std::mem::take(&mut self.aggregates);
+            self.check_grouping(&keys, &aggs)?;
             let agg = self.aggregate(rel, &keys, &aggs, sets, span);
             for it in &mut items {
                 it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
@@ -1000,6 +1001,25 @@ impl Binder<'_> {
                 let h = self.regroup(h, &keys, &aggs, agg, Code::Qry0001)?;
                 rel = self.filter(rel, h);
             }
+        }
+        // With DISTINCT, an ORDER BY that names select items sorts the distinct rows: DISTINCT keeps no order.
+        if distinct && !sort.is_empty() && sort.iter().all(|k| k.1.is_some()) {
+            let cols = self.item_columns(&items);
+            let project = self.rel(
+                RelOp::Project { distinct },
+                vec![rel],
+                items.into_iter().map(|i| i.0).collect(),
+                cols,
+                span,
+            );
+            let keys = sort
+                .into_iter()
+                .map(|((_, asc, nulls), i)| {
+                    let e = self.output_ref(project, i.expect("checked above"), span);
+                    (e, asc, nulls)
+                })
+                .collect();
+            return Ok(self.sort(project, keys));
         }
         if !sort.is_empty() {
             rel = self.sort(rel, sort.into_iter().map(|k| k.0).collect());
@@ -1083,6 +1103,7 @@ impl Binder<'_> {
                 ast::Expr::Row(l) if in_sets => vec![list(self, l, keys)?],
                 _ => vec![vec![self.key(*e, keys)?]],
             },
+            GroupingElement::Empty => vec![Vec::new()],
             GroupingElement::Rollup(l) => {
                 let ks = list(self, l, keys)?;
                 (0..=ks.len()).rev().map(|n| ks[..n].to_vec()).collect()

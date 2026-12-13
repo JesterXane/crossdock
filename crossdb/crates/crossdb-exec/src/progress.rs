@@ -129,17 +129,76 @@ pub struct OpStats {
     pub spill_files: u64,
     /// Partitions it spilled (hash join and hash aggregation) or runs (sort).
     pub spilled: u64,
+    /// Rows it produced (DB 42 decision 24; [`OpStats::rows`] counts the rows reaching it).
+    pub rows_out: u64,
+    /// Rows in its hash tables: build rows (hash join) or groups (hash aggregation).
+    pub hash_entries: u64,
+    /// Nanoseconds building its hash tables (hash join).
+    pub build_ns: u64,
+    /// Nanoseconds probing them (hash join).
+    pub probe_ns: u64,
+    /// Sorted runs it formed, in memory or spilled (sort).
+    pub sort_runs: u64,
+    /// Runs of equal keys found on both sides (merge join).
+    pub merge_runs: u64,
+    /// Segment trees it built (window).
+    pub segment_trees: u64,
+}
+
+impl OpStats {
+    /// Adds `o`'s counters to these.
+    pub fn add(&mut self, o: &OpStats) {
+        self.rows += o.rows;
+        self.batches += o.batches;
+        self.morsels += o.morsels;
+        self.spill_bytes += o.spill_bytes;
+        self.spill_files += o.spill_files;
+        self.spilled += o.spilled;
+        self.rows_out += o.rows_out;
+        self.hash_entries += o.hash_entries;
+        self.build_ns += o.build_ns;
+        self.probe_ns += o.probe_ns;
+        self.sort_runs += o.sort_runs;
+        self.merge_runs += o.merge_runs;
+        self.segment_trees += o.segment_trees;
+    }
+}
+
+/// Nanoseconds since `t`, saturating.
+pub(crate) fn nanos_since(t: std::time::Instant) -> u64 {
+    u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// A query's statistics, per operator name.
 #[derive(Debug, Default)]
 pub struct QueryStats {
     ops: Mutex<BTreeMap<String, OpStats>>,
+    written: Mutex<BTreeMap<&'static str, u64>>,
 }
 
 impl QueryStats {
     pub fn new() -> Arc<QueryStats> {
         Arc::new(QueryStats::default())
+    }
+
+    /// Counts `rows` as produced by `op`.
+    pub(crate) fn produced(&self, op: &str, rows: &crate::pipeline::Rows) {
+        let n = rows.row_count();
+        self.add(op, |s| s.rows_out += n);
+    }
+
+    /// Counts rows a DML statement wrote: `change` is `insert`, `update` or `delete`.
+    pub(crate) fn wrote(&self, change: &'static str, n: u64) {
+        let mut m = self.written.lock().unwrap_or_else(|p| p.into_inner());
+        *m.entry(change).or_insert(0) += n;
+    }
+
+    /// Rows written, by change.
+    pub fn written(&self) -> BTreeMap<&'static str, u64> {
+        self.written
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Adds to an operator's counters.
@@ -157,12 +216,7 @@ impl QueryStats {
     pub fn total(&self) -> OpStats {
         let mut t = OpStats::default();
         for s in self.ops().values() {
-            t.rows += s.rows;
-            t.batches += s.batches;
-            t.morsels += s.morsels;
-            t.spill_bytes += s.spill_bytes;
-            t.spill_files += s.spill_files;
-            t.spilled += s.spilled;
+            t.add(s);
         }
         t
     }

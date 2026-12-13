@@ -1,0 +1,103 @@
+# DB 42's own corpus: hash and sorted aggregation, DISTINCT, HAVING and aggregates over NULLs.
+
+statement ok
+CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER)
+
+statement ok
+CREATE INDEX sale_region ON sale (region)
+
+statement ok
+INSERT INTO sale VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'south', 'nut', NULL), (5, 'east', 'gear', 7), (6, 'north', 'nut', 1)
+
+# Grouped by an indexed column: the planner may aggregate the ordered rows without a hash table.
+query TIII rowsort
+SELECT region, count(*), count(qty), sum(qty) FROM sale GROUP BY region
+----
+east
+1
+1
+7
+north
+3
+3
+9
+south
+2
+1
+2
+
+query TII rowsort
+SELECT item, min(qty), max(qty) FROM sale GROUP BY item
+----
+bolt
+3
+3
+gear
+7
+7
+nut
+1
+5
+
+query TR rowsort
+SELECT region, avg(qty) FROM sale GROUP BY region
+----
+east
+7.000
+north
+3.000
+south
+2.000
+
+query TI rowsort
+SELECT region, sum(qty) FROM sale GROUP BY region HAVING sum(qty) > 5
+----
+east
+7
+north
+9
+
+# Aggregates over no rows: count is 0, the others NULL.
+query III
+SELECT count(*), sum(qty), max(qty) FROM sale WHERE qty > 100
+----
+0
+NULL
+NULL
+
+query T rowsort
+SELECT DISTINCT item FROM sale
+----
+bolt
+gear
+nut
+
+query I
+SELECT count(DISTINCT item) FROM sale
+----
+3
+
+# DISTINCT with ORDER BY sorts the distinct rows.
+query T
+SELECT DISTINCT region FROM sale ORDER BY region DESC
+----
+south
+north
+east
+
+# Group by two columns.
+query TTI rowsort
+SELECT region, item, count(*) FROM sale GROUP BY region, item
+----
+east
+gear
+1
+north
+bolt
+1
+north
+nut
+2
+south
+nut
+2

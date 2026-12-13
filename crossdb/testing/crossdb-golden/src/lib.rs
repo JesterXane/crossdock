@@ -705,9 +705,10 @@ fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
-/// crossdb-plan/1 (DB 46): every `.cxplan` file has its header and markers, and its rows read and write back to
-/// the same bytes. crossdb-opt's own golden test also plans each file's statement and compares the rows.
-fn check_plan(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+/// crossdb-plan/1 (DB 46) and /2 (DB 42): every `.cxplan` file has its version's header and markers, its rows read
+/// and write back to the same bytes, and a version 1 file holds no version 2 value. crossdb-opt's own golden test
+/// also plans each file's statement and compares the rows.
+fn check_plan(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
     let mut names: Vec<String> = rd
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
@@ -721,13 +722,14 @@ fn check_plan(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
         let bytes = read(dir, name)?;
         let text =
             std::str::from_utf8(&bytes).map_err(|e| fail(dir, name, 0, "utf-8", e.to_string()))?;
-        let Some(rest) = text.strip_prefix("crossdb-plan 1\n-- setup\n") else {
+        let header = format!("crossdb-plan {}\n-- setup\n", g.version);
+        let Some(rest) = text.strip_prefix(header.as_str()) else {
             return Err(fail(
                 dir,
                 name,
                 0,
                 "header",
-                "not `crossdb-plan 1` then `-- setup`",
+                format!("not `crossdb-plan {}` then `-- setup`", g.version),
             ));
         };
         let Some((_, rest)) = rest.split_once("\n-- statement\n") else {
@@ -739,6 +741,8 @@ fn check_plan(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
         let at = text.len() - rows.len();
         let read = crossdb_opt::read_rows(rows)
             .map_err(|e| fail(dir, name, at as u64, "rows", e.to_string()))?;
+        crossdb_opt::check_version(&read, g.version)
+            .map_err(|e| fail(dir, name, at as u64, "rows", e))?;
         if crossdb_opt::write_rows(&read) != rows {
             return Err(fail(
                 dir,
@@ -1383,6 +1387,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "crossdb-plan",
         version: 1,
+        check: check_plan,
+    },
+    Golden {
+        id: "crossdb-plan",
+        version: 2,
         check: check_plan,
     },
     Golden {
