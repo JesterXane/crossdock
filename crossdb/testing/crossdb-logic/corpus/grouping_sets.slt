@@ -1,0 +1,116 @@
+# DB 42's own corpus: GROUPING SETS, ROLLUP, CUBE, the empty grouping set and GROUPING() (decisions 4 and 14).
+# SQLite has none of them.
+
+statement ok
+CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL)
+
+statement ok
+INSERT INTO sale VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'east', 'gear', 7)
+
+skipif sqlite
+query TTII rowsort
+SELECT region, item, sum(qty), GROUPING(region, item) FROM sale GROUP BY ROLLUP (region, item)
+----
+NULL
+NULL
+17
+3
+east
+NULL
+7
+1
+east
+gear
+7
+0
+north
+NULL
+8
+1
+north
+bolt
+3
+0
+north
+nut
+5
+0
+south
+NULL
+2
+1
+south
+nut
+2
+0
+
+skipif sqlite
+query TTI rowsort
+SELECT region, item, count(*) FROM sale GROUP BY CUBE (region, item)
+----
+NULL
+NULL
+4
+NULL
+bolt
+1
+NULL
+gear
+1
+NULL
+nut
+2
+east
+NULL
+1
+east
+gear
+1
+north
+NULL
+2
+north
+bolt
+1
+north
+nut
+1
+south
+NULL
+1
+south
+nut
+1
+
+skipif sqlite
+query TTII rowsort
+SELECT region, item, sum(qty), GROUPING(item) FROM sale GROUP BY GROUPING SETS ((region), (item), ())
+----
+NULL
+NULL
+17
+1
+NULL
+bolt
+3
+0
+NULL
+gear
+7
+0
+NULL
+nut
+7
+0
+east
+NULL
+7
+1
+north
+NULL
+8
+1
+south
+NULL
+2
+1
